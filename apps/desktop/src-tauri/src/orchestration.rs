@@ -1339,8 +1339,13 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             let bot = crate::routines::bot_for(add.bot.as_deref(), add.from_session_id.as_deref())
                 .await?
                 .context("pass --bot: this isn't a bot's chat")?;
-            let schedule =
-                crate::routines::Schedule::parse(add.every.as_deref(), add.at.as_deref(), add.days.as_deref())?;
+            let checked = add.check.as_deref().is_some_and(|c| !c.trim().is_empty());
+            let schedule = crate::routines::Schedule::parse(
+                add.every.as_deref(),
+                add.at.as_deref(),
+                add.days.as_deref(),
+                checked,
+            )?;
             let routine = crate::routines::add(&bot, &add.name, &add.prompt, schedule, add.check).await?;
             crate::analytics::routine_added(routine.schedule.every_minutes.is_some(), routine.check.is_some());
             app.emit(crate::routines::ROUTINES_CHANGED, ()).ok();

@@ -72,7 +72,7 @@ Prints the routine's id, then its schedule and next run.
 
 | Flag | What it does |
 |---|---|
-| `--every <interval>` | Run every `30m`, `2h`, `1d` and so on. At least `5m`. |
+| `--every <interval>` | Run every `30m`, `2h`, `1d` and so on. At least `5m`, or `1m` with a `--check`. |
 | `--at <time>` | Run at a local time: `09:00`, `9am`, `5:30pm`. |
 | `--days <days>` | With `--at`: `weekdays`, `weekends`, `daily`, or a list like `mon,wed,fri`. Daily without it. |
 | `--check <command>` | A shell command run in the bot's folder first. A run starts only when its output differs from the last run's, so print only what matters, and nothing that changes every time, like a timestamp. |
@@ -80,7 +80,7 @@ Prints the routine's id, then its schedule and next run.
 
 Write the prompt to be read cold: a run starts with nothing but the bot's memory and notes.
 
-A run is stopped after 30 minutes, or after its interval where that is shorter. A machine that slept through several runs runs an `--every` routine once on waking. An `--at` routine catches up only on the same day; an earlier day's run is recorded as missed.
+A run is stopped after 30 minutes, or after its interval where that is shorter, but never before 5 minutes. A machine that slept through several runs runs an `--every` routine once on waking. An `--at` routine catches up only on the same day; an earlier day's run is recorded as missed.
 
 ```bash
 dray bot routine ls
