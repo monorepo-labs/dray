@@ -202,7 +202,7 @@ A bot adds rules to `AGENTS.md` but never removes one you wrote. To change its j
 
 A routine is a check a bot runs on its own, on a schedule. Ask for one in plain words: "every morning, list what merged yesterday", or "tell me when CI on #970 goes green". The bot makes it. Each run starts on time with Dray's window closed too, as a fresh session hidden from the chat, and reports to the bot. The bot tells you only what you need.
 
-A routine can run every so often (every 30 minutes, every 2 hours, at least every 5 minutes) or at a local time on chosen days. A routine watching for a change runs a quick command first and wakes the bot only when its output changed, so a quiet watch costs nothing.
+A routine can run every so often (every 30 minutes, every 2 hours, at least every 5 minutes) or at a local time on chosen days. A routine watching for a change runs a quick command first and wakes the bot only when its output changed, so a quiet watch costs nothing, and it can run as often as every minute: handy for something that won't wait, like an item coming back in stock.
 
 Routines show in the bot's **More** tab, under **Routines**. Each card shows the routine's name, its schedule and next run (like "Every 2h · Next in 34m", or "Paused").
 

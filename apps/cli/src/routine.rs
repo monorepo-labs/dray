@@ -27,7 +27,7 @@ pub struct AddArgs {
     /// What to do each run. Write it to be read cold: it arrives with no
     /// context but your memory and notes.
     prompt: String,
-    /// Run every interval: 30m, 2h, 1d. At least 5m.
+    /// Run every interval: 30m, 2h, 1d. At least 5m, or 1m with --check.
     #[arg(long)]
     every: Option<String>,
     /// Run at a local time: 09:00, 9am, 5:30pm.
