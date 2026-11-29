@@ -83,6 +83,10 @@ pub struct Mapper {
     /// sends no report for a child stopped mid-work, so this call's close is the
     /// only thing that can end its run.
     stops: HashMap<String, String>,
+    /// The running turn is Dray's compaction: the occupancy before it, and when
+    /// it began. fx's answer to that prompt is not the agent talking, so its
+    /// text is dropped and the turn closes on `ContextCompacted`.
+    compaction: Option<(Option<u64>, std::time::Instant)>,
 }
 
 /// An open delegated run, by its spawning call.
@@ -111,7 +115,39 @@ impl Mapper {
             subagents: HashMap::new(),
             stops: HashMap::new(),
             shells: HashSet::new(),
+            compaction: None,
         }
+    }
+
+    /// Opens the turn as a compaction, once. fx says nothing when it compacts,
+    /// so the indicator opens on the first line after the prompt.
+    pub fn begin_compaction(&mut self, before: Option<u64>) -> Vec<AgentEvent> {
+        if self.compaction.is_some() {
+            return Vec::new();
+        }
+        self.compaction = Some((before, std::time::Instant::now()));
+        let mut out = Vec::new();
+        if !self.turn_open {
+            self.turn_open = true;
+            out.push(self.event(AgentEventPayload::TurnStarted(SessionInfo::default())));
+        }
+        out.push(self.event(AgentEventPayload::ContextCompactionStarted));
+        out
+    }
+
+    /// Closes a compaction turn's indicator. `landed` is false for a prompt
+    /// fx refused, whose counts would describe a context nothing replaced.
+    fn end_compaction(&mut self, landed: bool) -> Vec<AgentEvent> {
+        let Some((before, at)) = self.compaction.take() else {
+            return Vec::new();
+        };
+        let after = self.occupancy.map(|w| w.used_tokens);
+        vec![self.event(AgentEventPayload::ContextCompacted {
+            trigger: Some("manual".into()),
+            pre_tokens: before.filter(|_| landed),
+            post_tokens: after.filter(|_| landed),
+            duration_ms: Some(at.elapsed().as_millis() as u64),
+        })]
     }
 
     pub fn map(&mut self, event: FxEvent) -> Vec<AgentEvent> {
@@ -124,6 +160,11 @@ impl Mapper {
     }
 
     fn update(&mut self, update: SessionUpdate) -> Vec<AgentEvent> {
+        if self.compaction.is_some()
+            && matches!(update, SessionUpdate::AgentMessageChunk { .. } | SessionUpdate::AgentThoughtChunk { .. })
+        {
+            return Vec::new();
+        }
         match update {
             SessionUpdate::AgentMessageChunk {
                 message_id,
@@ -399,6 +440,7 @@ impl Mapper {
 
     fn prompt_done(&mut self, response: PromptResponse) -> Vec<AgentEvent> {
         let mut out = self.close_open();
+        out.extend(self.end_compaction(true));
 
         let (status, final_text) = match response.stop_reason.as_str() {
             // `refused` answered a prompt fx declined to run at all — an image
@@ -447,6 +489,7 @@ impl Mapper {
     /// names its cure (`Run fx login grok.`), so it is the row's text.
     fn prompt_failed(&mut self, message: String) -> Vec<AgentEvent> {
         let mut out = self.close_open();
+        out.extend(self.end_compaction(false));
         let auth_failed = mentions_any(&message, LOGIN_NEEDLES);
         out.push(self.turn_completed(
             TurnStatus::Error,
@@ -1550,5 +1593,42 @@ mod tests {
         ));
         assert!(mapper.recovery(recovery("failed", None)).is_empty());
         assert!(mapper.recovery(recovery("recovered", None)).is_empty());
+    }
+
+    /// fx says nothing when it compacts (`compact.jsonl`: a child started at
+    /// `FX_AUTO_COMPACT_PERCENT=10`, 82,861 tokens before). Its reply to Dray's
+    /// prompt stays off the transcript, and the next turn maps as usual.
+    #[test]
+    fn a_compaction_turn_draws_only_the_compaction() {
+        let mut mapper = Mapper::new("s".into(), Arc::new(AtomicU64::new(0)));
+        let mut out = mapper.begin_compaction(Some(82_861));
+        assert!(mapper.begin_compaction(Some(1)).is_empty(), "opens once");
+        out.extend(replay_into(&mut mapper, include_str!("fixtures/compact.jsonl")));
+        let kinds: Vec<&P> = out.iter().map(|e| &e.payload).collect();
+        assert!(matches!(kinds[0], P::TurnStarted(_)));
+        assert!(matches!(kinds[1], P::ContextCompactionStarted));
+        assert!(!kinds.iter().any(|p| matches!(p, P::AssistantText { .. } | P::Delta(_))));
+        let at = kinds.iter().position(|p| matches!(p, P::ContextCompacted { .. })).unwrap();
+        assert!(matches!(
+            kinds[at],
+            P::ContextCompacted { pre_tokens: Some(82_861), post_tokens: Some(14_909), .. }
+        ));
+        assert!(matches!(kinds[at + 1], P::TurnCompleted { .. }));
+
+        let next = replay_into(&mut mapper, LIVE_TURN);
+        assert!(next.iter().any(|e| matches!(e.payload, P::AssistantText { .. })));
+        assert!(!next.iter().any(|e| matches!(e.payload, P::ContextCompacted { .. })));
+    }
+
+    /// A refused compaction still closes its indicator, with no saving claimed.
+    #[test]
+    fn a_refused_compaction_closes_with_no_counts() {
+        let mut mapper = Mapper::new("s".into(), Arc::new(AtomicU64::new(0)));
+        mapper.begin_compaction(Some(90_000));
+        let out = mapper.map(FxEvent::PromptFailed { message: "nope".into() });
+        assert!(matches!(
+            out[0].payload,
+            P::ContextCompacted { pre_tokens: None, post_tokens: None, .. }
+        ));
     }
 }

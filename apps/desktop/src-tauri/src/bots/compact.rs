@@ -31,7 +31,7 @@ pub const CLAUDE_TOKENS: u64 = 250_000;
 pub const WINDOW_SHARE: f64 = 0.5;
 
 /// What the bot is sent. Every harness that compacts takes it as its own
-/// command; Codex and pi are routed to their compaction call in the send path.
+/// command; Codex, pi and fx are routed to their own compaction in the send path.
 pub const COMPACT: &str = "/compact";
 
 /// Lowers both limits for testing: `DRAY_AUTO_COMPACT_IDLE_SECS` replaces
@@ -54,10 +54,15 @@ fn idle_for(harness: Harness, idle: Option<Duration>) -> Duration {
     })
 }
 
-/// Whether `harness` can be compacted on request. fx has no compaction a client
-/// can ask for: its commands are all skills.
+/// Whether `harness` can be compacted on request. fx's is a child of its own,
+/// started at its lowest threshold ([`crate::harness::fx::compact`]).
 pub fn compacts(harness: Harness) -> bool {
-    matches!(harness, Harness::ClaudeCode | Harness::Codex | Harness::Pi | Harness::Grok | Harness::OpenCode)
+    matches!(harness, Harness::ClaudeCode | Harness::Codex | Harness::Pi | Harness::Grok | Harness::OpenCode | Harness::Fx)
+}
+
+/// The occupancy a chat's log last read, as the composer's ring reads it.
+pub async fn occupancy(session_id: &str) -> Option<u64> {
+    crate::store::find_newest(session_id, |page| Some(read(page))).await.ok().flatten()?.used
 }
 
 /// The tokens above which `harness` is compacted, given its window.
@@ -189,6 +194,11 @@ async fn consider(
     if live.queued.contains(id) || live.asking.contains(id) || crate::session::manager().turn_in_flight(id).await {
         return Ok(());
     }
+    // fx compacts in a child of its own, and replacing the live one would stop
+    // its background tasks.
+    if chat.harness == Harness::Fx && live.tasks.contains(id) {
+        return Ok(());
+    }
     let Some(reading) = crate::store::find_newest(id, |page| Some(read(page))).await? else { return Ok(()) };
     if !due(chat.harness, &reading, chrono::Utc::now(), idle, tokens) {
         return Ok(());
@@ -263,14 +273,14 @@ mod tests {
         assert!(!due(Harness::Codex, &reading, later, None, None));
         let reading = read(&chat(150_000, 258_000));
         assert!(due(Harness::Codex, &reading, later, None, None));
-        assert!(!due(Harness::Fx, &reading, later, None, None));
+        assert!(due(Harness::Fx, &reading, later, None, None));
     }
 
     #[test]
     fn claude_waits_50_minutes_and_others_25() {
         let reading = read(&chat(300_000, 400_000));
         let (before, after) = (at("2026-11-29T10:24:00Z"), at("2026-11-29T10:26:00Z"));
-        for harness in [Harness::Codex, Harness::Grok, Harness::OpenCode, Harness::Pi] {
+        for harness in [Harness::Codex, Harness::Grok, Harness::OpenCode, Harness::Pi, Harness::Fx] {
             assert!(!due(harness, &reading, before, None, None), "{harness:?}");
             assert!(due(harness, &reading, after, None, None), "{harness:?}");
         }
