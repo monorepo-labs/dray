@@ -9,6 +9,7 @@ pub mod compact;
 pub mod learn;
 pub mod react;
 pub mod talk;
+pub mod triage;
 
 use crate::{
     events::ApprovalPolicy,

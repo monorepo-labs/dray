@@ -502,6 +502,8 @@ mod collect {
             }
         }
         crate::stalls::remote_answered(&saved.id, &saved.name, taken.facts.clone()).await;
+        let said = taken.reports.iter().map(|r| (r.child.clone(), r.text.clone()));
+        crate::stalls::note_said(&saved.id, said).await;
         for ask in &taken.secrets {
             if let Some((_, to)) = open.iter().find(|(r, _)| r.child == ask.child) {
                 crate::secrets::relay(saved, ask.clone(), to, app).await;
