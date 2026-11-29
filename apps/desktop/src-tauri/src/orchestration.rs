@@ -3343,14 +3343,7 @@ async fn spared_by_triage(task: &SessionIndexItem, harness: Harness, ready: Opti
     let id = &task.session_id;
     let Ok(last) = last_message_tail(id).await else { return false };
     let pr = crate::stalls::pr_of(task).await;
-    let need = match bots::triage::judge(harness, id, &last, pr.as_ref(), ready).await {
-        Ok(bots::triage::Verdict::User(need)) => need,
-        Ok(bots::triage::Verdict::Bot) => return false,
-        Err(e) => {
-            eprintln!("[stall triage err] {id}: {e:#}");
-            return false;
-        }
-    };
+    let Some(need) = triage(harness, id, &last, pr.as_ref(), ready).await else { return false };
     // A task that moved while the model read it is no longer this stall, and a
     // need written now would sit under the new work.
     let now = store::get_session_index_item(id).await.ok().flatten();
@@ -3363,6 +3356,53 @@ async fn spared_by_triage(task: &SessionIndexItem, harness: Harness, ready: Opti
             announce_change(std::slice::from_ref(id), sink).await;
             true
         }
+        Err(e) => {
+            eprintln!("[stall triage need err] {id}: {e:#}");
+            false
+        }
+    }
+}
+
+/// The triage's verdict on one stall: `Some` with the need to write where the
+/// task only waits on the user, `None` to wake the bot.
+async fn triage(harness: Harness, id: &str, last: &str, pr: Option<&crate::github::PrMark>, ready: Option<u32>) -> Option<Option<String>> {
+    let last: String = last.chars().rev().take(NUDGE_TAIL).collect::<Vec<_>>().into_iter().rev().collect();
+    match bots::triage::judge(harness, id, &last, pr, ready).await {
+        Ok(bots::triage::Verdict::User(need)) => Some(need),
+        Ok(bots::triage::Verdict::Bot) => None,
+        Err(e) => {
+            eprintln!("[stall triage err] {id}: {e:#}");
+            None
+        }
+    }
+}
+
+/// [`spared_by_triage`] for a bot's task on another machine, run on the bot's
+/// server, which judges its stalls: `last` is its newest report, `pr` the PR
+/// its machine last reported. The need is written on the task's machine, as
+/// the bot's own `dray session need` would be, and comes back with its facts.
+/// False for a sub-task there, whose nudge goes to a task, not a user.
+pub(crate) async fn spared_remote(task: &SessionIndexItem, last: &str, pr: Option<&crate::github::PrMark>, ready: Option<u32>, sink: &Sink) -> bool {
+    let id = &task.session_id;
+    let Some(parent) = task.parent_session_id.as_deref() else { return false };
+    let Ok(Some(chat)) = store::get_session_index_item(parent).await else { return false };
+    if chat.archived || bots::bot_at(&chat.cwd).await.is_none() {
+        return false;
+    }
+    let Some(need) = triage(chat.harness, id, last, pr, ready).await else { return false };
+    // Moved while the model read it, by what its machine last said.
+    if crate::stalls::last_known(id).await.is_none_or(|now| now.modified != task.modified) {
+        return true;
+    }
+    // A ready stall clears a need left from the review wait, as its nudge would.
+    let need = match need {
+        Some(need) => need,
+        None if task.need.is_some() => String::new(),
+        None => return true,
+    };
+    let set = Request::SetNeed(dray_proto::SetNeed { session_id: id.clone(), need });
+    match route_to(set, sink).await {
+        Ok(_) => true,
         Err(e) => {
             eprintln!("[stall triage need err] {id}: {e:#}");
             false
