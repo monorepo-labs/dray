@@ -918,6 +918,10 @@ const SERVING_EVERY: Duration = Duration::from_secs(15);
 /// stops it.
 const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 
+/// How long a send waits out an fx compaction before queueing behind it
+/// anyway. One measured 39s at 187K tokens.
+const FX_COMPACTION_WAIT_SECS: u32 = 10 * 60;
+
 /// Starts the idle sweep once, with the first child, so only a process that
 /// hosts sessions runs one.
 fn start_idle_sweep() {
@@ -1623,6 +1627,31 @@ impl SessionManager {
             slot_guard.take();
         }
 
+        // A send landing while an fx compaction runs waits it out, so it never
+        // queues onto the compacting child: that child compacts again before
+        // every request past a tenth of the window, which would cost a real
+        // turn its own context. Unlocked while it waits, as the compaction's
+        // close may need the slot.
+        let fx_compact = harness == Harness::Fx
+            && !is_new_session
+            && prompt.trim() == crate::bots::compact::COMPACT
+            && attachment_paths.is_empty();
+        for _ in 0..FX_COMPACTION_WAIT_SECS {
+            let compacting = match slot_guard.as_ref() {
+                Some(s) if !fx_compact && matches!(&s.stdin, Transport::Fx(fx) if fx.compacts()) => s.status.clone(),
+                _ => break,
+            };
+            if !compacting.lock().await.turn_in_flight() {
+                break;
+            }
+            drop(slot_guard);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            slot_guard = slot.lock().await;
+            if slot_guard.as_mut().is_some_and(|s| matches!(s.child.try_wait(), Ok(Some(_)))) {
+                slot_guard.take();
+            }
+        }
+
         if let Some(at) = claim_continue {
             let Some((item, send)) = crate::store::take_continue_at(session_id, at).await? else {
                 return Ok(SendOutcome::default());
@@ -1694,10 +1723,6 @@ impl SessionManager {
         // fx compacts only in a child started to (`fx::compact`), so a
         // `/compact` and the send after it each swap the child for the other
         // kind, under the same idle rule as a setting.
-        let fx_compact = harness == Harness::Fx
-            && !is_new_session
-            && prompt.trim() == crate::bots::compact::COMPACT
-            && attachment_paths.is_empty();
         if fx_compact && (turn_in_flight || busy) {
             bail!("fx can compact only once this task is idle, with no turn or background task running.");
         }
@@ -3937,7 +3962,8 @@ async fn deliver_prompt(
     // is routed to its own compaction below, with nothing riding along.
     let compact = text.trim() == crate::bots::compact::COMPACT
         && prepared.images.is_empty()
-        && (matches!(transport, Transport::Rpc(_) | Transport::Pi(_)) || (fx && send));
+        && (matches!(transport, Transport::Rpc(_) | Transport::Pi(_))
+            || (send && matches!(transport, Transport::Fx(session) if session.compacts())));
     let lead_in = send && !compact && (!slash || fx || matches!(transport, Transport::Rpc(_)));
     let mut handover =
         HandoverGuard { session_id, text: if lead_in { take_hidden(session_id).await } else { None }, ask: false };
