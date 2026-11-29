@@ -1,0 +1,112 @@
+//! Tells every other machine's server whether the reader is at this computer,
+//! so they hold phone alerts for every chat while they are: the desktop draws
+//! its own banner, and a buzz on top of it is the same alert twice.
+//!
+//! At the computer = any input in any app in the last two minutes, the rule
+//! the Mac's own server keeps for its own alerts (`push::at_the_computer`).
+//! Read here rather than in the webview, which hears nothing outside its
+//! window, and sent from here so a sleep can take it back before the machine
+//! goes down. The chat on screen is told apart by `presence.ts`.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant, SystemTime};
+
+use serde_json::json;
+use tokio::sync::mpsc::UnboundedSender;
+
+/// Input older than this and the reader has left.
+const IDLE: f64 = 120.0;
+/// How often idle is read.
+const TICK: Duration = Duration::from_secs(10);
+/// Well inside the server's 60s lease, so a held report never lapses mid-use.
+const RENEW: Duration = Duration::from_secs(20);
+
+/// When this machine last said it was going to sleep, as wall time: the
+/// monotonic clock stops across a Mac's sleep, and input from before it says
+/// nothing about who is there after.
+static ASLEEP_AT: std::sync::Mutex<Option<SystemTime>> = std::sync::Mutex::new(None);
+
+/// Whether the reader is at this computer now. Unknown idle, a desktop that
+/// cannot say, is not at it: the phone then hears as it did before.
+fn at_computer() -> bool {
+    let Some(idle) = crate::apps::idle_seconds() else { return false };
+    if idle >= IDLE {
+        return false;
+    }
+    let slept = *ASLEEP_AT.lock().unwrap_or_else(|e| e.into_inner());
+    let last_input = SystemTime::now() - Duration::from_secs_f64(idle);
+    slept.is_none_or(|at| last_input > at)
+}
+
+/// What each server was last told, on which socket, and when.
+struct Told {
+    present: bool,
+    at: Instant,
+    socket: UnboundedSender<String>,
+}
+
+/// Whether `server` needs telling: its socket is new, the answer moved, or a
+/// held report is due its renewal. A server never told and not to be held
+/// hears nothing.
+fn due(last: Option<&Told>, socket: &UnboundedSender<String>, present: bool, now: Instant) -> bool {
+    let Some(last) = last else { return present };
+    // A new socket holds nothing yet, which is already "not here".
+    if !last.socket.same_channel(socket) {
+        return present;
+    }
+    last.present != present || present && now - last.at >= RENEW
+}
+
+fn say(socket: &UnboundedSender<String>, present: bool) {
+    let _ = socket.send(crate::servers::unanswered_call("set_present", json!({ "present": present })));
+}
+
+/// The reporter, for the app's life. A server from before `set_present`
+/// answers `unknown command`, which no one reads.
+pub async fn run() {
+    let mut told: HashMap<String, Told> = HashMap::new();
+    loop {
+        let present = at_computer();
+        let now = Instant::now();
+        let remotes = crate::servers::connected_remotes();
+        told.retain(|id, _| remotes.iter().any(|(r, _)| r == id));
+        for (id, socket) in remotes {
+            if due(told.get(&id), &socket, present, now) {
+                say(&socket, present);
+                told.insert(id, Told { present, at: now, socket });
+            }
+        }
+        tokio::time::sleep(TICK).await;
+    }
+}
+
+/// The machine is going to sleep: every server lets go now, rather than when
+/// its lease runs out, and input from before the sleep no longer counts.
+pub fn going_to_sleep() {
+    *ASLEEP_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(SystemTime::now());
+    for (_, socket) in crate::servers::connected_remotes() {
+        say(&socket, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_a_server_on_a_change_a_renewal_or_a_new_socket() {
+        let (socket, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (fresh, _rx2) = tokio::sync::mpsc::unbounded_channel();
+        let now = Instant::now();
+        assert!(!due(None, &socket, false, now), "nothing to let go of");
+        assert!(due(None, &socket, true, now));
+        let held = Told { present: true, at: now, socket: socket.clone() };
+        assert!(!due(Some(&held), &socket, true, now + RENEW / 2));
+        assert!(due(Some(&held), &socket, true, now + RENEW), "the lease is renewed");
+        assert!(due(Some(&held), &socket, false, now + Duration::from_secs(1)), "let go at once");
+        assert!(due(Some(&held), &fresh, true, now + Duration::from_secs(1)), "a new socket holds nothing yet");
+        let away = Told { present: false, at: now, socket: socket.clone() };
+        assert!(!due(Some(&away), &socket, false, now + RENEW * 3), "an away report needs no renewal");
+        assert!(!due(Some(&away), &fresh, false, now), "a new socket already holds nothing");
+    }
+}

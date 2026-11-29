@@ -1,10 +1,12 @@
 import { isWindowFocused, onFocusChange } from "@/lib/focus";
+import { onServerConnected } from "@/lib/servers";
 import { invoke, onSessionNoted, serverOfSession, type ServerId } from "@/lib/transport";
 
 /// Tells each server which of its chats the reader is looking at, so its phone
 /// alerts for them hold back (#1654): the chat on screen is the alert. A server
 /// cannot know this itself — a VPS has nobody at it, and the reader's desktop
-/// is on another machine.
+/// is on another machine. Whether the reader is at the computer at all, which
+/// holds every chat's alerts, Rust says itself (`presence.rs`).
 ///
 /// Looking = the window focused and touched in the last two minutes, the
 /// Mac server's own rule for "someone is at the computer". A window left
@@ -70,8 +72,18 @@ function report() {
     if (sessions.length) said.set(server, { key: sessions.join("\n"), at: now });
     else said.delete(server);
     // A server from before this answers `unknown command`, and holds nothing.
-    void invoke("set_viewing", { sessions }, server).catch(() => {});
+    // Anything else, a socket down most likely, is said again next tick rather
+    // than at the renewal, 20s on, with the chat's alerts going to the phone.
+    void invoke("set_viewing", { sessions }, server).catch((e) => {
+      if (!String(e).includes("unknown command") && said.get(server)?.at === now) said.delete(server);
+    });
   }
+}
+
+/// A server's new socket holds nothing the old one said.
+function reconnected(server: ServerId) {
+  said.delete(server);
+  report();
 }
 
 /// The chats on screen now: the selected one and every pane beside it.
@@ -92,6 +104,7 @@ if (typeof window !== "undefined") {
     window.addEventListener(type, touched, { capture: true, passive: true });
   }
   onFocusChange(report);
+  onServerConnected(reconnected);
   // A new chat is on screen before its first send says which server it is on.
   onSessionNoted(report);
   // Renews the leases, and says "nothing" once the reader goes idle.
