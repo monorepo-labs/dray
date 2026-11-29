@@ -1,6 +1,7 @@
-//! Remote access through Dray's own relay ([apps/relay](../../../relay)), in
-//! place of opentunnel while one is configured: `DRAY_RELAY`, or the first
-//! line of `<home>/relay-url`. See apps/relay/README.md (#1669).
+//! Remote access through Dray's own relay ([apps/relay](../../../relay)),
+//! `relay.drayhq.com` unless `DRAY_RELAY` or the first line of
+//! `<home>/relay-url` names another, or `opentunnel` to go back to it. See
+//! apps/relay/README.md (#1669).
 //!
 //! Blind, as opentunnel is: this process keeps the TLS key and ends TLS
 //! itself, and the relay routes the raw bytes by SNI. So the token in a
@@ -24,8 +25,14 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::netwatch::Change;
 use crate::store;
 
-/// The file that turns the relay on for a home, beside `DRAY_RELAY`.
+/// The file naming another relay for a home, beside `DRAY_RELAY`.
 pub const URL_FILE: &str = "relay-url";
+/// Every server's relay, short of one named.
+pub const DEFAULT: &str = "wss://relay.drayhq.com/";
+/// Named in place of a relay, Remote access goes through opentunnel as it
+/// did before the relay: a way back by hand, never taken on its own, since
+/// it is a different address no paired phone knows.
+pub const OPENTUNNEL: &str = "opentunnel";
 
 /// A first start waits on its certificate.
 const READY_WAIT: Duration = Duration::from_secs(120);
@@ -46,14 +53,26 @@ const TLS_HANDSHAKE: Duration = Duration::from_secs(10);
 const CERT_RETRY: Duration = Duration::from_secs(30);
 const CERT_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
 
-/// The relay's base URL for this home, if one is set.
+/// The relay's base URL for this home, or `None` for opentunnel.
 pub async fn configured() -> Option<String> {
-    if let Some(url) = std::env::var("DRAY_RELAY").ok().filter(|u| !u.trim().is_empty()) {
-        return Some(url.trim().to_string());
+    let named = match std::env::var("DRAY_RELAY").ok().filter(|u| !u.trim().is_empty()) {
+        Some(url) => Some(url),
+        None => match store::get_home_app_dir().await {
+            Ok(home) => tokio::fs::read_to_string(home.join(URL_FILE)).await.ok(),
+            Err(_) => None,
+        },
+    };
+    choose(named.as_deref())
+}
+
+/// What `DRAY_RELAY` or the file's text, if any, picks.
+fn choose(named: Option<&str>) -> Option<String> {
+    let first = named.and_then(|t| t.lines().next()).map(str::trim).filter(|u| !u.is_empty());
+    match first {
+        Some(word) if word.eq_ignore_ascii_case(OPENTUNNEL) => None,
+        Some(url) => Some(url.to_string()),
+        None => Some(DEFAULT.to_string()),
     }
-    let file = store::get_home_app_dir().await.ok()?.join(URL_FILE);
-    let text = tokio::fs::read_to_string(file).await.ok()?;
-    text.lines().next().map(str::trim).filter(|u| !u.is_empty()).map(str::to_string)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -635,6 +654,14 @@ mod tests {
         assert_eq!(bridge_url("https://relay.drayhq.com/?key=abc"), "wss://relay.drayhq.com/v1/bridge?key=abc");
         assert_eq!(bridge_url("ws://127.0.0.1:8080/v1/bridge?key=k"), "ws://127.0.0.1:8080/v1/bridge?key=k");
         assert_eq!(redact("wss://r/v1/bridge?key=secret"), "wss://r/v1/bridge?…");
+    }
+
+    #[test]
+    fn every_server_takes_the_relay_unless_one_is_named() {
+        assert_eq!(choose(None).as_deref(), Some(DEFAULT));
+        assert_eq!(choose(Some("\n")).as_deref(), Some(DEFAULT), "an empty file is no choice");
+        assert_eq!(choose(Some("wss://r.test/?key=k\nnotes")).as_deref(), Some("wss://r.test/?key=k"));
+        assert_eq!(choose(Some(" OpenTunnel \n")), None, "the way back, by hand");
     }
 
     #[test]

@@ -26,10 +26,19 @@ pub enum Issuer {
     None,
 }
 
-/// How often one server may ask, and all of them together: generous for
-/// ZeroSSL, and what keeps a run on the backup inside Let's Encrypt's limit.
+/// How often one server may ask: a server keeps its certificate across
+/// restarts, so five a day is a broken one, not a busy one.
 const PER_SERVER_PER_DAY: usize = 5;
-const ALL_PER_HOUR: usize = 20;
+/// One address: a new server id costs nothing to make, so this is what bounds
+/// farming certificates under our zone. Room for an office switching over.
+const PER_IP_PER_DAY: usize = 20;
+/// Everyone together: switch-over day puts every server with Remote access on
+/// through here within hours. ZeroSSL publishes no limit; Let's Encrypt, the
+/// backup, allows 300 orders per 3 hours and 50 certificates a week for the
+/// whole of drayhq.com, so a ZeroSSL outage that day spends it fast.
+const ALL_PER_HOUR: usize = 1200;
+/// Orders running at once: each holds an HTTP-01 challenge open ~20s.
+const IN_FLIGHT: usize = 16;
 
 /// One CA's whole order, before the next CA is tried. ZeroSSL can leave a
 /// challenge `processing` for good.
@@ -39,6 +48,7 @@ const ORDER_TIMEOUT: Duration = Duration::from_secs(150);
 pub struct Limits {
     in_flight: HashSet<String>,
     by_server: HashMap<String, Vec<Instant>>,
+    by_ip: HashMap<String, Vec<Instant>>,
     all: Vec<Instant>,
 }
 
@@ -53,9 +63,9 @@ impl Issuing {
     }
 
     /// Signs a server's `csr` for its `hostname`, within the limits above.
-    pub async fn issue(&self, id: &str, hostname: &str, csr: &str) -> Result<String, String> {
+    pub async fn issue(&self, id: &str, ip: &str, hostname: &str, csr: &str) -> Result<String, String> {
         let checked = check_csr(hostname, csr)?;
-        self.admit(id)?;
+        self.admit(id, ip)?;
         let started = Instant::now();
         let issued = self.sign(hostname, &checked).await;
         self.limits.lock().unwrap_or_else(|e| e.into_inner()).in_flight.remove(id);
@@ -87,22 +97,34 @@ impl Issuing {
         }
     }
 
-    fn admit(&self, id: &str) -> Result<(), String> {
+    fn admit(&self, id: &str, ip: &str) -> Result<(), String> {
         let mut limits = self.limits.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
+        let day = Duration::from_secs(86_400);
         limits.all.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
-        let mine = limits.by_server.entry(id.to_string()).or_default();
-        mine.retain(|t| now.duration_since(*t) < Duration::from_secs(86_400));
-        if mine.len() >= PER_SERVER_PER_DAY {
+        limits.by_server.retain(|_, v| {
+            v.retain(|t| now.duration_since(*t) < day);
+            !v.is_empty()
+        });
+        limits.by_ip.retain(|_, v| {
+            v.retain(|t| now.duration_since(*t) < day);
+            !v.is_empty()
+        });
+        if limits.by_server.get(id).is_some_and(|v| v.len() >= PER_SERVER_PER_DAY) {
             return Err("too many certificates for this server today".into());
         }
-        mine.push(now);
-        if limits.all.len() >= ALL_PER_HOUR {
+        if limits.by_ip.get(ip).is_some_and(|v| v.len() >= PER_IP_PER_DAY) {
+            return Err("too many certificates for this address today".into());
+        }
+        if limits.all.len() >= ALL_PER_HOUR || limits.in_flight.len() >= IN_FLIGHT {
             return Err("the relay is issuing too many certificates; try again later".into());
         }
         if !limits.in_flight.insert(id.to_string()) {
             return Err("already issuing for this server".into());
         }
+        // Counted only once admitted, so a busy relay costs no one a turn.
+        limits.by_server.entry(id.to_string()).or_default().push(now);
+        limits.by_ip.entry(ip.to_string()).or_default().push(now);
         limits.all.push(now);
         Ok(())
     }
@@ -383,14 +405,37 @@ mod tests {
     #[test]
     fn limits_hold_one_at_a_time_and_a_daily_cap() {
         let issuing = Issuing::new(Issuer::None);
-        assert!(issuing.admit("a").is_ok());
-        assert!(issuing.admit("a").is_err(), "one in flight");
-        assert!(issuing.admit("b").is_ok(), "another server is not held up");
+        let clear = || issuing.limits.lock().unwrap().in_flight.clear();
+        assert!(issuing.admit("a", "1.1.1.1").is_ok());
+        assert!(issuing.admit("a", "1.1.1.1").is_err(), "one in flight");
+        assert!(issuing.admit("b", "1.1.1.1").is_ok(), "another server is not held up");
         for _ in 0..PER_SERVER_PER_DAY {
+            clear();
+            let _ = issuing.admit("c", "2.2.2.2");
+        }
+        clear();
+        assert!(issuing.admit("c", "2.2.2.2").is_err(), "five a day");
+    }
+
+    #[test]
+    fn one_address_making_new_servers_is_capped() {
+        let issuing = Issuing::new(Issuer::None);
+        for n in 0..PER_IP_PER_DAY {
             issuing.limits.lock().unwrap().in_flight.clear();
-            let _ = issuing.admit("c");
+            assert!(issuing.admit(&format!("s{n}"), "3.3.3.3").is_ok());
         }
         issuing.limits.lock().unwrap().in_flight.clear();
-        assert!(issuing.admit("c").is_err(), "five a day");
+        assert!(issuing.admit("fresh", "3.3.3.3").is_err(), "a new id is no way round it");
+        assert!(issuing.admit("fresh", "4.4.4.4").is_ok());
+    }
+
+    #[test]
+    fn orders_at_once_are_capped_without_spending_a_turn() {
+        let issuing = Issuing::new(Issuer::None);
+        for n in 0..IN_FLIGHT {
+            assert!(issuing.admit(&format!("s{n}"), &format!("10.0.0.{n}")).is_ok());
+        }
+        assert!(issuing.admit("late", "10.0.1.1").is_err());
+        assert!(issuing.limits.lock().unwrap().by_server.get("late").is_none(), "refused for being busy costs nothing");
     }
 }

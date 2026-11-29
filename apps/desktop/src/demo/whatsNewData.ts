@@ -29,7 +29,7 @@ export const NEXT_RELEASE: Highlight[] = [
         otherwiseMedia: {
           kind: "image",
           url: "/demo/whats-new/relay-comeback-white.png",
-          alt: "Back online after a network drop: about 12 seconds before, about 4 now",
+          alt: "Back online after a network drop: about 20 seconds before, about 2 now",
         },
       },
     },

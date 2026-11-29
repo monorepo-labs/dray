@@ -93,8 +93,14 @@ pub enum Control {
 }
 
 pub mod codes {
-    /// The relay URL's key is missing or not one the relay was given.
+    /// Refused for good: a closed relay and an unknown key, or a server or
+    /// address on its blocklist.
     pub const NOT_ALLOWED: &str = "not_allowed";
+    /// Over an attach limit, for this server or its address; a later try
+    /// gets through.
+    pub const RATE_LIMITED: &str = "rate_limited";
+    /// The relay holds all the bridges it will.
+    pub const FULL: &str = "full";
     pub const BAD_SIGNATURE: &str = "bad_signature";
     pub const BAD_PROTOCOL: &str = "bad_protocol";
     /// This relay is shutting down; the next try reaches its replacement.

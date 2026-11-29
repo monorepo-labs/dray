@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, watch, Notify};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use crate::{log, Relay};
+use crate::{limits, log, Relay};
 
 /// The most visitors one server carries at once.
 pub const MAX_STREAMS: usize = 256;
@@ -26,6 +26,8 @@ pub struct Bridge {
     pub streams: Streams,
     next_conn: AtomicU32,
     stop: watch::Sender<Option<String>>,
+    /// Both directions' bytes, against [`limits::BYTES_PER_SEC`].
+    throttle: limits::Throttle,
 }
 
 impl Bridge {
@@ -77,7 +79,7 @@ impl Registry {
 }
 
 /// One server's bridge, from challenge to drop.
-pub async fn serve<S>(relay: Arc<Relay>, ws: WebSocketStream<S>, key: Option<String>, peer: String)
+pub async fn serve<S>(relay: Arc<Relay>, ws: WebSocketStream<S>, key: Option<String>, peer: String, ip: String)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -130,6 +132,24 @@ where
         let _ = sink.send(text(&refuse(codes::NOT_ALLOWED, "this relay URL carries no key it knows"))).await;
         return log!("bridge.refused", id = id, peer = peer, reason = "not_allowed");
     };
+    let limits = &relay.limits;
+    if limits.blocked.has(&id) {
+        let _ = sink.send(text(&refuse(codes::NOT_ALLOWED, "this server is blocked on this relay"))).await;
+        return log!("bridge.refused", id = id, peer = peer, reason = "blocked");
+    }
+    // Named keys are ours, so only the public share is metered.
+    if label == "public" && !(limits.attach_ip.take(&ip) && limits.attach_server.take(&id)) {
+        let _ = sink.send(text(&refuse(codes::RATE_LIMITED, "attaching too often; trying again shortly"))).await;
+        return log!("bridge.refused", id = id, peer = peer, reason = "rate_limited");
+    }
+    if relay.registry.counts().0 >= limits::BRIDGES {
+        let _ = sink.send(text(&refuse(codes::FULL, "this relay is full"))).await;
+        return log!("bridge.refused", id = id, peer = peer, reason = "full");
+    }
+    let Some(_per_ip) = limits.bridges_per_ip.hold(&ip) else {
+        let _ = sink.send(text(&refuse(codes::RATE_LIMITED, "too many servers from this address"))).await;
+        return log!("bridge.refused", id = id, peer = peer, reason = "too_many_bridges_ip");
+    };
 
     let (control_tx, mut control_rx) = mpsc::unbounded_channel::<Control>();
     let (data_tx, mut data_rx) = mpsc::channel::<Ordered>(64);
@@ -142,6 +162,7 @@ where
         streams: Streams::default(),
         next_conn: AtomicU32::new(1),
         stop: stop_tx,
+        throttle: limits::Throttle::default(),
     });
     // Queued before the bridge is findable: a visitor held for this server
     // wakes on the insert and its `open` must not reach the server first.
@@ -159,6 +180,7 @@ where
 
     // Its own task, so a server slow to read never stops this one reading.
     let (wrote_tx, mut wrote_rx) = tokio::sync::oneshot::channel::<String>();
+    let paced = bridge.clone();
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(dray_relay::HEARTBEAT);
         ping.tick().await;
@@ -167,7 +189,10 @@ where
                 biased;
                 Some(c) = control_rx.recv() => text(&c),
                 Some(o) = data_rx.recv() => match o {
-                    Ordered::Data(conn, bytes) => Message::Binary(dray_relay::encode_data(conn, &bytes).into()),
+                    Ordered::Data(conn, bytes) => {
+                        paced.throttle.spend(bytes.len()).await;
+                        Message::Binary(dray_relay::encode_data(conn, &bytes).into())
+                    }
                     Ordered::End(conn) => text(&Control::End { conn }),
                 },
                 _ = ping.tick() => Message::Ping(Default::default()),
@@ -188,6 +213,7 @@ where
                 heard = tokio::time::Instant::now();
                 match msg {
                     Some(Ok(Message::Binary(frame))) => {
+                        bridge.throttle.spend(frame.len()).await;
                         let Some((conn, payload)) = dray_relay::decode_data(&frame) else { continue };
                         if !bridge.streams.data(conn, payload) {
                             let _ = control_tx.send(Control::Reset { conn, reason: "window exceeded".into() });
@@ -197,7 +223,7 @@ where
                         Ok(Control::Window { conn, bytes }) => bridge.streams.window(conn, bytes),
                         Ok(Control::End { conn }) => bridge.streams.end(conn),
                         Ok(Control::Reset { conn, .. }) => bridge.streams.reset(conn),
-                        Ok(Control::Certify { csr }) => certify(&relay, &id, csr, control_tx.clone()),
+                        Ok(Control::Certify { csr }) => certify(&relay, &id, &ip, csr, control_tx.clone()),
                         _ => {}
                     },
                     Some(Ok(Message::Close(frame))) => break format!("closed by server: {}", frame.map(|f| f.to_string()).unwrap_or_default()),
@@ -223,11 +249,11 @@ where
     log!("bridge.drop", id = id, session = session, reason = reason, after_s = started.elapsed().as_secs(), streams = streams);
 }
 
-fn certify(relay: &Arc<Relay>, id: &str, csr: String, reply: mpsc::UnboundedSender<Control>) {
-    let (relay, id) = (relay.clone(), id.to_string());
+fn certify(relay: &Arc<Relay>, id: &str, ip: &str, csr: String, reply: mpsc::UnboundedSender<Control>) {
+    let (relay, id, ip) = (relay.clone(), id.to_string(), ip.to_string());
     tokio::spawn(async move {
         let hostname = format!("{id}.{}", relay.zone);
-        let answer = match relay.issuing.issue(&id, &hostname, &csr).await {
+        let answer = match relay.issuing.issue(&id, &ip, &hostname, &csr).await {
             Ok(chain) => Control::Certificate { chain },
             Err(reason) => Control::CertificateError { reason },
         };

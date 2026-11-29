@@ -227,12 +227,14 @@ reached a Host-echoing server as `localhost:<port>` 0.5s after attach.
 ## Stage 9: a relay of our own (#1669)
 
 **opentunnel kept dropping phones for reasons outside Dray**, so Remote access
-can go through [apps/relay](../relay/README.md) instead, a blind relay on the
+goes through [apps/relay](../relay/README.md) instead, a blind relay on the
 same model: TLS ends in `dray-serve` ([relay.rs](src-tauri/src/relay.rs)), the
-relay routes raw bytes by SNI and never holds a token or a key. It is opt-in
-while opentunnel stays the default: `DRAY_RELAY`, or the URL as the first line
-of `<home>/relay-url`, read on each start of Remote access. Share links stay
-on opentunnel for now.
+relay routes raw bytes by SNI and never holds a token or a key. Every server
+uses `relay.drayhq.com`; `DRAY_RELAY`, or a URL as the first line of
+`<home>/relay-url`, names another, and the word `opentunnel` there goes back,
+read on each start of Remote access. No automatic fallback: opentunnel is a
+different address, which no paired phone knows. Share links stay on
+opentunnel.
 
 - **The address is one name on 443**, `wss://<id>.relay.drayhq.com`, the id a
   hash of the server's own key. The relay runs on a VPS and orders each

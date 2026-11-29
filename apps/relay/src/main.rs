@@ -3,6 +3,7 @@
 
 mod bridge;
 mod issuer;
+mod limits;
 mod log;
 mod own;
 mod plain;
@@ -25,6 +26,7 @@ pub struct Relay {
     pub public_port: u16,
     pub instance: String,
     pub keys: Keys,
+    pub limits: Arc<limits::Limits>,
     pub registry: bridge::Registry,
     pub issuing: Issuing,
     pub own: visitor::Own,
@@ -32,22 +34,23 @@ pub struct Relay {
     pub draining: std::sync::atomic::AtomicBool,
 }
 
-/// Who may attach, as `RELAY_KEYS=name:key,name:key`: a key per contributor,
-/// so one can be revoked alone. Logs name the person, never the key.
+/// Named keys, as `RELAY_KEYS=name:key,name:key`, so a contributor's server
+/// is named in the logs; never the key. Anyone may attach without one, bar a
+/// relay closed with `RELAY_CLOSED=1`, which takes named keys alone.
 pub struct Keys {
     keys: Vec<(String, String)>,
-    open: bool,
+    closed: bool,
 }
 
 impl Keys {
-    fn parse(raw: &str, open: bool) -> Self {
+    fn parse(raw: &str, closed: bool) -> Self {
         let keys = raw
             .split(',')
             .filter_map(|pair| pair.trim().split_once(':'))
             .filter(|(_, k)| k.len() >= 16)
             .map(|(n, k)| (n.to_string(), k.to_string()))
             .collect();
-        Self { keys, open }
+        Self { keys, closed }
     }
 
     pub fn label(&self, given: Option<&str>) -> Option<String> {
@@ -58,7 +61,7 @@ impl Keys {
                 }
             }
         }
-        self.open.then(|| "open".to_string())
+        (!self.closed).then(|| "public".to_string())
     }
 }
 
@@ -113,7 +116,9 @@ async fn main() {
         fail(&format!("{}: {e}", state.display()));
     }
     let instance = env("RELAY_INSTANCE").unwrap_or_else(|| dray_relay::encode_key(&bridge::random::<6>()));
-    let keys = Keys::parse(&env("RELAY_KEYS").unwrap_or_default(), env("RELAY_OPEN").as_deref() == Some("1"));
+    let keys = Keys::parse(&env("RELAY_KEYS").unwrap_or_default(), env("RELAY_CLOSED").as_deref() == Some("1"));
+    let limits = Arc::new(limits::Limits::default());
+    tokio::spawn(limits.clone().keep(state.join("blocked")));
 
     let challenges = Challenges::default();
     let issuer = if let Some(dir) = env("RELAY_DEV_CA") {
@@ -128,6 +133,7 @@ async fn main() {
         public_port,
         instance,
         keys,
+        limits,
         registry: bridge::Registry::default(),
         issuing: Issuing::new(issuer),
         own: Default::default(),
@@ -144,7 +150,7 @@ async fn main() {
         public_port = relay.public_port,
         state = state.display(),
         keys = relay.keys.keys.len(),
-        open = relay.keys.open,
+        closed = relay.keys.closed,
     );
     tokio::spawn(visitor::listen(relay.clone(), https));
     tokio::spawn(plain::listen(relay.clone(), http, challenges));
@@ -178,11 +184,13 @@ mod tests {
 
     #[test]
     fn keys_name_their_holder_and_nobody_else() {
-        let keys = Keys::parse("yogesh:aaaaaaaaaaaaaaaa, alice:bbbbbbbbbbbbbbbb,short:abc", false);
+        let keys = Keys::parse("yogesh:aaaaaaaaaaaaaaaa, alice:bbbbbbbbbbbbbbbb,short:abc", true);
         assert_eq!(keys.label(Some("aaaaaaaaaaaaaaaa")).as_deref(), Some("yogesh"));
         assert_eq!(keys.label(Some("bbbbbbbbbbbbbbbb")).as_deref(), Some("alice"));
         assert_eq!(keys.label(Some("abc")), None, "a short key is never taken");
         assert_eq!(keys.label(None), None);
-        assert_eq!(Keys::parse("", true).label(None).as_deref(), Some("open"));
+        let open = Keys::parse("yogesh:aaaaaaaaaaaaaaaa", false);
+        assert_eq!(open.label(None).as_deref(), Some("public"));
+        assert_eq!(open.label(Some("aaaaaaaaaaaaaaaa")).as_deref(), Some("yogesh"));
     }
 }

@@ -610,8 +610,8 @@ const stripes = (ink: string) => `repeating-linear-gradient(90deg, ${ink} 0 1.5p
 
 /// For a reader with nothing to reconnect: how long the link takes to come
 /// back once the network returns, opentunnel against the relay, the short
-/// blue bar the news. The times are #1669's silent-drop test, one run each on
-/// one box: 11.8s and 4.0s, shown as about 12 and 4.
+/// blue bar the news. The times are #1669's silent-drop test on the deployed
+/// relay, the mean of every run: 19.1s and 1.9s, shown as about 20 and 2.
 function RelayComeback() {
   const { light, card, dim, ink, line } = relayInk();
   const bar = (label: string, seconds: number, now: boolean) => (
@@ -621,7 +621,7 @@ function RelayComeback() {
         <div
           className="absolute inset-y-0 left-0"
           style={{
-            width: `${(seconds / 12) * 100}%`,
+            width: `${(seconds / 20) * 100}%`,
             background: `${stripes(now ? "#0000001F" : "#0000000F")}, ${now ? BLUE : line}`,
           }}
         />
@@ -635,10 +635,10 @@ function RelayComeback() {
         <span className={cn(MONO, "text-[11px] leading-[14px]", ink)}>Back online after a network drop</span>
       </div>
       <div className={cn("flex flex-col gap-3 px-3 pt-4 pb-3", card)}>
-        {bar("Before", 12, false)}
-        {bar("Now", 4, true)}
+        {bar("Before", 20, false)}
+        {bar("Now", 2, true)}
         <div className="ml-14 mr-11 flex justify-between">
-          {["0s", "4s", "8s", "12s"].map((t) => (
+          {["0s", "5s", "10s", "15s", "20s"].map((t) => (
             <span key={t} className={cn(MONO, "text-[8px] leading-[10px]", dim)}>
               {t}
             </span>

@@ -6,8 +6,9 @@
 #   sudo ./install.sh relay.drayhq.com
 #
 # Needs /etc/dray-relay/zerossl.env (ZEROSSL_EAB_KID, ZEROSSL_EAB_HMAC_KEY).
-# Writes /etc/dray-relay/relay.env on first install, with RELAY_ZONE and one
-# key per person in RELAY_KEYS (`name:key,…`, add more by hand); a later run
+# Writes /etc/dray-relay/relay.env on first install, with RELAY_ZONE and a
+# named key in RELAY_KEYS (`name:key,…`, add more by hand) so a contributor's
+# server is named in the logs; anyone may attach without one. A later run
 # leaves it alone. Opens no port: 80 and 443 must already be allowed.
 set -euo pipefail
 zone=${1:?usage: install.sh <zone, e.g. relay.drayhq.com>}

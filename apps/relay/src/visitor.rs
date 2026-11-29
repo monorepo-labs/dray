@@ -16,7 +16,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
 
-use crate::{bridge, bridge::MAX_STREAMS, log, sni, Relay};
+use crate::{bridge, bridge::MAX_STREAMS, limits, log, sni, Relay};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most an HTTP request head to the relay's own name may hold.
@@ -35,28 +35,56 @@ pub async fn listen(relay: Arc<Relay>, listener: TcpListener) {
                 continue;
             }
         };
+        let ip = limits::ip_key(peer);
+        // Dropped without a word or a log line: either would cost more than
+        // the connection did.
+        if relay.limits.blocked.has(&ip) {
+            continue;
+        }
+        let Ok(slot) = relay.limits.connections.clone().try_acquire_owned() else { continue };
         let _ = stream.set_nodelay(true);
-        tokio::spawn(arrive(relay.clone(), stream, peer.to_string()));
+        let relay = relay.clone();
+        tokio::spawn(async move {
+            arrive(relay, stream, peer.to_string(), ip).await;
+            drop(slot);
+        });
     }
 }
 
-async fn arrive(relay: Arc<Relay>, mut stream: TcpStream, peer: String) {
+async fn arrive(relay: Arc<Relay>, mut stream: TcpStream, peer: String, ip: String) {
     let started = Instant::now();
+    let Some(pending) = relay.limits.pending.hold(&ip) else {
+        return log!("visitor.refused", peer = peer, reason = "too_many_pending");
+    };
     let (hello, sni) = match tokio::time::timeout(HELLO_TIMEOUT, sni::read_hello(&mut stream)).await {
         Ok(Ok(read)) => read,
         Ok(Err(reason)) => return log!("visitor.refused", peer = peer, reason = reason),
         Err(_) => return log!("visitor.refused", peer = peer, reason = "hello_timeout"),
     };
+    drop(pending);
     let io = Prefixed { head: hello, at: 0, inner: stream };
     if sni == relay.zone {
-        return own(relay, io, peer).await;
+        return own(relay, io, peer, ip).await;
     }
     let Some(id) = dray_relay::server_of(&sni, &relay.zone) else {
         return log!("visitor.refused", peer = peer, sni = sni, reason = "not_a_server_address");
     };
+    let limits = &relay.limits;
+    if limits.blocked.has(id) {
+        return log!("visitor.refused", id = id, peer = peer, reason = "blocked");
+    }
+    if !limits.stream_ip.take(&ip) {
+        return log!("visitor.refused", id = id, peer = peer, reason = "rate_limited_ip");
+    }
+    let Some(_per_ip) = limits.streams_per_ip.hold(&ip) else {
+        return log!("visitor.refused", id = id, peer = peer, reason = "too_many_streams_ip");
+    };
     let Some(bridge) = relay.registry.wait_for(id, dray_relay::HOLD).await else {
         return log!("visitor.miss", id = id, peer = peer, waited_ms = started.elapsed().as_millis());
     };
+    if !limits.stream_server.take(id) {
+        return log!("visitor.refused", id = id, peer = peer, reason = "rate_limited_server");
+    }
     if bridge.streams.len() >= MAX_STREAMS {
         return log!("visitor.refused", id = id, peer = peer, reason = "too_many_streams");
     }
@@ -74,7 +102,7 @@ async fn arrive(relay: Arc<Relay>, mut stream: TcpStream, peer: String) {
 
 /// The relay's own name: TLS ends here, then `/healthz`, `/status`, or a
 /// server's bridge.
-async fn own(relay: Arc<Relay>, io: Prefixed<TcpStream>, peer: String) {
+async fn own(relay: Arc<Relay>, io: Prefixed<TcpStream>, peer: String, ip: String) {
     let acceptor = relay.own.read().unwrap_or_else(|e| e.into_inner()).clone();
     let Some(acceptor) = acceptor else {
         return log!("own.refused", peer = peer, reason = "no certificate yet");
@@ -116,7 +144,7 @@ async fn own(relay: Arc<Relay>, io: Prefixed<TcpStream>, peer: String) {
     };
     let replayed = Prefixed { head, at: 0, inner: tls };
     match tokio_tungstenite::accept_hdr_async(replayed, callback).await {
-        Ok(ws) => bridge::serve(relay, ws, key, peer).await,
+        Ok(ws) => bridge::serve(relay, ws, key, peer, ip).await,
         Err(e) => log!("bridge.handshake_failed", peer = peer, reason = e),
     }
 }

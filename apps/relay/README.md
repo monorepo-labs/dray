@@ -1,9 +1,9 @@
 # Dray relay
 
-Remote access for Dray servers without opentunnel (#1669). A phone or another
-Mac reaches a `dray-serve` at a stable address, through one small service of
-ours, which sees nothing but ciphertext. It runs on a VPS, at
-`relay.drayhq.com`.
+Remote access for every Dray server, in place of opentunnel (#1669). A phone
+or another Mac reaches a `dray-serve` at a stable address, through one small
+service of ours, which sees nothing but ciphertext. It runs on a VPS, at
+`relay.drayhq.com`, and every server uses it unless told otherwise.
 
 ## How it works
 
@@ -77,10 +77,51 @@ host of a domain has over it, and opentunnel's operator over theirs. Issuance
 is public in CT logs. A CAA record on `relay.drayhq.com` naming the relay's
 two ACME accounts (`accounturi=`) would keep anyone else from issuing.
 
-Only contributors may attach: the relay URL carries a key from `RELAY_KEYS`,
-one per person so one can be revoked alone. Logs name the person, never the
-key. A server whose key is refused (`not_allowed`) stops its bridge and says
-so on the This Mac row; Remote access tries again once a minute.
+Any Dray server may attach, which is what [Limits](#limits) are for. A relay
+URL may still carry a named key from `RELAY_KEYS` (`?key=…`), so a
+contributor's server is named in the logs rather than `public`, and is not
+metered on attach; logs never print the key. `RELAY_CLOSED=1` takes named keys
+alone, the way back to a contributors-only relay. A server refused for good
+(`not_allowed`: closed relay, blocklist) stops its bridge and says so on the
+This Mac row; Remote access tries again once a minute.
+
+Anyone can now serve a page at `<id>.relay.drayhq.com` with a valid
+certificate, as on any tunnel service. Nothing on drayhq.com is at risk from
+that: its cookies are host-only, so a page under the relay never sees them.
+Abuse is answered with the blocklist below, and `relay.drayhq.com` on the
+Public Suffix List would make browsers treat each server as its own site.
+
+## Limits
+
+Sized for the box (2 vCPU, 3.7 GB, 500 Mbps), in
+[limits.rs](src/limits.rs) and [issuer.rs](src/issuer.rs). All in memory, so a
+restart forgives everyone. An IPv6 address counts by its /64.
+
+| What | Limit | Against |
+|---|---|---|
+| Connections on 443, all together | 40,000 | file descriptors (65,536) |
+| Connections from one address still before their ClientHello | 32 (each 10s at most) | slow-handshake floods |
+| Bridges, all together | 15,000 | memory, ~100 KB each |
+| Bridges from one address | 100 | one host filling the relay |
+| Attaches from one address | 60 at once, then 1 a second | reconnect loops, scans for ids |
+| Attaches by one server | 20 at once, then 1 every 3s | a server in a loop |
+| New visitors from one address | 60 at once, then 2 a second | connection floods |
+| Visitors from one address at once | 64 | holding streams open |
+| New visitors to one server | 200 at once, then 10 a second | floods aimed at one server |
+| Visitors on one server at once | 256 | the same |
+| Bytes through one server, both ways | 8 MB/s (64 Mbit/s), 16 MB burst | eight servers taking the whole link |
+| Certificates for one server | 5 a day | a broken server |
+| Certificates for one address | 20 a day | farming certificates with fresh ids |
+| Certificates, all together | 1,200 an hour, 16 at once | the CAs' patience on switch-over day |
+
+A refused attach answers `rate_limited` or `full`, and the server backs off
+and tries again. A refused visitor is closed. Named keys skip the attach
+limits only.
+
+**Blocklist**: one server id or IP address per line in
+`/var/lib/dray-relay/blocked` (`#` for comments), read again within 30s of an
+edit. A blocked address is dropped at accept; a blocked id is refused on
+attach and to visitors.
 
 ## Logs
 
@@ -90,10 +131,11 @@ One logfmt line per event on stdout, kept by journald
 ```
 bridge.attach  id key version peer session replaced
 bridge.drop    id session reason after_s streams     reason: silent 30s, read: …, closed by server, replaced…
-bridge.refused peer reason                           bad_signature, not_allowed, draining, attach_timeout
+bridge.refused peer reason                           bad_signature, not_allowed, blocked, rate_limited, full, draining…
 visitor.close  id conn peer up down after_s held_ms [reason]
 visitor.miss   id peer waited_ms                     no bridge within the 10s hold
-visitor.refused peer reason [sni]
+visitor.refused peer reason [sni]                    rate_limited_ip/_server, too_many_streams…, blocked
+blocked.loaded entries
 cert.issued / cert.failed  id after_ms [reason]     a server's certificate
 acme.issued / acme.failed  ca name [reason]         per CA tried
 cert.own_issued / own.installed                     the relay's own
@@ -107,27 +149,30 @@ why, next try), network changes and probes, certificates.
 `https://relay.drayhq.com/healthz` answers `ok`; `/status` counts bridges and
 streams, naming nobody.
 
-## Turning it on for a server
+## Choosing a relay
 
-While opentunnel stays the default, a server uses the relay when either names
-one:
+Every server uses `wss://relay.drayhq.com/`. Another relay, a test one or this
+one with a named key, is named by either:
 
-- `DRAY_RELAY=wss://relay.drayhq.com/?key=<your key>` in its environment, or
+- `DRAY_RELAY=wss://…` in the server's environment, or
 - the same URL as the first line of `<DRAY_HOME>/relay-url` — `~/.dray/relay-url`
   for a release, which is the way for a Mac, whose launchd server gets no
   environment of yours.
 
+The word `opentunnel` in either goes back to opentunnel, by hand. Nothing
+falls back to it on its own: it is a different address, which no paired phone
+knows, so a fallback would only trade "reconnecting" for "can't reach".
 Then Remote access off and on (`dray server tunnel off && dray server tunnel
-on`), or restart the server. The address changes, so pair the phone again.
-Deleting the file and toggling again goes back to opentunnel. Deleting
-`<DRAY_HOME>/relay/` gives the server a new id, and a new address.
+on`), or restart the server. Deleting `<DRAY_HOME>/relay/` gives the server a
+new id, and a new address. Public links (`dray share`) stay on opentunnel.
 
 ## Switching everyone over
 
 The release that makes the relay the default changes every server's address,
 so it tells readers to pair again with a full-window highlight. Its entry for
-CHANGELOG.md, under that release's `### New`, ready to paste (it stays out of
-the file until then, since the site publishes whatever is there):
+CHANGELOG.md, under that release's `### New`, ready to paste in the release
+commit (a section lands only there, since the site publishes whatever the file
+holds the moment it merges):
 
 ```markdown
 - **Reconnect your phone and other Macs. Remote access is now more reliable and faster.**
@@ -143,12 +188,12 @@ word is read. Anyone else, with nothing to reconnect, gets a plain card titled
 "Remote access is now more reliable and faster", its own picture, and no
 action. The app reads that off its own server's switch as the page opens
 (`settle` in apps/desktop/src/lib/changelog.ts). The pictures are drawn in
-[whatsNewIllustrations.tsx](../desktop/src/demo/whatsNewIllustrations.tsx);
-copy them from `apps/desktop/demo/whats-new/` to `apps/web/public/changelog/`:
-`relay-link-white.png` as `relay-reconnect.png`, and `relay-comeback-white.png`
-as `relay-faster.png`. The off card's times are the silent-drop test from the
-PR, 11.8s and 4.0s rounded; measure again on the deployed relay before the
-release and redraw if they moved.
+[whatsNewIllustrations.tsx](../desktop/src/demo/whatsNewIllustrations.tsx) and
+already sit in `apps/web/public/changelog/` as `relay-reconnect.png` and
+`relay-faster.png`, copies of `relay-link-white.png` and
+`relay-comeback-white.png` from `apps/desktop/demo/whats-new/`. The off card's times are the silent-drop test on the
+deployed relay, the mean of every run: 19.1s for opentunnel and 1.9s for the
+relay, shown as about 20 and 2.
 
 ## Deploy
 
@@ -189,7 +234,7 @@ wire changes.
 Test-only settings: `RELAY_DEV_CA` (a local CA in place of ACME),
 `HTTPS_PORT`/`HTTP_PORT`, `RELAY_PUBLIC_PORT`, `RELAY_STATE_DIR`,
 `RELAY_INSTANCE`, `ACME_ZEROSSL_DIRECTORY`, `ACME_LETSENCRYPT_DIRECTORY`,
-`ACME_ROOT_CERT`, `RELAY_NO_LETSENCRYPT=1`, `RELAY_OPEN=1`. `ACME_EMAIL` sets
+`ACME_ROOT_CERT`, `RELAY_NO_LETSENCRYPT=1`, `RELAY_CLOSED=1`. `ACME_EMAIL` sets
 the accounts' contact.
 
 ## Testing
