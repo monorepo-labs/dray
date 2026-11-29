@@ -34,6 +34,29 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.36.7 · 2026-11-29 · notify
+
+### New
+
+- **Reconnect your phone and other Macs. Remote access is now more reliable and faster.**
+  Each server has a new address. Scan its pairing code again on your phone,
+  and add it again on your other Macs.
+  ![](changelog/relay-reconnect.png)
+  <!-- highlight: desktop · required if remote-access · otherwise: Remote access is now more reliable and faster · otherwise image: changelog/relay-faster.png · action: Open Servers settings → settings/servers -->
+
+### Improved
+
+- A bot's chat compacts itself once it has sat idle with a long
+  context, so your next message doesn't re-read it all at full cost.
+  `/compact` now works on Codex and pi too.
+- A routine with a `--check` can run as often as every minute.
+- A task that is only waiting on you no longer wakes its bot to say so.
+
+### Fixed
+
+- Your phone no longer gets pushes while you're using your computer, in
+  any app, and each phone gets one push, not several.
+
 ## 0.36.6 · 2026-11-28
 
 ### New
