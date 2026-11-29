@@ -7,14 +7,14 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use dray_relay::{codes, Control, Ordered, Outbound, Streams};
+use dray_relay::{codes, Control, Opened, Ordered, Outbound, Streams};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch, Notify};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use crate::{limits, log, Relay};
+use crate::{guard::Activity, limits, log, Relay};
 
 /// The most visitors one server carries at once.
 pub const MAX_STREAMS: usize = 256;
@@ -28,12 +28,54 @@ pub struct Bridge {
     stop: watch::Sender<Option<String>>,
     /// Both directions' bytes, against [`limits::BYTES_PER_SEC`].
     throttle: limits::Throttle,
+    /// Each open visitor's activity, by stream, for [`Bridge::evict_unproven`].
+    visitors: Mutex<HashMap<u32, Arc<Activity>>>,
 }
 
 impl Bridge {
     /// A fresh stream id on this bridge; ids are per bridge, so a reconnect starts again.
     pub fn next_conn(&self) -> u32 {
         self.next_conn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn visitors(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Arc<Activity>>> {
+        self.visitors.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Opens stream `conn` for a visitor whose deadlines `act` keeps.
+    pub fn open_visitor(&self, conn: u32, act: Arc<Activity>) -> Opened {
+        self.visitors().insert(conn, act);
+        self.streams.open(conn)
+    }
+
+    /// Forgets stream `conn`, however it ended, and resets it on the server
+    /// where the relay was the one to end it.
+    pub fn close_visitor(&self, conn: u32, cut: Option<&str>) {
+        self.visitors().remove(&conn);
+        if let Some(reason) = cut {
+            self.streams.reset(conn);
+            let _ = self.out.control.send(Control::Reset { conn, reason: reason.into() });
+        }
+    }
+
+    /// Ends the youngest stream not yet proven, freeing its slot at once, for
+    /// a proven visitor arriving with the server full; `false` where every
+    /// stream is proven. The youngest, since an older one is likelier a phone
+    /// about to prove itself, and a flood's streams are always the newest.
+    pub fn evict_unproven(&self) -> bool {
+        let mut visitors = self.visitors();
+        let victim = visitors
+            .iter()
+            .filter(|(_, act)| !act.proven.load(Ordering::Relaxed))
+            .max_by_key(|(_, act)| act.opened())
+            .map(|(conn, _)| *conn);
+        let Some((conn, act)) = victim.and_then(|conn| visitors.remove(&conn).map(|act| (conn, act))) else {
+            return false;
+        };
+        drop(visitors);
+        act.evict();
+        self.streams.reset(conn);
+        true
     }
 }
 
@@ -165,6 +207,7 @@ where
         next_conn: AtomicU32::new(1),
         stop: stop_tx,
         throttle: limits::Throttle::default(),
+        visitors: Mutex::default(),
     });
     // Queued before the bridge is findable: a visitor held for this server
     // wakes on the insert and its `open` must not reach the server first.
@@ -273,4 +316,50 @@ pub fn random<const N: usize>() -> [u8; N] {
     let mut out = [0u8; N];
     ring::rand::SystemRandom::new().fill(&mut out).expect("system randomness");
     out
+}
+
+#[cfg(test)]
+impl Bridge {
+    /// A bridge with nothing behind it: its frames go to the receivers returned.
+    pub fn for_test() -> (Arc<Self>, mpsc::UnboundedReceiver<Control>, mpsc::Receiver<Ordered>) {
+        let (control, controls) = mpsc::unbounded_channel();
+        let (data, datas) = mpsc::channel(64);
+        let bridge = Arc::new(Self {
+            session: 0,
+            id: "test".into(),
+            out: Outbound { control, data },
+            streams: Streams::default(),
+            next_conn: AtomicU32::new(1),
+            stop: watch::channel(None).0,
+            throttle: limits::Throttle::default(),
+            visitors: Mutex::default(),
+        });
+        (bridge, controls, datas)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_server_gives_its_youngest_unproven_slot_away() {
+        let (bridge, _controls, _datas) = Bridge::for_test();
+        let mut acts = Vec::new();
+        let mut opened = Vec::new();
+        for conn in 1..=3u32 {
+            let act = Activity::new();
+            opened.push(bridge.open_visitor(conn, act.clone()));
+            acts.push(act);
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        }
+        acts[2].proven.store(true, Ordering::Relaxed);
+        assert!(bridge.evict_unproven());
+        assert_eq!(bridge.streams.len(), 2, "the slot is free at once");
+        assert!(!bridge.visitors().contains_key(&2), "the youngest unproven went, not the proven 3");
+        assert!(bridge.evict_unproven());
+        assert!(!bridge.visitors().contains_key(&1));
+        assert!(!bridge.evict_unproven(), "a proven stream is never given away");
+        assert_eq!(bridge.streams.len(), 1);
+    }
 }

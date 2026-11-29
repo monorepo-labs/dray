@@ -2,6 +2,7 @@
 //! README.md for the design and what a deploy needs.
 
 mod bridge;
+mod guard;
 mod issuer;
 mod limits;
 mod log;

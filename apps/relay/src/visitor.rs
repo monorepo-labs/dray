@@ -9,7 +9,7 @@ use std::sync::{Arc, RwLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use dray_relay::Control;
+use dray_relay::{Control, Opened};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
@@ -17,7 +17,9 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
-use crate::{bridge, bridge::MAX_STREAMS, limits, log, sni, Relay};
+use crate::bridge::{Bridge, MAX_STREAMS};
+use crate::guard::{self, Activity, Cut, Watched};
+use crate::{bridge, limits, log, sni, Relay};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most an HTTP request head to the relay's own name may hold.
@@ -87,22 +89,48 @@ async fn arrive(relay: Arc<Relay>, mut stream: TcpStream, peer: String, ip: Stri
     let Some(bridge) = relay.registry.wait_for(id, dray_relay::HOLD).await else {
         return log!("visitor.miss", id = id, peer = peer, waited_ms = started.elapsed().as_millis());
     };
-    if !limits.stream_server.take(id) {
+    // The server's own phones and Macs, which a flood from fresh addresses
+    // must not lock out: see `limits::Proven`.
+    let known = limits.proven.has(id, &ip);
+    if !known && !limits.stream_server.take(id) {
         return log!("visitor.refused", id = id, peer = peer, reason = "rate_limited_server");
     }
-    if bridge.streams.len() >= MAX_STREAMS {
+    if bridge.streams.len() >= MAX_STREAMS && !(known && bridge.evict_unproven()) {
         return log!("visitor.refused", id = id, peer = peer, reason = "too_many_streams");
     }
     let conn = bridge.next_conn();
-    let opened = bridge.streams.open(conn);
+    let act = Activity::new();
+    let opened = bridge.open_visitor(conn, act.clone());
     let _ = bridge.out.control.send(Control::Open { conn, peer: peer.clone(), sni: sni.clone() });
     let held_ms = started.elapsed().as_millis();
-    let ended = bridge.streams.pump(opened, io, bridge.out.clone()).await;
+    let ended = carry(&bridge, conn, opened, io, &act, || limits.proven.remember(id, &ip)).await;
     let after_s = started.elapsed().as_secs();
+    let proven = act.proven.load(std::sync::atomic::Ordering::Relaxed);
     match ended {
-        Ok((up, down)) => log!("visitor.close", id = id, conn = conn, peer = peer, up = up, down = down, after_s = after_s, held_ms = held_ms),
-        Err(e) => log!("visitor.close", id = id, conn = conn, peer = peer, after_s = after_s, held_ms = held_ms, reason = format!("{e:?}")),
+        Ok((up, down)) => log!("visitor.close", id = id, conn = conn, peer = peer, up = up, down = down, after_s = after_s, held_ms = held_ms, known = known, proven = proven),
+        Err(reason) => log!("visitor.close", id = id, conn = conn, peer = peer, after_s = after_s, held_ms = held_ms, known = known, proven = proven, reason = reason),
     }
+}
+
+/// Carries a routed visitor's bytes over its bridge until either side ends
+/// it or it misses one of [`guard`]'s deadlines, which resets it on the server.
+async fn carry<S>(bridge: &Bridge, conn: u32, opened: Opened, io: S, act: &Arc<Activity>, proven: impl FnOnce()) -> Result<(u64, u64), String>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin,
+{
+    let io = Watched::new(io, act.clone());
+    // The pump is dropped on a cut, socket and all: a visitor that reads
+    // nothing can leave it parked in a write no reset would wake.
+    let (mut ended, mut cut) = tokio::select! {
+        ended = bridge.streams.pump(opened, io, bridge.out.clone()) => (ended.map_err(|e| format!("{e:?}")), None),
+        cut = guard::watch(act, proven) => (Err(cut.reason().to_string()), Some(cut)),
+    };
+    if cut.is_none() && act.evicted() {
+        cut = Some(Cut::Evicted);
+        ended = Err(Cut::Evicted.reason().into());
+    }
+    bridge.close_visitor(conn, cut.map(Cut::reason));
+    ended
 }
 
 /// The relay's own name: TLS ends here, then `/healthz`, `/status`, or a
@@ -205,5 +233,72 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dray_relay::Ordered;
+
+    /// The hole this closes: a server ends its side, the pump half-closes the
+    /// visitor and waits for its FIN, and a visitor that never sends one held
+    /// the slot for good.
+    #[tokio::test(start_paused = true)]
+    async fn a_visitor_ignoring_its_servers_close_gives_its_slot_back() {
+        let (bridge, mut controls, mut datas) = Bridge::for_test();
+        let act = Activity::new();
+        let opened = bridge.open_visitor(7, act.clone());
+        let (near, mut visitor) = tokio::io::duplex(4096);
+        // A TLS 1.3 client's Finished, then nothing ever again.
+        visitor.write_all(&[23, 3, 3, 0, 2, 0, 0]).await.unwrap();
+        let carrying = tokio::spawn({
+            let bridge = bridge.clone();
+            async move { carry(&bridge, 7, opened, near, &act, || {}).await }
+        });
+        assert!(matches!(datas.recv().await, Some(Ordered::Data(7, _))));
+        bridge.streams.end(7);
+        let closed = tokio::time::Instant::now();
+        let ended = carrying.await.unwrap();
+        assert_eq!(ended, Err("linger_timeout".into()));
+        assert_eq!(closed.elapsed(), guard::LINGER);
+        assert!(bridge.streams.is_empty(), "the slot is free");
+        assert!(matches!(controls.try_recv(), Ok(Control::Reset { conn: 7, .. })), "the server is told");
+        let mut rest = Vec::new();
+        assert_eq!(visitor.read_to_end(&mut rest).await.unwrap(), 0, "the visitor's socket is closed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_evicted_visitor_is_cut_and_its_server_told() {
+        let (bridge, mut controls, _datas) = Bridge::for_test();
+        let act = Activity::new();
+        let opened = bridge.open_visitor(3, act.clone());
+        let (near, _visitor) = tokio::io::duplex(4096);
+        let carrying = tokio::spawn({
+            let bridge = bridge.clone();
+            async move { carry(&bridge, 3, opened, near, &act, || {}).await }
+        });
+        tokio::task::yield_now().await;
+        assert!(bridge.evict_unproven());
+        assert_eq!(carrying.await.unwrap(), Err("evicted".into()));
+        assert!(matches!(controls.try_recv(), Ok(Control::Reset { conn: 3, .. })));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_both_sides_close_ends_with_its_counts() {
+        let (bridge, _controls, mut datas) = Bridge::for_test();
+        let act = Activity::new();
+        let opened = bridge.open_visitor(5, act.clone());
+        let (near, mut visitor) = tokio::io::duplex(4096);
+        visitor.write_all(&[23, 3, 3, 0, 1, 9]).await.unwrap();
+        visitor.shutdown().await.unwrap();
+        let carrying = tokio::spawn({
+            let bridge = bridge.clone();
+            async move { carry(&bridge, 5, opened, near, &act, || {}).await }
+        });
+        assert!(matches!(datas.recv().await, Some(Ordered::Data(5, _))));
+        assert!(matches!(datas.recv().await, Some(Ordered::End(5))));
+        bridge.streams.end(5);
+        assert_eq!(carrying.await.unwrap(), Ok((6, 0)));
     }
 }
