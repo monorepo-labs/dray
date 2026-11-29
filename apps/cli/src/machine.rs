@@ -14,7 +14,7 @@ pub enum MachineCommand {
 dray machine add vps ssh -p 2222 root@203.0.113.7
 dray machine add vps my-ssh-alias
 cat serve-token | dray machine add vps ws://127.0.0.1:7317
-dray machine add --token-file token mac wss://….opentunnel.xyz")]
+dray machine add --token-file token mac wss://….relay.drayhq.com")]
     Add(Add),
     /// List the machines this one reaches and whether each answers.
     Ls(ServerLs),

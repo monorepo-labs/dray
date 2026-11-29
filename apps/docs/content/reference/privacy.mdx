@@ -156,7 +156,8 @@ Besides analytics, Dray connects to the network for:
 - **iPhone alerts,** only while an iPhone has asked this server for them: each alert goes through drayhq.com to Apple, as [above](#the-iphone-and-ipad-app).
 - **Downloads you trigger or need:** the Chromium framework for Dray's browser (from Spotify's CEF build server), dictation models (from Hugging Face).
 - **GitHub and Linear,** when you use pull requests or issues, through `gh` or your Linear key.
-- **OpenTunnel,** only while [Remote access](/reference/remote-access#remote-access) is on or a [public link](/reference/remote-access#share-a-dev-server) is live.
+- **Dray's relay** (`relay.drayhq.com`), only while [Remote access](/reference/remote-access#remote-access) is on. It passes your encrypted connections through without being able to read them, and gets your server's certificate from ZeroSSL or Let's Encrypt, which publish its address in public certificate logs.
+- **OpenTunnel,** only while a [public link](/reference/remote-access#share-a-dev-server) is live.
 
 Dictation runs on your Mac. Your voice never leaves it, except when your iPhone sends a recording to your own Mac to be turned into text (see [The iPhone and iPad app](#the-iphone-and-ipad-app)).
 

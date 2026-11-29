@@ -36,7 +36,8 @@ The folder is readable by your user alone, and Dray does not upload it. For what
 | `chromium/` | The headless browser `dray browser` drives where the app's own browser is not open, such as on a Linux server. |
 | `pi-sessions/` | pi's own transcript of each pi session, which is how pi resumes it. |
 | `opencode-rules/` | The instructions Dray gives each OpenCode session, written again each time it starts. |
-| `opentunnel/`, `tunnel-url` | The identity behind your Remote access and share addresses, and the current address. Deleting `opentunnel/` gives you new addresses. |
+| `relay/`, `tunnel-url` | The identity behind your Remote access address, the key its encrypted connections end with, its certificate, and the current address. Deleting `relay/` gives you a new address. |
+| `opentunnel/` | The identity behind your public links' addresses. Deleting it gives you new ones. |
 | `serve-token` | The token other Macs use to reach this one through Remote access (`0600`). |
 | `serve-port`, `serve.lock`, `dray.sock` | The running server's port, its lock, and the socket the `dray` command talks to. |
 | `server.log` | The background server's log, Remote access and public links included. It starts over once it passes 10 MB. See [Troubleshooting](/reference/troubleshooting#logs-and-parse-failures). |

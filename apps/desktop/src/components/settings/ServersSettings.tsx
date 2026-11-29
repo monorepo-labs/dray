@@ -1032,7 +1032,7 @@ function NewAddressField({ onSave }: { onSave: (url: string) => Promise<void> })
         <Input
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          placeholder="wss://…opentunnel.xyz"
+          placeholder="wss://…relay.drayhq.com"
           aria-label="New address"
           spellCheck={false}
           autoCapitalize="off"
@@ -1189,7 +1189,7 @@ function AddServerDialog({
                     setUrl(pasted.url);
                     if (pasted.token) setToken(pasted.token);
                   }}
-                  placeholder="wss://…opentunnel.xyz"
+                  placeholder="wss://…relay.drayhq.com"
                   autoFocus
                   required
                   spellCheck={false}

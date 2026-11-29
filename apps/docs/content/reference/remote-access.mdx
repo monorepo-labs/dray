@@ -90,7 +90,7 @@ Remote access lets another Mac running Dray, or your iPhone, connect to this Mac
     Press **Turn on remote access**. The row says "Starting remote access. The first time takes about 30 seconds."
   </Step>
   <Step title="Copy the address and token">
-    Once it is up, the row shows the address (`wss://….opentunnel.xyz`) and a hidden token. Use **Copy address** and **Copy token**.
+    Once it is up, the row shows the address (`wss://….relay.drayhq.com`) and a hidden token. Use **Copy address** and **Copy token**.
   </Step>
   <Step title="Add it on the other Mac">
     On the other Mac, open Settings → Servers → **Add server** → **Use an address and token instead**, paste both, and press **Add**.
@@ -105,7 +105,7 @@ What to know:
 - **Dray open or closed.** The background server answers, not the app, so other Macs can reach this one while it is awake even with Dray quit. Not while it sleeps.
 - **It stays on.** Dray remembers the setting and turns Remote access back on whenever the server starts. **Stop remote access** turns it off and drops every connected Mac.
 - **The token is the key.** Anyone with the address and the token can use your sessions, run agents and read your code. Share it only with machines you own. The token is kept in `~/.dray/serve-token`. To change it, delete that file and restart the server (Quit → **Quit completely**, then open Dray). Every Mac that used the old token then needs the new one.
-- **The relay cannot read your traffic.** The address is served through OpenTunnel. The encrypted connection ends on your Mac, so the relay passes bytes it cannot read.
+- **The relay cannot read your traffic.** The address is served through Dray's own relay, `relay.drayhq.com`. The encrypted connection ends on your Mac, with a key that never leaves it, so the relay passes bytes it cannot read.
 
 If the connection to the relay drops, the row says it is reconnecting and the same address comes back. Each connect, drop, reconnect and visitor is written, with the time, to the server log. See [Logs](/reference/troubleshooting#logs-and-parse-failures).
 
