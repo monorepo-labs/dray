@@ -37,6 +37,16 @@ use ts_rs::TS;
 /// task can mend itself waits for none of it.
 pub const STALL_MS: i64 = 2 * 60_000;
 
+/// [`STALL_MS`], or `DRAY_DEBUG_STALL_MS` in a debug build, so a test of the
+/// nudge path need not sit out two minutes per stall.
+fn stall_ms() -> i64 {
+    static MS: LazyLock<i64> = LazyLock::new(|| {
+        let debug = cfg!(debug_assertions).then(|| std::env::var("DRAY_DEBUG_STALL_MS").ok()?.parse().ok()).flatten();
+        debug.unwrap_or(STALL_MS)
+    });
+    *MS
+}
+
 /// How often the judge runs with nothing poking it: rows ripen with time alone.
 const TICK: Duration = Duration::from_secs(15);
 /// How long a repo's PR marks stand before they are asked for again.
@@ -378,13 +388,13 @@ fn stalled(tasks: &[Judged], ready_since: &mut HashMap<String, i64>, now: i64) -
         };
         if let Some(pr) = pr.filter(|_| ready == Some(true) || checking) {
             let since = was.unwrap_or(0).max(touched);
-            if now - since >= STALL_MS {
+            if now - since >= stall_ms() {
                 let key = format!("{id}:ready:{}:{}", pr.number, item.modified);
                 stalls.push(Stall { row: row(StallKind::Ready, since, key, checking), fix: None });
             }
             continue;
         }
-        let idle = now - touched >= STALL_MS;
+        let idle = now - touched >= stall_ms();
         let fix = pr.zip(status).and_then(|(pr, s)| fixable(s, pr.number).map(|problem| (s, problem)));
         if let Some((status, problem)) = fix {
             if idle || facts.pr_fresh {
@@ -1024,7 +1034,26 @@ async fn pass(sink: &Sink) {
             STATE.lock().await.pr_seen.insert(item.session_id.clone(), (number, PrMarkState::Open));
         }
     }
-    nudge(due_nudges, tried_before, now, sink).await;
+    // Off the loop, since a nudge may wait on the triage's model call; one
+    // round at a time, and a pass meanwhile leaves its stalls to the next.
+    if !due_nudges.is_empty() && !NUDGING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        let sink = sink.clone();
+        tokio::spawn(async move {
+            nudge(due_nudges, tried_before, now, &sink).await;
+            NUDGING.store(false, std::sync::atomic::Ordering::Release);
+        });
+    }
+}
+
+/// A round of nudges is running.
+static NUDGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The PR a task here was last read with, as the judge pairs them.
+pub async fn pr_of(item: &SessionIndexItem) -> Option<PrMark> {
+    let state = STATE.lock().await;
+    let branch = task_branch(item);
+    let marks = state.marks.get(&item.project_path)?;
+    pick_mark(marks.prs.iter().filter(|p| Some(&p.head_ref_name) == branch.as_ref())).cloned()
 }
 
 /// Hands each due stall to its bot once, as a hidden message from the task.

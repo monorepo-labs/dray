@@ -3240,6 +3240,7 @@ pub async fn nudge_bot(
     }
     let chat = bots::bot_chat_of(&task).await;
     let owed = chat.is_none() && crate::remote_reports::owed(&session_id).await;
+    let bot = chat.as_ref().map(|c| (c.session_id.clone(), c.harness));
     // A sub-task's nudge goes where its reports do: the task that started it
     // while that is live, else the nearest live session above it.
     let to = match &chat {
@@ -3253,7 +3254,10 @@ pub async fn nudge_bot(
     if !crate::stalls::claim_nudge(&mark).await {
         return Ok(true);
     }
-    let sent = send_nudge(&task, problem, ready, route, &sink).await;
+    // Only a bot's own task is triaged: a sub-task's nudge goes to the task
+    // above it, which is no user, and a remote bot's harness is not known here.
+    let triage = to.as_ref().zip(bot).filter(|(to, (chat, _))| &to.session_id == chat).map(|(_, (_, harness))| harness);
+    let sent = send_nudge(&task, problem, ready, route, triage, &sink).await;
     match sent {
         Ok(()) => crate::stalls::note_nudged(mark).await,
         Err(_) => crate::stalls::release_nudge(&mark).await,
@@ -3284,13 +3288,28 @@ async fn forward_nudge(
 }
 
 /// Delivers a stall nudge on `route`, for [`nudge_bot`], which holds its claim.
-async fn send_nudge(task: &SessionIndexItem, problem: Option<String>, ready: Option<u32>, route: NudgeRoute, sink: &Sink) -> Result<()> {
+/// With `triage`, the bot's harness, a stall only the user can move is settled
+/// on that harness's cheapest model instead, and the bot is not woken.
+async fn send_nudge(
+    task: &SessionIndexItem,
+    problem: Option<String>,
+    ready: Option<u32>,
+    route: NudgeRoute,
+    triage: Option<Harness>,
+    sink: &Sink,
+) -> Result<()> {
     let session_id = task.session_id.clone();
     // A need written while the PR waited on review would outlive the review
     // on the ready row, since approving a PR does not move its task.
     if ready.is_some() && problem.is_none() && task.need.is_some() {
         store::set_session_need(&session_id, None).await?;
         announce_change(std::slice::from_ref(&session_id), sink).await;
+    }
+    // A problem is the task's to mend, which only the bot can ask of it.
+    if let (None, Some(harness)) = (&problem, triage) {
+        if spared_by_triage(task, harness, ready, sink).await {
+            return Ok(());
+        }
     }
     let idle = idle_since(&task.modified);
     let prompt = match (problem, ready) {
@@ -3315,6 +3334,40 @@ async fn send_nudge(task: &SessionIndexItem, problem: Option<String>, ready: Opt
         }
     }
     Ok(())
+}
+
+/// Whether the stall triage (`bots::triage`) found the task only waiting on
+/// the user and wrote its need line, so the bot need not wake. False on any
+/// doubt or error, which wakes the bot as before.
+async fn spared_by_triage(task: &SessionIndexItem, harness: Harness, ready: Option<u32>, sink: &Sink) -> bool {
+    let id = &task.session_id;
+    let Ok(last) = last_message_tail(id).await else { return false };
+    let pr = crate::stalls::pr_of(task).await;
+    let need = match bots::triage::judge(harness, id, &last, pr.as_ref(), ready).await {
+        Ok(bots::triage::Verdict::User(need)) => need,
+        Ok(bots::triage::Verdict::Bot) => return false,
+        Err(e) => {
+            eprintln!("[stall triage err] {id}: {e:#}");
+            return false;
+        }
+    };
+    // A task that moved while the model read it is no longer this stall, and a
+    // need written now would sit under the new work.
+    let now = store::get_session_index_item(id).await.ok().flatten();
+    if !now.is_some_and(|n| n.modified == task.modified && n.status != store::SessionStatus::InProgress) {
+        return true;
+    }
+    let Some(need) = need else { return true };
+    match store::set_session_need(id, Some(need)).await {
+        Ok(_) => {
+            announce_change(std::slice::from_ref(id), sink).await;
+            true
+        }
+        Err(e) => {
+            eprintln!("[stall triage need err] {id}: {e:#}");
+            false
+        }
+    }
 }
 
 /// Where a stall nudge goes: into the bot's chat or the live task above it on
