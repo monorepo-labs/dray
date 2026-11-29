@@ -672,6 +672,7 @@ pub async fn start(sink: Sink) {
     announce();
     tokio::spawn(watch_boats());
     tokio::spawn(watch_cloud());
+    tokio::spawn(crate::presence::run());
     // Hourly, for an app left open for days on a connection that never drops.
     tokio::spawn(async {
         loop {
@@ -1992,6 +1993,21 @@ async fn serve(id: &str, ws: Socket) {
         }
     }
     writer.abort();
+}
+
+/// Every other machine's server connected now, by id, with the channel its
+/// socket's frames go down. A new socket is a new channel.
+pub(crate) fn connected_remotes() -> Vec<(String, mpsc::UnboundedSender<String>)> {
+    conns()
+        .iter()
+        .filter(|c| c.saved.id != LOCAL)
+        .filter_map(|c| Some((c.saved.id.clone(), c.outgoing.clone()?)))
+        .collect()
+}
+
+/// A call no one waits on: its reply finds no pending entry and is dropped.
+pub(crate) fn unanswered_call(cmd: &str, args: Value) -> String {
+    json!({ "id": NEXT_CALL.fetch_add(1, Ordering::Relaxed), "cmd": cmd, "args": args }).to_string()
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]

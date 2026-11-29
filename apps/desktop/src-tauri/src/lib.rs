@@ -106,6 +106,8 @@ pub mod cloud;
 #[cfg(feature = "desktop")]
 pub mod network;
 #[cfg(feature = "desktop")]
+pub mod presence;
+#[cfg(feature = "desktop")]
 pub mod servers;
 pub mod session;
 pub mod share;

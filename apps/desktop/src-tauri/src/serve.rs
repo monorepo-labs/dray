@@ -1851,6 +1851,11 @@ async fn connection(
             let _ = replies.send(reply(&call.id, answer));
             continue;
         }
+        if call.cmd == "set_present" {
+            let answer = presence(connection, call.args);
+            let _ = replies.send(reply(&call.id, answer));
+            continue;
+        }
         if call.cmd == "viewed_elsewhere" {
             let replies = replies.clone();
             tokio::spawn(async move {
@@ -1926,6 +1931,20 @@ fn viewing(connection: u64, args: Value) -> Answer {
     let Args { sessions } =
         serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to set_viewing: {e}")))?;
     crate::push::set_viewing(connection, sessions);
+    Ok(Json::from(Value::Null))
+}
+
+/// `set_present {present}`: whether this client's reader used their computer
+/// in the last two minutes, which holds every phone alert while it does. The
+/// desktop app says it; a phone never does.
+fn presence(connection: u64, args: Value) -> Answer {
+    #[derive(Deserialize)]
+    struct Args {
+        present: bool,
+    }
+    let Args { present } =
+        serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to set_present: {e}")))?;
+    crate::push::set_present(connection, present);
     Ok(Json::from(Value::Null))
 }
 

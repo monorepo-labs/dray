@@ -740,6 +740,8 @@ fn close_for_sleep(app: &AppHandle) {
 
     use tauri::{Emitter, Manager};
 
+    // Every sleep hook lands here, and the phone should hear from now on.
+    crate::presence::going_to_sleep();
     // Counted before the lock, so a start between its open and its store
     // either sees the count or leaves its recording here to be taken.
     SLEEPS.fetch_add(1, SeqCst);

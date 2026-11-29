@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, createPrivateKey, randomBytes, sign } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, sign } from "node:crypto";
 import http2 from "node:http2";
 
 /// The push relay (#1299). A Dray server hands an alert here and this sends it
@@ -24,15 +24,28 @@ function sealKey(): Buffer {
   return createHash("sha256").update(process.env.PUSH_HANDLE_SECRET ?? "").digest();
 }
 
+/// Where a handle goes, as one string: `s` and `p` for APNs' two environments,
+/// `a` for FCM, so a handle sealed before Android still opens; then the token.
+const marked = (phone: Phone) =>
+  `${phone.platform === "fcm" ? "a" : phone.env === "sandbox" ? "s" : "p"}${phone.token}`;
+
 /// A phone's token, encrypted and authenticated under the relay's own secret.
-/// The first letter says where it goes: `s` and `p` for APNs' two
-/// environments, `a` for FCM, so a handle sealed before Android still opens.
+/// The IV is derived from the phone, so one phone always gets the same handle:
+/// a server keys its list on the handle, and a fresh one per launch left one
+/// iPhone registered seven times, each alert sent to it seven times over. Two
+/// equal handles reveal only that they are one phone, which is what a server
+/// needs. A handle sealed with a random IV before this still opens.
 export function seal(phone: Phone): string {
-  const iv = randomBytes(12);
+  const iv = createHmac("sha256", sealKey()).update(`iv:${marked(phone)}`).digest().subarray(0, 12);
   const c = createCipheriv("aes-256-gcm", sealKey(), iv);
-  const mark = phone.platform === "fcm" ? "a" : phone.env === "sandbox" ? "s" : "p";
-  const body = Buffer.concat([c.update(`${mark}${phone.token}`), c.final()]);
+  const body = Buffer.concat([c.update(marked(phone)), c.final()]);
   return "dph_" + Buffer.concat([iv, body, c.getAuthTag()]).toString("base64url");
+}
+
+/// An opaque id for the phone behind a handle, the same for every handle ever
+/// sealed for it, so a server holding several can keep one.
+export function phoneId(phone: Phone): string {
+  return createHmac("sha256", sealKey()).update(`phone:${marked(phone)}`).digest("base64url").slice(0, 22);
 }
 
 /// The phone inside a handle, or null for one this relay did not seal.
@@ -53,19 +66,25 @@ export function unseal(handle: string): Phone | null {
 
 let held: { jwt: string; at: number } | null = null;
 
-/// APNs' provider token: ES256 over the team and time, good for an hour, renewed at 50 minutes.
+/// How often the provider token's `iat` moves. APNs refuses a key's token
+/// changing more often than every 20 minutes (`TooManyProviderTokenUpdates`),
+/// and every serverless instance mints its own, so all share one `iat` per window.
+const TOKEN_WINDOW = 20 * 60;
+
+/// APNs' provider token: ES256 over the team and time, good for an hour.
 function providerToken(): string {
   const now = Math.floor(Date.now() / 1000);
-  if (held && now - held.at < 50 * 60) return held.jwt;
+  const iat = now - (now % TOKEN_WINDOW);
+  if (held && held.at === iat) return held.jwt;
   const part = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
   const unsigned = `${part({ alg: "ES256", kid: process.env.APNS_KEY_ID })}.${part({
     iss: process.env.APNS_TEAM_ID || "7WYP3LRDL8",
-    iat: now,
+    iat,
   })}`;
   // An env var often carries the .p8's newlines escaped.
   const key = createPrivateKey((process.env.APNS_KEY ?? "").replace(/\\n/g, "\n"));
   const sig = sign("sha256", Buffer.from(unsigned), { key, dsaEncoding: "ieee-p1363" }).toString("base64url");
-  held = { jwt: `${unsigned}.${sig}`, at: now };
+  held = { jwt: `${unsigned}.${sig}`, at: iat };
   return held.jwt;
 }
 
@@ -76,24 +95,49 @@ function client(origin: string): http2.ClientHttp2Session {
   const open = clients.get(origin);
   if (open && !open.closed && !open.destroyed) return open;
   const c = http2.connect(origin);
-  c.on("error", () => clients.delete(origin));
-  c.on("close", () => clients.delete(origin));
+  c.on("error", () => forget(origin, c));
+  c.on("close", () => forget(origin, c));
+  // A session APNs is closing takes no new streams, so the next send opens another.
+  c.on("goaway", () => forget(origin, c));
   c.unref();
   clients.set(origin, c);
   return c;
 }
 
+function forget(origin: string, c: http2.ClientHttp2Session) {
+  if (clients.get(origin) === c) clients.delete(origin);
+}
+
+/// How long one try waits on APNs, which answers in well under a second. Two
+/// tries fit inside the 15s a Dray server waits on this relay.
+const TRY_MS = 5_000;
+
+type Sent = { status: number; reason?: string };
+
 /// Sends one alert. `APNS_ORIGIN` points every send at a stand-in, for tests.
-export function deliver(
-  token: string,
-  env: PushEnv,
-  payload: object,
-  collapseId?: string,
-): Promise<{ status: number; reason?: string }> {
+///
+/// A send that got no answer at all is tried once more on a new connection:
+/// the kept one can be dead without saying so after the instance slept, and
+/// every send after it failed on that same connection too.
+export async function deliver(token: string, env: PushEnv, payload: object, collapseId?: string): Promise<Sent> {
   const origin =
     process.env.APNS_ORIGIN || (env === "sandbox" ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com");
+  const sent = await attempt(origin, token, payload, collapseId);
+  return sent.status === 0 ? attempt(origin, token, payload, collapseId) : sent;
+}
+
+function attempt(origin: string, token: string, payload: object, collapseId?: string): Promise<Sent> {
+  const session = client(origin);
   return new Promise((resolve) => {
-    const req = client(origin).request({
+    let failed: string | undefined;
+    // A stream that failed leaves its connection suspect, so the next send
+    // opens its own; one that went silent is dead, and goes.
+    const drop = (why: string) => {
+      failed ??= why;
+      forget(origin, session);
+      if (why === "timeout") session.destroy();
+    };
+    const req = session.request({
       ":method": "POST",
       ":path": `/3/device/${token}`,
       authorization: `bearer ${providerToken()}`,
@@ -104,11 +148,12 @@ export function deliver(
     });
     let status = 0;
     let body = "";
-    req.setTimeout(10_000, () => req.close(http2.constants.NGHTTP2_CANCEL));
+    req.setTimeout(TRY_MS, () => drop("timeout"));
     req.on("response", (h) => (status = Number(h[":status"])));
     req.on("data", (d) => (body += d));
-    req.on("error", (e) => resolve({ status: 0, reason: e.message }));
+    req.on("error", (e) => drop(e.message));
     req.on("close", () => {
+      if (status === 0) return resolve({ status, reason: failed ?? "no answer" });
       let reason: string | undefined;
       try {
         reason = body ? JSON.parse(body).reason : undefined;
