@@ -14,6 +14,7 @@ use crate::{log, visitor::read_head, Relay};
 
 const PREFIX: &str = "GET /.well-known/acme-challenge/";
 
+/// Port 80 for the life of the process: HTTP-01 answers, the health check, redirects.
 pub async fn listen(relay: Arc<Relay>, listener: TcpListener, challenges: Challenges) {
     loop {
         let Ok((stream, peer)) = listener.accept().await else { continue };

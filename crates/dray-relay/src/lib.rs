@@ -125,10 +125,12 @@ pub fn server_id(public_key: &[u8]) -> String {
     data_encoding::BASE32_DNSSEC.encode(&digest[..10])
 }
 
+/// Base64url without padding: what keys, signatures and nonces travel as in JSON.
 pub fn encode_key(bytes: &[u8]) -> String {
     data_encoding::BASE64URL_NOPAD.encode(bytes)
 }
 
+/// [`encode_key`] undone; `None` for anything else, so a bad key is a refusal, not a panic.
 pub fn decode_key(text: &str) -> Option<Vec<u8>> {
     data_encoding::BASE64URL_NOPAD.decode(text.as_bytes()).ok()
 }
@@ -147,6 +149,7 @@ pub fn server_of<'a>(host: &'a str, zone: &str) -> Option<&'a str> {
     is_label(id).then_some(id)
 }
 
+/// A data frame: the stream's id big-endian, then its bytes, so data needs no JSON.
 pub fn encode_data(conn: u32, payload: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(CONN_ID_SIZE + payload.len());
     frame.extend_from_slice(&conn.to_be_bytes());
@@ -154,6 +157,7 @@ pub fn encode_data(conn: u32, payload: &[u8]) -> Vec<u8> {
     frame
 }
 
+/// [`encode_data`] undone; `None` for a frame too short to name its stream.
 pub fn decode_data(frame: &[u8]) -> Option<(u32, &[u8])> {
     if frame.len() < CONN_ID_SIZE {
         return None;
@@ -216,6 +220,7 @@ impl Streams {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Registers stream `conn` with a full window each way, before its `open` reaches the far side.
     pub fn open(&self, conn: u32) -> Opened {
         let (tx, rx) = mpsc::unbounded_channel();
         let credit = Arc::new(Semaphore::new(WINDOW as usize));
@@ -247,6 +252,7 @@ impl Streams {
         true
     }
 
+    /// Credit the far side handed back, which lets this side's pump send that much more.
     pub fn window(&self, conn: u32, bytes: u32) {
         if let Some(handle) = self.map().get(&conn) {
             // Capped, so a peer cannot overflow the semaphore's counter.
@@ -255,6 +261,7 @@ impl Streams {
         }
     }
 
+    /// The far side finished writing: queued after its data, so nothing sent before is lost.
     pub fn end(&self, conn: u32) {
         if let Some(handle) = self.map().get(&conn) {
             let _ = handle.inbound.send(Inbound::End);

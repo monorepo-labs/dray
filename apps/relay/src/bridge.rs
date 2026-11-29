@@ -31,6 +31,7 @@ pub struct Bridge {
 }
 
 impl Bridge {
+    /// A fresh stream id on this bridge; ids are per bridge, so a reconnect starts again.
     pub fn next_conn(&self) -> u32 {
         self.next_conn.fetch_add(1, Ordering::Relaxed)
     }
@@ -48,6 +49,7 @@ impl Registry {
         self.bridges.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Bridges and their open streams, for `/status` and the bridge cap.
     pub fn counts(&self) -> (usize, usize) {
         let map = self.map();
         (map.len(), map.values().map(|b| b.streams.len()).sum())
@@ -265,6 +267,7 @@ fn text(c: &Control) -> Message {
     Message::Text(serde_json::to_string(c).expect("controls serialize").into())
 }
 
+/// Bytes from the system's CSPRNG: challenge nonces and instance names.
 pub fn random<const N: usize>() -> [u8; N] {
     use ring::rand::SecureRandom;
     let mut out = [0u8; N];

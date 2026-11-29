@@ -58,6 +58,7 @@ pub struct Issuing {
 }
 
 impl Issuing {
+    /// Wraps `issuer` in the limits, which start empty: a restart forgives everyone.
     pub fn new(issuer: Issuer) -> Self {
         Self { issuer, limits: Mutex::default() }
     }
@@ -164,6 +165,7 @@ impl Challenges {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The key authorization for an HTTP-01 `token`, while its order waits on it.
     pub fn answer(&self, token: &str) -> Option<String> {
         self.map().get(token).cloned()
     }
@@ -177,6 +179,7 @@ pub struct Dev {
 }
 
 impl Dev {
+    /// Loads the CA from `dir`, or makes one there, so tests can trust a file that stays put.
     pub fn open(dir: PathBuf, days: i64) -> Result<Self, String> {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let (cert_path, key_path) = (dir.join("ca.pem"), dir.join("ca-key.pem"));

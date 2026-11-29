@@ -53,6 +53,7 @@ impl Keys {
         Self { keys, closed }
     }
 
+    /// Who a bridge's `key` names for the logs: the person, `public`, or `None` where refused.
     pub fn label(&self, given: Option<&str>) -> Option<String> {
         if let Some(given) = given {
             for (name, key) in &self.keys {

@@ -68,6 +68,7 @@ pub struct Buckets {
 }
 
 impl Buckets {
+    /// Buckets that all fill at `rate`; a key's bucket starts full.
     pub fn new(rate: Rate) -> Self {
         Self { rate, map: Mutex::default() }
     }
@@ -120,6 +121,7 @@ impl Drop for Held {
 }
 
 impl Counts {
+    /// Counts that each stop at `max`.
     pub fn new(max: usize) -> Self {
         Self { max, map: Arc::default() }
     }
@@ -177,6 +179,7 @@ pub struct Blocked {
 }
 
 impl Blocked {
+    /// Whether `key`, a server id or an [`ip_key`], is blocked.
     pub fn has(&self, key: &str) -> bool {
         self.set.read().unwrap_or_else(|e| e.into_inner()).contains(key)
     }

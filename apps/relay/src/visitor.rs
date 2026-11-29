@@ -15,16 +15,21 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::{bridge, bridge::MAX_STREAMS, limits, log, sni, Relay};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most an HTTP request head to the relay's own name may hold.
 const HEAD_LIMIT: usize = 16 * 1024;
+/// The largest bridge message: a data frame is at most 32 KiB and its id, and
+/// the biggest control, a CSR, is a few KiB.
+const MAX_MESSAGE: usize = 64 * 1024;
 
 /// The relay's own TLS, swapped in when its certificate is issued or renewed.
 pub type Own = Arc<RwLock<Option<TlsAcceptor>>>;
 
+/// Port 443 for the life of the process, one task per connection under the caps.
 pub async fn listen(relay: Arc<Relay>, listener: TcpListener) {
     loop {
         let (stream, peer) = match listener.accept().await {
@@ -143,7 +148,10 @@ async fn own(relay: Arc<Relay>, io: Prefixed<TcpStream>, peer: String, ip: Strin
         Ok(res)
     };
     let replayed = Prefixed { head, at: 0, inner: tls };
-    match tokio_tungstenite::accept_hdr_async(replayed, callback).await {
+    // Before the attach is checked anyone may send here, and tungstenite's
+    // default would assemble a fragmented message of any size in memory.
+    let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
+    match tokio_tungstenite::accept_hdr_async_with_config(replayed, callback, Some(config)).await {
         Ok(ws) => bridge::serve(relay, ws, key, peer, ip).await,
         Err(e) => log!("bridge.handshake_failed", peer = peer, reason = e),
     }
