@@ -92,6 +92,10 @@ pub struct TranscriptionSettings {
     /// the transcript as words nobody said.
     #[serde(default = "enabled_by_default")]
     pub mute_while_recording: bool,
+    /// The connected server dictation runs on, by its `servers.json` id.
+    /// `None` is this machine, and so is an id no server answers to any more.
+    #[serde(default)]
+    pub server: Option<String>,
 }
 
 impl Default for TranscriptionSettings {
@@ -100,6 +104,7 @@ impl Default for TranscriptionSettings {
             model: None,
             device: None,
             mute_while_recording: enabled_by_default(),
+            server: None,
         }
     }
 }

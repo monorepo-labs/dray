@@ -170,6 +170,24 @@ transcribe-cpp = { version = "0.4", default-features = false, optional = true }
 # Open in's app icons, read out of each `.exe` and handed over as PNG. The
 # version tauri's menus already build. Not behind `desktop`: `dray-serve`
 # answers the apps list too. See apps/windows.rs.
+# `dray-serve`'s engine: the same crate as the app's `transcribe-cpp`, under
+# its own name so it keeps its own features. The app's Linux build is a shared
+# library with modules beside it, which a lone binary has nowhere to keep; this
+# one is static, compiled for one CPU floor that release-cli.yml sets and
+# `transcription::unsupported` checks at runtime. Metal on a Mac, as the app.
+[target.'cfg(target_os = "macos")'.dependencies.transcribe-serve]
+package = "transcribe-cpp"
+version = "0.4"
+default-features = false
+features = ["metal"]
+optional = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies.transcribe-serve]
+package = "transcribe-cpp"
+version = "0.4"
+default-features = false
+optional = true
+
 [target.'cfg(windows)'.dependencies.png]
 version = "0.18"
 
@@ -195,8 +213,8 @@ features = [
 #
 # `desktop` is the shipped app: Tauri, its plugins and every Mac-only
 # dependency. Off, what is left is the core `dray-serve` runs — which is what
-# lets that build on a Linux box with no WebKit, ALSA or cmake. See
-# SERVE-PLAN.md.
+# lets that build on a Linux box with no WebKit or ALSA. It does want cmake
+# and a C++ compiler, for the transcription engine. See SERVE-PLAN.md.
 [features]
 default = ["desktop"]
 desktop = [
@@ -244,6 +262,10 @@ serve = [
   "dep:form_urlencoded",
   "dep:zip",
   "dep:flate2",
+  # Transcribes a phone's or a desktop's dictation (#1731), statically linked:
+  # +3.8MB stripped on Linux x64, no library beside the binary to install.
+  "dep:transcribe-serve",
+  "dep:earshot",
 ]
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dependencies.cef]

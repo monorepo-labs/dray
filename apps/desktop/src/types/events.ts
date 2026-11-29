@@ -2259,6 +2259,12 @@ latest: string | null,
  */
 app: boolean, 
 /**
+ * The server can run a model and manage its own, which Settings ›
+ * Transcription lists it for. Ready or not: a server with no model yet is
+ * where the reader downloads one.
+ */
+transcription: boolean, 
+/**
  * An update landed on the server and it restarts onto it once idle.
  */
 restarting: boolean, 
@@ -2911,6 +2917,9 @@ export type TrackerAccount = { tracker: IssueTracker, userId: string, userName: 
  * microphone permission with a stream of **silence** rather than a refusal, so
  * the first build of this transcribed zeros to an empty string and did nothing
  * at all, which reads exactly like a broken model.
+ *
+ * `Deserialize` too: a desktop dictating on a server reads the server's answer
+ * back into one.
  */
 export type TranscribeOutcome = { "kind": "text", "value": string } | { "kind": "needsModel", "value": { audioPath: string | null, } } | { "kind": "noAudio" } | { "kind": "empty" } | { "kind": "failed", "value": { message: string, audioPath: string | null, } };
 
@@ -2974,10 +2983,15 @@ device: string | null,
  * default: the mic hears them, so whatever is playing otherwise lands in
  * the transcript as words nobody said.
  */
-muteWhileRecording: boolean, };
+muteWhileRecording: boolean, 
+/**
+ * The connected server dictation runs on, by its `servers.json` id.
+ * `None` is this machine, and so is an id no server answers to any more.
+ */
+server: string | null, };
 
 /**
- * Everything the transcription tab draws in one read.
+ * Everything the transcription tab draws in one read, for one machine.
  *
  * One command rather than three, for the reason `work_status` gives: the tab
  * must not be able to show a model as installed beside a selection that
@@ -2995,7 +3009,11 @@ selectedModel: string | null,
 /**
  * Suggested for this machine, and only a suggestion.
  */
-recommended: string, devices: Array<InputDevice>, 
+recommended: string, 
+/**
+ * Empty on a server, which has no microphone of its own to offer.
+ */
+devices: Array<InputDevice>, 
 /**
  * Stored device name, or `None` for the system default.
  */
@@ -3007,7 +3025,21 @@ muteWhileRecording: boolean,
 /**
  * False where no model is installed, or the picked one has been deleted.
  */
-ready: boolean, };
+ready: boolean, 
+/**
+ * Downloads running now, however they were started: one begun with
+ * `dray transcription download` over SSH still draws its bar here.
+ */
+downloads: Array<DownloadProgress>, 
+/**
+ * Why this machine cannot run a model at all, where it cannot.
+ */
+unsupported: string | null, 
+/**
+ * The server the desktop's dictation runs on, `None` for this machine.
+ * Only the desktop reads it.
+ */
+transcribeOn: string | null, };
 
 /**
  * How a turn ended. Claude Code reports this as `is_error` on its result

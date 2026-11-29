@@ -1,42 +1,83 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { invoke, listen } from "@/lib/transport";
+import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 
 import { IS_MAC, IS_WINDOWS } from "@/lib/platform";
+import { useServers } from "@/lib/servers";
 import { playDictationSound } from "@/lib/sound";
-import type { DownloadProgress, TranscribeOutcome, TranscriptionStatus } from "@/types/events";
+import type { DownloadProgress, ServerInfo, TranscribeOutcome, TranscriptionStatus } from "@/types/events";
 
 /// How far each in-flight download has got, keyed by model id.
 export type Downloads = Record<string, { received: number; total: number; error?: string }>;
 
-/// Reads and writes everything the transcription tab needs.
+/// One machine's transcription, as last read: its status, or why it could not
+/// be read. `null` while the first read is out.
+export type MachineStatus = { status: TranscriptionStatus } | { error: string } | null;
+
+/// The servers Settings can manage models on: connected, and able to run one.
+/// A Dray Cloud machine is the reader's for one task, never a place to keep
+/// several hundred megabytes of weights.
+export function transcriptionServers(servers: ServerInfo[]): ServerInfo[] {
+  return servers.filter((s) => s.transcription && s.status === "connected" && !s.cloud);
+}
+
+/// What a server older than its transcription commands answers to them.
+export const tooOld = (error: string) => error.startsWith("unknown command");
+
+/// Drops `modelId` from one machine's downloads.
+function without(all: Record<ServerId, Downloads>, server: ServerId, modelId: string): Record<ServerId, Downloads> {
+  const { [modelId]: _gone, ...rest } = all[server] ?? {};
+  return { ...all, [server]: rest };
+}
+
+/// Reads and writes everything the transcription tab needs, on this machine
+/// and on every connected server that can transcribe.
 ///
 /// `active` gates the read the same way the changes panel's does: the settings
 /// dialog switches bodies rather than hiding them, but the tab is still mounted
 /// while another one is on screen, and enumerating audio devices is a real
 /// syscall not worth making until somebody is looking.
 export function useTranscriptionSettings(active: boolean) {
-  const [status, setStatus] = useState<TranscriptionStatus | null>(null);
-  const [downloads, setDownloads] = useState<Downloads>({});
+  const servers = transcriptionServers(useServers());
+  const serverIds = servers.map((s) => s.id).join(",");
+  const [machines, setMachines] = useState<Record<ServerId, MachineStatus>>({});
+  const [downloads, setDownloads] = useState<Record<ServerId, Downloads>>({});
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (server: ServerId) => {
     try {
-      setStatus(await invoke<TranscriptionStatus>("transcription_status"));
+      // Explicit, so This Mac's read is the app's own: its microphones and its
+      // "Transcribe on", which the server beside it knows nothing of.
+      const status = await invoke<TranscriptionStatus>("transcription_status", {}, server);
+      setMachines((prev) => ({ ...prev, [server]: { status } }));
+      // A download this window never started — `dray transcription download`
+      // over SSH, or before Settings last closed — draws its bar too.
+      setDownloads((prev) => {
+        const mine = { ...(prev[server] ?? {}) };
+        for (const d of status.downloads) mine[d.modelId] ??= { received: d.received, total: d.total };
+        for (const id of Object.keys(mine)) {
+          if (status.installed.includes(id)) delete mine[id];
+        }
+        return { ...prev, [server]: mine };
+      });
     } catch (e) {
-      console.error("could not read transcription settings", e);
+      console.error(`could not read transcription settings on ${server}`, e);
+      setMachines((prev) => ({ ...prev, [server]: { error: String(e) } }));
     }
   }, []);
 
   useEffect(() => {
-    if (active) void refresh();
-  }, [active, refresh]);
+    if (!active) return;
+    void refresh(LOCAL);
+    for (const id of serverIds ? serverIds.split(",") : []) void refresh(id);
+  }, [active, refresh, serverIds]);
 
   // Registered once and never gated on `active`: a download outlives the dialog
   // that started it, and progress arriving while settings are closed still has
-  // to be there when they reopen.
+  // to be there when they reopen. Every server's arrives here, tagged.
   useEffect(() => {
     const unlisten = listen<DownloadProgress>("transcription_download_progress", (e) => {
       const { modelId, received, total, error, cancelled } = e.payload;
+      const server = e.server;
 
       setDownloads((prev) => {
         // A finished, failed or cancelled download stops being an entry rather
@@ -48,16 +89,13 @@ export function useTranscriptionSettings(active: boolean) {
         // being complete, so its closing event counts as *less* than total and
         // was read here as ordinary progress — putting the row back at 0% and
         // stuck offering Cancel for a task that had already gone.
-        if (error || cancelled || received >= total) {
-          const { [modelId]: _done, ...rest } = prev;
-          return rest;
-        }
+        if (error || cancelled || received >= total) return without(prev, server, modelId);
 
-        return { ...prev, [modelId]: { received, total } };
+        return { ...prev, [server]: { ...(prev[server] ?? {}), [modelId]: { received, total } } };
       });
 
-      if (error) console.error(`downloading ${modelId} failed`, error);
-      if (received >= total) void refresh();
+      if (error) console.error(`downloading ${modelId} on ${server} failed`, error);
+      if (received >= total) void refresh(server);
     });
 
     return () => {
@@ -66,23 +104,20 @@ export function useTranscriptionSettings(active: boolean) {
   }, [refresh]);
 
   const download = useCallback(
-    async (modelId: string) => {
+    async (server: ServerId, modelId: string) => {
       // Seeded before the first progress event so the row switches to a bar on
       // the click rather than after the first chunk, which on a slow link is
       // seconds of a button that looks like it did nothing.
-      setDownloads((prev) => ({ ...prev, [modelId]: { received: 0, total: 1 } }));
+      setDownloads((prev) => ({ ...prev, [server]: { ...(prev[server] ?? {}), [modelId]: { received: 0, total: 1 } } }));
 
       try {
-        await invoke("download_transcription_model", { modelId });
+        await invoke("download_transcription_model", { modelId }, server);
       } catch (e) {
         console.error("download failed", e);
-        setDownloads((prev) => {
-          const { [modelId]: _failed, ...rest } = prev;
-          return rest;
-        });
+        setDownloads((prev) => without(prev, server, modelId));
       }
 
-      await refresh();
+      await refresh(server);
     },
     [refresh],
   );
@@ -93,51 +128,57 @@ export function useTranscriptionSettings(active: boolean) {
   /// event, so the row goes back to offering Download on the click. The backend
   /// stops between chunks and deletes its partial file, which can be a moment
   /// on a fast link.
-  const cancelDownload = useCallback(async (modelId: string) => {
-    setDownloads((prev) => {
-      const { [modelId]: _stopped, ...rest } = prev;
-      return rest;
-    });
+  const cancelDownload = useCallback(async (server: ServerId, modelId: string) => {
+    setDownloads((prev) => without(prev, server, modelId));
 
-    await invoke("cancel_transcription_download", { modelId }).catch((e) =>
+    await invoke("cancel_transcription_download", { modelId }, server).catch((e) =>
       console.error("could not cancel download", e),
     );
   }, []);
 
   const remove = useCallback(
-    async (modelId: string) => {
-      await invoke("delete_transcription_model", { modelId });
-      await refresh();
+    async (server: ServerId, modelId: string) => {
+      await invoke("delete_transcription_model", { modelId }, server);
+      await refresh(server);
     },
     [refresh],
   );
 
   const selectModel = useCallback(
-    async (modelId: string | null) => {
-      await invoke("select_transcription_model", { modelId });
-      await refresh();
+    async (server: ServerId, modelId: string | null) => {
+      await invoke("select_transcription_model", { modelId }, server);
+      await refresh(server);
     },
     [refresh],
   );
 
   const selectDevice = useCallback(
     async (device: string | null) => {
-      await invoke("select_transcription_device", { device });
-      await refresh();
+      await invoke("select_transcription_device", { device }, LOCAL);
+      await refresh(LOCAL);
     },
     [refresh],
   );
 
   const setMute = useCallback(
     async (mute: boolean) => {
-      await invoke("set_transcription_mute", { mute });
-      await refresh();
+      await invoke("set_transcription_mute", { mute }, LOCAL);
+      await refresh(LOCAL);
+    },
+    [refresh],
+  );
+
+  const setTranscribeOn = useCallback(
+    async (server: ServerId) => {
+      await invoke("set_transcribe_on", { server: server === LOCAL ? null : server }, LOCAL);
+      await refresh(LOCAL);
     },
     [refresh],
   );
 
   return {
-    status,
+    servers,
+    machines,
     downloads,
     refresh,
     download,
@@ -146,8 +187,11 @@ export function useTranscriptionSettings(active: boolean) {
     selectModel,
     selectDevice,
     setMute,
+    setTranscribeOn,
   };
 }
+
+export type TranscriptionSettingsState = ReturnType<typeof useTranscriptionSettings>;
 
 export type RecorderState = "idle" | "recording" | "transcribing";
 

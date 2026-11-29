@@ -242,16 +242,7 @@ export default function SettingsPage({
         accounts: <AccountsSettings cwd={cwd} />,
         secrets: <SecretsSettings />,
         transcription: (
-          <TranscriptionSettings
-            status={transcription.status}
-            downloads={transcription.downloads}
-            onDownload={transcription.download}
-            onCancelDownload={transcription.cancelDownload}
-            onDelete={transcription.remove}
-            onSelectModel={transcription.selectModel}
-            onSelectDevice={transcription.selectDevice}
-            onSetMute={transcription.setMute}
-          />
+          <TranscriptionSettings t={transcription} />
         ),
         integrations: (
           <Section>

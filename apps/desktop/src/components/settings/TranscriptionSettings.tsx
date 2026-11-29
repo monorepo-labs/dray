@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Check, ChevronDown, Download, ExternalLink, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Download, ExternalLink, Laptop, Server, Trash2, X } from "lucide-react";
 
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { Button } from "@/components/ui/button";
@@ -13,9 +13,12 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { Downloads } from "@/hooks/useTranscription";
+import { tooOld, type MachineStatus, type TranscriptionSettingsState } from "@/hooks/useTranscription";
+import { MACHINE } from "@/lib/platform";
+import { serverName } from "@/lib/servers";
+import { LOCAL, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
-import type { TranscriptionModel, TranscriptionStatus } from "@/types/events";
+import type { TranscriptionModel } from "@/types/events";
 
 /// Sizes here are hundreds of megabytes, so the unit is GB past 1000MB — "1187
 /// MB" is a number the reader has to convert themselves before it means
@@ -263,91 +266,230 @@ function ModelRow({
     </div>
   );
 }
+/// What a machine's row says under its name in "Transcribe on", and whether
+/// it can be picked at all.
+function machineLine(state: MachineStatus, name: string): { detail: string; able: boolean } {
+  if (!state) return { detail: "Reading…", able: true };
+  // An older Dray answers a phone's upload but cannot list its models: still a
+  // place to send words, only not one this page can manage.
+  if ("error" in state) {
+    return tooOld(state.error)
+      ? { detail: `Update Dray on ${name} to manage its models here`, able: true }
+      : { detail: state.error, able: false };
+  }
+  const { status } = state;
+  if (status.unsupported) return { detail: status.unsupported, able: false };
+  if (!status.ready) {
+    return { detail: status.installed.length ? "No model picked" : "No model downloaded", able: true };
+  }
+  const model = status.models.find((m) => m.id === status.selectedModel);
+  return { detail: model?.name ?? "Ready", able: true };
+}
 
-/// Models and microphone, the two things transcription needs before it works.
+/// One machine dictation can run on. The whole row is the control, as in the
+/// model list below it.
+function MachineRow({
+  local,
+  name,
+  detail,
+  able,
+  selected,
+  onPick,
+}: {
+  local: boolean;
+  name: string;
+  detail: string;
+  able: boolean;
+  selected: boolean;
+  onPick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      disabled={!able}
+      onClick={onPick}
+      className={cn(
+        "flex items-center gap-3 rounded-lg border p-3 text-left transition-colors",
+        "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+        selected ? "border-ring bg-muted/40" : "border-border",
+        able && !selected && "cursor-pointer hover:bg-muted/30",
+        !able && "opacity-60",
+      )}
+    >
+      {local ? (
+        <Laptop className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      ) : (
+        <Server className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      )}
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-ui font-medium">{name}</span>
+        <span className="truncate text-ui text-muted-foreground">{detail}</span>
+      </span>
+      {selected && <Check className="size-4 shrink-0" aria-hidden />}
+    </button>
+  );
+}
+
+/// Models, where they run, and the microphone: what transcription needs before
+/// it works.
 ///
 /// Nothing ships downloaded. The list is the whole first-run experience: the
 /// mic button in the composer sends the reader here rather than pulling
 /// hundreds of megabytes on a press meant to start talking.
-export default function TranscriptionSettings({
-  status,
-  downloads,
-  onDownload,
-  onCancelDownload,
-  onDelete,
-  onSelectModel,
-  onSelectDevice,
-  onSetMute,
-}: {
-  status: TranscriptionStatus | null;
-  downloads: Downloads;
-  onDownload: (id: string) => void;
-  onCancelDownload: (id: string) => void;
-  onDelete: (id: string) => void;
-  onSelectModel: (id: string) => void;
-  onSelectDevice: (device: string | null) => void;
-  onSetMute: (mute: boolean) => void;
-}) {
+export default function TranscriptionSettings({ t }: { t: TranscriptionSettingsState }) {
   // One id, not a flag per row: two rows asking the question at once would be
   // two red buttons where only one press was ever made.
   const [confirming, setConfirming] = useState<string | null>(null);
+  /// Whose models the list shows, where the reader switched it by hand. Left
+  /// alone, it follows "Transcribe on", since those are the models in use.
+  const [viewing, setViewing] = useState<ServerId | null>(null);
 
-  if (!status) {
-    return (
-      <p className="text-ui text-muted-foreground">Reading transcription settings…</p>
-    );
+  const local = t.machines[LOCAL];
+  if (!local) {
+    return <p className="text-ui text-muted-foreground">Reading transcription settings…</p>;
   }
+  if ("error" in local) {
+    return <p className="text-ui text-muted-foreground">Could not read transcription settings: {local.error}</p>;
+  }
+  const here = local.status;
+
+  // A pick naming a server no longer connected reads as this machine, the
+  // same way the recorder treats one it cannot find.
+  const picked = here.transcribeOn ?? LOCAL;
+  const machines = [LOCAL, ...t.servers.map((s) => s.id)];
+  const transcribeOn = machines.includes(picked) ? picked : LOCAL;
+  const shown = viewing && machines.includes(viewing) ? viewing : transcribeOn;
+  const shownState = t.machines[shown];
+  const shownName = serverName(shown);
+  const downloads = t.downloads[shown] ?? {};
 
   const selectedDevice =
-    status.devices.find((d) => d.name === status.selectedDevice)?.name ?? SYSTEM_DEFAULT;
-  const deviceLabel =
-    selectedDevice === SYSTEM_DEFAULT ? "System default" : selectedDevice;
+    here.devices.find((d) => d.name === here.selectedDevice)?.name ?? SYSTEM_DEFAULT;
+  const deviceLabel = selectedDevice === SYSTEM_DEFAULT ? "System default" : selectedDevice;
 
   return (
     <div className="flex flex-col gap-7">
+      {/* Only once there is somewhere else to send it: a choice of one asks
+          nothing, and most readers have no server at all. */}
+      {t.servers.length > 0 && (
+        <section className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1">
+            <h2 className="text-ui font-medium text-foreground">Transcribe on</h2>
+            <p className="text-ui text-muted-foreground">
+              The microphone is always this {MACHINE}'s. A server gets the recording, turns it into
+              text and deletes it.
+            </p>
+          </div>
+          <div role="radiogroup" aria-label="Transcribe on" className="flex flex-col gap-2">
+            {machines.map((id) => {
+              const line = machineLine(t.machines[id] ?? null, serverName(id));
+              return (
+                <MachineRow
+                  key={id}
+                  local={id === LOCAL}
+                  name={serverName(id)}
+                  detail={line.detail}
+                  able={line.able}
+                  selected={transcribeOn === id}
+                  onPick={() => {
+                    setConfirming(null);
+                    setViewing(null);
+                    if (transcribeOn !== id) void t.setTranscribeOn(id);
+                  }}
+                />
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       <section className="flex flex-col gap-4">
         <div className="flex flex-col gap-1">
-          <h2 className="text-ui font-medium text-foreground">Model</h2>
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-ui font-medium text-foreground">
+              {shown === LOCAL ? "Model" : `Models on ${shownName}`}
+            </h2>
+            {/* Every machine's models are a click away, whichever one is in
+                use: a server's are downloaded from here too. */}
+            {machines.length > 1 && (
+              <div role="tablist" aria-label="Machine" className="flex gap-0.5 rounded-lg bg-muted p-0.5">
+                {machines.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={shown === id}
+                    onClick={() => {
+                      setConfirming(null);
+                      setViewing(id);
+                    }}
+                    className={cn(
+                      "max-w-32 truncate rounded-md px-2 py-0.5 text-ui",
+                      shown === id ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {serverName(id)}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           {/* The one thing worth saying here, and the reason the download is
-              worth its size: nothing is sent anywhere. */}
+              worth its size: nothing is sent anywhere it was not asked to go. */}
           <p className="text-ui text-muted-foreground">
-            Transcription runs on this computer. Audio never leaves it.
+            {shown === LOCAL
+              ? "Transcription runs on this computer. Audio never leaves it."
+              : `Downloaded to ${shownName}. Dictation sent there, from here or a phone, uses the one picked.`}
           </p>
         </div>
 
-        {/* The list is a single choice, so it says so — that is also what makes
-            arrow keys move between rows rather than tab. */}
-        <div role="radiogroup" aria-label="Transcription model" className="flex flex-col gap-2">
-          {status.models.map((model) => (
-            <ModelRow
-              key={model.id}
-              model={model}
-              installed={status.installed.includes(model.id)}
-              selected={status.selectedModel === model.id}
-              recommended={status.recommended === model.id}
-              progress={downloads[model.id]}
-              confirming={confirming === model.id}
-              // Picking a row closes any question open on another, so the red
-              // button never outlives the reader's attention on it.
-              onSelect={() => {
-                setConfirming(null);
-                onSelectModel(model.id);
-              }}
-              onDownload={() => onDownload(model.id)}
-              onCancelDownload={() => onCancelDownload(model.id)}
-              // Asks first. The file is hundreds of megabytes over somebody's
-              // connection, the bin sits a few pixels from the row that
-              // *selects* the model, and there is no undo — three reasons a
-              // misread click must not be the whole action.
-              onAskDelete={() => setConfirming(model.id)}
-              onDelete={() => {
-                setConfirming(null);
-                onDelete(model.id);
-              }}
-              onKeepIt={() => setConfirming(null)}
-            />
-          ))}
-        </div>
+        {!shownState ? (
+          <p className="text-ui text-muted-foreground">Reading {shownName}'s models…</p>
+        ) : "error" in shownState ? (
+          <p className="text-ui text-muted-foreground">
+            {tooOld(shownState.error)
+              ? `${shownName} runs an older Dray, which cannot list its models here. Update it, or manage them on that machine.`
+              : `Could not read ${shownName}'s models: ${shownState.error}`}
+          </p>
+        ) : shownState.status.unsupported ? (
+          <p className="text-ui text-muted-foreground">{shownState.status.unsupported}</p>
+        ) : (
+          // The list is a single choice, so it says so — that is also what makes
+          // arrow keys move between rows rather than tab.
+          <div role="radiogroup" aria-label="Transcription model" className="flex flex-col gap-2">
+            {shownState.status.models.map((model) => (
+              <ModelRow
+                key={model.id}
+                model={model}
+                installed={shownState.status.installed.includes(model.id)}
+                selected={shownState.status.selectedModel === model.id}
+                recommended={shownState.status.recommended === model.id}
+                progress={downloads[model.id]}
+                confirming={confirming === model.id}
+                // Picking a row closes any question open on another, so the red
+                // button never outlives the reader's attention on it.
+                onSelect={() => {
+                  setConfirming(null);
+                  void t.selectModel(shown, model.id);
+                }}
+                onDownload={() => void t.download(shown, model.id)}
+                onCancelDownload={() => void t.cancelDownload(shown, model.id)}
+                // Asks first. The file is hundreds of megabytes over somebody's
+                // connection, the bin sits a few pixels from the row that
+                // *selects* the model, and there is no undo — three reasons a
+                // misread click must not be the whole action.
+                onAskDelete={() => setConfirming(model.id)}
+                onDelete={() => {
+                  setConfirming(null);
+                  void t.remove(shown, model.id);
+                }}
+                onKeepIt={() => setConfirming(null)}
+              />
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="flex flex-col gap-4">
@@ -375,13 +517,13 @@ export default function TranscriptionSettings({
                 <DropdownMenuRadioGroup
                   value={selectedDevice}
                   onValueChange={(next) =>
-                    onSelectDevice(next === SYSTEM_DEFAULT ? null : next)
+                    void t.selectDevice(next === SYSTEM_DEFAULT ? null : next)
                   }
                 >
                   <DropdownMenuRadioItem value={SYSTEM_DEFAULT}>
                     System default
                   </DropdownMenuRadioItem>
-                  {status.devices.map((device) => (
+                  {here.devices.map((device) => (
                     <DropdownMenuRadioItem key={device.name} value={device.name}>
                       {device.name}
                     </DropdownMenuRadioItem>
@@ -391,7 +533,7 @@ export default function TranscriptionSettings({
             </DropdownMenu>
           </div>
 
-          {status.devices.length === 0 && (
+          {here.devices.length === 0 && (
             <p className="text-ui text-muted-foreground">No microphone was found.</p>
           )}
         </div>
@@ -404,8 +546,8 @@ export default function TranscriptionSettings({
 
             <Switch
               id="transcription-mute"
-              checked={status.muteWhileRecording}
-              onCheckedChange={onSetMute}
+              checked={here.muteWhileRecording}
+              onCheckedChange={(mute) => void t.setMute(mute)}
             />
           </div>
 
