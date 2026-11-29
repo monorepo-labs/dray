@@ -1,8 +1,8 @@
 //! The Dray relay's wire, shared by the relay (`apps/relay`) and `dray-serve`.
 //!
 //! A server keeps one WebSocket open to the relay, the *bridge*. A visitor
-//! (phone, another Mac) opens TLS to `<route>.<id>.<zone>`; the relay reads
-//! only the SNI, finds the bridge for `<id>` and carries the raw bytes over it.
+//! (phone, another Mac) opens TLS to `<id>.<zone>`; the relay reads only the
+//! SNI, finds the bridge for `<id>` and carries the raw bytes over it.
 //! TLS ends in the server, so the relay never sees a token or plaintext.
 //!
 //! ```text
@@ -69,9 +69,9 @@ pub enum Control {
     },
     Attached {
         id: String,
-        /// `<id>.<zone>`: a visitor's address is `<route>.` this.
+        /// `<id>.<zone>`, the server's address and its certificate's one name.
         hostname: String,
-        /// The visitor port, which is not 443 on Railway's TCP proxy.
+        /// The port visitors dial: 443, bar a relay under test.
         port: u16,
         /// Which relay process took it, so two logs can be lined up.
         instance: String,
@@ -81,7 +81,7 @@ pub enum Control {
     Window { conn: u32, bytes: u32 },
     End { conn: u32 },
     Reset { conn: u32, reason: String },
-    /// A PEM CSR naming `*.<hostname>` alone, signed by the key the server
+    /// A PEM CSR naming `<hostname>` alone, signed by the key the server
     /// keeps; the relay never holds it.
     Certify { csr: String },
     /// The leaf first, then its intermediates, PEM.
@@ -133,11 +133,12 @@ fn is_label(value: &str) -> bool {
     !b.is_empty() && b.len() <= 63 && ok(&b[0]) && ok(&b[b.len() - 1]) && b.iter().all(|c| ok(c) || *c == b'-')
 }
 
-/// `<route>.<id>.<zone>` as `(route, id)`, or `None` for any other shape.
-pub fn split_host<'a>(host: &'a str, zone: &str) -> Option<(&'a str, &'a str)> {
-    let rest = host.strip_suffix(zone)?.strip_suffix('.')?;
-    let (route, id) = rest.split_once('.')?;
-    (is_label(route) && is_label(id)).then_some((route, id))
+/// The server id in `<id>.<zone>`, or `None` for any other shape. One label,
+/// so a certificate for exactly that name can be issued over HTTP-01, which
+/// issues no wildcards.
+pub fn server_of<'a>(host: &'a str, zone: &str) -> Option<&'a str> {
+    let id = host.strip_suffix(zone)?.strip_suffix('.')?;
+    is_label(id).then_some(id)
 }
 
 pub fn encode_data(conn: u32, payload: &[u8]) -> Vec<u8> {
@@ -371,12 +372,12 @@ mod tests {
     }
 
     #[test]
-    fn hosts_split_into_route_and_id() {
-        assert_eq!(split_host("remote-ab.k3j9.relay.drayhq.com", "relay.drayhq.com"), Some(("remote-ab", "k3j9")));
-        assert_eq!(split_host("k3j9.relay.drayhq.com", "relay.drayhq.com"), None, "no route");
-        assert_eq!(split_host("a.b.c.relay.drayhq.com", "relay.drayhq.com"), None, "one route label");
-        assert_eq!(split_host("a.b.evilrelay.drayhq.com", "relay.drayhq.com"), None);
-        assert_eq!(split_host("a.b.relay.drayhq.com.evil", "relay.drayhq.com"), None);
+    fn a_host_names_one_server() {
+        assert_eq!(server_of("k3j9.relay.drayhq.com", "relay.drayhq.com"), Some("k3j9"));
+        assert_eq!(server_of("relay.drayhq.com", "relay.drayhq.com"), None, "the relay itself");
+        assert_eq!(server_of("a.k3j9.relay.drayhq.com", "relay.drayhq.com"), None, "one label only");
+        assert_eq!(server_of("k3j9.evilrelay.drayhq.com", "relay.drayhq.com"), None);
+        assert_eq!(server_of("k3j9.relay.drayhq.com.evil", "relay.drayhq.com"), None);
     }
 
     #[test]

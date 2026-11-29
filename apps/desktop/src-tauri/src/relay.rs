@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context, Result};
 use dray_relay::{codes, Control, Ordered, Outbound, Streams};
 use futures_util::{SinkExt, StreamExt};
-use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch, Notify};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
@@ -68,7 +67,7 @@ pub enum State {
 #[derive(Debug, Clone)]
 pub struct Status {
     pub state: State,
-    /// `https://<route>.<id>.<zone>[:port]`, once attached with a certificate.
+    /// `https://<id>.<zone>[:port]`, once attached with a certificate.
     pub url: Option<String>,
     pub last_error: Option<String>,
 }
@@ -212,14 +211,6 @@ impl Files {
     }
 }
 
-/// The route label: unguessable, since the identity key is secret, and the
-/// same every start. Certificates name `*.<id>.<zone>`, so it stays out of
-/// certificate logs and a visitor needs the whole address.
-fn route_label(identity_pkcs8_hash: &[u8]) -> String {
-    let digest = Sha256::digest([b"dray-relay-route\0".as_slice(), identity_pkcs8_hash].concat());
-    format!("r{}", digest[..8].iter().map(|b| format!("{b:02x}")).collect::<String>())
-}
-
 /// `base` (`wss://relay.drayhq.com/?key=…`) as the bridge's URL.
 fn bridge_url(base: &str) -> String {
     let base = base.trim().replacen("https://", "wss://", 1).replacen("http://", "ws://", 1);
@@ -231,9 +222,11 @@ fn bridge_url(base: &str) -> String {
     }
 }
 
-/// The visitor's address for `route` on `hostname`, the port left off at 443.
-fn public_url(route: &str, hostname: &str, port: u16) -> String {
-    if port == 443 { format!("https://{route}.{hostname}") } else { format!("https://{route}.{hostname}:{port}") }
+/// The visitor's address for `hostname`, the port left off at 443. One
+/// label under the zone, so its certificate comes over HTTP-01, which issues
+/// no wildcards; the token, not the name, is what keeps strangers out.
+fn public_url(hostname: &str, port: u16) -> String {
+    if port == 443 { format!("https://{hostname}") } else { format!("https://{hostname}:{port}") }
 }
 
 /// Jittered, doubling from [`BACKOFF_MIN`] to [`BACKOFF_MAX`].
@@ -253,10 +246,9 @@ async fn run(base: String, target: String, files: Files, status: watch::Sender<S
     let prepared = (|| -> Result<_> {
         let identity = files.identity()?;
         let tls_key = files.tls_key()?;
-        let route = route_label(&Sha256::digest(std::fs::read(files.dir.join("identity.pk8"))?));
-        Ok((identity, tls_key, route))
+        Ok((identity, tls_key))
     })();
-    let (identity, tls_key, route) = match prepared {
+    let (identity, tls_key) = match prepared {
         Ok(p) => p,
         Err(e) => {
             log(&format!("could not start: {e:#}"));
@@ -267,7 +259,7 @@ async fn run(base: String, target: String, files: Files, status: watch::Sender<S
             return;
         }
     };
-    let mut bridge = BridgeState { identity, tls_key, route, files, target, acceptor: Arc::new(RwLock::new(None)), cert_wait: CERT_RETRY };
+    let mut bridge = BridgeState { identity, tls_key, files, target, acceptor: Arc::new(RwLock::new(None)), cert_wait: CERT_RETRY };
     let url = bridge_url(&base);
     let mut attempt = 0u32;
     loop {
@@ -313,7 +305,6 @@ fn redact(url: &str) -> String {
 struct BridgeState {
     identity: ring::signature::Ed25519KeyPair,
     tls_key: rcgen::KeyPair,
-    route: String,
     files: Files,
     target: String,
     acceptor: Arc<RwLock<Option<TlsAcceptor>>>,
@@ -363,7 +354,7 @@ impl BridgeState {
             Ok(_) => return retry("no attach answer".into()),
             Err(_) => return retry("attach timed out".into()),
         };
-        let address = public_url(&self.route, &hostname, port);
+        let address = public_url(&hostname, port);
         log(&format!("connected as {id} on relay {instance}, serving {address}"));
 
         let (mut sink, mut stream) = ws.split();
@@ -506,8 +497,14 @@ impl BridgeState {
     }
 
     fn certify(&self, hostname: &str, out: &mpsc::UnboundedSender<Control>) -> bool {
-        let csr = rcgen::CertificateParams::new(vec![format!("*.{hostname}")])
-            .and_then(|p| p.serialize_request(&self.tls_key))
+        // The hostname as common name too: a CA refuses rcgen's default
+        // subject ("rcgen self signed cert").
+        let csr = rcgen::CertificateParams::new(vec![hostname.to_string()])
+            .and_then(|mut p| {
+                p.distinguished_name = rcgen::DistinguishedName::new();
+                p.distinguished_name.push(rcgen::DnType::CommonName, hostname);
+                p.serialize_request(&self.tls_key)
+            })
             .and_then(|c| c.pem());
         match csr {
             Ok(csr) => {
@@ -535,8 +532,8 @@ impl BridgeState {
         let refuse = |reason: &str| {
             let _ = out.control.send(Control::Reset { conn, reason: reason.into() });
         };
-        if sni != format!("{}.{hostname}", self.route) {
-            return refuse("unknown route");
+        if sni != hostname {
+            return refuse("not this server's name");
         }
         let Some(acceptor) = self.acceptor.read().unwrap_or_else(|e| e.into_inner()).clone() else {
             return refuse("no certificate yet");
@@ -571,12 +568,12 @@ impl BridgeState {
     }
 }
 
-/// `None` where `pem`'s leaf does not name `*.<hostname>` or has expired,
+/// `None` where `pem`'s leaf does not name `hostname` or has expired,
 /// else whether a third of its life is left.
 fn check_cert(pem: &[u8], hostname: &str) -> Result<Option<bool>> {
     let (_, pem) = x509_parser::pem::parse_x509_pem(pem)?;
     let cert = pem.parse_x509()?;
-    let want = format!("*.{hostname}");
+    let want = hostname.to_string();
     let names = cert
         .subject_alternative_name()?
         .map(|san| {
@@ -642,16 +639,8 @@ mod tests {
 
     #[test]
     fn addresses_drop_the_default_port() {
-        assert_eq!(public_url("r1", "id.relay.drayhq.com", 443), "https://r1.id.relay.drayhq.com");
-        assert_eq!(public_url("r1", "id.relay.drayhq.com", 41234), "https://r1.id.relay.drayhq.com:41234");
-    }
-
-    #[test]
-    fn routes_are_labels_and_stable() {
-        let a = route_label(b"one");
-        assert_eq!(a, route_label(b"one"));
-        assert_ne!(a, route_label(b"two"));
-        assert!(dray_relay::split_host(&format!("{a}.abc.relay.localhost"), "relay.localhost").is_some());
+        assert_eq!(public_url("id.relay.drayhq.com", 443), "https://id.relay.drayhq.com");
+        assert_eq!(public_url("id.relay.drayhq.com", 41234), "https://id.relay.drayhq.com:41234");
     }
 
     #[test]
@@ -663,7 +652,7 @@ mod tests {
     #[test]
     fn a_certificate_is_kept_only_for_its_own_name_and_while_fresh() {
         let key = rcgen::KeyPair::generate().unwrap();
-        let mut params = rcgen::CertificateParams::new(vec!["*.abc.relay.localhost".to_string()]).unwrap();
+        let mut params = rcgen::CertificateParams::new(vec!["abc.relay.localhost".to_string()]).unwrap();
         let now = time::OffsetDateTime::now_utc();
         params.not_before = now - time::Duration::days(10);
         params.not_after = now + time::Duration::days(80);

@@ -234,10 +234,11 @@ while opentunnel stays the default: `DRAY_RELAY`, or the URL as the first line
 of `<home>/relay-url`, read on each start of Remote access. Share links stay
 on opentunnel for now.
 
-- **The address carries a port**, `wss://<route>.<id>.relay.drayhq.com:<port>`:
-  Railway's TCP proxy is the only door there that passes TLS through. Clients
-  already take one, so none changed. Switching a server over is a new address,
-  so the phone pairs again.
+- **The address is one name on 443**, `wss://<id>.relay.drayhq.com`, the id a
+  hash of the server's own key. The relay runs on a VPS and orders each
+  server's certificate over ACME HTTP-01 on its own port 80, ZeroSSL first and
+  Let's Encrypt as backup, so no DNS token exists and moving hosts is a DNS
+  change. Switching a server over is a new address, so the phone pairs again.
 - **The bridge is ours to tune**: pings every 10s, dead after 30s silent,
   backoff 250ms to 8s, a ping that must answer within 5s after a network
   change (netwatch), and a relay restart that tells every server to reconnect

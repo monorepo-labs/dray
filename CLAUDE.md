@@ -80,7 +80,7 @@ apps/island/        Dray Island, the Mac companion panel: SwiftUI, XcodeGen — 
 apps/island-linux/  Dray Island on Linux and Windows: Rust + GPUI, own crate — read apps/island-linux/PLAN.md
 apps/cli/           the `dray` CLI: own crate, own `cli-v*` release tag
 apps/upload-worker/ `dray upload`'s endpoint: a Cloudflare Worker writing to R2, deployed by hand with wrangler
-apps/relay/         Remote access's blind relay in place of opentunnel (#1669), own crate, Railway — read apps/relay/README.md
+apps/relay/         Remote access's blind relay in place of opentunnel (#1669), own crate, a VPS — read apps/relay/README.md
 crates/dray-proto/  the CLI's socket protocol, compiled into the CLI and the app
 crates/dray-relay/  the relay's wire and stream pump, compiled into the relay and dray-serve
 charts/             standalone benchmark chart pages, built by nothing

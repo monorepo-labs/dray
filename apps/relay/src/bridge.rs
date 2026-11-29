@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use dray_relay::{codes, Control, Ordered, Outbound, Streams};
 use futures_util::{SinkExt, StreamExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch, Notify};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
@@ -77,7 +77,10 @@ impl Registry {
 }
 
 /// One server's bridge, from challenge to drop.
-pub async fn serve(relay: Arc<Relay>, ws: WebSocketStream<TcpStream>, key: Option<String>, peer: String) {
+pub async fn serve<S>(relay: Arc<Relay>, ws: WebSocketStream<S>, key: Option<String>, peer: String)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let started = Instant::now();
     let (mut sink, mut stream) = ws.split();
     let nonce = dray_relay::encode_key(&random::<32>());

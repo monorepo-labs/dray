@@ -1,4 +1,4 @@
-//! One line per event on stdout, logfmt: Railway keeps stdout, and a drop is
+//! One line per event on stdout, logfmt: journald keeps stdout, and a drop is
 //! diagnosed afterwards by lining these lines up with a server's own log.
 
 use std::fmt::Write;
