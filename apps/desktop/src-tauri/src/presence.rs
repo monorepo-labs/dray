@@ -26,6 +26,9 @@ const RENEW: Duration = Duration::from_secs(20);
 /// nothing about who is there after.
 static ASLEEP_AT: std::sync::Mutex<Option<SystemTime>> = std::sync::Mutex::new(None);
 
+/// Sleeps announced so far, which the reporter watches for.
+static SLEEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Whether the reader is at this computer now. Unknown idle, a desktop that
 /// cannot say, is not at it: the phone then hears as it did before.
 fn at_computer() -> bool {
@@ -65,13 +68,20 @@ fn say(socket: &UnboundedSender<String>, present: bool) {
 /// answers `unknown command`, which no one reads.
 pub async fn run() {
     let mut told: HashMap<String, Told> = HashMap::new();
+    let mut sleeps = 0;
     loop {
+        // Every server heard "not here" at the sleep, behind `told`'s back, and a
+        // tick racing the sleep may have said "here" after it: each is told the
+        // answer now once, so a reader back at the computer is held at once.
+        let slept = SLEEPS.load(std::sync::atomic::Ordering::SeqCst);
+        let woke = slept != sleeps;
+        sleeps = slept;
         let present = at_computer();
         let now = Instant::now();
         let remotes = crate::servers::connected_remotes();
         told.retain(|id, _| remotes.iter().any(|(r, _)| r == id));
         for (id, socket) in remotes {
-            if due(told.get(&id), &socket, present, now) {
+            if woke || due(told.get(&id), &socket, present, now) {
                 say(&socket, present);
                 told.insert(id, Told { present, at: now, socket });
             }
@@ -84,6 +94,7 @@ pub async fn run() {
 /// its lease runs out, and input from before the sleep no longer counts.
 pub fn going_to_sleep() {
     *ASLEEP_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(SystemTime::now());
+    SLEEPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     for (_, socket) in crate::servers::connected_remotes() {
         say(&socket, false);
     }
