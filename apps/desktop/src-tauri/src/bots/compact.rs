@@ -18,9 +18,13 @@ use crate::{
 };
 use std::time::Duration;
 
-/// How long a chat sits untouched before it is compacted: inside the hour a
-/// subscription keeps the prompt cached, with room for the compaction itself.
-pub const IDLE: Duration = Duration::from_secs(50 * 60);
+/// How long a Claude Code chat sits untouched before it is compacted: inside
+/// the hour a subscription keeps the prompt cached, with room for the
+/// compaction itself.
+pub const CLAUDE_IDLE: Duration = Duration::from_secs(50 * 60);
+/// The same for every other harness, compacted sooner since their providers
+/// promise no hour-long cache.
+pub const OTHER_IDLE: Duration = Duration::from_secs(25 * 60);
 /// Claude Code's threshold, in tokens.
 pub const CLAUDE_TOKENS: u64 = 250_000;
 /// Every other harness's threshold, as a share of its model's window.
@@ -31,16 +35,23 @@ pub const WINDOW_SHARE: f64 = 0.5;
 pub const COMPACT: &str = "/compact";
 
 /// Lowers both limits for testing: `DRAY_AUTO_COMPACT_IDLE_SECS` replaces
-/// [`IDLE`], `DRAY_AUTO_COMPACT_TOKENS` replaces every harness's threshold with
-/// one token count.
+/// every harness's idle time, `DRAY_AUTO_COMPACT_TOKENS` every harness's
+/// threshold, each with one value.
 const IDLE_ENV: &str = "DRAY_AUTO_COMPACT_IDLE_SECS";
 const TOKENS_ENV: &str = "DRAY_AUTO_COMPACT_TOKENS";
 
-/// The idle time and the token override in force.
-fn limits() -> (Duration, Option<u64>) {
+/// The idle and token overrides in force, if any.
+fn limits() -> (Option<Duration>, Option<u64>) {
     let read = |key: &str| std::env::var(key).ok().and_then(|v| v.trim().parse::<u64>().ok());
-    let idle = read(IDLE_ENV).map(Duration::from_secs).unwrap_or(IDLE);
-    (idle, read(TOKENS_ENV))
+    (read(IDLE_ENV).map(Duration::from_secs), read(TOKENS_ENV))
+}
+
+/// How long `harness` sits idle before it is compacted.
+fn idle_for(harness: Harness, idle: Option<Duration>) -> Duration {
+    idle.unwrap_or(match harness {
+        Harness::ClaudeCode => CLAUDE_IDLE,
+        _ => OTHER_IDLE,
+    })
 }
 
 /// Whether `harness` can be compacted on request. fx has no compaction a client
@@ -124,7 +135,7 @@ fn read(events: &[AgentEvent]) -> Reading {
 }
 
 /// Whether a chat whose log reads `reading` is due now.
-fn due(harness: Harness, reading: &Reading, now: chrono::DateTime<chrono::Utc>, idle: Duration, tokens: Option<u64>) -> bool {
+fn due(harness: Harness, reading: &Reading, now: chrono::DateTime<chrono::Utc>, idle: Option<Duration>, tokens: Option<u64>) -> bool {
     if reading.compacted || !compacts(harness) {
         return false;
     }
@@ -134,13 +145,13 @@ fn due(harness: Harness, reading: &Reading, now: chrono::DateTime<chrono::Utc>, 
         (Some(used), Some(limit)) => used > limit,
         _ => false,
     };
-    quiet >= idle && over
+    quiet >= idle_for(harness, idle) && over
 }
 
 /// How often chats are judged: a minute, or quicker where the idle time was
 /// lowered for a test.
-fn tick(idle: Duration) -> Duration {
-    (idle / 4).clamp(Duration::from_secs(5), Duration::from_secs(60))
+fn tick(idle: Option<Duration>) -> Duration {
+    (idle.unwrap_or(OTHER_IDLE.min(CLAUDE_IDLE)) / 4).clamp(Duration::from_secs(5), Duration::from_secs(60))
 }
 
 /// Judges every bot chat here on a timer, for the life of the server.
@@ -166,7 +177,7 @@ async fn pass(sink: &Sink) {
 async fn consider(
     chat: &SessionIndexItem,
     live: &crate::serve::LiveFlags,
-    idle: Duration,
+    idle: Option<Duration>,
     tokens: Option<u64>,
     sink: &Sink,
 ) -> anyhow::Result<()> {
@@ -240,19 +251,31 @@ mod tests {
     fn a_big_chat_is_due_once_idle() {
         let reading = read(&chat(300_000, 1_000_000));
         assert_eq!(reading.used, Some(300_000));
-        assert!(!due(Harness::ClaudeCode, &reading, at("2026-11-29T10:40:00Z"), IDLE, None));
-        assert!(due(Harness::ClaudeCode, &reading, at("2026-11-29T10:51:00Z"), IDLE, None));
+        assert!(!due(Harness::ClaudeCode, &reading, at("2026-11-29T10:40:00Z"), None, None));
+        assert!(due(Harness::ClaudeCode, &reading, at("2026-11-29T10:51:00Z"), None, None));
     }
 
     #[test]
     fn claude_is_held_to_tokens_and_others_to_half_their_window() {
         let later = at("2026-11-29T12:00:00Z");
         let reading = read(&chat(200_000, 1_000_000));
-        assert!(!due(Harness::ClaudeCode, &reading, later, IDLE, None));
-        assert!(!due(Harness::Codex, &reading, later, IDLE, None));
+        assert!(!due(Harness::ClaudeCode, &reading, later, None, None));
+        assert!(!due(Harness::Codex, &reading, later, None, None));
         let reading = read(&chat(150_000, 258_000));
-        assert!(due(Harness::Codex, &reading, later, IDLE, None));
-        assert!(!due(Harness::Fx, &reading, later, IDLE, None));
+        assert!(due(Harness::Codex, &reading, later, None, None));
+        assert!(!due(Harness::Fx, &reading, later, None, None));
+    }
+
+    #[test]
+    fn claude_waits_50_minutes_and_others_25() {
+        let reading = read(&chat(300_000, 400_000));
+        let (before, after) = (at("2026-11-29T10:24:00Z"), at("2026-11-29T10:26:00Z"));
+        for harness in [Harness::Codex, Harness::Grok, Harness::OpenCode, Harness::Pi] {
+            assert!(!due(harness, &reading, before, None, None), "{harness:?}");
+            assert!(due(harness, &reading, after, None, None), "{harness:?}");
+        }
+        assert!(!due(Harness::ClaudeCode, &reading, after, None, None));
+        assert!(due(Harness::ClaudeCode, &reading, at("2026-11-29T10:51:00Z"), None, None));
     }
 
     /// The compaction writes events of its own, which must not read as the
@@ -265,7 +288,7 @@ mod tests {
         events.push(event(6, "2026-11-29T10:51:31Z", turn(0, 0)));
         let reading = read(&events);
         assert!(reading.compacted);
-        assert!(!due(Harness::ClaudeCode, &reading, at("2026-11-29T13:00:00Z"), IDLE, Some(1)));
+        assert!(!due(Harness::ClaudeCode, &reading, at("2026-11-29T13:00:00Z"), None, Some(1)));
 
         // A message after it starts a new stretch, judged on what is left.
         events.push(event(7, "2026-11-29T13:00:00Z", user("back", false)));
@@ -273,13 +296,13 @@ mod tests {
         let reading = read(&events);
         assert!(!reading.compacted);
         assert_eq!(reading.used, Some(12_000));
-        assert!(!due(Harness::ClaudeCode, &reading, at("2026-11-29T14:00:00Z"), IDLE, None));
+        assert!(!due(Harness::ClaudeCode, &reading, at("2026-11-29T14:00:00Z"), None, None));
     }
 
     #[test]
     fn the_test_override_lowers_both_limits() {
         let reading = read(&chat(5_000, 200_000));
-        let idle = Duration::from_secs(60);
+        let idle = Some(Duration::from_secs(60));
         assert!(!due(Harness::ClaudeCode, &reading, at("2026-11-29T10:00:30Z"), idle, Some(1_000)));
         assert!(due(Harness::ClaudeCode, &reading, at("2026-11-29T10:01:10Z"), idle, Some(1_000)));
     }
