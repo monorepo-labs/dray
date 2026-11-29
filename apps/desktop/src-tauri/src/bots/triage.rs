@@ -19,8 +19,9 @@ use crate::harness::Harness;
 
 const PROMPT: &str = include_str!("triage_prompt.md");
 
-/// Replaces Claude Code's own system prompt, which is most of a bare turn's
-/// tokens and describes tools this turn has none of.
+/// Replaces the harness's own system prompt: on Claude Code most of a bare
+/// turn's tokens, and on fx the title prompt `cheap_command` would otherwise
+/// give it, which asks for a title rather than a verdict.
 const SYSTEM: &str = "You sort coding tasks for a bot that oversees them. You only ever reply with the one line asked for.";
 
 /// Under the stall loop's `NUDGE_RETRY`, so a slow run is never tried twice.
@@ -49,7 +50,7 @@ pub async fn judge(harness: Harness, session_id: &str, last: &str, pr: Option<&P
     }
     let prompt = prompt(last, pr, ready);
     let scratch = crate::title::scratch_dir().await?;
-    let mut cmd = crate::title::cheap_command(harness, &prompt, &scratch.to_string_lossy()).await?;
+    let mut cmd = crate::title::cheap_command(harness, &prompt, &scratch.to_string_lossy(), SYSTEM).await?;
     if harness == Harness::ClaudeCode {
         // JSON for the run's usage; `--tools ""` and no CLAUDE.md in the
         // scratch cwd keep a bare turn near 600 tokens.
@@ -225,6 +226,16 @@ mod tests {
             println!("{verdict:?} <- {message}");
             assert_eq!(matches!(verdict, Verdict::User(Some(_))), user, "{message}");
         }
+    }
+
+    /// fx's `--system` replaces its base prompt, so a title one there asked
+    /// for a title where the triage wants a verdict.
+    #[tokio::test]
+    async fn fx_triages_under_its_own_system_prompt() {
+        let cmd = crate::title::cheap_command(Harness::Fx, "p", ".", SYSTEM).await.unwrap();
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let at = args.iter().position(|a| a == "--system").unwrap();
+        assert_eq!(args[at + 1], SYSTEM);
     }
 
     #[test]

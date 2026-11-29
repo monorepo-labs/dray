@@ -154,13 +154,15 @@ instruction to you:\n\n<prompt>\n{user_prompt}\n</prompt>"
 /// this harness write a title" is answered in one match. It was two, and a
 /// harness added to one and not the other reads as correct in both.
 async fn title_command(harness: Harness, prompt: &str, cwd: &str) -> Result<Command> {
-    cheap_command(harness, &build_prompt(prompt), cwd).await
+    cheap_command(harness, &build_prompt(prompt), cwd, "You write short titles. Nothing else.").await
 }
 
 /// One plain-text turn of `prompt`, whole, on `harness`'s cheapest model: the
 /// spawn [`title_command`] titles with, shared so the stall triage
 /// (`bots::triage`) asks through the same flags and the two never drift.
-pub(crate) async fn cheap_command(harness: Harness, prompt: &str, cwd: &str) -> Result<Command> {
+/// `system` is fx's `--system`, which replaces its base prompt; Claude Code
+/// keeps its own unless the caller adds `--system-prompt`.
+pub(crate) async fn cheap_command(harness: Harness, prompt: &str, cwd: &str, system: &str) -> Result<Command> {
     let prompt = prompt.to_string();
 
     Ok(match harness {
@@ -298,7 +300,7 @@ pub(crate) async fn cheap_command(harness: Harness, prompt: &str, cwd: &str) -> 
                 // skills and project context still apply, which is why the cwd
                 // below matters as much as it does for Codex.
                 "--system",
-                "You write short titles. Nothing else.",
+                system,
                 &prompt,
             ]);
             // Not the project, for [`SCRATCH_DIR`]'s reason: `--system` does not
