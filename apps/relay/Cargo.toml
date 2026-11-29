@@ -29,6 +29,10 @@ time = "0.3"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 data-encoding = "2"
 
+[dev-dependencies]
+# A paused clock, so a five-minute deadline is tested in no time.
+tokio = { version = "1", features = ["full", "test-util"] }
+
 [profile.release]
 strip = true
 lto = true

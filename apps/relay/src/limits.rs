@@ -29,6 +29,10 @@ pub const STREAMS_PER_IP: usize = 64;
 /// so eight busy servers cannot take the box's whole 500 Mbps.
 pub const BYTES_PER_SEC: f64 = 8.0 * 1024.0 * 1024.0;
 const BYTES_BURST: f64 = 16.0 * 1024.0 * 1024.0;
+/// Addresses remembered per server as [`Proven`], the oldest forgotten first.
+pub const PROVEN_PER_SERVER: usize = 32;
+/// How long an address stays proven after its last stream that proved it.
+pub const PROVEN_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Tokens a second, and how many may be saved up.
 #[derive(Clone, Copy)]
@@ -200,6 +204,50 @@ impl Blocked {
     }
 }
 
+/// Addresses that have held a stream to a server past its token check, by
+/// server: that server's own phones and Macs. A flood from fresh addresses
+/// cannot join them, since nothing unauthenticated lives that long, so a
+/// proven address skips the server's shared arrival rate and, with the
+/// server full, takes the slot of its youngest unproven stream.
+#[derive(Default)]
+pub struct Proven {
+    map: Mutex<HashMap<String, Vec<(String, Instant)>>>,
+}
+
+impl Proven {
+    /// `ip` held a stream to `id` past [`PROVEN_AFTER`](crate::guard::PROVEN_AFTER).
+    pub fn remember(&self, id: &str, ip: &str) {
+        self.remember_at(id, ip, Instant::now());
+    }
+
+    fn remember_at(&self, id: &str, ip: &str, now: Instant) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        let list = map.entry(id.to_string()).or_default();
+        list.retain(|(kept, _)| kept != ip);
+        list.push((ip.to_string(), now));
+        if list.len() > PROVEN_PER_SERVER {
+            list.remove(0);
+        }
+    }
+
+    pub fn has(&self, id: &str, ip: &str) -> bool {
+        self.has_at(id, ip, Instant::now())
+    }
+
+    fn has_at(&self, id: &str, ip: &str, now: Instant) -> bool {
+        let map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(id).is_some_and(|list| list.iter().any(|(kept, at)| kept == ip && now.duration_since(*at) < PROVEN_FOR))
+    }
+
+    fn sweep(&self, now: Instant) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, list| {
+            list.retain(|(_, at)| now.duration_since(*at) < PROVEN_FOR);
+            !list.is_empty()
+        });
+    }
+}
+
 /// Every limit the relay holds, in one place.
 pub struct Limits {
     pub connections: Arc<tokio::sync::Semaphore>,
@@ -211,6 +259,7 @@ pub struct Limits {
     pub stream_ip: Buckets,
     pub stream_server: Buckets,
     pub blocked: Blocked,
+    pub proven: Proven,
 }
 
 impl Default for Limits {
@@ -225,6 +274,7 @@ impl Default for Limits {
             stream_ip: Buckets::new(STREAMS_PER_IP_RATE),
             stream_server: Buckets::new(STREAMS_PER_SERVER_RATE),
             blocked: Blocked::default(),
+            proven: Proven::default(),
         }
     }
 }
@@ -239,6 +289,7 @@ impl Limits {
             for b in [&self.attach_ip, &self.attach_server, &self.stream_ip, &self.stream_server] {
                 b.sweep();
             }
+            self.proven.sweep(Instant::now());
             let modified = std::fs::metadata(&blocklist).and_then(|m| m.modified()).ok();
             if modified != seen {
                 seen = modified;
@@ -268,6 +319,32 @@ mod tests {
         assert!(c.hold("a").is_none());
         drop(one);
         assert!(c.hold("a").is_some());
+    }
+
+    #[test]
+    fn an_address_is_proven_for_its_server_alone_for_a_day() {
+        let p = Proven::default();
+        let t = Instant::now();
+        p.remember_at("srv", "1.2.3.4", t);
+        assert!(p.has_at("srv", "1.2.3.4", t + Duration::from_secs(3600)));
+        assert!(!p.has_at("other", "1.2.3.4", t), "proven for one server only");
+        assert!(!p.has_at("srv", "5.6.7.8", t));
+        assert!(!p.has_at("srv", "1.2.3.4", t + PROVEN_FOR), "forgotten after a day");
+        p.sweep(t + PROVEN_FOR);
+        assert!(p.map.lock().unwrap().is_empty(), "swept");
+    }
+
+    #[test]
+    fn a_server_keeps_its_newest_proven_addresses() {
+        let p = Proven::default();
+        let t = Instant::now();
+        for i in 0..=PROVEN_PER_SERVER {
+            p.remember_at("srv", &format!("10.0.0.{i}"), t);
+        }
+        assert!(!p.has_at("srv", "10.0.0.0", t), "the oldest gives way");
+        assert!(p.has_at("srv", &format!("10.0.0.{PROVEN_PER_SERVER}"), t));
+        p.remember_at("srv", "10.0.0.5", t);
+        assert_eq!(p.map.lock().unwrap()["srv"].len(), PROVEN_PER_SERVER, "proving again is no new entry");
     }
 
     #[test]

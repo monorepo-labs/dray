@@ -107,8 +107,11 @@ restart forgives everyone. An IPv6 address counts by its /64.
 | Attaches by one server | 20 at once, then 1 every 3s | a server in a loop |
 | New visitors from one address | 60 at once, then 2 a second | connection floods |
 | Visitors from one address at once | 64 | holding streams open |
-| New visitors to one server | 200 at once, then 10 a second | floods aimed at one server |
-| Visitors on one server at once | 256 | the same |
+| New visitors to one server | 200 at once, then 10 a second, bar its proven addresses | floods aimed at one server |
+| Visitors on one server at once | 256; a proven address takes the youngest unproven one's slot | the same |
+| A visitor routed to a server, to finish TLS | 15s to its first application-data record | stalled handshakes holding a server's slots |
+| A visitor whose server has closed, to close too | 5s | visitors ignoring the close, which held a slot for good |
+| A visitor with no byte moving either way | 5 minutes | dead and abandoned sockets |
 | Bytes through one server, both ways | 8 MB/s (64 Mbit/s), 16 MB burst | eight servers taking the whole link |
 | Certificates for one server | 5 a day | a broken server |
 | Certificates for one address | 20 a day | farming certificates with fresh ids |
@@ -117,6 +120,30 @@ restart forgives everyone. An IPv6 address counts by its /64.
 A refused attach answers `rate_limited` or `full`, and the server backs off
 and tries again. A refused visitor is closed. Named keys skip the attach
 limits only.
+
+**A server's address is public** (CT logs; a scanner finds a new one within
+a minute), so its 256 slots must not be something a stranger can hold. The
+relay can't read a token, so it goes by time
+([guard.rs](src/guard.rs)):
+
+- Every client pings within 25s (iOS and Android every 25s, the app and
+  piped ports every 15s), so 5 minutes of silence is only ever a suspended or
+  vanished client, which reconnects once back. Bytes either way count, so a
+  long download with the phone sending nothing is never cut.
+- Every server closes a connection that has not passed its token within
+  ~20s of TLS (`ADMIT` twice in serve.rs), and before this a visitor could
+  ignore that close and keep the slot: the relay passed the server's FIN on
+  and waited for the visitor's. It now gets 5s.
+- So a stream up 60s and not closed by its server holds the token. Its
+  address is **proven** for that server for a day (32 kept per server). A
+  proven address skips the server's 10-a-second arrival budget, which a flood
+  from many addresses drains, and finds a slot even when the server is full,
+  by ending its youngest unproven stream. A flood can't become proven, so it
+  can't lock out a phone or Mac that has connected from that address before.
+
+A phone on an address new to the server (a fresh mobile IP) still shares
+the arrival budget with everyone else during a flood. Measured on a local
+relay with [flood.sh](test/flood.sh): see the PR.
 
 **Blocklist**: one server id or IP address per line in
 `/var/lib/dray-relay/blocked` (`#` for comments), read again within 30s of an
@@ -132,7 +159,9 @@ One logfmt line per event on stdout, kept by journald
 bridge.attach  id key version peer session replaced
 bridge.drop    id session reason after_s streams     reason: silent 30s, read: …, closed by server, replaced…
 bridge.refused peer reason                           bad_signature, not_allowed, blocked, rate_limited, full, draining…
-visitor.close  id conn peer up down after_s held_ms [reason]
+visitor.close  id conn peer up down after_s held_ms known proven [reason]
+                                                     known: a proven address; proven: this stream proved it
+                                                     reason: handshake_timeout, linger_timeout, idle_timeout, evicted…
 visitor.miss   id peer waited_ms                     no bridge within the 10s hold
 visitor.refused peer reason [sni]                    rate_limited_ip/_server, too_many_streams…, blocked
 blocked.loaded entries
@@ -245,3 +274,11 @@ the accounts' contact.
 the relay every second the way a phone reconnects ([probe.py](test/probe.py)),
 drops stamped into a log ([scenario.sh](test/scenario.sh)), and the timings
 read back ([recovery.py](test/recovery.py)).
+
+Slots: [hold.py](test/hold.py) opens visitors that stop at a chosen stage
+(nothing sent, the hello alone, TLS, the token) and prints how long each
+was held; `--stubborn` ignores the server's close, as a flood would, and
+`phone` pings with `live_state` every 25s the way the apps do. Against the
+deployed relay, one address is enough for the timeouts; a flood from many
+addresses wants a local relay, which [flood.sh](test/flood.sh) drives over
+loopback.
