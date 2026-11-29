@@ -659,6 +659,7 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     tokio::spawn(crate::stalls::run(sink.clone()));
     tokio::spawn(crate::held_flags::run(sink.clone()));
     tokio::spawn(crate::routines::run(sink.clone()));
+    tokio::spawn(crate::bots::compact::run(sink.clone()));
     tokio::spawn(crate::harness::opencode::service::run());
     // Agents this server spawns reach it through `dray`, so it serves the
     // socket the desktop app does — under `DRAY_HOME` where that is set.
@@ -1123,6 +1124,7 @@ impl Live {
                 .collect(),
             tasks: ids(&self.tasks),
             serving: ids(&self.serving),
+            queued: ids(&self.queued),
         }
     }
 }
@@ -1135,6 +1137,7 @@ pub struct LiveFlags {
     pub asking: std::collections::HashSet<String>,
     pub tasks: std::collections::HashSet<String>,
     pub serving: std::collections::HashSet<String>,
+    pub queued: std::collections::HashSet<String>,
 }
 
 pub fn live_flags() -> LiveFlags {
