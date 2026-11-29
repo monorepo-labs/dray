@@ -1691,10 +1691,29 @@ impl SessionManager {
             // child, so a pick never replaces anything.
         });
 
-        if respawn_needed(auth_failed, turn_in_flight, busy, settings_changed) {
+        // fx compacts only in a child started to (`fx::compact`), so a
+        // `/compact` and the send after it each swap the child for the other
+        // kind, under the same idle rule as a setting.
+        let fx_compact = harness == Harness::Fx
+            && !is_new_session
+            && prompt.trim() == crate::bots::compact::COMPACT
+            && attachment_paths.is_empty();
+        if fx_compact && (turn_in_flight || busy) {
+            bail!("fx can compact only once this task is idle, with no turn or background task running.");
+        }
+        let swap_fx = slot_guard
+            .as_ref()
+            .is_some_and(|s| matches!(&s.stdin, Transport::Fx(fx) if fx.compacts() != fx_compact));
+
+        if respawn_needed(auth_failed, turn_in_flight, busy, settings_changed || swap_fx) {
             if let Some(s) = slot_guard.take() {
                 s.kill().await?;
             }
+        }
+        // Cleared on every other fx send, so a compaction that failed before its
+        // spawn leaves no ordinary send a compacting child.
+        if harness == Harness::Fx {
+            crate::harness::fx::compact_on_next_spawn(session_id, fx_compact && slot_guard.is_none());
         }
 
         // The caller's `cwd` is a hint for a new session only. From here on the
@@ -3913,12 +3932,12 @@ async fn deliver_prompt(
     // and fx, whose commands are all skills that read the words after them.
     let slash = text.starts_with('/');
     let fx = matches!(transport, Transport::Fx(_));
-    // Codex and pi expand no `/compact` typed as a prompt — Codex hands it to
-    // the model as text, pi runs only extension commands — so each is routed
-    // to its own compaction call below, with nothing riding along.
+    // Codex, pi and fx expand no `/compact` typed as a prompt — Codex and fx
+    // hand it to the model as text, pi runs only extension commands — so each
+    // is routed to its own compaction below, with nothing riding along.
     let compact = text.trim() == crate::bots::compact::COMPACT
         && prepared.images.is_empty()
-        && matches!(transport, Transport::Rpc(_) | Transport::Pi(_));
+        && (matches!(transport, Transport::Rpc(_) | Transport::Pi(_)) || (fx && send));
     let lead_in = send && !compact && (!slash || fx || matches!(transport, Transport::Rpc(_)));
     let mut handover =
         HandoverGuard { session_id, text: if lead_in { take_hidden(session_id).await } else { None }, ask: false };
@@ -4026,8 +4045,8 @@ async fn deliver_prompt(
         return Ok((given, true));
     }
 
-    // Codex's compaction opens a turn of its own, closed as any other. pi's
-    // answers once done and opens no run, so the caller closes the turn.
+    // Codex's and fx's compactions open a turn of their own, closed as any
+    // other. pi's answers once done and opens no run, so the caller closes it.
     if compact {
         match transport {
             Transport::Rpc(thread) => {
@@ -4039,6 +4058,12 @@ async fn deliver_prompt(
                 crate::harness::pi::compact(client).await?;
                 handover.sent();
                 return Ok((given, false));
+            }
+            Transport::Fx(session) => {
+                let before = crate::bots::compact::occupancy(session_id).await;
+                crate::harness::fx::compact(session, before).await?;
+                handover.sent();
+                return Ok((given, true));
             }
             _ => {}
         }

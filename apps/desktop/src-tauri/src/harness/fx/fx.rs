@@ -56,6 +56,40 @@ const PROTOCOL_VERSION: u64 = 1;
 /// own agent will actually find the skill at.
 const SYSTEM_PROMPT: &str = include_str!("system_prompt.md");
 
+/// fx compacts on request only in its own TUI: over ACP and `fx ask` a
+/// `/compact` is text for the model, and ACP has no method for it (0.0.17,
+/// measured). What every surface honours is the automatic threshold, read once
+/// at start from `FX_AUTO_COMPACT_PERCENT`. So a compaction is a child started
+/// at fx's lowest, `10`, sent [`COMPACT_PROMPT`] and swapped out by the next send.
+/// fx compacts before that request goes out and says nothing on the wire about
+/// it: only the occupancy falls. Below a tenth of the window it compacts nothing.
+const COMPACT_PERCENT: &str = "10";
+
+/// What the compacting child is sent. fx answers it after compacting, and the
+/// mapper keeps the answer off the transcript, so it only has to be short.
+const COMPACT_PROMPT: &str = "Dray is compacting this conversation while it is idle. Reply with only the word: ok";
+
+/// Sessions whose next spawn is a compacting child: set by the send carrying
+/// the `/compact`, taken by the spawn it makes.
+static COMPACT_SPAWNS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether `session_id`'s next child is a compacting one. The caller has
+/// stopped the live child, whose threshold is fixed for its life.
+pub fn compact_on_next_spawn(session_id: &str, on: bool) {
+    let mut spawns = COMPACT_SPAWNS.lock().expect("fx compact spawns poisoned");
+    spawns.retain(|id| id != session_id);
+    if on {
+        spawns.push(session_id.to_string());
+    }
+}
+
+fn take_compact_spawn(session_id: &str) -> bool {
+    let mut spawns = COMPACT_SPAWNS.lock().expect("fx compact spawns poisoned");
+    let before = spawns.len();
+    spawns.retain(|id| id != session_id);
+    spawns.len() != before
+}
+
 /// How long a child is given to leave after `session/close` and EOF before it
 /// is killed. fx holds a `session.lock` per session under `~/.fx/sessions`,
 /// and a clean exit is what releases it.
@@ -121,6 +155,12 @@ pub struct FxSession {
     /// `ask` — read off the open reply's `modes`, since each build refuses the
     /// other's names and a refused stance at spawn kills the child.
     legacy_modes: bool,
+    /// Started at [`COMPACT_PERCENT`]. Such a child only compacts: any later
+    /// request past a tenth of the window would compact again.
+    compacts: bool,
+    /// The running prompt is [`compact`]'s, holding the occupancy before it,
+    /// which the read loop hands to the mapper until the prompt answers.
+    compacting: Arc<std::sync::Mutex<Option<Option<u64>>>>,
 }
 
 /// What a mid-turn send asked for; `None` where it named no model or level.
@@ -179,6 +219,12 @@ impl FxSession {
     /// Whether fx last reported fast mode on; off where it offers none.
     pub fn current_fast(&self) -> bool {
         self.fast.lock().expect("fx fast poisoned").unwrap_or(false)
+    }
+
+    /// Whether this child was started to compact. The next send that is not a
+    /// `/compact` replaces it.
+    pub fn compacts(&self) -> bool {
+        self.compacts
     }
 
     /// The provider fx last reported for this session.
@@ -254,6 +300,11 @@ pub async fn init(
 
     if let Some(endpoint) = crate::orchestration::child_endpoint() {
         command.env("DRAY_ENDPOINT", endpoint);
+    }
+
+    let compacts = take_compact_spawn(session_id) && !is_new_session;
+    if compacts {
+        command.env("FX_AUTO_COMPACT_PERCENT", COMPACT_PERCENT);
     }
 
     command.arg("acp");
@@ -333,6 +384,8 @@ pub async fn init(
         deferred: Arc::default(),
         applied: Arc::default(),
         legacy_modes: offers_code_mode(&answer),
+        compacts,
+        compacting: Arc::default(),
     };
     note_config(&session, &config, None, app);
 
@@ -939,6 +992,18 @@ pub async fn start_turn(session: &FxSession, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Compacts the conversation, as a turn closing like any other. `before` is the
+/// occupancy Dray last logged, for the saving the row draws.
+pub async fn compact(session: &FxSession, before: Option<u64>) -> Result<()> {
+    anyhow::ensure!(session.compacts, "this fx child was not started to compact");
+    *session.compacting.lock().expect("fx compacting poisoned") = Some(before);
+    let started = start_turn(session, COMPACT_PROMPT).await;
+    if started.is_err() {
+        session.compacting.lock().expect("fx compacting poisoned").take();
+    }
+    started
+}
+
 /// Stops the running turn. A notification: fx acknowledges nothing, kills the
 /// running tool and answers the prompt with `cancelled`, which is what the
 /// reader reports the stop through.
@@ -1172,7 +1237,21 @@ async fn read_stdout(
             flush_transport: transport,
         };
 
-        for agent_event in mapper.map(event) {
+        // A compaction opens on the first line after its prompt and is taken
+        // on the prompt's answer, so the next turn maps as an ordinary one.
+        let mut mapped = Vec::new();
+        if let Transport::Fx(session) = transport {
+            let closes = matches!(event, parser::FxEvent::PromptDone(_) | parser::FxEvent::PromptFailed { .. });
+            let mut compacting = session.compacting.lock().expect("fx compacting poisoned");
+            let before = if closes { compacting.take() } else { *compacting };
+            drop(compacting);
+            if let Some(before) = before {
+                mapped.extend(mapper.begin_compaction(before));
+            }
+        }
+        mapped.extend(mapper.map(event));
+
+        for agent_event in mapped {
             // fx restates a running retry every second with a fresh countdown,
             // for as long as the network is down. Emitted, never logged: one
             // line a second is a log read whole on every open, and the next
@@ -1488,6 +1567,8 @@ mod tests {
                 deferred: Arc::default(),
                 applied: Arc::default(),
                 legacy_modes: false,
+                compacts: false,
+                compacting: Arc::default(),
                     },
             rx,
         )
