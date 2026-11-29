@@ -3913,7 +3913,13 @@ async fn deliver_prompt(
     // and fx, whose commands are all skills that read the words after them.
     let slash = text.starts_with('/');
     let fx = matches!(transport, Transport::Fx(_));
-    let lead_in = send && (!slash || fx || matches!(transport, Transport::Rpc(_)));
+    // Codex and pi expand no `/compact` typed as a prompt — Codex hands it to
+    // the model as text, pi runs only extension commands — so each is routed
+    // to its own compaction call below, with nothing riding along.
+    let compact = text.trim() == crate::bots::compact::COMPACT
+        && prepared.images.is_empty()
+        && matches!(transport, Transport::Rpc(_) | Transport::Pi(_));
+    let lead_in = send && !compact && (!slash || fx || matches!(transport, Transport::Rpc(_)));
     let mut handover =
         HandoverGuard { session_id, text: if lead_in { take_hidden(session_id).await } else { None }, ask: false };
     // Here, where the prompt reaches the child, not at send: a queued message
@@ -3939,7 +3945,7 @@ async fn deliver_prompt(
     // that only grows. Failing after it leaves a bubble with no turn behind it,
     // and the retry the error invites draws the reader's sentence twice.
     let codex = match transport {
-        Transport::Rpc(thread) if send => {
+        Transport::Rpc(thread) if send && !compact => {
             // The skill is resolved off the reader's own text, so a lead-in
             // cannot hide its leading `/`.
             let mut input = crate::harness::codex::turn_input(thread, &text, &prepared.images).await?;
@@ -4020,6 +4026,23 @@ async fn deliver_prompt(
         return Ok((given, true));
     }
 
+    // Codex's compaction opens a turn of its own, closed as any other. pi's
+    // answers once done and opens no run, so the caller closes the turn.
+    if compact {
+        match transport {
+            Transport::Rpc(thread) => {
+                crate::harness::codex::compact(thread).await?;
+                handover.sent();
+                return Ok((given, true));
+            }
+            Transport::Pi(client) => {
+                crate::harness::pi::compact(client).await?;
+                handover.sent();
+                return Ok((given, false));
+            }
+            _ => {}
+        }
+    }
     // Codex takes a prompt as a request that opens a turn, so the write is the
     // send rather than a line the child picks up on its own schedule. Its
     // input was built above, images included, where a failure could still be

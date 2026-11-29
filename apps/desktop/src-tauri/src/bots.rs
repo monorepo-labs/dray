@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use ts_rs::TS;
 
+pub mod compact;
 pub mod learn;
 pub mod react;
 pub mod talk;

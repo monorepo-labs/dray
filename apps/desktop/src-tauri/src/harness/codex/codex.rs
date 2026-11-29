@@ -837,6 +837,13 @@ pub async fn start_turn(thread: &Thread, input: Value) -> Result<()> {
     Ok(())
 }
 
+/// Compacts the thread. Codex opens a turn for it (`turn/started`, a
+/// `contextCompaction` item, `turn/completed`), so it closes like any other.
+pub async fn compact(thread: &Thread) -> Result<()> {
+    thread.client.request("thread/compact/start", json!({"threadId": thread.id})).await?;
+    Ok(())
+}
+
 /// `turn/start`'s params: the prompt, and every setting restated, since each
 /// is an override that also sticks to the turns after it. That stickiness is
 /// what lets a control change ride the next turn instead of a respawn.

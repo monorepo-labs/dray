@@ -430,6 +430,13 @@ pub async fn send_prompt(
     Ok(answer["disposition"] != "handled")
 }
 
+/// Compacts the conversation. pi answers once the summary is written and
+/// opens no run, so this waits as long as a summary can take.
+pub async fn compact(client: &PiClient) -> Result<()> {
+    client.request_within("compact", json!({}), std::time::Duration::from_secs(600)).await?;
+    Ok(())
+}
+
 /// The `prompt` command's body.
 ///
 /// Split out to be tested. A misspelled or misplaced `streamingBehavior` is not
