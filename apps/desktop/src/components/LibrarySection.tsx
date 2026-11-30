@@ -180,10 +180,10 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
           <button
             type="button"
             onClick={() => setShownBy((prev) => ({ ...prev, [sessionId]: shown + PAGE }))}
-            className="flex cursor-default items-center gap-2.5 rounded-[10px] p-1 text-left text-ui text-muted-foreground transition-colors hover:bg-sidebar-accent/50 hover:text-foreground"
+            className="flex cursor-default items-center gap-2 rounded-[8px] p-1 text-left text-ui text-muted-foreground transition-colors hover:bg-sidebar-accent/50 hover:text-foreground"
           >
             <span className={TILE}>
-              <Plus className="size-4" />
+              <Plus className="size-3.5" />
             </span>
             Load more
           </button>
@@ -194,10 +194,10 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
 }
 
 /// The icon's tile, filled in both modes: light gray in light, the card in
-/// dark. Its 6px corner plus the row's 4px inset is the row's 10px, so the two
+/// dark. Its 4px corner plus the row's 4px inset is the row's 8px, so the two
 /// curves run parallel.
 const TILE =
-  "flex size-8 shrink-0 items-center justify-center rounded-[6px] bg-muted text-muted-foreground dark:bg-card";
+  "flex size-6 shrink-0 items-center justify-center rounded-[4px] bg-muted text-muted-foreground dark:bg-card";
 
 const GROUP_LABEL: Record<LibraryFilter, string> = {
   all: "All",
@@ -247,17 +247,17 @@ function HeaderButton({
 function KindIcon({ entry }: { entry: LibraryEntry }) {
   switch (entry.kind) {
     case "link":
-      return <GlobeFilledIcon className="size-4" />;
+      return <GlobeFilledIcon className="size-3.5" />;
     case "doc":
-      return <DocumentTextIcon className="size-4" />;
+      return <DocumentTextIcon className="size-3.5" />;
     case "text":
-      return <DocumentIcon className="size-4" />;
+      return <DocumentIcon className="size-3.5" />;
     case "image":
-      return <PhotoIcon className="size-4" />;
+      return <PhotoIcon className="size-3.5" />;
     case "video":
-      return <FilmIcon className="size-4" />;
+      return <FilmIcon className="size-3.5" />;
     default:
-      return <FileIcon path={entry.target} />;
+      return <FileIcon path={entry.target} className="size-3.5" />;
   }
 }
 
@@ -287,20 +287,24 @@ function LibraryRow({
               onOpen(e);
             }
           }}
-          className="flex cursor-default items-center gap-2.5 rounded-[10px] p-1 text-left outline-none select-none transition-colors hover:bg-sidebar-accent/50 focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="group flex cursor-default items-center gap-2 rounded-[8px] p-1 text-left outline-none select-none transition-colors hover:bg-sidebar-accent/50 focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           <span className={TILE}>
             <KindIcon entry={entry} />
           </span>
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className="flex items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-ui text-sidebar-foreground">{entry.name}</span>
-              <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground tabular-nums">
-                {entry.pinned && <Pin aria-label="Pinned" className="size-3 fill-current" />}
-                {relativeTime(entry.at)}
+          {/* The title keeps its width and the folder or address takes what is
+              left, so a hover never cuts the name the row is read by. */}
+          <span className="flex min-w-0 flex-1 items-baseline gap-2">
+            <span className="max-w-full min-w-0 shrink-0 truncate text-ui text-sidebar-foreground">{entry.name}</span>
+            {entry.where && (
+              <span className="hidden min-w-0 flex-1 truncate text-xs text-muted-foreground group-hover:block group-focus-visible:block">
+                {entry.where}
               </span>
-            </span>
-            {entry.where && <span className="truncate text-xs text-muted-foreground">{entry.where}</span>}
+            )}
+          </span>
+          <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground tabular-nums">
+            {entry.pinned && <Pin aria-label="Pinned" className="size-3 fill-current" />}
+            {relativeTime(entry.at)}
           </span>
         </div>
       </ContextMenuTrigger>
