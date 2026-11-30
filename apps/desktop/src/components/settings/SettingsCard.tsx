@@ -1,3 +1,4 @@
+import { ExternalLink } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -127,6 +128,35 @@ export function IconTile({
   );
 }
 
+/// A row that is a way out of the app: the whole row opens its page, and the
+/// mark at its end says it leaves.
+export function LinkRow({
+  icon,
+  title,
+  detail,
+  onOpen,
+}: {
+  icon: ReactNode;
+  title: ReactNode;
+  detail?: ReactNode;
+  onOpen: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="flex min-h-12 w-full cursor-pointer items-center gap-3 p-2 text-left outline-none first:rounded-t-xl last:rounded-b-xl hover:bg-(--veil-raised) focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
+      {icon}
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-ui font-medium">{title}</span>
+        {detail && <span className="truncate text-xs text-muted-foreground">{detail}</span>}
+      </span>
+      <ExternalLink aria-hidden className="mr-1 size-3.5 shrink-0 text-muted-foreground" />
+    </button>
+  );
+}
+
 /// A chip that is a switch: green while on, an outline while off, its label
 /// alone either way.
 export function ToggleChip({
@@ -168,13 +198,11 @@ export function ToggleChip({
   );
 }
 
-/// The lines under a page: what is worth knowing about all of it.
-export function Notes({ children, align = "center" }: { children: ReactNode; align?: "center" | "start" }) {
-  return (
-    <div className={cn("flex flex-col gap-2 pt-2 text-xs text-muted-foreground", align === "center" ? "items-center" : "items-start px-1")}>
-      {children}
-    </div>
-  );
+/// The lines under a page: what is worth knowing about all of it. Left, on
+/// the card's own edge, so they read as the page's last lines rather than a
+/// caption floating under it (Yogesh's call after the first build).
+export function Notes({ children }: { children: ReactNode }) {
+  return <div className="flex flex-col items-start gap-2 px-1 pt-1 text-xs text-muted-foreground">{children}</div>;
 }
 
 export function Note({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
