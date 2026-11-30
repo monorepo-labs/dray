@@ -332,6 +332,20 @@ function MachineRow({
   );
 }
 
+/// A machine's icon, name and state, for the "Transcribe on" menu and its trigger.
+function MachineLabel({ id, detail }: { id: ServerId; detail: string }) {
+  const Icon = id === LOCAL ? Laptop : Server;
+  return (
+    <span className="flex min-w-0 flex-1 items-center gap-3">
+      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate text-ui font-medium">{serverName(id)}</span>
+        <span className="truncate text-ui text-muted-foreground">{detail}</span>
+      </span>
+    </span>
+  );
+}
+
 /// Models, where they run, and the microphone: what transcription needs before
 /// it works.
 ///
@@ -382,26 +396,61 @@ export default function TranscriptionSettings({ t }: { t: TranscriptionSettingsS
               text and deletes it.
             </p>
           </div>
-          <div role="radiogroup" aria-label="Transcribe on" className="flex flex-col gap-2">
-            {machines.map((id) => {
-              const line = machineLine(t.machines[id] ?? null, serverName(id));
-              return (
-                <MachineRow
-                  key={id}
-                  local={id === LOCAL}
-                  name={serverName(id)}
-                  detail={line.detail}
-                  able={line.able}
-                  selected={transcribeOn === id}
-                  onPick={() => {
+          {/* Rows while they fit; past three servers they push the models
+              below the fold, so one menu holds them. */}
+          {t.servers.length > 3 ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" variant="outline" className="h-auto w-full justify-between p-3 text-left">
+                  <MachineLabel
+                    id={transcribeOn}
+                    detail={machineLine(t.machines[transcribeOn] ?? null, serverName(transcribeOn)).detail}
+                  />
+                  <ChevronDown className="size-4 shrink-0 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-(--radix-dropdown-menu-trigger-width)">
+                <DropdownMenuRadioGroup
+                  value={transcribeOn}
+                  onValueChange={(id) => {
                     setConfirming(null);
                     setViewing(null);
                     if (transcribeOn !== id) void t.setTranscribeOn(id);
                   }}
-                />
-              );
-            })}
-          </div>
+                >
+                  {machines.map((id) => {
+                    const line = machineLine(t.machines[id] ?? null, serverName(id));
+                    return (
+                      <DropdownMenuRadioItem key={id} value={id} disabled={!line.able}>
+                        <MachineLabel id={id} detail={line.detail} />
+                      </DropdownMenuRadioItem>
+                    );
+                  })}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <div role="radiogroup" aria-label="Transcribe on" className="flex flex-col gap-2">
+              {machines.map((id) => {
+                const line = machineLine(t.machines[id] ?? null, serverName(id));
+                return (
+                  <MachineRow
+                    key={id}
+                    local={id === LOCAL}
+                    name={serverName(id)}
+                    detail={line.detail}
+                    able={line.able}
+                    selected={transcribeOn === id}
+                    onPick={() => {
+                      setConfirming(null);
+                      setViewing(null);
+                      if (transcribeOn !== id) void t.setTranscribeOn(id);
+                    }}
+                  />
+                );
+              })}
+            </div>
+          )}
         </section>
       )}
 
@@ -414,26 +463,29 @@ export default function TranscriptionSettings({ t }: { t: TranscriptionSettingsS
             {/* Every machine's models are a click away, whichever one is in
                 use: a server's are downloaded from here too. */}
             {machines.length > 1 && (
-              <div role="tablist" aria-label="Machine" className="flex gap-0.5 rounded-lg bg-muted p-0.5">
-                {machines.map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={shown === id}
-                    onClick={() => {
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" size="sm" variant="ghost" className="max-w-56 justify-between">
+                    <span className="truncate">{shownName}</span>
+                    <ChevronDown className="size-3 shrink-0 opacity-60" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuRadioGroup
+                    value={shown}
+                    onValueChange={(id) => {
                       setConfirming(null);
                       setViewing(id);
                     }}
-                    className={cn(
-                      "max-w-32 truncate rounded-md px-2 py-0.5 text-ui",
-                      shown === id ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
-                    )}
                   >
-                    {serverName(id)}
-                  </button>
-                ))}
-              </div>
+                    {machines.map((id) => (
+                      <DropdownMenuRadioItem key={id} value={id}>
+                        {serverName(id)}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
           </div>
           {/* The one thing worth saying here, and the reason the download is
