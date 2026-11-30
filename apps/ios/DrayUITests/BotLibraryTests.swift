@@ -57,6 +57,8 @@ final class BotLibraryTests: XCTestCase {
         pin.tap()
         XCTAssertTrue(app.images["Pinned"].waitForExistence(timeout: 10) || app.otherElements["Pinned"].exists, "no pin mark")
         sleep(1)
+        // Pinned first, then newest first; a row names its item and nothing more.
+        XCTAssertEqual(rows.allElementsBoundByIndex.map(\.label), ["Dray docs, Pinned", "posthog.com", "Dev dashboard", "Open pull requests"])
         snap(app, "pinned")
 
         link.tap()

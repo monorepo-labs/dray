@@ -246,10 +246,7 @@ struct BotLibrary: View {
             Text("Nothing matches.").font(Theme.Font.subhead).foregroundStyle(Theme.secondary)
                 .padding(.horizontal, Theme.Space.m).padding(.vertical, Theme.Space.m)
         }
-        // Ages count up, so the rows are read against a clock that ticks each minute.
-        TimelineView(.everyMinute) { tick in
-            VStack(spacing: 0) { ForEach(visible) { row($0, now: tick.date) } }
-        }
+        ForEach(visible, content: row)
         if found.count > visible.count {
             Button { shown += libraryPage } label: {
                 HStack(spacing: 10) {
@@ -271,21 +268,18 @@ struct BotLibrary: View {
             .contentShape(.rect)
     }
 
-    private func row(_ e: LibraryEntry, now: Date) -> some View {
+    /// No date: the order already says newest first, under the pins.
+    private func row(_ e: LibraryEntry) -> some View {
         Button { open(e) } label: {
             HStack(spacing: 10) {
                 tile { kindIcon(e) }
                 Text(e.name).font(Theme.Font.body).foregroundStyle(Theme.text).lineLimit(1)
                 Spacer(minLength: 0)
                 if fetching == e.key { ProgressView().controlSize(.small) }
-                HStack(spacing: 4) {
-                    if e.pinned {
-                        Image(systemName: "pin.fill").font(.system(size: 10)).accessibilityLabel("Pinned")
-                    }
-                    if let date = parseDate(e.at) { Text(shortAge(date, now: now)).monospacedDigit() }
+                if e.pinned {
+                    Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(Theme.tertiary)
+                        .accessibilityLabel("Pinned")
                 }
-                .font(Theme.Font.footnote)
-                .foregroundStyle(Theme.tertiary)
             }
             .padding(.horizontal, Theme.Space.m)
             .frame(height: 48)
