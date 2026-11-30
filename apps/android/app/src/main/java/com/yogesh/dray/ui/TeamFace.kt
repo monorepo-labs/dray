@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yogesh.dray.net.http
+import com.yogesh.dray.wire.AgentEvent
+import com.yogesh.dray.wire.Payload
 import com.yogesh.dray.wire.Team
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,6 +38,15 @@ import okhttp3.Request
 
 /** The team of the server whose transcript or list is on screen (#1742), for faces deep in it. */
 val LocalTeam = compositionLocalOf<Team?> { null }
+
+/** Who wrote the chat on screen's prompts, `""` for the owner: faces show only past one person. */
+val LocalChatAuthors = compositionLocalOf<Set<String>?> { null }
+
+/** Every person who wrote a prompt among `events`, `""` for one with no author (the owner). */
+fun promptAuthors(events: List<AgentEvent>): Set<String> =
+    events.mapNotNull { (it.payload as? Payload.UserMessage)?.takeIf { p -> p.fromId == null && !p.kickoff } }
+        .map { it.authorId ?: "" }
+        .toSet()
 
 /** Pictures already fetched, by URL: a face repeats down a chat. */
 private val pictures = mutableMapOf<String, ImageBitmap>()
@@ -58,22 +69,20 @@ fun TeamFace(userId: String?, label: Boolean = false, size: Dp = 18.dp) {
 }
 
 /**
- * A message with its teammate's name over it and their face beside it, on the bubble's own
- * side, the way a group chat draws who is talking (#1742). Just [content] for the reader's own,
- * a relayed message (`shown` false), or a server of one.
+ * A message with its teammate's face beside the bubble's foot, on its own side, the way a group
+ * chat draws who is talking (#1742). Just [content] for the reader's own, a relayed message
+ * (`shown` false), or a server of one.
  */
 @Composable
 fun WithTeamFace(userId: String?, shown: Boolean = true, content: @Composable () -> Unit) {
     val team = LocalTeam.current
-    val member = team?.takeIf { shown && it.shared && !it.isMe(userId) }?.member(userId)
+    val authors = LocalChatAuthors.current?.map { it.ifEmpty { team?.ownerId ?: "" } }?.toSet()
+    val many = authors == null || authors.size > 1
+    val member = team?.takeIf { shown && many && it.shared && !it.isMe(userId) }?.member(userId)
     if (member == null) return content()
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        // Over the bubble, clear of the face beside it.
-        Text(member.name, Modifier.padding(end = FACE + GAP), style = Dray.Font.footnote.copy(color = Dray.tertiary), maxLines = 1)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(GAP)) {
-            Box(Modifier.weight(1f)) { content() }
-            Face(member.name, member.image, FACE)
-        }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(GAP)) {
+        Box(Modifier.weight(1f)) { content() }
+        Face(member.name, member.image, FACE)
     }
 }
 

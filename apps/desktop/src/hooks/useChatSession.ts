@@ -26,6 +26,9 @@ export const ChatSessionContext = createContext<{
   /// The machine the paths name, where `sessionId` cannot say: a Files pick's
   /// store key is no session, and its file says which server it is on itself.
   server?: ServerId;
+  /// Who wrote this chat's prompts (#1742), one entry per person, `""` for
+  /// an author-less prompt (the server's owner). Faces show only past one.
+  authors?: string[];
 }>({ cwd: null, sessionId: null });
 
 /// The server a path drawn here belongs to.

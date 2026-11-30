@@ -715,9 +715,19 @@ export default function Chat({
   // every message reads this context, and a fresh value re-renders all of them
   // through `Markdown`'s memo.
   const cwd = session?.cwd;
+  // Who wrote the prompts here, so a team's faces show only where more than
+  // one person did. Joined to a string so the memo below holds across events.
+  const authorKey = useMemo(() => {
+    const seen = new Set<string>();
+    for (const e of session?.events ?? []) {
+      const p = e.payload;
+      if (p.type === "user_message" && !p.kickoff && !p.from) seen.add(p.author?.id ?? "");
+    }
+    return [...seen].sort().join("\n");
+  }, [session?.events]);
   const chatSession = useMemo(
-    () => ({ cwd: cwd ?? null, sessionId }),
-    [cwd, sessionId],
+    () => ({ cwd: cwd ?? null, sessionId, authors: authorKey.split("\n") }),
+    [cwd, sessionId, authorKey],
   );
 
   // The shell hands these down as fresh arrows on every render, which would

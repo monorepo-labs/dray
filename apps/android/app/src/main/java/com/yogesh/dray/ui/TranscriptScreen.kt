@@ -99,6 +99,7 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
     CompositionLocalProvider(
         LocalImageServer provides key.server,
         LocalTeam provides store.teams[key.server],
+        LocalChatAuthors provides promptAuthors(transcript?.events.orEmpty()),
         LocalCallSession provides key,
         LocalChatList provides list,
         LocalOpenRun provides { id: String ->

@@ -5,6 +5,7 @@ import BotAvatar from "@/components/BotAvatar";
 import SessionAvatar from "@/components/SessionAvatar";
 import Avatar from "@/components/Avatar";
 import { useTeammate } from "@/components/TeamFace";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import ClampedBody from "@/components/chat/ClampedBody";
 import FileLink from "@/components/chat/FileLink";
 import ImageRow from "@/components/chat/ImageRow";
@@ -137,7 +138,7 @@ export default function UserMessage({
   const uploading = useSendProgress(eventId ?? "");
   // Who on the team wrote it, where that is not the reader. A relayed message
   // names its session instead, which says more.
-  const teammate = useTeammate(pathServer(session), from ? undefined : author?.id);
+  const teammate = useTeammate(pathServer(session), from ? undefined : author?.id, session.authors);
   const shownTeammate = from ? null : teammate;
 
   const message = (
@@ -426,15 +427,19 @@ export default function UserMessage({
     </div>
   );
   if (!shownTeammate) return message;
-  // A teammate's message: their name over the bubble and their face beside it,
-  // on the bubble's own side, the way a group chat draws who is talking.
+  // A teammate's message: their face beside the bubble's foot, on its own
+  // side, the way a group chat draws who is talking. The name is the tooltip.
   return (
-    <div className="flex flex-col items-end gap-1">
-      <span className="max-w-[85%] truncate pr-9 text-ui text-muted-foreground">{shownTeammate.name}</span>
-      <div className="flex w-full items-start justify-end gap-2">
-        <div className="min-w-0 flex-1">{message}</div>
-        <Avatar src={shownTeammate.image ?? null} name={shownTeammate.name} className="size-7 text-xs" />
-      </div>
+    <div className="flex w-full items-end justify-end gap-2">
+      <div className="min-w-0 flex-1">{message}</div>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="shrink-0">
+            <Avatar src={shownTeammate.image ?? null} name={shownTeammate.name} className="size-7 text-xs" />
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="left">{shownTeammate.name}</TooltipContent>
+      </Tooltip>
     </div>
   );
 }

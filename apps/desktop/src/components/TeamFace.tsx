@@ -5,10 +5,16 @@ import { cn } from "@/lib/utils";
 import type { TeamMember } from "@/types/events";
 
 /// The teammate `userId` names (`null` the server's owner), or `null` where no
-/// face is drawn: a server of one, or the reader's own.
-export function useTeammate(server: ServerId, userId: string | null | undefined): TeamMember | null {
+/// face is drawn: a server of one, the reader's own, or a chat only one
+/// person has written in (`authors`, as `ChatSessionContext` lists them).
+export function useTeammate(
+  server: ServerId,
+  userId: string | null | undefined,
+  authors?: string[],
+): TeamMember | null {
   const team = useTeam(server);
   if (!isShared(team) || isMe(team, userId)) return null;
+  if (authors && new Set(authors.map((a) => a || team.ownerId || "")).size < 2) return null;
   return memberOf(team, userId);
 }
 
