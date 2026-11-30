@@ -529,6 +529,23 @@ Print only what matters, and nothing that changes every run. A failing check
 wakes the bot once, then waits quietly until it passes again. A check is cut
 off after 60s, so a one-minute watch wants a quick one.
 
+### Library
+
+```bash
+dray bot library add http://100.66.247.24:4401/ --title "Weekly review dashboard"
+dray bot library add ./out/q4-chart.png --title "Q4 signups chart"
+dray bot library ls            # docs and filed items; --json
+dray bot library rm <id|url|path>
+```
+
+A bot's Library sits in its More tab: every file in its `docs/` folder, listed
+on its own, and the links and files filed here. File what the user will come
+back to that lives outside `docs/`: a dashboard or a page you host, or a
+report, image or video somewhere on this machine. A file stays where it is,
+and drops out of the Library if it is deleted. Filing one already there
+retitles it. Run from a bot's chat, every verb acts on that bot; `--bot` names
+another.
+
 ## Driving the browser
 
 Every session has its own browser, drawn in the app beside the chat. `dray

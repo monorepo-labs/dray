@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.InboxSection
 import com.yogesh.dray.model.PeopleFilter
@@ -261,12 +262,12 @@ fun tasks(store: Store, row: PullRow): List<SessionKey> =
  * it appears. Close clears the words and hides it again.
  */
 @Composable
-fun SearchField(value: String, hint: String, close: () -> Unit, change: (String) -> Unit) {
+fun SearchField(value: String, hint: String, close: () -> Unit, inset: Dp = Dray.Space.l, change: (String) -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     BackHandler(onBack = close)
     Row(
-        Modifier.padding(horizontal = Dray.Space.l, vertical = Dray.Space.xs).fillMaxWidth().height(40.dp)
+        Modifier.padding(horizontal = inset, vertical = Dray.Space.xs).fillMaxWidth().height(40.dp)
             .clip(RoundedCornerShape(Dray.Radius.md)).background(Dray.raised).padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

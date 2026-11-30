@@ -2473,6 +2473,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         set_routine_paused(id: String, paused: bool) => crate::routines::set_routine_paused(id, paused, sink).await;
         delete_routine(id: String) => crate::routines::delete_routine(id, sink).await;
         update_routine(id: String, name: String, prompt: String) => crate::routines::update_routine(id, name, prompt, sink).await;
+        list_library(bot_id: String) => crate::library::list_library(bot_id).await;
+        remove_library_item(bot_id: String, id: String) => crate::library::remove_library_item(bot_id, id, sink).await;
+        set_library_pinned(bot_id: String, key: String, pinned: bool) => crate::library::set_library_pinned(bot_id, key, pinned, sink).await;
 
         // Assistants signed in to `/mcp`.
         mcp_pair(read_only: bool, replaces: Option<String>) => crate::mcp::pair(sink, read_only, replaces).await;

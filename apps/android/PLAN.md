@@ -113,6 +113,15 @@ reads and drives it over the same WebSocket the desktop and iOS use
   under the row, answered through `answer_secret_request`; its closed lines in
   both chats; Settings › Vault (`SecretsSettings.kt`), one machine at a time.
   A value lives in plain `remember`, never saved state, and is cleared once sent.
+- **A bot's Library** (#1747, the desktop's #1741): a section of its Tasks
+  sheet (`BotLibrary.kt`), `list_library` read again on `library_changed`.
+  One-line rows, pinned first; search, filter and Load more past 10. A long
+  press pins, copies or removes. A link goes to the system browser (the app
+  has none of its own), a Markdown doc opens in Read with Edit and Save
+  (`read_doc`/`save_doc`, a stale save refused and named), a picture in the
+  image viewer, a video in place after `read_file` lets `/file` stream it, and
+  anything else is shared out: its bytes where the server hands them over,
+  else its path.
 
 Left for the tasks building on this: New task (Run with), bots and bot chat,
 Changes, the rest of Settings, the PR sheet, the runs sheet behind "N

@@ -1,11 +1,14 @@
 import { useState } from "react";
 
 import AttachmentList from "@/components/AttachmentsPanel";
+import LibrarySection, { LibraryDoc, type LibraryProps } from "@/components/LibrarySection";
 import RoutinesSection, { RoutineDetails } from "@/components/RoutinesSection";
 import SubagentPanel from "@/components/SubagentPanel";
 import TodoList from "@/components/chat/TodoList";
+import { libraryEntries } from "@/lib/library";
 import type { HeldLog } from "@/lib/olderMedia";
 import type { Todo } from "@/lib/todos";
+import { cn } from "@/lib/utils";
 
 /// The catch-all tab: a task list at the top, the session's running background
 /// tasks under it. Sections rather than tabs of their own, because the tab row cannot grow
@@ -20,6 +23,7 @@ export default function MorePanel({
   attachments,
   subagents,
   routines,
+  library,
 }: {
   todos: Todo[] | null;
   /// The logs the attachment list reads, newest first — see `AttachmentList`.
@@ -31,14 +35,22 @@ export default function MorePanel({
   /// about now over a list that is only history.
   live: boolean;
   subagents: React.ComponentProps<typeof SubagentPanel>;
+  /// A bot chat's Library; absent outside one.
+  library?: Omit<LibraryProps, "onOpenDoc">;
   /// A bot chat's routines; absent outside one.
   routines?: Omit<React.ComponentProps<typeof RoutinesSection>, "onOpen"> &
     Pick<React.ComponentProps<typeof RoutineDetails>, "onSave">;
 }) {
   const [openRoutineId, setOpenRoutineId] = useState<string | null>(null);
+  // Keyed by chat too: the pane stays mounted across a switch to another bot.
+  const [openDocKey, setOpenDocKey] = useState<string | null>(null);
   // Read off the live list, so a routine deleted, or another bot's chat
   // opened, falls back to the sections.
   const openRoutine = routines?.routines.find((r) => r.id === openRoutineId);
+  // By key off the live list, for the routine's reason: a doc the bot deleted
+  // falls back to the sections.
+  const entries = library ? libraryEntries(library.library) : [];
+  const openDoc = entries.find((e) => `${library?.sessionId}:${e.key}` === openDocKey);
   if (routines && openRoutine) {
     return (
       <RoutineDetails
@@ -53,25 +65,40 @@ export default function MorePanel({
   }
 
   return (
-    // One scroller for the tab, not one per section. With the checklist
-    // uncapped a section of its own would take whatever it needed and leave the
-    // runs a sliver to scroll inside — so the pane scrolls and both lists sit
-    // at their natural height.
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      {todos && <TodoSection todos={todos} live={live} />}
+    <>
+      {library && openDoc && (
+        <LibraryDoc
+          key={`${library.sessionId}:${openDoc.key}`}
+          entry={openDoc}
+          sessionId={library.sessionId}
+          onBack={() => setOpenDocKey(null)}
+        />
+      )}
+      {/* One scroller for the tab, not one per section. With the checklist
+          uncapped a section of its own would take whatever it needed and leave
+          the runs a sliver to scroll inside — so the pane scrolls and both lists
+          sit at their natural height. Hidden, not unmounted, under an open doc,
+          so Back finds the Library's search and filter as they were. */}
+      <div className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto", openDoc && "hidden")}>
+        {todos && <TodoSection todos={todos} live={live} />}
 
-      {/* A section with no rows is drawn as nothing at all, not as an empty
-          state: this tab is a catch-all, so its sections come and go, and a
-          heading over the words "no subagents" is two lines spent saying the
-          reader has nothing to read here. */}
-      {/* Titles its own two sections, Background tasks and Subagents. */}
-      {subagents.runs.length > 0 && <SubagentPanel {...subagents} />}
+        {/* A section with no rows is drawn as nothing at all, not as an empty
+            state: this tab is a catch-all, so its sections come and go, and a
+            heading over the words "no subagents" is two lines spent saying the
+            reader has nothing to read here. */}
+        {/* Titles its own two sections, Background tasks and Subagents. */}
+        {subagents.runs.length > 0 && <SubagentPanel {...subagents} />}
 
-      {attachments && <AttachmentList logs={attachments} />}
+        {library && entries.length > 0 && (
+          <LibrarySection {...library} onOpenDoc={(e) => setOpenDocKey(`${library.sessionId}:${e.key}`)} />
+        )}
 
-      {/* Under the attachments, so Load more pushes it down; kept below on purpose. */}
-      {routines && routines.routines.length > 0 && <RoutinesSection {...routines} onOpen={setOpenRoutineId} />}
-    </div>
+        {attachments && <AttachmentList logs={attachments} />}
+
+        {/* Under the attachments, so Load more pushes it down; kept below on purpose. */}
+        {routines && routines.routines.length > 0 && <RoutinesSection {...routines} onOpen={setOpenRoutineId} />}
+      </div>
+    </>
   );
 }
 

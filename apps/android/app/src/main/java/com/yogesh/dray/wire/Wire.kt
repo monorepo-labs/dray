@@ -45,9 +45,14 @@ data class Welcome(
     val identity: String? = null,
     /** Handed to a device a teammate's pass just let in (#1742), for every reconnect after. */
     val deviceKey: String? = null,
+    /** Dray.app's own server, not a `dray-serve`. Absent before #1731, when `dictation` alone said so. */
+    val app: Boolean? = null,
 ) {
+    /** The desktop app's server, whose `gh` and keys are the reader's: a `dray-serve` with a model says `dictation` too. */
+    val isApp: Boolean get() = app ?: (dictation == true)
+
     /** Dray on a Mac, whose server follows the app's own updates. */
-    val macApp: Boolean get() = dictation == true && release == null && dev != true
+    val macApp: Boolean get() = isApp && release == null && dev != true
 }
 
 @Serializable

@@ -76,6 +76,7 @@ import com.yogesh.dray.model.BotRow
 import com.yogesh.dray.model.BotVerdict
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
+import com.yogesh.dray.model.Shot
 import com.yogesh.dray.model.chatTime
 import com.yogesh.dray.model.lessonKind
 import com.yogesh.dray.model.prStatus
@@ -727,7 +728,7 @@ fun BotReplySheet(chat: SessionKey, task: SessionKey, title: String, text: Strin
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BotTasksSheet(server: String, bot: Bot, tasks: List<SessionKey>, open: (SessionKey) -> Unit, dismiss: () -> Unit) {
+fun BotTasksSheet(server: String, bot: Bot, tasks: List<SessionKey>, open: (SessionKey) -> Unit, openImage: (Shot) -> Unit, dismiss: () -> Unit) {
     val store = LocalStore.current
     LaunchedEffect(Unit) {
         tasks.mapNotNull { k -> store.items[k]?.let { k.server to it.projectPath } }.toSet().forEach { (s, p) -> store.ensureMarks(s, p) }
@@ -773,15 +774,30 @@ fun BotTasksSheet(server: String, bot: Bot, tasks: List<SessionKey>, open: (Sess
     val routine = openRoutine?.let { id -> routines.list.firstOrNull { it.id == id } }
     LaunchedEffect(openRoutine, routine == null) { if (routine == null) openRoutine = null }
 
+    val library = rememberBotLibrary(server, bot.id)
+    var openEntry by rememberSaveable { mutableStateOf<String?>(null) }
+    // By key off the live list, for the routine's reason: a doc the bot deleted falls back to the list.
+    val entry = openEntry?.let { k -> library.entries.firstOrNull { it.key == k } }
+    LaunchedEffect(openEntry, entry == null, library.library == null) { if (entry == null && library.library != null) openEntry = null }
+    // A picture goes to the chat's own viewer, which the sheet would sit over.
+    val opener = rememberLibraryOpener(server, view = { openEntry = it.key }, image = { dismiss(); openImage(it) })
+
     ModalBottomSheet(
         dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false), containerColor = Dray.card,
         // The details take Back for themselves, to step out to the list.
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = routine == null),
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = routine == null && entry == null),
     ) {
-        BackHandler(routine != null) { openRoutine = null }
+        BackHandler(routine != null || entry != null) { openRoutine = null; openEntry = null }
         if (routine != null) {
             Column(Modifier.imePadding().padding(horizontal = 8.dp).padding(bottom = 24.dp).verticalScroll(rememberScrollState())) {
                 RoutineDetails(routines, routine) { openRoutine = null }
+            }
+            return@ModalBottomSheet
+        }
+        if (entry != null) {
+            // Not scrolled here: the view keeps its bar, and Save in it, in sight and scrolls its body.
+            Column(Modifier.imePadding().padding(horizontal = 8.dp).padding(bottom = 24.dp)) {
+                LibraryView(server, entry) { openEntry = null }
             }
             return@ModalBottomSheet
         }
@@ -801,6 +817,7 @@ fun BotTasksSheet(server: String, bot: Bot, tasks: List<SessionKey>, open: (Sess
                 if (i > 0 || pinned.isNotEmpty()) Spacer(Modifier.height(16.dp))
                 for (k in run) TaskRow(server, k) { dismiss(); open(k) }
             }
+            BotLibrary(library, opener::open)
             BotRoutines(routines) { openRoutine = it.id }
         }
     }
