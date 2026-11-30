@@ -252,6 +252,7 @@ export const APP_COMMANDS = new Set([
   "select_transcription_model",
   "select_transcription_device",
   "set_transcription_mute",
+  "set_transcribe_on",
   "start_transcription",
   "transcription_level",
   "stop_transcription",

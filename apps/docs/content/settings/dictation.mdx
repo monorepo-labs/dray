@@ -1,11 +1,11 @@
 ---
 title: Dictation
-description: Download a speech model, pick a microphone, and dictate into the composer with ⌘D. Transcription runs on your own machine; audio never leaves it.
+description: Download a speech model, pick a microphone, and dictate into the composer with ⌘D. Transcription runs on your own machine or on your own Dray server; audio never reaches anyone else.
 sidebar:
   order: 3
 ---
 
-You can speak a prompt instead of typing it. Dray turns your voice into text on your own machine, on a Mac or Linux, with a model you download once, and adds the words to the composer. Nothing is sent anywhere.
+You can speak a prompt instead of typing it. Dray turns your voice into text with a model you download once, and adds the words to the composer. The model runs on your own machine, on a Mac or Linux, or on one of your own Dray servers. Nothing is sent anywhere else.
 
 ## Set it up
 
@@ -40,6 +40,40 @@ Under **Input**, **Microphone** picks the device. **System default** follows wha
 ### Mute while recording
 
 On by default. It mutes your computer's sound output while you talk, so music or a video doesn't end up in the transcript, and puts it back as soon as recording stops. If it was already muted, it stays muted.
+
+## On a server
+
+A Dray server can turn speech into text too, so a phone or a computer with no model of its own can dictate through it. That includes a Linux server running `dray server`, as well as the Dray app on another Mac.
+
+### Transcribe on
+
+Once a connected server can transcribe, Settings → Transcription shows **Transcribe on**: this computer first, then each such server, with the model it uses or "No model downloaded". Pick where your dictation runs. This computer is the default.
+
+The microphone is always the one on the computer you are using. When a server is picked, the recording is sent to it when you stop, turned into text there, and deleted from both machines once the model answers. If it fails, the recording stays on your computer, and **Transcribe again** sends it to whatever is picked by then.
+
+If you press the mic and the picked server has no model, Dray opens this tab. A server that is no longer connected or has been removed counts as this computer.
+
+### A server's models
+
+When you have a server, the **Model** heading has a switch with each machine's name. Pick a server to see its models, with the same download, delete and select controls. Downloads run on the server and go on when you close Settings. Phones that dictate to that server use the model selected there.
+
+### From the command line
+
+On a server you reach over SSH, `dray transcription` manages the same models:
+
+```bash
+dray transcription ls                                   # the models, and which is in use (*)
+dray transcription download parakeet-unified-en-0.6b    # download one, with progress
+dray transcription use canary-180m-flash                # use a downloaded model
+dray transcription rm whisper-small                     # delete one
+dray transcription cancel parakeet-unified-en-0.6b      # call off a download
+```
+
+The download runs on the server, so it keeps going if you stop the command or your SSH session drops. The first model you download is put in use. `--machine <name>` runs these against another machine, as with other commands.
+
+A server's processor needs AVX2 on x64 (any Intel or AMD from 2013 on), or Armv8.2 on arm64 Linux (Graviton 2, Raspberry Pi 5). An older one says so instead of transcribing.
+
+Phones show a server as able to dictate once it has a model. A phone already connected sees it the next time it reconnects.
 
 ## Dictate
 

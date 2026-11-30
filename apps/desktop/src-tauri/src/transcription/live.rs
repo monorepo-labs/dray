@@ -19,14 +19,15 @@
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-use anyhow::Result;
 use tokio::sync::oneshot;
 use transcribe_cpp::{RunOptions, Session, Stream, StreamOptions};
 
-use super::audio::{to_mono, Gate, Resampler, Tap};
+use super::audio::{to_mono, Resampler, Tap};
+use super::vad::Gate;
 use super::catalog::TranscriptionModel;
 use super::download;
 use super::engine::{run_whole, Engine};
+use super::Heard;
 
 /// How often the worker reads the microphone's buffer. Short enough that a stop
 /// finds little unread, long enough that a feed is worth its call.
@@ -36,12 +37,6 @@ const PULL_EVERY: Duration = Duration::from_millis(160);
 /// run. Feeding runs at ~5x real time, so a backlog this size — a stop landing
 /// before the model had loaded — decodes slower streamed than in one run.
 const BACKLOG_SECS: usize = 2;
-
-/// What the model made of a stretch, and which model made it.
-pub struct Heard {
-    pub model_id: &'static str,
-    pub text: Result<String>,
-}
 
 enum Ask {
     /// Close the stretch and start the next. No reply means the stretch is

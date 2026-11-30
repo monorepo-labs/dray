@@ -15,6 +15,7 @@ mod draft;
 mod machine;
 mod routine;
 mod secret;
+mod transcription;
 mod setup;
 mod upload;
 use draft::DraftCommand;
@@ -94,6 +95,10 @@ enum Command {
     /// `gh auth token` or GITHUB_TOKEN.
     #[command(arg_required_else_help = true, hide = true)]
     Upload(upload::Upload),
+    /// The speech-to-text models on this machine's server: list, download,
+    /// use, delete. Phones and desktops dictating here use the one in use.
+    #[command(subcommand, arg_required_else_help = true)]
+    Transcription(transcription::TranscriptionCommand),
     /// The machines this one reaches: add, list, rename, connect, remove.
     #[command(subcommand, arg_required_else_help = true)]
     Machine(machine::MachineCommand),
@@ -556,6 +561,7 @@ fn run() -> Result<(), String> {
         Command::Draft(command) => draft::run(command),
         Command::Bot(command) => bot::run(command),
         Command::Secret(command) => secret::run(command),
+        Command::Transcription(command) => transcription::run(command),
         Command::Browser(args) => browser(args),
         Command::Video(VideoCommand::Add(args)) => add_media(args.file, args.name, args.session, false),
         Command::Image(ImageCommand::Add(args)) => add_media(args.file, args.name, args.session, true),

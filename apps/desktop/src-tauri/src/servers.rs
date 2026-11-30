@@ -105,6 +105,10 @@ pub struct ServerInfo {
     pub latest: Option<String>,
     /// Dray.app's own server on another Mac, updated by that app, not from here.
     pub app: bool,
+    /// The server can run a model and manage its own, which Settings ›
+    /// Transcription lists it for. Ready or not: a server with no model yet is
+    /// where the reader downloads one.
+    pub transcription: bool,
     /// An update landed on the server and it restarts onto it once idle.
     pub restarting: bool,
     /// Stopped and resuming, for a boat sandbox and a Dray Cloud machine alike.
@@ -317,6 +321,8 @@ fn info(conn: &Conn) -> ServerInfo {
         // Its own server's reader updates it, not this one.
         latest: conn.via.is_none().then(|| latest(conn)).flatten(),
         app: conn.met.as_ref().is_some_and(Welcome::is_mac_app),
+        // A Mac older than #1731 transcribes uploads but says only `dictation`.
+        transcription: conn.met.as_ref().is_some_and(|w| w.transcription || w.dictation),
         restarting: conn.met.as_ref().is_some_and(|w| w.stale),
         boat: conn.boat.as_ref().filter(|row| !row.lost).map(|row| BoatStatus {
             phase: row.phase,
