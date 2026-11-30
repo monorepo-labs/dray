@@ -2,11 +2,20 @@ import Avatar from "@/components/Avatar";
 import { isMe, isShared, memberOf, useTeam } from "@/lib/team";
 import type { ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
+import type { TeamMember } from "@/types/events";
 
-/// A teammate's face beside what they did (#1742): above their message, at
-/// the end of a task they started. Draws nothing on a server of one, and
-/// nothing for the reader's own, so a team only adds faces where someone
-/// else acted.
+/// The teammate `userId` names (`null` the server's owner), or `null` where no
+/// face is drawn: a server of one, or the reader's own.
+export function useTeammate(server: ServerId, userId: string | null | undefined): TeamMember | null {
+  const team = useTeam(server);
+  if (!isShared(team) || isMe(team, userId)) return null;
+  return memberOf(team, userId);
+}
+
+/// A teammate's face beside what they did (#1742), at the end of a task they
+/// started; their messages draw theirs through [`useTeammate`]. Draws nothing
+/// on a server of one, and nothing for the reader's own, so a team only adds
+/// faces where someone else acted.
 export default function TeamFace({
   server,
   userId,
@@ -20,9 +29,7 @@ export default function TeamFace({
   label?: boolean;
   className?: string;
 }) {
-  const team = useTeam(server);
-  if (!isShared(team) || isMe(team, userId)) return null;
-  const member = memberOf(team, userId);
+  const member = useTeammate(server, userId);
   if (!member) return null;
   const face = <Avatar src={member.image ?? null} name={member.name} className={cn(!label && className)} />;
   if (!label) return <span title={member.name}>{face}</span>;

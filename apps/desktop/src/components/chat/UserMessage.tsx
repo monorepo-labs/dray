@@ -3,7 +3,8 @@ import type { CSSProperties } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
 import SessionAvatar from "@/components/SessionAvatar";
-import TeamFace from "@/components/TeamFace";
+import Avatar from "@/components/Avatar";
+import { useTeammate } from "@/components/TeamFace";
 import ClampedBody from "@/components/chat/ClampedBody";
 import FileLink from "@/components/chat/FileLink";
 import ImageRow from "@/components/chat/ImageRow";
@@ -134,16 +135,17 @@ export default function UserMessage({
   const pictured = images.length > missing.length;
   // Dimmed the way a queued prompt is: the same message a moment early.
   const uploading = useSendProgress(eventId ?? "");
+  // Who on the team wrote it, where that is not the reader. A relayed message
+  // names its session instead, which says more.
+  const teammate = useTeammate(pathServer(session), from ? undefined : author?.id);
+  const shownTeammate = from ? null : teammate;
 
-  return (
+  const message = (
     <div className={cn("flex flex-col items-end gap-1.5", uploading !== null && "opacity-55")}>
       {/* Topmost, above even the attachments: who is talking is read before
           anything they sent. The mark is generated from the session's id rather
           than fetched — a session is not an account and has no picture — so it
           is the same shape every time this session speaks. */}
-      {/* Who on the team wrote it, where that is not the reader. A relayed
-          message names its session instead, which says more. */}
-      {!from && <TeamFace server={pathServer(session)} userId={author?.id} label />}
       {from && (
         <button
           type="button"
@@ -421,6 +423,18 @@ export default function UserMessage({
           Uploading {Math.floor(uploading * 100)}%
         </span>
       )}
+    </div>
+  );
+  if (!shownTeammate) return message;
+  // A teammate's message: their name over the bubble and their face beside it,
+  // on the bubble's own side, the way a group chat draws who is talking.
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <span className="max-w-[85%] truncate pr-9 text-ui text-muted-foreground">{shownTeammate.name}</span>
+      <div className="flex w-full items-start justify-end gap-2">
+        <div className="min-w-0 flex-1">{message}</div>
+        <Avatar src={shownTeammate.image ?? null} name={shownTeammate.name} className="size-7 text-xs" />
+      </div>
     </div>
   );
 }

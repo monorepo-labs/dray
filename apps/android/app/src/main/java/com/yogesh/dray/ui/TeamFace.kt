@@ -5,7 +5,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
@@ -53,6 +56,29 @@ fun TeamFace(userId: String?, label: Boolean = false, size: Dp = 18.dp) {
         Text(member.name, style = Dray.Font.footnote.copy(color = Dray.tertiary))
     }
 }
+
+/**
+ * A message with its teammate's name over it and their face beside it, on the bubble's own
+ * side, the way a group chat draws who is talking (#1742). Just [content] for the reader's own,
+ * a relayed message (`shown` false), or a server of one.
+ */
+@Composable
+fun WithTeamFace(userId: String?, shown: Boolean = true, content: @Composable () -> Unit) {
+    val team = LocalTeam.current
+    val member = team?.takeIf { shown && it.shared && !it.isMe(userId) }?.member(userId)
+    if (member == null) return content()
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // Over the bubble, clear of the face beside it.
+        Text(member.name, Modifier.padding(end = FACE + GAP), style = Dray.Font.footnote.copy(color = Dray.tertiary), maxLines = 1)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(GAP)) {
+            Box(Modifier.weight(1f)) { content() }
+            Face(member.name, member.image, FACE)
+        }
+    }
+}
+
+private val FACE = 30.dp
+private val GAP = 8.dp
 
 /** A round picture, or the name's initial while there is none. */
 @Composable

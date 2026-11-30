@@ -153,14 +153,12 @@ fun FailureRow(text: String) {
 
 /** The reader's own words: right-aligned in the sent blue. A relayed one names its sender above. */
 @Composable
-fun UserBubble(prompt: TurnPrompt, queued: Boolean = false) {
+fun UserBubble(prompt: TurnPrompt, queued: Boolean = false) = WithTeamFace(prompt.author, shown = prompt.from == null) {
     Column(
         Modifier.fillMaxWidth().padding(start = 48.dp).alpha(if (queued) 0.55f else 1f),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        // A teammate's message carries their face and name (#1742); the reader's own carry none.
-        if (prompt.from == null) TeamFace(prompt.author, label = true)
         prompt.from?.let {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Icon(Icons.Filled.SubdirectoryArrowRight, null, Modifier.width(13.dp), tint = Dray.tertiary)
