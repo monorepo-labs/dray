@@ -264,8 +264,10 @@ fun NewDivider() {
  * its top corner, where it lands without moving anything — see [ReplyBubble].
  */
 @Composable
-fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: String? = null) {
+fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: String? = null, author: String? = null) {
     Column(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // A teammate's message carries their face and name (#1742); the reader's own carry none.
+        TeamFace(author, label = true)
         // A message of pictures alone has no bubble, so the badge sits on the first one's corner.
         if (images.isNotEmpty()) BoxWithConstraints {
             Thumbnails(images, end = true, sent = true)
@@ -351,7 +353,7 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, openTask: (S
             }
         }
         is BotRow.One -> when (val item = row.item) {
-            is BotItem.User -> BotUserBubble(item.text, item.images, item.reaction)
+            is BotItem.User -> BotUserBubble(item.text, item.images, item.reaction, item.author)
             is BotItem.Assistant -> Reactable(SessionKey(key.server, item.sessionId ?: key.id), item.id, item.reaction) {
                 ReplyBubble(item.text, item.reaction, it)
             }

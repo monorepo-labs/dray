@@ -59,6 +59,7 @@ import {
   pickFileOpener,
 } from "@/lib/openWith";
 import AccountCard from "@/components/settings/AccountCard";
+import TeamsCard from "@/components/settings/TeamsCard";
 import AccountsSettings from "@/components/settings/AccountsSettings";
 import AppShell from "@/components/layout/AppShell";
 import WindowControls from "@/components/layout/WindowControls";
@@ -1639,6 +1640,7 @@ function SettingsTabs({
         // window at its 480px minimum and the shell clips what overflows.
         <aside className="flex min-h-0 w-60 shrink-0 flex-col overflow-y-auto px-2">
           <AccountCard />
+          <TeamsCard />
           <div
             role="tablist"
             aria-label="Settings"

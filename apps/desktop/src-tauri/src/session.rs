@@ -153,11 +153,14 @@ impl Device {
 
 /// Where a reader typed a prompt and, in a bot's chat, their local time then,
 /// told to the agent in one tag after the prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Origin {
     pub device: Device,
     /// `14:32`, or `Nov 25 09:10` where the reader's date is not `today`.
     pub time: Option<String>,
+    /// Who sent it, on a server with a team (#1742): logged on the prompt for
+    /// every app to draw, and named to the agent so it knows whom it answers.
+    pub author: Option<crate::team::Author>,
 }
 
 impl Origin {
@@ -171,15 +174,20 @@ impl Origin {
                 false => at.format("%b %-d %H:%M").to_string(),
             }
         });
-        Origin { device, time }
+        Origin { device, time, author: None }
     }
 
     /// The line the agent is given after the prompt, or `None` for an unknown device.
     pub fn tag(&self) -> Option<String> {
-        let name = self.device.name()?;
-        Some(match &self.time {
-            Some(time) => format!("[sent from {name}, {time}]"),
-            None => format!("[sent from {name}]"),
+        let from = self.author.as_ref().map(|a| a.name.trim()).filter(|n| !n.is_empty());
+        let device = self.device.name();
+        Some(match (from, device, &self.time) {
+            (Some(who), Some(name), Some(time)) => format!("[from {who}, sent from {name}, {time}]"),
+            (Some(who), Some(name), None) => format!("[from {who}, sent from {name}]"),
+            (Some(who), None, _) => format!("[from {who}]"),
+            (None, Some(name), Some(time)) => format!("[sent from {name}, {time}]"),
+            (None, Some(name), None) => format!("[sent from {name}]"),
+            (None, None, _) => return None,
         })
     }
 }
@@ -1474,6 +1482,7 @@ impl SessionManager {
             // In the entry's first write, or a client reading the index between
             // two writes would take the run for the bot's chat.
             item.routine_run = crate::routines::pending_run(session_id);
+            item.created_by = crate::team::creator(parent_session_id).await;
             let title = title.map(str::trim).filter(|t| !t.is_empty());
             if let Some(title) = title {
                 item.title = title.to_string();
@@ -2225,6 +2234,8 @@ impl SessionManager {
         if matches!(parent.harness, Harness::Codex | Harness::OpenCode) {
             item.thread_id = parent.thread_id.clone();
         }
+        // The copy is whoever forked it, so a teammate's fork is theirs to drive.
+        item.created_by = crate::team::actor().await.map(|a| a.id);
         append_session_index_item(item.clone()).await?;
 
         Ok(SessionSnapshot {
@@ -3975,6 +3986,7 @@ async fn deliver_prompt(
     // of the logged text cannot carry it twice. Not on a slash command, whose
     // arguments it would join, nor on a prompt nobody typed.
     let tag = origin
+        .as_ref()
         .filter(|_| from.is_none() && !slash && !crate::bots::is_dray_prompt(session_id, prompt))
         .and_then(|origin| origin.tag());
     let given = match &tag {
@@ -4026,6 +4038,11 @@ async fn deliver_prompt(
     let seq = seq.fetch_add(1, Relaxed);
     let dray = crate::bots::take_dray_prompt(session_id, prompt);
     crate::bots::learn::note_prompt(session_id, prompt, from.as_ref(), dray);
+    // A person's prompt alone: a task's report or Dray's own note must not
+    // take the credit for what the agent does next.
+    if from.is_none() && !dray {
+        crate::team::note_prompt(session_id, origin.as_ref().and_then(|o| o.author.as_ref()));
+    }
 
     let payload = AgentEventPayload::UserMessage {
         text: text.clone(),
@@ -4046,6 +4063,7 @@ async fn deliver_prompt(
         // message a session logs itself. Only a fork records one.
         cwd: None,
         kickoff: dray,
+        author: origin.as_ref().and_then(|o| o.author.clone()),
     };
     // Nothing tracks turns yet; Claude Code opens one per `init`.
     let agent_event = AgentEvent::mint(session_id.to_string(), harness, seq, None, None, payload);
@@ -5207,6 +5225,7 @@ pub async fn strand_queue_on_exit(
                 from: message.from.clone(),
                 cwd: None,
                 kickoff: false,
+                author: message.origin.as_ref().and_then(|o| o.author.clone()),
             },
         );
         if let Err(err) = app.emit("agent_event", &bubble) {
@@ -5466,8 +5485,8 @@ mod tests {
         let id = format!("device-tag-{}", Uuid::now_v7());
         let seq = Arc::new(AtomicU64::new(0));
         let relay = MessageSender { session_id: "t".into(), title: "T".into(), ..Default::default() };
-        let on = |device| Some(Origin { device, time: None });
-        let timed = Some(Origin { device: Device::Iphone, time: Some("14:32".into()) });
+        let on = |device| Some(Origin { device, time: None, author: None });
+        let timed = Some(Origin { device: Device::Iphone, time: Some("14:32".into()), author: None });
         let sends = [
             ("hi", None, on(Device::Iphone), "hi\n\n[sent from iPhone]"),
             ("hi", None, on(Device::Mac), "hi\n\n[sent from Mac app]"),
@@ -5496,9 +5515,9 @@ mod tests {
     #[test]
     fn a_device_from_a_newer_client_is_no_device() {
         assert_eq!(serde_json::from_value::<Device>(json!("iphone")).unwrap(), Device::Iphone);
-        assert_eq!(Origin { device: Device::Ipad, time: None }.tag().unwrap(), "[sent from iPad]");
+        assert_eq!(Origin { device: Device::Ipad, time: None, author: None }.tag().unwrap(), "[sent from iPad]");
         assert_eq!(serde_json::from_value::<Device>(json!("vision_pro")).unwrap(), Device::Other);
-        assert_eq!(Origin { device: Device::Other, time: None }.tag(), None);
+        assert_eq!(Origin { device: Device::Other, time: None, author: None }.tag(), None);
     }
 
     /// The reader's own wall clock, and their date only where it is not the

@@ -210,6 +210,13 @@ pub struct SessionIndexItem {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(skip)]
     pub switched: bool,
+    /// The drayhq user who started it (#1742): the teammate who sent its first
+    /// prompt, or for an agent's task, whoever's prompt that agent was
+    /// answering. `None` is the server's owner, which every session from before
+    /// teams is. Only its starter, or anyone in a bot's chat, may drive it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub created_by: Option<String>,
     /// Every key this build does not know, carried through untouched.
     ///
     /// The index is rewritten **whole**, and `INDEX_LOCK` is an in-process
@@ -767,6 +774,7 @@ impl SessionIndexItem {
             routine_run: None,
             other_agents: Vec::new(),
             switched: false,
+            created_by: None,
             unknown: Default::default(),
         }
     }
@@ -865,6 +873,8 @@ impl SessionIndexItem {
             routine_run: None,
             other_agents: Vec::new(),
             switched: self.switched,
+            // The fork's caller names who made it; until then, the original's.
+            created_by: self.created_by.clone(),
             unknown: Default::default(),
         }
     }
@@ -4294,6 +4304,7 @@ mod tests {
                 from: None,
                 cwd: None,
                 kickoff: false,
+                author: None,
             }),
             // Already carried a cwd, so this copy is a fork of a fork. The
             // first ancestor to record one is the tree the message was
@@ -4307,6 +4318,7 @@ mod tests {
                 from: None,
                 cwd: Some("/repo/grandparent".into()),
                 kickoff: false,
+                author: None,
             }),
             event(AgentEventPayload::ToolCallCompleted {
                 call_id: "c1".into(),
@@ -4912,6 +4924,7 @@ mod inbox_tests {
             from: from.map(|title| serde_json::from_value(serde_json::json!({"sessionId": "t", "title": title})).unwrap()),
             cwd: None,
             kickoff,
+            author: None,
         })
     }
 

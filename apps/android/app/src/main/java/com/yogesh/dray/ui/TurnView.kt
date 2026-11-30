@@ -97,7 +97,7 @@ fun TurnView(turn: Turn) {
                     if (!turn.finalLifted && collapsible && i == segments.lastIndex && !isOpen) finalShown = true
                 }
                 seg.cards.forEach { ItemRow(it) }
-                seg.prompt?.let { UserBubble(TurnPrompt(it.text, it.from, it.images), queued = false) }
+                seg.prompt?.let { UserBubble(TurnPrompt(it.text, it.from, it.images, it.author), queued = false) }
             }
         } else {
             turn.work.forEach { ItemRow(it) }
@@ -122,7 +122,7 @@ fun ItemRow(item: Item) {
         is Item.Text -> MarkdownText(item.text)
         is Item.Tool -> ToolRow(item.call)
         is Item.Group -> GroupRow(item)
-        is Item.Prompt -> UserBubble(TurnPrompt(item.text, item.from, item.images))
+        is Item.Prompt -> UserBubble(TurnPrompt(item.text, item.from, item.images, item.author))
         is Item.Failure -> FailureRow(item.text)
         is Item.Secret -> SecretItemLine(item)
     }
@@ -159,6 +159,8 @@ fun UserBubble(prompt: TurnPrompt, queued: Boolean = false) {
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        // A teammate's message carries their face and name (#1742); the reader's own carry none.
+        if (prompt.from == null) TeamFace(prompt.author, label = true)
         prompt.from?.let {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Icon(Icons.Filled.SubdirectoryArrowRight, null, Modifier.width(13.dp), tint = Dray.tertiary)

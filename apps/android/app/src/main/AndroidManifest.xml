@@ -41,6 +41,8 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="dray" android:host="connect" />
+                <!-- The site sending a Dray sign-in back (#1742). -->
+                <data android:scheme="dray" android:host="auth" />
             </intent-filter>
         </activity>
         <provider

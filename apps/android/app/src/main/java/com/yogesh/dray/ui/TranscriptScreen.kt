@@ -36,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import com.yogesh.dray.wire.TeamMember
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,6 +98,7 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
 
     CompositionLocalProvider(
         LocalImageServer provides key.server,
+        LocalTeam provides store.teams[key.server],
         LocalCallSession provides key,
         LocalChatList provides list,
         LocalOpenRun provides { id: String ->
@@ -147,7 +149,11 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
                 }
                 Box(Modifier.align(Alignment.TopCenter)) { SessionBanner(key.server) { openSettings(key.server) } }
             }
-            ReplyDock(key)
+            // A teammate's task is read here, never written to (#1742).
+            // Bot chats draw on their own screen, so every session here is a task.
+            val team = store.teams[key.server]
+            val theirs = item != null && team != null && team.shared && !team.owner && !team.isMe(item.createdBy)
+            if (theirs) TeammateTask(team!!.member(item!!.createdBy) ?: TeamMember(item.createdBy ?: "", "A teammate")) else ReplyDock(key)
         }
         subagent?.let { SubagentChat(key, it) { subagent = null } }
         gallery?.let { (shots, at) -> ImageViewer(shots, at) { gallery = null } }

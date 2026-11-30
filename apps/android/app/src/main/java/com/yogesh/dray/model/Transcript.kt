@@ -61,7 +61,7 @@ sealed interface Item {
     /** Consecutive calls to one tool, behind one row. */
     data class Group(override val id: String, val name: String, val calls: List<ToolCall>, val targets: Int, val target: String?) : Item
     /** A prompt typed into the running turn: the reader's own words, kept on screen through a collapse. */
-    data class Prompt(override val id: String, val text: String, val from: String?, val images: List<ImageRef>) : Item
+    data class Prompt(override val id: String, val text: String, val from: String?, val images: List<ImageRef>, val author: String? = null) : Item
     data class Failure(override val id: String, val text: String) : Item
     /**
      * Where a secret went: a closed card, or a task's ask its bot's chat on another machine draws
@@ -73,7 +73,7 @@ sealed interface Item {
     val newestId: String get() = if (this is Group) calls.lastOrNull()?.id ?: id else id
 }
 
-data class TurnPrompt(val text: String, val from: String?, val images: List<ImageRef>)
+data class TurnPrompt(val text: String, val from: String?, val images: List<ImageRef>, val author: String? = null)
 
 /** A user prompt to the `turn_completed` that closes it. */
 data class Turn(
@@ -256,13 +256,13 @@ fun buildTurns(events: List<AgentEvent>, busy: Boolean): List<Turn> {
                     // Dray's own prompt typed into a running turn — an answered secret's path — draws nothing.
                 } else if (p.queued && current != null) {
                     flushCalls()
-                    append(Item.Prompt(e.id, shown, p.fromTitle, p.images))
+                    append(Item.Prompt(e.id, shown, p.fromTitle, p.images, p.authorId))
                 } else if (p.kickoff && current?.let { it.prompt == null && it.work.isNotEmpty() && it.work.all { w -> w is Item.Secret } } == true) {
                     // The answered card's own prompt: the turn its line opened carries on.
                 } else {
                     close()
                     // Dray's own prompt — a secret's path, a review — draws no bubble, as on the desktop.
-                    current = Turn(e.id, if (p.kickoff) null else TurnPrompt(shown, p.fromTitle, p.images))
+                    current = Turn(e.id, if (p.kickoff) null else TurnPrompt(shown, p.fromTitle, p.images, p.authorId))
                 }
             }
             is Payload.SecretAnswered -> if (p.answer.draws) {

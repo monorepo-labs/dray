@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import Orb from "@/components/Orb";
 import BotAvatar from "@/components/BotAvatar";
+import TeamFace from "@/components/TeamFace";
 import { TypingDots } from "@/components/chat/BotTranscript";
 import { botAt, greetingOf, moveBot, previewLine, type BotEntry } from "@/lib/bots";
 
@@ -3534,6 +3535,8 @@ function SessionRow({
         >
           {item.title}
         </span>
+        {/* A teammate's task carries their face; the reader's own carry none. */}
+        <TeamFace server={serverOfPath(item.cwd)} userId={item.createdBy} className="ml-1.5 transition-opacity duration-150 row-reached:opacity-0" />
 
         {/* The slot is the timestamp's alone; the hover buttons float over it
             and the title's tail. Sharing a cell sized it to the buttons on

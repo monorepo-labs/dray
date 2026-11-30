@@ -510,10 +510,11 @@ pub async fn reader_did<T, E>(
         Act::Stopped => manager().turn_in_flight(session_id).await,
         Act::Deleted => true,
     };
+    let who = crate::team::who_acts().await;
     let text = match act {
-        Act::Settled => "the user settled it",
-        Act::Stopped => "the user stopped its turn",
-        Act::Deleted => "the user deleted it",
+        Act::Settled => format!("{who} settled it"),
+        Act::Stopped => format!("{who} stopped its turn"),
+        Act::Deleted => format!("{who} deleted it"),
     };
     // A stop is noted ahead of the act: the stopped task reports at once, and
     // that report has to carry why the turn ended. So is any act on a task
@@ -535,7 +536,7 @@ pub async fn reader_did<T, E>(
         note_since(item, text.to_string(), None, sink).await;
     }
     if let (Err(_), Some(noted), Some(item)) = (&out, noted, &item) {
-        take_back(noted, &item.session_id, text).await;
+        take_back(noted, &item.session_id, &text).await;
     }
     out
 }
@@ -836,7 +837,7 @@ pub async fn note_merge(cwd: &str, number: u64, task: Option<&str>, sink: &Sink)
     }
     let Some(head) = crate::github::pr_head(cwd, number).await else { return };
     // No PR title: it is the PR author's text, and this list is trusted.
-    let act = format!("the user merged its PR #{number}");
+    let act = format!("{} merged its PR #{number}", crate::team::who_acts().await);
     for row in rows {
         if on_branch(&row, &head).await {
             note_since(&row, act.clone(), Some(number), sink).await;

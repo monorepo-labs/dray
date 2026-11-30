@@ -15,8 +15,9 @@ export default async function ServersPage({ params }: { params: Promise<{ slug: 
     name: string;
     linkedAt: Date;
     linkedBy: string | null;
+    address: string | null;
   }>(
-    `select s.id, s.name, s."linkedAt", u.name as "linkedBy"
+    `select s.id, s.name, s."linkedAt", u.name as "linkedBy", s.address
        from server s left join "user" u on u.id = s."linkedBy"
       where s."organizationId" = $1
       order by s."linkedAt" desc`,
@@ -41,7 +42,7 @@ export default async function ServersPage({ params }: { params: Promise<{ slug: 
                 server={{
                   id: s.id,
                   name: s.name,
-                  linked: `Linked ${s.linkedBy ? `by ${s.linkedBy} ` : ""}on ${s.linkedAt.toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" })}`,
+                  linked: `Linked ${s.linkedBy ? `by ${s.linkedBy} ` : ""}on ${s.linkedAt.toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" })}${s.address ? "" : ". Remote access is off, so teammates can't reach it"}`,
                 }}
                 canManage={canManage}
               />

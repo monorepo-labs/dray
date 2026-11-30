@@ -18,8 +18,10 @@ export type AppAuthRequest = {
 const TOKEN = /^[A-Za-z0-9_-]{32,128}$/;
 
 /// The request's fields, or null where any is missing or wrong. The redirect
-/// must be the app's own server on this machine: anything else would hand a
-/// stranger's address the code.
+/// must be the app's own server on this machine, or the phone apps' own
+/// scheme: anything else would hand a stranger's address the code. A scheme
+/// any app could claim is safe here because the code is worthless without
+/// the PKCE verifier only the app that asked holds.
 export function readAppAuth(params: URLSearchParams): AppAuthRequest | null {
   const provider = params.get("provider");
   const state = params.get("state") ?? "";
@@ -28,7 +30,7 @@ export function readAppAuth(params: URLSearchParams): AppAuthRequest | null {
   const name = (params.get("name") ?? "").trim().slice(0, 80) || "This machine";
   if (provider !== "github" && provider !== "google" && provider !== "email") return null;
   if (!TOKEN.test(state) || !TOKEN.test(challenge)) return null;
-  if (!isLoopback(redirect)) return null;
+  if (!isLoopback(redirect) && !isPhone(redirect)) return null;
   return { provider, state, challenge, redirect, name };
 }
 
@@ -45,6 +47,15 @@ function isLoopback(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+/// The iOS and Android apps' sign-in return, opened by the system browser
+/// sheet that started it.
+export const PHONE_REDIRECT = "dray://auth/callback";
+
+/// Whether a redirect is a phone's, which signs in an app and links no server.
+export function isPhone(url: string): boolean {
+  return url === PHONE_REDIRECT;
 }
 
 /// The URL that sends the browser back to the app with `params`.

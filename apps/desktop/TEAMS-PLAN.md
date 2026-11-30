@@ -33,7 +33,7 @@ monorepo-labs/dray#1742. A plan, not built yet.
 
 **Getting in.**
 
-1. The app asks `POST /api/app/servers/<id>/pass`. The site checks membership and answers an Ed25519-signed pass: `{aud: serverId, sub: userId, name, image, exp: +5 min, jti}`. The key is an env secret, and its public half is served at `/api/team/keys`.
+1. The app asks `POST /api/app/servers/<id>/pass`. The site checks membership and answers an Ed25519-signed pass: `{aud: serverId, sub: userId, name, image, exp: +5 min, jti}`. The key is derived from `BETTER_AUTH_SECRET`, so a deploy needs no new secret, and its public half rides the server's minute check.
 2. The app connects to the server's address. TLS still ends in the server. The hello carries `"pass"` in place of `"token"`.
 3. The server checks the signature, `aud`, `exp`, the unseen `jti`, and its own member list. It answers a **device key**, kept hashed in `<home>/members.json`. Every reconnect after sends that key, so a reconnect never needs the site.
 
@@ -57,7 +57,7 @@ Members also can't:
 - send to a teammate's task. They can read it.
 - edit or delete a team bot, its memory or its routines, unless they made it or are an admin.
 
-**New members.** The first time a member connects, the server's owner gets a notice naming them.
+**New members.** Each teammate's device shows on the owner's Settings → Servers, under the server, with Remove. The server also emits `team_member_joined` the first time a member connects; no app draws it as a notice yet.
 
 ## 3. Who did what
 
@@ -85,7 +85,7 @@ Invites use Better Auth's `invitation` table, which `db:migrate` already made wi
 
 - **A member's turns run on the server owner's agent logins and `gh`.** That spends the owner's subscription, and PRs and commits come out under the owner's name. It is the same as any connected device today.
 - **A member is trusted with the machine.** Agents run as the server's OS user, so a member's agent can read anything on it, the owner's credentials and secrets vault included. Owner-only commands stop the app from doing that, not an agent.
-- **The site can sign a pass for anyone,** which is the trust any login provider holds. The owner's notice on a new member's first connect is what shows it.
+- **The site can sign a pass for anyone,** which is the trust any login provider holds. The owner's list of teammates' devices is what shows it.
 - **Revocation takes up to a minute** through the site. Remove on the server is immediate.
 - **A team server needs Remote access on.** The site's Servers page and the server's Settings row say so when it is off.
 - **A server too old for passes refuses the hello.** The app shows "Ask <owner> to update this server".

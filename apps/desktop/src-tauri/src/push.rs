@@ -26,6 +26,10 @@ struct Phone {
     /// phone, and gets one alert.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     device: Option<String>,
+    /// The teammate whose phone this is (#1742), who hears only of what they
+    /// started or last wrote to. `None` is the owner's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
 }
 
 /// Every read-modify-write of the file goes through this, so a register racing a 410's removal loses nothing.
@@ -57,7 +61,17 @@ pub async fn push_register(handle: String, tag: String, off: Option<Vec<String>>
         return Err("not a push handle".into());
     }
     let new = !read().await.iter().any(|p| p.handle == handle && p.device.is_some());
-    update(|phones| register(phones, handle.clone(), tag, off.unwrap_or_default())).await?;
+    let user = match crate::team::caller() {
+        crate::team::Caller::Member(author) => Some(author.id),
+        crate::team::Caller::Owner => None,
+    };
+    update(|phones| {
+        register(phones, handle.clone(), tag, off.unwrap_or_default());
+        if let Some(phone) = phones.last_mut() {
+            phone.user = user;
+        }
+    })
+    .await?;
     // A handle not seen before may be a phone already here under an older one:
     // tidied now, off the reply, so registering again never adds an entry.
     if new {
@@ -99,7 +113,7 @@ fn keep_newest(phones: &mut Vec<Phone>) {
 fn register(phones: &mut Vec<Phone>, handle: String, tag: String, off: Vec<String>) {
     let device = phones.iter().find(|p| p.handle == handle).and_then(|p| p.device.clone());
     phones.retain(|p| p.tag != tag && p.handle != handle);
-    phones.push(Phone { handle, tag, off, device });
+    phones.push(Phone { handle, tag, off, device, user: None });
 }
 
 /// After a round of sends: what the relay named each handle's phone, and the
@@ -406,6 +420,9 @@ pub fn notify(session_id: &str, payload: &AgentEventPayload, said: Option<&str>)
         // Newest first: a phone registered twice is reached on the entry it
         // gave last, and the older one is the duplicate.
         for phone in phones.into_iter().rev() {
+            if !crate::team::concerns(&session_id, phone.user.as_deref()).await {
+                continue;
+            }
             if phone.device.as_ref().is_some_and(|d| reached.contains(d)) {
                 dropped.push(phone.handle);
                 continue;
@@ -592,7 +609,7 @@ mod tests {
     }
 
     fn phone(handle: &str, tag: &str, device: Option<&str>) -> Phone {
-        Phone { handle: handle.into(), tag: tag.into(), off: vec![], device: device.map(Into::into) }
+        Phone { handle: handle.into(), tag: tag.into(), off: vec![], device: device.map(Into::into), user: None }
     }
 
     #[test]

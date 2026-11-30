@@ -1,4 +1,4 @@
-import { claimAppCode } from "@/lib/app-auth";
+import { claimAppCode, isPhone } from "@/lib/app-auth";
 import { createPersonalOrg } from "@/lib/auth";
 import { pool } from "@/lib/db";
 import { type AppUser, hashSecret, newSecret, userForAppToken } from "@/lib/link";
@@ -39,6 +39,18 @@ export async function POST(req: Request) {
   if (typeof body?.code !== "string" || typeof body.verifier !== "string") return refuse("invalid_request");
   const claim = await claimAppCode(body.code, body.verifier);
   if (!claim) return refuse("invalid_grant");
+  // A phone is a client, never a server: it gets its own credential and no
+  // link, so nothing lands on anyone's Servers page.
+  if (isPhone(claim.redirect)) {
+    const appToken = newSecret("dra_");
+    await pool.query(`insert into app_session (id, "userId", "tokenHash", name) values ($1, $2, $3, $4)`, [
+      crypto.randomUUID(),
+      claim.userId,
+      hashSecret(appToken),
+      claim.name,
+    ]);
+    return Response.json({ account: { token: appToken, user: await userForAppToken(appToken) } });
+  }
   // A machine joins an org its account runs. One that runs none, such as a
   // team's plain member who deleted their own org, gets a personal one
   // again, as at sign-up, rather than being kept out of the app.

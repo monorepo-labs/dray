@@ -101,6 +101,8 @@ pub mod mcp;
 pub mod org_link;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod dray_account;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod team;
 // Every server reaches other machines on its own (#760).
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod machines;
@@ -302,6 +304,17 @@ async fn send_msg(
             Some(session::Origin::new(device, sent_at, chrono::Local::now().date_naive()))
         }
         None => None,
+    };
+    // Named only where a team could make it ambiguous, so a server of one
+    // keeps its prompts exactly as they were.
+    let author = match crate::team::has_team() {
+        true => crate::team::actor().await,
+        false => None,
+    };
+    let origin = match (origin, author) {
+        (Some(origin), author) => Some(session::Origin { author, ..origin }),
+        (None, Some(author)) => Some(session::Origin { device: session::Device::Other, time: None, author: Some(author) }),
+        (None, None) => None,
     };
 
     let outcome = manager()
@@ -1261,6 +1274,7 @@ pub fn run() {
             servers::cloud_info,
             servers::set_cloud_key,
             servers::set_cloud_on,
+            servers::refresh_team_servers,
             servers::start_cloud_machine,
             servers::drop_cloud_machine,
             servers::save_cloud_transcript,

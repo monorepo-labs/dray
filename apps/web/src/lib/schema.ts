@@ -30,6 +30,9 @@ export const drayTables = {
         // The server's own credential, hashed. Lives on the row so deleting
         // the row — unlinking — revokes it with nothing else to remember.
         tokenHash: { type: "string", required: false, unique: true },
+        // Where teammates reach it, `wss://<id>.relay.drayhq.com`, as the
+        // server reports on its minute check. Null while Remote access is off.
+        address: { type: "string", required: false },
       },
     },
     // A device-code link in flight: made by a server asking to be linked,

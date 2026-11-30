@@ -184,6 +184,11 @@ pub enum AgentEventPayload {
         /// the agent was actually given.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         kickoff: bool,
+        /// The teammate who sent it, on a server with a team (#1742). `None`
+        /// is the server's owner, and every prompt from before teams.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        author: Option<crate::team::Author>,
     },
     AssistantText {
         /// `Some` only when this content was also streamed, naming the preview
@@ -1244,6 +1249,7 @@ mod tests {
                 ref issues,
                 ref cwd,
                 kickoff,
+                ..
             } if text == "hi"
                 && !kickoff
                 && images.is_empty()

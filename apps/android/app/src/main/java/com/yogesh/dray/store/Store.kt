@@ -61,6 +61,8 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import com.yogesh.dray.net.TeamAccess
+import com.yogesh.dray.wire.Team
 import java.io.File
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -75,7 +77,13 @@ data class Server(
     val on: Boolean = true,
     /** A machine reached through a paired server that shares its list (#847). Never saved. */
     @Transient val via: Via? = null,
+    /** A teammate's server (#1742), listed by drayhq.com for the phone's account: its site row and team. */
+    val team: TeamLink? = null,
 )
+
+/** Which team a teammate's server is in, and whose it is. */
+@Serializable
+data class TeamLink(val serverId: String, val org: String, val owner: String? = null)
 
 /** A relayed server's way in: the paired server it goes through, whose token it uses, and its id there. */
 data class Via(val parent: String, val machine: String) {
@@ -111,6 +119,10 @@ class Store(private val context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = context.getSharedPreferences("store", Context.MODE_PRIVATE)
     private val secrets = Secrets(context)
+    /** The phone's Dray account, which lists its team servers (#1742). */
+    val account = Account(context, secrets)
+    /** Each server's team, as `team_members` last answered. */
+    val teams = mutableStateMapOf<String, Team>()
     private val cache = Cache(File(context.cacheDir, "dray"))
 
     var servers by mutableStateOf(listOf<Server>())
@@ -220,8 +232,9 @@ class Store(private val context: Context) {
         prefs.getString("servers", null)?.let { saved ->
             servers = runCatching { wireJson.decodeFromString(ListSerializer(Server.serializer()), saved) }.getOrDefault(emptyList())
         }
-        for (s in servers) if (s.on) start(s)
+        for (s in servers) if (s.on && (s.team == null || s.url.isNotEmpty())) start(s)
         watchNetwork()
+        syncTeam()
     }
 
     private fun watchNetwork() {
@@ -390,6 +403,8 @@ class Store(private val context: Context) {
      * dead without knowing it. `now` also asks servers that stopped, as a Retry does.
      */
     fun resume(now: Boolean = false) {
+        // Coming back to the front reads the team listing too: a server joined or a team left.
+        syncTeam()
         for ((id, state) in serverState.toMap()) {
             if (state == ConnState.Connected || state is ConnState.Failed) continue
             lost = lost - id
@@ -451,6 +466,15 @@ class Store(private val context: Context) {
         val token = secrets.get(s.via?.parent ?: s.id) ?: ""
         val c = Connection(s.id, s.url, token, scope) { online }
         c.via = s.via?.machine
+        s.team?.let { link ->
+            c.team = object : TeamAccess {
+                override suspend fun pass() = runCatching { account.pass(link.serverId) }
+                    // Refused: the listing drops the server once the site no longer names it.
+                    .onFailure { if (it is DrayError) syncTeam() }
+                    .getOrThrow()
+                override fun keep(key: String?) = if (key != null) secrets.set(s.id, key) else secrets.delete(s.id)
+            }
+        }
         c.onState = { state ->
             serverState[s.id] = state
             track(s.id, state)
@@ -580,6 +604,7 @@ class Store(private val context: Context) {
         }
         if (servers.none { it.id == server }) return
         scope.launch { loadBots(server) }
+        scope.launch { loadTeam(server) }
         scope.launch { loadShared(server) }
         onConnected.forEach { it(server) }
         // Heard on the old socket, so older than the read below; a read never moves `modified`, so a stale `completed` would win.
@@ -591,6 +616,47 @@ class Store(private val context: Context) {
         // After the transcripts: a mark costs a `gh` call per repo, missed messages must not wait on it.
         loadProjects(server)
         loadMarks(server, force = false)
+    }
+
+    /** Who is in `server`'s team and who this phone is there. A server from before teams has none. */
+    internal suspend fun loadTeam(server: String) {
+        runCatching { wireJson.decodeFromJsonElement(Team.serializer(), call(server, "team_members")) }
+            .onSuccess { teams[server] = it }
+    }
+
+    /**
+     * Brings the team servers in line with what the site lists for the phone's account: added,
+     * renamed or readdressed, and gone once it lists one no more. Signed out, every one goes.
+     */
+    fun syncTeam() = scope.launch {
+        // A server this account owns is paired by its own token, not as a teammate; one with
+        // Remote access off has nowhere to reach yet, and comes in once it reports an address.
+        val me = account.user?.id
+        val listed = runCatching { account.servers() }.getOrElse { return@launch }
+            .filter { it.owner?.id != me && !it.address.isNullOrEmpty() }
+        val gone = servers.filter { s -> s.team != null && listed.none { it.id == s.team.serverId } }
+        for (s in gone) {
+            forget(s.id)
+            secrets.delete(s.id)
+        }
+        for (t in listed) {
+            val url = t.address ?: ""
+            val link = TeamLink(t.id, t.org.name, t.owner?.name)
+            val held = servers.firstOrNull { it.team?.serverId == t.id }
+            if (held == null) {
+                val s = Server(UUID.randomUUID().toString().uppercase(), t.name, url, team = link)
+                servers = servers + s
+                if (url.isNotEmpty()) start(s)
+            } else if (held.url != url || held.name != t.name || held.team != link) {
+                val next = held.copy(url = url, name = t.name, team = link)
+                servers = servers.map { if (it.id == held.id) next else it }
+                if (held.url != url) {
+                    drop(held.id)
+                    if (next.on && url.isNotEmpty()) start(next)
+                }
+            }
+        }
+        save()
     }
 
     internal suspend fun loadBots(server: String) {
@@ -1044,6 +1110,7 @@ class Store(private val context: Context) {
         val payload = frame["payload"]
         botFrame(server, name, payload)
         when (name) {
+            "team_changed" -> scope.launch { loadTeam(server) }
             "agent_event" -> AgentEvent.decode(payload)?.let { apply(SessionKey(server, it.sessionId), it) }
             "live_state" -> {
                 val live = payload ?: return

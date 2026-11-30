@@ -62,10 +62,27 @@ pub struct Saved {
     /// control plane, never added by hand, and drawn as no row of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<String>,
+    /// A teammate's server (#1742), listed by drayhq.com for the account this
+    /// app signed in with and reached with a device key, never a token. The
+    /// listing adds and removes it; nobody adds one by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<TeamLink>,
     /// Fields a newer build wrote, carried back untouched — the index's own
     /// `unknown` bargain, since this file is rewritten whole too.
     #[serde(flatten)]
     pub unknown: serde_json::Map<String, Value>,
+}
+
+/// The team a teammate's server belongs to, as the site listed it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct TeamLink {
+    /// The site's `server` row, which a pass is asked for by.
+    pub server_id: String,
+    pub org: String,
+    #[serde(default)]
+    pub owner: Option<String>,
 }
 
 /// Which boat sandbox a saved machine is, and where its login last reached it.
@@ -165,7 +182,7 @@ async fn relayed(on: bool) -> Vec<Saved> {
 /// [`relayed`]'s rule on a list in hand: every machine on with sharing on,
 /// else the ones in `tasks`, and never one turned off.
 fn relayable(list: Vec<Saved>, on: bool, tasks: &std::collections::HashSet<String>) -> Vec<Saved> {
-    list.into_iter().filter(|s| !s.off && (on || tasks.contains(&s.id))).collect()
+    list.into_iter().filter(|s| !s.off && s.team.is_none() && (on || tasks.contains(&s.id))).collect()
 }
 
 /// The switch on Settings → Servers and `dray machine share`.
@@ -300,6 +317,10 @@ pub struct Welcome {
     /// through a relay as reached directly.
     #[serde(default)]
     pub identity: Option<String>,
+    /// A device key handed to a teammate a pass just let in (#1742), kept for
+    /// every reconnect after.
+    #[serde(default, rename = "deviceKey")]
+    pub device_key: Option<String>,
 }
 
 impl Welcome {
@@ -389,6 +410,9 @@ fn kept(id: &str) -> Option<(String, String)> {
 /// machine. One whose login fails still answers at the Remote access address
 /// its last login read, where it had one.
 async fn reach(saved: &Saved) -> Result<(String, String), String> {
+    if saved.team.is_some() {
+        return Err(format!("{} is a teammate's server, reached from the Dray app only", saved.name));
+    }
     let token = crate::issues::credential(&credential_name(&saved.id)).await.unwrap_or_default();
     let Some(target) = &saved.ssh else {
         return Ok((saved.url.clone(), token));
@@ -634,6 +658,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
                 ignored: None,
                 boat: None,
                 cloud: None,
+                team: None,
                 unknown: Default::default(),
             };
             (saved, Some(token))
@@ -660,6 +685,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
                 ignored: None,
                 boat: None,
                 cloud: None,
+                team: None,
                 unknown: Default::default(),
             };
             (saved, token)
@@ -811,6 +837,7 @@ mod tests {
             ignored: None,
             boat: None,
             cloud: None,
+            team: None,
             unknown: Default::default(),
         };
         let list = || vec![saved("task", false), saved("idle", false), saved("off-task", true)];
@@ -849,6 +876,7 @@ mod tests {
             ignored: None,
             boat: None,
             cloud: None,
+            team: None,
             unknown: Default::default(),
         };
         tunnels().insert(saved.id.clone(), ssh::Tunnel::standing_in(dead_port));
@@ -897,6 +925,7 @@ mod tests {
             ignored: None,
             boat: None,
             cloud: None,
+            team: None,
             unknown: Default::default(),
         };
         let list = [saved("a1", "vps"), saved("b2", "box"), saved("c3", "box"), saved("d4", "a1")];

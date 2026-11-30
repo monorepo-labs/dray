@@ -5,6 +5,7 @@ import CommandChip from "@/components/settings/CommandChip";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import SettingsHeaderAction from "@/components/settings/headerAction";
 import ServerSetupDialog from "@/components/settings/ServerSetupDialog";
+import { TeamDevices, TeamServers } from "@/components/settings/TeamServers";
 import { ExtendBoat } from "@/components/BoatWarnings";
 import { SpaceNameField } from "@/components/settings/SpacesSettings";
 import { Button } from "@/components/ui/button";
@@ -148,8 +149,10 @@ function LinkError({ link }: { link: OrgLink }) {
 /// dimmed, while it is not — its agents keep running there either way.
 export default function ServersSettings() {
   const all = useServers();
-  // A relayed machine is its own server's to add and remove.
-  const servers = all.filter((s) => !s.cloud && !s.via);
+  // A relayed machine is its own server's to add and remove, and a
+  // teammate's server is the site's.
+  const servers = all.filter((s) => !s.cloud && !s.via && !s.team);
+  const teamServers = all.filter((s) => s.team && !s.via);
   const [adding, setAdding] = useState(false);
   const [confirming, setConfirming] = useState<string | null>(null);
   // Per server, its tasks last seen unfinished, read as Remove is asked.
@@ -289,6 +292,7 @@ export default function ServersSettings() {
               <UpdateLine server={server} state={updates[server.id] ?? {}} onChange={(next) => patchUpdate(server.id, next)} />
             )}
             {server.status === "connected" && <LinkError link={link} />}
+            {server.status === "connected" && <TeamDevices server={server.id} />}
             {REMOTE_MCP && server.status === "connected" && <Assistants server={server.id} />}
           </Row>
             )}
@@ -296,6 +300,7 @@ export default function ServersSettings() {
           </div>
         ))}
         {servers.length > 0 && <ShareMachinesRow />}
+        <TeamServers servers={teamServers} />
       </div>
 
       <AddServerDialog
@@ -586,6 +591,7 @@ function ThisMacRow() {
         </div>
       )}
       {REMOTE_MCP && !down && <Assistants server={LOCAL} />}
+      {!down && <TeamDevices server={LOCAL} />}
     </Row>
   );
 }

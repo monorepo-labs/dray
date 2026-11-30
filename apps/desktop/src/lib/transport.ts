@@ -203,6 +203,7 @@ export const APP_COMMANDS = new Set([
   "cloud_info",
   "set_cloud_key",
   "set_cloud_on",
+  "refresh_team_servers",
   "start_cloud_machine",
   "drop_cloud_machine",
   "save_cloud_transcript",

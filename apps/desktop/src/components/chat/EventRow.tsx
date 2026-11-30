@@ -147,6 +147,7 @@ export default function EventRow({
           issues={payload.issues}
           from={payload.from}
           cwd={payload.cwd}
+          author={payload.author}
           onOpenSession={onOpenSession}
           onOpenBot={onOpenBot}
         />

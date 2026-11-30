@@ -659,6 +659,7 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     tokio::spawn(crate::stalls::run(sink.clone()));
     tokio::spawn(crate::held_flags::run(sink.clone()));
     tokio::spawn(crate::routines::run(sink.clone()));
+    tokio::spawn(crate::team::run(sink.clone()));
     tokio::spawn(crate::bots::compact::run(sink.clone()));
     tokio::spawn(crate::harness::opencode::service::run());
     // Agents this server spawns reach it through `dray`, so it serves the
@@ -885,6 +886,16 @@ struct Hello {
     /// relayed through here. See [`relay`].
     #[serde(default)]
     via: Option<String>,
+    /// A teammate's first connect from a device: drayhq.com's pass for this
+    /// server, in place of the token (#1742). See [`crate::team::admit`].
+    #[serde(default)]
+    pass: Option<String>,
+    /// The device key a pass earned, on every reconnect after.
+    #[serde(default)]
+    member: Option<String>,
+    /// What the device calls itself, kept beside its key for the owner's list.
+    #[serde(default)]
+    device: Option<String>,
 }
 
 /// What the app can answer when it connects as the host.
@@ -991,10 +1002,13 @@ fn judge_hello(raw: &str, token: &str) -> Option<String> {
         ));
     }
     if !same_token(&hello.token, token) {
-        return Some("wrong token".to_string());
+        return Some(WRONG_TOKEN.to_string());
     }
     None
 }
+
+/// The refusal a teammate's pass or device key may still answer.
+const WRONG_TOKEN: &str = "wrong token";
 
 /// The calls a client may cancel: reads alone, since aborting a write between
 /// two awaits could leave it half done. A cancel names a call the client has
@@ -1459,7 +1473,8 @@ async fn upload(stream: TcpStream, token: &str) -> Result<()> {
         .unwrap_or_default();
 
     let refuse = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-    if !same_token(head.bearer.as_deref().unwrap_or_default(), token) {
+    let given = head.bearer.as_deref().unwrap_or_default();
+    if !same_token(given, token) && !crate::team::knows_device(given).await {
         stream.write_all(refuse("401 Unauthorized").as_bytes()).await?;
         return Ok(());
     }
@@ -1527,7 +1542,7 @@ async fn file(stream: TcpStream, token: &str) -> Result<()> {
     }
 
     let refuse = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-    if !same_token(&given.0, token) {
+    if !same_token(&given.0, token) && !crate::team::knows_device(&given.0).await {
         stream.write_all(refuse("401 Unauthorized").as_bytes()).await?;
         return Ok(());
     }
@@ -1704,14 +1719,41 @@ async fn connection(
     let Some((mut write, mut read, hello)) = admitted else {
         return Ok(());
     };
-    if let Some(refusal) = judge_hello(&hello, token) {
-        write
-            .send(Message::text(json!({ "err": refusal }).to_string()))
-            .await
-            .ok();
-        write.close().await.ok();
-        return Ok(());
-    }
+    let admitted = match judge_hello(&hello, token) {
+        None => Ok(crate::team::Admitted { caller: crate::team::Caller::Owner, issued: None }),
+        Some(refusal) if refusal != WRONG_TOKEN => Err(refusal),
+        Some(refusal) => {
+            let parsed = serde_json::from_str::<Hello>(&hello).ok();
+            let parsed = parsed.as_ref();
+            let teammate = crate::team::admit(
+                parsed.and_then(|h| h.pass.as_deref()),
+                parsed.and_then(|h| h.member.as_deref()),
+                parsed.and_then(|h| h.device.as_deref()),
+                &sink,
+            )
+            .await;
+            // A teammate reaches this server's sessions, never another
+            // machine through it or a raw port on it.
+            match teammate {
+                Some(Ok(_)) if parsed.is_some_and(|h| h.via.is_some() || h.forward.is_some()) => {
+                    Err("only the server's owner can do that".to_string())
+                }
+                Some(answer) => answer,
+                None => Err(refusal),
+            }
+        }
+    };
+    let crate::team::Admitted { caller, issued } = match admitted {
+        Ok(admitted) => admitted,
+        Err(refusal) => {
+            write
+                .send(Message::text(json!({ "err": refusal }).to_string()))
+                .await
+                .ok();
+            write.close().await.ok();
+            return Ok(());
+        }
+    };
     if let Some(relayed) = serde_json::from_str::<Hello>(&hello).ok().filter(|h| h.via.is_some()) {
         return relay(write, read, relayed).await;
     }
@@ -1763,6 +1805,14 @@ async fn connection(
         "stalls": true,
         // Never `id`: every client reads a frame's `id` as a call's, and a phone's fails on a string.
         "identity": server_id(token),
+        // Who this connection acts as, so an app can tell its own messages
+        // and tasks from a teammate's (#1742). `deviceKey` is sent once, to
+        // a device a pass just let in, for every reconnect after.
+        "caller": match &caller {
+            crate::team::Caller::Owner => json!({ "owner": true, "author": crate::team::owner_author().await }),
+            crate::team::Caller::Member(author) => json!({ "owner": false, "author": author }),
+        },
+        "deviceKey": issued,
     });
     // The welcome stays text whatever was asked: a client reads it before it
     // knows whether this server understood `deflate` at all.
@@ -1804,7 +1854,7 @@ async fn connection(
     // Read before the filter: a remote reader's app reaches this server
     // through the tunnel or a `dray-serve` listener too, neither of them hosts.
     let counts = hello.as_ref().is_some_and(|h| h.counts);
-    let hello = hello.filter(|_| hosts);
+    let hello = hello.filter(|_| hosts && caller == crate::team::Caller::Owner);
     // The local listener alone, like the host offer: the island runs on this Mac.
     let island = hello.as_ref().is_some_and(|h| h.client.as_deref() == Some("island"));
     let offer = hello.and_then(|h| h.host);
@@ -1818,10 +1868,23 @@ async fn connection(
 
     // Cancellable reads in flight on this connection, by the call's id as JSON.
     let running: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>> = Default::default();
+    // A teammate's socket closes the moment they leave the team.
+    let removed = match &caller {
+        crate::team::Caller::Member(author) => Some(crate::team::opened(connection, &author.id)),
+        crate::team::Caller::Owner => None,
+    };
     // Not `?`: a reset must still reach the cleanup below, or a call
     // waiting on this host waits forever.
     let mut failed = None;
-    while let Some(frame) = read.next().await {
+    loop {
+        let frame = match &removed {
+            Some(removed) => tokio::select! {
+                frame = read.next() => frame,
+                _ = removed.notified() => break,
+            },
+            None => read.next().await,
+        };
+        let Some(frame) = frame else { break };
         let text = match frame {
             Ok(Message::Text(text)) => text,
             Ok(Message::Close(_)) => break,
@@ -1876,11 +1939,15 @@ async fn connection(
         // Held across the spawn, so the task's own untracking cannot run
         // before it is tracked and leave a handle behind.
         let mut tracking = key.is_some().then(|| running.lock().unwrap_or_else(|e| e.into_inner()));
-        let task = tokio::spawn(crate::analytics::CLIENT_COUNTS.scope(counts, async move {
+        let caller = caller.clone();
+        let task = tokio::spawn(crate::analytics::CLIENT_COUNTS.scope(counts, crate::team::CALLER.scope(caller, async move {
             let args = tag_dictation(&call.cmd, call.args, island);
-            let answer = match call.cmd.as_str() {
-                "island_links" => island_links(island).await.into_reply(),
-                _ => dispatch(&call.cmd, args, sink).await,
+            let answer = match crate::team::judge(&call.cmd, &args).await {
+                Some(refusal) => Err(Json::text(refusal)),
+                None => match call.cmd.as_str() {
+                    "island_links" => island_links(island).await.into_reply(),
+                    _ => dispatch(&call.cmd, args, sink).await,
+                },
             };
             if island && answer.is_ok() {
                 island_used(&call.cmd);
@@ -1891,7 +1958,7 @@ async fn connection(
                 running.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
             }
             let _ = replies.send(reply(&call.id, answer));
-        }));
+        })));
         if let (Some(key), Some(tracking)) = (key, tracking.as_mut()) {
             tracking.insert(key, task.abort_handle());
         }
@@ -1902,6 +1969,7 @@ async fn connection(
     }
 
     crate::push::connection_closed(connection);
+    crate::team::closed(connection);
     // Dropping its waiters answers every call still out on it.
     let left = host_list().leave(connection);
     if left != Left::Unseen {
@@ -2181,6 +2249,10 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         };
     }
     table! { cmd, args;
+        // Teams (#1742): who is in, and the owner's list of their devices.
+        team_members() => ok(crate::team::members().await);
+        team_devices() => ok(crate::team::devices().await);
+        team_forget_device(id: String) => crate::team::forget_device(&id, &sink).await;
         // What a connect opens with, asked again by an app whose webview was
         // not yet listening when it connected — `dray-serve` included, which
         // an app installed after it meets as This Mac.
@@ -2416,6 +2488,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         account_sign_in_start(method: crate::dray_account::SignInMethod) => crate::dray_account::start(sink, method).await;
         account_sign_in_cancel() => ok(crate::dray_account::cancel(sink).await);
         account_reachable() => ok(crate::dray_account::reachable().await);
+        account_teams() => crate::dray_account::teams().await;
         account_sign_out() => crate::dray_account::sign_out(sink).await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
         save_doc(path: String, text: String, expect: Option<String>) => crate::docs::save_doc(path, text, expect).await;

@@ -365,6 +365,7 @@ function userProps(turn: Turn) {
         issues: payload.issues,
         from: payload.from,
         cwd: payload.cwd,
+        author: payload.author,
       }
     : { text: "" };
 }

@@ -244,7 +244,12 @@ cwd: string | null,
  * The transcript draws no bubble for it; the log keeps it, being what
  * the agent was actually given.
  */
-kickoff?: boolean, } | { "type": "assistant_text", 
+kickoff?: boolean, 
+/**
+ * The teammate who sent it, on a server with a team (#1742). `None`
+ * is the server's owner, and every prompt from before teams.
+ */
+author?: Author, } | { "type": "assistant_text", 
 /**
  * `Some` only when this content was also streamed, naming the preview
  * it supersedes. `None` — the common case, covering Claude Code
@@ -621,6 +626,13 @@ command: string | null,
  * they will have to do once they are in the terminal.
  */
 hint: string | null, };
+
+/**
+ * Who did something: a prompt, a task, an act. Ids only resolve to faces
+ * through [`TeamMember`], which `team_members` answers, so a renamed member
+ * shows their new name on old messages too.
+ */
+export type Author = { id: string, name: string, };
 
 /**
  * One outstanding background task. The harness's wire shape is snake_case, so
@@ -2281,7 +2293,11 @@ cloud: boolean,
  * The server this machine is reached through (#1660), which lists it:
  * no row in Settings, since it is that server's to add and remove.
  */
-via: string | null, };
+via: string | null, 
+/**
+ * A teammate's server (#1742): its team and owner, listed by the site.
+ */
+team?: TeamLink, };
 
 export type ServerStatus = "connecting" | "connected" | "disconnected";
 
@@ -2443,7 +2459,14 @@ adoptedBy?: string,
  * folder, which otherwise makes a session part of the bot's chat, so every
  * reader of "the chat" and "the tasks" skips a session carrying this.
  */
-routineRun?: string, };
+routineRun?: string, 
+/**
+ * The drayhq user who started it (#1742): the teammate who sent its first
+ * prompt, or for an agent's task, whoever's prompt that agent was
+ * answering. `None` is the server's owner, which every session from before
+ * teams is. Only its starter, or anyone in a bot's chat, may drive it.
+ */
+createdBy?: string, };
 
 /**
  * Session-level facts, known at startup.
@@ -2639,7 +2662,14 @@ adoptedBy?: string,
  * folder, which otherwise makes a session part of the bot's chat, so every
  * reader of "the chat" and "the tasks" skips a session carrying this.
  */
-routineRun?: string, };
+routineRun?: string, 
+/**
+ * The drayhq user who started it (#1742): the teammate who sent its first
+ * prompt, or for an agent's task, whoever's prompt that agent was
+ * answering. `None` is the server's owner, which every session from before
+ * teams is. Only its starter, or anyone in a bot's chat, may drive it.
+ */
+createdBy?: string, };
 
 /**
  * Driven by [`StatusTracker`](crate::session::StatusTracker). `Completed`
@@ -2864,6 +2894,21 @@ export type TaskNeed = { text: string,
  * RFC3339, when the bot wrote it.
  */
 at: string, };
+
+/**
+ * The team a teammate's server belongs to, as the site listed it.
+ */
+export type TeamLink = { 
+/**
+ * The site's `server` row, which a pass is asked for by.
+ */
+serverId: string, org: string, owner: string | null, };
+
+/**
+ * A teammate as the site names them. `image` is their Google or GitHub
+ * picture, or none, and the apps draw an initial then.
+ */
+export type TeamMember = { id: string, name: string, image: string | null, role: string, };
 
 /**
  * A tool `dray setup --install` takes, as a server has it.

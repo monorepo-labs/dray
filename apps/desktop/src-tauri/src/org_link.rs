@@ -164,6 +164,29 @@ pub async fn state(sink: &Sink) -> LinkState {
 }
 
 async fn recheck(sink: &Sink) -> Option<Held> {
+    check(sink, false).await
+}
+
+/// Checks with the site now, whenever it last did: [`crate::team::run`]'s
+/// loop, and a pass that names a member or key this server hasn't heard of.
+pub(crate) async fn refresh(sink: &Sink) {
+    check(sink, true).await;
+}
+
+/// The `server` row this server is linked as, which a teammate's pass must name.
+pub(crate) async fn linked_server_id() -> Option<String> {
+    read().await.map(|h| h.server_id)
+}
+
+/// Where teammates reach this server: its Remote access address, or empty
+/// while that is off, which the site keeps so their apps can find it.
+async fn address() -> String {
+    let Ok(home) = store::get_home_app_dir().await else { return String::new() };
+    let url = tokio::fs::read_to_string(home.join(dray_proto::TUNNEL_URL_FILE)).await.unwrap_or_default();
+    url.trim().replacen("https://", "wss://", 1)
+}
+
+async fn check(sink: &Sink, force: bool) -> Option<Held> {
     let _file = FILE.lock().await;
     let mut held = read().await?;
     // Judged and stamped under the lock, before asking, so callers queued
@@ -171,7 +194,7 @@ async fn recheck(sink: &Sink) -> Option<Held> {
     // minute, not on every ask.
     {
         let mut memory = memory();
-        if memory.checked.is_some_and(|at| at.elapsed() < RECHECK) {
+        if !force && memory.checked.is_some_and(|at| at.elapsed() < RECHECK) {
             return Some(held);
         }
         memory.checked = Some(Instant::now());
@@ -179,6 +202,7 @@ async fn recheck(sink: &Sink) -> Option<Held> {
     let answer = crate::http()
         .get(format!("{}/api/link/server", held.site))
         .bearer_auth(&held.token)
+        .header("Dray-Address", address().await)
         .timeout(CHECK_TIMEOUT)
         .send()
         .await;
@@ -186,6 +210,7 @@ async fn recheck(sink: &Sink) -> Option<Held> {
     if answer.status() == reqwest::StatusCode::UNAUTHORIZED {
         // Unlinked on the site. Kept if a write fails, and checked again.
         if write(None).await.is_ok() {
+            crate::team::unlinked(sink).await;
             let _ = sink.emit(CHANGED, ());
             return None;
         }
@@ -193,6 +218,7 @@ async fn recheck(sink: &Sink) -> Option<Held> {
         return Some(held);
     }
     let Ok(now) = answer.json::<Value>().await else { return Some(held) };
+    crate::team::apply(&now, sink).await;
     let (Some(name), Ok(org)) =
         (now["server"]["name"].as_str(), serde_json::from_value::<LinkedOrg>(now["org"].clone()))
     else {
@@ -343,7 +369,11 @@ async fn poll(sink: Sink, site: String, generation: u64, mut interval: Duration)
                 }
                 return;
             }
-            Poll::Linked(held) => write(Some(&held)).await.err(),
+            Poll::Linked(held) => {
+                // Its team, keys and address are read now, not at the next check.
+                crate::team::wake();
+                write(Some(&held)).await.err()
+            }
             Poll::Ended(_) if !current => return,
             Poll::Ended(why) => Some(why),
             Poll::Wait | Poll::SlowDown => unreachable!(),
@@ -384,6 +414,7 @@ pub(crate) async fn adopt(sink: &Sink, body: &Value, site: &str) -> Result<(), S
     let held = held_from(body, site).ok_or_else(|| format!("{site} sent a link this server can't read."))?;
     let _file = FILE.lock().await;
     write(Some(&held)).await?;
+    crate::team::wake();
     {
         let mut memory = memory();
         memory.pending = None;
@@ -443,6 +474,7 @@ pub async fn unlink(sink: Sink) -> Result<Unlinked, String> {
     let held = read().await.ok_or("This server isn't linked to an org.")?;
     let told = revoke(&held).await;
     write(None).await?;
+    crate::team::unlinked(&sink).await;
     let _ = sink.emit(CHANGED, ());
     Ok(Unlinked {
         org: held.org,

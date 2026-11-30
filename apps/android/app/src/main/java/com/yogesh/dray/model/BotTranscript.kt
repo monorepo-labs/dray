@@ -29,7 +29,11 @@ sealed interface BotItem {
     val ts: String?
 
     /** `reaction`: the bot's emoji on it, the newest where it reacted twice. */
-    data class User(override val id: String, val text: String, val images: List<ImageRef>, val reaction: String?, override val ts: String?) : BotItem
+    data class User(
+        override val id: String, val text: String, val images: List<ImageRef>, val reaction: String?, override val ts: String?,
+        /** The teammate who sent it (#1742); none is the server's owner. */
+        val author: String? = null,
+    ) : BotItem
     /** `reaction`: the reader's emoji on it. */
     data class Assistant(override val id: String, val text: String, override val ts: String?, val reaction: String? = null, val sessionId: String? = null) : BotItem
     /** A failed turn's sentence, or an error the harness raised. */
@@ -109,7 +113,7 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
                         e.id, p.fromBot, p.fromTitle ?: "", stripSender(p.text, p.fromTitle, p.fromId, bot = true), e.ts,
                     )
                     p.fromId != null -> {}
-                    !p.kickoff -> items += BotItem.User(e.id, p.text, p.images, reactions[e.id], e.ts)
+                    !p.kickoff -> items += BotItem.User(e.id, p.text, p.images, reactions[e.id], e.ts, p.authorId)
                 }
             }
             is Payload.AssistantText -> if (p.text.isNotBlank() && !review) items += BotItem.Assistant(e.id, p.text, e.ts, mine[e.id], e.sessionId)
