@@ -49,7 +49,9 @@ libc = "0.2"
 dray-proto = { path = "../../../crates/dray-proto" }
 # The portal backend, not the default `gtk3`: that one links rfd 0.17's gtk 0.18
 # beside tauri 2.13's gtk 0.19, and only one gtk-3 may link. Its rfd 0.18 bump
-# is unreleased (tauri-apps/plugins-workspace#3779).
+# is unreleased (tauri-apps/plugins-workspace#3779). Linux's pickers go through
+# GTK's own chooser instead (file_picker.rs), since this backend shows nothing
+# on a desktop with no portal and no zenity.
 tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"], optional = true }
 tauri-plugin-updater = { version = "2", optional = true }
 fff-search = "0.11.0"
