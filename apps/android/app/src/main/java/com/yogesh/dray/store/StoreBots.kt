@@ -12,6 +12,7 @@ import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.BotPreview
 import com.yogesh.dray.wire.BotStalls
 import com.yogesh.dray.wire.DrayError
+import com.yogesh.dray.wire.Library
 import com.yogesh.dray.wire.Payload
 import com.yogesh.dray.wire.PrMark
 import com.yogesh.dray.wire.Queued
@@ -52,6 +53,8 @@ class BotState {
     internal val switches = mutableMapOf<SessionKey, SessionKey>()
     /** Per server, moves on each `routines_changed`: an open routines list reads again. */
     val routinesRevision = mutableStateMapOf<String, Int>()
+    /** Per server, moves on each `library_changed`: an open Library reads again. */
+    val libraryRevision = mutableStateMapOf<String, Int>()
 }
 
 /** A bot's routines; null where the read failed, which keeps what is on screen. */
@@ -78,6 +81,36 @@ suspend fun Store.updateRoutine(server: String, id: String, name: String, prompt
 } catch (e: Exception) {
     throw if (e.message.orEmpty().contains("unknown command")) DrayError("Update ${name(server)} to edit routines.") else e
 }
+
+/**
+ * A bot's Library (#1741). Null where the read failed, which keeps what is on screen; empty from a
+ * server too old to keep one, which answers `unknown command` and so draws no section.
+ */
+suspend fun Store.library(server: String, botId: String): Library? = try {
+    decodeOrNull<Library>(call(server, "list_library", jsonOf("botId" to botId)))
+} catch (e: Exception) {
+    if (e.message.orEmpty().contains("unknown command")) Library() else null
+}
+
+/** Pins a Library row to the top, or unpins it. `key` is `doc:<rel>` or `item:<id>`. Throws why it could not. */
+suspend fun Store.setLibraryPinned(server: String, botId: String, key: String, pinned: Boolean) {
+    call(server, "set_library_pinned", jsonOf("botId" to botId, "key" to key, "pinned" to pinned))
+}
+
+/** Takes an item the bot filed out of its Library. Throws why it could not. */
+suspend fun Store.removeLibraryItem(server: String, botId: String, id: String) {
+    call(server, "remove_library_item", jsonOf("botId" to botId, "id" to id))
+}
+
+/** A doc's text, read whole; the server refuses one past 1 MB or not UTF-8, and says why. */
+suspend fun Store.readDoc(server: String, path: String): String = call(server, "read_doc", jsonOf("path" to path)).str.orEmpty()
+
+/**
+ * Writes a doc back. `expect` is the text the editor opened on, and the server answers false
+ * without writing where the file no longer holds it; null writes regardless.
+ */
+suspend fun Store.saveDoc(server: String, path: String, text: String, expect: String?): Boolean =
+    call(server, "save_doc", jsonOf("path" to path, "text" to text, "expect" to expect)).str != "stale"
 
 /** A bot's task that waits on the reader: a PR ready to merge, or a task gone quiet. */
 data class Stall(
@@ -309,6 +342,7 @@ internal fun Store.botFrame(server: String, name: String, payload: JsonElement?)
             else botState.stallCards[server] = list.arr.mapNotNull { BotStalls.decode(it) }.associateBy { it.botId }
         }
         "routines_changed" -> botState.routinesRevision[server] = (botState.routinesRevision[server] ?: 0) + 1
+        "library_changed" -> botState.libraryRevision[server] = (botState.libraryRevision[server] ?: 0) + 1
         // Only from a server that judges stalls, whose `live_state` already said so.
         "bot_stalls_changed" -> BotStalls.decode(payload)?.let { card ->
             botState.stallCards[server] = botState.stallCards[server].orEmpty() + (card.botId to card)

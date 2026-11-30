@@ -87,8 +87,8 @@ fun RowMenu(
             MenuPage.Fork -> {
                 Back("Fork") { page = MenuPage.Main }
                 // Two because they differ in where the copy runs, not what it copies.
-                Item("Fork in new worktree") { act { store.fork(key, worktree = true)?.let(opened) } }
-                Item("Fork here") { act { store.fork(key, worktree = false)?.let(opened) } }
+                MenuAction("Fork in new worktree") { act { store.fork(key, worktree = true)?.let(opened) } }
+                MenuAction("Fork here") { act { store.fork(key, worktree = false)?.let(opened) } }
             }
             MenuPage.Attach -> {
                 Back("Attach to bot") { page = MenuPage.Main }
@@ -100,30 +100,30 @@ fun RowMenu(
             }
             MenuPage.Main -> {
                 // Off mid-turn: the copy would inherit half a turn, and the server refuses it too.
-                Item("Fork", Icons.AutoMirrored.Outlined.CallSplit, enabled = !item.busy, more = true) { page = MenuPage.Fork }
+                MenuAction("Fork", Icons.AutoMirrored.Outlined.CallSplit, enabled = !item.busy, more = true) { page = MenuPage.Fork }
                 // A settled list draws no Pinned run and no aside run, so neither verb would move anything there.
                 if (!settled && !inheritsPin) {
                     val pinned = item.pinned == true
-                    Item(if (pinned) "Unpin" else "Pin", if (pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin) {
+                    MenuAction(if (pinned) "Unpin" else "Pin", if (pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin) {
                         // Pinning an aside row brings it back, or it would stay faded below.
                         if (item.aside == true && !pinned) set("pinned" to true, "aside" to false) else set("pinned" to !pinned)
                     }
                 }
-                if (!settled) Item(if (aside) "Bring back" else "Set aside", if (aside) Icons.Outlined.Unarchive else Icons.Outlined.Archive) {
+                if (!settled) MenuAction(if (aside) "Bring back" else "Set aside", if (aside) Icons.Outlined.Unarchive else Icons.Outlined.Archive) {
                     // Setting aside unpins, or the row would stay up in Pinned.
                     if (aside) set("aside" to false) else set("aside" to true, "pinned" to false)
                 }
                 // Only a read, finished session; a lazy fork has run nothing to read.
                 if (item.status == "idle" && !settled && item.forkFrom == null) {
-                    Item("Mark unread", Icons.Outlined.MarkChatUnread) { act { store.markUnread(key) } }
+                    MenuAction("Mark unread", Icons.Outlined.MarkChatUnread) { act { store.markUnread(key) } }
                 }
                 // Never mid-turn: settling stops the child, and the turn would die with nothing saying so.
-                if (settled) Item("Unsettle", Icons.AutoMirrored.Outlined.Undo) { set("archived" to false) }
-                else if (!item.busy) Item("Settle", Icons.Outlined.Done) {
+                if (settled) MenuAction("Unsettle", Icons.AutoMirrored.Outlined.Undo) { set("archived" to false) }
+                else if (!item.busy) MenuAction("Settle", Icons.Outlined.Done) {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     set("archived" to true)
                 }
-                if (row.depth > 0) Item("Detach from parent", Icons.Outlined.LinkOff) { act { store.detach(key) } }
+                if (row.depth > 0) MenuAction("Detach from parent", Icons.Outlined.LinkOff) { act { store.detach(key) } }
                 // One bot is named on the item itself; a submenu only where there is a choice.
                 val bots = store.attachTargets(key, item)
                 if (bots.size == 1) {
@@ -133,16 +133,17 @@ fun RowMenu(
                         leadingIcon = { BotFace(bot, size = 22.dp) },
                         onClick = { act { if (store.attach(key, bot)) haptics.performHapticFeedback(HapticFeedbackType.LongPress) } },
                     )
-                } else if (bots.isNotEmpty()) Item("Attach to bot", Icons.Outlined.Link, more = true) { page = MenuPage.Attach }
+                } else if (bots.isNotEmpty()) MenuAction("Attach to bot", Icons.Outlined.Link, more = true) { page = MenuPage.Attach }
                 HorizontalDivider(color = Dray.border)
-                Item("Delete", Icons.Outlined.DeleteOutline, color = Dray.destructive) { dismiss(); delete() }
+                MenuAction("Delete", Icons.Outlined.DeleteOutline, color = Dray.destructive) { dismiss(); delete() }
             }
         }
     }
 }
 
+/** A long-press menu's item, its icon in front: the row menu's and the Library's. */
 @Composable
-private fun Item(
+internal fun MenuAction(
     label: String,
     icon: ImageVector? = null,
     enabled: Boolean = true,
