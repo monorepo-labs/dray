@@ -512,7 +512,7 @@ theirs, and `rm` deletes the bot's instructions and memory with it.
 ```bash
 dray bot routine add "PR watch" "<what to do each run>" --every 2h
 dray bot routine add "Standup" "<what to do>" --at 9am --days weekdays
-dray bot routine add "CI" "<what to do>" --every 10m --check "gh pr checks 970 --json state -q '.[].state'"
+dray bot routine add "CI" "<what to do>" --every 10m --check "gh pr view 970 --json statusCheckRollup -q '.statusCheckRollup[] | .conclusion // .state'"
 dray bot routine ls            # this bot's: schedule, next run, last result; --json
 dray bot routine pause <id|name>    # also resume, rm, and run (fires once, now)
 ```
