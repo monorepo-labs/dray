@@ -1481,6 +1481,41 @@ change: string,
 summary: string, };
 
 /**
+ * What the More tab draws. `pinned` holds `doc:<rel>` and `link:<id>` keys,
+ * oldest pin first.
+ */
+export type Library = { docs: Array<LibraryDoc>, links: Array<LibraryLink>, pinned: Array<string>, };
+
+export type LibraryDoc = { 
+/**
+ * Absolute, on the server holding the bot.
+ */
+path: string, 
+/**
+ * Under `docs/`, `/`-separated: `marketing/weekly-review.md`.
+ */
+rel: string, 
+/**
+ * A markdown doc's first `# ` heading: the bot names files by date or
+ * slug, and the heading is what it called the doc.
+ */
+title?: string, 
+/**
+ * RFC3339.
+ */
+modified: string, };
+
+export type LibraryLink = { id: string, url: string, title?: string, 
+/**
+ * Filed by the reader in the app rather than by the bot.
+ */
+byYou: boolean, 
+/**
+ * RFC3339.
+ */
+added: string, };
+
+/**
  * Where this server stands, as the app and `dray login` read it.
  */
 export type LinkState = { linked: Linked | null, pending: PendingLink | null, 

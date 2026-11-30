@@ -57,8 +57,8 @@ pub mod login;
 /// `permission_mode` on a create or a draft: an older app ignores it and runs
 /// the session on its parent's stance, which answers like success. v30 added
 /// `cancel_secret`, which an older app reads as a broken CLI, and v31 the
-/// transcription verbs.
-pub const PROTOCOL_VERSION: u32 = 31;
+/// transcription verbs. v32 added `dray bot link`, for v30's reason.
+pub const PROTOCOL_VERSION: u32 = 32;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -164,6 +164,7 @@ impl Request {
             | Request::CancelTranscriptionDownload(_)
             | Request::DeleteTranscription(_)
             | Request::SelectTranscription(_) => 31,
+            Request::AddLink(_) | Request::ListLinks(_) | Request::RemoveLink(_) => 32,
         }
     }
 }
@@ -236,6 +237,10 @@ pub enum Request {
     CancelTranscriptionDownload(TranscriptionModelRef),
     DeleteTranscription(TranscriptionModelRef),
     SelectTranscription(TranscriptionModelRef),
+    /// `dray bot link`: links in a bot's Library (#1741), beside its docs.
+    AddLink(AddLink),
+    ListLinks(RoutineScope),
+    RemoveLink(LinkRef),
 }
 
 /// A catalog model by id, like `parakeet-unified-en-0.6b`.
@@ -360,6 +365,44 @@ pub struct RoutineSummary {
     pub last_result: Option<String>,
     #[serde(default)]
     pub last_run: Option<String>,
+}
+
+/// A link filed in a bot's Library. Filing a URL already there retitles it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddLink {
+    /// The bot's name or id; the calling bot where absent.
+    #[serde(default)]
+    pub bot: Option<String>,
+    #[serde(default)]
+    pub from_session_id: Option<String>,
+    pub url: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// A link by id or URL, in the bot named or else the calling bot's Library.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkRef {
+    pub link: String,
+    #[serde(default)]
+    pub bot: Option<String>,
+    #[serde(default)]
+    pub from_session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkSummary {
+    pub id: String,
+    /// The bot's name.
+    pub bot: String,
+    pub url: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    /// RFC3339.
+    pub added: String,
 }
 
 /// A merge card for a task's open pull request, posted into `session_id`'s
@@ -1284,6 +1327,10 @@ pub enum Response {
     /// one removed.
     Routine { routine: RoutineSummary },
     Routines { routines: Vec<RoutineSummary> },
+    /// The link a verb acted on, as it stands after — or as it stood, for one
+    /// removed.
+    Link { link: LinkSummary },
+    Links { links: Vec<LinkSummary> },
     /// `unsupported` says why this machine's CPU cannot run a model at all.
     Transcription { models: Vec<TranscriptionModelSummary>, unsupported: Option<String> },
     Error { message: String },
@@ -1730,6 +1777,11 @@ mod tests {
         for request in &transcription {
             assert_eq!(Envelope::new(request.clone()).v, 31, "{request:?}");
         }
+        let library =
+            [Request::AddLink(Default::default()), Request::ListLinks(Default::default()), Request::RemoveLink(Default::default())];
+        for request in &library {
+            assert_eq!(Envelope::new(request.clone()).v, 32, "{request:?}");
+        }
         let newest = old
             .iter()
             .chain(&drafts)
@@ -1747,6 +1799,7 @@ mod tests {
             .chain(&stanced)
             .chain([&cancel])
             .chain(&transcription)
+            .chain(&library)
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

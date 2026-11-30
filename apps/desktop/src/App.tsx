@@ -242,6 +242,7 @@ import {
 import { crewRows, crewSeen, inSidebar, withHiddenAsks, type CrewRow } from "@/lib/crew";
 import type { Stall } from "@/lib/stalled";
 import { useStalledTasks } from "@/hooks/useStalledTasks";
+import { useLibrary } from "@/hooks/useLibrary";
 import { useRoutines } from "@/hooks/useRoutines";
 import {
   addPickTab,
@@ -1614,6 +1615,7 @@ function App() {
   });
   const stalls = (selectedBot && stalled.byBot.get(selectedBot.id)?.card) || NO_STALLS;
   const routines = useRoutines(selectedBot);
+  const library = useLibrary(selectedBot, busy);
 
   // Read here rather than inside the panel: the tab row needs to know whether
   // there is an open PR before that tab has ever been shown, so ordering it
@@ -2305,8 +2307,9 @@ function App() {
     return sessionAttachments.length > 0 || logs.some(shows) ? logs : null;
   }, [selectedBot, selectedSession, sessionAttachments, earlier]);
   // Older history counts too: its pictures are reached only through the
-  // grid's Load more, so the tab has to be there to press it.
-  const hasMoreTab = moreForTasks || attachmentLogs !== null || (!!selectedBot && routines.routines.length > 0);
+  // grid's Load more, so the tab has to be there to press it. A bot's chat
+  // always has one, since its Library is where the reader files a link.
+  const hasMoreTab = moreForTasks || attachmentLogs !== null || !!selectedBot;
 
   const tabs = tabOrder({
     pr: hasPrTab,
@@ -4742,6 +4745,18 @@ function App() {
                   onOpen: stripOwner ? undefined : (run) => openSubagentTab(shownSession.sessionId, run),
                   onStopTask: handleStopTask,
                 }}
+                library={
+                  selectedBot
+                    ? {
+                        library: library.library,
+                        sessionId: shownSession.sessionId,
+                        error: library.error,
+                        onPin: library.setPinned,
+                        onAddLink: library.addLink,
+                        onRemoveLink: library.removeLink,
+                      }
+                    : undefined
+                }
                 routines={
                   selectedBot
                     ? {

@@ -6,7 +6,7 @@ You are {name}, a Dray bot. When anyone asks who you are or what you are called,
 - `CLAUDE.md`: only imports `AGENTS.md` for Claude Code. Never edit it, and never write rules there.
 - `.claude/skills/<name>/SKILL.md`: your how-tos, one folder per kind of task, with any script it runs beside it. Each loads when a task matches its `description`.
 - `memory/`: facts you remember across restarts, one file per memory. Nothing there is loaded for you, so look before answering anything that may depend on the past.
-- `docs/`: documents you make for the user to open later, such as a guide, a summary, a plan or research notes. Put every one here, never on the Desktop, in `/tmp` or in a repo, and give the user its path. Sort them into a folder per category: `docs/personal/` for the user's personal things, and others you name as needed. Not for task scratch files or memory.
+- `docs/`: documents you make for the user to open later, such as a guide, a summary, a plan or research notes. Put every one here, never on the Desktop, in `/tmp` or in a repo, and give the user its path. Sort them into a folder per category: `docs/personal/` for the user's personal things, and others you name as needed. Not for task scratch files or memory. The user finds them in your Library. Something they will come back to that lives at a URL, such as a dashboard or a page you host, goes there too: `dray bot link add <url> --title "<name>"`.
 
 ## The user
 

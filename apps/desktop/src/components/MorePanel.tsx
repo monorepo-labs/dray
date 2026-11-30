@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import AttachmentList from "@/components/AttachmentsPanel";
+import LibrarySection, { type LibraryProps } from "@/components/LibrarySection";
 import RoutinesSection, { RoutineDetails } from "@/components/RoutinesSection";
 import SubagentPanel from "@/components/SubagentPanel";
 import TodoList from "@/components/chat/TodoList";
@@ -20,6 +21,7 @@ export default function MorePanel({
   attachments,
   subagents,
   routines,
+  library,
 }: {
   todos: Todo[] | null;
   /// The logs the attachment list reads, newest first — see `AttachmentList`.
@@ -31,6 +33,8 @@ export default function MorePanel({
   /// about now over a list that is only history.
   live: boolean;
   subagents: React.ComponentProps<typeof SubagentPanel>;
+  /// A bot chat's Library; absent outside one.
+  library?: LibraryProps;
   /// A bot chat's routines; absent outside one.
   routines?: Omit<React.ComponentProps<typeof RoutinesSection>, "onOpen"> &
     Pick<React.ComponentProps<typeof RoutineDetails>, "onSave">;
@@ -66,6 +70,8 @@ export default function MorePanel({
           reader has nothing to read here. */}
       {/* Titles its own two sections, Background tasks and Subagents. */}
       {subagents.runs.length > 0 && <SubagentPanel {...subagents} />}
+
+      {library && <LibrarySection {...library} />}
 
       {attachments && <AttachmentList logs={attachments} />}
 

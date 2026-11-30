@@ -18,6 +18,9 @@ pub enum BotCommand {
     /// Scheduled checks a bot runs on itself, which the user can see and stop.
     #[command(subcommand)]
     Routine(crate::routine::RoutineCommand),
+    /// Links in a bot's Library, which the user opens from its side panel.
+    #[command(subcommand)]
+    Link(crate::link::LinkCommand),
 }
 
 /// The colours a face can take, as the app's picker names them.
@@ -81,6 +84,7 @@ pub struct BotArg {
 pub fn machine_refusal(command: &BotCommand) -> Option<String> {
     match command {
         BotCommand::Routine(command) => crate::routine::machine_refusal(command),
+        BotCommand::Link(command) => crate::link::machine_refusal(command),
         _ => None,
     }
 }
@@ -152,6 +156,7 @@ pub fn run(command: BotCommand) -> Result<(), String> {
             Ok(())
         }
         BotCommand::Routine(command) => crate::routine::run(command),
+        BotCommand::Link(command) => crate::link::run(command),
     }
 }
 

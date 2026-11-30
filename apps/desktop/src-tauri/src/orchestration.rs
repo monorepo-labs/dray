@@ -1377,6 +1377,29 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             app.emit(crate::routines::ROUTINES_CHANGED, ()).ok();
             Ok(Response::Routine { routine: routine_summary(routine).await })
         }
+        Request::AddLink(add) => {
+            let bot = crate::routines::bot_for(add.bot.as_deref(), add.from_session_id.as_deref())
+                .await?
+                .context("pass --bot: this isn't a bot's chat")?;
+            let link = crate::library::add_link(&bot, &add.url, add.title.as_deref(), false).await?;
+            app.emit(crate::library::LIBRARY_CHANGED, ()).ok();
+            Ok(Response::Link { link: link_summary(&bot, link) })
+        }
+        Request::ListLinks(scope) => {
+            let bot = crate::routines::bot_for(scope.bot.as_deref(), scope.from_session_id.as_deref())
+                .await?
+                .context("pass --bot: this isn't a bot's chat")?;
+            let links = crate::library::links(&bot).await?.into_iter().map(|l| link_summary(&bot, l)).collect();
+            Ok(Response::Links { links })
+        }
+        Request::RemoveLink(remove) => {
+            let bot = crate::routines::bot_for(remove.bot.as_deref(), remove.from_session_id.as_deref())
+                .await?
+                .context("pass --bot: this isn't a bot's chat")?;
+            let link = crate::library::remove_link(&bot, &remove.link).await?;
+            app.emit(crate::library::LIBRARY_CHANGED, ()).ok();
+            Ok(Response::Link { link: link_summary(&bot, link) })
+        }
         Request::RunRoutine(run) => {
             let bot = crate::routines::bot_for(None, run.from_session_id.as_deref()).await?;
             let routine = crate::routines::run_now(&run.routine, bot.as_ref().map(|b| b.id.as_str())).await?;
@@ -3551,6 +3574,10 @@ pub fn send_review(
         }
         sent.map(drop)
     })
+}
+
+fn link_summary(bot: &bots::Bot, l: crate::library::LibraryLink) -> dray_proto::LinkSummary {
+    dray_proto::LinkSummary { id: l.id, bot: bot.name.clone(), url: l.url, title: l.title, added: l.added }
 }
 
 /// What `dray bot routine` prints for a routine.
