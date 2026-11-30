@@ -84,11 +84,15 @@ pub async fn set_transcribe_on(server: Option<String>) -> Result<(), String> {
 }
 
 /// The server "Transcribe on" names, or `None` for this machine — which is
-/// also the answer for an id no saved server has any more, so a removed
-/// server cannot leave the mic pointing nowhere.
+/// also the answer for one that is gone, offline, unable to transcribe or a
+/// Cloud machine, so the mic never points somewhere Settings does not list.
+/// The same rule as `transcriptionServers` in useTranscription.ts.
 async fn picked_server() -> Option<String> {
     let id = settings::read().await.transcription.server?;
-    crate::servers::list_servers().into_iter().any(|s| s.id == id).then_some(id)
+    crate::servers::list_servers()
+        .into_iter()
+        .any(|s| s.id == id && s.status == crate::servers::ServerStatus::Connected && s.transcription && !s.cloud)
+        .then_some(id)
 }
 
 /// Whether `server` has a model ready, asked as a press starts so a missing one

@@ -177,6 +177,13 @@ pub async fn download(app: &Sink, model: &TranscriptionModel) -> Result<Download
     let slot = in_flight_slot(model.id);
     let _running = slot.lock().await;
 
+    // A second start — the CLI run again, or Settings and the CLI at once —
+    // waits on the lock above and finds the first one's file in place.
+    if is_installed(model).await {
+        emit(app, model, model.size_bytes, model.size_bytes, None, false);
+        return Ok(Downloaded::Installed);
+    }
+
     let path = model_path(model).await?;
     let part = path.with_extension("part");
 

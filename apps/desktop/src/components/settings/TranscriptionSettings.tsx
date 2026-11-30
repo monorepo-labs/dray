@@ -369,8 +369,9 @@ export default function TranscriptionSettings({ t }: { t: TranscriptionSettingsS
   }
   const here = local.status;
 
-  // A pick naming a server no longer connected reads as this machine, the
-  // same way the recorder treats one it cannot find.
+  // A pick naming a server not listed here reads as this machine, as the
+  // recorder's `picked_server` does. Clicks compare against the saved pick, so
+  // picking this machine still clears an offline server's.
   const picked = here.transcribeOn ?? LOCAL;
   const machines = [LOCAL, ...t.servers.map((s) => s.id)];
   const transcribeOn = machines.includes(picked) ? picked : LOCAL;
@@ -415,7 +416,7 @@ export default function TranscriptionSettings({ t }: { t: TranscriptionSettingsS
                   onValueChange={(id) => {
                     setConfirming(null);
                     setViewing(null);
-                    if (transcribeOn !== id) void t.setTranscribeOn(id);
+                    if (picked !== id) void t.setTranscribeOn(id);
                   }}
                 >
                   {machines.map((id) => {
@@ -444,7 +445,7 @@ export default function TranscriptionSettings({ t }: { t: TranscriptionSettingsS
                     onPick={() => {
                       setConfirming(null);
                       setViewing(null);
-                      if (transcribeOn !== id) void t.setTranscribeOn(id);
+                      if (picked !== id) void t.setTranscribeOn(id);
                     }}
                   />
                 );
