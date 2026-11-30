@@ -373,6 +373,7 @@ async fn transcribe_audio(audio: Vec<f32>, saved: Option<PathBuf>, heard: Option
 pub async fn answer_cli(request: dray_proto::Request, sink: &Sink) -> Result<dray_proto::Response> {
     use dray_proto::Request;
 
+    let changed = matches!(request, Request::DeleteTranscription(_) | Request::SelectTranscription(_));
     match request {
         Request::DownloadTranscription(r) => {
             let model = catalog::require(&r.model).map_err(anyhow::Error::msg)?;
@@ -398,6 +399,12 @@ pub async fn answer_cli(request: dray_proto::Request, sink: &Sink) -> Result<dra
         }
         _ => {}
     }
+    // An open Settings page reads a server's models when it opens and after
+    // its own clicks; this is how it hears of a change made over SSH.
+    // Downloads need none, their progress events already reach it.
+    if changed {
+        let _ = sink.emit("transcription_changed", ());
+    }
     let status = transcription_status().await.map_err(anyhow::Error::msg)?;
     let models = status
         .models
@@ -421,8 +428,8 @@ pub async fn answer_cli(request: dray_proto::Request, sink: &Sink) -> Result<dra
 /// dictation, or a desktop's whose "Transcribe on" names this server.
 ///
 /// The server holds its own engine: on a Mac the app's lives in the app's
-/// process, which may not even be running. The upload is deleted once the
-/// model answers, the recordings' own rule, and [`recordings::read`] refuses
+/// process, which may not even be running. The upload and its folder are
+/// deleted after the run, failed or not, and [`recordings::read`] refuses
 /// any path outside `attachments/uploads`. `via` is `app` from a desktop;
 /// phones send none.
 pub async fn transcribe_upload(path: String, via: Option<String>) -> Result<TranscribeOutcome, String> {
@@ -430,7 +437,16 @@ pub async fn transcribe_upload(path: String, via: Option<String>) -> Result<Tran
     let audio = recordings::read(&path).await.map_err(|e| format!("{e:#}"))?;
     let via = if via.as_deref() == Some("app") { "remote_app" } else { "phone" };
 
-    Ok(transcribe_audio(audio, Some(path), None, via).await)
+    // Gone whatever the answer: every sender keeps its own copy and a retry
+    // uploads that again, so one left here after a failure is never read.
+    let outcome = transcribe_audio(audio, None, None, via).await;
+    recordings::discard(&path).await;
+    if let Some(dir) = path.parent() {
+        // `remove_dir` takes only an empty folder, so a path `read` accepted
+        // can never cost anything beside the upload itself.
+        let _ = tokio::fs::remove_dir(dir).await;
+    }
+    Ok(outcome)
 }
 
 #[cfg(test)]

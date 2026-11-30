@@ -97,9 +97,12 @@ export function useTranscriptionSettings(active: boolean) {
       if (error) console.error(`downloading ${modelId} on ${server} failed`, error);
       if (received >= total) void refresh(server);
     });
+    // `dray transcription rm|use`, which no click here saw.
+    const unlistenChanged = listen("transcription_changed", (e) => void refresh(e.server));
 
     return () => {
       void unlisten.then((f) => f());
+      void unlistenChanged.then((f) => f());
     };
   }, [refresh]);
 
