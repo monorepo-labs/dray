@@ -786,14 +786,25 @@ export function isNested(item: SessionIndexItem, items: SessionIndexItem[]): boo
   );
 }
 
-/// The bots a row can be handed to: those on its own server, since its reports
-/// go out from there, and with a chat to hang it under, which the server
-/// refuses without. None for a settled row or a bot's own chat; a bot's tasks
-/// never reach the sidebar.
-export function attachTargets(bots: readonly BotEntry[], item: SessionIndexItem): Bot[] {
+/// A bot a row can be handed to, and its machine where that is not the row's.
+export type AttachTarget = { bot: Bot; where: string | null };
+
+/// The bots a row can be handed to: every bot with a chat to hang it under,
+/// which its server refuses without, on any server. A bot on another machine
+/// collects the task's reports from there, so the attach is refused where that
+/// machine cannot reach the row's, and says so. The row's own server's come
+/// first. None for a settled row or a bot's own chat; a bot's tasks never
+/// reach the sidebar.
+export function attachTargets(bots: readonly BotEntry[], item: SessionIndexItem): AttachTarget[] {
   if (item.archived || botAt(bots.map((b) => b.bot), item.cwd)) return [];
   const server = serverOfPath(item.cwd);
-  return bots.filter((b) => b.session && serverOfPath(b.bot.path) === server).map((b) => b.bot);
+  const targets = bots
+    .filter((b) => b.session)
+    .map((b) => {
+      const at = serverOfPath(b.bot.path);
+      return { bot: b.bot, where: at === server ? null : serverName(at) };
+    });
+  return [...targets.filter((t) => !t.where), ...targets.filter((t) => t.where)];
 }
 
 /// Sidebar toggle. Lives outside `Sidebar` because a collapsed sidebar renders
@@ -2843,8 +2854,8 @@ export function RowMenu({
   /// What the parent is called, where "parent" undersells it: a bot.
   detachLabel?: string;
   /// The bots this row can be handed to. Absent or empty draws no item: a
-  /// bot's own chat or task, or no bot on the row's server.
-  attachBots?: Bot[];
+  /// bot's own chat or task, or no bot with a chat.
+  attachBots?: AttachTarget[];
   onAttach?: (bot: Bot) => void;
   /// Absent where the mark would say nothing: a settled session is a history
   /// row with no Completed run to rejoin, and one already unread or mid-turn
@@ -2893,7 +2904,7 @@ export function RowMenu({
       <ContextMenuContent
         // Wider where one bot is named on its item, so the name has room; still
         // fixed per row, which is what the width is for.
-        className={onAttach && attachBots?.length === 1 ? "w-56" : "w-40"}
+        className={onAttach && attachBots?.length === 1 ? (attachBots[0].where ? "w-64" : "w-56") : "w-40"}
         onKeyDown={(e) => {
           if (!forkOpen) return;
           const picked = forkRefs.current[Number(e.key) - 1];
@@ -2999,11 +3010,10 @@ export function RowMenu({
 
             {/* One bot is a pick already made, so it is named on the item itself. */}
             {onAttach && attachBots?.length === 1 && (
-              <ContextMenuItem className="text-ui" onSelect={() => onAttach(attachBots[0])}>
+              <ContextMenuItem className="text-ui" onSelect={() => onAttach(attachBots[0].bot)}>
                 <Link2 />
                 <span className="shrink-0">Attach to</span>
-                <BotAvatar seed={attachBots[0].id} avatar={attachBots[0].avatar} still className="size-4 shrink-0" />
-                <span className="truncate">{attachBots[0].name}</span>
+                <AttachBotName target={attachBots[0]} />
               </ContextMenuItem>
             )}
 
@@ -3013,11 +3023,10 @@ export function RowMenu({
                   <Link2 />
                   Attach to bot
                 </ContextMenuSubTrigger>
-                <ContextMenuSubContent className="max-w-56">
-                  {attachBots.map((bot) => (
-                    <ContextMenuItem key={bot.id} className="text-ui" onSelect={() => onAttach(bot)}>
-                      <BotAvatar seed={bot.id} avatar={bot.avatar} still className="size-4 shrink-0" />
-                      <span className="truncate">{bot.name}</span>
+                <ContextMenuSubContent className="max-w-64">
+                  {attachBots.map((target) => (
+                    <ContextMenuItem key={target.bot.id} className="text-ui" onSelect={() => onAttach(target.bot)}>
+                      <AttachBotName target={target} />
                     </ContextMenuItem>
                   ))}
                 </ContextMenuSubContent>
@@ -3041,6 +3050,18 @@ export function RowMenu({
         )}
       </ContextMenuContent>
     </ContextMenu>
+  );
+}
+
+/// A bot in the Attach menu: its face and name, and its machine after them
+/// where that is not the row's, so two bots of one name tell apart.
+function AttachBotName({ target: { bot, where } }: { target: AttachTarget }) {
+  return (
+    <>
+      <BotAvatar seed={bot.id} avatar={bot.avatar} still className="size-4 shrink-0" />
+      <span className="truncate">{bot.name}</span>
+      {where && <span className="ml-auto shrink-0 pl-2 text-muted-foreground">{where}</span>}
+    </>
   );
 }
 
@@ -3298,7 +3319,7 @@ function SessionRow({
   onFork: (sessionId: string, worktree: boolean) => Promise<void>;
   onDelete: (sessionId: string) => Promise<void>;
   onDetach: (sessionId: string) => Promise<void>;
-  attachBots?: Bot[];
+  attachBots?: AttachTarget[];
   onAttach?: (sessionId: string, bot: Bot) => Promise<void>;
   onMarkUnread: (sessionId: string) => void;
 }) {

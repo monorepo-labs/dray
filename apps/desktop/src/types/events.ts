@@ -2336,7 +2336,14 @@ via: string | null,
 /**
  * A teammate's server (#1742): its team and owner, listed by the site.
  */
-team?: TeamLink, };
+team?: TeamLink, 
+/**
+ * What machine it is, for Settings' icon: the live welcome's word, else
+ * the last one saved, else `Server`.
+ */
+kind: ServerKind, };
+
+export type ServerKind = "mac" | "linux" | "windows" | "boat" | "cloud" | "server";
 
 export type ServerStatus = "connecting" | "connected" | "disconnected";
 
@@ -2941,7 +2948,12 @@ export type TeamLink = {
 /**
  * The site's `server` row, which a pass is asked for by.
  */
-serverId: string, org: string, owner: string | null, };
+serverId: string, org: string, 
+/**
+ * The org's id and slug, so Settings draws the server in its org's card.
+ * Absent from a row an older build saved, until the next listing.
+ */
+orgId: string | null, orgSlug: string | null, owner: string | null, };
 
 /**
  * A teammate as the site names them. `image` is their Google or GitHub

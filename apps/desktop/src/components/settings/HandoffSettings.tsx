@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { ArrowUp, MousePointer2, Plus, Trash2 } from "lucide-react";
+import { ArrowUp, Info, MousePointer2, Plus, Trash2 } from "lucide-react";
 
 import { handoffIcon } from "@/components/composer/handoffIcons";
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { Grip, useRowReorder } from "@/components/settings/rowReorder";
+import { IconTile, Note, Notes, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Input, inputClassName } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -11,14 +12,6 @@ import { setHandoffConfig, useHandoffConfig } from "@/hooks/useHandoffConfig";
 import { builtinHandoff, labelFromPrompt } from "@/lib/handoff";
 import type { BuiltinHandoffId, CustomHandoffButton, HandoffConfig, HandoffEntry } from "@/lib/handoff";
 import { cn } from "@/lib/utils";
-
-/// When each built-in shows, which is the reason it has a switch and not a
-/// text field: the rule is about the checkout, and only right for the words.
-const WHEN: Record<BuiltinHandoffId, string> = {
-  commit: "Shown when there are uncommitted changes.",
-  pr: "Shown when the branch has work to propose and no pull request yet.",
-  runServer: "Shown whenever a session is open.",
-};
 
 /// The buttons parked behind the composer's top edge: a picture of where they
 /// are, then one list of built-ins and the reader's own, dragged into the order
@@ -45,13 +38,16 @@ export default function HandoffSettings() {
 
   return (
     <>
-      <RowPicture config={config} />
+      <SettingsCard className="p-4">
+        <RowPicture config={config} />
+      </SettingsCard>
 
-      <section className="flex flex-col gap-3">
-        <div ref={drag.list} className="flex flex-col gap-1.5">
+      <SettingsSection title="Buttons">
+        <SettingsCard>
+        <div ref={drag.list} className="flex flex-col divide-y divide-background">
           {drag.shown.map((entry, i) =>
             entry.kind === "builtin" ? (
-              <div key={entry.id} {...drag.row(i, "gap-4 py-2 pr-3 pl-1.5")}>
+              <div key={entry.id} {...drag.row(i, "min-h-12 gap-2 p-2")}>
                 <BuiltinRow
                   id={entry.id}
                   on={entry.on}
@@ -60,7 +56,7 @@ export default function HandoffSettings() {
                 />
               </div>
             ) : (
-              <div key={entry.id} {...drag.row(i, "group items-start gap-2 py-2.5 pr-3 pl-1.5")}>
+              <div key={entry.id} {...drag.row(i, "group min-h-12 gap-2 p-2")}>
                 <CustomRow
                   button={entry}
                   focus={entry.id === added}
@@ -78,22 +74,32 @@ export default function HandoffSettings() {
             ),
           )}
         </div>
-        <div>
-          <Button
-            variant="outline"
-            size="sm"
+          <button
+            type="button"
             onClick={() => {
               const id = `custom-${crypto.randomUUID()}`;
               setHandoffConfig([...config, { kind: "custom", id, label: "", prompt: "" }]);
               setAdded(id);
               setConfirming(null);
             }}
+            className="flex min-h-12 w-full cursor-pointer items-center gap-2 rounded-b-xl p-2 text-left text-ui text-muted-foreground outline-none hover:bg-(--veil-raised) hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
           >
-            <Plus />
-            Add button
-          </Button>
-        </div>
-      </section>
+            <span className="w-4 shrink-0" />
+            <span className="flex size-8 shrink-0 items-center justify-center">
+              <Plus className="size-4" />
+            </span>
+            <span className="pl-1">Add button</span>
+          </button>
+        </SettingsCard>
+      </SettingsSection>
+
+      <Notes>
+        <Note icon={<MousePointer2 />}>They rise out of the composer's top edge on hover</Note>
+        <Note icon={<ArrowUp />}>Each sends its prompt as if you had typed it</Note>
+        <Note icon={<Info />}>
+          Commit shows with uncommitted changes, Create PR with work and no pull request, Run server in any open session
+        </Note>
+      </Notes>
     </>
   );
 }
@@ -134,7 +140,8 @@ function RowPicture({ config }: { config: HandoffConfig }) {
         )}
       </div>
       {/* The composer as it sits with one line in it: send on the same line. */}
-      <div className="flex h-11 items-center justify-end rounded-2xl border border-edge-surface bg-composer px-2 shadow-(--shadow-surface)">
+      <div className="flex h-11 items-center justify-between rounded-2xl border border-input bg-composer pr-2 pl-4 shadow-(--shadow-surface)">
+        <span className="text-ui text-muted-foreground">Ask anything</span>
         <span className="flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground">
           <ArrowUp className="size-4" strokeWidth={2} />
         </span>
@@ -156,17 +163,16 @@ function BuiltinRow({
 }) {
   const switchId = useId();
   const { label } = builtinHandoff(id);
+  const Icon = handoffIcon(id);
   return (
     <>
-      <div className="flex min-w-0 items-center gap-1.5">
-        <Grip label={`Reorder ${label}`} onKeyDown={onGripKey} />
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <label htmlFor={switchId} className="text-ui font-medium">
-            {label}
-          </label>
-          <p className="text-ui text-muted-foreground">{WHEN[id]}</p>
-        </div>
-      </div>
+      <Grip label={`Reorder ${label}`} onKeyDown={onGripKey} />
+      <IconTile dim={!on}>
+        <Icon strokeWidth={1.75} />
+      </IconTile>
+      <label htmlFor={switchId} className={cn("min-w-0 flex-1 truncate pl-1 text-ui font-medium", !on && "text-muted-foreground")}>
+        {label}
+      </label>
       <Switch id={switchId} checked={on} onCheckedChange={onChange} />
     </>
   );
@@ -191,8 +197,6 @@ function CustomRow({
   onRemove: () => void;
   onGripKey: (e: React.KeyboardEvent) => void;
 }) {
-  const labelId = useId();
-  const promptId = useId();
   const label = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (focus) label.current?.focus();
@@ -201,51 +205,44 @@ function CustomRow({
   const fallback = labelFromPrompt(button.prompt);
   const name = button.label.trim() || fallback || "button";
 
+  const Icon = handoffIcon(null);
   return (
     <>
-      <div className="mt-6 shrink-0">
-        <Grip label={`Reorder ${name}`} onKeyDown={onGripKey} />
-      </div>
-      <div className="flex w-40 shrink-0 flex-col gap-1.5">
-        {/* Real labels, not placeholders alone: a placeholder is gone the
-            moment something is typed, and the two fields look alike. */}
-        <label htmlFor={labelId} className="flex h-6 items-center text-ui text-muted-foreground">
-          Label
-        </label>
-        <Input
-          ref={label}
-          id={labelId}
-          // Empty falls back to the prompt's first words, so the placeholder
-          // is what the button will be called.
-          placeholder={fallback || "Commit and push"}
-          value={button.label}
-          onChange={(e) => onChange({ label: e.target.value })}
-          className="text-ui md:text-ui"
-        />
-      </div>
-      <div className="relative flex min-w-0 flex-1 flex-col gap-1.5">
-        <label htmlFor={promptId} className="flex h-6 items-center text-ui text-muted-foreground">
-          Prompt
-        </label>
+      <Grip label={`Reorder ${name}`} onKeyDown={onGripKey} />
+      <IconTile>
+        <Icon strokeWidth={1.75} />
+      </IconTile>
+      {/* Named for a screen reader; the placeholders say which is which. */}
+      <Input
+        ref={label}
+        aria-label="Label"
+        // Empty falls back to the prompt's first words, so the placeholder
+        // is what the button will be called.
+        placeholder={fallback || "Commit and push"}
+        value={button.label}
+        onChange={(e) => onChange({ label: e.target.value })}
+        className="ml-1 w-40 shrink-0 text-ui md:text-ui"
+      />
+      <div className="flex min-w-0 flex-1 items-center gap-1">
         {/* A textarea, since a pasted checklist or code block must keep its
             line breaks — an `<input>` strips them and sends different
             instructions. It grows with its text, capped so one long prompt
             cannot push the list off the page. */}
         <textarea
-          id={promptId}
+          aria-label="Prompt"
           rows={1}
           placeholder="commit your changes and push them"
           value={button.prompt}
           onChange={(e) => onChange({ prompt: e.target.value })}
           className={cn(
             inputClassName,
-            "field-sizing-content h-auto max-h-32 min-h-8 resize-none py-1.5 text-ui md:text-ui",
+            "field-sizing-content h-auto max-h-32 min-h-8 flex-1 resize-none py-1.5 text-ui md:text-ui",
           )}
         />
         {/* After the prompt in the DOM and drawn up on its label line, so Tab
             goes label → prompt → remove rather than stopping on the bin
             between the two fields. */}
-        <div className="absolute top-0 right-0">
+        <div className="shrink-0">
           {confirming ? (
             <ConfirmOrKeep
               confirmLabel={`Remove ${name}`}
@@ -258,12 +255,12 @@ function CustomRow({
             // on every row reads as the thing each row is for.
             <Button
               variant="ghost"
-              size="icon-xs"
+              size="icon-sm"
               aria-label={`Remove ${name}`}
               onClick={onAskRemove}
-              className="text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"
+              className="text-muted-foreground hover:text-foreground"
             >
-              <Trash2 />
+              <Trash2 className="size-3.5" />
             </Button>
           )}
         </div>

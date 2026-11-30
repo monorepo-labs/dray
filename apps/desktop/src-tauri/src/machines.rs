@@ -67,6 +67,10 @@ pub struct Saved {
     /// listing adds and removes it; nobody adds one by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<TeamLink>,
+    /// The `os` its last welcome said, so Settings draws the right machine
+    /// while it is off or unreachable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
     /// Fields a newer build wrote, carried back untouched — the index's own
     /// `unknown` bargain, since this file is rewritten whole too.
     #[serde(flatten)]
@@ -81,6 +85,12 @@ pub struct TeamLink {
     /// The site's `server` row, which a pass is asked for by.
     pub server_id: String,
     pub org: String,
+    /// The org's id and slug, so Settings draws the server in its org's card.
+    /// Absent from a row an older build saved, until the next listing.
+    #[serde(default)]
+    pub org_id: Option<String>,
+    #[serde(default)]
+    pub org_slug: Option<String>,
     #[serde(default)]
     pub owner: Option<String>,
 }
@@ -659,6 +669,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
                 boat: None,
                 cloud: None,
                 team: None,
+                os: None,
                 unknown: Default::default(),
             };
             (saved, Some(token))
@@ -686,6 +697,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
                 boat: None,
                 cloud: None,
                 team: None,
+                os: None,
                 unknown: Default::default(),
             };
             (saved, token)
@@ -838,6 +850,7 @@ mod tests {
             boat: None,
             cloud: None,
             team: None,
+            os: None,
             unknown: Default::default(),
         };
         let list = || vec![saved("task", false), saved("idle", false), saved("off-task", true)];
@@ -877,6 +890,7 @@ mod tests {
             boat: None,
             cloud: None,
             team: None,
+            os: None,
             unknown: Default::default(),
         };
         tunnels().insert(saved.id.clone(), ssh::Tunnel::standing_in(dead_port));
@@ -926,6 +940,7 @@ mod tests {
             boat: None,
             cloud: None,
             team: None,
+            os: None,
             unknown: Default::default(),
         };
         let list = [saved("a1", "vps"), saved("b2", "box"), saved("c3", "box"), saved("d4", "a1")];

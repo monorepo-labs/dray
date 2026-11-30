@@ -1,7 +1,9 @@
-import { ChevronDown, MoreHorizontal, Plus } from "lucide-react";
+import { Bot, ChevronDown, EyeOff, KeyRound, MoreHorizontal, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
+import SettingsHeaderAction from "@/components/settings/headerAction";
+import { CardRow, IconTile, Note, Notes, SettingsCard } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -66,13 +68,14 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
   }, [server, read]);
 
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-4">
+    <>
+      <SettingsHeaderAction>
+        <div className="ml-auto flex items-center gap-2">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm" className="-ml-2 max-w-64 gap-1 px-2 text-ui font-medium">
+            <Button variant="outline" size="sm" className="max-w-64 pr-2">
               <span className="truncate">{serverName(server)}</span>
-              <ChevronDown className="size-3 shrink-0 opacity-60" />
+              <ChevronDown className="text-muted-foreground" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
@@ -85,31 +88,31 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => setEditing({})}
-          className="h-7 gap-1 px-2 text-ui text-muted-foreground hover:text-foreground"
-        >
-          <Plus className="size-3.5" />
+        <Button variant="secondary" size="sm" onClick={() => setEditing({})}>
+          <Plus />
           Add secret
         </Button>
-      </div>
+        </div>
+      </SettingsHeaderAction>
       {error ? (
-        <p className="text-ui text-destructive">{error}</p>
-      ) : secrets === null ? null : secrets.length === 0 ? (
-        <p className="text-ui text-muted-foreground">None saved yet.</p>
-      ) : (
-        <ul className="flex flex-col gap-1">
-          {secrets.map((s) => (
-            <SecretRow key={s.name} server={server} secret={s} onReplace={() => setEditing({ secret: s })} />
-          ))}
-        </ul>
+        <p className="px-1 text-ui text-destructive">{error}</p>
+      ) : secrets === null ? null : (
+        <SettingsCard>
+          {secrets.length === 0 ? (
+            <CardRow icon={<IconTile dim><KeyRound /></IconTile>} title="None saved yet" dim />
+          ) : (
+            secrets.map((s) => <SecretRow key={s.name} server={server} secret={s} onReplace={() => setEditing({ secret: s })} />)
+          )}
+        </SettingsCard>
       )}
+      <Notes>
+        <Note icon={<Bot />}>Switched on, agents use a secret without asking</Note>
+        <Note icon={<EyeOff />}>Saved on each machine. Values can't be read back</Note>
+      </Notes>
       {editing && (
         <SecretDialog server={server} secret={editing.secret} saved={secrets ?? []} onClose={() => setEditing(null)} />
       )}
-    </div>
+    </>
   );
 }
 
@@ -128,20 +131,19 @@ function SecretRow({ server, secret, onReplace }: { server: ServerId; secret: Se
   const setAuto = (on: boolean) =>
     void invoke("set_secret_always", { name: secret.name, on }, server).catch((e) => setError(String(e)));
   return (
-    <li className="flex flex-col gap-2">
-      <div className="flex min-h-7 items-center gap-4 py-2">
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-ui font-medium">{secret.name}</span>
-          <span className="truncate text-ui text-muted-foreground">Saved {when(secret.modified)}</span>
-        </div>
+    <CardRow
+      icon={<IconTile><KeyRound /></IconTile>}
+      title={<span className="font-mono text-code">{secret.name}</span>}
+      detail={error ? <span className="text-destructive">{error}</span> : `Saved ${when(secret.modified)}`}
+    >
         {mode === "delete" ? (
           <CancelOrConfirm verb="Delete" busy={busy} autoFocus onCancel={() => setMode("idle")} onConfirm={remove} />
         ) : (
-          <div className="flex shrink-0 items-center gap-1.5">
+          <>
             <Tooltip>
               <TooltipTrigger asChild>
-                <label className="flex items-center gap-2 text-ui text-muted-foreground">
-                  Auto
+                <label className="flex items-center gap-2 text-muted-foreground">
+                  <Bot className="size-3.5" aria-hidden />
                   <Switch aria-label={`Let agents use ${secret.name} without asking`} checked={!!secret.always} onCheckedChange={setAuto} />
                 </label>
               </TooltipTrigger>
@@ -149,7 +151,7 @@ function SecretRow({ server, secret, onReplace }: { server: ServerId; secret: Se
             </Tooltip>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="sm" aria-label={`${secret.name} options`}>
+                <Button variant="ghost" size="icon-sm" aria-label={`${secret.name} options`}>
                   <MoreHorizontal className="size-3.5" />
                 </Button>
               </DropdownMenuTrigger>
@@ -160,11 +162,9 @@ function SecretRow({ server, secret, onReplace }: { server: ServerId; secret: Se
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-          </div>
+          </>
         )}
-      </div>
-      {error && <p className="text-ui text-destructive">{error}</p>}
-    </li>
+    </CardRow>
   );
 }
 

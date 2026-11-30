@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ArrowUpCircleIcon, SparklesIcon, WrenchIcon } from "@heroicons/react/16/solid";
 
 import { changelogInline } from "@/components/changelogText";
+import { SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import Spinner from "@/components/ui/spinner";
 import {
@@ -100,36 +101,42 @@ export default function ChangelogSettings({ channel }: { channel: UpdateChannel 
   if (!releases) return <Spinner className="size-4 text-muted-foreground" />;
 
   return (
-    <div className="flex flex-col gap-10">
+    <div className="flex flex-col gap-4">
       {forChannel(releases, channel)
         .filter((r) => r.sections.length > 0)
         .map((r) => (
-          <article key={r.version} className="flex flex-col gap-4">
-            <header className="flex items-baseline gap-2 text-ui">
-              <h2 className="font-medium text-foreground">{r.version}</h2>
-              {r.date && (
-                <time dateTime={r.date} className="text-muted-foreground">
-                  {formatDate(r.date)}
-                </time>
-              )}
-            </header>
-            {r.sections.map((s) => {
-              const { label, Icon, color } = CATEGORY[s.kind];
-              return (
-                <section key={s.kind} className="flex flex-col gap-2">
-                  <h3 className={cn("flex items-center gap-1.5 text-ui font-medium", color)}>
-                    <Icon className="size-3.5" aria-hidden />
-                    {label}
-                  </h3>
-                  <ul className="flex flex-col gap-3 text-chat leading-relaxed text-muted-foreground">
-                    {s.items.map((item, i) => (
-                      <Item key={i} item={item} />
-                    ))}
-                  </ul>
-                </section>
-              );
-            })}
-          </article>
+          <SettingsSection
+            key={r.version}
+            title={
+              <span className="flex items-baseline gap-2">
+                <span className="text-foreground">{r.version}</span>
+                {r.date && (
+                  <time dateTime={r.date} className="font-normal">
+                    {formatDate(r.date)}
+                  </time>
+                )}
+              </span>
+            }
+          >
+            <SettingsCard className="gap-5 divide-y-0 p-4">
+              {r.sections.map((s) => {
+                const { label, Icon, color } = CATEGORY[s.kind];
+                return (
+                  <section key={s.kind} className="flex flex-col gap-2">
+                    <h3 className={cn("flex items-center gap-1.5 text-ui font-medium", color)}>
+                      <Icon className="size-3.5" aria-hidden />
+                      {label}
+                    </h3>
+                    <ul className="flex flex-col gap-3 text-ui leading-relaxed text-muted-foreground">
+                      {s.items.map((item, i) => (
+                        <Item key={i} item={item} />
+                      ))}
+                    </ul>
+                  </section>
+                );
+              })}
+            </SettingsCard>
+          </SettingsSection>
         ))}
     </div>
   );

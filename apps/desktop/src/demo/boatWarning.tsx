@@ -33,6 +33,7 @@ const server = (name: string): ServerInfo => ({
   boat: { phase: "running", stopsAt: null, warning: true, note: null },
   cloud: false,
   via: null,
+  kind: "boat",
 });
 
 const CASES: { title: string; name: string; seconds: number; refused?: string }[] = [

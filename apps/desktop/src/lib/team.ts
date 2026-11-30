@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
 import { invoke, listen, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
@@ -57,6 +57,34 @@ export function useTeam(server: ServerId): Team {
 /// who it is from the welcome only once admitted.
 export function reloadTeam(server: ServerId) {
   if (asked.has(server)) void load(server);
+}
+
+/// The account's teams and the invites waiting for it, as drayhq.com lists
+/// them through the local server (`account_teams`).
+export type AccountTeams = {
+  site: string;
+  teams: { id: string; name: string; slug: string; role: string; members: number }[];
+  invites: { id: string; role: string; orgName: string; inviterName: string | null }[];
+};
+
+/// [`AccountTeams`], read on mount and again whenever the window comes back,
+/// since an invite is accepted in the browser. Empty signed out.
+export function useAccountTeams(): AccountTeams | null {
+  const [teams, setTeams] = useState<AccountTeams | null>(null);
+  useEffect(() => {
+    let live = true;
+    const read = () =>
+      void invoke<AccountTeams>("account_teams", {}, LOCAL)
+        .then((t) => live && setTeams(t))
+        .catch(() => {});
+    read();
+    window.addEventListener("focus", read);
+    return () => {
+      live = false;
+      window.removeEventListener("focus", read);
+    };
+  }, []);
+  return teams;
 }
 
 /// Whether the server has anyone besides its owner, which is when faces are drawn.

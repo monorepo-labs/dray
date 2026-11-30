@@ -17,7 +17,8 @@ struct IslandTranscript: View {
 
     var body: some View {
         let busy = store.items[key]?.busy ?? false
-        let turns = buildTurns(store.transcripts[key]?.events ?? [], busy: busy)
+        let events = store.transcripts[key]?.events ?? []
+        let turns = store.bot(key) == nil ? buildTurns(events, busy: busy) : botTurns(events, busy: busy)
         let live = busy && turns.last?.running == true
         let shown = Array(turns.suffix(count))
         let earlier = count < turns.count || store.transcripts[key]?.olderBefore != nil
@@ -171,6 +172,31 @@ struct IslandTranscript: View {
             if let answer { MessageText(text: answer) }
             if let failure = turn.failure { FailureLine(text: failure) }
         }
+    }
+}
+
+/// A bot's turns, holding only what its chat in Dray draws (`botItems`, shared
+/// with the iOS app): a task's report, a stall nudge or Dray's own prompt opens
+/// a turn with no bubble, a reply the chat hides is dropped, and a turn left
+/// with nothing said draws nothing, bar the one running.
+func botTurns(_ events: [AgentEvent], busy: Bool) -> [Turn] {
+    let shown = Set(botItems(events).map(\.id))
+    let kept = events.compactMap { e -> AgentEvent? in
+        switch e.payload {
+        case .assistantText: return shown.contains(e.id) ? e : nil
+        case .userMessage(let text, let title, let from, let queued, let images, _, let bot) where !shown.contains(e.id):
+            // Kept as Dray's own prompt rather than dropped, so turns still split where they did.
+            return AgentEvent(id: e.id, sessionId: e.sessionId, ts: e.ts, harness: e.harness, subagent: e.subagent,
+                              payload: .userMessage(text: text, fromTitle: title, fromId: from, queued: queued,
+                                                    images: images, kickoff: true, fromBot: bot))
+        default: return e
+        }
+    }
+    let turns = buildTurns(kept, busy: busy)
+    return turns.enumerated().compactMap { i, turn in
+        let said = turn.prompt != nil || turn.finalText != nil || turn.failure != nil
+            || turn.work.contains { if case .text = $0 { true } else { false } }
+        return said || (busy && i == turns.count - 1) ? turn : nil
     }
 }
 

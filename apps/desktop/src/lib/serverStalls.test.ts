@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CrewRow } from "@/lib/crew";
 import { askStalls, cardsOf, listenForStalls, serverCard } from "@/lib/serverStalls";
 import { needLine } from "@/lib/stalled";
-import { invoke, listen, serverOfPath } from "@/lib/transport";
+import { invoke, listen, serverOfPath, serverOfSession } from "@/lib/transport";
 
 vi.mock("@/lib/transport", async (actual) => ({
   ...(await actual<typeof import("@/lib/transport")>()),
@@ -61,6 +61,13 @@ describe("serverCard", () => {
     const [s] = serverCard(card([stall("far", { machine: "boat", offline: true })]), [], "local");
     expect(s.offline).toBe("boat is offline");
     expect(serverOfPath(s.row.item.cwd)).toBe("machine:boat");
+  });
+
+  // A card is a pass behind: it still names a task just detached here, and a
+  // note sent that task's pictures and sends to a server that does not exist.
+  it("never moves a task it draws from afar off the server holding it", () => {
+    serverCard(card([stall("just-detached", { machine: "mac" })]), [], "vps");
+    expect(serverOfSession("just-detached")).toBe("local");
   });
 
   it("merges a task it cannot reach through the bot's server, by repo", () => {

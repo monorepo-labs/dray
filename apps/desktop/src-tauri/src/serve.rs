@@ -2190,15 +2190,22 @@ macro_rules! table {
     };
 }
 
-/// What the Mac's server answers beyond the core: Remote access, which moved
-/// into it from the app, and the restart an update asks for.
-#[cfg(feature = "desktop")]
-async fn dispatch_mac(cmd: &str, args: Value, sink: Sink) -> Answer {
+/// Remote access, on every server: the Mac's, where it moved from the app,
+/// and a `dray-serve`'s, which Settings turns on from another machine as
+/// `dray server tunnel on` does on its own.
+async fn dispatch_remote_access(cmd: &str, args: Value, sink: Sink) -> Answer {
     table! { cmd, args;
         get_remote_access() => ok(crate::remote_access::get_remote_access());
         set_remote_access(on: bool) => crate::remote_access::set_remote_access(sink, on).await;
         remote_access_token() => crate::remote_access::remote_access_token().await;
         remote_access_qr() => crate::remote_access::remote_access_qr().await;
+    }
+}
+
+/// What the Mac's server answers beyond the core: the restart an update asks for.
+#[cfg(feature = "desktop")]
+async fn dispatch_mac(cmd: &str, args: Value, _sink: Sink) -> Answer {
+    table! { cmd, args;
         restart_when_idle() => ok(restart_when_idle().await);
     }
 }
@@ -2210,15 +2217,11 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
     if !dray_proto::REMOTE_MCP && cmd.starts_with("mcp_") {
         return Err(Json::text(format!("unknown command {cmd}")));
     }
+    if matches!(cmd, "get_remote_access" | "set_remote_access" | "remote_access_token" | "remote_access_qr") {
+        return dispatch_remote_access(cmd, args, sink).await;
+    }
     #[cfg(feature = "desktop")]
-    if matches!(
-        cmd,
-        "get_remote_access"
-            | "set_remote_access"
-            | "remote_access_token"
-            | "remote_access_qr"
-            | "restart_when_idle"
-    ) {
+    if cmd == "restart_when_idle" {
         return dispatch_mac(cmd, args, sink).await;
     }
     // The recorder and model live in the app, so a client with no microphone
@@ -2369,7 +2372,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         worktree_disposition(session_id: String) =>crate::worktree_disposition(&session_id).await;
         remove_session_worktree(session_id: String) => crate::remove_session_worktree(&session_id).await;
         detach_session(session_id: String) => crate::detach_session(&session_id, sink).await;
-        attach_session(session_id: String, bot: String) => crate::orchestration::attach_to_bot(&session_id, &bot, &sink).await.map_err(crate::Fail::from);
+        // `null` for a task on another machine, which announces its own row.
+        attach_session(session_id: String, bot: String) => crate::orchestration::attach_to_bot(&session_id, &bot, &sink).await.map(|a| match a { crate::orchestration::Attached::Here(item) => Some(item), crate::orchestration::Attached::There(_) => None }).map_err(crate::Fail::from);
         set_auto_continue(session_id: String, on: bool) => crate::auto_continue::set_auto_continue(session_id, on, sink).await;
         list_session_index_items(archived: bool) => store::list_session_index_items(archived).await;
         reachable_sessions() => ok(crate::machines::reachable_sessions().await);
