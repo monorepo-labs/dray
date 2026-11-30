@@ -254,7 +254,7 @@ struct BotAttachments: View {
 }
 
 /// AVKit's own full screen player over whatever is up, closed by its X: the transcript's full screen.
-@MainActor private func playFullScreen(_ url: URL) {
+@MainActor func playFullScreen(_ url: URL) {
     let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
     guard var top = scene?.keyWindow?.rootViewController else { return }
     while let next = top.presentedViewController { top = next }
@@ -514,8 +514,8 @@ private struct RoutineDetails: View {
     }
 }
 
-private extension View {
-    /// The runs list's section heading, so these read as two more of its sections.
+extension View {
+    /// The runs list's section heading, so a bot's sections read as more of its sections.
     func sectionHeading() -> some View {
         font(Theme.Font.footnote)
             .foregroundStyle(Theme.secondary)

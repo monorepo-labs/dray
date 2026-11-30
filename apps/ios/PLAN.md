@@ -57,6 +57,12 @@ phone reads and drives it over the same WebSocket the desktop uses
   copied there while the chat is open (`react_to_message`). The pick is a badge
   beside the bubble's bottom corner; the bot's own sits beside the top corner
   of the reader's. Both are overlays, so neither moves a row.
+- **A bot's Library** (#1753) in its Tasks sheet, the desktop's: its `docs/`
+  files and what it filed (`list_library`), pinned first, search, filter and
+  Load more past ten. A long press pins, copies or removes. A link opens in
+  Safari's in-app view, a Markdown doc in Read with Edit and Save
+  (`read_doc`/`save_doc`), anything else in Quick Look through `read_file`,
+  which hands over text and pictures alone, so a PDF says why it can't.
 - **New task by voice**, from a dock under the list: hold the orb to talk,
   and the recording runs hands-free until Done or Cancel. The words land as
   the task's text; holding again adds to them, the keyboard edits them in a
