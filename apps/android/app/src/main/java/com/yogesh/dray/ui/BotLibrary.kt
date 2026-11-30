@@ -59,7 +59,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -96,8 +95,6 @@ import com.yogesh.dray.store.setLibraryPinned
 import com.yogesh.dray.wire.ImageRef
 import com.yogesh.dray.wire.Library
 import com.yogesh.dray.wire.jsonOf
-import com.yogesh.dray.wire.parseDate
-import com.yogesh.dray.wire.shortAge
 import com.yogesh.dray.wire.str
 import com.yogesh.dray.wire.get
 import kotlinx.coroutines.delay
@@ -125,9 +122,6 @@ class BotLibraryModel(private val store: Store, val server: String, val botId: S
     var searching by mutableStateOf(false)
     var filter by mutableStateOf<LibraryGroup?>(null)
     var shown by mutableIntStateOf(PAGE)
-    /** The clock row ages are read against, ticking once a minute. */
-    var now by mutableLongStateOf(System.currentTimeMillis())
-        internal set
 
     suspend fun read() {
         store.library(server, botId)?.let { library = it }
@@ -163,12 +157,6 @@ fun rememberBotLibrary(server: String, botId: String): BotLibraryModel {
         while (true) {
             model.read()
             delay(60_000)
-        }
-    }
-    LaunchedEffect(model) {
-        while (true) {
-            model.now = System.currentTimeMillis()
-            delay(60_000 - model.now % 60_000)
         }
     }
     return model
@@ -224,7 +212,7 @@ fun BotLibrary(model: BotLibraryModel, open: (LibraryEntry) -> Unit) {
         }
         if (visible.isEmpty()) Text("Nothing matches.", Modifier.padding(horizontal = 12.dp, vertical = 12.dp), style = Dray.Font.subhead.copy(color = Dray.secondary))
         for (e in visible) LibraryRow(
-            e, model.now,
+            e,
             onOpen = { open(e) },
             onPin = { scope.launch { if (!model.setPinned(e, !e.pinned)) haptics.performHapticFeedback(HapticFeedbackType.Reject) } },
             onRemove = if (e.filed) ({
@@ -277,7 +265,7 @@ private fun groupIcon(group: LibraryGroup?): ImageVector = when (group) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LibraryRow(e: LibraryEntry, now: Long, onOpen: () -> Unit, onPin: () -> Unit, onRemove: (() -> Unit)?) {
+private fun LibraryRow(e: LibraryEntry, onOpen: () -> Unit, onPin: () -> Unit, onRemove: (() -> Unit)?) {
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
@@ -295,10 +283,7 @@ private fun LibraryRow(e: LibraryEntry, now: Long, onOpen: () -> Unit, onPin: ()
         ) {
             Tile { Icon(kindIcon(e.kind), null, Modifier.size(16.dp), tint = Dray.secondary) }
             Text(e.name, Modifier.weight(1f), style = Dray.Font.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (e.pinned) Icon(Icons.Filled.PushPin, "Pinned", Modifier.size(12.dp), tint = Dray.tertiary)
-                parseDate(e.at)?.let { Text(shortAge(it, now), style = Dray.Font.footnote.copy(color = Dray.tertiary)) }
-            }
+            if (e.pinned) Icon(Icons.Filled.PushPin, "Pinned", Modifier.size(12.dp), tint = Dray.tertiary)
         }
         DropdownMenu(menu, { menu = false }, Modifier.widthIn(min = 250.dp, max = 320.dp), offset = DpOffset(20.dp, 0.dp), containerColor = Dray.raised) {
             // Where it lives, which the desktop shows on hover and a phone row has no room for.
