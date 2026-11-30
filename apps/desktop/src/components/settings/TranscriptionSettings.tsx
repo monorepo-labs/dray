@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from "react";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { AudioLines, Check, ChevronDown, Crosshair, Download, ExternalLink, Laptop, Mic, Server, ShieldCheck, Trash2, VolumeX, X, Zap } from "lucide-react";
+import { Check, ChevronDown, Crosshair, Download, ExternalLink, Laptop, Server, ShieldCheck, Trash2, VolumeX, X, Zap } from "lucide-react";
 
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { CardRow, IconTile, Note, Notes, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
+import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
+import { CheckIcon, MicrophoneIcon, MuteIcon, WaveformIcon } from "@/components/DrayIcons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -130,7 +132,7 @@ function ModelRow({
       {/* The picked model's tile carries the check in place of the wave, so
           which one is in use reads off the column of tiles. */}
       <IconTile dim={!installed && !downloading}>
-        {selected ? <Check className="text-accent-add" aria-hidden /> : <AudioLines aria-hidden />}
+        {selected ? <CheckIcon className="text-accent-add" aria-hidden /> : <WaveformIcon aria-hidden />}
       </IconTile>
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex min-w-0 items-center gap-2">
@@ -287,7 +289,7 @@ function MachineRow({
         able && !selected && "cursor-pointer hover:bg-(--veil-raised)",
       )}
     >
-      <IconTile dim={!able}>{local ? <Laptop aria-hidden /> : <Server aria-hidden />}</IconTile>
+      <IconTile dim={!able}>{local ? <LaptopIcon aria-hidden /> : <KindIcon kind="server" aria-hidden />}</IconTile>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className={cn("truncate text-ui font-medium", !able && "text-muted-foreground")}>{name}</span>
         <span className="truncate text-xs text-muted-foreground">{detail}</span>
@@ -492,7 +494,7 @@ export default function TranscriptionSettings({ t }: { t: TranscriptionSettingsS
       <SettingsSection title="Input">
         <SettingsCard>
           <CardRow
-            icon={<IconTile><Mic /></IconTile>}
+            icon={<IconTile><MicrophoneIcon /></IconTile>}
             title={<span id="transcription-device">Microphone</span>}
             detail={here.devices.length === 0 && "No microphone was found."}
           >
@@ -519,7 +521,7 @@ export default function TranscriptionSettings({ t }: { t: TranscriptionSettingsS
             </DropdownMenu>
           </CardRow>
           <CardRow
-            icon={<IconTile><VolumeX /></IconTile>}
+            icon={<IconTile><MuteIcon /></IconTile>}
             title={<label htmlFor="transcription-mute">Mute while recording</label>}
           >
             <Switch

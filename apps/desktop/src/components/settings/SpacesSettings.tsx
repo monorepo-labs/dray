@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Folder, GripVertical, Layers2, Pencil, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, GripVertical, Layers2, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { Grip, useRowReorder } from "@/components/settings/rowReorder";
 import { CardRow, IconTile, Note, Notes, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
+import { FolderIcon, SpacesIcon } from "@/components/DrayIcons";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -121,7 +122,7 @@ export default function SpacesSettings({
             </div>
           )}
           {spaces.length === 0 && naming === null && (
-            <CardRow icon={<IconTile dim><Layers2 /></IconTile>} title="No spaces yet" dim />
+            <CardRow icon={<IconTile dim><SpacesIcon /></IconTile>} title="No spaces yet" dim />
           )}
           {spaces.length > 0 && (
             <div ref={spaceDrag.list} className="flex flex-col divide-y divide-background">
@@ -131,7 +132,7 @@ export default function SpacesSettings({
                   // passing it, so the rows' measured places stay true.
                   <div key={name} style={spaceDrag.row(i, "").style} className="flex items-center gap-2 p-2">
                     <span className="w-4 shrink-0" />
-                    <IconTile><Layers2 /></IconTile>
+                    <IconTile><SpacesIcon /></IconTile>
                     <div className="min-w-0 flex-1">
                       <SpaceNameField
                         label={`Rename ${name}`}
@@ -145,7 +146,7 @@ export default function SpacesSettings({
                 ) : (
                   <div key={name} {...spaceDrag.row(i, "min-h-12 gap-2 p-2")}>
                     <Grip label={`Reorder ${name}`} onKeyDown={(e) => spaceDrag.onGripKey(e, i)} />
-                    <IconTile><Layers2 /></IconTile>
+                    <IconTile><SpacesIcon /></IconTile>
                     <span className="min-w-0 flex-1 truncate pl-1 text-ui font-medium">{name}</span>
 
                     {confirming === name ? (
@@ -198,7 +199,7 @@ export default function SpacesSettings({
         <SettingsCard>
           {projects.length === 0 ? (
             <CardRow
-              icon={<IconTile dim><Folder /></IconTile>}
+              icon={<IconTile dim><FolderIcon /></IconTile>}
               title="No projects attached yet"
               detail="Attach one from the composer, then file it into a space here."
               dim
@@ -208,7 +209,7 @@ export default function SpacesSettings({
               {projectDrag.shown.map((project, i) => (
                 <div key={project.path} {...projectDrag.row(i, "min-h-12 gap-2 p-2")}>
                   <Grip label={`Reorder ${project.name}`} onKeyDown={(e) => projectDrag.onGripKey(e, i)} />
-                  <IconTile><Folder /></IconTile>
+                  <IconTile><FolderIcon /></IconTile>
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5 pl-1">
                     <span className="truncate text-ui font-medium">{project.name}</span>
                     {/* Two projects can share a folder name, so the path is drawn

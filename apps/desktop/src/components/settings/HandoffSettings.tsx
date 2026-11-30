@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, Info, MousePointer2, Plus, Trash2 } from "lucide-react";
 
+import { CommitIcon, PlayIcon, PromptIcon, PullRequestIcon } from "@/components/DrayIcons";
 import { handoffIcon } from "@/components/composer/handoffIcons";
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { Grip, useRowReorder } from "@/components/settings/rowReorder";
@@ -150,6 +151,14 @@ function RowPicture({ config }: { config: HandoffConfig }) {
   );
 }
 
+/// The filled twins of the composer's handoff glyphs, for the rows' tiles; the
+/// preview above keeps the composer's own line ones.
+const TILE_ICONS: Record<BuiltinHandoffId, typeof PromptIcon> = {
+  commit: CommitIcon,
+  pr: PullRequestIcon,
+  runServer: PlayIcon,
+};
+
 function BuiltinRow({
   id,
   on,
@@ -163,12 +172,12 @@ function BuiltinRow({
 }) {
   const switchId = useId();
   const { label } = builtinHandoff(id);
-  const Icon = handoffIcon(id);
+  const Icon = TILE_ICONS[id];
   return (
     <>
       <Grip label={`Reorder ${label}`} onKeyDown={onGripKey} />
       <IconTile dim={!on}>
-        <Icon strokeWidth={1.75} />
+        <Icon />
       </IconTile>
       <label htmlFor={switchId} className={cn("min-w-0 flex-1 truncate pl-1 text-ui font-medium", !on && "text-muted-foreground")}>
         {label}
@@ -205,12 +214,12 @@ function CustomRow({
   const fallback = labelFromPrompt(button.prompt);
   const name = button.label.trim() || fallback || "button";
 
-  const Icon = handoffIcon(null);
+  const Icon = PromptIcon;
   return (
     <>
       <Grip label={`Reorder ${name}`} onKeyDown={onGripKey} />
       <IconTile>
-        <Icon strokeWidth={1.75} />
+        <Icon />
       </IconTile>
       {/* Named for a screen reader; the placeholders say which is which. */}
       <Input

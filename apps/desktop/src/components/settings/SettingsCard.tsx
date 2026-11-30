@@ -108,7 +108,7 @@ export function IconTile({
   return (
     <span
       className={cn(
-        "relative flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--veil-raised) [--server-tile:var(--card)] [&>svg]:size-4",
+        "relative flex size-8 shrink-0 items-center justify-center rounded-lg bg-(--veil-raised) [&>svg]:size-4",
         dim ? "text-muted-foreground/60" : "text-foreground",
       )}
     >
