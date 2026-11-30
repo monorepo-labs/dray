@@ -62,6 +62,13 @@ export function routeOf(server: Pick<ServerInfo, "ssh" | "url" | "kind">): strin
   return /(^|\.)relay\./.test(hostOf(server.url)) ? "Relay" : "Address";
 }
 
+/// Whether two addresses name one host, whatever their scheme or path:
+/// `https://x.relay…` and `wss://x.relay…/` are the same server.
+export function sameHost(a: string, b: string): boolean {
+  const host = hostOf(a.replace(/^wss?:/i, "https:"));
+  return host !== "" && host === hostOf(b.replace(/^wss?:/i, "https:"));
+}
+
 function hostOf(url: string): string {
   try {
     return new URL(url).hostname;

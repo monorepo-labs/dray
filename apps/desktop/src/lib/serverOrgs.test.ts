@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { connectsVia, groupByOrg, maskAddress, orgsOf, reasonOf, shows } from "@/lib/serverOrgs";
+import { connectsVia, groupByOrg, maskAddress, orgsOf, reasonOf, sameHost, shows } from "@/lib/serverOrgs";
 
 const personal = { id: "o1", name: "Personal", slug: "personal" };
 const acme = { id: "o2", name: "Acme Labs", slug: "acme" };
@@ -48,6 +48,15 @@ describe("maskAddress", () => {
     expect(maskAddress("wss://m7q2xk.relay.drayhq.com")).toBe("wss://m7q2••••");
     expect(maskAddress("ws://127.0.0.1:7317/")).toBe("ws://127.••••");
     expect(maskAddress("hetzner")).toBe("hetz••••");
+  });
+});
+
+describe("sameHost", () => {
+  it("matches a server's saved address to its own relay address, whatever the scheme", () => {
+    expect(sameHost("wss://m7q2xk.relay.drayhq.com", "wss://m7q2xk.relay.drayhq.com/")).toBe(true);
+    expect(sameHost("https://m7q2xk.relay.drayhq.com", "wss://M7Q2XK.relay.drayhq.com")).toBe(true);
+    expect(sameHost("ws://127.0.0.1:7411", "wss://m7q2xk.relay.drayhq.com")).toBe(false);
+    expect(sameHost("", "")).toBe(false);
   });
 });
 

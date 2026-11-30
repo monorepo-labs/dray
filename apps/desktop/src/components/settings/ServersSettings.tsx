@@ -38,7 +38,7 @@ import { useRemoteAccess, useServerOrgs, useSharing } from "@/hooks/useServerOrg
 import { boatAsleep, resumeBoat } from "@/lib/boat";
 import { relativeTime } from "@/lib/format";
 import { MACHINE } from "@/lib/platform";
-import { badgeOf, connectsVia, groupByOrg, maskAddress, orgsOf, reasonOf, shows, type OrgFilter } from "@/lib/serverOrgs";
+import { badgeOf, connectsVia, groupByOrg, maskAddress, orgsOf, reasonOf, sameHost, shows, type OrgFilter } from "@/lib/serverOrgs";
 import { serverName, useLocalServer, useServers } from "@/lib/servers";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 import { unfinishedWarning } from "@/lib/serverCache";
@@ -456,10 +456,39 @@ function OrgItems({ menu }: { menu: OrgMenu }) {
 /// Remote, Share servers once Remote is on, and the QR that connects a
 /// device: the same three controls on This Mac and on every server that
 /// answers Remote access.
-function RemoteControls({ server, connected, here }: { server: ServerId; connected: boolean; here: string }) {
+function RemoteControls({
+  server,
+  connected,
+  here,
+  reachedAt = null,
+}: {
+  server: ServerId;
+  connected: boolean;
+  here: string;
+  /// The address this app connects to the server by, where that is not SSH.
+  reachedAt?: string | null;
+}) {
   const [remote, setRemote] = useRemoteAccess(server, connected);
   const [sharing, setSharing] = useSharing(server, connected);
+  const [asking, setAsking] = useState(false);
   if (!connected || !remote) return null;
+  // Reached through its own relay, turning Remote off withdraws the only route
+  // in, and the saved setting keeps it off across restarts: asked first.
+  const cutsOff = remote.on && !!reachedAt && !!remote.address && sameHost(reachedAt, remote.address);
+  if (asking)
+    return (
+      <CancelOrConfirm
+        verb="Turn off"
+        autoFocus
+        onCancel={() => setAsking(false)}
+        onConfirm={() => {
+          setAsking(false);
+          setRemote(false);
+        }}
+      >
+        <span className="text-xs text-muted-foreground">This drops Dray's connection to it.</span>
+      </CancelOrConfirm>
+    );
   return (
     <>
       {remote.on && sharing !== null && (
@@ -471,7 +500,12 @@ function RemoteControls({ server, connected, here }: { server: ServerId; connect
           tip={`Reach other servers in this organization through ${here}`}
         />
       )}
-      <ToggleChip on={remote.on} icon={<RemoteIcon />} label="Remote" onPress={() => setRemote(!remote.on)} />
+      <ToggleChip
+        on={remote.on}
+        icon={<RemoteIcon />}
+        label="Remote"
+        onPress={() => (cutsOff ? setAsking(true) : setRemote(!remote.on))}
+      />
       {remote.on && remote.address && <ConnectDevice server={server} address={remote.address} />}
     </>
   );
@@ -769,7 +803,7 @@ function RemoteRow({
               Retry
             </Button>
           )}
-          <RemoteControls server={server.id} connected={connected} here="this server" />
+          <RemoteControls server={server.id} connected={connected} here="this server" reachedAt={server.ssh ? null : server.url} />
         </>
       }
       menu={
