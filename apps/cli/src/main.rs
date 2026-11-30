@@ -13,6 +13,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 mod bot;
 mod draft;
 mod machine;
+mod library;
 mod routine;
 mod secret;
 mod transcription;

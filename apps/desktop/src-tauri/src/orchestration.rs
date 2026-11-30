@@ -1377,6 +1377,38 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             app.emit(crate::routines::ROUTINES_CHANGED, ()).ok();
             Ok(Response::Routine { routine: routine_summary(routine).await })
         }
+        Request::AddLibraryItem(add) => {
+            let bot = crate::routines::bot_for(add.bot.as_deref(), add.from_session_id.as_deref())
+                .await?
+                .context("pass --bot: this isn't a bot's chat")?;
+            let item = crate::library::add(&bot, &add.target, add.title.as_deref()).await?;
+            app.emit(crate::library::LIBRARY_CHANGED, ()).ok();
+            Ok(Response::LibraryItem { item: library_summary(&bot, item) })
+        }
+        Request::ListLibrary(scope) => {
+            let bot = crate::routines::bot_for(scope.bot.as_deref(), scope.from_session_id.as_deref())
+                .await?
+                .context("pass --bot: this isn't a bot's chat")?;
+            let library = crate::library::read(&bot).await?;
+            let docs = library.docs.into_iter().map(|d| dray_proto::LibraryItemSummary {
+                id: None,
+                bot: bot.name.clone(),
+                kind: "doc".into(),
+                target: d.path,
+                title: d.title,
+                added: d.modified,
+            });
+            let items = library.items.into_iter().map(|i| library_summary(&bot, i)).chain(docs).collect();
+            Ok(Response::LibraryItems { items })
+        }
+        Request::RemoveLibraryItem(remove) => {
+            let bot = crate::routines::bot_for(remove.bot.as_deref(), remove.from_session_id.as_deref())
+                .await?
+                .context("pass --bot: this isn't a bot's chat")?;
+            let item = crate::library::remove(&bot, &remove.item).await?;
+            app.emit(crate::library::LIBRARY_CHANGED, ()).ok();
+            Ok(Response::LibraryItem { item: library_summary(&bot, item) })
+        }
         Request::RunRoutine(run) => {
             let bot = crate::routines::bot_for(None, run.from_session_id.as_deref()).await?;
             let routine = crate::routines::run_now(&run.routine, bot.as_ref().map(|b| b.id.as_str())).await?;
@@ -3551,6 +3583,17 @@ pub fn send_review(
         }
         sent.map(drop)
     })
+}
+
+fn library_summary(bot: &bots::Bot, i: crate::library::LibraryItem) -> dray_proto::LibraryItemSummary {
+    dray_proto::LibraryItemSummary {
+        id: Some(i.id),
+        bot: bot.name.clone(),
+        kind: i.kind,
+        target: i.target,
+        title: i.title,
+        added: i.added,
+    }
 }
 
 /// What `dray bot routine` prints for a routine.
