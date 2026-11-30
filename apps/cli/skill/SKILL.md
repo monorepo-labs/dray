@@ -532,16 +532,19 @@ off after 60s, so a one-minute watch wants a quick one.
 ### Library
 
 ```bash
-dray bot link add http://100.66.247.24:4401/ --title "Weekly review dashboard"
-dray bot link ls               # this bot's links; --json
-dray bot link rm <id|url>
+dray bot library add http://100.66.247.24:4401/ --title "Weekly review dashboard"
+dray bot library add ./out/q4-chart.png --title "Q4 signups chart"
+dray bot library ls            # docs and filed items; --json
+dray bot library rm <id|url|path>
 ```
 
 A bot's Library sits in its More tab: every file in its `docs/` folder, listed
-on its own, and the links filed here. File a link for something the user will
-come back to that lives at a URL, such as a dashboard or a page you host.
-Filing a URL already there retitles it. Run from a bot's chat, every verb acts
-on that bot; `--bot` names another.
+on its own, and the links and files filed here. File what the user will come
+back to that lives outside `docs/`: a dashboard or a page you host, or a
+report, image or video somewhere on this machine. A file stays where it is,
+and drops out of the Library if it is deleted. Filing one already there
+retitles it. Run from a bot's chat, every verb acts on that bot; `--bot` names
+another.
 
 ## Driving the browser
 

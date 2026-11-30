@@ -57,7 +57,7 @@ pub mod login;
 /// `permission_mode` on a create or a draft: an older app ignores it and runs
 /// the session on its parent's stance, which answers like success. v30 added
 /// `cancel_secret`, which an older app reads as a broken CLI, and v31 the
-/// transcription verbs. v32 added `dray bot link`, for v30's reason.
+/// transcription verbs. v32 added `dray bot library`, for v30's reason.
 pub const PROTOCOL_VERSION: u32 = 32;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
@@ -164,7 +164,7 @@ impl Request {
             | Request::CancelTranscriptionDownload(_)
             | Request::DeleteTranscription(_)
             | Request::SelectTranscription(_) => 31,
-            Request::AddLink(_) | Request::ListLinks(_) | Request::RemoveLink(_) => 32,
+            Request::AddLibraryItem(_) | Request::ListLibrary(_) | Request::RemoveLibraryItem(_) => 32,
         }
     }
 }
@@ -237,10 +237,10 @@ pub enum Request {
     CancelTranscriptionDownload(TranscriptionModelRef),
     DeleteTranscription(TranscriptionModelRef),
     SelectTranscription(TranscriptionModelRef),
-    /// `dray bot link`: links in a bot's Library (#1741), beside its docs.
-    AddLink(AddLink),
-    ListLinks(RoutineScope),
-    RemoveLink(LinkRef),
+    /// `dray bot library`: what a bot files in its Library (#1741).
+    AddLibraryItem(AddLibraryItem),
+    ListLibrary(RoutineScope),
+    RemoveLibraryItem(LibraryItemRef),
 }
 
 /// A catalog model by id, like `parakeet-unified-en-0.6b`.
@@ -367,25 +367,27 @@ pub struct RoutineSummary {
     pub last_run: Option<String>,
 }
 
-/// A link filed in a bot's Library. Filing a URL already there retitles it.
+/// A link or a file filed in a bot's Library. `target` is a URL, or a file's
+/// absolute path on the bot's machine. Filing one already there retitles it.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AddLink {
+pub struct AddLibraryItem {
     /// The bot's name or id; the calling bot where absent.
     #[serde(default)]
     pub bot: Option<String>,
     #[serde(default)]
     pub from_session_id: Option<String>,
-    pub url: String,
+    pub target: String,
     #[serde(default)]
     pub title: Option<String>,
 }
 
-/// A link by id or URL, in the bot named or else the calling bot's Library.
+/// A filed item by id, URL or path, in the bot named or else the calling
+/// bot's Library.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LinkRef {
-    pub link: String,
+pub struct LibraryItemRef {
+    pub item: String,
     #[serde(default)]
     pub bot: Option<String>,
     #[serde(default)]
@@ -394,14 +396,19 @@ pub struct LinkRef {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LinkSummary {
-    pub id: String,
+pub struct LibraryItemSummary {
+    /// `None` for a file in `docs/`, which is listed rather than filed.
+    #[serde(default)]
+    pub id: Option<String>,
     /// The bot's name.
     pub bot: String,
-    pub url: String,
+    /// `doc`, `file` or `link`.
+    pub kind: String,
+    /// The URL or the path.
+    pub target: String,
     #[serde(default)]
     pub title: Option<String>,
-    /// RFC3339.
+    /// RFC3339: when it was filed, or a doc's last change.
     pub added: String,
 }
 
@@ -1329,8 +1336,8 @@ pub enum Response {
     Routines { routines: Vec<RoutineSummary> },
     /// The link a verb acted on, as it stands after — or as it stood, for one
     /// removed.
-    Link { link: LinkSummary },
-    Links { links: Vec<LinkSummary> },
+    LibraryItem { item: LibraryItemSummary },
+    LibraryItems { items: Vec<LibraryItemSummary> },
     /// `unsupported` says why this machine's CPU cannot run a model at all.
     Transcription { models: Vec<TranscriptionModelSummary>, unsupported: Option<String> },
     Error { message: String },
@@ -1778,7 +1785,7 @@ mod tests {
             assert_eq!(Envelope::new(request.clone()).v, 31, "{request:?}");
         }
         let library =
-            [Request::AddLink(Default::default()), Request::ListLinks(Default::default()), Request::RemoveLink(Default::default())];
+            [Request::AddLibraryItem(Default::default()), Request::ListLibrary(Default::default()), Request::RemoveLibraryItem(Default::default())];
         for request in &library {
             assert_eq!(Envelope::new(request.clone()).v, 32, "{request:?}");
         }

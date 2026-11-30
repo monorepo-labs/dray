@@ -6,7 +6,7 @@ import type { Bot, Library } from "@/types/events";
 
 /// A bot's Library (#1741), read from its server on `library_changed`, at the
 /// end of each of its turns (which is when docs land), and once a minute.
-/// Pin, add and remove answer whether they went through, and one that fails
+/// Pin and remove answer whether they went through, and one that fails
 /// leaves its reason in `error` until the next succeeds.
 export function useLibrary(bot: Bot | null | undefined, busy: boolean) {
   const [library, setLibrary] = useState<Library | null>(null);
@@ -63,8 +63,6 @@ export function useLibrary(bot: Bot | null | undefined, busy: boolean) {
     error,
     setPinned: (itemKey: string, pinned: boolean) =>
       act("set_library_pinned", { key: itemKey, pinned }, pinned ? "Couldn't pin it" : "Couldn't unpin it"),
-    addLink: (url: string, title: string) =>
-      act("add_library_link", { url, title: title.trim() || null }, "Couldn't add it"),
-    removeLink: (linkId: string) => act("remove_library_link", { id: linkId }, "Couldn't remove it"),
+    remove: (itemId: string) => act("remove_library_item", { id: itemId }, "Couldn't remove it"),
   };
 }

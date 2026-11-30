@@ -1481,10 +1481,10 @@ change: string,
 summary: string, };
 
 /**
- * What the More tab draws. `pinned` holds `doc:<rel>` and `link:<id>` keys,
+ * What the More tab draws. `pinned` holds `doc:<rel>` and `item:<id>` keys,
  * oldest pin first.
  */
-export type Library = { docs: Array<LibraryDoc>, links: Array<LibraryLink>, pinned: Array<string>, };
+export type Library = { docs: Array<LibraryDoc>, items: Array<LibraryItem>, pinned: Array<string>, };
 
 export type LibraryDoc = { 
 /**
@@ -1505,11 +1505,15 @@ title?: string,
  */
 modified: string, };
 
-export type LibraryLink = { id: string, url: string, title?: string, 
 /**
- * Filed by the reader in the app rather than by the bot.
+ * A link or a file outside `docs/`, filed by the bot. `kind` is `link` or
+ * `file`, a string so a kind a later build adds cannot fail this one's read.
  */
-byYou: boolean, 
+export type LibraryItem = { id: string, kind: string, 
+/**
+ * The URL, or the file's absolute path on the server holding the bot.
+ */
+target: string, title?: string, 
 /**
  * RFC3339.
  */

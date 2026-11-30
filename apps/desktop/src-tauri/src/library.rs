@@ -1,8 +1,8 @@
 //! A bot's Library (#1741): every file in its `docs/` folder, read off disk on
-//! each ask, plus the links it or the user filed, and which of either are
-//! pinned. `library.json` under the home holds the links and pins, keyed by
-//! bot id. Not in the bot's folder: that is committed after every turn, and a
-//! pin would land as a "Learned" row.
+//! each ask, plus the links and files it filed with `dray bot library add`,
+//! and which of them are pinned. `library.json` under the home holds the filed
+//! items and pins, keyed by bot id. Not in the bot's folder: that is committed
+//! after every turn, and a pin would land as a "Learned" row.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -17,24 +17,25 @@ use crate::{bots, sink::Sink, store, Fail};
 
 pub const LIBRARY_CHANGED: &str = "library_changed";
 
-const MAX_LINKS: usize = 200;
+const MAX_ITEMS: usize = 200;
 /// A docs folder past this many files lists the newest this many.
 const MAX_DOCS: usize = 500;
 /// Category folders go one or two deep; past this is something else's tree.
 const MAX_DEPTH: usize = 4;
 
+/// A link or a file outside `docs/`, filed by the bot. `kind` is `link` or
+/// `file`, a string so a kind a later build adds cannot fail this one's read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "events.ts")]
-pub struct LibraryLink {
+pub struct LibraryItem {
     pub id: String,
-    pub url: String,
+    pub kind: String,
+    /// The URL, or the file's absolute path on the server holding the bot.
+    pub target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub title: Option<String>,
-    /// Filed by the reader in the app rather than by the bot.
-    #[serde(default)]
-    pub by_you: bool,
     /// RFC3339.
     pub added: String,
 }
@@ -56,14 +57,14 @@ pub struct LibraryDoc {
     pub modified: String,
 }
 
-/// What the More tab draws. `pinned` holds `doc:<rel>` and `link:<id>` keys,
+/// What the More tab draws. `pinned` holds `doc:<rel>` and `item:<id>` keys,
 /// oldest pin first.
 #[derive(Debug, Clone, Default, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "events.ts")]
 pub struct Library {
     pub docs: Vec<LibraryDoc>,
-    pub links: Vec<LibraryLink>,
+    pub items: Vec<LibraryItem>,
     pub pinned: Vec<String>,
 }
 
@@ -71,7 +72,7 @@ pub struct Library {
 #[serde(rename_all = "camelCase")]
 struct Saved {
     #[serde(default)]
-    links: Vec<LibraryLink>,
+    items: Vec<LibraryItem>,
     #[serde(default)]
     pinned: Vec<String>,
 }
@@ -87,7 +88,7 @@ async fn edit<T>(bot_id: &str, f: impl FnOnce(&mut Saved) -> Result<T>) -> Resul
     let path = path().await?;
     let mut all: HashMap<String, Saved> = store::read_json(&path).await?;
     let out = f(all.entry(bot_id.to_string()).or_default())?;
-    all.retain(|_, s| !s.links.is_empty() || !s.pinned.is_empty());
+    all.retain(|_, s| !s.items.is_empty() || !s.pinned.is_empty());
     store::write_atomic(&path, serde_json::to_string_pretty(&all)?).await?;
     Ok(out)
 }
@@ -98,12 +99,12 @@ async fn saved(bot_id: &str) -> Result<Saved> {
     Ok(all.remove(bot_id).unwrap_or_default())
 }
 
-/// Takes what a person or a bot types for a link. A bare host gets a scheme:
-/// `http` for an address or a port, which is a dev server or a box on the
-/// tailnet far more often than a site with a certificate.
+/// Takes what a bot types for a link. A bare host gets a scheme: `http` for
+/// an address or a port, which is a dev server or a box on the tailnet far
+/// more often than a site with a certificate.
 fn normalize_url(raw: &str) -> Result<String> {
     let url = raw.trim();
-    anyhow::ensure!(!url.is_empty() && !url.contains(char::is_whitespace), "that isn't a link: {raw:?}");
+    anyhow::ensure!(!url.is_empty() && !url.contains(char::is_whitespace), "that isn't a link or a file: {raw:?}");
     if let Some((scheme, rest)) = url.split_once("://") {
         anyhow::ensure!(
             matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") && !rest.is_empty(),
@@ -120,60 +121,72 @@ fn normalize_url(raw: &str) -> Result<String> {
     anyhow::ensure!(
         port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
             && (name.contains('.') || name == "localhost"),
-        "that isn't a link: {raw:?}"
+        "that isn't a link or a file: {raw:?}"
     );
     let plain = port.is_some() || name == "localhost" || name.split('.').all(|p| p.parse::<u8>().is_ok());
     Ok(format!("{}://{url}", if plain { "http" } else { "https" }))
 }
 
-/// Files a link, or retitles one already filed at that URL.
-pub async fn add_link(bot: &bots::Bot, url: &str, title: Option<&str>, by_you: bool) -> Result<LibraryLink> {
-    let url = normalize_url(url)?;
+/// What `target` files as: an absolute path is a file, which must exist and
+/// sit outside `docs/` (whose files are listed already); anything else a link.
+async fn classify(bot: &bots::Bot, target: &str) -> Result<(&'static str, String)> {
+    let target = target.trim();
+    if !Path::new(target).is_absolute() {
+        return Ok(("link", normalize_url(target)?));
+    }
+    let meta = tokio::fs::metadata(target).await.with_context(|| format!("no file at {target}"))?;
+    anyhow::ensure!(meta.is_file(), "{target} is a folder — file the files in it one by one");
+    let docs = Path::new(&bot.path).join(bots::DOCS);
+    let real = tokio::fs::canonicalize(target).await.unwrap_or_else(|_| target.into());
+    let docs_real = tokio::fs::canonicalize(&docs).await.unwrap_or(docs);
+    anyhow::ensure!(!real.starts_with(&docs_real), "{target} is in docs/, so it is in the Library already");
+    Ok(("file", target.to_string()))
+}
+
+/// Files a link or a file, or retitles one already filed.
+pub async fn add(bot: &bots::Bot, target: &str, title: Option<&str>) -> Result<LibraryItem> {
+    let (kind, target) = classify(bot, target).await?;
     let title = title.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
     edit(&bot.id, |lib| {
-        if let Some(link) = lib.links.iter_mut().find(|l| l.url == url) {
+        if let Some(item) = lib.items.iter_mut().find(|i| i.target == target) {
             if title.is_some() {
-                link.title = title;
+                item.title = title;
             }
-            return Ok(link.clone());
+            return Ok(item.clone());
         }
-        anyhow::ensure!(lib.links.len() < MAX_LINKS, "a bot holds at most {MAX_LINKS} links — remove one first");
-        let link = LibraryLink {
+        anyhow::ensure!(lib.items.len() < MAX_ITEMS, "a bot holds at most {MAX_ITEMS} items — remove one first");
+        let item = LibraryItem {
             id: format!("l{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-            url,
+            kind: kind.into(),
+            target,
             title,
-            by_you,
             added: Utc::now().to_rfc3339(),
         };
-        lib.links.push(link.clone());
-        Ok(link)
+        lib.items.push(item.clone());
+        Ok(item)
     })
     .await
 }
 
-/// Drops a link by id or by its URL, and its pin with it.
-pub async fn remove_link(bot: &bots::Bot, key: &str) -> Result<LibraryLink> {
+/// Drops a filed item by id, URL or path, and its pin with it.
+pub async fn remove(bot: &bots::Bot, key: &str) -> Result<LibraryItem> {
     let key = key.trim();
     let url = normalize_url(key).ok();
     edit(&bot.id, |lib| {
         let at = lib
-            .links
+            .items
             .iter()
-            .position(|l| l.id == key || Some(&l.url) == url.as_ref())
-            .with_context(|| format!("no link {key:?} — `dray bot link ls` lists them"))?;
-        let link = lib.links.remove(at);
-        lib.pinned.retain(|p| p != &format!("link:{}", link.id));
-        Ok(link)
+            .position(|i| i.id == key || i.target == key || Some(&i.target) == url.as_ref())
+            .with_context(|| format!("no library item {key:?} — `dray bot library ls` lists them"))?;
+        let item = lib.items.remove(at);
+        lib.pinned.retain(|p| p != &format!("item:{}", item.id));
+        Ok(item)
     })
     .await
 }
 
-pub async fn links(bot: &bots::Bot) -> Result<Vec<LibraryLink>> {
-    Ok(saved(&bot.id).await?.links)
-}
-
 pub async fn set_pinned(bot: &bots::Bot, key: &str, pinned: bool) -> Result<()> {
-    anyhow::ensure!(key.starts_with("doc:") || key.starts_with("link:"), "no library item {key:?}");
+    anyhow::ensure!(key.starts_with("doc:") || key.starts_with("item:"), "no library item {key:?}");
     edit(&bot.id, |lib| {
         lib.pinned.retain(|p| p != key);
         if pinned {
@@ -184,7 +197,7 @@ pub async fn set_pinned(bot: &bots::Bot, key: &str, pinned: bool) -> Result<()> 
     .await
 }
 
-/// Drops a deleted bot's links and pins.
+/// Drops a deleted bot's items and pins.
 pub async fn remove_bot(bot_id: &str) -> Result<()> {
     edit(bot_id, |lib| {
         *lib = Saved::default();
@@ -252,13 +265,17 @@ async fn heading(path: &Path) -> Option<String> {
     (!title.is_empty()).then(|| title.chars().take(120).collect())
 }
 
+/// The Library as it stands. A filed file that has since gone is left out
+/// rather than drawn as a row that opens nothing.
 pub async fn read(bot: &bots::Bot) -> Result<Library> {
     let saved = saved(&bot.id).await?;
-    Ok(Library {
-        docs: list_docs(&Path::new(&bot.path).join(bots::DOCS)).await,
-        links: saved.links,
-        pinned: saved.pinned,
-    })
+    let mut items = Vec::with_capacity(saved.items.len());
+    for item in saved.items {
+        if item.kind != "file" || tokio::fs::metadata(&item.target).await.is_ok() {
+            items.push(item);
+        }
+    }
+    Ok(Library { docs: list_docs(&Path::new(&bot.path).join(bots::DOCS)).await, items, pinned: saved.pinned })
 }
 
 async fn bot(bot_id: &str) -> Result<bots::Bot> {
@@ -271,20 +288,8 @@ pub async fn list_library(bot_id: String) -> Result<Library, Fail> {
 }
 
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn add_library_link(
-    bot_id: String,
-    url: String,
-    title: Option<String>,
-    sink: Sink,
-) -> Result<LibraryLink, Fail> {
-    let link = add_link(&bot(&bot_id).await?, &url, title.as_deref(), true).await?;
-    sink.emit(LIBRARY_CHANGED, ()).ok();
-    Ok(link)
-}
-
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn remove_library_link(bot_id: String, id: String, sink: Sink) -> Result<(), Fail> {
-    remove_link(&bot(&bot_id).await?, &id).await?;
+pub async fn remove_library_item(bot_id: String, id: String, sink: Sink) -> Result<(), Fail> {
+    remove(&bot(&bot_id).await?, &id).await?;
     sink.emit(LIBRARY_CHANGED, ()).ok();
     Ok(())
 }
@@ -300,6 +305,10 @@ pub async fn set_library_pinned(bot_id: String, key: String, pinned: bool, sink:
 mod tests {
     use super::*;
 
+    fn scratch() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("dray-library-{}", uuid::Uuid::now_v7()))
+    }
+
     #[test]
     fn gives_a_bare_host_a_scheme() {
         assert_eq!(normalize_url("100.66.247.24:4401/").unwrap(), "http://100.66.247.24:4401/");
@@ -314,8 +323,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn files_a_path_as_a_file_and_refuses_one_in_docs() {
+        let dir = scratch();
+        std::fs::create_dir_all(dir.join(bots::DOCS)).unwrap();
+        std::fs::write(dir.join("chart.png"), "x").unwrap();
+        std::fs::write(dir.join(bots::DOCS).join("plan.md"), "x").unwrap();
+        let bot = bots::Bot { path: dir.to_string_lossy().into_owned(), ..test_bot() };
+        let chart = dir.join("chart.png").to_string_lossy().into_owned();
+        assert_eq!(classify(&bot, &chart).await.unwrap(), ("file", chart.clone()));
+        assert_eq!(classify(&bot, "localhost:4401").await.unwrap().0, "link");
+        let in_docs = dir.join(bots::DOCS).join("plan.md").to_string_lossy().into_owned();
+        assert!(classify(&bot, &in_docs).await.unwrap_err().to_string().contains("already"));
+        assert!(classify(&bot, &dir.join("gone.png").to_string_lossy()).await.is_err());
+        assert!(classify(&bot, &dir.to_string_lossy()).await.unwrap_err().to_string().contains("folder"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn test_bot() -> bots::Bot {
+        serde_json::from_value(serde_json::json!({ "id": "b", "name": "B", "path": "/", "created": "" })).unwrap()
+    }
+
+    #[tokio::test]
     async fn lists_docs_newest_first_and_skips_hidden() {
-        let dir = std::env::temp_dir().join(format!("dray-library-{}", uuid::Uuid::now_v7()));
+        let dir = scratch();
         let docs = dir.as_path();
         std::fs::create_dir_all(docs.join("marketing")).unwrap();
         std::fs::create_dir_all(docs.join(".git")).unwrap();
@@ -336,7 +366,6 @@ mod tests {
 
     #[tokio::test]
     async fn missing_docs_folder_lists_nothing() {
-        let dir = std::env::temp_dir().join(format!("dray-library-{}", uuid::Uuid::now_v7()));
-        assert!(list_docs(&dir.join("docs")).await.is_empty());
+        assert!(list_docs(&scratch().join("docs")).await.is_empty());
     }
 }

@@ -2307,9 +2307,12 @@ function App() {
     return sessionAttachments.length > 0 || logs.some(shows) ? logs : null;
   }, [selectedBot, selectedSession, sessionAttachments, earlier]);
   // Older history counts too: its pictures are reached only through the
-  // grid's Load more, so the tab has to be there to press it. A bot's chat
-  // always has one, since its Library is where the reader files a link.
-  const hasMoreTab = moreForTasks || attachmentLogs !== null || !!selectedBot;
+  // grid's Load more, so the tab has to be there to press it.
+  const libraryCount = (library.library?.docs.length ?? 0) + (library.library?.items.length ?? 0);
+  const hasMoreTab =
+    moreForTasks ||
+    attachmentLogs !== null ||
+    (!!selectedBot && (routines.routines.length > 0 || libraryCount > 0));
 
   const tabs = tabOrder({
     pr: hasPrTab,
@@ -4746,14 +4749,13 @@ function App() {
                   onStopTask: handleStopTask,
                 }}
                 library={
-                  selectedBot
+                  selectedBot && library.library
                     ? {
                         library: library.library,
                         sessionId: shownSession.sessionId,
                         error: library.error,
                         onPin: library.setPinned,
-                        onAddLink: library.addLink,
-                        onRemoveLink: library.removeLink,
+                        onRemove: library.remove,
                       }
                     : undefined
                 }
