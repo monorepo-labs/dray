@@ -14,6 +14,7 @@ import com.yogesh.dray.model.marksRepo
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.PrMark
+import com.yogesh.dray.wire.Welcome
 import com.yogesh.dray.wire.decodeList
 import com.yogesh.dray.wire.decodeOrNull
 import com.yogesh.dray.wire.jsonOf
@@ -35,10 +36,11 @@ import kotlinx.serialization.json.JsonPrimitive
  * `gh` and keys are the reader's, else the first connected.
  */
 val Store.trackerServer: String?
-    get() {
-        val up = live.filter { serverState[it.id] == ConnState.Connected }
-        return (up.firstOrNull { connection(it.id)?.welcome?.dictation == true } ?: up.firstOrNull())?.id
-    }
+    get() = pickTracker(live.map { it.id }.filter { serverState[it] == ConnState.Connected }) { connection(it)?.welcome }
+
+/** [trackerServer]'s rule over the connected servers in order, apart from the store so it can be tested. */
+fun pickTracker(up: List<String>, welcome: (String) -> Welcome?): String? =
+    up.firstOrNull { welcome(it)?.isApp == true } ?: up.firstOrNull()
 
 /**
  * [trackerServer], else the server a page last read through while it is still switched on, so its
