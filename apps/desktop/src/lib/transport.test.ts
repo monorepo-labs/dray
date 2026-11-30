@@ -17,7 +17,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 
-const { APP_COMMANDS, CANCELLED, displayPath, fileSrc, invoke, qualify, serverOfSession, splitPath } = await import("./transport");
+const { APP_COMMANDS, CANCELLED, displayPath, fileSrc, invoke, noteSession, qualify, qualifyPaths, qualifyRecord, serverOfSession, splitPath } = await import("./transport");
 
 beforeEach(() => {
   calls.length = 0;
@@ -34,6 +34,22 @@ describe("paths", () => {
 
   it("keeps a token out of a remote file's URL", () => {
     expect(fileSrc("dray://vps1/x/a.png")).toBe("drayserver://localhost/?server=vps1&path=%2Fx%2Fa.png");
+  });
+});
+
+describe("noteSession", () => {
+  it("lets This Mac's own word on a session undo a note that sent it elsewhere", () => {
+    noteSession("t1", "machine:mac");
+    expect(serverOfSession("t1")).toBe("machine:mac");
+    noteSession("t1", "local");
+    expect(serverOfSession("t1")).toBe("local");
+  });
+
+  it("qualifies a row drawn from afar without noting its session", () => {
+    qualifyPaths({ sessionId: "t2", cwd: "/r" }, "vps1");
+    expect(serverOfSession("t2")).toBe("local");
+    qualifyRecord({ sessionId: "t2", cwd: "/r" }, "vps1");
+    expect(serverOfSession("t2")).toBe("vps1");
   });
 });
 

@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import type { CrewRow } from "@/lib/crew";
 import type { Stall } from "@/lib/stalled";
 import { prRepoSlug } from "@/lib/pr";
-import { invoke, listen, qualifyRecord, serverOfPath, type ServerId } from "@/lib/transport";
+import { invoke, listen, qualifyPaths, qualifyRecord, serverOfPath, type ServerId } from "@/lib/transport";
 import type { BotStalls, SessionIndexItem, StallRow } from "@/types/events";
 
 /// Each server's "Waiting on you" cards, as it judged them (#1259): an array
@@ -116,10 +116,11 @@ export function serverCard(card: BotStalls | undefined, rows: readonly CrewRow[]
 
 /// A row for a task this app does not hold, keyed under a server id no list
 /// names, so it reads as offline wherever a row's server is asked about. For
-/// drawing only: its merge goes by `Stall.via`, never by this id.
+/// drawing only: its merge goes by `Stall.via`, never by this id. Never noted
+/// as that id's either: the card is a pass behind, so it names a task just
+/// detached here, and a note sent its every call and picture nowhere.
 function farRow(r: StallRow, server: ServerId): CrewRow {
-  const where = r.machine ? `machine:${r.machine}` : server;
-  const item = (r.machine ? qualifyRecord(r.item, where) : qualifyRecord(r.item, server)) as SessionIndexItem;
+  const item = (r.machine ? qualifyPaths(r.item, `machine:${r.machine}`) : qualifyRecord(r.item, server)) as SessionIndexItem;
   return { item, busy: false, asking: false, unread: false, background: false, serving: [] };
 }
 
