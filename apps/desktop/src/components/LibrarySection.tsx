@@ -1,14 +1,32 @@
 import { useEffect, useState } from "react";
-import { DocumentIcon, DocumentTextIcon, FilmIcon, PhotoIcon } from "@heroicons/react/16/solid";
-import { ArrowLeft, Copy, Pin, PinOff, Plus, RotateCw, Search, Trash2 } from "lucide-react";
+import {
+  DocumentIcon,
+  DocumentTextIcon,
+  FilmIcon,
+  FunnelIcon,
+  MagnifyingGlassIcon,
+  PaperClipIcon,
+  PhotoIcon,
+  Squares2X2Icon,
+} from "@heroicons/react/16/solid";
+import { ArrowLeft, Copy, Pin, PinOff, Plus, RotateCw, Trash2 } from "lucide-react";
 
+import { DocModeToggle, DocSaveButton, DocStaleStrip, DocTextarea } from "@/components/DocEditing";
 import FileIcon from "@/components/FileIcon";
 import MarkdownDoc from "@/components/MarkdownDoc";
 import GlobeFilledIcon from "@/components/icons/GlobeFilledIcon";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { libraryDocKey, syncDoc, useDocs } from "@/hooks/useDocs";
 import { openInFiles } from "@/hooks/useOpenFiles";
 import { relativeTime } from "@/lib/format";
 import {
@@ -46,6 +64,7 @@ export type LibraryProps = {
 export default function LibrarySection({ library, sessionId, error, onPin, onRemove, onOpenDoc }: LibraryProps) {
   const [picked, setFilter] = useState<LibraryFilter>("all");
   const [query, setQuery] = useState("");
+  const [searching, setSearching] = useState(false);
   const [shownBy, setShownBy] = useState<Record<string, number>>({});
   const shown = shownBy[sessionId] ?? PAGE;
 
@@ -71,38 +90,71 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
     <div className="flex shrink-0 flex-col">
       {/* The heading `RunHeading` draws over Background tasks and Subagents,
           with the filters at its far end, as Attachments has them. */}
-      <div className="flex items-center px-3 pt-4 pb-2 text-ui text-muted-foreground">
-        <span className="flex items-center gap-1.5">
+      <div className="flex h-11 items-center gap-0.5 px-3 pt-2 text-ui text-muted-foreground">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
           Library
           {entries.length > 1 && <span className="tabular-nums">{entries.length}</span>}
+          {/* The pick is named beside the count, since the icon alone hides it. */}
+          {filter !== "all" && <span className="text-foreground">· {GROUP_LABEL[filter]}</span>}
         </span>
+        {big && (
+          <HeaderButton
+            label="Search"
+            active={searching || query !== ""}
+            onClick={() => (searching && query === "" ? setSearching(false) : setSearching(true))}
+          >
+            <MagnifyingGlassIcon className="size-4" />
+          </HeaderButton>
+        )}
         {filterable && (
-          <div role="group" aria-label="Show" className="ml-auto flex gap-2.5">
-            {[{ id: "all" as const, label: "All" }, ...LIBRARY_GROUPS.filter((g) => groups.includes(g.id))].map(
-              ({ id, label }) => (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={filter === id}
-                  onClick={() => setFilter(id)}
-                  className={cn("transition-colors", filter === id ? "text-foreground" : "hover:text-foreground")}
-                >
-                  {label}
-                </button>
-              ),
-            )}
-          </div>
+          <DropdownMenu>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label="Filter"
+                    className={cn("hover:text-foreground", filter !== "all" ? "text-foreground" : "text-muted-foreground")}
+                  >
+                    <FunnelIcon className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+              </TooltipTrigger>
+              <TooltipContent>Filter</TooltipContent>
+            </Tooltip>
+            <DropdownMenuContent align="end" className="w-40">
+              <DropdownMenuRadioGroup value={filter} onValueChange={(v) => setFilter(v as LibraryFilter)}>
+                {(["all", ...groups] as LibraryFilter[]).map((id) => {
+                  const Icon = GROUP_ICON[id];
+                  return (
+                    <DropdownMenuRadioItem key={id} value={id} className="text-ui">
+                      <Icon className="size-4 text-muted-foreground" />
+                      {GROUP_LABEL[id]}
+                    </DropdownMenuRadioItem>
+                  );
+                })}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
       </div>
 
-      {big && (
+      {big && (searching || query !== "") && (
         <div className="px-3 pb-2">
           <label className="flex h-7 items-center gap-1.5 rounded-lg border border-input px-2 text-ui focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30">
-            <Search className="size-3.5 shrink-0 text-muted-foreground" />
+            <MagnifyingGlassIcon className="size-3.5 shrink-0 text-muted-foreground" />
             <input
+              autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === "Escape" && query && (e.stopPropagation(), setQuery(""))}
+              onBlur={() => query === "" && setSearching(false)}
+              onKeyDown={(e) => {
+                if (e.key !== "Escape") return;
+                e.stopPropagation();
+                setQuery("");
+                setSearching(false);
+              }}
               placeholder="Search"
               aria-label="Search the library"
               className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
@@ -141,11 +193,56 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
   );
 }
 
-/// The icon's tile, Attachments' own: a hairline ring in light, a filled card
-/// in dark. Its 6px corner plus the row's 4px inset is the row's 10px, so the
-/// two curves run parallel.
+/// The icon's tile, filled in both modes: light gray in light, the card in
+/// dark. Its 6px corner plus the row's 4px inset is the row's 10px, so the two
+/// curves run parallel.
 const TILE =
-  "flex size-8 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground ring-[0.5px] ring-border dark:bg-card";
+  "flex size-8 shrink-0 items-center justify-center rounded-[6px] bg-muted text-muted-foreground dark:bg-card";
+
+const GROUP_LABEL: Record<LibraryFilter, string> = {
+  all: "All",
+  ...Object.fromEntries(LIBRARY_GROUPS.map((g) => [g.id, g.label])),
+} as Record<LibraryFilter, string>;
+
+const GROUP_ICON: Record<LibraryFilter, React.ComponentType<{ className?: string }>> = {
+  all: Squares2X2Icon,
+  docs: DocumentTextIcon,
+  links: GlobeFilledIcon,
+  images: PhotoIcon,
+  videos: FilmIcon,
+  files: PaperClipIcon,
+};
+
+/// An icon button in the section's heading, with its name in a tooltip.
+function HeaderButton({
+  label,
+  active,
+  onClick,
+  children,
+}: {
+  label: string;
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={label}
+          aria-pressed={active}
+          onClick={onClick}
+          className={cn("hover:text-foreground", active ? "text-foreground" : "text-muted-foreground")}
+        >
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 function KindIcon({ entry }: { entry: LibraryEntry }) {
   switch (entry.kind) {
@@ -227,9 +324,11 @@ function LibraryRow({
   );
 }
 
-/// A markdown doc read over the whole More tab, in place of its sections, as
-/// a routine opens: Back and the doc's name on top, nothing else. ⌘-click in
-/// the list takes it to the Files view instead, which edits.
+/// A markdown doc over the whole More tab, in place of its sections, as a
+/// routine opens: Back and the doc's name on top, then Save, Read/Edit and
+/// Reload. It lives in the docs store under its own key, so editing follows
+/// the Docs panel's rules: a draft survives a re-read, and a file that moved
+/// under one raises the stale strip.
 export function LibraryDoc({
   entry,
   sessionId,
@@ -240,18 +339,28 @@ export function LibraryDoc({
   onBack: () => void;
 }) {
   const path = qualify(entry.target, serverOfSession(sessionId));
-  const [read, setRead] = useState<{ text: string } | { error: string } | null>(null);
+  const store = libraryDocKey(sessionId);
+  const doc = useDocs(store).docs.find((d) => d.path === path);
+  const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
 
+  // Read again whenever the Library sees the file move (`entry.at`), which is
+  // what keeps a doc the bot rewrites current without a watcher of its own.
   useEffect(() => {
     let live = true;
     invoke<string>("read_doc", { path })
-      .then((text) => live && setRead({ text }))
-      .catch((e: unknown) => live && setRead({ error: String(e) }));
+      .then((text) => {
+        if (!live) return;
+        syncDoc(store, path, text);
+        setError(null);
+      })
+      .catch((e: unknown) => live && setError(String(e)));
     return () => {
       live = false;
     };
-  }, [path, revision]);
+  }, [store, path, revision, entry.at]);
+
+  const ready = doc?.body.status === "ready" ? doc.body : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -260,6 +369,8 @@ export function LibraryDoc({
           <ArrowLeft className="size-4" />
         </Button>
         <span className="min-w-0 flex-1 truncate text-ui text-foreground">{entry.name}</span>
+        {doc && <DocSaveButton store={store} doc={doc} />}
+        {doc && <DocModeToggle store={store} doc={doc} />}
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -275,15 +386,22 @@ export function LibraryDoc({
           <TooltipContent>Reload</TooltipContent>
         </Tooltip>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-1 pb-3">
-        {read === null ? (
+      {doc && <DocStaleStrip store={store} doc={doc} />}
+      {error && !ready ? (
+        <p className="px-3 pt-1 text-ui text-destructive/80">{error}</p>
+      ) : !doc || !ready ? (
+        <div className="px-3 pt-1">
           <Spinner className="size-4 text-muted-foreground" />
-        ) : "error" in read ? (
-          <p className="text-ui text-destructive/80">{read.error}</p>
-        ) : (
-          <MarkdownDoc text={read.text} />
-        )}
-      </div>
+        </div>
+      ) : doc.mode === "view" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-1 pb-3">
+          <MarkdownDoc text={ready.draft} />
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1">
+          <DocTextarea store={store} doc={doc} />
+        </div>
+      )}
     </div>
   );
 }

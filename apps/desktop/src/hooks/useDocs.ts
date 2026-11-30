@@ -158,7 +158,7 @@ function write(sid: string, next: Partial<SessionDocs>) {
 /// lands nowhere.
 export function forgetDocs(sid: string) {
   let gone = false;
-  for (const store of [sid, filesDocKey(sid)]) {
+  for (const store of [sid, filesDocKey(sid), libraryDocKey(sid)]) {
     if (!bySession.delete(store)) continue;
     gone = true;
     for (const key of seqByPath.keys()) if (key.startsWith(`${store}\n`)) seqByPath.delete(key);
@@ -172,6 +172,12 @@ export function forgetDocs(sid: string) {
 /// the compare-and-swap save — applies to it unchanged.
 export function filesDocKey(sid: string): string {
   return `files\n${sid}`;
+}
+
+/// The key a bot's Library keeps the doc it has open under, for `filesDocKey`'s
+/// reason: its own entry, every editing rule unchanged, no chip in Docs.
+export function libraryDocKey(sid: string): string {
+  return `library\n${sid}`;
 }
 
 /// Hands a doc the text the Files view read for it. A new one starts rendered;
