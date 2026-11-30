@@ -3,6 +3,7 @@ import XCTest
 
 /// A `dray-serve` with a model says `dictation` too (#1731), so only `app`
 /// names the desktop's server: the one search and the trackers ask.
+@MainActor
 final class TrackerServerTests: XCTestCase {
     private func welcome(_ json: String) throws -> Welcome {
         try JSONDecoder().decode(Welcome.self, from: Data(json.utf8))
