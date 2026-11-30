@@ -2320,7 +2320,14 @@ cloud: boolean,
  * The server this machine is reached through (#1660), which lists it:
  * no row in Settings, since it is that server's to add and remove.
  */
-via: string | null, };
+via: string | null, 
+/**
+ * What machine it is, for Settings' icon: the live welcome's word, else
+ * the last one saved, else `Server`.
+ */
+kind: ServerKind, };
+
+export type ServerKind = "mac" | "linux" | "windows" | "boat" | "cloud" | "server";
 
 export type ServerStatus = "connecting" | "connected" | "disconnected";
 

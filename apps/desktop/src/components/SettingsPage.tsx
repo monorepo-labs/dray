@@ -1543,8 +1543,6 @@ const TAB_SUBTITLES: Partial<Record<SettingsTab, string>> = {
   composer:
     "The buttons that rise out of the composer's top edge on hover. Each sends its prompt as if you had typed it.",
   secrets: "Saved on each machine. Values can't be read back.",
-  // Agents add machines with `dray machine add`, which nothing here would say.
-  servers: "Ask your bot or any session to set one up for you. No need to add each by hand.",
   // Nothing on the island says it has a menu.
   island: "Right-click the island to change these from the island itself.",
 };
@@ -1676,7 +1674,9 @@ function SettingsTabs({
           since a column flex item shrinks toward its content before the
           container agrees to scroll. */}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="flex w-full max-w-160 flex-col gap-7 px-8 pt-2 pb-16 [&>*]:shrink-0">
+        {/* Centred: the column is cards now, and cards read as the page rather
+            than as rows hung off its left edge. */}
+        <div className="mx-auto flex w-full max-w-160 flex-col gap-7 px-8 pt-2 pb-16 [&>*]:shrink-0">
           {/* A tab hangs a header action here through a portal. The slot is
               `contents`, so what lands in it lays out in this row — an action
               takes `ml-auto` to the far end, a back arrow `-order-1` to lead

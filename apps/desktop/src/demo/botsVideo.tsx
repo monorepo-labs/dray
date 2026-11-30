@@ -180,6 +180,7 @@ const SANDBOX_INFO: ServerInfo = {
   boat: null,
   cloud: false,
   via: null,
+  kind: "linux",
 };
 
 // ── the chat ──────────────────────────────────────────────────────────────────
