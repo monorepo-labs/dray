@@ -28,7 +28,6 @@ import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { libraryDocKey, syncDoc, useDocs } from "@/hooks/useDocs";
 import { openInFiles } from "@/hooks/useOpenFiles";
-import { relativeTime } from "@/lib/format";
 import {
   groupsIn,
   isMarkdown,
@@ -302,10 +301,7 @@ function LibraryRow({
               </span>
             )}
           </span>
-          <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground tabular-nums">
-            {entry.pinned && <Pin aria-label="Pinned" className="size-3 fill-current" />}
-            {relativeTime(entry.at)}
-          </span>
+          {entry.pinned && <Pin aria-label="Pinned" className="size-3 shrink-0 fill-current text-muted-foreground" />}
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-44">
