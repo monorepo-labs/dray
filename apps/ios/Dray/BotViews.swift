@@ -1118,7 +1118,7 @@ struct BotTasksSheet: View {
     let tasks: [SessionKey]
     /// The bot's chat, newest session first, whose subagents and shells list under the tasks.
     var runs: [SessionKey] = []
-    /// The bot, whose routines list under its attachments.
+    /// The bot, whose Library lists over its attachments and its routines under them.
     var bot: Bot?
     let open: (SessionKey) -> Void
 
@@ -1144,10 +1144,10 @@ struct BotTasksSheet: View {
                         if i > 0 || !pinned.isEmpty { Color.clear.frame(height: 16) }
                         ForEach(run, id: \.self, content: draw)
                     }
-                    if !runs.isEmpty {
-                        RunsSections(keys: runs)
-                        BotAttachments(chat: runs)
-                    }
+                    // The desktop More tab's order: runs, Library, attachments, routines.
+                    if !runs.isEmpty { RunsSections(keys: runs) }
+                    if let bot { BotLibrary(server: server, botId: bot.id) }
+                    if !runs.isEmpty { BotAttachments(chat: runs) }
                     if let bot { BotRoutines(server: server, botId: bot.id) }
                 }
                 .padding(.horizontal, Theme.Space.s)

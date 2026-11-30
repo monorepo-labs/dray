@@ -90,6 +90,8 @@ final class Store {
     var draftsRevision = 0
     /// Bumped by `routines_changed`, which a bot's routines section re-reads on.
     var routinesRevision = 0
+    /// Bumped by `library_changed`, which a bot's Library re-reads on.
+    var libraryRevision = 0
     /// Bumped by `secrets_changed`, which Settings › Secrets re-reads on.
     var secretsRevision = 0
     /// Open secret cards (#1578), apart from `asks`: logged and closed only by
@@ -1522,6 +1524,8 @@ final class Store {
             draftsRevision += 1
         case "routines_changed":
             routinesRevision += 1
+        case "library_changed":
+            libraryRevision += 1
         case "secrets_changed":
             secretsRevision += 1
         case "machines_shared":
