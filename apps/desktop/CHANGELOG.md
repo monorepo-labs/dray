@@ -34,6 +34,40 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.37.0 · 2026-11-30 · notify
+
+### New
+
+- **A Library for each bot.** A bot's More tab lists its `docs/` files
+  and the links and files it filed, with pins, search and a filter.
+  Markdown docs open in place to read or edit. Bots add to it with
+  `dray bot library add`. On Android it sits in the bot's Tasks sheet.
+- **Transcribe on any server.** A server run by the `dray` CLI can
+  transcribe now. Settings → Transcription has a Transcribe on picker
+  and manages each server's models, and `dray transcription` does the
+  same over SSH. Phones and other Macs can dictate through a server that
+  has a model.
+- Remote access can be turned on for any server, not only This Mac.
+
+### Improved
+
+- **Settings is redesigned.** Servers come first, grouped by
+  organization, with Connect a device, Move to and Unlink on each row.
+  Every page uses the same cards and sits centred.
+
+### Fixed
+
+- Detaching a task from a bot on another machine no longer loses its
+  pictures or breaks sending to it.
+- Attach to bot lists bots on every server, and attaching to a bot on
+  another machine works.
+- Dray Island no longer shows a bot's internal messages, such as task
+  reports and Dray's own review prompts.
+- Issue cards and the issues page work with older `gh` versions, such as
+  Ubuntu's 2.46.
+- Phones run GitHub search and issue trackers on your Mac, not on a
+  server that happens to transcribe.
+
 ## 0.36.7 · 2026-11-29 · notify
 
 ### New
