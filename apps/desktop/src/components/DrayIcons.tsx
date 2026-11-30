@@ -37,14 +37,14 @@ export const ServersIcon = glyph(
 );
 
 export const AgentsIcon = glyph(
-  <rect x="3" y="3" width="18" height="18" rx="2.5" />,
+  <rect x="3" y="3" width="18" height="18" rx="5" />,
   <path d="m8 9 3 3-3 3M13 15h3" fill="none" stroke="#000" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />,
 );
 
 export const VaultIcon = glyph(
   <>
     <path d="M7 10V7a5 5 0 0 1 10 0v3" fill="none" stroke="currentColor" strokeWidth="2.4" />
-    <rect x="4" y="10" width="16" height="12" rx="2.5" />
+    <rect x="4" y="10" width="16" height="12" rx="3" />
   </>,
   <circle cx="12" cy="16" r="1.6" fill="#000" />,
 );
@@ -68,7 +68,7 @@ export const PaletteIcon = glyph(
 
 export const SpacesIcon = glyph(
   <>
-    <rect x="2" y="7" width="15" height="15" rx="2.5" />
+    <rect x="2" y="7" width="15" height="15" rx="3.5" />
     <path d="M7 4.5A2.5 2.5 0 0 1 9.5 2h10A2.5 2.5 0 0 1 22 4.5v10a2.5 2.5 0 0 1-2.5 2.5H19V8a3 3 0 0 0-3-3H7z" />
   </>,
 );
@@ -92,7 +92,7 @@ export const ToggleIcon = glyph(
 );
 
 export const ChatIcon = glyph(
-  <path d="M4.5 3h15A2.5 2.5 0 0 1 22 5.5v10a2.5 2.5 0 0 1-2.5 2.5H11l-5 4v-4H4.5A2.5 2.5 0 0 1 2 15.5v-10A2.5 2.5 0 0 1 4.5 3z" />,
+  <path d="M5 3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-5 4v-4H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3z" />,
 );
 
 export const ClockIcon = glyph(
@@ -101,7 +101,7 @@ export const ClockIcon = glyph(
 );
 
 export const ChangelogIcon = glyph(
-  <rect x="4" y="2" width="16" height="20" rx="2.5" />,
+  <rect x="4" y="2" width="16" height="20" rx="3" />,
   <path d="M8 8h8M8 12h8M8 16h5" fill="none" stroke="#000" strokeWidth="2" strokeLinecap="round" />,
 );
 
@@ -115,14 +115,14 @@ export const InfoIcon = glyph(
 
 export const LaptopIcon = glyph(
   <>
-    <rect x="4" y="4" width="16" height="11" rx="2.5" />
+    <rect x="4" y="4" width="16" height="11" rx="2" />
     <path d="M1.5 18h21l-1 2h-19z" />
   </>,
 );
 
 export const MacIcon = glyph(
   <>
-    <rect x="2" y="8" width="20" height="9" rx="2.5" />
+    <rect x="2" y="8" width="20" height="9" rx="3" />
     <rect x="6" y="18.5" width="12" height="1.5" rx="0.75" />
   </>,
   <circle cx="6" cy="12.5" r="1" fill="#000" />,
@@ -140,10 +140,10 @@ export const LinuxIcon = glyph(
 
 export const WindowsIcon = glyph(
   <>
-    <rect x="3" y="3" width="8.5" height="8.5" rx="2.5" />
-    <rect x="12.5" y="3" width="8.5" height="8.5" rx="2.5" />
-    <rect x="3" y="12.5" width="8.5" height="8.5" rx="2.5" />
-    <rect x="12.5" y="12.5" width="8.5" height="8.5" rx="2.5" />
+    <rect x="3" y="3" width="8.5" height="8.5" rx="1" />
+    <rect x="12.5" y="3" width="8.5" height="8.5" rx="1" />
+    <rect x="3" y="12.5" width="8.5" height="8.5" rx="1" />
+    <rect x="12.5" y="12.5" width="8.5" height="8.5" rx="1" />
   </>,
 );
 
@@ -216,12 +216,12 @@ export const ZoomIcon = glyph(
 );
 
 export const SidePanelIcon = glyph(
-  <rect x="2" y="4" width="20" height="16" rx="2.5" />,
+  <rect x="2" y="4" width="20" height="16" rx="3" />,
   <rect x="4.5" y="6.5" width="9" height="11" rx="1" fill="#000" />,
 );
 
 export const PanelSideIcon = glyph(
-  <rect x="2" y="4" width="20" height="16" rx="2.5" />,
+  <rect x="2" y="4" width="20" height="16" rx="3" />,
   <path d="M12 4v16" fill="none" stroke="#000" strokeWidth="2" />,
 );
 
@@ -230,7 +230,7 @@ export const FolderIcon = glyph(
 );
 
 export const DocumentIcon = glyph(
-  <path d="M6.5 2h8L20 7.5v12a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />,
+  <path d="M7 2h7.5L20 7.5V19a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3z" />,
   <>
     <path d="M8 13h8M8 17h5" fill="none" stroke="#000" strokeWidth="2" strokeLinecap="round" />
     <path d="M14 2v4a2 2 0 0 0 2 2h4" fill="none" stroke="#000" strokeWidth="1.6" />
@@ -246,7 +246,7 @@ export const GlobeIcon = glyph(
 );
 
 export const KeyboardIcon = glyph(
-  <rect x="2" y="5" width="20" height="14" rx="2.5" />,
+  <rect x="2" y="5" width="20" height="14" rx="3" />,
   <>
     <rect x="4.8" y="8" width="2.4" height="2.4" rx="0.6" fill="#000" />
     <rect x="8.8" y="8" width="2.4" height="2.4" rx="0.6" fill="#000" />
@@ -263,7 +263,7 @@ export const PointerIcon = glyph(
 );
 
 export const CameraIcon = glyph(
-  <path d="M8.2 4.6A1.5 1.5 0 0 1 9.5 4h5a1.5 1.5 0 0 1 1.3.6L17 6.5h2.5A2.5 2.5 0 0 1 22 9v9.5a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 18.5V9a2.5 2.5 0 0 1 2.5-2.5H7z" />,
+  <path d="M8.2 4.6A1.5 1.5 0 0 1 9.5 4h5a1.5 1.5 0 0 1 1.3.6L17 6.5h2a3 3 0 0 1 3 3V18a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V9.5a3 3 0 0 1 3-3h2z" />,
   <circle cx="12" cy="13.5" r="3.5" fill="none" stroke="#000" strokeWidth="2" />,
 );
 
@@ -286,16 +286,16 @@ export const RefreshIcon = glyph(
 export const FlaskIcon = glyph(
   <>
     <rect x="8" y="2" width="8" height="2.5" rx="1.25" />
-    <path d="M10 4.5h4V9l5.6 9.4A2.5 2.5 0 0 1 17.5 22h-11a2.5 2.5 0 0 1-2.1-3.6L10 9z" />
+    <path d="M10 4.5h4V9l5.6 9.4A2.4 2.4 0 0 1 17.5 22h-11a2.4 2.4 0 0 1-2.1-3.6L10 9z" />
   </>,
   <path d="M7 15h10" fill="none" stroke="#000" strokeWidth="1.6" />,
 );
 
 export const ChartIcon = glyph(
   <>
-    <rect x="3" y="12" width="4.5" height="9" rx="2.5" />
-    <rect x="9.75" y="3" width="4.5" height="18" rx="2.5" />
-    <rect x="16.5" y="8" width="4.5" height="13" rx="2.5" />
+    <rect x="3" y="12" width="4.5" height="9" rx="1.5" />
+    <rect x="9.75" y="3" width="4.5" height="18" rx="1.5" />
+    <rect x="16.5" y="8" width="4.5" height="13" rx="1.5" />
   </>,
 );
 
@@ -313,7 +313,7 @@ export const IssueIcon = glyph(
 );
 
 export const CommitIcon = glyph(
-  <rect x="2" y="2" width="20" height="20" rx="2.5" />,
+  <rect x="2" y="2" width="20" height="20" rx="5" />,
   <>
     <path d="M5.5 12h3.6M14.9 12h3.6" fill="none" stroke="#000" strokeWidth="1.6" strokeLinecap="round" />
     <circle cx="12" cy="12" r="2.9" fill="none" stroke="#000" strokeWidth="1.6" />
@@ -321,7 +321,7 @@ export const CommitIcon = glyph(
 );
 
 export const PullRequestIcon = glyph(
-  <rect x="2" y="2" width="20" height="20" rx="2.5" />,
+  <rect x="2" y="2" width="20" height="20" rx="5" />,
   <>
     <circle cx="8" cy="7.5" r="1.7" fill="#000" />
     <circle cx="8" cy="16.5" r="1.7" fill="#000" />
@@ -335,7 +335,7 @@ export const PlayIcon = glyph(
 );
 
 export const PromptIcon = glyph(
-  <path d="M4.5 3h15A2.5 2.5 0 0 1 22 5.5v10a2.5 2.5 0 0 1-2.5 2.5H11l-5 4v-4H4.5A2.5 2.5 0 0 1 2 15.5v-10A2.5 2.5 0 0 1 4.5 3z" />,
+  <path d="M5 3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-5 4v-4H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3z" />,
   <path d="M7 8h10M7 12h6" fill="none" stroke="#000" strokeWidth="2" strokeLinecap="round" />,
 );
 
