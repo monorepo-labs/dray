@@ -47,7 +47,12 @@ ts-rs = { version = "12", features = ["serde-json-impl"] }
 # which is what separates a lock Dray may clear from one it must not.
 libc = "0.2"
 dray-proto = { path = "../../../crates/dray-proto" }
-tauri-plugin-dialog = { version = "2", optional = true }
+# The portal backend, not the default `gtk3`: that one links rfd 0.17's gtk 0.18
+# beside tauri 2.13's gtk 0.19, and only one gtk-3 may link. Its rfd 0.18 bump
+# is unreleased (tauri-apps/plugins-workspace#3779). Linux's pickers go through
+# GTK's own chooser instead (file_picker.rs), since this backend shows nothing
+# on a desktop with no portal and no zenity.
+tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"], optional = true }
 tauri-plugin-updater = { version = "2", optional = true }
 fff-search = "0.11.0"
 # Watches the docs panel's open files. Already in the tree behind `fff-search`,
@@ -255,11 +260,11 @@ default-features = false
 # shown through Xlib on GDK's own connection. All three are already in the
 # lock under tao, so they cost no build. See cef/x11.rs.
 [target.'cfg(target_os = "linux")'.dependencies.gtk]
-version = "0.18"
+version = "0.19"
 optional = true
 
 [target.'cfg(target_os = "linux")'.dependencies.gdkx11]
-version = "0.18"
+version = "0.19"
 optional = true
 
 [target.'cfg(target_os = "linux")'.dependencies.x11]
