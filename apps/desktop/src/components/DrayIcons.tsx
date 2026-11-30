@@ -129,10 +129,16 @@ export const MacIcon = glyph(
 );
 
 export const LinuxIcon = glyph(
-  <path d="M12 2c2.2 0 3.6 2 3.6 4.6 0 1.6.5 2.6 1.6 4 1.4 1.8 2.8 3.6 2.8 6.2 0 1.6-.8 2.6-2 2.6-.9 0-1.4-.6-2.2-.6H8.2c-.8 0-1.3.6-2.2.6-1.2 0-2-1-2-2.6 0-2.6 1.4-4.4 2.8-6.2 1.1-1.4 1.6-2.4 1.6-4C8.4 4 9.8 2 12 2z" />,
   <>
-    <circle cx="10.4" cy="7" r="0.9" fill="#000" />
-    <circle cx="13.6" cy="7" r="0.9" fill="#000" />
+    <path d="M12 2c-2.6 0-4.3 2.1-4.3 4.9 0 1.5-.6 2.6-1.5 3.8C5 12.3 4 14 4 16.2 4 18.7 6 20.5 8.4 20.5h7.2c2.4 0 4.4-1.8 4.4-4.3 0-2.2-1-3.9-2.2-5.5-.9-1.2-1.5-2.3-1.5-3.8C16.3 4.1 14.6 2 12 2z" />
+    <ellipse cx="7.6" cy="21" rx="3.1" ry="1.5" />
+    <ellipse cx="16.4" cy="21" rx="3.1" ry="1.5" />
+  </>,
+  <>
+    <ellipse cx="12" cy="15" rx="3.6" ry="4.1" fill="#000" />
+    <circle cx="10.6" cy="6.4" r="0.95" fill="#000" />
+    <circle cx="13.4" cy="6.4" r="0.95" fill="#000" />
+    <path d="M10.7 8.3h2.6L12 9.9z" fill="#000" />
   </>,
 );
 
@@ -332,3 +338,56 @@ export const PromptIcon = glyph(
   <path d="M5 3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-5 4v-4H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3z" />,
   <path d="M7 8h10M7 12h6" fill="none" stroke="#000" strokeWidth="2" strokeLinecap="round" />,
 );
+
+export const ICON_CATEGORIES = ["Navigation", "Machines", "Actions", "Objects", "Layout", "Git"] as const;
+
+/// Every icon with its Paper layer name and category, for the icon page
+/// (demo/icons.html) and anything else that wants to list them.
+export const DRAY_ICONS: { name: string; category: (typeof ICON_CATEGORIES)[number]; Icon: Glyph }[] = [
+  { name: "servers", category: "Navigation", Icon: ServersIcon },
+  { name: "agents", category: "Navigation", Icon: AgentsIcon },
+  { name: "vault", category: "Navigation", Icon: VaultIcon },
+  { name: "microphone", category: "Navigation", Icon: MicrophoneIcon },
+  { name: "palette", category: "Navigation", Icon: PaletteIcon },
+  { name: "spaces", category: "Navigation", Icon: SpacesIcon },
+  { name: "integrations", category: "Navigation", Icon: IntegrationsIcon },
+  { name: "bolt", category: "Navigation", Icon: BoltIcon },
+  { name: "toggle", category: "Navigation", Icon: ToggleIcon },
+  { name: "chat", category: "Navigation", Icon: ChatIcon },
+  { name: "clock", category: "Navigation", Icon: ClockIcon },
+  { name: "changelog", category: "Navigation", Icon: ChangelogIcon },
+  { name: "info", category: "Navigation", Icon: InfoIcon },
+  { name: "laptop", category: "Machines", Icon: LaptopIcon },
+  { name: "mac", category: "Machines", Icon: MacIcon },
+  { name: "linux", category: "Machines", Icon: LinuxIcon },
+  { name: "windows", category: "Machines", Icon: WindowsIcon },
+  { name: "boat", category: "Machines", Icon: BoatIcon },
+  { name: "cloud", category: "Machines", Icon: CloudIcon },
+  { name: "download", category: "Actions", Icon: DownloadIcon },
+  { name: "refresh", category: "Actions", Icon: RefreshIcon },
+  { name: "play", category: "Actions", Icon: PlayIcon },
+  { name: "zoom", category: "Actions", Icon: ZoomIcon },
+  { name: "check", category: "Actions", Icon: CheckIcon },
+  { name: "mute", category: "Actions", Icon: MuteIcon },
+  { name: "user", category: "Objects", Icon: UserIcon },
+  { name: "key", category: "Objects", Icon: KeyIcon },
+  { name: "folder", category: "Objects", Icon: FolderIcon },
+  { name: "document", category: "Objects", Icon: DocumentIcon },
+  { name: "globe", category: "Objects", Icon: GlobeIcon },
+  { name: "keyboard", category: "Objects", Icon: KeyboardIcon },
+  { name: "pointer", category: "Objects", Icon: PointerIcon },
+  { name: "camera", category: "Objects", Icon: CameraIcon },
+  { name: "waveform", category: "Objects", Icon: WaveformIcon },
+  { name: "moon", category: "Objects", Icon: MoonIcon },
+  { name: "flask", category: "Objects", Icon: FlaskIcon },
+  { name: "chart", category: "Objects", Icon: ChartIcon },
+  { name: "heart", category: "Objects", Icon: HeartIcon },
+  { name: "star", category: "Objects", Icon: StarIcon },
+  { name: "standing", category: "Objects", Icon: StandingIcon },
+  { name: "side-panel", category: "Layout", Icon: SidePanelIcon },
+  { name: "panel-side", category: "Layout", Icon: PanelSideIcon },
+  { name: "commit", category: "Git", Icon: CommitIcon },
+  { name: "pull-request", category: "Git", Icon: PullRequestIcon },
+  { name: "issue", category: "Git", Icon: IssueIcon },
+  { name: "prompt", category: "Git", Icon: PromptIcon },
+];
