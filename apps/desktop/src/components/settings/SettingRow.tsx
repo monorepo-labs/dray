@@ -29,7 +29,7 @@ export default function SettingRow({
   children,
 }: {
   id: string;
-  /// The row's line icon, drawn on its tile.
+  /// The row's filled icon, drawn on its tile.
   icon?: ReactNode;
   label: string;
   /// A node, not a string: a row whose reason is best said with a mark beside

@@ -11,13 +11,12 @@ import {
   ExternalLink,
   MoreHorizontal,
   Download,
-  KeyRound,
   Plus,
   RefreshCw,
   SquareTerminal,
   ToggleRight,
-  UserRound,
 } from "lucide-react";
+import { ArrowDownTrayIcon, KeyIcon, UserIcon } from "@heroicons/react/16/solid";
 
 import AgentIcon from "@/components/AgentIcon";
 import GitHubIcon from "@/components/GitHubIcon";
@@ -159,7 +158,7 @@ function AccountRow({
   return (
     <div className="flex min-h-12 items-center gap-3 p-2">
       <IconTile status={TILE_DOT[account.state]} dim={!signedIn}>
-        {keyed ? <KeyRound /> : <UserRound />}
+        {keyed ? <KeyIcon /> : <UserIcon />}
       </IconTile>
 
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -551,7 +550,7 @@ function MissingAgent({ agent, server }: { agent: AgentAccounts; server: ServerI
   return (
     <div className="flex min-h-12 items-center gap-3 p-2">
       <IconTile dim>
-        <Download />
+        <ArrowDownTrayIcon />
       </IconTile>
       <p className="min-w-0 flex-1 truncate text-ui font-medium text-muted-foreground">
         {/* The plain absence in two words; any other reason (a CLI too old
@@ -730,7 +729,7 @@ export default function AccountsSettings({
 
       {!signingIn && !only && (
         <SettingsCard>
-          <SettingRow id="auto-update-agents" icon={<Download />} label="Update agents automatically">
+          <SettingRow id="auto-update-agents" icon={<ArrowDownTrayIcon />} label="Update agents automatically">
             <Switch
               id="auto-update-agents"
               checked={autoUpdate}
@@ -853,7 +852,7 @@ export default function AccountsSettings({
                   {agent.accounts.length === 0 && (
                     <div className="flex min-h-12 items-center gap-3 p-2">
                       <IconTile dim>
-                        <UserRound />
+                        <UserIcon />
                       </IconTile>
                       <p className="min-w-0 flex-1 truncate text-ui text-muted-foreground">
                         {agent.error ?? "No account signed in"}
@@ -907,7 +906,7 @@ export default function AccountsSettings({
           ) : github.account === false ? (
             <div className="flex min-h-12 items-center gap-3 p-2">
               <IconTile dim>
-                <Download />
+                <ArrowDownTrayIcon />
               </IconTile>
               <p className="min-w-0 flex-1 truncate text-ui text-muted-foreground">
                 {server === LOCAL ? "The GitHub CLI is not installed." : "The GitHub CLI is not installed on this server."}

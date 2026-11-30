@@ -1,4 +1,5 @@
-import { Bot, ChevronDown, EyeOff, KeyRound, MoreHorizontal, Plus } from "lucide-react";
+import { KeyIcon } from "@heroicons/react/16/solid";
+import { Bot, ChevronDown, EyeOff, MoreHorizontal, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
@@ -99,7 +100,7 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
       ) : secrets === null ? null : (
         <SettingsCard>
           {secrets.length === 0 ? (
-            <CardRow icon={<IconTile dim><KeyRound /></IconTile>} title="None saved yet" dim />
+            <CardRow icon={<IconTile dim><KeyIcon /></IconTile>} title="None saved yet" dim />
           ) : (
             secrets.map((s) => <SecretRow key={s.name} server={server} secret={s} onReplace={() => setEditing({ secret: s })} />)
           )}
@@ -132,7 +133,7 @@ function SecretRow({ server, secret, onReplace }: { server: ServerId; secret: Se
     void invoke("set_secret_always", { name: secret.name, on }, server).catch((e) => setError(String(e)));
   return (
     <CardRow
-      icon={<IconTile><KeyRound /></IconTile>}
+      icon={<IconTile><KeyIcon /></IconTile>}
       title={<span className="font-mono text-code">{secret.name}</span>}
       detail={error ? <span className="text-destructive">{error}</span> : `Saved ${when(secret.modified)}`}
     >

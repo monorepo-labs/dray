@@ -1,20 +1,22 @@
 import { Fragment, useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import {
-  BoltIcon,
-  ChatBubbleBottomCenterTextIcon,
+  ArrowPathIcon,
+  BeakerIcon,
+  BugAntIcon,
+  CameraIcon,
+  ChartBarIcon,
+  ChatBubbleLeftIcon,
   ClockIcon,
-  ComputerDesktopIcon,
-  InformationCircleIcon,
-  MicrophoneIcon,
-  PuzzlePieceIcon,
-  Square3Stack3DIcon,
-  PaintBrushIcon,
-  KeyIcon,
-  LockClosedIcon,
+  CursorArrowRaysIcon,
+  DocumentTextIcon,
+  GlobeAltIcon,
+  HeartIcon,
+  MagnifyingGlassPlusIcon,
+  MoonIcon,
   NewspaperIcon,
-  ServerStackIcon,
+  StarIcon,
 } from "@heroicons/react/16/solid";
-import { ArrowLeft, ChartColumn, Check, ChevronDown, CircleDot, Columns2, Camera, ExternalLink, Eye, FileText, FlaskConical, Globe, Heart, Keyboard, MessageSquare, Moon, MousePointer2, Newspaper, PanelRight, PersonStanding, Pointer, RefreshCw, RotateCcw, Scan, SquareCheck, Star, Timer, ToggleRight, ZoomIn } from "lucide-react";
+import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, SquareCheck, Star } from "lucide-react";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
 
@@ -26,6 +28,25 @@ import ShortcutKeys from "@/components/ShortcutKeys";
 import TabButton from "@/components/TabButton";
 import ThemeSwatches, { useRovingGroup } from "@/components/ThemeSwatches";
 import ChangelogSettings from "@/components/settings/ChangelogSettings";
+import {
+  AboutIcon,
+  AgentsIcon,
+  AppearanceIcon,
+  BreaksIcon,
+  ChangelogIcon,
+  ComposerIcon,
+  IntegrationsIcon,
+  IslandIcon,
+  KeyboardIcon,
+  PanelSideIcon,
+  ServersIcon,
+  ShortcutsIcon,
+  SidePanelIcon,
+  SpacesIcon,
+  StandingIcon,
+  TranscriptionIcon,
+  VaultIcon,
+} from "@/components/settings/SettingsIcons";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import { Button } from "@/components/ui/button";
 import {
@@ -265,7 +286,7 @@ export default function SettingsPage({
                 channel={updateChannel}
                 onChange={onUpdateChannelChange}
               />
-              <SettingRow id="changelog" icon={<Newspaper />} label="What's new">
+              <SettingRow id="changelog" icon={<NewspaperIcon />} label="What's new">
                 <Button id="changelog" variant="outline" size="sm" onClick={() => goTo("changelog")}>
                   View changelog
                 </Button>
@@ -317,7 +338,7 @@ function ZoomRow() {
       id={id}
       asGroup
       label="Zoom"
-      icon={<ZoomIn />}
+      icon={<MagnifyingGlassPlusIcon />}
     >
       <span className="flex items-center gap-3 text-ui text-muted-foreground">
         {hints.map(([word, chord]) => (
@@ -401,7 +422,7 @@ function OpenFilesRow() {
   return (
     <SettingRow
       id={id}
-      icon={<FileText />}
+      icon={<DocumentTextIcon />}
       label="Open files with"
       // Only the reason it can't apply; what it does is the label's.
       description={unavailable}
@@ -499,7 +520,7 @@ function ModeRow() {
     <SettingRow
       id={id}
       asGroup
-      icon={<Moon />}
+      icon={<MoonIcon />}
       label="Mode"
       // Hidden where the chord does nothing: a dark-only theme has no light to flip to.
       trailing={
@@ -607,7 +628,7 @@ function BetaUpdatesRow({
   return (
     <SettingRow
       id={id}
-      icon={<FlaskConical />}
+      icon={<BeakerIcon />}
       label="Beta updates"
       description={
         confirming &&
@@ -708,7 +729,7 @@ function UpdatesRow({
   // The same sentence the sidebar row draws, since this page covers it — a
   // reader who pressed the button here would otherwise get no answer at all.
   return (
-    <SettingRow id={id} icon={<RefreshCw />} label="Updates" description={updateFailure(manual) ?? APP_VERSION}>
+    <SettingRow id={id} icon={<ArrowPathIcon />} label="Updates" description={updateFailure(manual) ?? APP_VERSION}>
       {ready && blocked ? (
         <Tooltip>
           <TooltipTrigger asChild>{button}</TooltipTrigger>
@@ -755,7 +776,7 @@ function AnalyticsRow() {
   return (
     <SettingRow
       id={id}
-      icon={<ChartColumn />}
+      icon={<ChartBarIcon />}
       label="Share usage analytics"
       description={setting?.locked && "Turned off by DRAY_NO_ANALYTICS."}
       trailing={
@@ -792,7 +813,7 @@ function AutoHideRow({
   return (
     <SettingRow
       id={id}
-      icon={<PanelRight />}
+      icon={<SidePanelIcon />}
       label={label}
     >
       <Switch id={id} checked={checked} onCheckedChange={onChange} />
@@ -816,7 +837,7 @@ export function BreakRows() {
       <Section>
         <SettingRow
           id={switchId}
-          icon={<PersonStanding />}
+          icon={<StandingIcon />}
           label="Break reminders"
           trailing={
             <Button variant="ghost" size="sm" className="pl-2" onClick={() => setBreakDue(true)}>
@@ -831,7 +852,7 @@ export function BreakRows() {
             onCheckedChange={(on) => setBreakSettings({ ...settings, on })}
           />
         </SettingRow>
-        <SettingRow id={everyId} asGroup icon={<Timer />} label="Remind every">
+        <SettingRow id={everyId} asGroup icon={<ClockIcon />} label="Remind every">
           <SegmentedRadio
             options={BREAK_OPTIONS}
             value={String(settings.minutes)}
@@ -900,7 +921,7 @@ function PanelSideRow({
     <SettingRow
       id={id}
       asGroup
-      icon={<Columns2 />}
+      icon={<PanelSideIcon />}
       label="Panel side"
     >
       <span className="flex items-center gap-3">
@@ -934,7 +955,7 @@ function BrowserRow() {
   return (
     <SettingRow
       id={id}
-      icon={<Globe />}
+      icon={<GlobeAltIcon />}
       label="Browser"
       description={
         error ? (
@@ -1058,8 +1079,8 @@ function IssueTrackerRow({
 function ContactBlock() {
   return (
     <>
-      <LinkRow icon={<IconTile><CircleDot /></IconTile>} title="Open an issue" onOpen={() => void openUrl(ISSUES_URL)} />
-      <LinkRow icon={<IconTile><MessageSquare /></IconTile>} title="Message me" onOpen={() => void openUrl(CONTACT_URL)} />
+      <LinkRow icon={<IconTile><BugAntIcon /></IconTile>} title="Open an issue" onOpen={() => void openUrl(ISSUES_URL)} />
+      <LinkRow icon={<IconTile><ChatBubbleLeftIcon /></IconTile>} title="Message me" onOpen={() => void openUrl(CONTACT_URL)} />
     </>
   );
 }
@@ -1071,8 +1092,8 @@ function ContactBlock() {
 function SupportBlock() {
   return (
     <>
-      <LinkRow icon={<IconTile><Heart /></IconTile>} title="Sponsor" onOpen={() => void openUrl(SPONSOR_URL)} />
-      <LinkRow icon={<IconTile><Star /></IconTile>} title="Star on GitHub" onOpen={() => void openUrl(REPO_URL)} />
+      <LinkRow icon={<IconTile><HeartIcon /></IconTile>} title="Sponsor" onOpen={() => void openUrl(SPONSOR_URL)} />
+      <LinkRow icon={<IconTile><StarIcon /></IconTile>} title="Star on GitHub" onOpen={() => void openUrl(REPO_URL)} />
       {SUPPORTERS.map((s) => (
         <LinkRow
           key={s.name}
@@ -1141,7 +1162,7 @@ function IslandSettings() {
   return (
     <>
       <Section>
-        <SettingRow id={onId} icon={<ToggleRight />} label="Dray Island">
+        <SettingRow id={onId} icon={<IslandIcon />} label="Dray Island">
           <Switch
             id={onId}
             checked={on}
@@ -1153,7 +1174,7 @@ function IslandSettings() {
         </SettingRow>
       </Section>
       <Section>
-        <SettingRow id={keyId} icon={<Keyboard />} label="Shortcut">
+        <SettingRow id={keyId} icon={<KeyboardIcon />} label="Shortcut">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button id={keyId} type="button" size="sm" variant="outline" className="justify-between">
@@ -1185,7 +1206,7 @@ function IslandSettings() {
           <SettingRow
             id={tapId}
             asGroup
-            icon={<Pointer />}
+            icon={<CursorArrowRaysIcon />}
             label="Open with"
           >
             <SegmentedRadio
@@ -1221,7 +1242,7 @@ function IslandSettings() {
         />
         {/* The Linux and Windows island draws no transcript above the draft yet. */}
         {IS_MAC && (
-          <SettingRow id={messagesId} icon={<MessageSquare />} label="Messages">
+          <SettingRow id={messagesId} icon={<ChatBubbleLeftIcon />} label="Messages">
             <Switch
               id={messagesId}
               checked={prefs["island.transcript"] !== "hidden"}
@@ -1378,7 +1399,7 @@ function CaptureKeyRow({
   return (
     <SettingRow
       id={id}
-      icon={<Camera />}
+      icon={<CameraIcon />}
       label="Screenshot key"
       description={
         (refused || taken) && <span className="text-destructive">{refused ?? "Another app already uses this shortcut. Pick another."}</span>
@@ -1459,23 +1480,22 @@ function Section({ title, action, children }: { title?: ReactNode; action?: Reac
 }
 
 /// Set and order live in [settingsTabs.ts](../lib/settingsTabs.ts), so a group
-/// added later is one id there, one entry here and one body. Icons are
-/// Heroicons' filled 16px set, drawn for small sizes, at the sidebar rows' own
-/// 14px. No keyboard in heroicons, so Shortcuts takes the bolt.
-const TAB_LOOKS: Record<SettingsTab, { label: string; Icon: typeof PaintBrushIcon }> = {
-  appearance: { label: "Appearance", Icon: PaintBrushIcon },
-  spaces: { label: "Spaces", Icon: Square3Stack3DIcon },
-  servers: { label: "Servers", Icon: ServerStackIcon },
-  accounts: { label: "Agents", Icon: KeyIcon },
-  secrets: { label: "Vault", Icon: LockClosedIcon },
-  transcription: { label: "Transcription", Icon: MicrophoneIcon },
-  integrations: { label: "Integrations", Icon: PuzzlePieceIcon },
-  shortcuts: { label: "Shortcuts", Icon: BoltIcon },
-  island: { label: "Island", Icon: ComputerDesktopIcon },
-  composer: { label: "Composer", Icon: ChatBubbleBottomCenterTextIcon },
-  breaks: { label: "Breaks", Icon: ClockIcon },
-  changelog: { label: "Changelog", Icon: NewspaperIcon },
-  about: { label: "About", Icon: InformationCircleIcon },
+/// added later is one id there, one entry here and one body. Icons are Paper's
+/// filled set from the Settings frames, at the sidebar rows' own 14px.
+const TAB_LOOKS: Record<SettingsTab, { label: string; Icon: typeof AppearanceIcon }> = {
+  appearance: { label: "Appearance", Icon: AppearanceIcon },
+  spaces: { label: "Spaces", Icon: SpacesIcon },
+  servers: { label: "Servers", Icon: ServersIcon },
+  accounts: { label: "Agents", Icon: AgentsIcon },
+  secrets: { label: "Vault", Icon: VaultIcon },
+  transcription: { label: "Transcription", Icon: TranscriptionIcon },
+  integrations: { label: "Integrations", Icon: IntegrationsIcon },
+  shortcuts: { label: "Shortcuts", Icon: ShortcutsIcon },
+  island: { label: "Island", Icon: IslandIcon },
+  composer: { label: "Composer", Icon: ComposerIcon },
+  breaks: { label: "Breaks", Icon: BreaksIcon },
+  changelog: { label: "Changelog", Icon: ChangelogIcon },
+  about: { label: "About", Icon: AboutIcon },
 };
 
 export type { SettingsTab };
