@@ -2122,15 +2122,22 @@ macro_rules! table {
     };
 }
 
-/// What the Mac's server answers beyond the core: Remote access, which moved
-/// into it from the app, and the restart an update asks for.
-#[cfg(feature = "desktop")]
-async fn dispatch_mac(cmd: &str, args: Value, sink: Sink) -> Answer {
+/// Remote access, on every server: the Mac's, where it moved from the app,
+/// and a `dray-serve`'s, which Settings turns on from another machine as
+/// `dray server tunnel on` does on its own.
+async fn dispatch_remote_access(cmd: &str, args: Value, sink: Sink) -> Answer {
     table! { cmd, args;
         get_remote_access() => ok(crate::remote_access::get_remote_access());
         set_remote_access(on: bool) => crate::remote_access::set_remote_access(sink, on).await;
         remote_access_token() => crate::remote_access::remote_access_token().await;
         remote_access_qr() => crate::remote_access::remote_access_qr().await;
+    }
+}
+
+/// What the Mac's server answers beyond the core: the restart an update asks for.
+#[cfg(feature = "desktop")]
+async fn dispatch_mac(cmd: &str, args: Value, _sink: Sink) -> Answer {
+    table! { cmd, args;
         restart_when_idle() => ok(restart_when_idle().await);
     }
 }
@@ -2142,15 +2149,11 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
     if !dray_proto::REMOTE_MCP && cmd.starts_with("mcp_") {
         return Err(Json::text(format!("unknown command {cmd}")));
     }
+    if matches!(cmd, "get_remote_access" | "set_remote_access" | "remote_access_token" | "remote_access_qr") {
+        return dispatch_remote_access(cmd, args, sink).await;
+    }
     #[cfg(feature = "desktop")]
-    if matches!(
-        cmd,
-        "get_remote_access"
-            | "set_remote_access"
-            | "remote_access_token"
-            | "remote_access_qr"
-            | "restart_when_idle"
-    ) {
+    if cmd == "restart_when_idle" {
         return dispatch_mac(cmd, args, sink).await;
     }
     // The recorder and model live in the app, so a client with no microphone

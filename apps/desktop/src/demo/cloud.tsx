@@ -211,6 +211,7 @@ ports.forEach((port, i) => {
       boat: { phase: "running", stopsAt: null, warning: false, note: null },
       cloud: true,
       via: null,
+      kind: "cloud",
     },
     conn: connect(
       `ws://127.0.0.1:${port}`,
