@@ -1,21 +1,4 @@
 import { Fragment, useCallback, useEffect, useId, useState, type ReactNode } from "react";
-import {
-  ArrowPathIcon,
-  BeakerIcon,
-  BugAntIcon,
-  CameraIcon,
-  ChartBarIcon,
-  ChatBubbleLeftIcon,
-  ClockIcon,
-  CursorArrowRaysIcon,
-  DocumentTextIcon,
-  GlobeAltIcon,
-  HeartIcon,
-  MagnifyingGlassPlusIcon,
-  MoonIcon,
-  NewspaperIcon,
-  StarIcon,
-} from "@heroicons/react/16/solid";
 import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, SquareCheck, Star } from "lucide-react";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -29,24 +12,36 @@ import TabButton from "@/components/TabButton";
 import ThemeSwatches, { useRovingGroup } from "@/components/ThemeSwatches";
 import ChangelogSettings from "@/components/settings/ChangelogSettings";
 import {
-  AboutIcon,
   AgentsIcon,
-  AppearanceIcon,
-  BreaksIcon,
+  BoltIcon,
+  CameraIcon,
   ChangelogIcon,
-  ComposerIcon,
+  ChartIcon,
+  ChatIcon,
+  ClockIcon,
+  DocumentIcon,
+  FlaskIcon,
+  GlobeIcon,
+  HeartIcon,
+  InfoIcon,
   IntegrationsIcon,
-  IslandIcon,
+  IssueIcon,
   KeyboardIcon,
+  MicrophoneIcon,
+  MoonIcon,
+  PaletteIcon,
   PanelSideIcon,
+  PointerIcon,
+  RefreshIcon,
   ServersIcon,
-  ShortcutsIcon,
   SidePanelIcon,
   SpacesIcon,
   StandingIcon,
-  TranscriptionIcon,
+  StarIcon,
+  ToggleIcon,
   VaultIcon,
-} from "@/components/settings/SettingsIcons";
+  ZoomIcon,
+} from "@/components/DrayIcons";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import { Button } from "@/components/ui/button";
 import {
@@ -286,7 +281,7 @@ export default function SettingsPage({
                 channel={updateChannel}
                 onChange={onUpdateChannelChange}
               />
-              <SettingRow id="changelog" icon={<NewspaperIcon />} label="What's new">
+              <SettingRow id="changelog" icon={<ChangelogIcon />} label="What's new">
                 <Button id="changelog" variant="outline" size="sm" onClick={() => goTo("changelog")}>
                   View changelog
                 </Button>
@@ -338,7 +333,7 @@ function ZoomRow() {
       id={id}
       asGroup
       label="Zoom"
-      icon={<MagnifyingGlassPlusIcon />}
+      icon={<ZoomIcon />}
     >
       <span className="flex items-center gap-3 text-ui text-muted-foreground">
         {hints.map(([word, chord]) => (
@@ -422,7 +417,7 @@ function OpenFilesRow() {
   return (
     <SettingRow
       id={id}
-      icon={<DocumentTextIcon />}
+      icon={<DocumentIcon />}
       label="Open files with"
       // Only the reason it can't apply; what it does is the label's.
       description={unavailable}
@@ -628,7 +623,7 @@ function BetaUpdatesRow({
   return (
     <SettingRow
       id={id}
-      icon={<BeakerIcon />}
+      icon={<FlaskIcon />}
       label="Beta updates"
       description={
         confirming &&
@@ -729,7 +724,7 @@ function UpdatesRow({
   // The same sentence the sidebar row draws, since this page covers it — a
   // reader who pressed the button here would otherwise get no answer at all.
   return (
-    <SettingRow id={id} icon={<ArrowPathIcon />} label="Updates" description={updateFailure(manual) ?? APP_VERSION}>
+    <SettingRow id={id} icon={<RefreshIcon />} label="Updates" description={updateFailure(manual) ?? APP_VERSION}>
       {ready && blocked ? (
         <Tooltip>
           <TooltipTrigger asChild>{button}</TooltipTrigger>
@@ -776,7 +771,7 @@ function AnalyticsRow() {
   return (
     <SettingRow
       id={id}
-      icon={<ChartBarIcon />}
+      icon={<ChartIcon />}
       label="Share usage analytics"
       description={setting?.locked && "Turned off by DRAY_NO_ANALYTICS."}
       trailing={
@@ -955,7 +950,7 @@ function BrowserRow() {
   return (
     <SettingRow
       id={id}
-      icon={<GlobeAltIcon />}
+      icon={<GlobeIcon />}
       label="Browser"
       description={
         error ? (
@@ -1079,8 +1074,8 @@ function IssueTrackerRow({
 function ContactBlock() {
   return (
     <>
-      <LinkRow icon={<IconTile><BugAntIcon /></IconTile>} title="Open an issue" onOpen={() => void openUrl(ISSUES_URL)} />
-      <LinkRow icon={<IconTile><ChatBubbleLeftIcon /></IconTile>} title="Message me" onOpen={() => void openUrl(CONTACT_URL)} />
+      <LinkRow icon={<IconTile><IssueIcon /></IconTile>} title="Open an issue" onOpen={() => void openUrl(ISSUES_URL)} />
+      <LinkRow icon={<IconTile><ChatIcon /></IconTile>} title="Message me" onOpen={() => void openUrl(CONTACT_URL)} />
     </>
   );
 }
@@ -1162,7 +1157,7 @@ function IslandSettings() {
   return (
     <>
       <Section>
-        <SettingRow id={onId} icon={<IslandIcon />} label="Dray Island">
+        <SettingRow id={onId} icon={<ToggleIcon />} label="Dray Island">
           <Switch
             id={onId}
             checked={on}
@@ -1206,7 +1201,7 @@ function IslandSettings() {
           <SettingRow
             id={tapId}
             asGroup
-            icon={<CursorArrowRaysIcon />}
+            icon={<PointerIcon />}
             label="Open with"
           >
             <SegmentedRadio
@@ -1242,7 +1237,7 @@ function IslandSettings() {
         />
         {/* The Linux and Windows island draws no transcript above the draft yet. */}
         {IS_MAC && (
-          <SettingRow id={messagesId} icon={<ChatBubbleLeftIcon />} label="Messages">
+          <SettingRow id={messagesId} icon={<ChatIcon />} label="Messages">
             <Switch
               id={messagesId}
               checked={prefs["island.transcript"] !== "hidden"}
@@ -1480,22 +1475,22 @@ function Section({ title, action, children }: { title?: ReactNode; action?: Reac
 }
 
 /// Set and order live in [settingsTabs.ts](../lib/settingsTabs.ts), so a group
-/// added later is one id there, one entry here and one body. Icons are Paper's
-/// filled set from the Settings frames, at the sidebar rows' own 14px.
-const TAB_LOOKS: Record<SettingsTab, { label: string; Icon: typeof AppearanceIcon }> = {
-  appearance: { label: "Appearance", Icon: AppearanceIcon },
+/// added later is one id there, one entry here and one body. Icons are Dray's
+/// own set from Paper ([DrayIcons](./DrayIcons.tsx)), at the rows' own 14px.
+const TAB_LOOKS: Record<SettingsTab, { label: string; Icon: typeof PaletteIcon }> = {
+  appearance: { label: "Appearance", Icon: PaletteIcon },
   spaces: { label: "Spaces", Icon: SpacesIcon },
   servers: { label: "Servers", Icon: ServersIcon },
   accounts: { label: "Agents", Icon: AgentsIcon },
   secrets: { label: "Vault", Icon: VaultIcon },
-  transcription: { label: "Transcription", Icon: TranscriptionIcon },
+  transcription: { label: "Transcription", Icon: MicrophoneIcon },
   integrations: { label: "Integrations", Icon: IntegrationsIcon },
-  shortcuts: { label: "Shortcuts", Icon: ShortcutsIcon },
-  island: { label: "Island", Icon: IslandIcon },
-  composer: { label: "Composer", Icon: ComposerIcon },
-  breaks: { label: "Breaks", Icon: BreaksIcon },
+  shortcuts: { label: "Shortcuts", Icon: BoltIcon },
+  island: { label: "Island", Icon: ToggleIcon },
+  composer: { label: "Composer", Icon: ChatIcon },
+  breaks: { label: "Breaks", Icon: ClockIcon },
   changelog: { label: "Changelog", Icon: ChangelogIcon },
-  about: { label: "About", Icon: AboutIcon },
+  about: { label: "About", Icon: InfoIcon },
 };
 
 export type { SettingsTab };

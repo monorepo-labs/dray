@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { FolderIcon } from "@heroicons/react/16/solid";
 import { ChevronDown, GripVertical, Layers2, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { Grip, useRowReorder } from "@/components/settings/rowReorder";
 import { CardRow, IconTile, Note, Notes, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
-import { SpacesIcon } from "@/components/settings/SettingsIcons";
+import { FolderIcon, SpacesIcon } from "@/components/DrayIcons";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,

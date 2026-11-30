@@ -16,7 +16,7 @@ import {
   SquareTerminal,
   ToggleRight,
 } from "lucide-react";
-import { ArrowDownTrayIcon, KeyIcon, UserIcon } from "@heroicons/react/16/solid";
+import { DownloadIcon, KeyIcon, UserIcon } from "@/components/DrayIcons";
 
 import AgentIcon from "@/components/AgentIcon";
 import GitHubIcon from "@/components/GitHubIcon";
@@ -550,7 +550,7 @@ function MissingAgent({ agent, server }: { agent: AgentAccounts; server: ServerI
   return (
     <div className="flex min-h-12 items-center gap-3 p-2">
       <IconTile dim>
-        <ArrowDownTrayIcon />
+        <DownloadIcon />
       </IconTile>
       <p className="min-w-0 flex-1 truncate text-ui font-medium text-muted-foreground">
         {/* The plain absence in two words; any other reason (a CLI too old
@@ -729,7 +729,7 @@ export default function AccountsSettings({
 
       {!signingIn && !only && (
         <SettingsCard>
-          <SettingRow id="auto-update-agents" icon={<ArrowDownTrayIcon />} label="Update agents automatically">
+          <SettingRow id="auto-update-agents" icon={<DownloadIcon />} label="Update agents automatically">
             <Switch
               id="auto-update-agents"
               checked={autoUpdate}
@@ -906,7 +906,7 @@ export default function AccountsSettings({
           ) : github.account === false ? (
             <div className="flex min-h-12 items-center gap-3 p-2">
               <IconTile dim>
-                <ArrowDownTrayIcon />
+                <DownloadIcon />
               </IconTile>
               <p className="min-w-0 flex-1 truncate text-ui text-muted-foreground">
                 {server === LOCAL ? "The GitHub CLI is not installed." : "The GitHub CLI is not installed on this server."}

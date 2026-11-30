@@ -1,84 +1,23 @@
 import type { SVGProps } from "react";
 
+import { BoatIcon, CloudIcon, LinuxIcon, MacIcon, ServersIcon, WindowsIcon } from "@/components/DrayIcons";
 import type { ServerKind } from "@/types/events";
 
-type Glyph = (props: SVGProps<SVGSVGElement>) => React.JSX.Element;
+export { LaptopIcon } from "@/components/DrayIcons";
 
-const svg = (body: React.ReactNode): Glyph =>
-  function Icon(props) {
-    return (
-      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden {...props}>
-        {body}
-      </svg>
-    );
-  };
-
-/// The machine this app runs on.
-export const LaptopIcon = svg(
-  <>
-    <rect x="4" y="4" width="16" height="11" rx="2" />
-    <path d="M1.5 18h21l-1 2h-19z" />
-  </>,
-);
-
-/// Another Mac: a Mac mini seen from the front.
-const MacIcon = svg(
-  <>
-    <rect x="2" y="8" width="20" height="9" rx="3" />
-    <circle cx="6" cy="12.5" r="1" className="fill-[var(--server-tile)]" />
-    <rect x="6" y="18.5" width="12" height="1.5" rx="0.75" />
-  </>,
-);
-
-const LinuxIcon = svg(
-  <>
-    <path d="M12 2c2.2 0 3.6 2 3.6 4.6 0 1.6.5 2.6 1.6 4 1.4 1.8 2.8 3.6 2.8 6.2 0 1.6-.8 2.6-2 2.6-.9 0-1.4-.6-2.2-.6H8.2c-.8 0-1.3.6-2.2.6-1.2 0-2-1-2-2.6 0-2.6 1.4-4.4 2.8-6.2 1.1-1.4 1.6-2.4 1.6-4C8.4 4 9.8 2 12 2z" />
-    <circle cx="10.4" cy="7" r="0.9" className="fill-[var(--server-tile)]" />
-    <circle cx="13.6" cy="7" r="0.9" className="fill-[var(--server-tile)]" />
-  </>,
-);
-
-const WindowsIcon = svg(
-  <>
-    <rect x="3" y="3" width="8.5" height="8.5" rx="1" />
-    <rect x="12.5" y="3" width="8.5" height="8.5" rx="1" />
-    <rect x="3" y="12.5" width="8.5" height="8.5" rx="1" />
-    <rect x="12.5" y="12.5" width="8.5" height="8.5" rx="1" />
-  </>,
-);
-
-const BoatIcon = svg(
-  <>
-    <path d="M11 2v13H4z" />
-    <path d="M13 4l7 11h-7z" />
-    <path d="M2 17h20l-2.5 4.5h-15z" />
-  </>,
-);
-
-const CloudIcon = svg(<path d="M7 19a5 5 0 0 1-.6-9.96A6.5 6.5 0 0 1 19 9.5a4.75 4.75 0 0 1-.5 9.5z" />);
-
-/// A machine that never said what it runs: two units in a rack.
-const ServerIcon = svg(
-  <>
-    <rect x="2" y="3" width="20" height="8" rx="2.5" />
-    <rect x="2" y="13" width="20" height="8" rx="2.5" />
-    <circle cx="6.5" cy="7" r="1.3" className="fill-[var(--server-tile)]" />
-    <circle cx="6.5" cy="17" r="1.3" className="fill-[var(--server-tile)]" />
-  </>,
-);
-
-const BY_KIND: Record<ServerKind, Glyph> = {
+const BY_KIND: Record<ServerKind, typeof ServersIcon> = {
   mac: MacIcon,
   linux: LinuxIcon,
   windows: WindowsIcon,
   boat: BoatIcon,
   cloud: CloudIcon,
-  server: ServerIcon,
+  // A machine that never said what it runs: two units in a rack.
+  server: ServersIcon,
 };
 
 /// A server's type icon: its kind's, or the rack for one never seen.
 export function KindIcon({ kind, ...props }: SVGProps<SVGSVGElement> & { kind: ServerKind | undefined }) {
-  const Icon = BY_KIND[kind ?? "server"] ?? ServerIcon;
+  const Icon = BY_KIND[kind ?? "server"] ?? ServersIcon;
   return <Icon {...props} />;
 }
 

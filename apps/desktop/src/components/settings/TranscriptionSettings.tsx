@@ -1,13 +1,12 @@
 import { useState, type ReactNode } from "react";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { CheckIcon, MicrophoneIcon, SpeakerXMarkIcon } from "@heroicons/react/16/solid";
 import { Check, ChevronDown, Crosshair, Download, ExternalLink, Laptop, Server, ShieldCheck, Trash2, VolumeX, X, Zap } from "lucide-react";
 
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { CardRow, IconTile, Note, Notes, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
-import { WaveformIcon } from "@/components/settings/SettingsIcons";
+import { CheckIcon, MicrophoneIcon, MuteIcon, WaveformIcon } from "@/components/DrayIcons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -522,7 +521,7 @@ export default function TranscriptionSettings({ t }: { t: TranscriptionSettingsS
             </DropdownMenu>
           </CardRow>
           <CardRow
-            icon={<IconTile><SpeakerXMarkIcon /></IconTile>}
+            icon={<IconTile><MuteIcon /></IconTile>}
             title={<label htmlFor="transcription-mute">Mute while recording</label>}
           >
             <Switch

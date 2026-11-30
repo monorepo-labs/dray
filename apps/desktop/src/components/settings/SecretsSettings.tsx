@@ -1,4 +1,4 @@
-import { KeyIcon } from "@heroicons/react/16/solid";
+import { KeyIcon } from "@/components/DrayIcons";
 import { Bot, ChevronDown, EyeOff, MoreHorizontal, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
