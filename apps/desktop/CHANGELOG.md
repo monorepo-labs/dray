@@ -34,6 +34,14 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.37.1 · 2026-12-01
+
+### Improved
+
+- Settings uses Dray's own filled icons, in its sidebar and on each row.
+- A bot's Library rows no longer show a date, leaving the title and the
+  pin mark.
+
 ## 0.37.0 · 2026-11-30 · notify
 
 ### New
