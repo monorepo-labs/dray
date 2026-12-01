@@ -137,7 +137,7 @@ const GROUPS: { title: string; entries: FaqEntry[] }[] = [
       },
       {
         q: "What do I need to run it?",
-        a: "A Mac on macOS 11 or later, or Linux on x64 or arm64 (in beta), and at least one of the supported agents installed and signed in.",
+        a: "A Mac on macOS 11 or later, a Windows 10 or 11 PC on x64 (in beta), or Linux on x64 or arm64 (in beta), with at least one of the supported agents installed and signed in. The iPhone app (iOS 17 or later) and the Android app (in beta) connect to one of those computers, where your agents run.",
       },
     ],
   },

@@ -26,7 +26,7 @@
 ## Links
 
 - [Download for Mac](https://downloads.drayhq.com/Dray_universal.dmg)
-- [All downloads](https://www.drayhq.com/download): Mac, Linux (beta: .deb and AppImage, x64 and arm64) and the server.
+- [All downloads](https://www.drayhq.com/download): Mac, Windows (beta: x64, Windows 10 and 11), Linux (beta: .deb and AppImage, x64 and arm64), iPhone, Android (beta) and the server.
 - [iPhone app on the App Store](https://apps.apple.com/app/id6824145317)
 - [Install on a server](https://www.drayhq.com/install.sh): `curl -fsSL https://www.drayhq.com/install.sh | sh`
 - [GitHub](https://github.com/monorepo-labs/dray)
