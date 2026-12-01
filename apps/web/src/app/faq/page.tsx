@@ -129,7 +129,7 @@ const GROUPS: { title: string; entries: FaqEntry[] }[] = [
     entries: [
       {
         q: "What is Dray?",
-        a: "Dray is a Mac app for coding agents. Talk to one bot that runs many tasks for you, or drive sessions yourself, on your Mac or on your other machines.",
+        a: "Dray is a free, open-source agentic development environment (ADE) for coding agents, on Mac, Windows, Linux, iPhone and Android. Make bots that run many tasks for you, or drive sessions yourself, on your computer or on your other machines.",
       },
       {
         q: "Is Dray free?",
