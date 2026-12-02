@@ -236,7 +236,11 @@ function AutoMergeHint({ bot }: { bot: Bot }) {
     <div className="-mt-2 flex w-full max-w-lg items-center gap-2 self-start px-1 text-ui text-muted-foreground">
       <Switch id={id} checked={on} onCheckedChange={toggle} />
       <label htmlFor={id} className={cn("min-w-0 flex-1 cursor-pointer truncate", error && "text-destructive")} title={error ?? undefined}>
-        {error ? "Couldn't change Auto merge" : "Enable Auto merge and react 👍 to approve tasks faster"}
+        {error
+          ? "Couldn't change Auto merge"
+          : on
+            ? "On. 👍 finished work and your bot takes it from there"
+            : "Let your bot merge work you've approved"}
       </label>
       {!here && (
         <Button

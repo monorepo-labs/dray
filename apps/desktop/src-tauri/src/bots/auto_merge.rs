@@ -11,8 +11,13 @@ use serde_json::{Map, Value};
 
 use crate::{session::Harness, sink::Sink, store::write_atomic, Fail};
 
-/// Claude Code's allow rule for the merge command, whatever its flags.
+/// Claude Code's allow rule for the merge command, whatever its flags, so
+/// `gh pr merge --auto` too, which waits on required reviews and checks.
 pub const RULE: &str = "Bash(gh pr merge:*)";
+/// Written beside [`RULE`]: `--admin` merges past required reviews, which
+/// Auto merge never grants. Measured: the allow alone lets it run, and this
+/// stops it wherever the flag sits.
+pub const DENY: &str = "Bash(gh pr merge *--admin*)";
 /// Claude Code's local project settings in the bot folder. Not the shared
 /// `settings.json`: measured on 2.x under `-p`, an allow rule there is ignored
 /// and the call still asks, where the same rule here lets it run.
@@ -60,20 +65,18 @@ fn allows(settings: &Map<String, Value>) -> bool {
         .is_some_and(|allow| allow.iter().any(|r| r.as_str() == Some(RULE)))
 }
 
-/// Adds or removes [`RULE`], leaving every other setting as it was.
+/// Adds or removes [`RULE`] and [`DENY`], leaving every other setting as it was.
 pub async fn write(dir: &Path, on: bool) -> Result<()> {
     let mut settings = read(dir).await?;
-    if allows(&settings) == on {
-        return Ok(());
-    }
     let permissions = settings.entry("permissions").or_insert_with(|| Value::Object(Map::new()));
     let permissions = permissions.as_object_mut().context("`permissions` in the bot's Claude settings is not an object")?;
-    let allow = permissions.entry("allow").or_insert_with(|| Value::Array(vec![]));
-    let allow = allow.as_array_mut().context("`permissions.allow` in the bot's Claude settings is not a list")?;
-    if on {
-        allow.push(Value::String(RULE.into()));
-    } else {
-        allow.retain(|r| r.as_str() != Some(RULE));
+    for (list, rule) in [("allow", RULE), ("deny", DENY)] {
+        let rules = permissions.entry(list).or_insert_with(|| Value::Array(vec![]));
+        let rules = rules.as_array_mut().with_context(|| format!("`permissions.{list}` in the bot's Claude settings is not a list"))?;
+        rules.retain(|r| r.as_str() != Some(rule));
+        if on {
+            rules.push(Value::String(rule.into()));
+        }
     }
     tokio::fs::create_dir_all(dir.join(".claude")).await?;
     write_atomic(&dir.join(SETTINGS), format!("{}\n", serde_json::to_string_pretty(&settings)?)).await
@@ -137,6 +140,7 @@ mod tests {
         write(&dir, true).await.unwrap();
         let on: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(SETTINGS)).unwrap()).unwrap();
         assert_eq!(on["permissions"]["allow"], serde_json::json!(["Bash(ls:*)", RULE]), "added once");
+        assert_eq!(on["permissions"]["deny"], serde_json::json!(["WebFetch", DENY]), "with --admin refused");
         write(&dir, false).await.unwrap();
         let off: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(SETTINGS)).unwrap()).unwrap();
         assert_eq!(off["permissions"]["allow"], serde_json::json!(["Bash(ls:*)"]));

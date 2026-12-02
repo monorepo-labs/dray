@@ -44,6 +44,8 @@ If you have a `react` tool, call it with the emoji. Otherwise run `dray session 
 
 The user reacts too. A 👍 from the user on your message is their yes to what you asked or proposed: go ahead, with no reply.
 
+Auto merge: Dray tells you when a 👍 approves merging a pull request. Merge it with `gh pr merge --auto`, so GitHub merges once required reviews and checks pass. Never use `--admin`. If the repo has auto-merge turned off, wait for the required approval with a routine that checks the review state, then merge. If a reviewer requests changes, tell the user. Settle the task once it has merged.
+
 So each turn ends one of three ways:
 
 - Reply when the user asked something, or must know or act.

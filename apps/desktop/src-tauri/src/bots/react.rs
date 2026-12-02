@@ -122,7 +122,7 @@ pub fn user_reaction_prompt(emoji: &str, reacted: &str, merges: bool) -> String 
         None => flat,
     };
     let merge = if merges {
-        "\n\nAuto merge is on: if that message is about a pull request ready to merge, this is the user's approval to merge it. Merge it yourself with `gh pr merge`, then settle its task."
+        "\n\nAuto merge is on: if that message is about a task's finished pull request, this is the user's approval to merge it. Merge it yourself as your Auto merge instructions say."
     } else {
         ""
     };
@@ -205,7 +205,7 @@ mod tests {
         let told = user_reaction_prompt("👍", "Fixed the\n\nbug  in `parse`.", false);
         assert!(told.starts_with("The user reacted 👍 (like) to your message:"));
         assert!(told.contains("> Fixed the bug in `parse`.\n"));
-        assert!(!told.contains("gh pr merge"));
+        assert!(!told.contains("Auto merge"));
 
         let long = "ä".repeat(QUOTE_CAP + 50);
         let told = user_reaction_prompt("❤️", &long, false);
@@ -215,6 +215,6 @@ mod tests {
     #[test]
     fn a_thumbs_up_under_auto_merge_approves_the_merge() {
         let told = user_reaction_prompt("👍", "#12 is ready to merge.", true);
-        assert!(told.contains("Auto merge is on") && told.contains("`gh pr merge`"));
+        assert!(told.contains("Auto merge is on") && told.contains("Auto merge instructions"));
     }
 }
