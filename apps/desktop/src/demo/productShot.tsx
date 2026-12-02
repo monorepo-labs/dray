@@ -143,12 +143,8 @@ const DUE_DATES = 15;
 const PRICING = 16;
 const AUDIT = 17;
 const PORTAL = 18;
-/// The chart task again, in the second Auto merge story, on an id whose face
-/// is not CHART's amber triangle, which reads as a warning there.
-const REVENUE = 25;
 
 const TITLES: Record<number, string> = {
-  [REVENUE]: "Dashboard: monthly revenue chart",
   [WEBHOOKS]: "Retry failed payments via Stripe webhooks",
   [CSV]: "Export invoices as CSV",
   [INVITES]: "Team invites by email",
@@ -169,7 +165,7 @@ const index: SessionIndexItem[] = SECOND ? [
   botChat(MARKETER, MARKETER_CHAT, { modified: ago(1), status: "in_progress" }),
   botChat(CEO, CEO_CHAT, { modified: ago(26), status: "completed" }),
   task(INVITES, TITLES[INVITES], { created: ago(95), modified: ago(1), status: "in_progress" }),
-  task(REVENUE, TITLES[REVENUE], { created: ago(95), modified: ago(1), status: "in_progress" }),
+  task(WEBHOOKS, TITLES[WEBHOOKS], { created: ago(95), modified: ago(1), status: "in_progress" }),
   task(DUE_DATES, TITLES[DUE_DATES], { created: ago(205), modified: ago(150) }),
 ] : AUTOMERGE ? [
   botChat(BOT, CHAT, { modified: ago(20) }),
@@ -313,7 +309,7 @@ function autoMergeHistory() {
 }
 
 /// The second story's chat as it opens: the due dates fix landed, and the
-/// invites and revenue chart tasks running.
+/// invites and webhooks tasks running.
 function secondHistory() {
   const log = (payload: object, min: number) => event(CHAT, payload, ago(min));
 
@@ -326,14 +322,14 @@ function secondHistory() {
   log(say("Due dates were stored at local midnight and read back in UTC. They're dates now, with a test per time zone."), 165);
   log(done(), 165);
 
-  log(user("Merged. Next: team invites by email, and a monthly revenue chart on the dashboard."), 95);
+  log(user("Merged. Next: team invites by email, and retry failed card payments off Stripe's webhooks."), 95);
   subagent(95, "Explore", "Map how workspace members are stored", { min: 91 });
-  subagent(95, "Explore", "Find what the dashboard reads revenue from", { min: 92 });
-  for (const n of [INVITES, REVENUE]) for (const p of startTask(n)) log(p, 95);
+  subagent(95, "Explore", "Map how invoices are created and paid", { min: 92 });
+  for (const n of [INVITES, WEBHOOKS]) for (const p of startTask(n)) log(p, 95);
   shell(95, "Bash", "vercel logs pennant-staging --follow", "Follow the staging logs");
   log(say("Both running. Auto merge is on, so once you approve the work I'll land each PR when review passes."), 95);
   log(done(), 95);
-  rebasing = subagent(6, "general-purpose", "Keep the invites and chart branches rebased on main", {
+  rebasing = subagent(6, "general-purpose", "Keep the invites and webhooks branches rebased on main", {
     status: "Rebasing worktree-task-13 on main",
     tool: "Bash",
   });
@@ -961,8 +957,9 @@ function endRun(run: Run | undefined) {
 const watching = new Map<number, Run>();
 
 const INVITES_PR = 215;
-const CHART_PR = 216;
-const PR_OF: Record<number, number> = { [INVITES]: INVITES_PR, [REVENUE]: CHART_PR };
+/// Story 2's webhooks PR: #214, as its proof screenshot shows it.
+const WEBHOOKS_NUMBER = 214;
+const PR_OF: Record<number, number> = { [INVITES]: INVITES_PR, [WEBHOOKS]: WEBHOOKS_NUMBER };
 
 /// A PR mark changed on GitHub: the task's agent says so, and the app re-reads.
 function prMoved(n: number, more: Partial<PrMark>) {
@@ -979,8 +976,9 @@ const MERGED: Partial<PrMark> = { state: "MERGED", mergeable: null, mergeStateSt
 
 const INVITES_DONE = "Team invites are done and tested. Invites go out by email, and links last 7 days.";
 const INVITES_PROOF = `${MEDIA}/bot-view.png`;
-const CHART_DONE = "The revenue chart is on the dashboard: twelve months of paid invoices, with each month's total on hover.";
-const CHART_PROOF = `${MEDIA}/task-view.png`;
+const WEBHOOKS_DONE =
+  "Failed payments now retry on day 3 and day 7, and the customer gets an email to update their card. Tested end to end with Stripe test clocks.";
+const WEBHOOKS_PROOF = `${MEDIA}/task-view.png`;
 
 /// A task's last turn: it reports done with its screenshot, and the bot passes
 /// both on, the screenshot drawn in its reply.
@@ -1248,16 +1246,16 @@ const secondSteps: (() => Promise<void>)[] = [
     await beat(1500);
   },
 
-  // 5. The chart task is done, with its own screenshot.
-  () => doneWithProof(REVENUE, CHART_DONE, CHART_PROOF, "The webhooks task with its PR"),
+  // 5. The webhooks task is done, with its own screenshot.
+  () => doneWithProof(WEBHOOKS, WEBHOOKS_DONE, WEBHOOKS_PROOF, "The webhooks task with its PR"),
 
   // 6. And its 👍.
-  () => like(CHART_DONE),
+  () => like(WEBHOOKS_DONE),
 
-  // 7. While the chart task opens its PR, the first one passes review and
-  //    lands; then the chart's PR is up, in review.
+  // 7. While the webhooks task opens its PR, the first one passes review and
+  //    lands; then the webhooks PR is up, in review.
   async () => {
-    await approve(REVENUE, IN_REVIEW, "review passes", async () => {
+    await approve(WEBHOOKS, IN_REVIEW, "review passes", async () => {
       endRun(checking);
       await beat(600);
       await lands(INVITES, "Team invites are merged.");
@@ -1266,9 +1264,9 @@ const secondSteps: (() => Promise<void>)[] = [
     await beat(3200);
   },
 
-  // 8. Soon after, the chart's PR lands too, and the rebasing subagent is done.
+  // 8. Soon after, the webhooks PR lands too, and the rebasing subagent is done.
   async () => {
-    await lands(REVENUE, "The revenue chart is merged.");
+    await lands(WEBHOOKS, "Payment retries are merged.");
     await beat(1200);
     endRun(rebasing);
   },
