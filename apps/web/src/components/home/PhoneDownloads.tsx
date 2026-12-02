@@ -25,35 +25,42 @@ function phone(): Phone {
   return "other";
 }
 
-/// The hero's buttons on a phone: the app for this phone's OS, both where it
-/// can't tell, and a line pointing at the desktop apps. Renders both until it
-/// has read the user agent, so the server's HTML never guesses wrong.
-export function PhoneDownloads({ className = "" }: { className?: string }) {
+/// This phone's own store button: the App Store on an iPhone, the Android
+/// beta on Android, both where it can't tell. Renders both until it has read
+/// the user agent, so the server's HTML never guesses wrong.
+export function StoreButtons({ from, className = "" }: { from: "hero" | "cta"; className?: string }) {
   const [os, setOs] = useState<Phone>("other");
   useEffect(() => setOs(phone()), []);
 
   return (
+    <div className={`flex flex-col gap-3 ${className}`}>
+      {os !== "android" && (
+        <a
+          href={APP_STORE}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={() => posthog.capture("app_store_click", { from }, { transport: "sendBeacon" })}
+          className={`${FILLED} w-full justify-center`}
+        >
+          <AppleGlyph className="-mt-0.5 size-4" />
+          Download for iPhone
+        </a>
+      )}
+      {os !== "ios" && (
+        <a href="/download#android" className={`${os === "android" ? FILLED : OUTLINE} w-full justify-center`}>
+          <AndroidGlyph className="size-4" />
+          Get the Android beta
+        </a>
+      )}
+    </div>
+  );
+}
+
+/// The hero's buttons on a phone, and a line pointing at the desktop apps.
+export function PhoneDownloads({ className = "" }: { className?: string }) {
+  return (
     <div className={className}>
-      <div className="mt-8 flex flex-col gap-3">
-        {os !== "android" && (
-          <a
-            href={APP_STORE}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => posthog.capture("app_store_click", { from: "hero" }, { transport: "sendBeacon" })}
-            className={`${FILLED} w-full justify-center`}
-          >
-            <AppleGlyph className="-mt-0.5 size-4" />
-            Download for iPhone
-          </a>
-        )}
-        {os !== "ios" && (
-          <a href="/download#android" className={`${os === "android" ? FILLED : OUTLINE} w-full justify-center`}>
-            <AndroidGlyph className="size-4" />
-            Get the Android beta
-          </a>
-        )}
-      </div>
+      <StoreButtons from="hero" className="mt-8" />
       <p className="mt-4 text-[14px] leading-5 tracking-[-0.01em] text-white/50 light:text-black/50">
         Also on Mac, Windows and Linux.{" "}
         <a href="/download" className={LINK}>
