@@ -1,6 +1,6 @@
 import { stripSenderPrefix } from "@/lib/relay";
 import { drawsFailure, drawsSecretAnswer } from "@/lib/transcript";
-import type { AgentEvent, AgentEventPayload, Harness, LearnedFile } from "@/types/events";
+import type { AgentEvent, Harness, LearnedFile } from "@/types/events";
 import type { JsonValue } from "@/types/serde_json/JsonValue";
 
 /// One row of a bot's chat. A bot is talked to like a person, so its chat draws
@@ -486,32 +486,6 @@ export function taskContext(items: readonly BotItem[], sessionId: string): Set<s
   }
   return keys;
 }
-
-/// The bot's message saying a task's work is ready for the reader's approval,
-/// the one a 👍 is meant for: its last reply to the final report of the task
-/// whose merge card is newest, while that PR is open (`open`, `undefined` while
-/// not yet read). The card is the signal: Dray posts it only once GitHub says
-/// the PR can merge. `null` where the bot let that report pass in silence.
-export function approvalReply(
-  items: readonly BotItem[],
-  open: (card: MergeCard, chatId: string) => boolean | undefined,
-): string | null {
-  let card: { payload: MergeCard; chatId: string } | null = null;
-  for (let i = items.length - 1; i >= 0 && !card; i--) {
-    const item = items[i];
-    if (item.kind === "card" && item.event.payload.type === "merge_card") {
-      card = { payload: item.event.payload, chatId: item.event.sessionId };
-    }
-  }
-  if (!card || open(card.payload, card.chatId) !== true) return null;
-  const context = taskContext(items, card.payload.taskId);
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (items[i].kind === "assistant" && context.has(itemKey(items[i]))) return itemKey(items[i]);
-  }
-  return null;
-}
-
-type MergeCard = Extract<AgentEventPayload, { type: "merge_card" }>;
 
 /// An item's React key, as the chat draws it.
 export const itemKey = (item: BotItem): string => ("key" in item ? item.key : item.event.id);

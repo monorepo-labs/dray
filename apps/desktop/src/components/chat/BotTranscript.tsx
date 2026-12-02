@@ -1,23 +1,18 @@
 import { Undo2 } from "lucide-react";
-import { memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import AssistantMessage from "@/components/chat/AssistantMessage";
-import AutoMergeHint from "@/components/chat/AutoMergeHint";
 import DiffView from "@/components/chat/DiffView";
 import EventRow from "@/components/chat/EventRow";
-import { MergeCardHostContext } from "@/components/chat/MergeCard";
 import { PartyChip, type Party } from "@/components/chat/PartyChip";
 import { Reactable } from "@/components/chat/Reactions";
 import { Button } from "@/components/ui/button";
 import UserMessage from "@/components/chat/UserMessage";
 import { OrbLine } from "@/components/chat/WorkingIndicator";
-import { useChatSession } from "@/hooks/useChatSession";
 import { useStreamingBlock, useStreamingKind } from "@/hooks/useStreamingBlock";
 import { seededAvatar } from "@/lib/botAvatar";
-import { botAt, botNamed, useBots } from "@/lib/bots";
-import { cardRepo } from "@/lib/mergeCard";
+import { botNamed, useBots } from "@/lib/bots";
 import {
-  approvalReply,
   botRows,
   chatItems,
   chatTime,
@@ -106,19 +101,6 @@ export default function BotTranscript({
   const streaming = useStreamingKind(sessionId);
   const review = useMemo(() => (busy && events ? inReviewTurn(events) : false), [busy, events]);
 
-  // The Auto merge strip goes under the message a 👍 is meant for: the bot's
-  // reply to the task whose merge card is newest, while its PR is open.
-  const host = useContext(MergeCardHostContext);
-  const { cwd } = useChatSession();
-  const owner = cwd ? botAt(bots, cwd) : undefined;
-  const hintAt =
-    host && owner?.autoMerge !== undefined
-      ? approvalReply(items, (card, chatId) => {
-          const pr = host.prNumbered(cardRepo(card, chatId), card.number);
-          return pr === undefined ? undefined : pr?.state === "OPEN";
-        })
-      : null;
-
   const drawn = rows.map((item, i) => {
     // A time label opens the chat and follows every pause, as a messenger's.
     const at = itemTime(item);
@@ -132,7 +114,6 @@ export default function BotTranscript({
         // after the reader's message keeps the full gap.
         tight={!time && item.kind === "assistant" && rows[i - 1]?.kind === "assistant"}
         isNew={"event" in item && item.event.id === newFrom}
-        hintFor={hintAt !== null && "event" in item && item.event.id === hintAt ? owner : undefined}
         bots={bots}
         taskOf={taskOf}
         onOpenSession={onOpenSession}
@@ -201,9 +182,6 @@ type ChatRowProps = {
   tight: boolean;
   /// Unread replies begin here.
   isNew: boolean;
-  /// The bot whose Auto merge strip goes under this reply, on the one reply a
-  /// 👍 is meant for (`approvalReply`).
-  hintFor?: Bot;
   bots: Bot[];
   taskOf: TaskOf | undefined;
   onOpenSession: (sessionId: string, alone?: boolean) => void;
@@ -220,7 +198,6 @@ function sameRow(a: ChatRowProps, b: ChatRowProps): boolean {
     a.time === b.time &&
     a.tight === b.tight &&
     a.isNew === b.isNew &&
-    a.hintFor === b.hintFor &&
     a.bots === b.bots &&
     a.taskOf === b.taskOf &&
     a.onOpenSession === b.onOpenSession &&
@@ -244,7 +221,7 @@ function sameItem(x: BotRow, y: BotRow): boolean {
 }
 
 /// One row of the chat, with the time label and NEW divider above it.
-const ChatRow = memo(function ChatRow({ item, time, tight, isNew, hintFor, bots, taskOf, onOpenSession, onOpenBot }: ChatRowProps) {
+const ChatRow = memo(function ChatRow({ item, time, tight, isNew, bots, taskOf, onOpenSession, onOpenBot }: ChatRowProps) {
   return (
     <>
       {isNew && <NewDivider />}
@@ -297,14 +274,11 @@ const ChatRow = memo(function ChatRow({ item, time, tight, isNew, hintFor, bots,
           onOpenBot={onOpenBot}
         />
       ) : item.kind === "assistant" && item.event.payload.type === "assistant_text" ? (
-        <>
-          <Reactable event={item.event} className={tight ? "-mt-2.5" : undefined}>
-            <BotBubble className="max-w-full">
-              <AssistantMessage text={item.event.payload.text} />
-            </BotBubble>
-          </Reactable>
-          {hintFor && <AutoMergeHint bot={hintFor} />}
-        </>
+        <Reactable event={item.event} className={tight ? "-mt-2.5" : undefined}>
+          <BotBubble className="max-w-full">
+            <AssistantMessage text={item.event.payload.text} />
+          </BotBubble>
+        </Reactable>
       ) : (
         <EventRow event={item.event} resultByCallId={NO_RESULTS} onOpenSession={onOpenSession} onOpenBot={onOpenBot} />
       )}
