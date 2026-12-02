@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  approvalReply,
   botItems,
   botRows,
   chatItems,
@@ -358,6 +359,38 @@ describe("chatItems", () => {
   it("draws no line between two sessions on the same agent", () => {
     const items = chatItems([segment("a", "codex", [said("one")]), segment("b", "codex", [said("two")])]);
     expect(items.map((i) => i.kind)).toEqual(["assistant", "assistant"]);
+  });
+});
+
+describe("approvalReply", () => {
+  const OTHER = "02b2c02b-16de-76cb-a29f-11a928a113f8";
+  const from = (text: string, sessionId = ID) =>
+    ev({
+      type: "user_message", text, images: [], issues: [], baseline: null, queued: false,
+      from: { sessionId, title: "Pricing page", machine: null }, cwd: null, kickoff: false,
+    } as unknown as AgentEventPayload);
+  const card = (taskId = ID) =>
+    ev({ type: "merge_card", taskId, title: "Pricing page", number: 12, url: "", projectPath: "/repo" } as unknown as AgentEventPayload);
+  const open = () => true;
+
+  it("is the bot's last reply to the final report of the task whose card is newest", () => {
+    const reply = said("Pricing page is done, PR #12 is up.");
+    const items = botItems([from("first try"), said("noted"), from("PR is up"), said("On it"), reply, card()]);
+    expect(approvalReply(items, open)).toBe(reply.id);
+  });
+
+  it("is nothing while the PR is not known open, or with no reply to point at", () => {
+    const items = botItems([from("PR is up"), said("PR #12 is up."), card()]);
+    expect(approvalReply(items, () => undefined)).toBeNull();
+    expect(approvalReply(items, () => false)).toBeNull();
+    expect(approvalReply(botItems([from("PR is up"), card()]), open)).toBeNull();
+    expect(approvalReply(botItems([said("hi")]), open)).toBeNull();
+  });
+
+  it("follows the newest card's task, not another task's report", () => {
+    const mine = said("Pricing PR is ready.");
+    const items = botItems([from("PR is up"), mine, from("still going", OTHER), said("Other task is moving."), card()]);
+    expect(approvalReply(items, open)).toBe(mine.id);
   });
 });
 

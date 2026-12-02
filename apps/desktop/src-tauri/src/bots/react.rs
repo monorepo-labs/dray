@@ -122,7 +122,7 @@ pub fn user_reaction_prompt(emoji: &str, reacted: &str, merges: bool) -> String 
         None => flat,
     };
     let merge = if merges {
-        "\n\nAuto merge is on: if that message is about a task's finished pull request, this is the user's approval to merge it. Merge it yourself as your Auto merge instructions say."
+        "\n\nAuto merge is on: if that message is about a task's finished work, this is the user's approval to land it. Merge it yourself as your Auto merge instructions say."
     } else {
         ""
     };
