@@ -12,6 +12,16 @@ import { CardRow, IconTile, Note, Notes, SettingsCard, SettingsSection, ToggleCh
 import ServerSetupDialog from "@/components/settings/ServerSetupDialog";
 import TailscaleSetup, { TailscaleChoice, TailscaleGuideNote } from "@/components/settings/TailscaleSetup";
 import { SpaceNameField } from "@/components/settings/SpacesSettings";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -482,32 +492,33 @@ function RemoteControls({
 }) {
   const [remote, setRemote] = useRemoteAccess(server, connected);
   const [sharing, setSharing] = useSharing(server, connected);
-  const [asking, setAsking] = useState(false);
+  // "off" asks before turning Remote off; a way asks before switching to it.
+  const [asking, setAsking] = useState<"off" | Way | null>(null);
   // Turning on is held in the row until the way in is picked: a relay
   // address made first is already public by the time Tailscale is chosen.
   const [picking, setPicking] = useState(false);
   if (!connected || !remote) return null;
+  // While off, the way last served on: the server keeps it for the next on.
   const way: Way = remote.tailscale ? "tailscale" : "relay";
   // A server from before #1712 sends no `tailscale` and drops it from a
   // switch, so picking Tailscale there would start the public relay instead.
   const speaksTailscale = (remote as Partial<RemoteAccess>).tailscale !== undefined;
   // Reached through its own relay, turning Remote off withdraws the only route
-  // in, and the saved setting keeps it off across restarts: asked first.
+  // in, and the saved setting keeps it off across restarts.
   const cutsOff = remote.on && !!reachedAt && !!remote.address && sameHost(reachedAt, remote.address);
-  if (asking)
-    return (
-      <CancelOrConfirm
-        verb="Turn off"
-        autoFocus
-        onCancel={() => setAsking(false)}
-        onConfirm={() => {
-          setAsking(false);
-          setRemote(false);
-        }}
-      >
-        <span className="text-xs text-muted-foreground">This drops Dray's connection to it.</span>
-      </CancelOrConfirm>
-    );
+  const dialog = (
+    <RemoteConfirm
+      asking={asking}
+      from={way}
+      cutsOff={cutsOff}
+      onClose={() => setAsking(null)}
+      onConfirm={() => {
+        if (asking === "off") setRemote(false);
+        else if (asking) setRemote(true, asking === "tailscale");
+        setAsking(null);
+      }}
+    />
+  );
   // Each way is its own choice, and picking one is what turns Remote on.
   if (picking)
     return (
@@ -518,7 +529,8 @@ function RemoteControls({
         {WAYS.filter((w) => w.value === "relay" || speaksTailscale).map(({ value, label, Icon }) => {
           const pick = () => {
             setPicking(false);
-            setRemote(true, value === "tailscale");
+            if (value === way) setRemote(true, value === "tailscale");
+            else setAsking(value);
           };
           return value === "tailscale" ? (
             <TailscaleChoice key={value} icon={<Icon />} onPick={pick} />
@@ -546,11 +558,58 @@ function RemoteControls({
         on={remote.on}
         icon={remote.on && way === "tailscale" ? <TailnetIcon /> : <RemoteIcon />}
         label="Remote"
-        tip={remote.on ? WAYS.find((w) => w.value === way)?.label : undefined}
-        onPress={() => (!remote.on ? setPicking(true) : cutsOff ? setAsking(true) : setRemote(false))}
+        tip={remote.on ? wayLabel(way) : undefined}
+        onPress={() => (remote.on ? setAsking("off") : setPicking(true))}
       />
       {remote.on && remote.address && <ConnectDevice server={server} address={remote.address} />}
+      {dialog}
     </>
+  );
+}
+
+const wayLabel = (way: Way) => WAYS.find((w) => w.value === way)!.label;
+
+/// Asks before Remote goes off, or before it comes on over the other way.
+/// The server keeps no list of paired devices, so the switch warning shows
+/// on every switch.
+function RemoteConfirm({
+  asking,
+  from,
+  cutsOff,
+  onClose,
+  onConfirm,
+}: {
+  asking: "off" | Way | null;
+  /// The way devices last connected over.
+  from: Way;
+  cutsOff: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const off = asking === "off";
+  // Radix wants a description or an explicit none; a plain turn-off has none.
+  const described = !off || cutsOff;
+  return (
+    <AlertDialog open={asking !== null} onOpenChange={(open) => !open && onClose()}>
+      <AlertDialogContent {...(described ? {} : { "aria-describedby": undefined })}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{off ? "Turn off remote access?" : `Switch to ${wayLabel(asking ?? from)}?`}</AlertDialogTitle>
+          {off && cutsOff && <AlertDialogDescription>This drops Dray's connection to it.</AlertDialogDescription>}
+          {!off && (
+            <AlertDialogDescription>
+              Devices connected over {wayLabel(from)} need the new QR, or the new address and token. Switch back to{" "}
+              {wayLabel(from)} and they work again.
+            </AlertDialogDescription>
+          )}
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction destructive={off} onClick={onConfirm}>
+            {off ? "Turn off" : "Switch"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
