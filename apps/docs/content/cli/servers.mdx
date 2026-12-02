@@ -146,7 +146,7 @@ dray machine add vps root@203.0.113.7
 dray machine add vps ssh -p 2222 root@203.0.113.7
 dray machine add vps my-ssh-alias
 cat serve-token | dray machine add vps ws://127.0.0.1:7317
-dray machine add --token-file token mac wss://….opentunnel.xyz
+dray machine add --token-file token mac wss://….relay.drayhq.com
 ```
 
 For SSH, everything after the name is the login, so it needs no quotes. Dray logs in with the machine's own `ssh` and reads the server's token over that login. A login can take most of a minute.

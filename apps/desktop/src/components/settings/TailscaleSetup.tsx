@@ -6,9 +6,10 @@ import CommandChip from "@/components/settings/CommandChip";
 import { Button } from "@/components/ui/button";
 import Spinner from "@/components/ui/spinner";
 import { useCopied } from "@/hooks/useCopied";
-import { DEVICE, MACHINE } from "@/lib/platform";
+import { DEVICE } from "@/lib/platform";
 import { agentPrompt, needLine, TAILSCALE_DNS_PAGE, TAILSCALE_DOWNLOAD } from "@/lib/tailscale";
 import { invoke } from "@/lib/transport";
+import { cn } from "@/lib/utils";
 import type { TailscaleNeed } from "@/types/events";
 
 /// What Tailscale still wants on this machine before it can serve here: one
@@ -86,9 +87,9 @@ export default function TailscaleSetup({ need, server }: { need: TailscaleNeed; 
   const prompt = !fixable && need.kind !== "https" && need.kind !== "taken";
 
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex min-h-7 items-center gap-1.5">
-        <span className="min-w-0 flex-1 text-ui text-muted-foreground">{error ?? needLine(need, MACHINE)}</span>
+    <div className="flex flex-col gap-2">
+      <div className="flex min-h-8 items-center gap-2">
+        <span className={cn("min-w-0 flex-1", error && "text-destructive")}>{error ?? needLine(need)}</span>
         {prompt && (
           <Button variant="ghost" size="sm" onClick={() => void copy(agentPrompt(DEVICE))}>
             {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}

@@ -20,6 +20,7 @@ import {
   withLineBreaks,
   withPaths,
 } from "@/lib/highlight";
+import { seededAvatar } from "@/lib/botAvatar";
 import { useBots } from "@/lib/bots";
 import { openIssue, parseIdentifier } from "@/lib/issue";
 import { commandBrand } from "@/lib/pluginBrand";
@@ -108,7 +109,8 @@ export default function UserMessage({
   const { cwd: sessionCwd } = useChatSession();
   const cwd = writtenIn ?? sessionCwd;
   const bots = useBots();
-  const body = withLineBreaks(stripSenderPrefix(text, from));
+  const fromBot = from?.botId ? bots.find((b) => b.id === from.botId) : undefined;
+  const body =withLineBreaks(stripSenderPrefix(text, from));
   // The prompt's own links are what bound an issue tag's title, and they are
   // persisted — so a message replayed after a restart reads exactly as it did
   // live, where the composer's in-memory record of what it typed would be gone.
@@ -144,7 +146,17 @@ export default function UserMessage({
           disabled={!onOpenSession}
           className="flex max-w-[85%] cursor-pointer items-center gap-1 text-ui text-muted-foreground transition-colors hover:text-foreground disabled:cursor-default disabled:hover:text-muted-foreground"
         >
-          <SessionAvatar sessionId={from.sessionId} name={from.title} />
+          {/* A bot wears its own face, the one its sidebar row and chat draw. */}
+          {fromBot ? (
+            <BotAvatar
+              still
+              seed={fromBot.id}
+              avatar={fromBot.avatar ?? seededAvatar(fromBot.id)}
+              className="block size-4 shrink-0 scale-[1.18]"
+            />
+          ) : (
+            <SessionAvatar sessionId={from.sessionId} name={from.title} />
+          )}
           <span className="truncate">
             {from.title}
             {from.machine && ` on ${from.machine}`}

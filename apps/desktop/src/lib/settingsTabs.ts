@@ -3,12 +3,12 @@ import { HAS_DICTATION, HAS_ISLAND } from "@/lib/platform";
 /// Every Settings tab, in sidebar order. Its own module so `App`, which loads
 /// the Settings page lazily, can name a tab without pulling the page in.
 export const ALL_SETTINGS_TABS = [
-  "appearance",
-  "spaces",
   "servers",
   "accounts",
   "secrets",
   "transcription",
+  "appearance",
+  "spaces",
   "integrations",
   "shortcuts",
   "island",

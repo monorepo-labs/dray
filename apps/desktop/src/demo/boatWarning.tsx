@@ -28,10 +28,12 @@ const server = (name: string): ServerInfo => ({
   beta: false,
   latest: null,
   app: false,
+  transcription: false,
   restarting: false,
   boat: { phase: "running", stopsAt: null, warning: true, note: null },
   cloud: false,
   via: null,
+  kind: "boat",
 });
 
 const CASES: { title: string; name: string; seconds: number; refused?: string }[] = [

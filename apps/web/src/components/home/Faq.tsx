@@ -39,7 +39,7 @@ export function Faq() {
 const FAQ: [string, string][] = [
   [
     "What is Dray?",
-    "Dray is one Mac app for every coding agent. Run them on your Mac or on your other machines.",
+    "Dray is a free, open-source agentic development environment (ADE) for every coding agent, on Mac, Windows, Linux, iPhone and Android. Run your agents on your computer or on your other machines.",
   ],
   [
     "Is Dray free?",

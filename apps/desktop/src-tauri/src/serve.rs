@@ -659,6 +659,7 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     tokio::spawn(crate::stalls::run(sink.clone()));
     tokio::spawn(crate::held_flags::run(sink.clone()));
     tokio::spawn(crate::routines::run(sink.clone()));
+    tokio::spawn(crate::bots::compact::run(sink.clone()));
     tokio::spawn(crate::harness::opencode::service::run());
     // Agents this server spawns reach it through `dray`, so it serves the
     // socket the desktop app does — under `DRAY_HOME` where that is set.
@@ -1123,6 +1124,7 @@ impl Live {
                 .collect(),
             tasks: ids(&self.tasks),
             serving: ids(&self.serving),
+            queued: ids(&self.queued),
         }
     }
 }
@@ -1135,6 +1137,7 @@ pub struct LiveFlags {
     pub asking: std::collections::HashSet<String>,
     pub tasks: std::collections::HashSet<String>,
     pub serving: std::collections::HashSet<String>,
+    pub queued: std::collections::HashSet<String>,
 }
 
 pub fn live_flags() -> LiveFlags {
@@ -1739,13 +1742,19 @@ async fn connection(
     // `release` is the CLI release this binary shipped in, which is what the
     // app compares with the newest one out. Set by release-cli.yml alone, so a
     // local build says none and is never offered an update. `dictation` is
-    // whether `transcribe_upload` exists here, so a phone knows to draw a mic.
+    // whether a phone may send its recording here, so it knows to draw a mic:
+    // the Mac's always, a `dray-serve`'s once a model is ready (#1731), read
+    // at connect. `transcription` is whether the models can be managed here,
+    // ready or not, and `app` what `dictation` alone used to say.
+    let dictation = cfg!(feature = "desktop") || crate::transcription::dictation_ready().await;
     let welcome = json!({
         "v": PROTOCOL,
         "version": env!("CARGO_PKG_VERSION"),
         "release": option_env!("DRAY_CLI_VERSION"),
         "stale": stale(),
-        "dictation": cfg!(feature = "desktop"),
+        "dictation": dictation,
+        "transcription": crate::transcription::unsupported().is_none(),
+        "app": cfg!(feature = "desktop"),
         // A dev build's version is whatever its checkout says, never a release.
         "dev": cfg!(debug_assertions),
         // Read by the app to tag a session it starts here, as a closed value.
@@ -1848,6 +1857,11 @@ async fn connection(
             let _ = replies.send(reply(&call.id, answer));
             continue;
         }
+        if call.cmd == "set_present" {
+            let answer = presence(connection, call.args);
+            let _ = replies.send(reply(&call.id, answer));
+            continue;
+        }
         if call.cmd == "viewed_elsewhere" {
             let replies = replies.clone();
             tokio::spawn(async move {
@@ -1923,6 +1937,20 @@ fn viewing(connection: u64, args: Value) -> Answer {
     let Args { sessions } =
         serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to set_viewing: {e}")))?;
     crate::push::set_viewing(connection, sessions);
+    Ok(Json::from(Value::Null))
+}
+
+/// `set_present {present}`: whether this client's reader used their computer
+/// in the last two minutes, which holds every phone alert while it does. The
+/// desktop app says it; a phone never does.
+fn presence(connection: u64, args: Value) -> Answer {
+    #[derive(Deserialize)]
+    struct Args {
+        present: bool,
+    }
+    let Args { present } =
+        serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to set_present: {e}")))?;
+    crate::push::set_present(connection, present);
     Ok(Json::from(Value::Null))
 }
 
@@ -2094,18 +2122,24 @@ macro_rules! table {
     };
 }
 
-/// What the Mac's server answers beyond the core: Remote access, which moved
-/// into it from the app, and the restart an update asks for.
-#[cfg(feature = "desktop")]
-async fn dispatch_mac(cmd: &str, args: Value, sink: Sink) -> Answer {
+/// Remote access, on every server: the Mac's, where it moved from the app,
+/// and a `dray-serve`'s, which Settings turns on from another machine as
+/// `dray server tunnel on` does on its own.
+async fn dispatch_remote_access(cmd: &str, args: Value, sink: Sink) -> Answer {
     table! { cmd, args;
         get_remote_access() => ok(crate::remote_access::get_remote_access());
         set_remote_access(on: bool, tailscale: Option<bool>) => crate::remote_access::set_remote_access(sink, on, tailscale).await;
         remote_access_fix() => crate::remote_access::remote_access_fix().await;
         remote_access_token() => crate::remote_access::remote_access_token().await;
         remote_access_qr() => crate::remote_access::remote_access_qr().await;
+    }
+}
+
+/// What the Mac's server answers beyond the core: the restart an update asks for.
+#[cfg(feature = "desktop")]
+async fn dispatch_mac(cmd: &str, args: Value, _sink: Sink) -> Answer {
+    table! { cmd, args;
         restart_when_idle() => ok(restart_when_idle().await);
-        transcribe_upload(path: String) => crate::transcription::transcribe_upload(path).await;
     }
 }
 
@@ -2116,17 +2150,14 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
     if !dray_proto::REMOTE_MCP && cmd.starts_with("mcp_") {
         return Err(Json::text(format!("unknown command {cmd}")));
     }
-    #[cfg(feature = "desktop")]
     if matches!(
         cmd,
-        "get_remote_access"
-            | "set_remote_access"
-            | "remote_access_token"
-            | "remote_access_qr"
-            | "remote_access_fix"
-            | "restart_when_idle"
-            | "transcribe_upload"
+        "get_remote_access" | "set_remote_access" | "remote_access_token" | "remote_access_qr" | "remote_access_fix"
     ) {
+        return dispatch_remote_access(cmd, args, sink).await;
+    }
+    #[cfg(feature = "desktop")]
+    if cmd == "restart_when_idle" {
         return dispatch_mac(cmd, args, sink).await;
     }
     // The recorder and model live in the app, so a client with no microphone
@@ -2161,6 +2192,14 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // not yet listening when it connected — `dray-serve` included, which
         // an app installed after it meets as This Mac.
         live_state() => ok(HUB.live.lock().unwrap_or_else(|e| e.into_inner()).payload());
+        // Transcription, on whatever this server holds: a phone's or a
+        // desktop's upload, and the models Settings manages here (#1731).
+        transcribe_upload(path: String, via: Option<String>) => crate::transcription::transcribe_upload(path, via).await;
+        transcription_status() => crate::transcription::transcription_status().await;
+        download_transcription_model(model_id: String) => crate::transcription::download_transcription_model(sink, model_id).await;
+        cancel_transcription_download(model_id: String) => crate::transcription::cancel_transcription_download(model_id).await;
+        delete_transcription_model(model_id: String) => crate::transcription::delete_transcription_model(model_id).await;
+        select_transcription_model(model_id: Option<String>) => crate::transcription::select_transcription_model(model_id).await;
         // Sessions.
         send_msg(
             session_id: String, prompt: String, attachment_paths: Vec<String>,
@@ -2265,7 +2304,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         worktree_disposition(session_id: String) =>crate::worktree_disposition(&session_id).await;
         remove_session_worktree(session_id: String) => crate::remove_session_worktree(&session_id).await;
         detach_session(session_id: String) => crate::detach_session(&session_id, sink).await;
-        attach_session(session_id: String, bot: String) => crate::orchestration::attach_to_bot(&session_id, &bot, &sink).await.map_err(crate::Fail::from);
+        // `null` for a task on another machine, which announces its own row.
+        attach_session(session_id: String, bot: String) => crate::orchestration::attach_to_bot(&session_id, &bot, &sink).await.map(|a| match a { crate::orchestration::Attached::Here(item) => Some(item), crate::orchestration::Attached::There(_) => None }).map_err(crate::Fail::from);
         set_auto_continue(session_id: String, on: bool) => crate::auto_continue::set_auto_continue(session_id, on, sink).await;
         list_session_index_items(archived: bool) => store::list_session_index_items(archived).await;
         reachable_sessions() => ok(crate::machines::reachable_sessions().await);
@@ -2363,12 +2403,16 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         delete_bot(id: String) => crate::bots::delete_bot(id, sink).await;
         edit_bot(id: String, name: String, avatar: crate::bots::BotAvatar, permission_mode: Option<crate::events::ApprovalPolicy>) => crate::bots::edit_bot(id, name, avatar, permission_mode, sink).await;
         set_bot_order(places: std::collections::HashMap<String, i64>) => crate::bots::set_bot_order(places, sink).await;
+        set_bot_auto_merge(id: String, on: bool) => crate::bots::auto_merge::set_bot_auto_merge(id, on, sink).await;
         bot_learned_diff(session_id: String, commit: String, path: String) => crate::bots::bot_learned_diff(session_id, commit, path).await;
         bot_undo_learned(session_id: String, commit: String, path: String) => crate::bots::bot_undo_learned(session_id, commit, path, sink).await;
         list_routines(bot_id: String) => crate::routines::list_routines(bot_id).await;
         set_routine_paused(id: String, paused: bool) => crate::routines::set_routine_paused(id, paused, sink).await;
         delete_routine(id: String) => crate::routines::delete_routine(id, sink).await;
         update_routine(id: String, name: String, prompt: String) => crate::routines::update_routine(id, name, prompt, sink).await;
+        list_library(bot_id: String) => crate::library::list_library(bot_id).await;
+        remove_library_item(bot_id: String, id: String) => crate::library::remove_library_item(bot_id, id, sink).await;
+        set_library_pinned(bot_id: String, key: String, pinned: bool) => crate::library::set_library_pinned(bot_id, key, pinned, sink).await;
 
         // Assistants signed in to `/mcp`.
         mcp_pair(read_only: bool, replaces: Option<String>) => crate::mcp::pair(sink, read_only, replaces).await;

@@ -405,6 +405,7 @@ your turn without writing anything after it.
 ```bash
 dray secret ls                    # names saved on this machine, and which agents use without asking
 dray secret request GITHUB_TOKEN --reason "Sign gh in" --url https://github.com/settings/tokens
+dray secret cancel GITHUB_TOKEN   # take that card back: you no longer need it
 ```
 
 Whenever you need a token, API key or password, ask this way. Run `dray secret
@@ -428,9 +429,16 @@ user lets agents use a saved name without asking, the request posts no card and
 prints the file's path at once: use it and carry on. Asking again for a name
 whose card is still open replaces that card.
 
+**Take back a card you no longer need** with `dray secret cancel NAME`: you
+found another way in, the user switched login method, the work moved on. The
+card closes in every client and no answer comes. Never leave one open for the
+user to decline by hand. It finds only this chat's own cards, and says so when
+none was open for that name.
+
 A bot's task on another machine asks the same way. Its bot's machine keeps the
 secrets, the card shows in the bot's chat, and the value arrives as a one-time
-file on the task's own machine.
+file on the task's own machine. Its `cancel` closes the card in the bot's chat
+too, within seconds.
 
 ## Saving work for later
 
@@ -504,7 +512,7 @@ theirs, and `rm` deletes the bot's instructions and memory with it.
 ```bash
 dray bot routine add "PR watch" "<what to do each run>" --every 2h
 dray bot routine add "Standup" "<what to do>" --at 9am --days weekdays
-dray bot routine add "CI" "<what to do>" --every 10m --check "gh pr checks 970 --json state -q '.[].state'"
+dray bot routine add "CI" "<what to do>" --every 10m --check "gh pr view 970 --json statusCheckRollup -q '.statusCheckRollup[] | .conclusion // .state'"
 dray bot routine ls            # this bot's: schedule, next run, last result; --json
 dray bot routine pause <id|name>    # also resume, rm, and run (fires once, now)
 ```
@@ -512,13 +520,31 @@ dray bot routine pause <id|name>    # also resume, rm, and run (fires once, now)
 A routine is a bot's own scheduled check: Dray sends the bot its prompt on the
 schedule, hidden from the chat, and the user sees and stops it under Routines in
 the bot's More tab. Run from a bot's chat, every verb acts on that bot; `--bot`
-names another. `--every` is at least 5m; `--at` is local time, daily unless
-`--days` says otherwise. A machine that slept through runs runs once on waking.
+names another. `--every` is at least 5m, or 1m with a `--check`; `--at` is
+local time, daily unless `--days` says otherwise. A machine that slept through runs runs once on waking.
 
 `--check` runs a shell command in the bot's folder first and wakes the bot only
 when its output differs from the last run's, so a quiet watch costs no turn.
 Print only what matters, and nothing that changes every run. A failing check
-wakes the bot once, then waits quietly until it passes again.
+wakes the bot once, then waits quietly until it passes again. A check is cut
+off after 60s, so a one-minute watch wants a quick one.
+
+### Library
+
+```bash
+dray bot library add http://100.66.247.24:4401/ --title "Weekly review dashboard"
+dray bot library add ./out/q4-chart.png --title "Q4 signups chart"
+dray bot library ls            # docs and filed items; --json
+dray bot library rm <id|url|path>
+```
+
+A bot's Library sits in its More tab: every file in its `docs/` folder, listed
+on its own, and the links and files filed here. File what the user will come
+back to that lives outside `docs/`: a dashboard or a page you host, or a
+report, image or video somewhere on this machine. A file stays where it is,
+and drops out of the Library if it is deleted. Filing one already there
+retitles it. Run from a bot's chat, every verb acts on that bot; `--bot` names
+another.
 
 ## Driving the browser
 

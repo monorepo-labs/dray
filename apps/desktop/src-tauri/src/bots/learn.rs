@@ -552,6 +552,7 @@ mod tests {
             welcome: None,
             greeting: Vec::new(),
             order: None,
+            auto_merge: None,
         };
         (bot, dir)
     }

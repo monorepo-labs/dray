@@ -17,9 +17,7 @@ describe("agentPrompt", () => {
 
 describe("needLine", () => {
   it("names what an existing handler serves", () => {
-    expect(needLine({ kind: "taken", target: "http://127.0.0.1:3000" }, "Mac")).toBe(
-      "Tailscale already serves http://127.0.0.1:3000 here.",
-    );
-    expect(needLine({ kind: "install", fix: false }, "Mac")).toBe("Tailscale isn't installed on this Mac.");
+    expect(needLine({ kind: "taken", target: "http://127.0.0.1:3000" })).toBe("Tailscale already serves http://127.0.0.1:3000");
+    expect(needLine({ kind: "install", fix: false })).toBe("Tailscale isn't installed");
   });
 });

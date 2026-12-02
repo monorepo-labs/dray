@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
-import { RotateCcw } from "lucide-react";
+import { RectangleHorizontal, RotateCcw, Search } from "lucide-react";
 
+import SettingsHeaderAction from "@/components/settings/headerAction";
+import { Note, Notes, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import ShortcutKeys, { DigitKeys } from "@/components/ShortcutKeys";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -86,9 +88,9 @@ function DigitRow({ id, label, slots }: { id: DigitChordId; label: string; slots
     setRecording(false);
   };
   return (
-    <div className="-mx-2 flex flex-col rounded-md px-2 hover:bg-sidebar-accent/50">
+    <div className="flex flex-col gap-1 py-1 pr-2 pl-3">
       <div className="flex min-h-7 items-center justify-between gap-4">
-        <span className="text-ui text-foreground/70">{label}</span>
+        <span className="text-ui">{label}</span>
         <span className="flex items-center gap-0.5">
           {!sameMods(mods, fallback) && (
             <Tooltip>
@@ -157,10 +159,10 @@ function DigitRow({ id, label, slots }: { id: DigitChordId; label: string; slots
           </button>
         </span>
       </div>
-      {refused && <p className="text-ui text-destructive">{refused}</p>}
+      {refused && <p className="text-xs text-destructive">{refused}</p>}
       {/* ⌘⇧3/4/5 never reach the app. */}
       {IS_MAC && mods.meta && mods.shift && !mods.ctrl && !mods.alt && slots >= 3 && (
-        <p className="text-ui text-muted-foreground">macOS keeps ⌘ Shift 3, 4 and 5 for screenshots.</p>
+        <p className="text-xs text-muted-foreground">macOS keeps ⌘ Shift 3, 4 and 5 for screenshots.</p>
       )}
     </div>
   );
@@ -205,8 +207,27 @@ export default function ShortcutsSettings({ onOpenIsland }: { onOpenIsland: () =
   const islandShown = HAS_ISLAND && matches("Open Dray Island", "Dray Island");
 
   return (
-    <div className="flex flex-col gap-5">
+    <>
+      {anyOverride && (
+        <SettingsHeaderAction>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-auto pl-2 text-muted-foreground"
+            onClick={() => {
+              resetAllChords();
+              resetAllMods();
+            }}
+          >
+            <RotateCcw />
+            Reset all to defaults
+          </Button>
+        </SettingsHeaderAction>
+      )}
+      <div className="relative">
+      <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
       <Input
+        className="pl-8"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         // Escape empties the field first; the page's own Escape listener
@@ -221,31 +242,18 @@ export default function ShortcutsSettings({ onOpenIsland }: { onOpenIsland: () =
         aria-label="Search shortcuts"
         spellCheck={false}
       />
-      {islandShown && (
-        <p className="text-ui text-muted-foreground">
-          {/* Off a Mac the screenshot key is fixed, so only the open key is a pick. */}
-          {IS_MAC ? "Dray Island's open and screenshot keys are under" : "Dray Island's open key is under"}{" "}
-          <button
-            type="button"
-            onClick={onOpenIsland}
-            className="cursor-pointer text-foreground underline-offset-4 hover:underline"
-          >
-            Island
-          </button>
-          .
-        </p>
-      )}
-      {shown.length === 0 && !islandShown && <p className="text-ui text-muted-foreground">No shortcut matches.</p>}
+      </div>
+      {shown.length === 0 && !islandShown && <p className="px-1 text-ui text-muted-foreground">No shortcut matches.</p>}
       {shown.map(({ group, rows, digits }) => (
-        <section key={group} className="flex flex-col gap-1.5">
-          <h2 className="text-ui font-medium text-foreground">{group}</h2>
+        <SettingsSection key={group} title={group}>
+          <SettingsCard>
           {rows.map(({ id, label }) => (
             // The hovered row takes the sidebar's hover fill, so the eye can
             // follow one label across to its keys. Dimming the rest was tried
             // and flickered as the pointer crossed the gaps between rows.
-            <div key={id} className="-mx-2 flex flex-col rounded-md px-2 hover:bg-sidebar-accent/50">
+            <div key={id} className="flex flex-col gap-1 py-1 pr-2 pl-3">
               <div className="flex min-h-7 items-center justify-between gap-4">
-                <span className="text-ui text-foreground/70">{label}</span>
+                <span className="text-ui">{label}</span>
                 <span className="flex items-center gap-0.5">
                   {id in overrides && (
                     <Tooltip>
@@ -337,28 +345,31 @@ export default function ShortcutsSettings({ onOpenIsland }: { onOpenIsland: () =
                 </span>
               </div>
               {refused?.id === id && (
-                <p className="text-ui text-destructive">{refused.reason}</p>
+                <p className="text-xs text-destructive">{refused.reason}</p>
               )}
             </div>
           ))}
           {digits.map((c) => (
             <DigitRow key={c.id} id={c.id} label={c.label} slots={c.slots} />
           ))}
-        </section>
+          </SettingsCard>
+        </SettingsSection>
       ))}
-      {anyOverride && (
-        <Button
-          variant="outline"
-          size="sm"
-          className="self-start"
-          onClick={() => {
-            resetAllChords();
-            resetAllMods();
-          }}
-        >
-          Reset all to defaults
-        </Button>
+      {islandShown && (
+        <Notes>
+          <Note icon={<RectangleHorizontal />}>
+            {/* Off a Mac the screenshot key is fixed, so only the open key is a pick. */}
+            {IS_MAC ? "Dray Island's open and screenshot keys are under" : "Dray Island's open key is under"}{" "}
+            <button
+              type="button"
+              onClick={onOpenIsland}
+              className="cursor-pointer text-foreground underline-offset-4 hover:underline"
+            >
+              Island
+            </button>
+          </Note>
+        </Notes>
       )}
-    </div>
+    </>
   );
 }

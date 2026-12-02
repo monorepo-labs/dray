@@ -24,8 +24,11 @@ use crate::{bots, sink::Sink, store, Fail};
 
 pub const ROUTINES_CHANGED: &str = "routines_changed";
 
-/// Shortest interval. A routine with no check pays a model call every run.
+/// Shortest interval without a check, which pays a model call every run.
 const MIN_MINUTES: u32 = 5;
+/// Shortest interval with one: a check is a shell command, and a run starts
+/// only when its output moves, so it can watch a short window cheaply.
+const MIN_CHECKED_MINUTES: u32 = 1;
 const MAX_PER_BOT: usize = 20;
 /// How long a check may run before it counts as failed.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -154,8 +157,9 @@ async fn edit<T>(f: impl FnOnce(&mut Vec<Routine>) -> Result<T>) -> Result<T> {
 }
 
 impl Schedule {
-    /// Reads the CLI's `--every`, `--at` and `--days`.
-    pub fn parse(every: Option<&str>, at: Option<&str>, days: Option<&str>) -> Result<Self> {
+    /// Reads the CLI's `--every`, `--at` and `--days`. `checked` is whether
+    /// the routine has a `--check`, which lowers the `--every` floor.
+    pub fn parse(every: Option<&str>, at: Option<&str>, days: Option<&str>, checked: bool) -> Result<Self> {
         match (every, at) {
             (Some(_), Some(_)) => anyhow::bail!("pass --every or --at, not both"),
             (None, None) => anyhow::bail!("pass --every <30m|2h|1d> or --at <HH:MM>"),
@@ -164,8 +168,13 @@ impl Schedule {
                     anyhow::bail!("--days goes with --at");
                 }
                 let minutes = parse_minutes(every)?;
-                if minutes < MIN_MINUTES {
-                    anyhow::bail!("a routine runs at most every {MIN_MINUTES}m");
+                if checked && minutes < MIN_CHECKED_MINUTES {
+                    anyhow::bail!("a routine with --check runs at most every {MIN_CHECKED_MINUTES}m");
+                }
+                if !checked && minutes < MIN_MINUTES {
+                    anyhow::bail!(
+                        "a routine without --check runs at most every {MIN_MINUTES}m; add a --check to run it as often as every {MIN_CHECKED_MINUTES}m"
+                    );
                 }
                 Ok(Self { every_minutes: Some(minutes), ..Default::default() })
             }
@@ -721,7 +730,7 @@ async fn fire(
         return Err(e);
     }
     // A run is a session started, never a check that found nothing new: a
-    // five-minute check would otherwise report 288 times a day.
+    // one-minute check would otherwise report 1440 times a day.
     crate::analytics::feature_used("routine_run");
     let cap = run_cap(&routine.schedule);
     let sink = sink.clone();
@@ -733,9 +742,10 @@ async fn fire(
 }
 
 /// The longest a run may take: half an hour, or its interval where that is
-/// shorter, so a run never overlaps its own next slot for long.
+/// shorter, so a run never overlaps its own next slot for long. Never under
+/// [`MIN_MINUTES`], or a one-minute check would cut off every turn it starts.
 fn run_cap(schedule: &Schedule) -> Duration {
-    let minutes = schedule.every_minutes.map_or(RUN_CAP_MINUTES, |m| m.min(RUN_CAP_MINUTES));
+    let minutes = schedule.every_minutes.map_or(RUN_CAP_MINUTES, |m| m.clamp(MIN_MINUTES, RUN_CAP_MINUTES));
     Duration::from_secs(u64::from(minutes) * 60)
 }
 
@@ -924,24 +934,26 @@ mod tests {
 
     #[test]
     fn reads_every_and_at() {
-        assert_eq!(Schedule::parse(Some("30m"), None, None).unwrap().every_minutes, Some(30));
-        assert_eq!(Schedule::parse(Some("every 2 hours"), None, None).unwrap().every_minutes, Some(120));
-        assert_eq!(Schedule::parse(Some("1d"), None, None).unwrap().every_minutes, Some(1440));
-        assert!(Schedule::parse(Some("1m"), None, None).unwrap_err().to_string().contains("5m"));
-        assert!(Schedule::parse(Some("soon"), None, None).is_err());
-        assert!(Schedule::parse(None, None, None).is_err());
-        let at = Schedule::parse(None, Some("9:30pm"), Some("weekdays")).unwrap();
+        assert_eq!(Schedule::parse(Some("30m"), None, None, false).unwrap().every_minutes, Some(30));
+        assert_eq!(Schedule::parse(Some("every 2 hours"), None, None, false).unwrap().every_minutes, Some(120));
+        assert_eq!(Schedule::parse(Some("1d"), None, None, false).unwrap().every_minutes, Some(1440));
+        assert!(Schedule::parse(Some("4m"), None, None, false).unwrap_err().to_string().contains("5m"));
+        assert_eq!(Schedule::parse(Some("1m"), None, None, true).unwrap().every_minutes, Some(1));
+        assert!(Schedule::parse(Some("0m"), None, None, true).is_err());
+        assert!(Schedule::parse(Some("soon"), None, None, false).is_err());
+        assert!(Schedule::parse(None, None, None, false).is_err());
+        let at = Schedule::parse(None, Some("9:30pm"), Some("weekdays"), false).unwrap();
         assert_eq!(at.at.as_deref(), Some("21:30"));
         assert_eq!(at.days, vec![0, 1, 2, 3, 4]);
-        assert_eq!(Schedule::parse(None, Some("12am"), None).unwrap().at.as_deref(), Some("00:00"));
-        assert_eq!(Schedule::parse(None, Some("9am"), Some("fri, mon")).unwrap().days, vec![0, 4]);
-        assert!(Schedule::parse(None, Some("25:00"), None).is_err());
-        assert!(Schedule::parse(None, Some("9am"), Some("someday")).is_err());
+        assert_eq!(Schedule::parse(None, Some("12am"), None, false).unwrap().at.as_deref(), Some("00:00"));
+        assert_eq!(Schedule::parse(None, Some("9am"), Some("fri, mon"), false).unwrap().days, vec![0, 4]);
+        assert!(Schedule::parse(None, Some("25:00"), None, false).is_err());
+        assert!(Schedule::parse(None, Some("9am"), Some("someday"), false).is_err());
     }
 
     #[test]
     fn says_its_schedule() {
-        let s = |every: Option<&str>, at: Option<&str>, days: Option<&str>| Schedule::parse(every, at, days).unwrap().describe();
+        let s = |every: Option<&str>, at: Option<&str>, days: Option<&str>| Schedule::parse(every, at, days, false).unwrap().describe();
         assert_eq!(s(Some("90m"), None, None), "Every 90m");
         assert_eq!(s(Some("2h"), None, None), "Every 2h");
         assert_eq!(s(None, Some("9am"), None), "Daily at 09:00");
@@ -953,7 +965,7 @@ mod tests {
     fn a_missed_night_runs_once() {
         // Due at 01:00, the machine woke at 08:10: the next run counts from
         // waking, not from the seven slots slept through.
-        let every = Schedule::parse(Some("1h"), None, None).unwrap();
+        let every = Schedule::parse(Some("1h"), None, None, false).unwrap();
         assert_eq!(every.next_after(local(2026, 11, 13, 8, 10)), Some(local(2026, 11, 13, 9, 10)));
     }
 
@@ -970,18 +982,19 @@ mod tests {
     #[test]
     fn a_run_stops_at_half_an_hour_or_its_interval() {
         let minutes = |s: &Schedule| run_cap(s).as_secs() / 60;
-        assert_eq!(minutes(&Schedule::parse(Some("10m"), None, None).unwrap()), 10);
-        assert_eq!(minutes(&Schedule::parse(Some("2h"), None, None).unwrap()), 30);
-        assert_eq!(minutes(&Schedule::parse(None, Some("9am"), None).unwrap()), 30);
+        assert_eq!(minutes(&Schedule::parse(Some("10m"), None, None, false).unwrap()), 10);
+        assert_eq!(minutes(&Schedule::parse(Some("1m"), None, None, true).unwrap()), 5);
+        assert_eq!(minutes(&Schedule::parse(Some("2h"), None, None, false).unwrap()), 30);
+        assert_eq!(minutes(&Schedule::parse(None, Some("9am"), None, false).unwrap()), 30);
     }
 
     #[test]
     fn at_finds_the_next_allowed_day() {
         // 2026-11-13 is a Friday.
-        let weekdays = Schedule::parse(None, Some("09:00"), Some("weekdays")).unwrap();
+        let weekdays = Schedule::parse(None, Some("09:00"), Some("weekdays"), false).unwrap();
         assert_eq!(weekdays.next_after(local(2026, 11, 13, 8, 0)), Some(local(2026, 11, 13, 9, 0)));
         assert_eq!(weekdays.next_after(local(2026, 11, 13, 9, 0)), Some(local(2026, 11, 16, 9, 0)));
-        let daily = Schedule::parse(None, Some("09:00"), None).unwrap();
+        let daily = Schedule::parse(None, Some("09:00"), None, false).unwrap();
         assert_eq!(daily.next_after(local(2026, 11, 13, 23, 0)), Some(local(2026, 11, 14, 9, 0)));
     }
 

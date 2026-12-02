@@ -156,8 +156,12 @@ extension Store {
     /// Where the phone asks GitHub's search and the issue trackers: the Mac
     /// app's own server, whose `gh` and keys are the reader's, else the first connected.
     var trackerServer: UUID? {
-        let up = live.filter { serverState[$0.id] == .connected }
-        return up.first { connection($0.id)?.dictation == true }?.id ?? up.first?.id
+        Self.pickTracker(live.map(\.id).filter { serverState[$0] == .connected }) { connection($0)?.welcome }
+    }
+
+    /// `trackerServer`'s rule over the connected servers in order, apart from the store so it can be tested.
+    static func pickTracker(_ up: [UUID], welcome: (UUID) -> Welcome?) -> UUID? {
+        up.first { welcome($0)?.isApp == true } ?? up.first
     }
 
     /// The bot a session is a task of, at any depth: its parents up to a bot's chat.

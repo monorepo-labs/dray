@@ -1,19 +1,26 @@
-import { Bot, Check, CircleArrowUp, Copy, Globe, GlobeOff, Link2, MoreHorizontal, Plus, QrCode, RotateCw } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { ArrowUpFromLine, Bot, Check, ChevronDown, Copy, Lock, MoreHorizontal, Plus, RotateCw, Sparkle } from "lucide-react";
+import { Popover as PopoverPrimitive } from "radix-ui";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
+import Segmented from "@/components/Segmented";
 import CommandChip from "@/components/settings/CommandChip";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import SettingsHeaderAction from "@/components/settings/headerAction";
+import { KindIcon, LaptopIcon, QrIcon, RemoteIcon, ShareIcon, TailnetIcon } from "@/components/settings/ServerIcons";
+import { CardRow, IconTile, Note, Notes, SettingsCard, SettingsSection, ToggleChip } from "@/components/settings/SettingsCard";
 import ServerSetupDialog from "@/components/settings/ServerSetupDialog";
 import TailscaleSetup from "@/components/settings/TailscaleSetup";
-import Segmented from "@/components/Segmented";
-import { ExtendBoat } from "@/components/BoatWarnings";
 import { SpaceNameField } from "@/components/settings/SpacesSettings";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -26,23 +33,25 @@ import {
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCopied } from "@/hooks/useCopied";
-import { useOrgLink } from "@/hooks/useOrgLink";
+import { useRemoteAccess, useServerOrgs, useSharing } from "@/hooks/useServerOrgs";
 import { boatAsleep, resumeBoat } from "@/lib/boat";
 import { relativeTime } from "@/lib/format";
 import { MACHINE } from "@/lib/platform";
+import { badgeOf, connectsVia, groupByOrg, maskAddress, orgsOf, reasonOf, sameHost, shows, type OrgFilter } from "@/lib/serverOrgs";
 import { serverName, useLocalServer, useServers } from "@/lib/servers";
-import { invoke, listen, LOCAL } from "@/lib/transport";
+import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 import { unfinishedWarning } from "@/lib/serverCache";
 import { cn } from "@/lib/utils";
 import type {
   AssistantSummary,
   Failure,
   Fix,
+  LinkedOrg,
+  LinkState,
   Pairing,
-  RemoteAccess,
   ServerInfo,
-  ServerStatus,
   Stage,
 } from "@/types/events";
 
@@ -52,9 +61,8 @@ type TrustHost = Extract<Fix, { kind: "trust_host" }>;
 /// `dray_proto::REMOTE_MCP` is the server's half; flip both together.
 const REMOTE_MCP = import.meta.env.DEV;
 
-/// Link and Unlink from org, hidden until readers need orgs. Linking still
-/// runs through sign-in and `dray login`, so a linked row still names its org.
-const ORG_LINK_ACTIONS = false;
+/// Where a link page opens before any server has said which site holds it.
+const DEFAULT_SITE = "https://www.drayhq.com";
 
 const STAGE_LABELS: Record<Stage, string> = {
   connecting: "Connecting…",
@@ -62,96 +70,67 @@ const STAGE_LABELS: Record<Stage, string> = {
   starting: "Starting the server…",
 };
 
-/// The rail's colours, as the Accounts tab spends them: green for reachable,
-/// yellow for still trying, grey for not.
-function StatusDot({ status }: { status: ServerStatus }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "size-1.5 shrink-0 rounded-full",
-        status === "connected" && "bg-accent-add",
-        status === "connecting" && "bg-accent-command",
-        status === "disconnected" && "bg-muted-foreground/40",
-      )}
-    />
-  );
-}
-
-/// What a server's row says under its name: where a connect is, why it
-/// failed, or simply how it is reached.
-function detailOf(server: ServerInfo): string {
-  const address = server.beta ? `${server.ssh ?? server.url} · Beta` : (server.ssh ?? server.url);
-  if (!server.on) return `Off · ${address}`;
+/// What a row's switch and status leave unsaid, after how it connects: a
+/// connect's step, a sandbox's state, or why it failed. Never "On" or "Off":
+/// the switch says that.
+function stateOf(server: ServerInfo): ReactNode {
+  if (!server.on) return null;
   if (server.boat?.phase === "resuming") return "Resuming… This can take a few minutes.";
   if (server.boat?.phase === "stopped") return server.boat.note ? `Stopped · ${server.boat.note}` : "Stopped";
-  if (server.boat?.warning && server.boat.stopsAt) return `Stops in ${Math.max(1, Math.ceil((new Date(server.boat.stopsAt).getTime() - Date.now()) / 60_000))} min · ${address}`;
+  if (server.boat?.warning && server.boat.stopsAt)
+    return `Stops in ${Math.max(1, Math.ceil((new Date(server.boat.stopsAt).getTime() - Date.now()) / 60_000))} min`;
   if (server.status === "connecting" && server.stage) return STAGE_LABELS[server.stage];
-  if (server.status === "disconnected" && (server.boat?.note || server.error)) return server.boat?.note ?? server.error!;
-  return address;
+  if (server.status === "disconnected" && (server.boat?.note || server.error))
+    return <span className="text-destructive">{server.boat?.note ?? reasonOf(server.error!)}</span>;
+  return null;
 }
 
-type OrgLink = ReturnType<typeof useOrgLink>;
-
-/// Hands a row its server's org link, since a hook can't run inside the
-/// list's `map`.
-function WithLink({
-  server,
-  connected,
-  children,
-}: {
-  server: string;
-  connected: boolean;
-  children: (link: OrgLink) => ReactNode;
-}) {
-  return children(useOrgLink(server, connected));
+/// A link waiting on approval in the browser outranks everything else the
+/// row would say, since the reader is the one it waits on.
+function withLink(link: LinkState | undefined, line: ReactNode): ReactNode {
+  if (link?.pending) return `Waiting for approval in the browser · ${link.pending.code}`;
+  return line;
 }
 
-/// A row's detail with its link in front: the org it belongs to, or the
-/// code waiting for approval.
-function linkDetail(link: OrgLink, detail: ReactNode): ReactNode {
-  const { linked, pending } = link.state ?? {};
-  if (pending) return `Waiting for approval · ${pending.code}`;
-  if (!linked) return detail;
-  return (
-    <>
-      {linked.org.name} · {detail}
-    </>
-  );
+/// Starts a server's link flow and opens its approve page with `org` picked,
+/// which is how a server moves between orgs too: approving a server that
+/// holds a link moves its row (#874).
+async function linkTo(server: ServerId, org: LinkedOrg | null) {
+  const pending = await invoke<{ url: string }>("org_link_start", {}, server);
+  await openUrl(org ? `${pending.url}&org=${encodeURIComponent(org.id)}` : pending.url);
 }
 
-/// Link on an unlinked row, Cancel while a code waits. Nothing for a server
-/// too old to link, which answered no state.
-function LinkAction({ link }: { link: OrgLink }) {
-  // Pending first: a linked server relinking or signing in still waits on a code.
-  if (link.state?.pending)
-    return (
-      <Button variant="ghost" size="sm" onClick={link.cancel}>
-        Cancel
-      </Button>
-    );
-  if (!ORG_LINK_ACTIONS || !link.state || link.state.linked) return null;
-  return (
-    <Button variant="secondary" size="sm" onClick={() => void link.start()}>
-      <Link2 className="size-3.5" />
-      Link
-    </Button>
-  );
+/// A server just added is not connected for a moment, and the link flow is
+/// the server's own, so it is asked until it answers.
+async function linkWhenUp(server: ServerId, org: LinkedOrg) {
+  for (let i = 0; i < 30; i++) {
+    try {
+      return await linkTo(server, org);
+    } catch {
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
 }
 
-/// Why the last link or unlink ended badly, under the row.
-function LinkError({ link }: { link: OrgLink }) {
-  if (!link.error || link.state?.pending) return null;
-  return <p className="text-ui text-muted-foreground">{link.error}</p>;
-}
-
-/// Every Dray server this app shows, This Mac first. A remote one's
-/// projects and sessions join the sidebar while it is connected and stay,
-/// dimmed, while it is not — its agents keep running there either way.
+/// Every Dray server this app shows, one card per org it is linked to at
+/// drayhq.com and one for those linked to none. A remote one's projects and
+/// sessions join the sidebar while it is connected and stay, dimmed, while it
+/// is not — its agents keep running there either way.
 export default function ServersSettings() {
   const all = useServers();
+  const local = useLocalServer();
   // A relayed machine is its own server's to add and remove.
   const servers = all.filter((s) => !s.cloud && !s.via);
+  const links = useServerOrgs([
+    { id: LOCAL, connected: local?.status === "connected" },
+    ...servers.map((s) => ({ id: s.id, connected: s.status === "connected" })),
+  ]);
+  const ids = [LOCAL, ...servers.map((s) => s.id)];
+  const orgs = orgsOf(ids.map(links.orgOf), links.orgOf(LOCAL)?.id);
+  const [filter, setFilter] = useState<OrgFilter>("all");
+  const groups = groupByOrg(ids, links.orgOf, orgs).filter((g) => shows(filter, g));
+  const site = links.site ?? DEFAULT_SITE;
+
   const [adding, setAdding] = useState(false);
   const [confirming, setConfirming] = useState<string | null>(null);
   // Per server, its tasks last seen unfinished, read as Remove is asked.
@@ -179,9 +158,35 @@ export default function ServersSettings() {
       })
       .catch((e) => patchUpdate(id, { checking: false, said: String(e) }));
   };
+  const update = (id: string) => {
+    patchUpdate(id, { busy: true, said: undefined });
+    invoke<string>("update_server", { server: id }, LOCAL)
+      .then((answer) => patchUpdate(id, { busy: false, said: answer === "current" ? "No newer release is out yet." : undefined }))
+      .catch((e) => patchUpdate(id, { busy: false, said: String(e) }));
+  };
+  // Why the last link, move or unlink from a row ended badly, per server.
+  const [linkErrors, setLinkErrors] = useState<Record<string, string>>({});
+  const linkAction = (id: string, act: () => Promise<unknown>) => {
+    setLinkErrors(({ [id]: _, ...rest }) => rest);
+    act().catch((e) => setLinkErrors((all) => ({ ...all, [id]: String(e) })));
+  };
+  const orgMenu = (id: string): OrgMenu => ({
+    orgs,
+    current: links.orgOf(id),
+    onMove: (org) => linkAction(id, () => linkTo(id, org)),
+    onUnlink: () => {
+      setRenaming(null);
+      setConfirming(`unlink:${id}`);
+    },
+  });
+  const unlink = (id: string) =>
+    linkAction(id, async () => {
+      const done = await invoke<{ warning: string | null }>("org_unlink", {}, id);
+      if (done.warning) throw done.warning;
+    });
   // The host-key question for a saved row, whose loop parked on it.
   const [trusting, setTrusting] = useState<{ server: ServerInfo; fix: TrustHost } | null>(null);
-  const [pairing, setPairing] = useState<ServerInfo | null>(null);
+  const [pairing, setPairing] = useState<{ id: ServerId; name: string } | null>(null);
   // A server with no Dray on it, being set up: from its row, or from Add.
   const [installing, setInstalling] = useState<{
     line: string;
@@ -189,127 +194,145 @@ export default function ServersSettings() {
     connect: () => Promise<string>;
   } | null>(null);
 
+  // A filter left on an org nothing is in any more falls back to every org.
+  useEffect(() => {
+    if (filter !== "all" && filter !== "none" && !orgs.some((o) => o.id === filter)) setFilter("all");
+  }, [filter, orgs]);
+
+  const row = (id: string) => {
+    const link = links.links[id];
+    const error = linkErrors[id] ?? link?.error ?? null;
+    if (id === LOCAL)
+      return (
+        <ThisMacRow
+          key={id}
+          link={link}
+          linkError={error}
+          menu={orgMenu(id)}
+          onCancelLink={() => linkAction(id, () => invoke("org_link_cancel", {}, id))}
+          confirming={confirming === `unlink:${id}`}
+          onCancel={() => setConfirming(null)}
+          onConfirm={() => {
+            setConfirming(null);
+            unlink(id);
+          }}
+          onAssistant={REMOTE_MCP ? () => setPairing({ id: LOCAL, name: serverName(LOCAL) }) : undefined}
+        />
+      );
+    const server = servers.find((s) => s.id === id)!;
+    const connected = server.status === "connected";
+    const state = updates[server.id] ?? {};
+    return (
+      // The row stays laid out under the field, hidden, so renaming moves
+      // nothing: the row is as tall as its detail and fix make it, which a
+      // one-line field in its place was not.
+      <div key={server.id} className="relative">
+        {renaming === server.id && (
+          <div className="absolute inset-0 z-10 flex flex-col justify-center px-2">
+            <SpaceNameField
+              label={`Rename ${server.name}`}
+              initial={server.named ? server.name : ""}
+              action="Save"
+              placeholder={server.ssh ?? server.url}
+              allowEmpty
+              onCancel={() => setRenaming(null)}
+              onCommit={(name) => {
+                setRenaming(null);
+                void invoke("rename_server", { id: server.id, name }, LOCAL).catch(console.error);
+              }}
+            />
+          </div>
+        )}
+        <RemoteRow
+          server={server}
+          hidden={renaming === server.id}
+          link={link}
+          linkError={error}
+          menu={orgMenu(server.id)}
+          onCancelLink={() => linkAction(id, () => invoke("org_link_cancel", {}, id))}
+          onTrust={(fix) => setTrusting({ server, fix })}
+          update={state}
+          onUpdate={() => update(server.id)}
+          onUpdateLine={(next) => patchUpdate(server.id, next)}
+          onRetry={
+            !server.on || server.status !== "disconnected" || boatAsleep(server)
+              ? undefined
+              : server.fix?.kind === "install"
+                ? () =>
+                    setInstalling({
+                      line: server.ssh!,
+                      name: server.name,
+                      connect: async () => {
+                        await invoke("set_server_on", { id: server.id, on: true }, LOCAL);
+                        return server.id;
+                      },
+                    })
+                : () => void invoke("set_server_on", { id: server.id, on: true }, LOCAL).catch(console.error)
+          }
+          onRename={() => {
+            setConfirming(null);
+            setRenaming(server.id);
+          }}
+          onCheckUpdate={connected ? () => checkUpdate(server.id) : undefined}
+          onAssistant={REMOTE_MCP && connected ? () => setPairing({ id: server.id, name: server.name }) : undefined}
+          confirming={confirming === server.id || confirming === `unlink:${server.id}` ? (confirming === server.id ? "Remove" : "Unlink") : null}
+          warning={confirming === server.id ? unfinishedWarning(unfinished[server.id]) : null}
+          reading={confirming === server.id && !unfinished[server.id]}
+          onRemove={() => askRemove(server.id)}
+          onCancel={() => setConfirming(null)}
+          onConfirm={() => {
+            setConfirming(null);
+            if (confirming === `unlink:${server.id}`) unlink(server.id);
+            else void invoke("remove_server", { id: server.id }, LOCAL).catch(console.error);
+          }}
+        />
+      </div>
+    );
+  };
+
   return (
     <>
       <SettingsHeaderAction>
-        <Button variant="ghost" size="sm" className="ml-auto" onClick={() => setAdding(true)}>
-          <Plus className="size-3.5" />
-          Add server
-        </Button>
+        <div className="ml-auto flex items-center gap-2">
+          <OrgFilterMenu
+            orgs={orgs}
+            value={filter}
+            onPick={setFilter}
+            onNew={() => void openUrl(`${site}/app/new`).catch(console.error)}
+          />
+          <Button variant="secondary" size="sm" onClick={() => setAdding(true)}>
+            <Plus />
+            Add server
+          </Button>
+        </div>
       </SettingsHeaderAction>
 
-      <div className="flex flex-col">
-        <ThisMacRow />
-        {servers.map((server) => (
-          // The row stays laid out under the field, hidden, so renaming moves
-          // nothing: the row is as tall as its detail and fix make it, which a
-          // one-line field in its place was not.
-          <div key={server.id} className="relative">
-            {renaming === server.id && (
-              <div className="absolute inset-0 z-10 flex flex-col justify-center">
-                <SpaceNameField
-                  label={`Rename ${server.name}`}
-                  initial={server.named ? server.name : ""}
-                  action="Save"
-                  placeholder={server.ssh ?? server.url}
-                  allowEmpty
-                  onCancel={() => setRenaming(null)}
-                  onCommit={(name) => {
-                    setRenaming(null);
-                    void invoke("rename_server", { id: server.id, name }, LOCAL).catch(console.error);
-                  }}
-                />
-              </div>
-            )}
-            <WithLink server={server.id} connected={server.status === "connected"}>
-            {(link) => (
-            <Row
-            hidden={renaming === server.id}
-            name={server.name}
-            detail={linkDetail(link, detailOf(server))}
-            status={server.status}
-            fix={server.fix}
-            onTrust={(fix) => setTrusting({ server, fix })}
-            onNewAddress={(url) => invoke("set_server_address", { id: server.id, url: splitConnectLine(url).url }, LOCAL)}
-            on={server.on}
-            onToggle={(on) => void invoke("set_server_on", { id: server.id, on }, LOCAL).catch(console.error)}
-            action={
-              server.boat?.phase === "stopped" ? (
-                <Button variant="secondary" size="sm" onClick={() => void resumeBoat(server.id).catch(console.error)}>
-                  Resume
-                </Button>
-              ) : server.boat?.warning ? (
-                <ExtendBoat id={server.id} size="sm" onFail={console.error} />
-              ) : server.status === "connected" ? (
-                <LinkAction link={link} />
-              ) : undefined
-            }
-            onUnlink={
-              ORG_LINK_ACTIONS && server.status === "connected" && link.state?.linked
-                ? () => {
-                    setRenaming(null);
-                    setConfirming(`unlink:${server.id}`);
-                  }
-                : undefined
-            }
-            onRetry={
-              !server.on || server.status !== "disconnected" || boatAsleep(server)
-                ? undefined
-                : server.fix?.kind === "install"
-                  ? () =>
-                      setInstalling({
-                        line: server.ssh!,
-                        name: server.name,
-                        connect: async () => {
-                          await invoke("set_server_on", { id: server.id, on: true }, LOCAL);
-                          return server.id;
-                        },
-                      })
-                  : () => void invoke("set_server_on", { id: server.id, on: true }, LOCAL).catch(console.error)
-            }
-            onRename={() => {
-              setConfirming(null);
-              setRenaming(server.id);
-            }}
-            beta={server.beta}
-            onBeta={(beta) => void invoke("set_server_beta", { id: server.id, beta }, LOCAL).catch(console.error)}
-            confirming={confirming === server.id || confirming === `unlink:${server.id}`}
-            confirmVerb={confirming === `unlink:${server.id}` ? "Unlink" : "Remove"}
-            warning={confirming === server.id ? unfinishedWarning(unfinished[server.id]) : null}
-            reading={confirming === server.id && !unfinished[server.id]}
-            onRemove={() => askRemove(server.id)}
-            onCancel={() => setConfirming(null)}
-            onConfirm={() => {
-              setConfirming(null);
-              if (confirming === `unlink:${server.id}`) void link.unlink();
-              else void invoke("remove_server", { id: server.id }, LOCAL).catch(console.error);
-            }}
-            onCheckUpdate={server.status === "connected" ? () => checkUpdate(server.id) : undefined}
-            onAssistant={REMOTE_MCP && server.status === "connected" ? () => setPairing(server) : undefined}
-          >
-            {showsUpdate(server, updates[server.id] ?? {}) && (
-              <UpdateLine server={server} state={updates[server.id] ?? {}} onChange={(next) => patchUpdate(server.id, next)} />
-            )}
-            {server.status === "connected" && <LinkError link={link} />}
-            {REMOTE_MCP && server.status === "connected" && <Assistants server={server.id} />}
-          </Row>
-            )}
-            </WithLink>
-          </div>
+      <div className="flex flex-col gap-4">
+        {groups.map((group) => (
+          <SettingsSection key={group.org?.id ?? "none"} icon={<OrgBadge org={group.org} />} title={group.org?.name ?? "No organization"}>
+            <SettingsCard>{group.items.map(row)}</SettingsCard>
+          </SettingsSection>
         ))}
-        {servers.length > 0 && <ShareMachinesRow />}
+        <PageNotes />
       </div>
 
       <AddServerDialog
         open={adding}
+        orgs={orgs}
         onClose={() => setAdding(false)}
-        onInstall={(line, name) => {
+        onAdded={(id, org) => {
+          if (org) void linkWhenUp(id, org);
+        }}
+        onInstall={(line, name, org) => {
           setAdding(false);
           setInstalling({
             line,
             name: name || line.replace(/^ssh\s+/, ""),
-            connect: async () =>
-              (await invoke<ServerInfo>("add_ssh_server", { line, name: name || null }, LOCAL)).id,
+            connect: async () => {
+              const id = (await invoke<ServerInfo>("add_ssh_server", { line, name: name || null }, LOCAL)).id;
+              if (org) void linkWhenUp(id, org);
+              return id;
+            },
           });
         }}
       />
@@ -331,50 +354,630 @@ export default function ServersSettings() {
   );
 }
 
-type Sharing = { on: boolean; machines: { id: string; name: string }[] };
+/// The three things worth knowing about the whole page, under it.
+function PageNotes() {
+  return (
+    <Notes>
+      <Note icon={<ShareIcon />}>Shared servers go down when the server sharing them is off</Note>
+      <Note icon={<Lock />}>End-to-end encrypted</Note>
+      <Note icon={<Sparkle />}>You can also ask your bot to add servers</Note>
+    </Notes>
+  );
+}
 
-/// Whether a phone or Mac paired with this one reaches the machines above
-/// through it (#847). Off by default: it hands this Mac's token their reach.
-function ShareMachinesRow() {
-  const [on, setOn] = useState(false);
+/// An org's initial on its own colour, or N on the page's ink for the
+/// servers linked to none.
+function OrgBadge({ org }: { org: LinkedOrg | null }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "flex size-4 shrink-0 items-center justify-center rounded-sm text-[10px] leading-3 font-semibold",
+        org ? cn(badgeOf(org), "text-white") : "bg-foreground/80 text-background",
+      )}
+    >
+      {(org?.name.trim()[0] ?? "N").toUpperCase()}
+    </span>
+  );
+}
 
-  useEffect(() => {
-    let live = true;
-    let unlisten: (() => void) | undefined;
-    void listen<Sharing>("machines_shared", ({ payload, server }) => {
-      if (server === LOCAL) setOn(payload.on);
-    }).then((off) => {
-      if (!live) return off();
-      unlisten = off;
-      void invoke<Sharing>("share_machines", {}, LOCAL).then((now) => live && setOn(now.on));
-    });
-    return () => {
-      live = false;
-      unlisten?.();
-    };
-  }, []);
+function OrgFilterMenu({
+  orgs,
+  value,
+  onPick,
+  onNew,
+}: {
+  orgs: LinkedOrg[];
+  value: OrgFilter;
+  onPick: (value: OrgFilter) => void;
+  onNew: () => void;
+}) {
+  const label = value === "all" ? "All organizations" : value === "none" ? "No organization" : orgs.find((o) => o.id === value)?.name;
+  const item = (key: OrgFilter, badge: ReactNode, text: string) => (
+    <DropdownMenuItem key={key} onSelect={() => onPick(key)}>
+      {badge}
+      <span className="min-w-0 flex-1 truncate">{text}</span>
+      {value === key && <Check className="size-3.5" />}
+    </DropdownMenuItem>
+  );
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="outline" size="sm" className="pr-2">
+          {label}
+          <ChevronDown className="text-muted-foreground" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-auto min-w-48">
+        {item("all", null, "All organizations")}
+        {orgs.map((org) => item(org.id, <OrgBadge org={org} />, org.name))}
+        {item("none", <OrgBadge org={null} />, "No organization")}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={onNew}>
+          <Plus className="size-3.5" />
+          New organization
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
-  const toggle = (next: boolean) => {
-    setOn(next);
-    invoke<Sharing>("set_share_machines", { on: next }, LOCAL)
-      .then((now) => setOn(now.on))
-      .catch((e) => {
-        setOn(!next);
-        console.error(e);
-      });
+/// What a row's ⋯ needs to move it between orgs or take it out of one.
+type OrgMenu = {
+  orgs: LinkedOrg[];
+  current: LinkedOrg | null;
+  onMove: (org: LinkedOrg | null) => void;
+  onUnlink: () => void;
+};
+
+/// Move to and Unlink, as ⋯ items. Moving goes through the site's approve
+/// page, opened with the org picked, since only a signed-in browser may put a
+/// server in an org.
+function OrgItems({ menu }: { menu: OrgMenu }) {
+  return (
+    <>
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger>Move to</DropdownMenuSubTrigger>
+        <DropdownMenuSubContent className="min-w-44">
+          {menu.orgs.map((org) => (
+            <DropdownMenuItem key={org.id} disabled={org.id === menu.current?.id} onSelect={() => menu.onMove(org)}>
+              <OrgBadge org={org} />
+              <span className="min-w-0 flex-1 truncate">{org.name}</span>
+              {org.id === menu.current?.id && <Check className="size-3.5" />}
+            </DropdownMenuItem>
+          ))}
+          {menu.orgs.length === 0 && <DropdownMenuItem onSelect={() => menu.onMove(null)}>Pick on drayhq.com…</DropdownMenuItem>}
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+      {menu.current && <DropdownMenuItem onSelect={menu.onUnlink}>Unlink from {menu.current.name}</DropdownMenuItem>}
+    </>
+  );
+}
+
+type Way = "relay" | "tailscale";
+const WAYS = [
+  { value: "relay", label: "Dray relay" },
+  { value: "tailscale", label: "Tailscale" },
+] as const;
+
+/// Remote, Share servers once Remote is on, and the QR that connects a
+/// device: the same three controls on This Mac and on every server that
+/// answers Remote access.
+function RemoteControls({
+  server,
+  connected,
+  here,
+  reachedAt = null,
+}: {
+  server: ServerId;
+  connected: boolean;
+  here: string;
+  /// The address this app connects to the server by, where that is not SSH.
+  reachedAt?: string | null;
+}) {
+  const [remote, setRemote] = useRemoteAccess(server, connected);
+  const [sharing, setSharing] = useSharing(server, connected);
+  const [asking, setAsking] = useState(false);
+  // Turning on is held in the row until the way in is picked: a relay
+  // address made first is already public by the time Tailscale is chosen.
+  const [picking, setPicking] = useState<Way | null>(null);
+  if (!connected || !remote) return null;
+  const way: Way = remote.tailscale ? "tailscale" : "relay";
+  // Reached through its own relay, turning Remote off withdraws the only route
+  // in, and the saved setting keeps it off across restarts: asked first.
+  const cutsOff = remote.on && !!reachedAt && !!remote.address && sameHost(reachedAt, remote.address);
+  if (asking)
+    return (
+      <CancelOrConfirm
+        verb="Turn off"
+        autoFocus
+        onCancel={() => setAsking(false)}
+        onConfirm={() => {
+          setAsking(false);
+          setRemote(false);
+        }}
+      >
+        <span className="text-xs text-muted-foreground">This drops Dray's connection to it.</span>
+      </CancelOrConfirm>
+    );
+  if (picking)
+    return (
+      <CancelOrConfirm
+        verb="Turn on"
+        destructive={false}
+        autoFocus
+        onCancel={() => setPicking(null)}
+        onConfirm={() => {
+          setPicking(null);
+          setRemote(true, picking === "tailscale");
+        }}
+      >
+        <Segmented label="Reach it through" value={picking} options={WAYS} onPick={setPicking} />
+      </CancelOrConfirm>
+    );
+  return (
+    <>
+      {remote.on && sharing !== null && (
+        <ToggleChip
+          on={sharing}
+          icon={<ShareIcon />}
+          label="Share servers"
+          onPress={() => setSharing(!sharing)}
+          tip={`Reach other servers in this organization through ${here}`}
+        />
+      )}
+      <ToggleChip
+        on={remote.on}
+        icon={remote.on && way === "tailscale" ? <TailnetIcon /> : <RemoteIcon />}
+        label="Remote"
+        tip={remote.on ? WAYS.find((w) => w.value === way)!.label : undefined}
+        onPress={() => (!remote.on ? setPicking(way) : cutsOff ? setAsking(true) : setRemote(false))}
+      />
+      {remote.on && remote.address && <ConnectDevice server={server} address={remote.address} />}
+    </>
+  );
+}
+
+/// What Remote access is doing, while it is worth a line: starting, or why
+/// it is not answering.
+function RemoteLine({ server, connected }: { server: ServerId; connected: boolean }) {
+  const [remote] = useRemoteAccess(server, connected);
+  if (!connected || !remote?.on) return null;
+  if (remote.error) return <span className="text-destructive">{remote.error}</span>;
+  if (remote.address) return null;
+  // What Tailscale still wants is drawn under the row, by `TailnetNeed`.
+  if (remote.tailscale && remote.need) return null;
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <Spinner className="size-3" />
+      {remote.tailscale ? "Starting remote access" : "Starting remote access. The first time takes about 30 seconds."}
+    </span>
+  );
+}
+
+/// What Tailscale still wants on a server before it can serve there.
+function TailnetNeed({ server, connected }: { server: ServerId; connected: boolean }) {
+  const [remote] = useRemoteAccess(server, connected);
+  if (!connected || !remote?.on || !remote.tailscale || !remote.need) return null;
+  // Keyed by the need, so a press still waiting on the last one leaves no spinner on the next.
+  return <TailscaleSetup key={remote.need.kind} need={remote.need} server={server} />;
+}
+
+/// Copies a server's token, fetched on the press and held nowhere. WebKit
+/// drops a click's right to write the clipboard across an await, so the
+/// write starts at once with the fetch as a promise inside it; a webview
+/// without `ClipboardItem` takes the plain write after it.
+async function copyToken(server: ServerId): Promise<boolean> {
+  const token = invoke<string>("remote_access_token", {}, server);
+  try {
+    if (typeof ClipboardItem !== "undefined") {
+      const blob = token.then((t) => new Blob([t], { type: "text/plain" }));
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+    } else {
+      await navigator.clipboard.writeText(await token);
+    }
+    return true;
+  } catch (e) {
+    console.error("failed to copy the token", e);
+    return false;
+  }
+}
+
+const STRIP_ICON =
+  "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50";
+
+function CopyIcon({ label, done, onClick }: { label: string; done: boolean; onClick: () => void }) {
+  return (
+    <button type="button" aria-label={label} onClick={onClick} className={STRIP_ICON}>
+      {done ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+    </button>
+  );
+}
+
+/// A phone's or another machine's way in: a QR of address, token and name,
+/// and both halves to copy. It carries the token, so the QR is fetched on
+/// open and dropped on close, and the token itself only on Copy; neither is
+/// ever drawn in full.
+function ConnectDevice({ server, address }: { server: ServerId; address: string }) {
+  const [svg, setSvg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, copy] = useCopied<"address" | "token">();
+  // The token never passes through `copy`, so its check mark is set apart.
+  const [marked, setMarked] = useState<"token" | null>(null);
+  const mark = (what: "token") => {
+    setMarked(what);
+    setTimeout(() => setMarked(null), 1600);
+  };
+  // Bumped on open and close, so an answer landing after either is dropped
+  // rather than putting the token back in state.
+  const asked = useRef(0);
+
+  const onOpen = (open: boolean) => {
+    const ask = ++asked.current;
+    setSvg(null);
+    setError(null);
+    if (!open) return;
+    void invoke<string>("remote_access_qr", {}, server)
+      .then((qr) => ask === asked.current && setSvg(qr))
+      .catch((e) => ask === asked.current && setError(String(e)));
   };
 
   return (
-    <div className="flex min-h-7 items-center gap-3 py-1.5 pl-4.5">
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="text-ui font-medium">Share these servers</span>
-        <span className="text-ui text-muted-foreground">
-          Your phone, or another {MACHINE} paired with this one, reaches every server above through this {MACHINE},
-          with no pairing of its own.
-        </span>
-      </div>
-      <Switch aria-label="Share these servers" checked={on} onCheckedChange={toggle} />
-    </div>
+    <PopoverPrimitive.Root onOpenChange={onOpen}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PopoverPrimitive.Trigger asChild>
+            <Button variant="secondary" size="icon-sm" aria-label="Connect a device">
+              <QrIcon className="size-3.5" />
+            </Button>
+          </PopoverPrimitive.Trigger>
+        </TooltipTrigger>
+        <TooltipContent>Connect a device</TooltipContent>
+      </Tooltip>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content
+          align="start"
+          side="right"
+          sideOffset={8}
+          className="z-50 flex w-60 flex-col gap-3 rounded-lg bg-popover p-3 text-popover-foreground shadow-md ring-1 ring-foreground/10 backdrop-blur-xl outline-none data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0"
+        >
+          <p className="text-ui font-medium">Connect a device</p>
+          {/* White under the code whatever the theme: a scanner reads dark on light. */}
+          {/* Sized outright: the SVG's own width would otherwise widen the box past the popover. */}
+          <div className="flex size-54 items-center justify-center rounded-lg bg-white p-3">
+            {svg ? (
+              <img alt="Pairing QR code" className="size-full" src={`data:image/svg+xml;utf8,${encodeURIComponent(svg)}`} />
+            ) : error ? (
+              <p className="text-center text-xs text-black/60">{error}</p>
+            ) : (
+              <Spinner className="size-4 text-black/40" />
+            )}
+          </div>
+          <div className="flex flex-col">
+            <div className="flex h-7 items-center gap-2">
+              <code className="min-w-0 flex-1 truncate font-mono text-xs">{maskAddress(address)}</code>
+              <CopyIcon label="Copy address" done={copied === "address"} onClick={() => void copy(address, "address")} />
+            </div>
+            <div className="flex h-7 items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                Token <code className="font-mono text-foreground">••••••••••••</code>
+              </span>
+              <CopyIcon
+                label="Copy token"
+                done={marked === "token"}
+                onClick={() => void copyToken(server).then((done) => done && mark("token"))}
+              />
+            </div>
+          </div>
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
+  );
+}
+
+/// This machine's own server. No switch, no Rename, no Remove: it is the app
+/// itself. Remote access is how a phone or another machine reaches it, and
+/// Share servers what lets them on to the rest through it.
+function ThisMacRow({
+  link,
+  linkError,
+  menu,
+  onCancelLink,
+  confirming,
+  onCancel,
+  onConfirm,
+  onAssistant,
+}: {
+  link: LinkState | undefined;
+  linkError: string | null;
+  menu: OrgMenu;
+  onCancelLink: () => void;
+  confirming: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+  onAssistant?: () => void;
+}) {
+  const server = useLocalServer();
+  const connected = server?.status === "connected";
+  const down = server?.status === "disconnected";
+  const detail = down ? (
+    <span className="text-destructive">{server.error ?? `The server on this ${MACHINE} is not running.`}</span>
+  ) : link?.pending ? (
+    withLink(link, null)
+  ) : (
+    <RemoteLine server={LOCAL} connected={connected} />
+  );
+  return (
+    <Row
+      icon={<IconTile status={server?.status ?? "connected"}><LaptopIcon /></IconTile>}
+      name={serverName(LOCAL)}
+      detail={detail}
+      confirm={confirming ? { verb: "Unlink", onCancel, onConfirm } : null}
+      controls={
+        <>
+          {link?.pending && (
+            <Button variant="ghost" size="sm" onClick={onCancelLink}>
+              Cancel
+            </Button>
+          )}
+          <RemoteControls server={LOCAL} connected={connected} here={`this ${MACHINE}`} />
+        </>
+      }
+      menu={
+        connected ? (
+          <>
+            <OrgItems menu={menu} />
+            {onAssistant && (
+              <DropdownMenuItem className="whitespace-nowrap" onSelect={onAssistant}>
+                Connect an assistant…
+              </DropdownMenuItem>
+            )}
+          </>
+        ) : null
+      }
+    >
+      <TailnetNeed server={LOCAL} connected={connected} />
+      {linkError && !link?.pending && <p className="text-xs text-muted-foreground">{linkError}</p>}
+      {REMOTE_MCP && !down && <Assistants server={LOCAL} />}
+    </Row>
+  );
+}
+
+function RemoteRow({
+  server,
+  hidden,
+  link,
+  linkError,
+  menu,
+  onCancelLink,
+  onTrust,
+  update,
+  onUpdate,
+  onUpdateLine,
+  onRetry,
+  onRename,
+  onCheckUpdate,
+  onAssistant,
+  confirming,
+  warning,
+  reading,
+  onRemove,
+  onCancel,
+  onConfirm,
+}: {
+  server: ServerInfo;
+  hidden: boolean;
+  link: LinkState | undefined;
+  linkError: string | null;
+  menu: OrgMenu;
+  onCancelLink: () => void;
+  onTrust: (fix: TrustHost) => void;
+  update: UpdateState;
+  onUpdate: () => void;
+  onUpdateLine: (next: UpdateState) => void;
+  onRetry?: () => void;
+  onRename: () => void;
+  onCheckUpdate?: () => void;
+  onAssistant?: () => void;
+  confirming: "Remove" | "Unlink" | null;
+  warning: string | null;
+  reading: boolean;
+  onRemove: () => void;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const connected = server.status === "connected";
+  const state = stateOf(server);
+  const remote = <RemoteLine server={server.id} connected={connected} />;
+  const detail = withLink(
+    link,
+    <span>
+      {connectsVia(server)}
+      {state && <> · {state}</>}
+    </span>,
+  );
+  // A newer release on its channel: one press updates it. Another Mac's
+  // Dray.app follows that app's updater, so its line says so instead.
+  const offer = connected && server.latest && !server.app && !server.restarting;
+  return (
+    <Row
+      hidden={hidden}
+      icon={<IconTile status={server.on ? server.status : null} dim={!server.on}><KindIcon kind={server.kind} /></IconTile>}
+      name={server.name}
+      dim={!server.on}
+      detail={detail}
+      fix={server.fix}
+      onTrust={onTrust}
+      onNewAddress={(url) => invoke("set_server_address", { id: server.id, url: splitConnectLine(url).url }, LOCAL)}
+      confirm={confirming ? { verb: confirming, onCancel, onConfirm, busy: reading, warning } : null}
+      controls={
+        <>
+          {link?.pending && (
+            <Button variant="ghost" size="sm" onClick={onCancelLink}>
+              Cancel
+            </Button>
+          )}
+          {offer && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={update.busy}
+              onClick={onUpdate}
+              aria-label={`Update to ${server.latest}`}
+              className="bg-accent-mention/15 pl-2 text-accent-mention hover:bg-accent-mention/25 hover:text-accent-mention dark:hover:bg-accent-mention/25"
+            >
+              {update.busy ? <Spinner className="size-3.5" /> : <ArrowUpFromLine />}
+              {server.latest}
+            </Button>
+          )}
+          {server.boat?.phase === "stopped" && (
+            <Button variant="secondary" size="sm" onClick={() => void resumeBoat(server.id).catch(console.error)}>
+              Resume
+            </Button>
+          )}
+          {onRetry && (
+            <Button variant="secondary" size="sm" className="pl-2" onClick={onRetry}>
+              <RotateCw />
+              Retry
+            </Button>
+          )}
+          <RemoteControls server={server.id} connected={connected} here="this server" reachedAt={server.ssh ? null : server.url} />
+        </>
+      }
+      menu={
+        <>
+          <DropdownMenuItem onSelect={onRename}>Rename</DropdownMenuItem>
+          {connected && <OrgItems menu={menu} />}
+          {onAssistant && (
+            <DropdownMenuItem className="whitespace-nowrap" onSelect={onAssistant}>
+              Connect an assistant…
+            </DropdownMenuItem>
+          )}
+          {onCheckUpdate && <DropdownMenuItem onSelect={onCheckUpdate}>Check for updates</DropdownMenuItem>}
+          <DropdownMenuItem
+            onSelect={() => void invoke("set_server_beta", { id: server.id, beta: !server.beta }, LOCAL).catch(console.error)}
+          >
+            {server.beta ? "Leave beta" : "Join beta"}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onSelect={onRemove}>
+            Remove
+          </DropdownMenuItem>
+        </>
+      }
+      toggle={{
+        on: server.on,
+        onChange: (on) => void invoke("set_server_on", { id: server.id, on }, LOCAL).catch(console.error),
+      }}
+    >
+      {connected && remote}
+      <TailnetNeed server={server.id} connected={connected} />
+      {showsUpdate(server, update) && <UpdateLine server={server} state={update} onChange={onUpdateLine} />}
+      {linkError && !link?.pending && <p className="text-xs text-muted-foreground">{linkError}</p>}
+      {REMOTE_MCP && connected && <Assistants server={server.id} />}
+    </Row>
+  );
+}
+
+/// One server's row: its tile, name and how it connects, then its controls,
+/// ⋯ and switch. Lines that need the row's width go under it.
+function Row({
+  hidden = false,
+  icon,
+  name,
+  dim = false,
+  detail,
+  fix = null,
+  onTrust,
+  onNewAddress,
+  controls,
+  menu,
+  toggle,
+  confirm,
+  children,
+}: {
+  /// Kept for its height while a field is drawn over it.
+  hidden?: boolean;
+  icon: ReactNode;
+  name: string;
+  /// Switched off: the name and icon step back.
+  dim?: boolean;
+  detail: ReactNode;
+  fix?: Fix | null;
+  onTrust?: (fix: TrustHost) => void;
+  /// The tunnel's new address, for a row whose old one is gone.
+  onNewAddress?: (url: string) => Promise<void>;
+  controls?: ReactNode;
+  /// The ⋯ menu's items, or nothing for no ⋯.
+  menu?: ReactNode;
+  /// Absent for This Mac, which is the app itself and cannot be turned off.
+  toggle?: { on: boolean; onChange: (on: boolean) => void };
+  /// The question a ⋯ item asked, answered in the row in place of its controls.
+  confirm?: { verb: string; onCancel: () => void; onConfirm: () => void; busy?: boolean; warning?: string | null } | null;
+  /// Drawn under the row. A child may draw nothing, which `empty:` hides.
+  children?: ReactNode;
+}) {
+  return (
+    // Opacity, not `invisible`: visibility is inherited, and `Button`'s
+    // `transition-all` animates it, so the buttons lingered a beat after the
+    // rest of the row was gone. `inert` keeps them out of Tab meanwhile.
+    <CardRow
+      className={cn(hidden && "opacity-0")}
+      inert={hidden}
+      icon={icon}
+      title={name}
+      dim={dim}
+      detail={
+        (detail || fix) && (
+          <>
+            {detail}
+            {fix?.kind === "copy" && <CommandChip command={fix.command} />}
+            {fix?.kind === "trust_host" && (
+              <Button variant="secondary" size="sm" onClick={() => onTrust?.(fix)}>
+                Check the host key
+              </Button>
+            )}
+            {fix?.kind === "new_address" && onNewAddress && <NewAddressField onSave={onNewAddress} />}
+          </>
+        )
+      }
+      below={
+        <>
+          {confirm?.warning && <p>{confirm.warning}</p>}
+          {children}
+        </>
+      }
+    >
+      {confirm ? (
+        // Asked in the row, the transcription models' own reading: a modal
+        // is more than forgetting an address is worth.
+        <CancelOrConfirm verb={confirm.verb} onConfirm={confirm.onConfirm} onCancel={confirm.onCancel} busy={confirm.busy} autoFocus />
+      ) : (
+        <>
+          {controls}
+          {menu && <RowMenu name={name}>{menu}</RowMenu>}
+          {toggle && <Switch aria-label={`Connect to ${name}`} checked={toggle.on} onCheckedChange={toggle.onChange} />}
+        </>
+      )}
+    </CardRow>
+  );
+}
+
+/// A row's ⋯. Items that put focus somewhere new — the name field, an in-row
+/// question — would have it taken straight back by the menu returning focus
+/// to ⋯ as it closes, so the menu never returns it.
+function RowMenu({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label={`${name} options`}>
+          <MoreHorizontal className="size-3.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-auto min-w-44" onCloseAutoFocus={(e) => e.preventDefault()}>
+        {children}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -383,15 +986,15 @@ function ShareMachinesRow() {
 type UpdateState = { checking?: boolean; busy?: boolean; asking?: boolean; said?: string };
 
 /// Whether a server's row draws its update line at all, so a row with
-/// nothing to say keeps its height.
+/// nothing to say keeps its height. An offer on its own is the row's chip.
 function showsUpdate(server: ServerInfo, state: UpdateState): boolean {
   if (state.checking || state.said) return true;
-  return server.status === "connected" && (server.restarting || server.latest !== null);
+  return server.status === "connected" && (server.restarting || (server.latest !== null && server.app));
 }
 
-/// A remote server's update, on its own line under the row: offered while a
-/// newer release is out on its channel, then Restart now once the new one
-/// landed and the server waits on its agents.
+/// A remote server's update, on its own line under the row: a check and its
+/// answer, another Mac's Dray.app being behind, then Restart now once the new
+/// one landed and the server waits on its agents.
 function UpdateLine({
   server,
   state,
@@ -402,13 +1005,6 @@ function UpdateLine({
   onChange: (next: UpdateState) => void;
 }) {
   const connected = server.status === "connected";
-  const update = () => {
-    onChange({ busy: true, said: undefined });
-    invoke<string>("update_server", { server: server.id }, LOCAL)
-      .then((answer) => onChange({ busy: false, said: answer === "current" ? "No newer release is out yet." : undefined }))
-      .catch((e) => onChange({ busy: false, said: String(e) }));
-  };
-
   // One line, the buttons' height, whatever it says: a check, its answer and
   // the offer it finds all land in the same place, so the list never moves.
   // A sentence of the reader's own action outranks the standing label.
@@ -461,227 +1057,11 @@ function UpdateLine({
         </Button>
       </>
     );
-  } else if (connected && server.latest) {
-    line = (
-      <>
-        {label(state.busy ? "Updating…" : `Update available · v${server.latest}`)}
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={state.busy}
-          onClick={() =>
-            void invoke("ignore_server_update", { id: server.id, version: server.latest }, LOCAL).catch(console.error)
-          }
-        >
-          Ignore
-        </Button>
-        <Button variant="secondary" size="sm" disabled={state.busy} onClick={update}>
-          {state.busy ? <Spinner className="size-3.5" /> : <CircleArrowUp className="size-3.5" />}
-          Update
-        </Button>
-      </>
-    );
   } else {
     line = label("");
   }
 
-  return <div className="flex min-h-7 items-center gap-1.5 text-ui text-muted-foreground">{line}</div>;
-}
-
-const VIA = [
-  { value: "relay", label: "Dray relay" },
-  { value: "tailscale", label: "Tailscale" },
-] as const;
-
-/// This Mac's background server, and its remote access: on, the server
-/// serves this Mac's sessions at a public address, the same across restarts,
-/// for another Mac's Add server. A button rather than a switch, since a switch on this row reads as
-/// turning the Mac off. Through Dray's relay or the reader's tailnet, one or
-/// the other (#1712).
-function ThisMacRow() {
-  const server = useLocalServer();
-  const [remote, setRemote] = useState<RemoteAccess>({ on: false, tailscale: false, address: null, error: null, need: null });
-  const [copied, copy] = useCopied<"address" | "token">();
-  const [pairing, setPairing] = useState(false);
-  const connected = server?.status === "connected";
-  const link = useOrgLink(LOCAL, connected);
-  const [unlinking, setUnlinking] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    let unlisten: (() => void) | undefined;
-    void listen<RemoteAccess>("remote_access_changed", ({ payload, server }) => {
-      if (server === LOCAL) setRemote(payload);
-    }).then((off) => {
-      if (!live) return off();
-      unlisten = off;
-      void invoke<RemoteAccess>("get_remote_access", {}, LOCAL).then((now) => live && setRemote(now));
-    });
-    return () => {
-      live = false;
-      unlisten?.();
-    };
-  }, []);
-
-  const setOn = (on: boolean) => void invoke("set_remote_access", { on }, LOCAL).catch(console.error);
-  const setVia = (via: "relay" | "tailscale") =>
-    void invoke("set_remote_access", { on: remote.on, tailscale: via === "tailscale" }, LOCAL).catch(console.error);
-  // A server from before #1712 sends no `tailscale`, and is on the relay.
-  const tailscale = remote.tailscale ?? false;
-  const need = tailscale ? remote.need : null;
-  const starting = remote.on && !remote.address && !remote.error && !need;
-  const down = server?.status === "disconnected";
-  const detail = down ? (
-    (server.error ?? `The server on this ${MACHINE} is not running.`)
-  ) : !remote.on ? (
-    "Runs your sessions, with Dray open or closed"
-  ) : starting ? (
-    <span className="inline-flex items-center gap-1.5">
-      <Spinner className="size-3" />
-      {tailscale ? "Starting remote access." : "Starting remote access. The first time takes about 30 seconds."}
-    </span>
-  ) : tailscale ? (
-    (remote.error ?? (need ? "Not reachable yet." : `Your devices on Tailscale can reach it while this ${MACHINE} is awake.`))
-  ) : (
-    (remote.error ?? `Other ${MACHINE}s can reach it while this ${MACHINE} is awake, with Dray open or closed.`)
-  );
-
-  return (
-    <Row
-      name={serverName(LOCAL)}
-      detail={down ? detail : linkDetail(link, detail)}
-      status={server?.status ?? "connected"}
-      confirming={unlinking}
-      confirmVerb="Unlink"
-      onCancel={() => setUnlinking(false)}
-      onConfirm={() => {
-        setUnlinking(false);
-        void link.unlink();
-      }}
-      onUnlink={ORG_LINK_ACTIONS && connected && link.state?.linked ? () => setUnlinking(true) : undefined}
-      action={
-        <>
-          {connected && <LinkAction link={link} />}
-          {remote.on ? (
-            <Button variant="secondary" size="sm" onClick={() => setOn(false)}>
-              <GlobeOff />
-              Stop remote access
-            </Button>
-          ) : (
-            <Button variant="secondary" size="sm" onClick={() => setOn(true)}>
-              <Globe />
-              Turn on remote access
-            </Button>
-          )}
-        </>
-      }
-      onAssistant={REMOTE_MCP && !down ? () => setPairing(true) : undefined}
-    >
-      {pairing && <ConnectAssistantDialog server={LOCAL} name={serverName(LOCAL)} onClose={() => setPairing(false)} />}
-      {connected && <LinkError link={link} />}
-      {connected && (
-        <Segmented
-          label="Reach it through"
-          className="self-start"
-          value={tailscale ? "tailscale" : "relay"}
-          options={VIA}
-          onPick={setVia}
-        />
-      )}
-      {/* Keyed by the need, so a press still waiting on the last one leaves no spinner on the next. */}
-      {remote.on && need && <TailscaleSetup key={need.kind} need={need} server={LOCAL} />}
-      {remote.on && remote.address && (
-        // Both halves of Add server's form. The token is fetched on Copy alone
-        // and never held here.
-        <div className="flex h-8 w-full min-w-0 items-center rounded-md border border-border dark:border-input">
-          <code className="flex-1 truncate pl-3 font-mono text-code text-foreground">{remote.address}</code>
-          <CopyIcon label="Copy address" done={copied === "address"} onClick={() => void copy(remote.address!, "address")} />
-          <span aria-hidden className="h-full w-px bg-border dark:bg-input" />
-          <code className="w-28 shrink-0 truncate pl-3 font-mono text-code text-muted-foreground">••••••••••</code>
-          <CopyIcon
-            label="Copy token"
-            done={copied === "token"}
-            onClick={() =>
-              void invoke<string>("remote_access_token", {}, LOCAL)
-                .then((token) => copy(token, "token"))
-                .catch(console.error)
-            }
-          />
-          <span aria-hidden className="h-full w-px bg-border dark:bg-input" />
-          <PairButton tailscale={tailscale} />
-        </div>
-      )}
-      {REMOTE_MCP && !down && <Assistants server={LOCAL} />}
-    </Row>
-  );
-}
-
-const STRIP_ICON =
-  "mx-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50";
-
-function CopyIcon({ label, done, onClick }: { label: string; done: boolean; onClick: () => void }) {
-  return (
-    <button type="button" aria-label={label} onClick={onClick} className={STRIP_ICON}>
-      {done ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-    </button>
-  );
-}
-
-/// The phone's way in: a QR of address, token and this Mac's name. It
-/// carries the token, so it is fetched on open and dropped on close, and
-/// never sits on screen unasked.
-function PairButton({ tailscale }: { tailscale: boolean }) {
-  const [svg, setSvg] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
-  // Bumped on open and close, so an answer landing after either is dropped
-  // rather than putting the token back in state.
-  const asked = useRef(0);
-
-  const show = () => {
-    const ask = ++asked.current;
-    setSvg(null);
-    setError(null);
-    setOpen(true);
-    void invoke<string>("remote_access_qr", {}, LOCAL)
-      .then((qr) => ask === asked.current && setSvg(qr))
-      .catch((e) => ask === asked.current && setError(String(e)));
-  };
-  const close = () => {
-    asked.current++;
-    setOpen(false);
-    setSvg(null);
-    setError(null);
-  };
-
-  return (
-    <>
-      <button type="button" aria-label="Pair a phone" onClick={show} className={STRIP_ICON}>
-        <QrCode className="size-3.5" />
-      </button>
-      <Dialog open={open} onOpenChange={(next) => !next && close()}>
-        <DialogContent className="max-w-80">
-          <DialogHeader>
-            <DialogTitle>Pair a phone</DialogTitle>
-            <DialogDescription>
-              Point the iPhone's Camera at this, or scan it from Dray's Add server.
-              {tailscale && " The phone needs Tailscale on."} Anyone holding it can use this {MACHINE}.
-            </DialogDescription>
-          </DialogHeader>
-          {/* White under the code whatever the theme: a scanner reads dark on light. */}
-          <div className="flex aspect-square min-w-0 items-center justify-center rounded-lg bg-white p-3">
-            {svg ? (
-              <img alt="Pairing QR code" className="size-full" src={`data:image/svg+xml;utf8,${encodeURIComponent(svg)}`} />
-            ) : error ? (
-              <p className="text-center text-ui text-black/60">{error}</p>
-            ) : (
-              <Spinner className="size-4 text-black/40" />
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
-    </>
-  );
+  return <div className="flex min-h-7 items-center gap-1.5">{line}</div>;
 }
 
 /// The assistants signed in to one server's `/mcp` (#858), each with Sign
@@ -863,170 +1243,6 @@ function ConnectAssistantDialog({ server, name, onClose }: { server: string; nam
   );
 }
 
-function Row({
-  hidden = false,
-  name,
-  detail,
-  status,
-  fix = null,
-  onTrust,
-  onNewAddress,
-  children,
-  action,
-  on,
-  onToggle,
-  onRetry,
-  onRename,
-  beta = false,
-  onBeta,
-  onCheckUpdate,
-  onAssistant,
-  confirming = false,
-  confirmVerb = "Remove",
-  onUnlink,
-  warning,
-  reading = false,
-  onRemove,
-  onCancel,
-  onConfirm,
-}: {
-  /// Kept for its height while a field is drawn over it.
-  hidden?: boolean;
-  name: string;
-  detail: ReactNode;
-  status: ServerStatus;
-  fix?: Fix | null;
-  onTrust?: (fix: TrustHost) => void;
-  /// The tunnel's new address, for a row whose old one is gone.
-  onNewAddress?: (url: string) => Promise<void>;
-  /// Drawn under the detail.
-  children?: ReactNode;
-  /// A control of the row's own, beside the switch.
-  action?: ReactNode;
-  /// Absent for This Mac, which is the app itself and cannot be turned off.
-  on?: boolean;
-  onToggle?: (on: boolean) => void;
-  /// Present while a connect is not running, to start one now.
-  onRetry?: () => void;
-  onRename?: () => void;
-  /// The server takes beta releases. Its own channel, never the app's.
-  beta?: boolean;
-  onBeta?: (beta: boolean) => void;
-  /// Present while connected: a check needs the server to know its release.
-  onCheckUpdate?: () => void;
-  /// Present while connected: the code comes from the server itself.
-  onAssistant?: () => void;
-  confirming?: boolean;
-  /// What the in-row question confirms: Remove, or Unlink.
-  confirmVerb?: string;
-  /// Present while linked to an org: unlinks it, after asking in the row.
-  onUnlink?: () => void;
-  /// Said under the row while Remove is asked.
-  warning?: string | null;
-  /// Remove waits while what `warning` says is still being read.
-  reading?: boolean;
-  onRemove?: () => void;
-  onCancel?: () => void;
-  onConfirm?: () => void;
-}) {
-  // Both items put focus somewhere new — the name field, the Remove question —
-  // and the menu handing it back to ⋯ as it closes would take it straight off.
-  const movedFocus = useRef(false);
-  const elsewhere = (then?: () => void) => () => {
-    movedFocus.current = true;
-    then?.();
-  };
-
-  return (
-    // Opacity, not `invisible`: visibility is inherited, and `Button`'s
-    // `transition-all` animates it, so the buttons lingered a beat after the
-    // rest of the row was gone. `inert` keeps them out of Tab meanwhile.
-    <div className={cn("flex flex-col gap-2 py-1.5", hidden && "opacity-0")} inert={hidden}>
-      <div className="flex min-h-7 items-center gap-3">
-        <StatusDot status={status} />
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <span className="truncate text-ui font-medium">{name}</span>
-          <span className="text-ui text-muted-foreground">
-            <span className="sr-only">{status}. </span>
-            {detail}
-          </span>
-          {fix?.kind === "copy" && <CommandChip command={fix.command} />}
-          {fix?.kind === "trust_host" && (
-            <Button variant="secondary" size="sm" className="self-start" onClick={() => onTrust?.(fix)}>
-              Check the host key
-            </Button>
-          )}
-          {fix?.kind === "new_address" && onNewAddress && <NewAddressField onSave={onNewAddress} />}
-        </div>
-        {confirming ? (
-          // Asked in the row, the transcription models' own reading: a modal
-          // is more than forgetting an address is worth.
-          <CancelOrConfirm verb={confirmVerb} onConfirm={onConfirm!} onCancel={onCancel!} busy={reading} autoFocus />
-        ) : (
-          (onToggle || onRemove || onAssistant || onUnlink || action) && (
-            <div className="flex items-center gap-1.5">
-              {onRetry && (
-                <Button variant="ghost" size="sm" onClick={onRetry}>
-                  Try again
-                </Button>
-              )}
-              {action}
-              {/* The Accounts rows' ⋯: the switch is what a row is for, and the
-                  items that change the row itself wait beside it. */}
-              {(onRemove || onAssistant || onUnlink) && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="sm" aria-label={`${name} options`}>
-                      <MoreHorizontal className="size-3.5" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent
-                    align="end"
-                    className="min-w-44"
-                    onCloseAutoFocus={(e) => {
-                      if (movedFocus.current) e.preventDefault();
-                      movedFocus.current = false;
-                    }}
-                  >
-                    {onRename && <DropdownMenuItem onSelect={elsewhere(onRename)}>Rename</DropdownMenuItem>}
-                    {onAssistant && (
-                      <DropdownMenuItem className="whitespace-nowrap" onSelect={elsewhere(onAssistant)}>
-                        Connect an assistant…
-                      </DropdownMenuItem>
-                    )}
-                    {onCheckUpdate && <DropdownMenuItem onSelect={onCheckUpdate}>Check for updates</DropdownMenuItem>}
-                    {onBeta && (
-                      <DropdownMenuItem onSelect={() => onBeta(!beta)}>
-                        {beta ? "Leave beta" : "Join beta"}
-                      </DropdownMenuItem>
-                    )}
-                    {onUnlink && <DropdownMenuItem onSelect={elsewhere(onUnlink)}>Unlink from org</DropdownMenuItem>}
-                    {onRemove && (
-                      <DropdownMenuItem variant="destructive" onSelect={elsewhere(onRemove)}>
-                        Remove
-                      </DropdownMenuItem>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
-              {onToggle && (
-                <Switch aria-label={`Connect to ${name}`} checked={on} onCheckedChange={onToggle} />
-              )}
-            </div>
-          )
-        )}
-      </div>
-      {/* Under the whole row, not the text column, so the buttons stay level
-          with the name and the strip gets the row's width. Indented past the
-          dot. */}
-      {/* `empty:` because a child may draw nothing — no assistants yet — and
-          an empty block would still take the row's gap. */}
-      {confirming && warning && <p className="pl-4.5 text-ui text-muted-foreground">{warning}</p>}
-      {children && <div className="flex flex-col gap-2 pl-4.5 empty:hidden">{children}</div>}
-    </div>
-  );
-}
-
 /// `dray tunnel` prints the address and the token as one line, so a paste of
 /// it fills both fields. Anything else is an address alone.
 function splitConnectLine(text: string): { url: string; token?: string } {
@@ -1059,7 +1275,7 @@ function NewAddressField({ onSave }: { onSave: (url: string) => Promise<void> })
         <Input
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          placeholder="wss://…opentunnel.xyz"
+          placeholder="wss://…relay.drayhq.com"
           aria-label="New address"
           spellCheck={false}
           autoCapitalize="off"
@@ -1085,14 +1301,26 @@ function asFailure(err: unknown): Failure {
 /// stopped. Address and token is for a server reached some other way.
 function AddServerDialog({
   open,
+  orgs,
   onClose,
+  onAdded,
   onInstall,
 }: {
   open: boolean;
+  /// The orgs a new server can go in. None, and the dialog asks nothing.
+  orgs: LinkedOrg[];
   onClose: () => void;
+  /// Added, and to be linked to `org` once it answers.
+  onAdded: (id: string, org: LinkedOrg | null) => void;
   /// Reached Dray's absence over a working login: set it up there.
-  onInstall: (line: string, name: string) => void;
+  onInstall: (line: string, name: string, org: LinkedOrg | null) => void;
 }) {
+  const [orgId, setOrgId] = useState(() => localStorage.getItem(LAST_ORG));
+  const org = orgs.find((o) => o.id === orgId) ?? orgs[0] ?? null;
+  const pickOrg = (id: string) => {
+    setOrgId(id);
+    localStorage.setItem(LAST_ORG, id);
+  };
   const [viaSsh, setViaSsh] = useState(true);
   const [line, setLine] = useState("");
   const [url, setUrl] = useState("");
@@ -1151,19 +1379,20 @@ function AddServerDialog({
     setStage(null);
     setFailure(null);
     try {
-      if (viaSsh) {
-        await invoke<ServerInfo>("add_ssh_server", { line, name: name.trim() || null, ticket: id }, LOCAL);
-      } else {
-        await invoke<ServerInfo>("add_server", { url, token, name: name.trim() || null, ticket: id }, LOCAL);
+      const added = viaSsh
+        ? await invoke<ServerInfo>("add_ssh_server", { line, name: name.trim() || null, ticket: id }, LOCAL)
+        : await invoke<ServerInfo>("add_server", { url, token, name: name.trim() || null, ticket: id }, LOCAL);
+      if (run.current === mine) {
+        onAdded(added.id, org);
+        close();
       }
-      if (run.current === mine) close();
     } catch (err) {
       if (run.current !== mine) return;
       const failed = asFailure(err);
       if (failed.fix?.kind === "install") {
         const [l, n] = [line.trim(), name.trim()];
         close();
-        onInstall(l, n);
+        onInstall(l, n, org);
         return;
       }
       setFailure(failed);
@@ -1193,6 +1422,12 @@ function AddServerDialog({
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="flex flex-col gap-3">
+          {org && (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-ui font-medium">Organization</span>
+              <OrgPicker orgs={orgs} value={org} onPick={pickOrg} />
+            </div>
+          )}
           {viaSsh ? (
             <Field label="SSH" hint="The line you log in with. -p and ~/.ssh/config names work.">
               <Input
@@ -1216,7 +1451,7 @@ function AddServerDialog({
                     setUrl(pasted.url);
                     if (pasted.token) setToken(pasted.token);
                   }}
-                  placeholder="wss://…opentunnel.xyz"
+                  placeholder="wss://…relay.drayhq.com"
                   autoFocus
                   required
                   spellCheck={false}
@@ -1278,6 +1513,45 @@ function AddServerDialog({
         />
       )}
     </Dialog>
+  );
+}
+
+/// The org Add server put its last server in, which the next one starts on.
+const LAST_ORG = "dray.addServerOrg";
+
+/// Two orgs side by side as a segmented control; past two, a menu.
+function OrgPicker({ orgs, value, onPick }: { orgs: LinkedOrg[]; value: LinkedOrg; onPick: (id: string) => void }) {
+  const option = (org: LinkedOrg) => ({
+    value: org.id,
+    label: org.name,
+    content: (
+      <span className="flex items-center gap-1.5">
+        <OrgBadge org={org} />
+        {org.name}
+      </span>
+    ),
+  });
+  if (orgs.length === 2)
+    return <Segmented label="Organization" value={value.id} options={[option(orgs[0]), option(orgs[1])]} onPick={onPick} className="self-start" />;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="outline" className="justify-start">
+          <OrgBadge org={value} />
+          <span className="min-w-0 flex-1 truncate text-left">{value.name}</span>
+          <ChevronDown className="text-muted-foreground" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        {orgs.map((org) => (
+          <DropdownMenuItem key={org.id} onSelect={() => onPick(org.id)}>
+            <OrgBadge org={org} />
+            <span className="min-w-0 flex-1 truncate">{org.name}</span>
+            {org.id === value.id && <Check className="size-3.5" />}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

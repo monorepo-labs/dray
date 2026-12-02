@@ -1,6 +1,6 @@
 [package]
 name = "dray"
-version = "0.36.5"
+version = "0.37.1"
 description = "A Tauri App"
 edition = "2021"
 license = "Apache-2.0"
@@ -47,7 +47,12 @@ ts-rs = { version = "12", features = ["serde-json-impl"] }
 # which is what separates a lock Dray may clear from one it must not.
 libc = "0.2"
 dray-proto = { path = "../../../crates/dray-proto" }
-tauri-plugin-dialog = { version = "2", optional = true }
+# The portal backend, not the default `gtk3`: that one links rfd 0.17's gtk 0.18
+# beside tauri 2.13's gtk 0.19, and only one gtk-3 may link. Its rfd 0.18 bump
+# is unreleased (tauri-apps/plugins-workspace#3779). Linux's pickers go through
+# GTK's own chooser instead (file_picker.rs), since this backend shows nothing
+# on a desktop with no portal and no zenity.
+tauri-plugin-dialog = { version = "2", default-features = false, features = ["xdg-portal"], optional = true }
 tauri-plugin-updater = { version = "2", optional = true }
 fff-search = "0.11.0"
 # Watches the docs panel's open files. Already in the tree behind `fff-search`,
@@ -170,6 +175,24 @@ transcribe-cpp = { version = "0.4", default-features = false, optional = true }
 # Open in's app icons, read out of each `.exe` and handed over as PNG. The
 # version tauri's menus already build. Not behind `desktop`: `dray-serve`
 # answers the apps list too. See apps/windows.rs.
+# `dray-serve`'s engine: the same crate as the app's `transcribe-cpp`, under
+# its own name so it keeps its own features. The app's Linux build is a shared
+# library with modules beside it, which a lone binary has nowhere to keep; this
+# one is static, compiled for one CPU floor that release-cli.yml sets and
+# `transcription::unsupported` checks at runtime. Metal on a Mac, as the app.
+[target.'cfg(target_os = "macos")'.dependencies.transcribe-serve]
+package = "transcribe-cpp"
+version = "0.4"
+default-features = false
+features = ["metal"]
+optional = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies.transcribe-serve]
+package = "transcribe-cpp"
+version = "0.4"
+default-features = false
+optional = true
+
 [target.'cfg(windows)'.dependencies.png]
 version = "0.18"
 
@@ -195,8 +218,8 @@ features = [
 #
 # `desktop` is the shipped app: Tauri, its plugins and every Mac-only
 # dependency. Off, what is left is the core `dray-serve` runs — which is what
-# lets that build on a Linux box with no WebKit, ALSA or cmake. See
-# SERVE-PLAN.md.
+# lets that build on a Linux box with no WebKit or ALSA. It does want cmake
+# and a C++ compiler, for the transcription engine. See SERVE-PLAN.md.
 [features]
 default = ["desktop"]
 desktop = [
@@ -244,6 +267,10 @@ serve = [
   "dep:form_urlencoded",
   "dep:zip",
   "dep:flate2",
+  # Transcribes a phone's or a desktop's dictation (#1731), statically linked:
+  # +3.8MB stripped on Linux x64, no library beside the binary to install.
+  "dep:transcribe-serve",
+  "dep:earshot",
 ]
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dependencies.cef]
@@ -255,11 +282,11 @@ default-features = false
 # shown through Xlib on GDK's own connection. All three are already in the
 # lock under tao, so they cost no build. See cef/x11.rs.
 [target.'cfg(target_os = "linux")'.dependencies.gtk]
-version = "0.18"
+version = "0.19"
 optional = true
 
 [target.'cfg(target_os = "linux")'.dependencies.gdkx11]
-version = "0.18"
+version = "0.19"
 optional = true
 
 [target.'cfg(target_os = "linux")'.dependencies.x11]

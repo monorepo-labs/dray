@@ -3,6 +3,7 @@ import { DownloadButton, PhonesLine, WindowsButton } from "@/components/Download
 import { LinuxMenu } from "@/components/LinuxMenu";
 import { Hero as AppWindow } from "@/components/illustrations/Hero";
 import { SponsorLink } from "@/components/SponsorLink";
+import { EmailLink } from "./EmailLink";
 import { LABEL } from "./Section";
 import h from "./hero.module.css";
 import { HeroBackdrop } from "./HeroBackdrop";
@@ -38,6 +39,7 @@ export function Hero() {
           </h1>
           {/* A phone gets its own apps; the desktop ones are a line under them. */}
           <PhoneDownloads className="sm:hidden" />
+          <EmailLink from="hero"className="mt-4 sm:hidden" />
           <div className="mt-8 flex flex-wrap items-start justify-between gap-4 pr-5 max-sm:hidden">
             <div className="flex flex-wrap items-center gap-3">
               <DownloadButton from="hero" className="inline-flex h-10 items-center gap-2 rounded-[6px] bg-white px-4 text-[14px] leading-5 font-medium text-[#0B0B0F] shadow-[inset_0_-1px_0_#4D4C4C,0_1px_2px_#00000040,0_10px_28px_-10px_#00000099] transition-opacity hover:opacity-90 [&>svg]:-mt-0.5 light:bg-[#0A0A0A] light:text-white light:shadow-[inset_0_-1px_0_#000,0_1px_2px_#00000040]" />

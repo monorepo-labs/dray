@@ -165,9 +165,14 @@ struct Welcome: Decodable {
     let dev: Bool?
     /// A hash of the server's token, so the same machine reached two ways is one (`serverId`).
     let identity: String?
+    /// Dray.app's own server, not a `dray-serve`. Absent before #1731, when `dictation` alone said so.
+    let app: Bool?
+
+    /// The desktop app's server, whose `gh` and keys are the reader's: a `dray-serve` with a model says `dictation` too.
+    var isApp: Bool { app ?? (dictation == true) }
 
     /// Dray on a Mac, whose server follows the app's own updates.
-    var macApp: Bool { dictation == true && release == nil && dev != true }
+    var macApp: Bool { isApp && release == nil && dev != true }
 }
 
 /// One index entry. Fields the phone does not read are left undecoded, so a
@@ -514,7 +519,7 @@ struct SecretTask: Decodable, Hashable {
     let machine: String
 }
 
-/// How a secret card closed: `saved`, `declined`, `replaced` or `used`. Never the value.
+/// How a secret card closed: `saved`, `declined`, `replaced`, `used` or `withdrawn`. Never the value.
 struct SecretAnswer: Decodable, Hashable {
     let requestId: String
     let name: String
@@ -523,7 +528,7 @@ struct SecretAnswer: Decodable, Hashable {
     let auto: Bool?
     let task: SecretTask?
 
-    /// A card a newer one replaced closes silently: the newer card is the row.
+    /// A card a newer one replaced, or the agent took back, closes silently.
     var draws: Bool { ["saved", "declined", "used"].contains(outcome) }
 }
 

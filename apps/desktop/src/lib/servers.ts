@@ -163,9 +163,19 @@ function queued(scope: string, job: () => Promise<unknown> | undefined): Promise
   return next;
 }
 
+const connected = channel<ServerId>();
+
+/// Hears a server's socket come up, This Mac's included: a new socket holds
+/// nothing the old one was told.
+export function onServerConnected(listener: (server: ServerId) => void): () => void {
+  start();
+  return connected.subscribe(listener);
+}
+
 /// Read when the job runs, not when it is queued, so a re-arm sends the
 /// newest set rather than the one open when the server came back.
 function rearm(server: ServerId) {
+  connected.emit(server);
   for (const scope of watched.keys()) {
     void queued(scope, () => {
       const list = (watched.get(scope) ?? []).filter((path) => serverOfPath(path) === server);

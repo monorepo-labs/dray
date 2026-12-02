@@ -14,16 +14,19 @@ export const metadata: Metadata = { title: "Link a server - Dray" };
 export default async function LinkPage({
   searchParams,
 }: {
-  searchParams: Promise<{ code?: string | string[] }>;
+  searchParams: Promise<{ code?: string | string[]; org?: string | string[] }>;
 }) {
-  const given = (await searchParams).code;
+  const { code: given, org } = await searchParams;
   const code = typeof given === "string" ? normalizeCode(given) : "";
-  const session = await requireSession(code ? `/link?code=${showCode(code)}` : "/link");
+  // The org the app's Move to or Add server picked, pre-chosen here.
+  const asked = typeof org === "string" ? org : null;
+  const back = code ? `/link?code=${showCode(code)}${asked ? `&org=${encodeURIComponent(asked)}` : ""}` : "/link";
+  const session = await requireSession(back);
 
   return (
     <SignInShell>
       {code ? (
-        <Approve code={code} userId={session.user.id} activeOrgId={session.session.activeOrganizationId} />
+        <Approve code={code} userId={session.user.id} activeOrgId={session.session.activeOrganizationId} askedOrgId={asked} />
       ) : (
         <CodeForm />
       )}
@@ -35,10 +38,13 @@ async function Approve({
   code,
   userId,
   activeOrgId,
+  askedOrgId,
 }: {
   code: string;
   userId: string;
   activeOrgId?: string | null;
+  /// Picked in the app, so it outranks the org the server is in now.
+  askedOrgId: string | null;
 }) {
   const { rows } = await pool.query<{ name: string; currentOrg: string | null; open: boolean }>(
     `select l.name, s."organizationId" as "currentOrg",
@@ -66,7 +72,8 @@ async function Approve({
 
   // Only the reader's own orgs are named; one held elsewhere stays anonymous.
   const currentOrgId = orgs.some((o) => o.id === link.currentOrg) ? link.currentOrg : null;
-  const preferred = currentOrgId ?? (orgs.some((o) => o.id === activeOrgId) ? activeOrgId! : orgs[0].id);
+  const has = (id: string | null | undefined): id is string => orgs.some((o) => o.id === id);
+  const preferred = has(askedOrgId) ? askedOrgId : (currentOrgId ?? (has(activeOrgId) ? activeOrgId : orgs[0].id));
   return (
     <LinkApprove
       code={showCode(code)}

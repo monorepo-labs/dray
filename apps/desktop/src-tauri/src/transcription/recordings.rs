@@ -18,7 +18,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use tokio::fs;
 use uuid::Uuid;
 
-use super::audio::TARGET_RATE;
+use super::vad::TARGET_RATE;
 
 /// How long a recording nobody came back for is kept.
 ///

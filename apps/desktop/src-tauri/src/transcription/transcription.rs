@@ -1,21 +1,24 @@
-//! Speech to text, on this machine and nowhere else.
+//! Speech to text, on the machine that holds the model.
 //!
 //! The reader presses the mic in the composer, talks, presses it again, and the
-//! words land in the draft. No audio leaves the machine and no request is made
-//! while transcribing — the only network call in this module is downloading a
-//! model, which is an explicit press in settings.
+//! words land in the draft. The model runs on this machine, or on a server the
+//! reader picked under "Transcribe on" — never on a service. The only network
+//! calls are downloading a model, an explicit press, and handing a recording to
+//! that picked server.
 //!
-//! Split six ways: [`catalog`] is what is on offer, [`download`] gets it onto
-//! disk, [`audio`] captures and resamples, [`engine`] runs it, [`live`] runs it
-//! while the reader is still talking, and [`recordings`] holds the audio until
-//! words come back. The whole of what the frontend can do is the commands at
-//! the bottom.
+//! Split seven ways: [`catalog`] is what is on offer, [`download`] gets it onto
+//! disk, [`engine`] runs it, [`vad`] cuts the pauses, and [`recordings`] holds
+//! the audio until words come back — all of which a server with no screen runs
+//! too, for a phone's upload or a desktop's. On the desktop alone, [`audio`]
+//! captures, [`live`] decodes while the reader is still talking, and
+//! [`recorder`] is the microphone's commands.
 //!
 //! **No model ships with the app.** A recording pressed with nothing installed
-//! answers [`StartRefusal::NeedsModel`], which is what opens settings on
-//! the transcription tab. Downloading hundreds of megabytes on a first press is
-//! not a thing to do to somebody who has not asked for it.
+//! answers `StartRefusal::NeedsModel`, which is what opens settings on the
+//! transcription tab. Downloading hundreds of megabytes on a first press is not
+//! a thing to do to somebody who has not asked for it.
 
+#[cfg(feature = "desktop")]
 #[path = "audio.rs"]
 pub mod audio;
 #[path = "catalog.rs"]
@@ -24,26 +27,48 @@ pub mod catalog;
 pub mod download;
 #[path = "engine.rs"]
 pub mod engine;
+#[cfg(feature = "desktop")]
 #[path = "live.rs"]
 pub mod live;
+#[cfg(feature = "desktop")]
+#[path = "recorder.rs"]
+pub mod recorder;
 #[path = "recordings.rs"]
 pub mod recordings;
+#[path = "vad.rs"]
+pub mod vad;
+
+#[cfg(feature = "desktop")]
+pub use recorder::{answer_host, app, serve_host, stop_on_sleep, HOSTED};
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use anyhow::Result;
-use serde::Serialize;
-use tauri::{AppHandle, State};
-use tokio::sync::Mutex;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::settings;
-use audio::{InputDevice, Recording};
+use crate::sink::Sink;
 use catalog::TranscriptionModel;
+use download::DownloadProgress;
 use engine::Engine;
-use live::{Heard, Live};
 
-/// Everything the transcription tab draws in one read.
+/// An input the reader can pick in settings.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct InputDevice {
+    /// Also the identity: devices are stored and matched by name.
+    ///
+    /// cpal offers an enumeration index too, and Handy persists that. It is the
+    /// wrong key — the order changes when a USB mic is unplugged, so a stored
+    /// index silently starts naming a different device.
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// Everything the transcription tab draws in one read, for one machine.
 ///
 /// One command rather than three, for the reason `work_status` gives: the tab
 /// must not be able to show a model as installed beside a selection that
@@ -59,6 +84,7 @@ pub struct TranscriptionStatus {
     pub selected_model: Option<String>,
     /// Suggested for this machine, and only a suggestion.
     pub recommended: String,
+    /// Empty on a server, which has no microphone of its own to offer.
     pub devices: Vec<InputDevice>,
     /// Stored device name, or `None` for the system default.
     pub selected_device: Option<String>,
@@ -66,6 +92,14 @@ pub struct TranscriptionStatus {
     pub mute_while_recording: bool,
     /// False where no model is installed, or the picked one has been deleted.
     pub ready: bool,
+    /// Downloads running now, however they were started: one begun with
+    /// `dray transcription download` over SSH still draws its bar here.
+    pub downloads: Vec<DownloadProgress>,
+    /// Why this machine cannot run a model at all, where it cannot.
+    pub unsupported: Option<String>,
+    /// The server the desktop's dictation runs on, `None` for this machine.
+    /// Only the desktop reads it.
+    pub transcribe_on: Option<String>,
 }
 
 /// What a stop answers with.
@@ -79,7 +113,10 @@ pub struct TranscriptionStatus {
 /// microphone permission with a stream of **silence** rather than a refusal, so
 /// the first build of this transcribed zeros to an empty string and did nothing
 /// at all, which reads exactly like a broken model.
-#[derive(Debug, Clone, Serialize, TS)]
+///
+/// `Deserialize` too: a desktop dictating on a server reads the server's answer
+/// back into one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
 pub enum TranscribeOutcome {
@@ -108,38 +145,17 @@ pub enum TranscribeOutcome {
     },
 }
 
-/// Recorder and loaded model, held for the process.
-#[derive(Default)]
-pub struct TranscriptionState {
-    recording: Mutex<Option<Recording>>,
-    /// The recording's live decode, beside it for its whole life.
-    live: Mutex<Option<Live>>,
-    engine: Engine,
-    /// What [`stop_on_sleep`] made of a recording it closed, waiting for that
-    /// client's stop: the window's first, the Island's second. One each, so a
-    /// later sleep under the other client cannot overwrite it.
-    interrupted: [Mutex<Option<Interruption>>; 2],
-    /// Held by a start from its ownership check to its open.
-    starting: Mutex<()>,
+/// What the live decode made of a recording, and with which model.
+pub struct Heard {
+    pub model_id: &'static str,
+    pub text: Result<String>,
 }
 
-/// Resolves once the audio is parked; a stop arriving sooner waits for it.
-type Interruption = tauri::async_runtime::JoinHandle<TranscribeOutcome>;
-
-/// Bumped by each sleep, so a start that was opening the microphone as the
-/// Mac went down drops it rather than holding it through the sleep.
-static SLEEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// What went to sleep, in the sentences that say so.
-const MACHINE: &str = if cfg!(target_os = "macos") { "the Mac" } else { "the computer" };
-
-/// The interrupted recording, where it is this client's.
-async fn take_interrupted(state: &TranscriptionState, host: bool) -> Option<TranscribeOutcome> {
-    let interruption = state.interrupted[host as usize].lock().await.take()?;
-    Some(interruption.await.unwrap_or_else(|e| TranscribeOutcome::Failed {
-        message: format!("{MACHINE} went to sleep, and the recording was lost: {e}"),
-        audio_path: None,
-    }))
+/// The process's one engine: the desktop's microphone and a server's uploads
+/// both run through it, so a delete or a switch unloads the copy either uses.
+pub fn engine() -> &'static Engine {
+    static ENGINE: LazyLock<Engine> = LazyLock::new(Engine::default);
+    &ENGINE
 }
 
 /// The selected model, if one is picked *and* still on disk.
@@ -154,13 +170,41 @@ async fn ready_model() -> Option<&'static TranscriptionModel> {
     download::is_installed(model).await.then_some(model)
 }
 
-#[tauri::command]
+/// Whether a phone may send this server its dictation: the CPU can run the
+/// engine and a model is ready. Read into the welcome, so a server whose
+/// model is still downloading draws no mic until the next connect.
+pub async fn dictation_ready() -> bool {
+    unsupported().is_none() && ready_model().await.is_some()
+}
+
+/// Why this CPU cannot run the engine `dray-serve` ships, or `None`.
+///
+/// The server's engine is compiled for a floor — AVX2 on x86, dotprod on Arm
+/// Linux (release-cli.yml) — and below it ggml dies on an illegal instruction,
+/// taking every session with it. Asked before any load, so such a machine says
+/// so instead. The desktop picks its CPU code at runtime and needs no check.
+pub fn unsupported() -> Option<String> {
+    #[cfg(all(not(feature = "desktop"), target_arch = "x86_64"))]
+    if !(std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") && std::is_x86_feature_detected!("f16c")) {
+        return Some("This server's CPU has no AVX2, which transcription needs.".into());
+    }
+    #[cfg(all(not(feature = "desktop"), target_arch = "aarch64", target_os = "linux"))]
+    if !(std::arch::is_aarch64_feature_detected!("dotprod") && std::arch::is_aarch64_feature_detected!("fp16")) {
+        return Some("This server's CPU is older than Armv8.2, which transcription needs.".into());
+    }
+    None
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn transcription_status() -> Result<TranscriptionStatus, String> {
     let stored = settings::read().await.transcription;
 
     // A failure here is a machine with no microphone, not a broken app: the
     // tab still has models to manage, so it draws with an empty device list.
+    #[cfg(feature = "desktop")]
     let devices = audio::list_input_devices().unwrap_or_default();
+    #[cfg(not(feature = "desktop"))]
+    let devices = Vec::new();
 
     Ok(TranscriptionStatus {
         models: catalog::MODELS.to_vec(),
@@ -171,6 +215,9 @@ pub async fn transcription_status() -> Result<TranscriptionStatus, String> {
         devices,
         selected_device: stored.device,
         mute_while_recording: stored.mute_while_recording,
+        downloads: download::running(),
+        unsupported: unsupported(),
+        transcribe_on: stored.server,
     })
 }
 
@@ -180,11 +227,11 @@ pub async fn transcription_status() -> Result<TranscriptionStatus, String> {
 /// it never does: replace a working choice — a reader adding a second model to
 /// compare has not asked to switch to it — or select a download that was
 /// called off.
-#[tauri::command]
-pub async fn download_transcription_model(app: AppHandle, model_id: String) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn download_transcription_model(sink: Sink, model_id: String) -> Result<(), String> {
     let model = catalog::require(&model_id)?;
 
-    let outcome = download::download(&app, model)
+    let outcome = download::download(&sink, model)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -209,23 +256,20 @@ pub async fn download_transcription_model(app: AppHandle, model_id: String) -> R
 }
 
 /// Calls off a running download. Harmless where none is running.
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn cancel_transcription_download(model_id: String) -> Result<(), String> {
     download::cancel_flag(&model_id, true);
 
     Ok(())
 }
 
-#[tauri::command]
-pub async fn delete_transcription_model(
-    state: State<'_, TranscriptionState>,
-    model_id: String,
-) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn delete_transcription_model(model_id: String) -> Result<(), String> {
     let model = catalog::require(&model_id)?;
 
     // Before the file goes, or the copy in memory outlives the weights it was
     // read from and a deleted model keeps on transcribing.
-    state.engine.unload().await;
+    engine().unload().await;
 
     download::delete(model).await.map_err(|e| e.to_string())?;
 
@@ -241,18 +285,15 @@ pub async fn delete_transcription_model(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn select_transcription_model(
-    state: State<'_, TranscriptionState>,
-    model_id: Option<String>,
-) -> Result<(), String> {
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn select_transcription_model(model_id: Option<String>) -> Result<(), String> {
     if let Some(id) = &model_id {
         catalog::require(id)?;
     }
 
     // The next transcription loads the newly picked weights rather than running
     // the previous model's.
-    state.engine.unload().await;
+    engine().unload().await;
 
     settings::update(|next| next.transcription.model = model_id)
         .await
@@ -261,251 +302,21 @@ pub async fn select_transcription_model(
     Ok(())
 }
 
-/// Picks an input by name, or `None` for the system default.
-///
-/// Not validated against the live device list: the reader may be selecting a
-/// mic that is currently unplugged, and [`Recording::start`] already falls back
-/// to the default for one it cannot find.
-#[tauri::command]
-pub async fn select_transcription_device(device: Option<String>) -> Result<(), String> {
-    settings::update(|next| next.transcription.device = device)
-        .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
-/// Turns muting-while-recording on or off.
-#[tauri::command]
-pub async fn set_transcription_mute(mute: bool) -> Result<(), String> {
-    settings::update(|next| next.transcription.mute_while_recording = mute)
-        .await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
-/// Whether macOS will actually feed this process audio.
-///
-/// Asked *before* opening the stream, because a denied microphone yields
-/// silence rather than an error and there is no later moment where the
-/// difference is visible. Requesting is what raises the system prompt; the
-/// answer is only used to report, since a granted-but-muted device still
-/// records zeros and [`Recording::finish`] catches that case anyway.
-///
-/// Every non-macOS target answers `true` — there is no equivalent gate.
-#[cfg(target_os = "macos")]
-async fn microphone_permitted() -> bool {
-    use tauri_plugin_macos_permissions::{
-        check_microphone_permission, request_microphone_permission,
-    };
-
-    if check_microphone_permission().await {
-        return true;
-    }
-
-    let _ = request_microphone_permission().await;
-
-    check_microphone_permission().await
-}
-
-#[cfg(not(target_os = "macos"))]
-async fn microphone_permitted() -> bool {
-    true
-}
-
-/// Why a press could not start recording, or `None` where it did.
-#[derive(Debug, Clone, Serialize, TS)]
-#[ts(export, export_to = "events.ts")]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum StartRefusal {
-    NeedsModel,
-    NeedsPermission,
-}
-
-/// Opens the microphone.
-///
-/// Refuses with a reason rather than a bare `false`, since the two reasons send
-/// the reader to different places — settings for a model, System Settings for
-/// permission.
-#[tauri::command]
-pub async fn start_transcription(
-    state: State<'_, TranscriptionState>,
-) -> Result<Option<StartRefusal>, String> {
-    // Held across the check and the open, so an Island start landing at the same
-    // moment waits rather than both passing an empty recorder and one replacing
-    // the other.
-    let _starting = state.starting.lock().await;
-    // Refused rather than taken over, as the Island refuses the window's: the
-    // Island would go on drawing a recording that had been moved out from under it.
-    if HOST_OWNS.load(std::sync::atomic::Ordering::SeqCst) && state.recording.lock().await.is_some() {
-        return Err("The Island is dictating. Stop it there first.".into());
-    }
-    open_recorder(&state, false).await
-}
-
-/// Opens the microphone for the window, or for the Island where `host`.
-async fn open_recorder(
-    state: &TranscriptionState,
-    host: bool,
-) -> Result<Option<StartRefusal>, String> {
-    use std::sync::atomic::Ordering::SeqCst;
-    let sleeps = SLEEPS.load(SeqCst);
-    // Whoever starts last owns the recorder; `answer_host` claims it back after this.
-    HOST_OWNS.store(false, SeqCst);
-    // A sleep this client never stopped for is not its answer to a new recording.
-    *state.interrupted[host as usize].lock().await = None;
-    let Some(model) = ready_model().await else {
-        return Ok(Some(StartRefusal::NeedsModel));
-    };
-
-    if !microphone_permitted().await {
-        return Ok(Some(StartRefusal::NeedsPermission));
-    }
-
-    let stored = settings::read().await.transcription;
-    // `{:#}`, or the reader sees "could not open the microphone" with the
-    // CoreAudio reason that would say why cut off behind it.
-    let recording = Recording::start(stored.device.as_deref()).map_err(|e| format!("{e:#}"))?;
-
-    // The load starts here and runs under the reader's own talking; a model
-    // that streams then decodes while they talk. It used to start at launch
-    // and on every model change too, which kept several hundred megabytes
-    // resident for a reader who might never dictate — [`engine::IDLE_UNLOAD`]
-    // drops it after a quiet spell instead.
-    let live = Live::start(state.engine.clone(), model, recording.tap());
-
-    // Replaces whatever was there, which stops it: two live streams would both
-    // be filling buffers and only one could ever be read.
-    let mut slot = state.recording.lock().await;
-    // Under the lock [`stop_on_sleep`] takes after counting the sleep, so a sleep
-    // landing during the open is either seen here or finds this recording there.
-    if SLEEPS.load(SeqCst) != sleeps {
-        return Err(if cfg!(target_os = "macos") { "The Mac went to sleep." } else { "The computer went to sleep." }.into());
-    }
-    *slot = Some(recording);
-    *state.live.lock().await = Some(live);
-    // Armed before the slot opens: a stop or sleep taking the recording then
-    // restores after this ticket and voids it, where armed later it would mute
-    // a machine whose microphone had already closed.
-    let ticket = stored.mute_while_recording.then(audio::arm_mute);
-    drop(slot);
-
-    // After the microphone is open, never before: a refusal must leave the
-    // machine's sound exactly as it found it. And after the start tone the
-    // client plays next, or the mute swallows it; the tone is 0.58s, and the
-    // mic hearing it costs nothing, since it is no speech.
-    if let Some(ticket) = ticket {
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(START_TONE).await;
-            let _ = tokio::task::spawn_blocking(move || audio::mute_other_audio(ticket)).await;
-        });
-    }
-
-    Ok(None)
-}
-
-static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
-
-/// The dictation commands the server hands to the app, for [`answer_host`].
-pub const HOSTED: [&str; 6] = [
-    "start_transcription",
-    "stop_transcription",
-    "cut_transcription",
-    "transcription_level",
-    "cancel_transcription",
-    "retry_transcription",
-];
-
-/// Lets [`answer_host`] reach the recorder, which lives in the app's managed state.
-pub fn serve_host(app: &AppHandle) {
-    let _ = APP.set(app.clone());
-}
-
-/// The app, for a host call that needs its window rather than the recorder.
-pub fn app() -> Option<&'static AppHandle> {
-    APP.get()
-}
-
-/// Whether the recorder holds the Island's recording rather than the app's own.
-/// There is one recorder and two clients, so neither may stop or read the
-/// other's: a start from the app hands it back to the app.
-static HOST_OWNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Dictation asked for through the server rather than the webview — the
-/// Island's route, since it holds no microphone or model of its own.
-/// `None` where `cmd` is not dictation.
-pub async fn answer_host(cmd: &str, args: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
-    use std::sync::atomic::Ordering::SeqCst;
-    use tauri::Manager;
-    fn json(v: impl Serialize) -> Result<serde_json::Value, String> {
-        serde_json::to_value(v).map_err(|e| e.to_string())
-    }
-    if !HOSTED.contains(&cmd) {
-        return None;
-    }
-    let Some(app) = APP.get() else { return Some(Err("Dictation is not ready yet.".into())) };
-    let state = app.state::<TranscriptionState>();
-    if cmd == "start_transcription" {
-        // Held across the check and the open; see `start_transcription`.
-        let _starting = state.starting.lock().await;
-        let owns = HOST_OWNS.load(SeqCst);
-        // An Island recording found here is one the Island lost — it starts only
-        // when idle, so a restarted Island would otherwise be locked out for good.
-        if !owns && state.recording.lock().await.is_some() {
-            return Some(Err("Dray is already dictating.".into()));
-        }
-        let started = open_recorder(&state, true).await;
-        // A refused start replaced nothing, so a lost recording it found is
-        // still the Island's to stop.
-        HOST_OWNS.store(owns || matches!(started, Ok(None)), SeqCst);
-        return Some(started.and_then(json));
-    }
-    let owns = HOST_OWNS.load(SeqCst);
-    // Set by the server off the connection that asked, never by the caller.
-    let via = if args["via"] == "island" { "island" } else { "app" };
-    Some(match cmd {
-        // Ahead of the ownership check: the window may have started since the
-        // sleep, and the Island's interrupted words are still the Island's.
-        "stop_transcription" => match take_interrupted(&state, true).await {
-            Some(outcome) => json(outcome),
-            None if !owns => Err("Dictation moved to Dray's window.".into()),
-            None => {
-                HOST_OWNS.store(false, SeqCst);
-                finish_recording(&state, true, via).await.and_then(json)
-            }
-        },
-        "cut_transcription" if !owns => Err("Dictation moved to Dray's window.".into()),
-        "cut_transcription" => cut_transcription(&state, via).await.and_then(json),
-        "transcription_level" if !owns => json(0.0),
-        "transcription_level" => transcription_level(state).await.and_then(json),
-        "cancel_transcription" if !owns => json(()),
-        "cancel_transcription" => {
-            HOST_OWNS.store(false, SeqCst);
-            cancel_transcription(state).await.and_then(json)
-        }
-        _ => match args["path"].as_str() {
-            Some(path) => retry(&state, path.to_string(), via).await.and_then(json),
-            None => Err("retry_transcription wants a path".into()),
-        },
-    })
-}
-
 /// Runs the model over audio already parked on disk.
 ///
-/// Shared by [`stop_transcription`] and [`retry_transcription`], so a retry
-/// cannot drift from a first attempt — the deletion rule above all, which is the
-/// one thing standing between a failed run and a lost recording.
+/// Shared by every stop, retry and upload, so a retry cannot drift from a first
+/// attempt — the deletion rule above all, which is the one thing standing
+/// between a failed run and a lost recording.
 ///
 /// `heard` is what the live decode made of the same audio, used where the
 /// model that heard it is still the one selected. `via` is who dictated —
 /// `app`, `island` or `phone` — for the report alone.
-async fn transcribe_audio(
-    state: &TranscriptionState,
-    audio: Vec<f32>,
-    saved: Option<PathBuf>,
-    heard: Option<Heard>,
-    via: &'static str,
-) -> TranscribeOutcome {
+async fn transcribe_audio(audio: Vec<f32>, saved: Option<PathBuf>, heard: Option<Heard>, via: &'static str) -> TranscribeOutcome {
     let kept = || saved.as_ref().map(|p| p.to_string_lossy().into_owned());
+
+    if let Some(message) = unsupported() {
+        return TranscribeOutcome::Failed { message, audio_path: kept() };
+    }
 
     // Read after recording, not before: settings can change while the mic is
     // open, and the model that runs should be the one selected now.
@@ -519,7 +330,7 @@ async fn transcribe_audio(
         }
         let path = download::model_path(model).await?;
 
-        state.engine.transcribe(model.id, &path, audio).await
+        engine().transcribe(model.id, &path, audio).await
     };
 
     match run.await {
@@ -534,7 +345,7 @@ async fn transcribe_audio(
             if text.is_empty() {
                 TranscribeOutcome::Empty
             } else {
-                // Here rather than at the two commands, so a retry that finally
+                // Here rather than at the commands, so a retry that finally
                 // produced words counts like a stop that did. The words
                 // themselves are never reported — only that dictation worked,
                 // and with which model: nothing else says whether `recommended`
@@ -557,481 +368,126 @@ async fn transcribe_audio(
     }
 }
 
-/// Stops the microphone and transcribes what was captured.
-#[tauri::command]
-pub async fn stop_transcription(
-    state: State<'_, TranscriptionState>,
-) -> Result<TranscribeOutcome, String> {
-    finish_recording(&state, false, "app").await
-}
+/// `dray transcription`'s requests, answered with the list as it stands after.
+/// A download is started and left running; the CLI polls this for progress.
+pub async fn answer_cli(request: dray_proto::Request, sink: &Sink) -> Result<dray_proto::Response> {
+    use dray_proto::Request;
 
-/// The stop, for the window or for the Island where `host`. A recording the
-/// Mac's sleep closed answers first: the client is stopping what it started.
-async fn finish_recording(
-    state: &TranscriptionState,
-    host: bool,
-    via: &'static str,
-) -> Result<TranscribeOutcome, String> {
-    if let Some(outcome) = take_interrupted(state, host).await {
-        return Ok(outcome);
+    let changed = matches!(request, Request::DeleteTranscription(_) | Request::SelectTranscription(_));
+    match request {
+        Request::DownloadTranscription(r) => {
+            let model = catalog::require(&r.model).map_err(anyhow::Error::msg)?;
+            if unsupported().is_none() && !download::is_installed(model).await {
+                download::mark_started(model);
+                let sink = sink.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = download_transcription_model(sink, model.id.to_string()).await {
+                        download::mark_failed(model, e);
+                    }
+                });
+            }
+        }
+        Request::CancelTranscriptionDownload(r) => cancel_transcription_download(r.model).await.map_err(anyhow::Error::msg)?,
+        Request::DeleteTranscription(r) => delete_transcription_model(r.model).await.map_err(anyhow::Error::msg)?,
+        Request::SelectTranscription(r) => {
+            let model = catalog::require(&r.model).map_err(anyhow::Error::msg)?;
+            // A pick naming nothing on disk is the state delete exists to clear.
+            if !download::is_installed(model).await {
+                anyhow::bail!("{} is not downloaded here. Run `dray transcription download {}` first.", model.name, model.id);
+            }
+            select_transcription_model(Some(r.model)).await.map_err(anyhow::Error::msg)?;
+        }
+        _ => {}
     }
-    let recording = state.recording.lock().await.take();
-    let live = state.live.lock().await.take();
-
-    // Not `Text("")`, which the frontend takes as success: it plays the closing
-    // tone and appends nothing, which is the one shape every other outcome here
-    // exists to prevent. Unreachable through the UI, since stop is only drawn
-    // while recording — but the command is public and this is the honest answer.
-    let Some(recording) = recording else {
-        // Nothing was recording, but something may still be muted — a stop
-        // arriving twice must not leave the speakers off.
-        restore_other_audio().await;
-        return Ok(TranscribeOutcome::Empty);
-    };
-
-    let captured = recording.finish().map_err(|e| e.to_string());
-
-    // The moment the microphone closes, not once the model has finished:
-    // transcribing takes seconds and there is nothing left to keep out of.
-    restore_other_audio().await;
-
-    let (audio, unpulled) = captured?;
-    let Some(audio) = audio else {
-        return Ok(TranscribeOutcome::NoAudio);
-    };
-
-    // Sent before the save, so the worker finalizes while the file is written.
-    let heard = live.map(|live| live.finish(unpulled));
-
-    // Parked before the model is even resolved, at any length. The samples used
-    // to travel into the engine by value, so a failed run took them with it and
-    // the only cure left was saying the whole thing again.
-    //
-    // Best effort: a recording that cannot be written is worth a line in the log
-    // and carrying on, since the alternative is a full disk taking down a
-    // dictation that would otherwise have worked perfectly.
-    let saved = match recordings::save(&audio).await {
-        Ok(path) => Some(path),
-        Err(e) => {
-            eprintln!("[recording save err] {e:#}");
-            None
-        }
-    };
-
-    let heard = match heard {
-        Some(pending) => pending.heard().await,
-        None => None,
-    };
-
-    Ok(transcribe_audio(&state, audio, saved, heard, via).await)
-}
-
-/// Transcribes what has been said so far and leaves the microphone open: the
-/// Island's screenshot, taken mid-sentence, lands between the words before it
-/// and the words after. A stop and a start would lose what was said between
-/// the two. Nothing recording, or only silence, answers `Empty` — a cut with no
-/// words before it is ordinary, not a microphone fault.
-async fn cut_transcription(state: &TranscriptionState, via: &'static str) -> Result<TranscribeOutcome, String> {
-    let (captured, pending) = {
-        let recording = state.recording.lock().await;
-        let Some(recording) = recording.as_ref() else {
-            return Ok(TranscribeOutcome::Empty);
-        };
-        let (captured, unpulled) = recording.cut().map_err(|e| e.to_string())?;
-        // Sent under the recording's lock, so a stop's take — and its message
-        // to the worker — lands after this cut's, never between the two.
-        // Told even about a silent stretch, so the next starts a fresh stream.
-        let pending = state.live.lock().await.as_ref().map(|live| live.cut(unpulled, captured.is_some()));
-        (captured, pending)
-    };
-    let Some(audio) = captured else {
-        return Ok(TranscribeOutcome::Empty);
-    };
-    // Parked before the worker is waited on, as the stop does.
-    let saved = match recordings::save(&audio).await {
-        Ok(path) => Some(path),
-        Err(e) => {
-            eprintln!("[recording save err] {e:#}");
-            None
-        }
-    };
-    let heard = match pending {
-        Some(pending) => pending.heard().await,
-        None => None,
-    };
-
-    Ok(transcribe_audio(state, audio, saved, heard, via).await)
-}
-
-/// Runs a kept recording through the model again.
-///
-/// The path is the one a failing outcome handed out, and [`recordings::read`]
-/// is what refuses anything outside the recordings directory — this opens a file
-/// named by the frontend, so the directory is the only thing that says which
-/// files it may.
-#[tauri::command]
-pub async fn retry_transcription(
-    state: State<'_, TranscriptionState>,
-    path: String,
-) -> Result<TranscribeOutcome, String> {
-    retry(&state, path, "app").await
-}
-
-/// [`retry_transcription`] for the window or, through the server, the island.
-async fn retry(state: &TranscriptionState, path: String, via: &'static str) -> Result<TranscribeOutcome, String> {
-    let path = PathBuf::from(path);
-    let audio = recordings::read(&path).await.map_err(|e| format!("{e:#}"))?;
-
-    Ok(transcribe_audio(state, audio, Some(path), None, via).await)
+    // An open Settings page reads a server's models when it opens and after
+    // its own clicks; this is how it hears of a change made over SSH.
+    // Downloads need none, their progress events already reach it.
+    if changed {
+        let _ = sink.emit("transcription_changed", ());
+    }
+    let status = transcription_status().await.map_err(anyhow::Error::msg)?;
+    let models = status
+        .models
+        .iter()
+        .map(|m| dray_proto::TranscriptionModelSummary {
+            id: m.id.to_string(),
+            name: m.name.to_string(),
+            size_bytes: m.size_bytes,
+            languages: m.languages.to_string(),
+            installed: status.installed.iter().any(|id| id == m.id),
+            selected: status.selected_model.as_deref() == Some(m.id),
+            recommended: status.recommended == m.id,
+            downloading: status.downloads.iter().find(|d| d.model_id == m.id).map(|d| d.received),
+            failed: download::failure(m.id),
+        })
+        .collect();
+    Ok(dray_proto::Response::Transcription { models, unsupported: status.unsupported })
 }
 
 /// Transcribes a WAV another machine uploaded through `/upload` — a phone's
-/// dictation, run on the Mac's server.
+/// dictation, or a desktop's whose "Transcribe on" names this server.
 ///
-/// The server holds its own engine: the app's lives in the app's process,
-/// which may not even be running. The upload is deleted once the model
-/// answers, the recordings' own rule, and [`recordings::read`] refuses any
-/// path outside `attachments/uploads`.
-pub async fn transcribe_upload(path: String) -> Result<TranscribeOutcome, String> {
-    static SERVER: std::sync::LazyLock<TranscriptionState> = std::sync::LazyLock::new(Default::default);
-
+/// The server holds its own engine: on a Mac the app's lives in the app's
+/// process, which may not even be running. The upload and its folder are
+/// deleted after the run, failed or not, and [`recordings::read`] refuses
+/// any path outside `attachments/uploads`. `via` is `app` from a desktop;
+/// phones send none.
+pub async fn transcribe_upload(path: String, via: Option<String>) -> Result<TranscribeOutcome, String> {
     let path = PathBuf::from(path);
     let audio = recordings::read(&path).await.map_err(|e| format!("{e:#}"))?;
+    let via = if via.as_deref() == Some("app") { "remote_app" } else { "phone" };
 
-    Ok(transcribe_audio(&SERVER, audio, Some(path), None, "phone").await)
-}
-
-/// The loudest sample since this was last asked, 0.0–1.0.
-///
-/// Polled by the visualizer rather than pushed as an event: the bars redraw at
-/// animation rate and a level is only interesting *now*, so a missed reading is
-/// a dropped frame rather than lost data. `0.0` when nothing is recording.
-#[tauri::command]
-pub async fn transcription_level(state: State<'_, TranscriptionState>) -> Result<f32, String> {
-    Ok(state
-        .recording
-        .lock()
-        .await
-        .as_ref()
-        .map_or(0.0, |r| r.level()))
-}
-
-/// Drops a recording without transcribing it.
-#[tauri::command]
-pub async fn cancel_transcription(state: State<'_, TranscriptionState>) -> Result<(), String> {
-    state.recording.lock().await.take();
-    state.live.lock().await.take();
-    restore_other_audio().await;
-
-    Ok(())
-}
-
-/// Closes the recording as the machine goes to sleep, and parks what was said.
-///
-/// A recording left open across sleeps once held the built-in mic for thirteen
-/// hours, and closing it then crashed coreaudiod's mic: no app could record until
-/// coreaudiod was restarted (#582). Nobody dictates through a sleep, so the
-/// stream closes before the machine goes down. The resample and the save follow
-/// on a task, held for the owning client's stop, which answers with a Retry;
-/// `transcription_interrupted` tells the window to ask, and the Island asks when
-/// the reader presses stop.
-fn close_for_sleep(app: &AppHandle) {
-    use std::sync::atomic::Ordering::SeqCst;
-
-    use tauri::{Emitter, Manager};
-
-    // Counted before the lock, so a start between its open and its store
-    // either sees the count or leaves its recording here to be taken.
-    SLEEPS.fetch_add(1, SeqCst);
-    // `main` is `#[tokio::main]`, so the event loop runs inside `block_on` and a
-    // bare `blocking_lock` here panics, quitting the app on every sleep (#624).
-    tokio::task::block_in_place(|| {
-        let state = app.state::<TranscriptionState>();
-        let Some(recording) = state.recording.blocking_lock().take() else { return };
-        let tap = recording.close();
-        let live = state.live.blocking_lock().take();
-        let host = HOST_OWNS.load(SeqCst);
-        // Held while the task is spawned, so a stop the event prompts cannot
-        // look before the outcome is in the slot.
-        let mut slot = state.interrupted[host as usize].blocking_lock();
-        let app = app.clone();
-        let outcome = tauri::async_runtime::spawn(async move {
-            drop(live);
-            restore_other_audio().await;
-            let outcome = match tauri::async_runtime::spawn_blocking(move || tap.take()).await {
-                Ok(Ok((Some(audio), _))) => TranscribeOutcome::Failed {
-                    message: format!("{MACHINE} went to sleep"),
-                    audio_path: recordings::save(&audio)
-                        .await
-                        .ok()
-                        .map(|p| p.to_string_lossy().into_owned()),
-                },
-                Ok(Ok((None, _))) => TranscribeOutcome::NoAudio,
-                _ => TranscribeOutcome::Failed {
-                    message: format!("{MACHINE} went to sleep, and the recording was lost"),
-                    audio_path: None,
-                },
-            };
-            let _ = app.emit("transcription_interrupted", ());
-            outcome
-        });
-        *slot = Some(outcome);
-    });
-}
-
-/// Runs [`close_for_sleep`] inside AppKit's will-sleep notification, which
-/// the Mac waits on before it goes down.
-#[cfg(target_os = "macos")]
-pub fn stop_on_sleep(app: &AppHandle) {
-    use std::ptr::NonNull;
-
-    use block2::RcBlock;
-    use objc2_app_kit::{NSWorkspace, NSWorkspaceWillSleepNotification};
-    use objc2_foundation::NSNotification;
-
-    let app = app.clone();
-    let block = RcBlock::new(move |_: NonNull<NSNotification>| close_for_sleep(&app));
-    let center = NSWorkspace::sharedWorkspace().notificationCenter();
-    // SAFETY: the name is AppKit's own constant, no object filter, and a nil
-    // queue runs the block on the posting thread, which for workspace
-    // notifications is the main thread.
-    let observer = unsafe {
-        center.addObserverForName_object_queue_usingBlock(
-            Some(NSWorkspaceWillSleepNotification),
-            None,
-            None,
-            &block,
-        )
-    };
-    // Lives as long as the app; nothing ever removes it.
-    std::mem::forget(observer);
-}
-
-/// Runs [`close_for_sleep`] on logind's `PrepareForSleep`, holding a delay
-/// lock so the machine waits for it the way the Mac waits on its notification.
-/// Without the lock logind only announces the sleep, and the suspend can land
-/// before the stream is closed.
-#[cfg(target_os = "linux")]
-pub fn stop_on_sleep(app: &AppHandle) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) = watch_logind(&app).await {
-            eprintln!("[sleep watch err] {e}");
-        }
-    });
-}
-
-/// Runs [`close_for_sleep`] on the power manager's suspend notice, which
-/// Windows waits on (up to two seconds) before it goes down. The callback
-/// runs on a thread of the system's, outside the runtime, where
-/// `block_in_place` just runs its closure.
-#[cfg(windows)]
-pub fn stop_on_sleep(app: &AppHandle) {
-    use std::ffi::c_void;
-    use windows_sys::Win32::System::Power::{PowerRegisterSuspendResumeNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMSUSPEND};
-
-    unsafe extern "system" fn on_power(context: *const c_void, kind: u32, _setting: *const c_void) -> u32 {
-        if kind == PBT_APMSUSPEND {
-            close_for_sleep(unsafe { &*(context as *const AppHandle) });
-        }
-        0
+    // Gone whatever the answer: every sender keeps its own copy and a retry
+    // uploads that again, so one left here after a failure is never read.
+    let outcome = transcribe_audio(audio, None, None, via).await;
+    recordings::discard(&path).await;
+    if let Some(dir) = path.parent() {
+        // `remove_dir` takes only an empty folder, so a path `read` accepted
+        // can never cost anything beside the upload itself.
+        let _ = tokio::fs::remove_dir(dir).await;
     }
-
-    // Both live as long as the app; nothing ever unregisters.
-    let context: &'static AppHandle = Box::leak(Box::new(app.clone()));
-    let params: &'static DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
-        Callback: Some(on_power),
-        Context: context as *const AppHandle as *mut c_void,
-    }));
-    let mut handle = std::ptr::null_mut();
-    let err = unsafe {
-        PowerRegisterSuspendResumeNotification(
-            DEVICE_NOTIFY_CALLBACK,
-            params as *const DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS as *mut c_void,
-            &mut handle,
-        )
-    };
-    if err != 0 {
-        eprintln!("[sleep watch err] {}", std::io::Error::from_raw_os_error(err as i32));
-    }
-}
-
-#[cfg(target_os = "linux")]
-async fn watch_logind(app: &AppHandle) -> zbus::Result<()> {
-    use futures_util::StreamExt;
-
-    let conn = zbus::Connection::system().await?;
-    let logind = zbus::Proxy::new(
-        &conn,
-        "org.freedesktop.login1",
-        "/org/freedesktop/login1",
-        "org.freedesktop.login1.Manager",
-    )
-    .await?;
-    let mut signals = logind.receive_signal("PrepareForSleep").await?;
-    // The lock is a file descriptor: held while open, released by dropping it.
-    let inhibit = || async {
-        let args = ("sleep", "Dray", "Closing the microphone before sleep", "delay");
-        match logind.call::<_, _, zbus::zvariant::OwnedFd>("Inhibit", &args).await {
-            Ok(fd) => Some(fd),
-            Err(e) => {
-                eprintln!("[sleep inhibit err] {e}");
-                None
-            }
-        }
-    };
-    let mut lock = inhibit().await;
-    while let Some(msg) = signals.next().await {
-        // `true` going down, `false` coming back.
-        if msg.body().deserialize::<bool>()? {
-            close_for_sleep(app);
-            lock = None;
-        } else if lock.is_none() {
-            lock = inhibit().await;
-        }
-    }
-    Ok(())
-}
-
-/// How long the mute waits after the microphone opens: `dictate-start.wav`
-/// plus the reply reaching the client that plays it.
-const START_TONE: std::time::Duration = std::time::Duration::from_millis(700);
-
-/// Both halves of the muting run `osascript`, which is a spawn and a wait —
-/// off the async worker, or a press parks a runtime thread for ~50ms.
-async fn restore_other_audio() {
-    let _ = tokio::task::spawn_blocking(audio::restore_other_audio).await;
+    Ok(outcome)
 }
 
 #[cfg(test)]
-mod bench {
-    use std::time::Instant;
-
+mod tests {
     use super::*;
 
-    /// Stop-to-text by stage, on a real model and a WAV clip. Needs a model on
-    /// disk, so ignored; run with
-    /// `DICT_CLIP=/tmp/clip.wav cargo test --release stop_to_text -- --ignored --nocapture`.
-    /// The clip is 16kHz mono 16-bit; it is upsampled to 48kHz stereo with a
-    /// little noise added, so the conversion and the trim see what a mic gives.
-    #[tokio::test]
-    #[ignore]
-    async fn stop_to_text() {
-        let clip = std::env::var("DICT_CLIP").expect("DICT_CLIP names a 16kHz mono WAV");
-        let model = std::env::var("DICT_MODEL").unwrap_or_else(|_| {
-            format!("{}/.dray/models/parakeet-unified-en-0.6b.gguf", std::env::var("HOME").unwrap())
-        });
-        let clean = recordings::decode(&std::fs::read(&clip).unwrap()).unwrap();
-
-        // A fixed LCG, so every run hears the same room.
-        let mut seed = 1u32;
-        let mut noise = || {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (seed >> 8) as f32 / (1u32 << 24) as f32 * 0.006 - 0.003
-        };
-        let captured: Vec<f32> = clean.iter().flat_map(|s| [*s; 6]).map(|s| s + noise()).collect();
-
-        let t = Instant::now();
-        let audio = audio::resample(audio::to_mono(&captured, 2), 48_000);
-        let convert = t.elapsed();
-
-        let t = Instant::now();
-        std::fs::write(std::env::temp_dir().join("parked.wav"), recordings::encode(&audio)).unwrap();
-        let park = t.elapsed();
-
-        let engine = Engine::default();
-        let path = PathBuf::from(&model);
-        let t = Instant::now();
-        engine.warm(engine.token(), "bench".into(), path.clone()).await;
-        let load = t.elapsed();
-
-        for run in 1..=3 {
-            let t = Instant::now();
-            let text = engine.transcribe("bench", &path, audio.clone()).await.unwrap();
-            eprintln!("run {run}: {:?}  {text}", t.elapsed());
+    /// A desktop reads a server's answer back with the same type it sent, so
+    /// every variant has to survive the wire in the shape the frontend reads.
+    #[test]
+    fn an_outcome_reads_back_from_the_wire() {
+        let outcomes = [
+            TranscribeOutcome::Text("hello".into()),
+            TranscribeOutcome::NeedsModel { audio_path: Some("/x.wav".into()) },
+            TranscribeOutcome::NoAudio,
+            TranscribeOutcome::Empty,
+            TranscribeOutcome::Failed { message: "no".into(), audio_path: None },
+        ];
+        for outcome in outcomes {
+            let wire = serde_json::to_value(&outcome).unwrap();
+            assert_eq!(serde_json::from_value::<TranscribeOutcome>(wire).unwrap(), outcome);
         }
-
-        let t = Instant::now();
-        let kept = audio::trim_silence(audio.clone()).len();
-        let trim = t.elapsed();
-
-        engine.unload().await;
-        let t = Instant::now();
-        engine.warm(engine.token(), "bench".into(), path.clone()).await;
-        let reload = t.elapsed();
-
-        let secs = |n: usize| n as f32 / audio::TARGET_RATE as f32;
-        eprintln!(
-            "audio {:.1}s, {:.1}s after trim | convert {convert:?} | park {park:?} | trim {trim:?} | load {load:?} | reload {reload:?}",
-            secs(audio.len()),
-            secs(kept),
+        let needs = serde_json::json!({ "kind": "needsModel", "value": { "audioPath": "/x.wav" } });
+        assert_eq!(
+            serde_json::from_value::<TranscribeOutcome>(needs).unwrap(),
+            TranscribeOutcome::NeedsModel { audio_path: Some("/x.wav".into()) },
         );
     }
 
-    /// The live decode end to end: the clip played into a capture at real-time
-    /// pace, as 48kHz stereo with noise, then a stop. Prints stop-to-text.
-    /// Takes the clip's length to run. Catalog model `DICT_MODEL_ID`, default
-    /// Parakeet, read from `~/.dray/models`.
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore]
-    async fn live_stop_to_text() {
-        let clip = std::env::var("DICT_CLIP").expect("DICT_CLIP names a 16kHz mono WAV");
-        let id = std::env::var("DICT_MODEL_ID").unwrap_or("parakeet-unified-en-0.6b".into());
-        let model = catalog::find(&id).expect("a catalog id");
-        let clean = recordings::decode(&std::fs::read(&clip).unwrap()).unwrap();
+    /// The desktop build picks its CPU code at runtime, so nothing there may
+    /// ever refuse a machine for its CPU.
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn the_desktop_never_refuses_a_cpu() {
+        assert_eq!(unsupported(), None);
+    }
 
-        let mut seed = 1u32;
-        let mut noise = || {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (seed >> 8) as f32 / (1u32 << 24) as f32 * 0.006 - 0.003
-        };
-        let captured: Vec<f32> = clean.iter().flat_map(|s| [*s; 6]).map(|s| s + noise()).collect();
-
-        let engine = Engine::default();
-        let tap = audio::Tap::new(2, 48_000);
-        let live = Live::start(engine.clone(), model, tap.clone());
-
-        // 20ms of stereo at 48kHz per callback, as a device delivers it.
-        let play = |audio: Vec<f32>, mic: audio::Tap| {
-            tokio::task::spawn_blocking(move || {
-                let started = Instant::now();
-                for (i, block) in audio.chunks(1920).enumerate() {
-                    mic.push(block);
-                    let due = std::time::Duration::from_millis(20 * (i as u64 + 1));
-                    std::thread::sleep(due.saturating_sub(started.elapsed()));
-                }
-            })
-        };
-
-        // An Island cut a third of the way in, mid-pause, then the rest.
-        let third = captured.len() / 3 / 1920 * 1920;
-        play(captured[..third].to_vec(), tap.clone()).await.unwrap();
-        let t = Instant::now();
-        let (_, unpulled) = tap.take().unwrap();
-        let cut = live.cut(unpulled, true).heard().await.expect("cut decoded live");
-        eprintln!("cut: {:?}\n  {}", t.elapsed(), cut.text.unwrap());
-        play(captured[third..].to_vec(), tap.clone()).await.unwrap();
-
-        let t = Instant::now();
-        let (_, unpulled) = tap.take().unwrap();
-        let heard = live.finish(unpulled).heard().await.expect("decoded live");
-        let stop = t.elapsed();
-        eprintln!("live: stop to text {stop:?}\n  {}", heard.text.unwrap());
-
-        // A stop landing before the model has loaded: the worker gets the
-        // whole stretch as backlog and must run it in one batch.
-        engine.unload().await;
-        let tap = audio::Tap::new(2, 48_000);
-        let live = Live::start(engine.clone(), model, tap.clone());
-        tap.push(&clean.iter().flat_map(|s| [*s; 6]).collect::<Vec<_>>());
-        let t = Instant::now();
-        let (_, unpulled) = tap.take().unwrap();
-        let heard = live.finish(unpulled).heard().await.expect("decoded in the worker");
-        eprintln!("late load: stop to text {:?} (load included)\n  {}", t.elapsed(), heard.text.unwrap());
-
-        // ggml-metal aborts at exit with a model still alive, and the idle
-        // clock's sleepers on Tauri's runtime would keep this one.
-        engine.unload().await;
+    /// A model id the catalog does not hold is refused before anything runs.
+    #[tokio::test]
+    async fn the_cli_cannot_download_a_model_nobody_offers() {
+        let sink = Sink::new(|_, _| {});
+        let request = dray_proto::Request::DownloadTranscription(dray_proto::TranscriptionModelRef { model: "nope".into() });
+        assert!(answer_cli(request, &sink).await.is_err());
     }
 }

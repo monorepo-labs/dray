@@ -34,6 +34,97 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.37.1 · 2026-12-01
+
+### Improved
+
+- Settings uses Dray's own filled icons, in its sidebar and on each row.
+- A bot's Library rows no longer show a date, leaving the title and the
+  pin mark.
+
+## 0.37.0 · 2026-11-30 · notify
+
+### New
+
+- **A Library for each bot.** A bot's More tab lists its `docs/` files
+  and the links and files it filed, with pins, search and a filter.
+  Markdown docs open in place to read or edit. Bots add to it with
+  `dray bot library add`. On Android it sits in the bot's Tasks sheet.
+- **Transcribe on any server.** A server run by the `dray` CLI can
+  transcribe now. Settings → Transcription has a Transcribe on picker
+  and manages each server's models, and `dray transcription` does the
+  same over SSH. Phones and other Macs can dictate through a server that
+  has a model.
+- Remote access can be turned on for any server, not only This Mac.
+
+### Improved
+
+- **Settings is redesigned.** Servers come first, grouped by
+  organization, with Connect a device, Move to and Unlink on each row.
+  Every page uses the same cards and sits centred.
+
+### Fixed
+
+- Detaching a task from a bot on another machine no longer loses its
+  pictures or breaks sending to it.
+- Attach to bot lists bots on every server, and attaching to a bot on
+  another machine works.
+- Dray Island no longer shows a bot's internal messages, such as task
+  reports and Dray's own review prompts.
+- Issue cards and the issues page work with older `gh` versions, such as
+  Ubuntu's 2.46.
+- Phones run GitHub search and issue trackers on your Mac, not on a
+  server that happens to transcribe.
+
+## 0.36.7 · 2026-11-29 · notify
+
+### New
+
+- **Reconnect your phone and other Macs. Remote access is now more reliable and faster.**
+  Each server has a new address. Scan its pairing code again on your phone,
+  and add it again on your other Macs.
+  ![](changelog/relay-reconnect.png)
+  <!-- highlight: desktop · required if remote-access · otherwise: Remote access is now more reliable and faster · otherwise image: changelog/relay-faster.png · action: Open Servers settings → settings/servers -->
+
+### Improved
+
+- A bot's chat compacts itself once it has sat idle with a long
+  context, so your next message doesn't re-read it all at full cost.
+  `/compact` now works on Codex and pi too.
+- A routine with a `--check` can run as often as every minute.
+- A task that is only waiting on you no longer wakes its bot to say so.
+
+### Fixed
+
+- Your phone no longer gets pushes while you're using your computer, in
+  any app, and each phone gets one push, not several.
+
+## 0.36.6 · 2026-11-28
+
+### New
+
+- **Bots get the permission picker.** A bot's chat has the same Bypass,
+  Ask every time, Plan and Auto picker as a task. Routines and a bot's
+  tasks always start on Auto, and a task can't start looser than the
+  session that starts it. `dray session new` and `dray draft new` take
+  `--permission-mode`.
+- `dray secret cancel` lets an agent withdraw a secret request it made.
+
+### Improved
+
+- Reorder bots in the sidebar with a plain click and drag, no hold.
+- Clicking an image in an agent's reply opens the viewer with all of
+  that reply's images and videos.
+- The # menu shows the Shift Tab shortcut beside the Issues/PRs switch,
+  and you can change it in Settings → Shortcuts.
+
+### Fixed
+
+- Servers say "You're offline" when your own network is down, and
+  reconnect at once when it's back.
+- Reports from tasks on other machines arrive within about 30 seconds
+  after a dropped link, and exactly once.
+
 ## 0.36.5 · 2026-11-28
 
 ### New

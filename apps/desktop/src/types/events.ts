@@ -708,7 +708,13 @@ greeting?: Array<string>,
  * server so a phone reads the order the desktop wrote (#1670). `None`
  * sorts after every placed bot, in the order it was listed.
  */
-order?: number | null, };
+order?: number | null, 
+/**
+ * Whether the bot may merge pull requests itself, worked out by
+ * `list_bots` from its agent's own settings and never saved. Absent where
+ * its agent takes no such permission. See [`auto_merge`].
+ */
+autoMerge?: boolean, };
 
 /**
  * A Blobatar face: which silhouette and which hue. Strings and degrees rather
@@ -1481,6 +1487,45 @@ change: string,
 summary: string, };
 
 /**
+ * What the More tab draws. `pinned` holds `doc:<rel>` and `item:<id>` keys,
+ * oldest pin first.
+ */
+export type Library = { docs: Array<LibraryDoc>, items: Array<LibraryItem>, pinned: Array<string>, };
+
+export type LibraryDoc = { 
+/**
+ * Absolute, on the server holding the bot.
+ */
+path: string, 
+/**
+ * Under `docs/`, `/`-separated: `marketing/weekly-review.md`.
+ */
+rel: string, 
+/**
+ * A markdown doc's first `# ` heading: the bot names files by date or
+ * slug, and the heading is what it called the doc.
+ */
+title?: string, 
+/**
+ * RFC3339.
+ */
+modified: string, };
+
+/**
+ * A link or a file outside `docs/`, filed by the bot. `kind` is `link` or
+ * `file`, a string so a kind a later build adds cannot fail this one's read.
+ */
+export type LibraryItem = { id: string, kind: string, 
+/**
+ * The URL, or the file's absolute path on the server holding the bot.
+ */
+target: string, title?: string, 
+/**
+ * RFC3339.
+ */
+added: string, };
+
+/**
  * Where this server stands, as the app and `dray login` read it.
  */
 export type LinkState = { linked: Linked | null, pending: PendingLink | null, 
@@ -2175,7 +2220,7 @@ ownerIsOrg: boolean, mark: PrMark, };
  * How a secret card closed. `Other` reads an outcome a later build adds, so
  * the line still parses and the card still closes.
  */
-export type SecretOutcome = "saved" | "declined" | "replaced" | "used" | "other";
+export type SecretOutcome = "saved" | "declined" | "replaced" | "used" | "withdrawn" | "other";
 
 /**
  * The task on another machine a bot's secret card answers.
@@ -2268,6 +2313,12 @@ latest: string | null,
  */
 app: boolean, 
 /**
+ * The server can run a model and manage its own, which Settings ›
+ * Transcription lists it for. Ready or not: a server with no model yet is
+ * where the reader downloads one.
+ */
+transcription: boolean, 
+/**
  * An update landed on the server and it restarts onto it once idle.
  */
 restarting: boolean, 
@@ -2284,7 +2335,14 @@ cloud: boolean,
  * The server this machine is reached through (#1660), which lists it:
  * no row in Settings, since it is that server's to add and remove.
  */
-via: string | null, };
+via: string | null, 
+/**
+ * What machine it is, for Settings' icon: the live welcome's word, else
+ * the last one saved, else `Server`.
+ */
+kind: ServerKind, };
+
+export type ServerKind = "mac" | "linux" | "windows" | "boat" | "cloud" | "server";
 
 export type ServerStatus = "connecting" | "connected" | "disconnected";
 
@@ -2926,6 +2984,9 @@ export type TrackerAccount = { tracker: IssueTracker, userId: string, userName: 
  * microphone permission with a stream of **silence** rather than a refusal, so
  * the first build of this transcribed zeros to an empty string and did nothing
  * at all, which reads exactly like a broken model.
+ *
+ * `Deserialize` too: a desktop dictating on a server reads the server's answer
+ * back into one.
  */
 export type TranscribeOutcome = { "kind": "text", "value": string } | { "kind": "needsModel", "value": { audioPath: string | null, } } | { "kind": "noAudio" } | { "kind": "empty" } | { "kind": "failed", "value": { message: string, audioPath: string | null, } };
 
@@ -2989,10 +3050,15 @@ device: string | null,
  * default: the mic hears them, so whatever is playing otherwise lands in
  * the transcript as words nobody said.
  */
-muteWhileRecording: boolean, };
+muteWhileRecording: boolean, 
+/**
+ * The connected server dictation runs on, by its `servers.json` id.
+ * `None` is this machine, and so is an id no server answers to any more.
+ */
+server: string | null, };
 
 /**
- * Everything the transcription tab draws in one read.
+ * Everything the transcription tab draws in one read, for one machine.
  *
  * One command rather than three, for the reason `work_status` gives: the tab
  * must not be able to show a model as installed beside a selection that
@@ -3010,7 +3076,11 @@ selectedModel: string | null,
 /**
  * Suggested for this machine, and only a suggestion.
  */
-recommended: string, devices: Array<InputDevice>, 
+recommended: string, 
+/**
+ * Empty on a server, which has no microphone of its own to offer.
+ */
+devices: Array<InputDevice>, 
 /**
  * Stored device name, or `None` for the system default.
  */
@@ -3022,7 +3092,21 @@ muteWhileRecording: boolean,
 /**
  * False where no model is installed, or the picked one has been deleted.
  */
-ready: boolean, };
+ready: boolean, 
+/**
+ * Downloads running now, however they were started: one begun with
+ * `dray transcription download` over SSH still draws its bar here.
+ */
+downloads: Array<DownloadProgress>, 
+/**
+ * Why this machine cannot run a model at all, where it cannot.
+ */
+unsupported: string | null, 
+/**
+ * The server the desktop's dictation runs on, `None` for this machine.
+ * Only the desktop reads it.
+ */
+transcribeOn: string | null, };
 
 /**
  * How a turn ended. Claude Code reports this as `is_error` on its result

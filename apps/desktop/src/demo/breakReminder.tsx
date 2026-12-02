@@ -51,7 +51,7 @@ function Demo() {
         </Button>
       </div>
       {framing && <pre className="font-mono text-xs">{framing}</pre>}
-      <section className="flex max-w-xl flex-col gap-4 rounded-xl border border-border p-5">
+      <section className="flex max-w-xl flex-col gap-4">
         <BreakRows />
       </section>
       <div className="flex flex-wrap gap-10">

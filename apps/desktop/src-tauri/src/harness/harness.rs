@@ -1088,3 +1088,23 @@ mod login_tests {
         assert!(unknown.login_hint().is_none());
     }
 }
+
+#[cfg(test)]
+mod prompt_tests {
+    /// A harness missing the line is an agent that answers "Dray can't do
+    /// that" and stops there, on that harness alone.
+    #[test]
+    fn every_prompt_offers_a_feature_request() {
+        for prompt in [
+            include_str!("claude_code/system_prompt.md"),
+            include_str!("codex/developer_instructions.md"),
+            include_str!("fx/system_prompt.md"),
+            include_str!("grok/system_prompt.md"),
+            include_str!("pi/system_prompt.md"),
+            include_str!("opencode/system_prompt.md"),
+        ] {
+            assert!(prompt.contains("gh issue create --repo monorepo-labs/dray"));
+            assert!(prompt.contains("https://github.com/monorepo-labs/dray/issues/new?title="));
+        }
+    }
+}

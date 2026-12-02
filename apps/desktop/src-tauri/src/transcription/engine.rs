@@ -160,7 +160,7 @@ impl Engine {
     pub async fn transcribe(&self, model_id: &str, path: &Path, audio: Vec<f32>) -> Result<String> {
         // Silence still costs a full model load and run, and answers with
         // nothing or a hallucinated word — worth refusing before either.
-        if audio.len() < super::audio::TARGET_RATE as usize / 4 {
+        if audio.len() < super::vad::TARGET_RATE as usize / 4 {
             return Ok(String::new());
         }
 
@@ -345,10 +345,10 @@ impl Engine {
 /// The trim happens here rather than at the stop, so the parked WAV stays the
 /// whole recording and a retry trims it afresh.
 pub(super) fn run_whole(session: &mut Session, audio: Vec<f32>) -> Result<String> {
-    if audio.len() < super::audio::TARGET_RATE as usize / 4 {
+    if audio.len() < super::vad::TARGET_RATE as usize / 4 {
         return Ok(String::new());
     }
-    let audio = super::audio::trim_silence(audio);
+    let audio = super::vad::trim_silence(audio);
     let text = session
         .run(&audio, &RunOptions::default())
         .context("transcription failed")?
@@ -360,7 +360,7 @@ async fn load(path: &Path) -> Result<Session> {
     let path = path.to_path_buf();
 
     tokio::task::spawn_blocking(move || {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", feature = "desktop"))]
         init_backends()?;
         let model = Model::load_with(&path, &ModelOptions::default())
             .context("could not load the transcription model")?;
@@ -379,7 +379,7 @@ async fn load(path: &Path) -> Result<Session> {
 /// A missing Vulkan loader or driver is not an error here: that module fails to
 /// register and the CPU module answers. Only a directory holding no usable
 /// module at all is, and every dictation then says so.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "desktop"))]
 fn init_backends() -> Result<()> {
     static INIT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     INIT.get_or_init(|| {
@@ -404,7 +404,7 @@ fn init_backends() -> Result<()> {
 /// Named outright because the default looks beside whichever libtranscribe
 /// loaded, and in the AppImage that is linuxdeploy's own copy in `usr/lib`,
 /// with no module beside it — measured: every dictation failed.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "desktop"))]
 fn bundled_modules() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.join("../lib/Dray/transcribe");

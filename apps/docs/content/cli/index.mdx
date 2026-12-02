@@ -99,6 +99,7 @@ Prints a completion script for `bash`, `zsh`, `fish`, `elvish` or `powershell`.
 | `dray server` | Make this machine a Dray server | [Servers](/cli/servers) |
 | `dray login`, `dray logout` | Link this machine's Dray server to an org at drayhq.com, or unlink it | [Servers](/cli/servers#link-to-an-org) |
 | `dray machine` | The list of machines this one reaches | [Servers](/cli/servers) |
+| `dray transcription` | List, download, use and delete this machine's dictation models | [Dictation](/settings/dictation#on-a-server) |
 | `dray update` | Install the newest release | above |
 | `dray skill install` | Write the skill for your agents | above |
 | `dray completion` | Print a shell completion script | above |
@@ -117,7 +118,7 @@ dray --machine vps session new "Run the load test"
 dray session ls --machine all
 ```
 
-`--machine <name>` runs a command on another machine from `dray machine ls`, through this machine's Dray server, with the app open or not. It takes `session`, `bot`, `draft`, `issue`, `browser` and `share` commands. `dray session ls --machine all` lists this machine's sessions and every connected machine's.
+`--machine <name>` runs a command on another machine from `dray machine ls`, through this machine's Dray server, with the app open or not. It takes `session`, `bot`, `draft`, `issue`, `browser`, `share` and `transcription` commands. `dray session ls --machine all` lists this machine's sessions and every connected machine's.
 
 A command that names a session id needs no `--machine`: an id this machine does not hold is looked for on every machine it reaches. You reach a machine this one added; it reaches you only if it added this one too. See [Servers](/cli/servers) for adding machines.
 

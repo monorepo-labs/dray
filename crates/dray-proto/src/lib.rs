@@ -56,9 +56,12 @@ pub mod login;
 /// v26 `attach_session`, v27 `issue_card`, v28 the secret verbs. v29 added
 /// `permission_mode` on a create or a draft: an older app ignores it and runs
 /// the session on its parent's stance, which answers like success. v30 added
-/// `tailscale` on `set_remote_access`: an older app ignores it and turns the
-/// relay on, a public address where a tailnet-only one was asked for.
-pub const PROTOCOL_VERSION: u32 = 30;
+/// `cancel_secret`, which an older app reads as a broken CLI, and v31 the
+/// transcription verbs. v32 added `dray bot library`, for v30's reason.
+/// v33 added `tailscale` on `set_remote_access`: an older app ignores it
+/// and turns the relay on, a public address where a tailnet-only one was
+/// asked for.
+pub const PROTOCOL_VERSION: u32 = 33;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -133,7 +136,7 @@ impl Request {
             | Request::SettleSession(_)
             | Request::SetAside(_)
             | Request::ListShares(_) => 10,
-            Request::SetRemoteAccess(set) if set.tailscale.is_some() => 30,
+            Request::SetRemoteAccess(set) if set.tailscale.is_some() => 33,
             Request::SetRemoteAccess(_) => 11,
             Request::OnMachine(_) => 12,
             Request::AddVideo(_) => 13,
@@ -159,6 +162,13 @@ impl Request {
             Request::AttachSession(_) => 26,
             Request::IssueCard(_) => 27,
             Request::RequestSecret(_) | Request::SecretPath(_) | Request::ListSecrets => 28,
+            Request::CancelSecret(_) => 30,
+            Request::ListTranscription
+            | Request::DownloadTranscription(_)
+            | Request::CancelTranscriptionDownload(_)
+            | Request::DeleteTranscription(_)
+            | Request::SelectTranscription(_) => 31,
+            Request::AddLibraryItem(_) | Request::ListLibrary(_) | Request::RemoveLibraryItem(_) => 32,
         }
     }
 }
@@ -221,6 +231,47 @@ pub enum Request {
     RequestSecret(RequestSecret),
     SecretPath(SecretName),
     ListSecrets,
+    CancelSecret(CancelSecret),
+    /// `dray transcription`: this machine's speech-to-text models (#1731).
+    /// Each answers [`Response::Transcription`], the list as it stands after.
+    ListTranscription,
+    /// Starts a download and answers at once; the CLI polls the list for its
+    /// progress, so a dropped SSH session leaves it running.
+    DownloadTranscription(TranscriptionModelRef),
+    CancelTranscriptionDownload(TranscriptionModelRef),
+    DeleteTranscription(TranscriptionModelRef),
+    SelectTranscription(TranscriptionModelRef),
+    /// `dray bot library`: what a bot files in its Library (#1741).
+    AddLibraryItem(AddLibraryItem),
+    ListLibrary(RoutineScope),
+    RemoveLibraryItem(LibraryItemRef),
+}
+
+/// A catalog model by id, like `parakeet-unified-en-0.6b`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptionModelRef {
+    pub model: String,
+}
+
+/// One catalog model as `dray transcription ls` lists it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptionModelSummary {
+    pub id: String,
+    pub name: String,
+    pub size_bytes: u64,
+    /// A phrase: "English", or "25 languages".
+    pub languages: String,
+    pub installed: bool,
+    pub selected: bool,
+    pub recommended: bool,
+    /// Bytes so far, while a download runs.
+    #[serde(default)]
+    pub downloading: Option<u64>,
+    /// Why the last download failed, until another starts.
+    #[serde(default)]
+    pub failed: Option<String>,
 }
 
 /// `dray session attach`: the task, and the bot by id or name.
@@ -320,6 +371,51 @@ pub struct RoutineSummary {
     pub last_run: Option<String>,
 }
 
+/// A link or a file filed in a bot's Library. `target` is a URL, or a file's
+/// absolute path on the bot's machine. Filing one already there retitles it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddLibraryItem {
+    /// The bot's name or id; the calling bot where absent.
+    #[serde(default)]
+    pub bot: Option<String>,
+    #[serde(default)]
+    pub from_session_id: Option<String>,
+    pub target: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+/// A filed item by id, URL or path, in the bot named or else the calling
+/// bot's Library.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryItemRef {
+    pub item: String,
+    #[serde(default)]
+    pub bot: Option<String>,
+    #[serde(default)]
+    pub from_session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryItemSummary {
+    /// `None` for a file in `docs/`, which is listed rather than filed.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// The bot's name.
+    pub bot: String,
+    /// `doc`, `file` or `link`.
+    pub kind: String,
+    /// The URL or the path.
+    pub target: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    /// RFC3339: when it was filed, or a doc's last change.
+    pub added: String,
+}
+
 /// A merge card for a task's open pull request, posted into `session_id`'s
 /// chat for the reader to land from there.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -374,6 +470,16 @@ pub struct RequestSecret {
     /// Where the user makes or finds one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+}
+
+/// An agent withdrawing its own open secret card in `session_id`'s chat, by
+/// name: asking again replaces a card, so a name has at most one open there.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelSecret {
+    /// The calling session: only its own cards are found.
+    pub session_id: String,
+    pub name: String,
 }
 
 /// A secret saved on this machine, by name.
@@ -1189,6 +1295,9 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         bot: bool,
     },
+    /// `withdrawn` is false where no card for `name` was open in that chat:
+    /// answered, declined, withdrawn already, or never asked there.
+    SecretCancelled { name: String, withdrawn: bool },
     /// Where a saved secret's file is on this machine.
     SecretPath { name: String, path: String },
     Secrets { secrets: Vec<SecretSummary> },
@@ -1233,6 +1342,12 @@ pub enum Response {
     /// one removed.
     Routine { routine: RoutineSummary },
     Routines { routines: Vec<RoutineSummary> },
+    /// The link a verb acted on, as it stands after — or as it stood, for one
+    /// removed.
+    LibraryItem { item: LibraryItemSummary },
+    LibraryItems { items: Vec<LibraryItemSummary> },
+    /// `unsupported` says why this machine's CPU cannot run a model at all.
+    Transcription { models: Vec<TranscriptionModelSummary>, unsupported: Option<String> },
     Error { message: String },
 }
 
@@ -1584,7 +1699,7 @@ mod tests {
         // Only a switch naming its way: without one it is v11's and an older
         // app keeps the way already picked, which is what was asked.
         let tailnet = Request::SetRemoteAccess(SetRemoteAccess { on: true, tailscale: Some(true) });
-        assert_eq!(Envelope::new(tailnet.clone()).v, 30);
+        assert_eq!(Envelope::new(tailnet.clone()).v, 33);
         let based = [
             Request::CreateSession(CreateSession { base: Some("main".into()), ..Default::default() }),
             Request::CreateDraft(CreateDraft { base: Some("main".into()), ..Default::default() }),
@@ -1669,6 +1784,23 @@ mod tests {
         for request in &secrets {
             assert_eq!(Envelope::new(request.clone()).v, 28, "{request:?}");
         }
+        let cancel = Request::CancelSecret(Default::default());
+        assert_eq!(Envelope::new(cancel.clone()).v, 30);
+        let transcription = [
+            Request::ListTranscription,
+            Request::DownloadTranscription(Default::default()),
+            Request::CancelTranscriptionDownload(Default::default()),
+            Request::DeleteTranscription(Default::default()),
+            Request::SelectTranscription(Default::default()),
+        ];
+        for request in &transcription {
+            assert_eq!(Envelope::new(request.clone()).v, 31, "{request:?}");
+        }
+        let library =
+            [Request::AddLibraryItem(Default::default()), Request::ListLibrary(Default::default()), Request::RemoveLibraryItem(Default::default())];
+        for request in &library {
+            assert_eq!(Envelope::new(request.clone()).v, 32, "{request:?}");
+        }
         let newest = old
             .iter()
             .chain(&drafts)
@@ -1684,6 +1816,9 @@ mod tests {
             .chain([&ask, &detach, &attach, &issues])
             .chain(&secrets)
             .chain(&stanced)
+            .chain([&cancel])
+            .chain(&transcription)
+            .chain(&library)
             .chain([&tailnet])
             .map(Request::version)
             .max();

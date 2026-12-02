@@ -45,6 +45,16 @@ reads and drives it over the same WebSocket the desktop and iOS use
   relay answers pings itself for the machine behind it. The reconnect re-reads
   the index and every open transcript. Test it behind iOS's
   `scripts/freeze_proxy.py` with `adb reverse` to the proxy's port.
+- **Offline is a probe's verdict** (`net/Network.kt`, #1704, the desktop's
+  #1703). The default-network callback says when something moved; an HTTPS
+  `HEAD` to drayhq.com and github.com decides, so a captive portal or a link
+  carrying nothing reads as "You're offline" rather than blaming a server. A
+  server going to Waiting asks again, at most once per 30s while the network
+  proves fine. While offline, toasts for connection failures are dropped, and
+  the network coming back retries every server at once. Test it with
+  `iptables -I OUTPUT -o wlan0 -j DROP` (and `eth0`) under `adb root`; `svc wifi
+  disable` only covers a network that is gone, and `adb reverse` keeps the
+  socket up through both.
 - **Reply dock**: a message field (text first, as Android chat is, with
   Dray's own dictation on the mic), the session's model and effort under it
   opening **This task** (model, effort, fast mode, stance, each locked mid-turn
@@ -103,6 +113,15 @@ reads and drives it over the same WebSocket the desktop and iOS use
   under the row, answered through `answer_secret_request`; its closed lines in
   both chats; Settings › Vault (`SecretsSettings.kt`), one machine at a time.
   A value lives in plain `remember`, never saved state, and is cleared once sent.
+- **A bot's Library** (#1747, the desktop's #1741): a section of its Tasks
+  sheet (`BotLibrary.kt`), `list_library` read again on `library_changed`.
+  One-line rows, pinned first; search, filter and Load more past 10. A long
+  press pins, copies or removes. A link goes to the system browser (the app
+  has none of its own), a Markdown doc opens in Read with Edit and Save
+  (`read_doc`/`save_doc`, a stale save refused and named), a picture in the
+  image viewer, a video in place after `read_file` lets `/file` stream it, and
+  anything else is shared out: its bytes where the server hands them over,
+  else its path.
 
 Left for the tasks building on this: New task (Run with), bots and bot chat,
 Changes, the rest of Settings, the PR sheet, the runs sheet behind "N

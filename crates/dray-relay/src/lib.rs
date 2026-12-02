@@ -1,8 +1,8 @@
 //! The Dray relay's wire, shared by the relay (`apps/relay`) and `dray-serve`.
 //!
 //! A server keeps one WebSocket open to the relay, the *bridge*. A visitor
-//! (phone, another Mac) opens TLS to `<route>.<id>.<zone>`; the relay reads
-//! only the SNI, finds the bridge for `<id>` and carries the raw bytes over it.
+//! (phone, another Mac) opens TLS to `<id>.<zone>`; the relay reads only the
+//! SNI, finds the bridge for `<id>` and carries the raw bytes over it.
 //! TLS ends in the server, so the relay never sees a token or plaintext.
 //!
 //! ```text
@@ -69,9 +69,9 @@ pub enum Control {
     },
     Attached {
         id: String,
-        /// `<id>.<zone>`: a visitor's address is `<route>.` this.
+        /// `<id>.<zone>`, the server's address and its certificate's one name.
         hostname: String,
-        /// The visitor port, which is not 443 on Railway's TCP proxy.
+        /// The port visitors dial: 443, bar a relay under test.
         port: u16,
         /// Which relay process took it, so two logs can be lined up.
         instance: String,
@@ -81,7 +81,7 @@ pub enum Control {
     Window { conn: u32, bytes: u32 },
     End { conn: u32 },
     Reset { conn: u32, reason: String },
-    /// A PEM CSR naming `*.<hostname>` alone, signed by the key the server
+    /// A PEM CSR naming `<hostname>` alone, signed by the key the server
     /// keeps; the relay never holds it.
     Certify { csr: String },
     /// The leaf first, then its intermediates, PEM.
@@ -93,8 +93,14 @@ pub enum Control {
 }
 
 pub mod codes {
-    /// The relay URL's key is missing or not one the relay was given.
+    /// Refused for good: a closed relay and an unknown key, or a server or
+    /// address on its blocklist.
     pub const NOT_ALLOWED: &str = "not_allowed";
+    /// Over an attach limit, for this server or its address; a later try
+    /// gets through.
+    pub const RATE_LIMITED: &str = "rate_limited";
+    /// The relay holds all the bridges it will.
+    pub const FULL: &str = "full";
     pub const BAD_SIGNATURE: &str = "bad_signature";
     pub const BAD_PROTOCOL: &str = "bad_protocol";
     /// This relay is shutting down; the next try reaches its replacement.
@@ -119,10 +125,12 @@ pub fn server_id(public_key: &[u8]) -> String {
     data_encoding::BASE32_DNSSEC.encode(&digest[..10])
 }
 
+/// Base64url without padding: what keys, signatures and nonces travel as in JSON.
 pub fn encode_key(bytes: &[u8]) -> String {
     data_encoding::BASE64URL_NOPAD.encode(bytes)
 }
 
+/// [`encode_key`] undone; `None` for anything else, so a bad key is a refusal, not a panic.
 pub fn decode_key(text: &str) -> Option<Vec<u8>> {
     data_encoding::BASE64URL_NOPAD.decode(text.as_bytes()).ok()
 }
@@ -133,13 +141,15 @@ fn is_label(value: &str) -> bool {
     !b.is_empty() && b.len() <= 63 && ok(&b[0]) && ok(&b[b.len() - 1]) && b.iter().all(|c| ok(c) || *c == b'-')
 }
 
-/// `<route>.<id>.<zone>` as `(route, id)`, or `None` for any other shape.
-pub fn split_host<'a>(host: &'a str, zone: &str) -> Option<(&'a str, &'a str)> {
-    let rest = host.strip_suffix(zone)?.strip_suffix('.')?;
-    let (route, id) = rest.split_once('.')?;
-    (is_label(route) && is_label(id)).then_some((route, id))
+/// The server id in `<id>.<zone>`, or `None` for any other shape. One label,
+/// so a certificate for exactly that name can be issued over HTTP-01, which
+/// issues no wildcards.
+pub fn server_of<'a>(host: &'a str, zone: &str) -> Option<&'a str> {
+    let id = host.strip_suffix(zone)?.strip_suffix('.')?;
+    is_label(id).then_some(id)
 }
 
+/// A data frame: the stream's id big-endian, then its bytes, so data needs no JSON.
 pub fn encode_data(conn: u32, payload: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(CONN_ID_SIZE + payload.len());
     frame.extend_from_slice(&conn.to_be_bytes());
@@ -147,6 +157,7 @@ pub fn encode_data(conn: u32, payload: &[u8]) -> Vec<u8> {
     frame
 }
 
+/// [`encode_data`] undone; `None` for a frame too short to name its stream.
 pub fn decode_data(frame: &[u8]) -> Option<(u32, &[u8])> {
     if frame.len() < CONN_ID_SIZE {
         return None;
@@ -209,6 +220,7 @@ impl Streams {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Registers stream `conn` with a full window each way, before its `open` reaches the far side.
     pub fn open(&self, conn: u32) -> Opened {
         let (tx, rx) = mpsc::unbounded_channel();
         let credit = Arc::new(Semaphore::new(WINDOW as usize));
@@ -240,6 +252,7 @@ impl Streams {
         true
     }
 
+    /// Credit the far side handed back, which lets this side's pump send that much more.
     pub fn window(&self, conn: u32, bytes: u32) {
         if let Some(handle) = self.map().get(&conn) {
             // Capped, so a peer cannot overflow the semaphore's counter.
@@ -248,6 +261,7 @@ impl Streams {
         }
     }
 
+    /// The far side finished writing: queued after its data, so nothing sent before is lost.
     pub fn end(&self, conn: u32) {
         if let Some(handle) = self.map().get(&conn) {
             let _ = handle.inbound.send(Inbound::End);
@@ -371,12 +385,12 @@ mod tests {
     }
 
     #[test]
-    fn hosts_split_into_route_and_id() {
-        assert_eq!(split_host("remote-ab.k3j9.relay.drayhq.com", "relay.drayhq.com"), Some(("remote-ab", "k3j9")));
-        assert_eq!(split_host("k3j9.relay.drayhq.com", "relay.drayhq.com"), None, "no route");
-        assert_eq!(split_host("a.b.c.relay.drayhq.com", "relay.drayhq.com"), None, "one route label");
-        assert_eq!(split_host("a.b.evilrelay.drayhq.com", "relay.drayhq.com"), None);
-        assert_eq!(split_host("a.b.relay.drayhq.com.evil", "relay.drayhq.com"), None);
+    fn a_host_names_one_server() {
+        assert_eq!(server_of("k3j9.relay.drayhq.com", "relay.drayhq.com"), Some("k3j9"));
+        assert_eq!(server_of("relay.drayhq.com", "relay.drayhq.com"), None, "the relay itself");
+        assert_eq!(server_of("a.k3j9.relay.drayhq.com", "relay.drayhq.com"), None, "one label only");
+        assert_eq!(server_of("k3j9.evilrelay.drayhq.com", "relay.drayhq.com"), None);
+        assert_eq!(server_of("k3j9.relay.drayhq.com.evil", "relay.drayhq.com"), None);
     }
 
     #[test]

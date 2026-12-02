@@ -43,9 +43,14 @@ data class Welcome(
     val dev: Boolean? = null,
     /** A hash of the server's token, so one machine reached two ways is one (`serverId`). */
     val identity: String? = null,
+    /** Dray.app's own server, not a `dray-serve`. Absent before #1731, when `dictation` alone said so. */
+    val app: Boolean? = null,
 ) {
+    /** The desktop app's server, whose `gh` and keys are the reader's: a `dray-serve` with a model says `dictation` too. */
+    val isApp: Boolean get() = app ?: (dictation == true)
+
     /** Dray on a Mac, whose server follows the app's own updates. */
-    val macApp: Boolean get() = dictation == true && release == null && dev != true
+    val macApp: Boolean get() = isApp && release == null && dev != true
 }
 
 @Serializable
@@ -235,7 +240,7 @@ data class SecretRequest(
     val task: SecretTask? = null,
 )
 
-/** How a secret card closed, never the value. `replaced` draws nothing: the newer card is the row. */
+/** How a secret card closed, never the value. `replaced` and `withdrawn` draw nothing: the newer card is the row, or the agent took it back. */
 @Serializable
 data class SecretAnswer(
     val requestId: String,

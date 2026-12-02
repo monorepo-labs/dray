@@ -27,20 +27,20 @@ export function agentPrompt(machine: "mac" | "linux" | "windows" | null): string
   ].join("\n");
 }
 
-/// The row's one sentence for what Tailscale still wants here.
-export function needLine(need: TailscaleNeed, machine: string): string {
+/// The row's label for what Tailscale still wants on the server.
+export function needLine(need: TailscaleNeed): string {
   switch (need.kind) {
     case "install":
-      return `Tailscale isn't installed on this ${machine}.`;
+      return "Tailscale isn't installed";
     case "start":
-      return "Tailscale isn't running.";
+      return "Tailscale isn't running";
     case "sign_in":
-      return `Sign in to Tailscale on this ${machine}.`;
+      return "Signed out of Tailscale";
     case "https":
-      return "Turn on HTTPS certificates for your tailnet.";
+      return "HTTPS certificates are off for this tailnet";
     case "operator":
-      return "Let Dray run tailscale serve.";
+      return "Dray can't run tailscale serve";
     case "taken":
-      return `Tailscale already serves ${need.target} here.`;
+      return `Tailscale already serves ${need.target}`;
   }
 }

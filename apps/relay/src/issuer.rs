@@ -1,17 +1,18 @@
-//! Certificates for servers' addresses. A server sends a CSR for
-//! `*.<id>.<zone>` over its authenticated bridge and keeps the private key;
-//! the relay gets it signed and hands back the chain. The relay can then
-//! never read a visitor's traffic, only route it.
+//! Certificates for servers' addresses, and the relay's own. A server sends
+//! a CSR for its `<id>.<zone>` over its authenticated bridge and keeps the
+//! private key; the relay gets it signed and hands back the chain, so it can
+//! route a visitor's traffic and never read it.
 //!
-//! In production that is Let's Encrypt over DNS-01, the TXT record written
-//! through Cloudflare's API (drayhq.com's DNS is there). DNS-01 because the
-//! visitor door is Railway's TCP proxy, on a port of Railway's choosing, and
-//! HTTP-01 and TLS-ALPN-01 only ever knock on 80 and 443. For tests, a local
-//! CA whose certificate the client is told to trust.
+//! In production that is ACME over HTTP-01, answered on this relay's own
+//! port 80: ZeroSSL first (no published rate limits, an EAB-bound account),
+//! Let's Encrypt if ZeroSSL fails or stalls (50 new certificates a week per
+//! registered domain, so a backup only). HTTP-01 means no DNS writes and no
+//! DNS token: the zone is two static records pointing here. For tests, a
+//! local CA whose certificate the client is told to trust.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rcgen::{CertificateParams, CertificateSigningRequestParams, KeyPair, SanType};
@@ -20,21 +21,34 @@ use crate::log;
 
 pub enum Issuer {
     Dev(Dev),
-    Acme(Box<Acme>),
+    Acme(Acme),
     /// No way to issue: servers already holding a certificate still work.
     None,
 }
 
-/// How often one server may ask, and all of them together: Let's Encrypt
-/// allows 50 new certificates a week per registered domain, drayhq.com's
-/// own included.
+/// How often one server may ask: a server keeps its certificate across
+/// restarts, so five a day is a broken one, not a busy one.
 const PER_SERVER_PER_DAY: usize = 5;
-const ALL_PER_HOUR: usize = 20;
+/// One address: a new server id costs nothing to make, so this is what bounds
+/// farming certificates under our zone. Room for an office switching over.
+const PER_IP_PER_DAY: usize = 20;
+/// Everyone together: switch-over day puts every server with Remote access on
+/// through here within hours. ZeroSSL publishes no limit; Let's Encrypt, the
+/// backup, allows 300 orders per 3 hours and 50 certificates a week for the
+/// whole of drayhq.com, so a ZeroSSL outage that day spends it fast.
+const ALL_PER_HOUR: usize = 1200;
+/// Orders running at once: each holds an HTTP-01 challenge open ~20s.
+const IN_FLIGHT: usize = 16;
+
+/// One CA's whole order, before the next CA is tried. ZeroSSL can leave a
+/// challenge `processing` for good.
+const ORDER_TIMEOUT: Duration = Duration::from_secs(150);
 
 #[derive(Default)]
 pub struct Limits {
     in_flight: HashSet<String>,
     by_server: HashMap<String, Vec<Instant>>,
+    by_ip: HashMap<String, Vec<Instant>>,
     all: Vec<Instant>,
 }
 
@@ -44,20 +58,17 @@ pub struct Issuing {
 }
 
 impl Issuing {
+    /// Wraps `issuer` in the limits, which start empty: a restart forgives everyone.
     pub fn new(issuer: Issuer) -> Self {
         Self { issuer, limits: Mutex::default() }
     }
 
-    /// Signs `csr` for `hostname` (`<id>.<zone>`), within the limits above.
-    pub async fn issue(&self, id: &str, hostname: &str, csr: &str) -> Result<String, String> {
-        let (csr, der) = check_csr(hostname, csr)?;
-        self.admit(id)?;
+    /// Signs a server's `csr` for its `hostname`, within the limits above.
+    pub async fn issue(&self, id: &str, ip: &str, hostname: &str, csr: &str) -> Result<String, String> {
+        let checked = check_csr(hostname, csr)?;
+        self.admit(id, ip)?;
         let started = Instant::now();
-        let issued = match &self.issuer {
-            Issuer::Dev(dev) => dev.sign(&csr),
-            Issuer::Acme(acme) => acme.issue(hostname, &der).await,
-            Issuer::None => Err("this relay issues no certificates".into()),
-        };
+        let issued = self.sign(hostname, &checked).await;
         self.limits.lock().unwrap_or_else(|e| e.into_inner()).in_flight.remove(id);
         match &issued {
             Ok(_) => log!("cert.issued", id = id, after_ms = started.elapsed().as_millis()),
@@ -66,36 +77,97 @@ impl Issuing {
         issued
     }
 
-    fn admit(&self, id: &str) -> Result<(), String> {
+    /// Signs the relay's own `csr` for its zone, with no limit: it asks
+    /// once at start and then only to renew.
+    pub async fn issue_own(&self, zone: &str, csr: &str) -> Result<String, String> {
+        let checked = check_csr(zone, csr)?;
+        let started = Instant::now();
+        let issued = self.sign(zone, &checked).await;
+        match &issued {
+            Ok(_) => log!("cert.own_issued", name = zone, after_ms = started.elapsed().as_millis()),
+            Err(e) => log!("cert.own_failed", name = zone, after_ms = started.elapsed().as_millis(), reason = e),
+        }
+        issued
+    }
+
+    async fn sign(&self, name: &str, (csr, der): &(CertificateSigningRequestParams, Vec<u8>)) -> Result<String, String> {
+        match &self.issuer {
+            Issuer::Dev(dev) => dev.sign(csr),
+            Issuer::Acme(acme) => acme.issue(name, der).await,
+            Issuer::None => Err("this relay issues no certificates".into()),
+        }
+    }
+
+    fn admit(&self, id: &str, ip: &str) -> Result<(), String> {
         let mut limits = self.limits.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
+        let day = Duration::from_secs(86_400);
         limits.all.retain(|t| now.duration_since(*t) < Duration::from_secs(3600));
-        let mine = limits.by_server.entry(id.to_string()).or_default();
-        mine.retain(|t| now.duration_since(*t) < Duration::from_secs(86_400));
-        if mine.len() >= PER_SERVER_PER_DAY {
+        limits.by_server.retain(|_, v| {
+            v.retain(|t| now.duration_since(*t) < day);
+            !v.is_empty()
+        });
+        limits.by_ip.retain(|_, v| {
+            v.retain(|t| now.duration_since(*t) < day);
+            !v.is_empty()
+        });
+        if limits.by_server.get(id).is_some_and(|v| v.len() >= PER_SERVER_PER_DAY) {
             return Err("too many certificates for this server today".into());
         }
-        mine.push(now);
-        if limits.all.len() >= ALL_PER_HOUR {
+        if limits.by_ip.get(ip).is_some_and(|v| v.len() >= PER_IP_PER_DAY) {
+            return Err("too many certificates for this address today".into());
+        }
+        if limits.all.len() >= ALL_PER_HOUR || limits.in_flight.len() >= IN_FLIGHT {
             return Err("the relay is issuing too many certificates; try again later".into());
         }
         if !limits.in_flight.insert(id.to_string()) {
             return Err("already issuing for this server".into());
         }
+        // Counted only once admitted, so a busy relay costs no one a turn.
+        limits.by_server.entry(id.to_string()).or_default().push(now);
+        limits.by_ip.entry(ip.to_string()).or_default().push(now);
         limits.all.push(now);
         Ok(())
     }
 }
 
-/// A CSR naming exactly `*.<hostname>`, its signature checked. Anything else
-/// is refused: a server gets its own name and no other.
-fn check_csr(hostname: &str, pem: &str) -> Result<(CertificateSigningRequestParams, Vec<u8>), String> {
+/// A CSR naming exactly `name`, its signature checked. Anything else is
+/// refused: a server gets its own name and no other.
+fn check_csr(name: &str, pem: &str) -> Result<(CertificateSigningRequestParams, Vec<u8>), String> {
     let csr = CertificateSigningRequestParams::from_pem(pem).map_err(|e| format!("bad CSR: {e}"))?;
     let (_, der) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).map_err(|e| format!("bad CSR: {e}"))?;
-    let want = format!("*.{hostname}");
-    match csr.params.subject_alt_names.as_slice() {
-        [SanType::DnsName(name)] if name.as_str() == want => Ok((csr, der.contents)),
-        other => Err(format!("the CSR must name {want} alone, not {other:?}")),
+    if let [SanType::DnsName(got)] = csr.params.subject_alt_names.as_slice() {
+        if got.as_str() != name {
+            return Err(format!("the CSR must name {name} alone, not {}", got.as_str()));
+        }
+    } else {
+        return Err(format!("the CSR must name {name} alone"));
+    }
+    // A CA reads the subject too, and refuses an order it does not match.
+    use x509_parser::prelude::FromDer;
+    let (_, request) = x509_parser::certification_request::X509CertificationRequest::from_der(&der.contents)
+        .map_err(|e| format!("bad CSR: {e}"))?;
+    let common = request.certification_request_info.subject.iter_common_name().next().and_then(|cn| cn.as_str().ok());
+    match common {
+        None => Ok((csr, der.contents)),
+        Some(cn) if cn == name => Ok((csr, der.contents)),
+        Some(cn) => Err(format!("the CSR's common name must be {name}, not {cn}")),
+    }
+}
+
+/// HTTP-01 answers while an order waits on them, token to key authorization,
+/// read by the port-80 listener.
+#[derive(Clone, Default)]
+pub struct Challenges(Arc<Mutex<HashMap<String, String>>>);
+
+impl Challenges {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The key authorization for an HTTP-01 `token`, while its order waits on it.
+    pub fn answer(&self, token: &str) -> Option<String> {
+        self.map().get(token).cloned()
     }
 }
 
@@ -107,6 +179,7 @@ pub struct Dev {
 }
 
 impl Dev {
+    /// Loads the CA from `dir`, or makes one there, so tests can trust a file that stays put.
     pub fn open(dir: PathBuf, days: i64) -> Result<Self, String> {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let (cert_path, key_path) = (dir.join("ca.pem"), dir.join("ca-key.pem"));
@@ -132,7 +205,7 @@ impl Dev {
 
     fn sign(&self, csr: &CertificateSigningRequestParams) -> Result<String, String> {
         let mut csr = CertificateSigningRequestParams { params: csr.params.clone(), public_key: csr.public_key.clone() };
-        let now = time_now();
+        let now = time::OffsetDateTime::now_utc();
         csr.params.not_before = now - time::Duration::hours(1);
         csr.params.not_after = now + time::Duration::days(self.days);
         let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
@@ -140,88 +213,111 @@ impl Dev {
     }
 }
 
-fn time_now() -> time::OffsetDateTime {
-    time::OffsetDateTime::now_utc()
-}
-
-pub struct AcmeSettings {
+/// One ACME CA to ask, in the order given.
+pub struct CaSettings {
+    /// `zerossl`, `letsencrypt`: names the account's file and the logs.
+    pub name: String,
     pub directory: String,
-    pub credentials: Option<String>,
-    /// A PEM root the ACME server's own TLS is checked against, for a test CA.
+    /// ZeroSSL's external account binding: key id, and the HMAC key as
+    /// base64url, as ZeroSSL hands it out.
+    pub eab: Option<(String, String)>,
+    /// A PEM root the CA's own TLS is checked against, for a test CA.
     pub root_cert: Option<String>,
-    pub cf_api: String,
-    pub cf_token: String,
-    pub cf_zone: String,
-    pub doh: Option<String>,
-    pub visitor_target: String,
 }
 
-/// Let's Encrypt over DNS-01, records through Cloudflare.
-pub struct Acme {
+struct Ca {
+    name: String,
     account: instant_acme::Account,
-    http: reqwest::Client,
-    /// Cloudflare's API, or a stand-in for tests.
-    cf_api: String,
-    /// Where the TXT record is looked for before Let's Encrypt is told to;
-    /// `None` skips the wait, for a test CA reading its own DNS.
-    doh: Option<String>,
-    cf_token: String,
-    cf_zone: String,
-    /// What `*.<id>.<zone>` points at: the TCP proxy's host.
-    visitor_target: String,
+}
+
+pub struct Acme {
+    cas: Vec<Ca>,
+    challenges: Challenges,
 }
 
 impl Acme {
-    pub async fn open(settings: AcmeSettings) -> Result<Self, String> {
-        use instant_acme::{Account, NewAccount};
-        let builder = || match &settings.root_cert {
-            Some(pem) => Account::builder_with_root(pem).map_err(|e| e.to_string()),
-            None => Account::builder().map_err(|e| e.to_string()),
-        };
-        let account = match settings.credentials {
-            Some(json) => {
-                let creds = serde_json::from_str(&json).map_err(|e| format!("ACME_ACCOUNT_JSON: {e}"))?;
-                builder()?.from_credentials(creds).await.map_err(|e| e.to_string())?
+    /// Opens an account at each CA, kept in `state` as `acme-<name>.json`
+    /// (owner only) so a restart reuses it. A CA that cannot be reached is
+    /// skipped with a log line; with none at all, nothing is issued.
+    pub async fn open(cas: Vec<CaSettings>, state: &Path, email: Option<String>, challenges: Challenges) -> Self {
+        let mut opened = Vec::new();
+        for ca in cas {
+            match open_account(&ca, state, email.as_deref()).await {
+                Ok(account) => {
+                    log!("issuer.acme", ca = ca.name, account = account.id());
+                    opened.push(Ca { name: ca.name, account });
+                }
+                Err(e) => log!("issuer.acme_unavailable", ca = ca.name, reason = e),
             }
-            // A fresh account each start: allowed (10 per IP per 3 hours), and
-            // nothing secret then needs keeping between deploys.
-            None => {
-                let new = NewAccount { contact: &[], terms_of_service_agreed: true, only_return_existing: false };
-                builder()?.create(&new, settings.directory, None).await.map_err(|e| e.to_string())?.0
-            }
-        };
-        log!("issuer.acme", account = account.id());
-        Ok(Self {
-            account,
-            http: reqwest::Client::new(),
-            cf_api: settings.cf_api,
-            doh: settings.doh,
-            cf_token: settings.cf_token,
-            cf_zone: settings.cf_zone,
-            visitor_target: settings.visitor_target,
-        })
+        }
+        Self { cas: opened, challenges }
     }
 
-    async fn issue(&self, hostname: &str, csr_der: &[u8]) -> Result<String, String> {
+    async fn issue(&self, name: &str, csr_der: &[u8]) -> Result<String, String> {
+        let mut last = "no ACME CA could be opened".to_string();
+        for ca in &self.cas {
+            match tokio::time::timeout(ORDER_TIMEOUT, ca.issue(name, csr_der, &self.challenges)).await {
+                Ok(Ok(chain)) => {
+                    log!("acme.issued", ca = ca.name, name = name);
+                    return Ok(chain);
+                }
+                Ok(Err(e)) => last = format!("{}: {e}", ca.name),
+                Err(_) => last = format!("{}: no certificate in {}s", ca.name, ORDER_TIMEOUT.as_secs()),
+            }
+            log!("acme.failed", ca = ca.name, name = name, reason = last);
+        }
+        Err(last)
+    }
+}
+
+async fn open_account(ca: &CaSettings, state: &Path, email: Option<&str>) -> Result<instant_acme::Account, String> {
+    use instant_acme::{Account, ExternalAccountKey, NewAccount};
+    let builder = || match &ca.root_cert {
+        Some(pem) => Account::builder_with_root(pem).map_err(|e| e.to_string()),
+        None => Account::builder().map_err(|e| e.to_string()),
+    };
+    let file = state.join(format!("acme-{}.json", ca.name));
+    if let Ok(json) = std::fs::read_to_string(&file) {
+        let creds = serde_json::from_str(&json).map_err(|e| format!("{}: {e}", file.display()))?;
+        return builder()?.from_credentials(creds).await.map_err(|e| e.to_string());
+    }
+    let eab = match &ca.eab {
+        Some((kid, hmac)) => {
+            let key = data_encoding::BASE64URL_NOPAD
+                .decode(hmac.trim_end_matches('=').as_bytes())
+                .map_err(|_| "the EAB HMAC key is not base64url".to_string())?;
+            Some(ExternalAccountKey::new(kid.clone(), &key))
+        }
+        None => None,
+    };
+    let contact = email.map(|e| format!("mailto:{e}"));
+    let contacts: Vec<&str> = contact.iter().map(String::as_str).collect();
+    let new = NewAccount { contact: &contacts, terms_of_service_agreed: true, only_return_existing: false };
+    let (account, creds) = builder()?.create(&new, ca.directory.clone(), eab.as_ref()).await.map_err(|e| e.to_string())?;
+    let json = serde_json::to_string(&creds).map_err(|e| e.to_string())?;
+    write_private(&file, json.as_bytes())?;
+    Ok(account)
+}
+
+impl Ca {
+    async fn issue(&self, name: &str, csr_der: &[u8], challenges: &Challenges) -> Result<String, String> {
         use instant_acme::{AuthorizationStatus, ChallengeType, Identifier, NewOrder, OrderStatus, RetryPolicy};
-        // A record of its own, so the TXT below sitting under `<id>.<zone>`
-        // cannot hide the name from a zone-wide wildcard.
-        self.ensure_cname(&format!("*.{hostname}")).await?;
-        let txt_name = format!("_acme-challenge.{hostname}");
-        let ids = [Identifier::Dns(format!("*.{hostname}"))];
+        let ids = [Identifier::Dns(name.to_string())];
         let mut order = self.account.new_order(&NewOrder::new(&ids)).await.map_err(|e| format!("order: {e}"))?;
-        let mut records = Vec::new();
+        let mut tokens = Vec::new();
         let result = async {
             let mut authzs = order.authorizations();
             while let Some(authz) = authzs.next().await {
                 let mut authz = authz.map_err(|e| format!("authorization: {e}"))?;
-                if authz.status == AuthorizationStatus::Valid {
-                    continue;
+                match authz.status {
+                    AuthorizationStatus::Valid => continue,
+                    AuthorizationStatus::Pending => {}
+                    other => return Err(format!("authorization {other:?}")),
                 }
-                let mut challenge = authz.challenge(ChallengeType::Dns01).ok_or("no dns-01 challenge offered")?;
-                let value = challenge.key_authorization().dns_value();
-                records.push(self.create_txt(&txt_name, &value).await?);
-                self.await_txt(&txt_name, &value).await;
+                let mut challenge = authz.challenge(ChallengeType::Http01).ok_or("no http-01 challenge offered")?;
+                let answer = challenge.key_authorization().as_str().to_string();
+                challenges.map().insert(challenge.token.clone(), answer);
+                tokens.push(challenge.token.clone());
                 challenge.set_ready().await.map_err(|e| format!("challenge: {e}"))?;
             }
             let retry = RetryPolicy::new().timeout(Duration::from_secs(120));
@@ -233,67 +329,37 @@ impl Acme {
             order.poll_certificate(&retry).await.map_err(|e| format!("certificate: {e}"))
         }
         .await;
-        for id in records {
-            self.delete_record(&id).await;
+        for token in &tokens {
+            challenges.map().remove(token);
+        }
+        if result.is_err() {
+            // A pending authorization comes back to the next order for the
+            // name, stuck as it was; dropping it gives that order a fresh one.
+            let mut authzs = order.authorizations();
+            while let Some(Ok(mut authz)) = authzs.next().await {
+                if authz.status == AuthorizationStatus::Pending {
+                    let _ = authz.deactivate().await;
+                }
+            }
         }
         result
     }
+}
 
-    fn cf(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        let url = format!("{}/zones/{}/dns_records{path}", self.cf_api, self.cf_zone);
-        self.http.request(method, url).bearer_auth(&self.cf_token)
-    }
-
-    async fn cf_json(&self, req: reqwest::RequestBuilder) -> Result<serde_json::Value, String> {
-        let res = req.send().await.map_err(|e| format!("cloudflare: {e}"))?;
-        let status = res.status();
-        let body: serde_json::Value = res.json().await.map_err(|e| format!("cloudflare: {e}"))?;
-        if !status.is_success() || body["success"] != true {
-            return Err(format!("cloudflare {status}: {}", body["errors"]));
-        }
-        Ok(body)
-    }
-
-    async fn ensure_cname(&self, name: &str) -> Result<(), String> {
-        let found = self.cf_json(self.cf(reqwest::Method::GET, &format!("?type=CNAME&name={name}"))).await?;
-        if found["result"].as_array().is_some_and(|r| !r.is_empty()) {
-            return Ok(());
-        }
-        // Never proxied: Cloudflare's proxy would end the TLS that must end
-        // in the server.
-        let body = serde_json::json!({ "type": "CNAME", "name": name, "content": self.visitor_target, "proxied": false, "ttl": 300 });
-        self.cf_json(self.cf(reqwest::Method::POST, "").json(&body)).await?;
-        log!("dns.cname", name = name, target = self.visitor_target);
-        Ok(())
-    }
-
-    async fn create_txt(&self, name: &str, value: &str) -> Result<String, String> {
-        let body = serde_json::json!({ "type": "TXT", "name": name, "content": value, "ttl": 60 });
-        let made = self.cf_json(self.cf(reqwest::Method::POST, "").json(&body)).await?;
-        made["result"]["id"].as_str().map(str::to_string).ok_or_else(|| "cloudflare gave no record id".into())
-    }
-
-    async fn delete_record(&self, id: &str) {
-        if let Err(e) = self.cf_json(self.cf(reqwest::Method::DELETE, &format!("/{id}"))).await {
-            log!("dns.cleanup_failed", record = id, reason = e);
-        }
-    }
-
-    /// Until 1.1.1.1 answers the record, up to 60s: Let's Encrypt asking
-    /// before it is out fails the whole order.
-    async fn await_txt(&self, name: &str, value: &str) {
-        let Some(doh) = &self.doh else { return };
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while Instant::now() < deadline {
-            let url = format!("{doh}?name={name}&type=TXT");
-            if let Ok(res) = self.http.get(url).header("accept", "application/dns-json").send().await {
-                if res.text().await.is_ok_and(|t| t.contains(value)) {
-                    return;
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    }
+/// Writes `bytes` to `path` readable by this user alone.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    f.write_all(bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -302,16 +368,28 @@ mod tests {
 
     fn csr_for(names: &[&str]) -> (String, KeyPair) {
         let key = KeyPair::generate().unwrap();
-        let params = CertificateParams::new(names.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        let mut params = CertificateParams::new(names.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+        params.distinguished_name = rcgen::DistinguishedName::new();
+        params.distinguished_name.push(rcgen::DnType::CommonName, names[0]);
         (params.serialize_request(&key).unwrap().pem().unwrap(), key)
     }
 
     #[test]
-    fn a_csr_must_name_its_own_wildcard_alone() {
+    fn a_csr_with_a_stray_common_name_is_refused() {
+        let key = KeyPair::generate().unwrap();
+        // rcgen's default subject, which both CAs refused.
+        let params = CertificateParams::new(vec!["abc.relay.localhost".to_string()]).unwrap();
+        let pem = params.serialize_request(&key).unwrap().pem().unwrap();
+        assert!(check_csr("abc.relay.localhost", &pem).unwrap_err().contains("common name"));
+    }
+
+    #[test]
+    fn a_csr_must_name_its_own_host_alone() {
         let host = "abc.relay.localhost";
-        assert!(check_csr(host, &csr_for(&["*.abc.relay.localhost"]).0).is_ok());
-        assert!(check_csr(host, &csr_for(&["*.xyz.relay.localhost"]).0).is_err(), "another server's name");
-        assert!(check_csr(host, &csr_for(&["*.abc.relay.localhost", "drayhq.com"]).0).is_err(), "a name besides");
+        assert!(check_csr(host, &csr_for(&["abc.relay.localhost"]).0).is_ok());
+        assert!(check_csr(host, &csr_for(&["xyz.relay.localhost"]).0).is_err(), "another server's name");
+        assert!(check_csr(host, &csr_for(&["*.abc.relay.localhost"]).0).is_err(), "a wildcard");
+        assert!(check_csr(host, &csr_for(&["abc.relay.localhost", "drayhq.com"]).0).is_err(), "a name besides");
         assert!(check_csr(host, "not a csr").is_err());
     }
 
@@ -319,7 +397,7 @@ mod tests {
     fn the_dev_ca_signs_what_it_is_asked() {
         let dir = std::env::temp_dir().join(format!("relay-ca-{}", std::process::id()));
         let dev = Dev::open(dir.clone(), 90).unwrap();
-        let (pem, _key) = csr_for(&["*.abc.relay.localhost"]);
+        let (pem, _key) = csr_for(&["abc.relay.localhost"]);
         let chain = dev.sign(&check_csr("abc.relay.localhost", &pem).unwrap().0).unwrap();
         let (_, der) = x509_parser::pem::parse_x509_pem(chain.as_bytes()).unwrap();
         let cert = der.parse_x509().unwrap();
@@ -330,14 +408,37 @@ mod tests {
     #[test]
     fn limits_hold_one_at_a_time_and_a_daily_cap() {
         let issuing = Issuing::new(Issuer::None);
-        assert!(issuing.admit("a").is_ok());
-        assert!(issuing.admit("a").is_err(), "one in flight");
-        assert!(issuing.admit("b").is_ok(), "another server is not held up");
+        let clear = || issuing.limits.lock().unwrap().in_flight.clear();
+        assert!(issuing.admit("a", "1.1.1.1").is_ok());
+        assert!(issuing.admit("a", "1.1.1.1").is_err(), "one in flight");
+        assert!(issuing.admit("b", "1.1.1.1").is_ok(), "another server is not held up");
         for _ in 0..PER_SERVER_PER_DAY {
+            clear();
+            let _ = issuing.admit("c", "2.2.2.2");
+        }
+        clear();
+        assert!(issuing.admit("c", "2.2.2.2").is_err(), "five a day");
+    }
+
+    #[test]
+    fn one_address_making_new_servers_is_capped() {
+        let issuing = Issuing::new(Issuer::None);
+        for n in 0..PER_IP_PER_DAY {
             issuing.limits.lock().unwrap().in_flight.clear();
-            let _ = issuing.admit("c");
+            assert!(issuing.admit(&format!("s{n}"), "3.3.3.3").is_ok());
         }
         issuing.limits.lock().unwrap().in_flight.clear();
-        assert!(issuing.admit("c").is_err(), "five a day");
+        assert!(issuing.admit("fresh", "3.3.3.3").is_err(), "a new id is no way round it");
+        assert!(issuing.admit("fresh", "4.4.4.4").is_ok());
+    }
+
+    #[test]
+    fn orders_at_once_are_capped_without_spending_a_turn() {
+        let issuing = Issuing::new(Issuer::None);
+        for n in 0..IN_FLIGHT {
+            assert!(issuing.admit(&format!("s{n}"), &format!("10.0.0.{n}")).is_ok());
+        }
+        assert!(issuing.admit("late", "10.0.1.1").is_err());
+        assert!(issuing.limits.lock().unwrap().by_server.get("late").is_none(), "refused for being busy costs nothing");
     }
 }

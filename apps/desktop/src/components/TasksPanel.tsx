@@ -155,7 +155,7 @@ export default function TasksPanel({
   const fixAsks = useFixAsks();
   if (rows.length === 0) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-(--panel-foot)">
         <p className="px-3 py-6 text-ui text-muted-foreground">
           Nothing handed off yet. Work this bot starts shows up here.
         </p>
@@ -183,7 +183,7 @@ export default function TasksPanel({
     />
   );
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-(--panel-foot)">
       <div className="flex shrink-0 flex-col px-1 py-2">
       {pinned.length > 0 && (
         <>

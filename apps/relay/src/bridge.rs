@@ -7,14 +7,14 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use dray_relay::{codes, Control, Ordered, Outbound, Streams};
+use dray_relay::{codes, Control, Opened, Ordered, Outbound, Streams};
 use futures_util::{SinkExt, StreamExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch, Notify};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use crate::{log, Relay};
+use crate::{guard::Activity, limits, log, Relay};
 
 /// The most visitors one server carries at once.
 pub const MAX_STREAMS: usize = 256;
@@ -26,11 +26,56 @@ pub struct Bridge {
     pub streams: Streams,
     next_conn: AtomicU32,
     stop: watch::Sender<Option<String>>,
+    /// Both directions' bytes, against [`limits::BYTES_PER_SEC`].
+    throttle: limits::Throttle,
+    /// Each open visitor's activity, by stream, for [`Bridge::evict_unproven`].
+    visitors: Mutex<HashMap<u32, Arc<Activity>>>,
 }
 
 impl Bridge {
+    /// A fresh stream id on this bridge; ids are per bridge, so a reconnect starts again.
     pub fn next_conn(&self) -> u32 {
         self.next_conn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn visitors(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Arc<Activity>>> {
+        self.visitors.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Opens stream `conn` for a visitor whose deadlines `act` keeps.
+    pub fn open_visitor(&self, conn: u32, act: Arc<Activity>) -> Opened {
+        self.visitors().insert(conn, act);
+        self.streams.open(conn)
+    }
+
+    /// Forgets stream `conn`, however it ended, and resets it on the server
+    /// where the relay was the one to end it.
+    pub fn close_visitor(&self, conn: u32, cut: Option<&str>) {
+        self.visitors().remove(&conn);
+        if let Some(reason) = cut {
+            self.streams.reset(conn);
+            let _ = self.out.control.send(Control::Reset { conn, reason: reason.into() });
+        }
+    }
+
+    /// Ends the youngest stream not yet proven, freeing its slot at once, for
+    /// a proven visitor arriving with the server full; `false` where every
+    /// stream is proven. The youngest, since an older one is likelier a phone
+    /// about to prove itself, and a flood's streams are always the newest.
+    pub fn evict_unproven(&self) -> bool {
+        let mut visitors = self.visitors();
+        let victim = visitors
+            .iter()
+            .filter(|(_, act)| !act.proven.load(Ordering::Relaxed))
+            .max_by_key(|(_, act)| act.opened())
+            .map(|(conn, _)| *conn);
+        let Some((conn, act)) = victim.and_then(|conn| visitors.remove(&conn).map(|act| (conn, act))) else {
+            return false;
+        };
+        drop(visitors);
+        act.evict();
+        self.streams.reset(conn);
+        true
     }
 }
 
@@ -46,6 +91,7 @@ impl Registry {
         self.bridges.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Bridges and their open streams, for `/status` and the bridge cap.
     pub fn counts(&self) -> (usize, usize) {
         let map = self.map();
         (map.len(), map.values().map(|b| b.streams.len()).sum())
@@ -77,7 +123,10 @@ impl Registry {
 }
 
 /// One server's bridge, from challenge to drop.
-pub async fn serve(relay: Arc<Relay>, ws: WebSocketStream<TcpStream>, key: Option<String>, peer: String) {
+pub async fn serve<S>(relay: Arc<Relay>, ws: WebSocketStream<S>, key: Option<String>, peer: String, ip: String)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let started = Instant::now();
     let (mut sink, mut stream) = ws.split();
     let nonce = dray_relay::encode_key(&random::<32>());
@@ -127,6 +176,24 @@ pub async fn serve(relay: Arc<Relay>, ws: WebSocketStream<TcpStream>, key: Optio
         let _ = sink.send(text(&refuse(codes::NOT_ALLOWED, "this relay URL carries no key it knows"))).await;
         return log!("bridge.refused", id = id, peer = peer, reason = "not_allowed");
     };
+    let limits = &relay.limits;
+    if limits.blocked.has(&id) {
+        let _ = sink.send(text(&refuse(codes::NOT_ALLOWED, "this server is blocked on this relay"))).await;
+        return log!("bridge.refused", id = id, peer = peer, reason = "blocked");
+    }
+    // Named keys are ours, so only the public share is metered.
+    if label == "public" && !(limits.attach_ip.take(&ip) && limits.attach_server.take(&id)) {
+        let _ = sink.send(text(&refuse(codes::RATE_LIMITED, "attaching too often; trying again shortly"))).await;
+        return log!("bridge.refused", id = id, peer = peer, reason = "rate_limited");
+    }
+    if relay.registry.counts().0 >= limits::BRIDGES {
+        let _ = sink.send(text(&refuse(codes::FULL, "this relay is full"))).await;
+        return log!("bridge.refused", id = id, peer = peer, reason = "full");
+    }
+    let Some(_per_ip) = limits.bridges_per_ip.hold(&ip) else {
+        let _ = sink.send(text(&refuse(codes::RATE_LIMITED, "too many servers from this address"))).await;
+        return log!("bridge.refused", id = id, peer = peer, reason = "too_many_bridges_ip");
+    };
 
     let (control_tx, mut control_rx) = mpsc::unbounded_channel::<Control>();
     let (data_tx, mut data_rx) = mpsc::channel::<Ordered>(64);
@@ -139,6 +206,8 @@ pub async fn serve(relay: Arc<Relay>, ws: WebSocketStream<TcpStream>, key: Optio
         streams: Streams::default(),
         next_conn: AtomicU32::new(1),
         stop: stop_tx,
+        throttle: limits::Throttle::default(),
+        visitors: Mutex::default(),
     });
     // Queued before the bridge is findable: a visitor held for this server
     // wakes on the insert and its `open` must not reach the server first.
@@ -156,6 +225,7 @@ pub async fn serve(relay: Arc<Relay>, ws: WebSocketStream<TcpStream>, key: Optio
 
     // Its own task, so a server slow to read never stops this one reading.
     let (wrote_tx, mut wrote_rx) = tokio::sync::oneshot::channel::<String>();
+    let paced = bridge.clone();
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(dray_relay::HEARTBEAT);
         ping.tick().await;
@@ -164,7 +234,10 @@ pub async fn serve(relay: Arc<Relay>, ws: WebSocketStream<TcpStream>, key: Optio
                 biased;
                 Some(c) = control_rx.recv() => text(&c),
                 Some(o) = data_rx.recv() => match o {
-                    Ordered::Data(conn, bytes) => Message::Binary(dray_relay::encode_data(conn, &bytes).into()),
+                    Ordered::Data(conn, bytes) => {
+                        paced.throttle.spend(bytes.len()).await;
+                        Message::Binary(dray_relay::encode_data(conn, &bytes).into())
+                    }
                     Ordered::End(conn) => text(&Control::End { conn }),
                 },
                 _ = ping.tick() => Message::Ping(Default::default()),
@@ -185,6 +258,7 @@ pub async fn serve(relay: Arc<Relay>, ws: WebSocketStream<TcpStream>, key: Optio
                 heard = tokio::time::Instant::now();
                 match msg {
                     Some(Ok(Message::Binary(frame))) => {
+                        bridge.throttle.spend(frame.len()).await;
                         let Some((conn, payload)) = dray_relay::decode_data(&frame) else { continue };
                         if !bridge.streams.data(conn, payload) {
                             let _ = control_tx.send(Control::Reset { conn, reason: "window exceeded".into() });
@@ -194,7 +268,7 @@ pub async fn serve(relay: Arc<Relay>, ws: WebSocketStream<TcpStream>, key: Optio
                         Ok(Control::Window { conn, bytes }) => bridge.streams.window(conn, bytes),
                         Ok(Control::End { conn }) => bridge.streams.end(conn),
                         Ok(Control::Reset { conn, .. }) => bridge.streams.reset(conn),
-                        Ok(Control::Certify { csr }) => certify(&relay, &id, csr, control_tx.clone()),
+                        Ok(Control::Certify { csr }) => certify(&relay, &id, &ip, csr, control_tx.clone()),
                         _ => {}
                     },
                     Some(Ok(Message::Close(frame))) => break format!("closed by server: {}", frame.map(|f| f.to_string()).unwrap_or_default()),
@@ -220,11 +294,11 @@ pub async fn serve(relay: Arc<Relay>, ws: WebSocketStream<TcpStream>, key: Optio
     log!("bridge.drop", id = id, session = session, reason = reason, after_s = started.elapsed().as_secs(), streams = streams);
 }
 
-fn certify(relay: &Arc<Relay>, id: &str, csr: String, reply: mpsc::UnboundedSender<Control>) {
-    let (relay, id) = (relay.clone(), id.to_string());
+fn certify(relay: &Arc<Relay>, id: &str, ip: &str, csr: String, reply: mpsc::UnboundedSender<Control>) {
+    let (relay, id, ip) = (relay.clone(), id.to_string(), ip.to_string());
     tokio::spawn(async move {
         let hostname = format!("{id}.{}", relay.zone);
-        let answer = match relay.issuing.issue(&id, &hostname, &csr).await {
+        let answer = match relay.issuing.issue(&id, &ip, &hostname, &csr).await {
             Ok(chain) => Control::Certificate { chain },
             Err(reason) => Control::CertificateError { reason },
         };
@@ -236,9 +310,56 @@ fn text(c: &Control) -> Message {
     Message::Text(serde_json::to_string(c).expect("controls serialize").into())
 }
 
+/// Bytes from the system's CSPRNG: challenge nonces and instance names.
 pub fn random<const N: usize>() -> [u8; N] {
     use ring::rand::SecureRandom;
     let mut out = [0u8; N];
     ring::rand::SystemRandom::new().fill(&mut out).expect("system randomness");
     out
+}
+
+#[cfg(test)]
+impl Bridge {
+    /// A bridge with nothing behind it: its frames go to the receivers returned.
+    pub fn for_test() -> (Arc<Self>, mpsc::UnboundedReceiver<Control>, mpsc::Receiver<Ordered>) {
+        let (control, controls) = mpsc::unbounded_channel();
+        let (data, datas) = mpsc::channel(64);
+        let bridge = Arc::new(Self {
+            session: 0,
+            id: "test".into(),
+            out: Outbound { control, data },
+            streams: Streams::default(),
+            next_conn: AtomicU32::new(1),
+            stop: watch::channel(None).0,
+            throttle: limits::Throttle::default(),
+            visitors: Mutex::default(),
+        });
+        (bridge, controls, datas)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_server_gives_its_youngest_unproven_slot_away() {
+        let (bridge, _controls, _datas) = Bridge::for_test();
+        let mut acts = Vec::new();
+        let mut opened = Vec::new();
+        for conn in 1..=3u32 {
+            let act = Activity::new();
+            opened.push(bridge.open_visitor(conn, act.clone()));
+            acts.push(act);
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        }
+        acts[2].proven.store(true, Ordering::Relaxed);
+        assert!(bridge.evict_unproven());
+        assert_eq!(bridge.streams.len(), 2, "the slot is free at once");
+        assert!(!bridge.visitors().contains_key(&2), "the youngest unproven went, not the proven 3");
+        assert!(bridge.evict_unproven());
+        assert!(!bridge.visitors().contains_key(&1));
+        assert!(!bridge.evict_unproven(), "a proven stream is never given away");
+        assert_eq!(bridge.streams.len(), 1);
+    }
 }

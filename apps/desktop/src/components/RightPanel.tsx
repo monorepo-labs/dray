@@ -1,4 +1,4 @@
-import { Suspense, useRef, useState } from "react";
+import { Suspense, useRef, useState, type CSSProperties } from "react";
 import { RefreshCw } from "lucide-react";
 
 import { DocControls } from "@/components/DocEditing";
@@ -287,7 +287,9 @@ export default function RightPanel({
   return (
     <aside
       ref={asideRef}
-      style={style}
+      // The switcher's height, which a view's scroller pads its end by so the
+      // last row can scroll clear of the dots floating over it.
+      style={{ ...style, "--panel-foot": switches ? "30px" : "0px" } as CSSProperties}
       className={cn(
         // No border of its own: it sits in a card, whose ring is the edge.
         "relative shrink-0 flex-col bg-sidebar",
@@ -411,7 +413,9 @@ function PanelSwitcher({
               onStep(1);
             }
           }}
-          className="flex shrink-0 cursor-pointer justify-center py-3 select-none focus-visible:outline-none"
+          // Over the view rather than below it, so what scrolls under the dots
+          // fades out instead of being cut off at a hard edge.
+          className="absolute inset-x-0 bottom-0 z-10 flex h-(--panel-foot) cursor-pointer items-center justify-center bg-linear-to-t from-sidebar to-transparent select-none focus-visible:outline-none"
         >
           <DotTrack count={count} activeIndex={activeIndex} />
         </div>

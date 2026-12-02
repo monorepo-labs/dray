@@ -1,6 +1,6 @@
-//! Remote access: this machine as a Dray server, reached through an
-//! OpenTunnel address that stays the same across restarts ([`crate::tunnel`]),
-//! or through Dray's own relay where one is configured ([`crate::relay`]).
+//! Remote access: this machine as a Dray server, reached through Dray's own
+//! relay at an address that stays the same across restarts ([`crate::relay`]),
+//! or through opentunnel where `relay-url` says so ([`crate::tunnel`]).
 //! On a Mac the server runs a listener of its own for it, apart from the
 //! app's, so a remote Mac is never handed the host calls; `dray-serve` fronts
 //! the listener it already has ([`fronts`]). See TUNNEL-PLAN.md.

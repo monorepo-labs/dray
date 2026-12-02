@@ -1,66 +1,72 @@
 import type { ReactNode } from "react";
 
-/// Label and reason grouped on the left, control on the right and centred on the
-/// pair — the two lines of text are one thing, and the control answers both.
+import { IconTile } from "@/components/settings/SettingsCard";
+import { cn } from "@/lib/utils";
+
+/// One row of a Settings card: the icon on its tile, the label with a line
+/// under it, and the control at the far end, centred on the pair.
 ///
-/// `stacked` puts the control *under* the label at full width instead. That is for
-/// a control too wide to share a line at all — the theme swatches — and it is also
-/// where a picker wants to be: options ranged along one edge rather than pushed
-/// against the far one.
+/// `description` is the line under the label, and since the redesign it is
+/// for state, not explanation: a version, an account, and above all the
+/// reason a control has gone *disabled*, which has nowhere else to be said.
+/// What a setting is for goes in the page's notes under the card.
 ///
-/// `description` is optional only for a control that shows the reader the answer
-/// instead of telling them: the theme swatches, and the mode segments while they
-/// work. For a switch it is never optional — a switch is a word and a state, and the
-/// sentence under it is the only place "why is this off by default" can live. A
-/// control that has gone *disabled* always takes one too, whatever its shape, since
-/// that sentence is then the only place the reason can be said.
+/// `stacked` puts the control *under* the label at full width instead, for a
+/// control too wide to share a line: pictures to pick between.
 ///
 /// `asGroup` is for a control that is several elements rather than one input:
 /// `htmlFor` only reaches a labelable element, so a radio group has to be pointed the
 /// other way and name the label by id instead.
 export default function SettingRow({
   id,
+  icon,
   label,
   description,
   asGroup = false,
   stacked = false,
+  dim = false,
   trailing,
   children,
 }: {
   id: string;
+  /// The row's filled icon, drawn on its tile.
+  icon?: ReactNode;
   label: string;
   /// A node, not a string: a row whose reason is best said with a mark beside
   /// it should not have to reach past this for the privilege.
   description?: ReactNode;
   asGroup?: boolean;
   stacked?: boolean;
-  /// A hint about the control, such as the chord that cycles it: at the far end
-  /// of a stacked row's label line, beside the control otherwise.
+  /// Off or unavailable: the label steps back.
+  dim?: boolean;
+  /// A hint about the control, such as the chord that drives it, just before it.
   trailing?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const labelEl = (
     <label
       id={asGroup ? id : undefined}
       htmlFor={asGroup ? undefined : id}
-      className="text-ui font-medium"
+      className={cn("truncate text-ui font-medium", dim && "text-muted-foreground")}
     >
       {label}
     </label>
   );
-  const descriptionEl = description && (
-    <p className="text-ui text-muted-foreground">{description}</p>
+  const text = (
+    <div className={cn("flex min-w-0 flex-1 flex-col gap-0.5", !icon && "pl-1")}>
+      {labelEl}
+      {description && <p className="text-xs text-muted-foreground">{description}</p>}
+    </div>
   );
+  const tile = icon && <IconTile dim={dim}>{icon}</IconTile>;
 
   if (stacked) {
     return (
-      <div className="flex flex-col gap-2.5">
-        <div className="flex flex-col gap-0.5">
-          <div className="flex items-center justify-between gap-4">
-            {labelEl}
-            {trailing}
-          </div>
-          {descriptionEl}
+      <div className="flex flex-col gap-2 p-2">
+        <div className="flex min-h-8 items-center gap-3">
+          {tile}
+          {text}
+          {trailing}
         </div>
         {children}
       </div>
@@ -68,15 +74,15 @@ export default function SettingRow({
   }
 
   return (
-    <div className="flex items-center justify-between gap-4">
-      <div className="flex min-w-0 flex-col gap-0.5">
-        {labelEl}
-        {descriptionEl}
-      </div>
-      <div className="flex shrink-0 items-center gap-4">
-        {trailing}
-        {children}
-      </div>
+    <div className="flex min-h-12 items-center gap-3 p-2">
+      {tile}
+      {text}
+      {(trailing || children) && (
+        <div className="flex shrink-0 items-center gap-3">
+          {trailing}
+          {children}
+        </div>
+      )}
     </div>
   );
 }

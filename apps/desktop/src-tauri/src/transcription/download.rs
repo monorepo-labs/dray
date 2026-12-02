@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use crate::sink::Sink;
 use tokio::fs;
 use ts_rs::TS;
 
@@ -170,12 +170,19 @@ pub enum Downloaded {
 /// only ever holds a file that already passed verification, so a process killed
 /// mid-download leaves a `.part` to be overwritten and nothing that
 /// [`is_installed`] would believe.
-pub async fn download(app: &AppHandle, model: &TranscriptionModel) -> Result<Downloaded> {
+pub async fn download(app: &Sink, model: &TranscriptionModel) -> Result<Downloaded> {
     // Held for the whole download. A restart blocks here until the task it is
     // restarting has seen its cancel flag and gone, which is what keeps the
     // `.part` to one writer.
     let slot = in_flight_slot(model.id);
     let _running = slot.lock().await;
+
+    // A second start — the CLI run again, or Settings and the CLI at once —
+    // waits on the lock above and finds the first one's file in place.
+    if is_installed(model).await {
+        emit(app, model, model.size_bytes, model.size_bytes, None, false);
+        return Ok(Downloaded::Installed);
+    }
 
     let path = model_path(model).await?;
     let part = path.with_extension("part");
@@ -183,6 +190,9 @@ pub async fn download(app: &AppHandle, model: &TranscriptionModel) -> Result<Dow
     // After the lock, never before: clearing it while the previous task is still
     // reading it is exactly the race the lock exists to close.
     cancel_flag(model.id, false);
+    // So the download is running from the first moment for anyone who asks,
+    // before a slow link has sent its first 4MB.
+    emit(app, model, 0, model.size_bytes, None, false);
 
     let result = stream_to(app, model, &part).await;
 
@@ -211,7 +221,7 @@ pub async fn download(app: &AppHandle, model: &TranscriptionModel) -> Result<Dow
     Ok(Downloaded::Installed)
 }
 
-async fn stream_to(app: &AppHandle, model: &TranscriptionModel, part: &Path) -> Result<()> {
+async fn stream_to(app: &Sink, model: &TranscriptionModel, part: &Path) -> Result<()> {
     // The catalog's size is the one used for progress, not `content_length`:
     // the header can be absent or wrong, and it is also what the finished file
     // is checked against, so the bar and the check agree by construction.
@@ -231,23 +241,83 @@ async fn stream_to(app: &AppHandle, model: &TranscriptionModel, part: &Path) -> 
 /// One progress event. `cancelled` is the closing event for a download the
 /// reader called off.
 fn emit(
-    app: &AppHandle,
+    app: &Sink,
     model: &TranscriptionModel,
     received: u64,
     total: u64,
     error: Option<String>,
     cancelled: bool,
 ) {
-    let _ = app.emit(
-        "transcription_download_progress",
-        DownloadProgress {
+    let progress = DownloadProgress {
+        model_id: model.id.to_string(),
+        received,
+        total,
+        error,
+        cancelled,
+    };
+    note(&progress);
+    let _ = app.emit("transcription_download_progress", progress);
+}
+
+/// The last progress of every download still running, and why the last one
+/// of each model failed. Kept for whoever was not listening when the events
+/// went out: `dray transcription download` polls it, and Settings opening on a
+/// download the CLI started draws its bar from it.
+static RUNNING: LazyLock<Mutex<HashMap<String, DownloadProgress>>> = LazyLock::new(Default::default);
+static FAILED: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+
+fn note(progress: &DownloadProgress) {
+    let id = &progress.model_id;
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    if progress.error.is_some() || progress.cancelled || progress.received >= progress.total {
+        running.remove(id);
+        match &progress.error {
+            Some(error) => failed.insert(id.clone(), error.clone()),
+            None => failed.remove(id),
+        };
+    } else {
+        running.insert(id.clone(), progress.clone());
+        failed.remove(id);
+    }
+}
+
+/// Marks a download running before its task has started, so a caller that
+/// answers at once — `dray transcription download` — never reads the model as
+/// neither installed nor downloading in between.
+pub fn mark_started(model: &TranscriptionModel) {
+    note(&DownloadProgress {
+        model_id: model.id.to_string(),
+        received: 0,
+        total: model.size_bytes,
+        error: None,
+        cancelled: false,
+    });
+}
+
+/// Ends a [`mark_started`] whose download failed before saying anything itself.
+pub fn mark_failed(model: &TranscriptionModel, error: String) {
+    if RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains_key(model.id) {
+        note(&DownloadProgress {
             model_id: model.id.to_string(),
-            received,
-            total,
-            error,
-            cancelled,
-        },
-    );
+            received: 0,
+            total: model.size_bytes,
+            error: Some(error),
+            cancelled: false,
+        });
+    }
+}
+
+/// Downloads running now, by model id.
+pub fn running() -> Vec<DownloadProgress> {
+    let mut list: Vec<_> = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+    list.sort_by(|a, b| a.model_id.cmp(&b.model_id));
+    list
+}
+
+/// Why the last download of `model_id` failed, until another starts.
+pub fn failure(model_id: &str) -> Option<String> {
+    FAILED.lock().unwrap_or_else(|e| e.into_inner()).get(model_id).cloned()
 }
 
 #[cfg(test)]
@@ -276,6 +346,33 @@ mod tests {
         cancel_flag("test-cancel-retry", false);
 
         assert!(!is_cancelled("test-cancel-retry"));
+    }
+
+    /// `dray transcription download` reads progress off this record alone, so
+    /// a finished download must leave it, and a failed one must say why until
+    /// the next attempt starts.
+    #[test]
+    fn the_record_follows_a_download_to_its_end() {
+        let progress = |received, error: Option<&str>| DownloadProgress {
+            model_id: "test-record".into(),
+            received,
+            total: 10,
+            error: error.map(str::to_string),
+            cancelled: false,
+        };
+        let running = || running().into_iter().find(|d| d.model_id == "test-record").map(|d| d.received);
+
+        note(&progress(4, None));
+        assert_eq!(running(), Some(4));
+
+        note(&progress(0, Some("disk full")));
+        assert_eq!(running(), None);
+        assert_eq!(failure("test-record").as_deref(), Some("disk full"));
+
+        note(&progress(0, None));
+        assert_eq!(failure("test-record"), None, "a new attempt clears the old failure");
+        note(&progress(10, None));
+        assert_eq!(running(), None);
     }
 
     #[test]

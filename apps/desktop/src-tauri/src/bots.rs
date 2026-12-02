@@ -5,9 +5,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use ts_rs::TS;
 
+pub mod auto_merge;
+pub mod compact;
 pub mod learn;
 pub mod react;
 pub mod talk;
+pub mod triage;
 
 use crate::{
     events::ApprovalPolicy,
@@ -55,6 +58,12 @@ pub struct Bot {
     /// sorts after every placed bot, in the order it was listed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<i64>,
+    /// Whether the bot may merge pull requests itself, worked out by
+    /// `list_bots` from its agent's own settings and never saved. Absent where
+    /// its agent takes no such permission. See [`auto_merge`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub auto_merge: Option<bool>,
 }
 
 /// A Blobatar face: which silhouette and which hue. Strings and degrees rather
@@ -117,6 +126,7 @@ pub async fn list_bots() -> Result<Vec<Bot>, Fail> {
         if bot.welcome.is_some() {
             bot.greeting = greeting(bot, &name_for(bot).await);
         }
+        bot.auto_merge = auto_merge::state(bot).await;
     }
     Ok(bots)
 }
@@ -1689,6 +1699,7 @@ async fn make_bot(name: String, avatar: Option<BotAvatar>, welcome: Option<Strin
         welcome,
         greeting: Vec::new(),
         order: None,
+        auto_merge: None,
     };
     let mut bots = read_list().await?;
     bots.push(bot.clone());
@@ -1731,6 +1742,9 @@ pub async fn delete_bot(id: String, sink: Sink) -> Result<(), Fail> {
     save_list(&bots).await?;
     if let Err(e) = crate::routines::remove_bot(&bot.id).await {
         eprintln!("[routines] {e:#}");
+    }
+    if let Err(e) = crate::library::remove_bot(&bot.id).await {
+        eprintln!("[library] {e:#}");
     }
     // Only a folder this module made: a list entry edited by hand must not
     // aim the removal anywhere else.
@@ -2541,7 +2555,7 @@ mod tests {
     use super::*;
 
     fn bot() -> Bot {
-        Bot { id: "b".into(), name: "Ops".into(), path: "/h/bots/b".into(), created: String::new(), avatar: None, welcome: None, greeting: Vec::new(), order: None }
+        Bot { id: "b".into(), name: "Ops".into(), path: "/h/bots/b".into(), created: String::new(), avatar: None, welcome: None, greeting: Vec::new(), order: None, auto_merge: None }
     }
 
     /// The real file passes over a log in memory, at chunk sizes that cut

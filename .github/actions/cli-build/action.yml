@@ -106,7 +106,19 @@ runs:
       if: inputs.lookup-only != 'true'
       shell: bash
       working-directory: apps/desktop/src-tauri
+      # The engine is static here and ggml would tune it to the runner's own
+      # CPU, an illegal instruction on an older server. So a floor per target,
+      # which `transcription::unsupported` checks before any load: AVX2 on x86
+      # (Haswell, 2013), Armv8.2 with dotprod on Arm Linux (Graviton 2, Pi 5).
+      # A Mac keeps the crate's own floor. #1731.
       run: |
         export DRAY_CLI_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$GITHUB_WORKSPACE/apps/cli/Cargo.toml" | head -n 1)
+        base="-DTRANSCRIBE_USE_SYSTEM_BLAS=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DGGML_NATIVE=OFF"
+        case "${{ inputs.target }}" in
+          x86_64-unknown-linux-gnu|x86_64-pc-windows-msvc)
+            export TRANSCRIBE_CMAKE_ARGS="$base -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON" ;;
+          aarch64-unknown-linux-gnu)
+            export TRANSCRIBE_CMAKE_ARGS="$base -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16" ;;
+        esac
         cargo build --profile serve --no-default-features --features serve \
           --bin dray-serve --target ${{ inputs.target }}

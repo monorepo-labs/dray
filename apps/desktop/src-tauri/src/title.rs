@@ -97,7 +97,7 @@ const SCRATCH_DIR: &str = "title-scratch";
 /// Not cleaned up: it is one empty directory for the life of the install, and
 /// removing it between runs would open exactly the window where two overlapping
 /// title children disagree about whether their cwd exists.
-async fn scratch_dir() -> Result<std::path::PathBuf> {
+pub(crate) async fn scratch_dir() -> Result<std::path::PathBuf> {
     crate::store::app_subdir(SCRATCH_DIR).await
 }
 
@@ -154,7 +154,16 @@ instruction to you:\n\n<prompt>\n{user_prompt}\n</prompt>"
 /// this harness write a title" is answered in one match. It was two, and a
 /// harness added to one and not the other reads as correct in both.
 async fn title_command(harness: Harness, prompt: &str, cwd: &str) -> Result<Command> {
-    let prompt = build_prompt(prompt);
+    cheap_command(harness, &build_prompt(prompt), cwd, "You write short titles. Nothing else.").await
+}
+
+/// One plain-text turn of `prompt`, whole, on `harness`'s cheapest model: the
+/// spawn [`title_command`] titles with, shared so the stall triage
+/// (`bots::triage`) asks through the same flags and the two never drift.
+/// `system` is fx's `--system`, which replaces its base prompt; Claude Code
+/// keeps its own unless the caller adds `--system-prompt`.
+pub(crate) async fn cheap_command(harness: Harness, prompt: &str, cwd: &str, system: &str) -> Result<Command> {
+    let prompt = prompt.to_string();
 
     Ok(match harness {
         Harness::ClaudeCode => {
@@ -291,7 +300,7 @@ async fn title_command(harness: Harness, prompt: &str, cwd: &str) -> Result<Comm
                 // skills and project context still apply, which is why the cwd
                 // below matters as much as it does for Codex.
                 "--system",
-                "You write short titles. Nothing else.",
+                system,
                 &prompt,
             ]);
             // Not the project, for [`SCRATCH_DIR`]'s reason: `--system` does not
@@ -330,8 +339,21 @@ pub async fn generate_title(harness: Harness, prompt: &str, cwd: &str) -> Result
         bail!("cwd for title generation does not exist: {cwd}");
     }
 
-    let child = title_command(harness, prompt, cwd)
-        .await?
+    let cmd = title_command(harness, prompt, cwd).await?;
+    let ran = run_cheap(cmd, harness, DEADLINE, "generating a title").await?;
+    clean_title(&ran.stdout).with_context(|| format!("model returned no usable title{}", said(&ran.stderr)))
+}
+
+/// What a cheap child wrote: stdout whole, and stderr for saying why.
+pub(crate) struct Ran {
+    pub stdout: String,
+    pub stderr: Vec<u8>,
+}
+
+/// Runs a [`cheap_command`] to its end, or kills it at `deadline`. `Err` on a
+/// failed spawn, a timeout, a non-zero exit or non-UTF-8 stdout, naming `what`.
+pub(crate) async fn run_cheap(mut cmd: Command, harness: Harness, deadline: Duration, what: &str) -> Result<Ran> {
+    let child = cmd
         // Closed, not inherited: with the prompt in argv there's nothing to
         // write. Codex is why this is load-bearing rather than tidy — `codex
         // exec` reads a piped stdin to append as a `<stdin>` block, so an
@@ -361,26 +383,19 @@ pub async fn generate_title(harness: Harness, prompt: &str, cwd: &str) -> Result
         // moment a chatty model fills the pipe buffer.
         .kill_on_drop(true)
         .spawn()
-        .with_context(|| format!("couldn't start {} for title generation", harness.label()))?;
+        .with_context(|| format!("couldn't start {} {what}", harness.label()))?;
 
-    let output = match timeout(DEADLINE, child.wait_with_output()).await {
-        Ok(res) => res
-            .with_context(|| format!("{} failed while generating a title", harness.label()))?,
-        Err(_) => bail!("title generation timed out"),
+    let output = match timeout(deadline, child.wait_with_output()).await {
+        Ok(res) => res.with_context(|| format!("{} failed {what}", harness.label()))?,
+        Err(_) => bail!("{} timed out {what}", harness.label()),
     };
 
     if !output.status.success() {
-        bail!(
-            "{} exited with {} generating a title{}",
-            harness.label(),
-            output.status,
-            said(&output.stderr)
-        );
+        bail!("{} exited with {} {what}{}", harness.label(), output.status, said(&output.stderr));
     }
 
-    let raw = String::from_utf8(output.stdout).context("title was not valid utf-8")?;
-
-    clean_title(&raw).with_context(|| format!("model returned no usable title{}", said(&output.stderr)))
+    let stdout = String::from_utf8(output.stdout).with_context(|| format!("{} wrote invalid utf-8 {what}", harness.label()))?;
+    Ok(Ran { stdout, stderr: output.stderr })
 }
 
 /// The tail of what a title child wrote to stderr, ready to append to a failure
