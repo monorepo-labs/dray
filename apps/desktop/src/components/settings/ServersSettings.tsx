@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpFromLine, Bot, Check, ChevronDown, Copy, Lock, MoreHorizontal, Plus, RotateCw, Sparkle, X } from "lucide-react";
+import { ArrowUpFromLine, Bot, Check, ChevronDown, Copy, Lock, MoreHorizontal, Plus, RotateCw, Sparkle } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
@@ -578,8 +578,8 @@ function RemoteControls({
 
 const wayLabel = (way: Way) => WAYS.find((w) => w.value === way)!.label;
 
-/// Remote's own spot asking before it goes off: a red Turn off and an X.
-/// Escape, the X or a click anywhere else keeps it on.
+/// Remote's own spot asking before it goes off: Cancel, then a red Turn off.
+/// Escape, Cancel or a click anywhere else keeps it on.
 function TurnOffInPlace({ cutsOff, onKeep, onTurnOff }: { cutsOff: boolean; onKeep: () => void; onTurnOff: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -601,22 +601,10 @@ function TurnOffInPlace({ cutsOff, onKeep, onTurnOff }: { cutsOff: boolean; onKe
     };
   }, [onKeep]);
   return (
-    <div ref={box} className="flex items-center gap-1">
-      {cutsOff && <span className="mr-1 text-xs text-muted-foreground">This drops Dray's connection to it.</span>}
-      <Button variant="destructive" size="sm" onClick={onTurnOff}>
-        Turn off
-      </Button>
-      {/* Focus lands on keeping it on, so a second Enter changes nothing. */}
-      <Button
-        autoFocus
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Keep remote access on"
-        onClick={onKeep}
-        className="text-muted-foreground hover:text-foreground"
-      >
-        <X />
-      </Button>
+    <div ref={box}>
+      <CancelOrConfirm verb="Turn off Remote Access" autoFocus onCancel={onKeep} onConfirm={onTurnOff}>
+        {cutsOff && <span className="text-xs text-muted-foreground">This drops Dray's connection to it.</span>}
+      </CancelOrConfirm>
     </div>
   );
 }
