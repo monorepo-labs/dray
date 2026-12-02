@@ -235,8 +235,9 @@ pub async fn check_update(
 /// Whether any session is mid-turn is the frontend's call: this is the point of
 /// no return, and the check belongs where the button is.
 ///
-/// Launching *before* quitting is what makes a failure reportable. It is also
-/// the whole of DRA-160: this used to end in `AppHandle::restart`, which off the
+/// The relaunch is set up *before* quitting, so a failure to start it is still
+/// reportable (on a Mac the launch itself waits for the exit; see [`relaunch`]).
+/// That is also the whole of DRA-160: this used to end in `AppHandle::restart`, which off the
 /// main thread only asks the event loop to exit and relaunches from inside
 /// Tauri's own `RunEvent::Exit` arm — *after* this app's handler has run, and
 /// that handler ends in `libc::_exit(0)` (see the run loop in `lib.rs`). So the
@@ -297,24 +298,22 @@ async fn install(app: AppHandle) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Launches the bundle that was just installed, and answers whether the OS took
-/// it. Returns while the new instance is still coming up — the caller quits
-/// straight after, which is the same overlap `restart` had.
+/// Launches the bundle that was just installed. Off a Mac it starts now and
+/// overlaps this instance's quit, as `restart` did.
 ///
-/// `open` rather than spawning the executable: it goes through Launch Services,
-/// so the new instance is registered, and — the reason it is here — a refusal
-/// comes back as a non-zero status with a sentence on it rather than as a
-/// process that is already gone. `-n` is required, since this app is still
-/// running and `open` would otherwise just activate it.
+/// On a Mac it waits for this process to exit (#1772). `open` goes through
+/// Launch Services, so the new instance is registered, but while this one still
+/// runs it takes `-n`, and a second instance gets a Dock tile of its own that
+/// never folds back into the pinned one. Launched after the exit, it is the only
+/// instance and lands on the pinned tile. A detached `sh` waits, capped at 30s:
+/// past that `open` would at worst activate a hung old instance. The cost is
+/// that an `open` refusal now has nobody left to report to; only a failure to
+/// start the waiter is returned.
 ///
 /// Environment carries across regardless: `open(1)` states that opened
 /// applications inherit it "just as if you had launched the application
 /// directly through its full path". `argv` does not, absent `--args`, and
 /// nothing here reads any.
-///
-/// Success only means Launch Services took the request. A new instance that
-/// starts and then dies looks the same from here, and telling them apart would
-/// want a handshake from the child.
 ///
 /// Falling through to the executable covers a dev build, which is a bare Mach-O
 /// with no bundle around it, and Linux, where `current_binary` answers the
@@ -330,16 +329,19 @@ fn relaunch(app: &AppHandle) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     if let Some(bundle) = bundle_of(&exe) {
-        let out = std::process::Command::new("open")
-            .arg("-n")
+        use std::os::unix::process::CommandExt;
+        use std::process::Stdio;
+        return std::process::Command::new("/bin/sh")
+            .args(["-c", RELAUNCH_AFTER_EXIT, "sh"])
+            .arg(std::process::id().to_string())
             .arg(bundle)
-            .output()
-            .map_err(|e| format!("could not run `open`: {e}"))?;
-
-        if !out.status.success() {
-            return Err(crate::git::stderr_or(&out, || format!("`open` refused {}", bundle.display())));
-        }
-        return Ok(());
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("could not start the relaunch: {e}"));
     }
 
     let mut command = std::process::Command::new(&exe);
@@ -362,6 +364,11 @@ fn relaunch(app: &AppHandle) -> Result<(), String> {
         .map(|_| ())
         .map_err(|e| format!("could not launch {}: {e}", exe.display()))
 }
+
+/// `$1` is the pid to outlive, `$2` the bundle to open once it is gone.
+#[cfg(target_os = "macos")]
+const RELAUNCH_AFTER_EXIT: &str =
+    r#"for _ in $(seq 300); do kill -0 "$1" 2>/dev/null || break; sleep 0.1; done; exec /usr/bin/open "$2""#;
 
 /// The path an executable was started from, once a package update has renamed
 /// a new file over it: Linux then reports the old inode as `<path> (deleted)`.
@@ -457,6 +464,28 @@ mod tests {
             let wire = serde_json::to_value(&error).expect("serializes");
             assert_eq!(wire["stage"], error.stage());
         }
+    }
+
+    /// The relaunch must not reach `open` while the old instance lives, or the
+    /// new one is a second instance with its own Dock tile (#1772). A missing
+    /// bundle makes `open` fail, so nothing is launched.
+    #[test]
+    fn the_relaunch_waits_for_the_old_instance_to_exit() {
+        use std::time::{Duration, Instant};
+        let mut old = std::process::Command::new("sleep").arg("1").spawn().unwrap();
+        let pid = old.id().to_string();
+        // Reaped as it exits, as launchd reaps the app; a zombie still answers `kill -0`.
+        std::thread::spawn(move || old.wait());
+        let started = Instant::now();
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", super::RELAUNCH_AFTER_EXIT, "sh", &pid, "/nonexistent/Dray.app"])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        let waited = started.elapsed();
+        assert!(!status.success(), "`open` ran on a missing bundle and succeeded");
+        assert!(waited >= Duration::from_millis(900), "opened after {waited:?}");
+        assert!(waited < Duration::from_secs(5), "kept waiting after the exit: {waited:?}");
     }
 
     #[test]
