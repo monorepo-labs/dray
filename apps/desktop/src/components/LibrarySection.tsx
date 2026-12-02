@@ -394,11 +394,11 @@ export function LibraryDoc({
           <Spinner className="size-4 text-muted-foreground" />
         </div>
       ) : doc.mode === "view" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-1 pb-3">
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-1 pb-[calc(0.75rem+var(--panel-foot,0px))]">
           <MarkdownDoc text={ready.draft} />
         </div>
       ) : (
-        <div className="min-h-0 flex-1">
+        <div className="min-h-0 flex-1 pb-(--panel-foot)">
           <DocTextarea store={store} doc={doc} />
         </div>
       )}

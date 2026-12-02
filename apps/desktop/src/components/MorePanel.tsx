@@ -79,7 +79,7 @@ export default function MorePanel({
           the runs a sliver to scroll inside — so the pane scrolls and both lists
           sit at their natural height. Hidden, not unmounted, under an open doc,
           so Back finds the Library's search and filter as they were. */}
-      <div className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto", openDoc && "hidden")}>
+      <div className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto pb-(--panel-foot)", openDoc && "hidden")}>
         {todos && <TodoSection todos={todos} live={live} />}
 
         {/* A section with no rows is drawn as nothing at all, not as an empty
