@@ -156,6 +156,35 @@ const ALL_HELD = "all";
 /// cannot appear while the transcript is still following its own bottom.
 const AT_BOTTOM_PX = 40;
 
+/// Where the reader left a session they had scrolled up in: the row at the top
+/// of the view and how far it sat from the top, with the window that drew it.
+type Spot = { row: number; offset: number; from: string | null; turns: number; oldest: string };
+
+/// One spot per session scrolled up in; a session followed at its bottom has
+/// none. Module-level because the single view keeps one `Chat` across every
+/// session, so a switch is a new `session` prop rather than a fresh mount, and
+/// the old answer to that switch was always the bottom.
+const spots = new Map<string, Spot>();
+
+/// The transcript's rows, by position. Neither a time label nor the NEW
+/// divider: both come and go with what landed since, which would move every
+/// row after them. With the window drawn again, a row's place is its identity.
+const anchorRows = (content: Element) => [...content.children].filter((n) => !n.hasAttribute("data-bot-passing"));
+
+/// The first row still on screen below the scroller's top edge.
+function topRow(scroller: HTMLElement, content: HTMLElement): { row: number; offset: number } | null {
+  const rows = anchorRows(content);
+  const top = scroller.getBoundingClientRect().top;
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (rows[mid].getBoundingClientRect().bottom <= top) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < rows.length ? { row: lo, offset: rows[lo].getBoundingClientRect().top - top } : null;
+}
+
 /// The cards to draw: the live set, but one beat behind when it empties.
 ///
 /// Held with the session they belong to. The single view keeps one `Chat`
@@ -296,8 +325,11 @@ export default function Chat({
     turns: WINDOW_TURNS,
   });
   const mine = drawn.sessionId === session?.sessionId;
-  const held = mine ? drawn.from : null;
-  const slideTurns = mine ? drawn.turns : WINDOW_TURNS;
+  // A session coming back draws the window its spot was taken in, on the
+  // switch's own commit, so the rows the spot counts are there to restore it.
+  const spot = !mine && session ? spots.get(session.sessionId) : undefined;
+  const held = mine ? drawn.from : spot?.from ?? null;
+  const slideTurns = mine ? drawn.turns : spot?.turns ?? WINDOW_TURNS;
   const holdWindow = (from: string | null) => {
     if (held !== from) setDrawn({ sessionId: session?.sessionId ?? null, from, turns: WINDOW_TURNS });
   };
@@ -455,12 +487,49 @@ export default function Chat({
     [sessionId, previewShown, orbShown, orbTokens],
   );
 
-  // A new session resets the pin, or the previous session's scroll position
-  // would decide whether this one follows. Must run before the pin effect below,
-  // which is why it sits first.
+  const sent = useMemo(() => session?.events.filter(isProvisional).length ?? 0, [session?.events]);
+  const sentRef = useRef(sent);
+
+  // Puts the reader back on a spot. False where its rows are not drawn, as
+  // when the transcript was evicted and read back on its tail alone.
+  const placeAt = (el: HTMLElement, content: HTMLElement, at: Spot) => {
+    const node = oldestKey === at.oldest ? anchorRows(content)[at.row] : undefined;
+    if (!node) return false;
+    glide.current = null;
+    el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - at.offset;
+    return true;
+  };
+  const placeAtRef = useRef(placeAt);
+  placeAtRef.current = placeAt;
+  // A spot met while the chat tab is hidden waits for it to have a size,
+  // which the ResizeObserver below sees.
+  const pendingSpot = useRef<Spot | null>(null);
+
+  // A new session follows its bottom unless the reader left it scrolled up,
+  // or the previous session's scroll position would decide whether this one
+  // follows. Must run before the pin effect below, which is why it sits first.
   useLayoutEffect(() => {
-    followRef.current = true;
-  }, [session?.sessionId]);
+    // Another session's sends are not this one's.
+    sentRef.current = sent;
+    pendingSpot.current = null;
+    const at = sessionId ? spots.get(sessionId) : undefined;
+    followRef.current = !at;
+    if (!at || !sessionId) return;
+    setDrawn({ sessionId, from: at.from, turns: at.turns });
+    const el = scrollRef.current;
+    const content = contentRef.current;
+    if (el && content && el.clientHeight === 0) pendingSpot.current = at;
+    else if (!el || !content || !placeAt(el, content, at)) {
+      spots.delete(sessionId);
+      followRef.current = true;
+    }
+  }, [sessionId]);
+
+  // The spot follows the window, which moves after the scroll that took it.
+  useLayoutEffect(() => {
+    const at = mine && sessionId ? spots.get(sessionId) : undefined;
+    if (at) Object.assign(at, { from: held, turns: slideTurns, oldest: oldestKey });
+  }, [mine, sessionId, held, slideTurns, oldestKey]);
 
   // Keyed on the session too: switching between transcripts with equal event
   // counts must still land at the bottom. A preview *growing* is not a key: the
@@ -474,8 +543,6 @@ export default function Chat({
   // its provisional row *arriving*: every send here draws one, and the real
   // message replacing it, or a queue or failure taking it back, only ever
   // lowers the count, so a reader who scrolled up meanwhile stays put.
-  const sent = useMemo(() => session?.events.filter(isProvisional).length ?? 0, [session?.events]);
-  const sentRef = useRef(sent);
   useLayoutEffect(() => {
     if (sent > sentRef.current) followRef.current = true;
     sentRef.current = sent;
@@ -613,6 +680,14 @@ export default function Chat({
     const content = contentRef.current;
     if (!scroller || !content) return;
     const ro = new ResizeObserver(() => {
+      const at = pendingSpot.current;
+      if (at && scroller.clientHeight > 0) {
+        pendingSpot.current = null;
+        if (!placeAtRef.current(scroller, content, at)) {
+          if (session) spots.delete(session.sessionId);
+          followRef.current = true;
+        }
+      }
       if (followRef.current) pin(scroller);
       syncAtBottom();
     });
@@ -685,6 +760,14 @@ export default function Chat({
     }
     noteAnchor();
     askOlder();
+    // Taken on every scroll rather than on leaving: by the time anything here
+    // hears of a switch, the next session's rows are already in the DOM. A
+    // hidden chat has no rows on screen to take one from.
+    const content = contentRef.current;
+    if (!session || !content || el.clientHeight === 0) return;
+    const at = followRef.current ? null : topRow(el, content);
+    if (at) spots.set(session.sessionId, { ...at, from: held, turns: slideTurns, oldest: oldestKey });
+    else spots.delete(session.sessionId);
   };
 
   // Re-arms the pin as well as scrolling: pressing this is the reader saying they
