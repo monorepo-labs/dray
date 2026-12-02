@@ -1,15 +1,16 @@
 import { createContext, useContext, useEffect, useState } from "react";
-import { Check } from "lucide-react";
 
 import BotAvatar from "@/components/BotAvatar";
 import Orb from "@/components/Orb";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { ChecksRunningIcon } from "@/components/PrPanel";
 import PrStateIcon from "@/components/PrStateIcon";
 import { MergeControl } from "@/components/TasksPanel";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useChatSession } from "@/hooks/useChatSession";
 import { useHoverPrefetch } from "@/hooks/useHoverPrefetch";
+import { autoMergeHintHidden, hideAutoMergeHint } from "@/lib/autoMergeHint";
 import { seededAvatar } from "@/lib/botAvatar";
 import { botAt, setAutoMerge, useBots } from "@/lib/bots";
 import { cardRepo, FULL_FOR, runningLabel, type MergeCardPayload } from "@/lib/mergeCard";
@@ -157,92 +158,99 @@ export default function MergeCard({ event }: { event: AgentEvent }) {
   }
 
   return (
-    // Light lifts the card with `--shadow-card` alone; dark has no drop to cast
-    // (`--shadow-card` is `none` there), so a faint half-pixel edge draws it.
-    <div className="merge-card w-full max-w-lg self-start rounded-xl bg-card p-3.5 shadow-[var(--shadow-raised-card,var(--shadow-card))] dark:border-[0.5px] dark:border-border/50">
-      <div className="flex items-center gap-2.5">
-        <button type="button" onClick={open} className="size-7 shrink-0 cursor-pointer" aria-label={`Open ${title}`}>
-          {face}
-        </button>
-        <div className="min-w-0 flex-1">
-          <button
-            type="button"
-            onClick={open}
-            {...warm}
-            className="block max-w-full cursor-pointer truncate text-left text-chat font-medium hover:underline"
-          >
-            {title}
+    <>
+      {/* Light lifts the card with `--shadow-card` alone; dark has no drop to cast
+          (`--shadow-card` is `none` there), so a faint half-pixel edge draws it. */}
+      <div className="merge-card w-full max-w-lg self-start rounded-xl bg-card p-3.5 shadow-[var(--shadow-raised-card,var(--shadow-card))] dark:border-[0.5px] dark:border-border/50">
+        <div className="flex items-center gap-2.5">
+          <button type="button" onClick={open} className="size-7 shrink-0 cursor-pointer" aria-label={`Open ${title}`}>
+            {face}
           </button>
-          <p className="flex items-center gap-1.5 text-ui text-muted-foreground">
-            <PrStateIcon pr={pr ?? { state: "OPEN", isDraft: false }} strokeWidth={1.5} />
-            {/* Dray's browser on a click, the system's on ⌘-click. */}
+          <div className="min-w-0 flex-1">
             <button
               type="button"
-              className="shrink-0 cursor-pointer tabular-nums underline-offset-2 hover:text-foreground hover:underline"
-              onClick={(e) => openLink(card.url, e)}
+              onClick={open}
+              {...warm}
+              className="block max-w-full cursor-pointer truncate text-left text-chat font-medium hover:underline"
             >
-              #{card.number}
+              {title}
             </button>
-            {(running || status) && <span aria-hidden>·</span>}
-            {running && <ChecksRunningIcon />}
-            {status && (
-              <span
-                // The running work is what gives way when the line runs out.
-                className={cn(tasks.length ? "shrink-0" : "truncate", blocked ? "text-muted-foreground" : statusTone(pr))}
-                title={blocked ?? undefined}
+            <p className="flex items-center gap-1.5 text-ui text-muted-foreground">
+              <PrStateIcon pr={pr ?? { state: "OPEN", isDraft: false }} strokeWidth={1.5} />
+              {/* Dray's browser on a click, the system's on ⌘-click. */}
+              <button
+                type="button"
+                className="shrink-0 cursor-pointer tabular-nums underline-offset-2 hover:text-foreground hover:underline"
+                onClick={(e) => openLink(card.url, e)}
               >
-                {status}
-              </span>
-            )}
-            {tasks.length > 0 && <span aria-hidden>·</span>}
-            <RunningWork tasks={tasks} />
-          </p>
+                #{card.number}
+              </button>
+              {(running || status) && <span aria-hidden>·</span>}
+              {running && <ChecksRunningIcon />}
+              {status && (
+                <span
+                  // The running work is what gives way when the line runs out.
+                  className={cn(tasks.length ? "shrink-0" : "truncate", blocked ? "text-muted-foreground" : statusTone(pr))}
+                  title={blocked ?? undefined}
+                >
+                  {status}
+                </span>
+              )}
+              {tasks.length > 0 && <span aria-hidden>·</span>}
+              <RunningWork tasks={tasks} />
+            </p>
+          </div>
+          {mergeable && merge && <MergeControl onMerge={merge} keep={event.id} named />}
+          {conflicted && host && <FixConflicts onFix={() => host.fixConflicts(card)} />}
         </div>
-        {mergeable && merge && <MergeControl onMerge={merge} keep={event.id} named />}
-        {conflicted && host && <FixConflicts onFix={() => host.fixConflicts(card)} />}
       </div>
-      {pr?.state === "OPEN" && owner?.autoMerge !== undefined && <AutoMerge bot={owner} />}
-    </div>
+      {pr?.state === "OPEN" && owner && <AutoMergeHint bot={owner} />}
+    </>
   );
 }
 
-/// The bot's Auto merge switch and, while it is on, how to use it: a 👍 on the
-/// bot's message about the PR is the go-ahead it merges on. Absent where the
-/// bot's agent takes no such permission (`autoMerge` undefined).
-function AutoMerge({ bot }: { bot: Bot }) {
-  const [busy, setBusy] = useState(false);
+/// Under a merge card, outside it: the bot's Auto merge switch and what it is
+/// for, until the reader turns it on once or picks Don't show again. Read at
+/// mount, so the card it was turned on under keeps it and later cards do not.
+/// Absent where the bot's agent takes no such permission (`autoMerge` undefined).
+function AutoMergeHint({ bot }: { bot: Bot }) {
+  const [hidden, setHidden] = useState(autoMergeHintHidden);
+  // Turned on here, so this strip stays to show it took.
+  const [here, setHere] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const on = bot.autoMerge === true;
-  const toggle = async () => {
-    setBusy(true);
+  useEffect(() => {
+    if (on) hideAutoMergeHint();
+  }, [on]);
+  if (bot.autoMerge === undefined || hidden || (on && !here)) return null;
+  const id = `auto-merge-hint-${bot.id}`;
+  const toggle = (next: boolean) => {
     setError(null);
-    try {
-      await setAutoMerge(bot, !on);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
+    if (next) {
+      hideAutoMergeHint();
+      setHere(true);
     }
+    setAutoMerge(bot, next).catch((e) => setError(String(e)));
   };
   return (
-    <div className="mt-3 flex items-center gap-2 text-ui text-muted-foreground">
-      {on && <span className="truncate">React 👍 to approve</span>}
-      {error && (
-        <span className="truncate text-destructive" title={error}>
-          Failed
-        </span>
+    <div className="-mt-2 flex w-full max-w-lg items-center gap-2 self-start px-1 text-ui text-muted-foreground">
+      <Switch id={id} checked={on} onCheckedChange={toggle} />
+      <label htmlFor={id} className={cn("min-w-0 flex-1 cursor-pointer truncate", error && "text-destructive")} title={error ?? undefined}>
+        {error ? "Couldn't change Auto merge" : "Enable Auto merge and react 👍 to approve tasks faster"}
+      </label>
+      {!here && (
+        <Button
+          variant="ghost"
+          size="xs"
+          className="text-muted-foreground"
+          onClick={() => {
+            hideAutoMergeHint();
+            setHidden(true);
+          }}
+        >
+          Don't show again
+        </Button>
       )}
-      <Button
-        variant={on ? "secondary" : "outline"}
-        size="xs"
-        aria-pressed={on}
-        disabled={busy}
-        onClick={() => void toggle()}
-        className="ml-auto"
-      >
-        {on && <Check data-icon="inline-start" />}
-        Auto merge
-      </Button>
     </div>
   );
 }
