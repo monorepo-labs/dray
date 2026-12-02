@@ -1,10 +1,11 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Check, Copy } from "lucide-react";
-import { useState } from "react";
+import { Check, Copy, Info } from "lucide-react";
+import { useState, type ReactNode } from "react";
 
 import CommandChip from "@/components/settings/CommandChip";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import Spinner from "@/components/ui/spinner";
 import { useCopied } from "@/hooks/useCopied";
 import { DEVICE } from "@/lib/platform";
@@ -85,7 +86,7 @@ export default function TailscaleSetup({ need, server }: { need: TailscaleNeed; 
     <div className="flex flex-col gap-2">
       <div className="flex min-h-8 items-center gap-2">
         <span className={cn("min-w-0 flex-1", error && "text-destructive")}>{error ?? needLine(need)}</span>
-        <TailscaleGuide />
+        <TailscaleGuideButton />
         {action}
       </div>
       {command && <CommandChip command={command} />}
@@ -96,15 +97,10 @@ export default function TailscaleSetup({ need, server }: { need: TailscaleNeed; 
 /// Tailscale's setup as numbered steps, with each platform's download: the
 /// server and every device that connects must share one tailnet. The prompt
 /// is for a reader who would rather have their agent do it.
-export function TailscaleGuide() {
+export function TailscaleGuideDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const [copied, copy] = useCopied();
-  const [open, setOpen] = useState(false);
   return (
-    <>
-      <Button variant="ghost" size="sm" onClick={() => setOpen(true)}>
-        Guide
-      </Button>
-      <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-96 grid-cols-[minmax(0,1fr)]">
         <DialogHeader>
           <DialogTitle>Set up Tailscale</DialogTitle>
@@ -140,7 +136,77 @@ export function TailscaleGuide() {
           Copy agent prompt
         </Button>
       </DialogContent>
-      </Dialog>
+    </Dialog>
+  );
+}
+
+/// A small icon button with its name in a real tooltip. Outline glyphs both,
+/// so the guide's and the prompt's sit as a pair inside the Tailscale choice.
+function IconAction({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-xs" aria-label={label} onClick={onClick} className="text-muted-foreground">
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/// The info button that opens the guide, wherever Tailscale is offered.
+export function TailscaleGuideButton() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <IconAction label="Tailscale guide" onClick={() => setOpen(true)}>
+        <Info />
+      </IconAction>
+      <TailscaleGuideDialog open={open} onOpenChange={setOpen} />
+    </>
+  );
+}
+
+function CopyPromptButton() {
+  const [copied, copy] = useCopied();
+  return (
+    <IconAction label="Copy agent prompt" onClick={() => void copy(agentPrompt(DEVICE))}>
+      {copied ? <Check /> : <Copy />}
+    </IconAction>
+  );
+}
+
+/// The Tailscale choice when turning Remote on: one outlined control whose
+/// body picks it, with the guide and the agent prompt riding inside, since
+/// both are about setting up the way being picked. Three buttons side by
+/// side, not nested: a button inside a button is not one a keyboard reaches.
+export function TailscaleChoice({ icon, onPick }: { icon: ReactNode; onPick: () => void }) {
+  return (
+    <span className="inline-flex h-7 items-center rounded-[min(var(--radius-md),12px)] border border-border bg-card pr-0.5 dark:border-input dark:bg-input/30">
+      <Button variant="ghost" size="sm" className="h-full pl-2 hover:bg-transparent dark:hover:bg-transparent" onClick={onPick}>
+        {icon}
+        Tailscale
+      </Button>
+      <TailscaleGuideButton />
+      <CopyPromptButton />
+    </span>
+  );
+}
+
+/// The page's own way to the guide, whatever Remote is doing.
+export function TailscaleGuideNote() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="cursor-pointer underline-offset-2 hover:text-foreground hover:underline"
+      >
+        Tailscale setup guide
+      </button>
+      <TailscaleGuideDialog open={open} onOpenChange={setOpen} />
     </>
   );
 }

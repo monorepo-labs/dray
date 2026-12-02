@@ -10,7 +10,7 @@ import SettingsHeaderAction from "@/components/settings/headerAction";
 import { KindIcon, LaptopIcon, QrIcon, RemoteIcon, ShareIcon, TailnetIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, Note, Notes, SettingsCard, SettingsSection, ToggleChip } from "@/components/settings/SettingsCard";
 import ServerSetupDialog from "@/components/settings/ServerSetupDialog";
-import TailscaleSetup, { TailscaleGuide } from "@/components/settings/TailscaleSetup";
+import TailscaleSetup, { TailscaleChoice, TailscaleGuideNote } from "@/components/settings/TailscaleSetup";
 import { SpaceNameField } from "@/components/settings/SpacesSettings";
 import { Button } from "@/components/ui/button";
 import {
@@ -361,6 +361,9 @@ function PageNotes() {
       <Note icon={<ShareIcon />}>Shared servers go down when the server sharing them is off</Note>
       <Note icon={<Lock />}>End-to-end encrypted</Note>
       <Note icon={<Sparkle />}>You can also ask your bot to add servers</Note>
+      <Note icon={<TailnetIcon />}>
+        <TailscaleGuideNote />
+      </Note>
     </Notes>
   );
 }
@@ -507,22 +510,20 @@ function RemoteControls({
         <Button autoFocus variant="ghost" size="sm" onClick={() => setPicking(false)}>
           Cancel
         </Button>
-        {WAYS.map(({ value, label, Icon }) => (
-          <Button
-            key={value}
-            variant="outline"
-            size="sm"
-            className="pl-2"
-            onClick={() => {
-              setPicking(false);
-              setRemote(true, value === "tailscale");
-            }}
-          >
-            <Icon />
-            {label}
-          </Button>
-        ))}
-        <TailscaleGuide />
+        {WAYS.map(({ value, label, Icon }) => {
+          const pick = () => {
+            setPicking(false);
+            setRemote(true, value === "tailscale");
+          };
+          return value === "tailscale" ? (
+            <TailscaleChoice key={value} icon={<Icon />} onPick={pick} />
+          ) : (
+            <Button key={value} variant="outline" size="sm" className="pl-2" onClick={pick}>
+              <Icon />
+              {label}
+            </Button>
+          );
+        })}
       </>
     );
   return (
