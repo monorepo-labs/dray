@@ -277,6 +277,54 @@ function autoMergeHistory() {
   otherBots();
 }
 
+// ── the bot's own runs ────────────────────────────────────────────────────────
+
+/// What the bot's child still holds, for `live_state`: its running subagents
+/// and shells, which the panel lists under the tasks.
+const LIVE_TASKS: { taskId: string; taskType: string; description: string }[] = [];
+
+/// Files an event as the subagent's own, under its spawning call, as the
+/// mapper does.
+function child(e: AgentEvent, call: string, label: string) {
+  (e as { subagent: unknown }).subagent = { id: call, label };
+}
+
+const answered = (callId: string, text: string, ms = 1000) => ({
+  type: "tool_call_completed",
+  callId,
+  result: { text, isError: false, structured: null, exitCode: null, durationMs: ms, images: [] },
+});
+
+/// A subagent the bot sent off at `min` minutes ago: done at `end.min`, or
+/// still going in the background on `end.status`.
+function subagent(min: number, kind: string, description: string, end: { min: number } | { status: string; tool: string }) {
+  const call = `call-agent-${seq}`;
+  const agentId = `a${String(seq).padStart(16, "0")}`;
+  const prompt = `${description}. Report back what you find.`;
+  event(CHAT, { type: "tool_call_started", callId: call, name: "Agent", toolType: "subagent_spawn", input: { description, prompt, subagent_type: kind } }, ago(min));
+  child(event(CHAT, { type: "subagent_started", agentId, label: kind, description, prompt }, ago(min)), call, kind);
+  if ("min" in end) {
+    child(event(CHAT, { type: "subagent_completed", agentId, status: "completed", summary: null, usage: null }, ago(end.min)), call, kind);
+    event(CHAT, answered(call, "Done.", (min - end.min) * 60_000), ago(end.min));
+    return;
+  }
+  // Run in the background: the call answers at once and the run goes on.
+  event(CHAT, answered(call, `Async agent launched successfully.\nagentId: ${agentId}`), ago(min));
+  child(event(CHAT, { type: "subagent_progress", agentId, description: end.status, lastTool: end.tool, usage: null }, ago(1)), call, kind);
+  LIVE_TASKS.push({ taskId: agentId, taskType: "local_agent", description });
+}
+
+/// A shell the bot left running, `Bash` in the background or a `Monitor`.
+function shell(min: number, name: "Bash" | "Monitor", command: string, description: string) {
+  const call = `call-shell-${seq}`;
+  const taskId = `b${seq}x7k2`;
+  const input = name === "Bash" ? { command, description, run_in_background: true } : { command, description };
+  event(CHAT, { type: "tool_call_started", callId: call, name, toolType: "shell", input }, ago(min));
+  event(CHAT, answered(call, `Command running in background with ID: ${taskId}`), ago(min));
+  child(event(CHAT, { type: "subagent_started", agentId: taskId, label: "local_bash", description, prompt: null }, ago(min)), call, "local_bash");
+  LIVE_TASKS.push({ taskId, taskType: "local_bash", description });
+}
+
 function history() {
   if (AUTOMERGE) return autoMergeHistory();
   const log = (payload: object, min: number) => event(CHAT, payload, ago(min));
@@ -287,11 +335,14 @@ function history() {
     ),
     240,
   );
+  subagent(240, "Explore", "Map how invoices are created and paid", { min: 236 });
   for (const n of [WEBHOOKS, CSV, INVITES, CHART]) for (const p of startTask(n)) log(p, 240);
+  shell(240, "Bash", "stripe logs tail --filter-request-path /v1/invoices", "Tail Stripe's invoice logs");
   log(say("Four tasks running. I'll bring each PR to you once its checks pass."), 240);
   log(done(), 240);
 
   log(user("A customer says due dates show a day early for anyone west of UTC. Can that go first?"), 205);
+  subagent(205, "Explore", "Find where due dates are stored and read", { min: 203 });
   for (const p of startTask(DUE_DATES)) log(p, 205);
   log(done(), 205);
 
@@ -304,11 +355,14 @@ function history() {
     user("Merged. Next: annual plans on the pricing page with two months free, an audit log on invoice edits, and dark mode for the customer portal."),
     140,
   );
+  subagent(140, "Plan", "Plan annual billing for the pricing page", { min: 134 });
   for (const n of [PRICING, AUDIT, PORTAL]) for (const p of startTask(n)) log(p, 140);
+  shell(140, "Monitor", "gh pr checks 217 --watch", "Watch CI on PR #217");
   log(done(), 140);
 
   log(report(CSV, "PR #212 is up."), 55);
   log(mergeCard(CSV, 212), 55);
+  subagent(55, "general-purpose", "Export 10k test invoices to time the CSV", { min: 52 });
   log(say("CSV export is ready. One row per invoice, filters carry over, and a 10k-invoice account exports in under two seconds."), 55);
   log(done(), 55);
 
@@ -324,7 +378,13 @@ function history() {
 
   log(user("Nice. I'll merge both once I've tried the CSV on staging."), 12);
   log(say("Sounds good. I'll keep both branches rebased on main until then."), 12);
-  log(done(), 12);
+  subagent(12, "general-purpose", "Keep the CSV and webhook branches rebased on main", {
+    status: "Rebasing worktree-task-11 on origin/main",
+    tool: "Bash",
+  });
+  subagent(9, "Explore", "Find invoice edits the audit log would miss", { status: "Reading app/invoices/[id]/actions.ts", tool: "Read" });
+  shell(9, "Bash", "vercel logs pennant-staging --follow", "Follow the staging logs");
+  log(done(), 9);
   otherBots();
 }
 
@@ -632,6 +692,9 @@ async function answer(cmd: string, a: Record<string, unknown>): Promise<unknown>
     case "check_agent_updates":
     case "list_local_servers":
       return [];
+    case "list_subagents":
+      // Every finished run is in the loaded log already.
+      return { runs: [], next: null };
     case "server_caches":
       return {};
     case "get_integrations":
@@ -703,7 +766,17 @@ const byText = (text: string, root: ParentNode = document) =>
   [...root.querySelectorAll<HTMLElement>("*")].find((el) => el.children.length === 0 && el.textContent?.trim() === text);
 
 const row = await until(() => byText(BOT.name, document.querySelector("aside") ?? document));
-void emit("live_state", { asks: AUTOMERGE ? [] : [ASK], tasks: [], secrets: [] });
+const tasks = {
+  id: "ev-tasks",
+  sessionId: CHAT,
+  harness: "claude_code",
+  seq: seq++,
+  ts: ago(1),
+  turnId: null,
+  subagent: null,
+  payload: { type: "background_tasks_changed", tasks: LIVE_TASKS },
+};
+void emit("live_state", { asks: AUTOMERGE ? [] : [ASK], tasks: AUTOMERGE ? [] : [tasks], secrets: [] });
 row.click();
 // The dev build's branch label has no place in a product shot.
 const badge = [...document.querySelectorAll<HTMLElement>("aside div")].find((el) => /^Dev( · |$)/.test(el.textContent ?? ""));
@@ -727,6 +800,9 @@ if (!byText(TITLES[PORTAL], document.querySelector("aside:last-of-type") ?? docu
 // The pricing task's question card stands for "waiting on you" in the chat;
 // the stalled-tasks card above it would crowd the conversation off screen.
 (await until(() => document.querySelector<HTMLElement>('[data-bot-chat] [aria-label="Dismiss"]'), 3000).catch(() => null))?.click();
+// Finished subagents fold under their heading; the shot shows them beside the running ones.
+if (!AUTOMERGE)
+  (await until(() => document.querySelector<HTMLElement>('[aria-label="Show completed subagents"]'), 3000).catch(() => null))?.click();
 
 // The task's own page: opened from the bot's Tasks tab, its PR in the panel.
 if (new URLSearchParams(location.search).get("view") === "task") {
