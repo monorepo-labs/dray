@@ -2177,7 +2177,13 @@ error: string | null,
 /**
  * What Tailscale still wants on this machine, while on over it.
  */
-need: TailscaleNeed | null, };
+need: TailscaleNeed | null, 
+/**
+ * Remote access has been on here before, so a device may have connected
+ * over the way it last used. A server from before sends none, which a
+ * client reads as used.
+ */
+used: boolean, };
 
 export type ReviewerState = "requested" | "approved" | "changes_requested" | "commented";
 

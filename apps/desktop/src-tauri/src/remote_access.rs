@@ -33,6 +33,10 @@ pub struct RemoteAccess {
     pub error: Option<String>,
     /// What Tailscale still wants on this machine, while on over it.
     pub need: Option<crate::tailscale::TailscaleNeed>,
+    /// Remote access has been on here before, so a device may have connected
+    /// over the way it last used. A server from before sends none, which a
+    /// client reads as used.
+    pub used: bool,
 }
 
 static STATE: LazyLock<Mutex<(RemoteAccess, Option<tokio::task::JoinHandle<()>>)>> = LazyLock::new(Default::default);
@@ -77,11 +81,26 @@ static WRITTEN: Mutex<Option<PathBuf>> = Mutex::new(None);
 pub async fn start(sink: Sink) {
     let _held = SWITCHING.lock().await;
     let saved = crate::settings::read().await;
+    let used = saved.remote_access || saved.remote_tailscale || ever_served().await;
     // Reported while off too, so turning on starts from the way last picked.
-    state().0.tailscale = saved.remote_tailscale;
+    {
+        let mut state = state();
+        state.0.tailscale = saved.remote_tailscale;
+        state.0.used |= used;
+    }
+    // A client may have read the state before this was known.
+    announce(&sink);
     if saved.remote_access {
         switch(&sink, true).await;
     }
+}
+
+/// Whether the relay or opentunnel ever served this home: each writes its
+/// keys there on its first start and never removes them. Read off disk, not a
+/// saved flag, so a server that served before this was asked counts too.
+async fn ever_served() -> bool {
+    let Ok(home) = store::get_home_app_dir().await else { return true };
+    ["relay", "opentunnel"].iter().any(|dir| home.join(dir).exists())
 }
 
 /// Removes the address on quit, which leaves through `_exit` and runs no
@@ -158,7 +177,8 @@ async fn switch(sink: &Sink, on: bool) {
     let tailscale = crate::settings::read().await.remote_tailscale;
     let old = {
         let mut state = state();
-        state.0 = RemoteAccess { on, tailscale, ..Default::default() };
+        let used = state.0.used || on;
+        state.0 = RemoteAccess { on, tailscale, used, ..Default::default() };
         state.1.take()
     };
     if let Some(task) = old {
