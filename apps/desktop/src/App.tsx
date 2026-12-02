@@ -3752,6 +3752,9 @@ function App() {
   useGlass(fullscreen);
   // Only a windowed Mac has traffic lights over the strip to clear.
   const lights = IS_MAC && !fullscreen;
+  // `AppShell`'s `lead` in px, so the tab row can ask whether the sidebar
+  // reaches past it. 78px is `--traffic-lights-w`.
+  const tabsLead = lights ? 78 + 36 : 48;
 
   // The session on screen, whether or not its transcript has landed. A session
   // just selected is not in memory for the round trip that reads it, and
@@ -4210,7 +4213,7 @@ function App() {
       // What sits before the tab row: the header's padding, the 28px sidebar
       // toggle and one gap. `ViewTabs` lines its row up from it, and a page's
       // lit tab starts where a task view's first one does.
-      lead={lights ? "calc(var(--traffic-lights-w) + 2.25rem)" : "3rem"}
+      lead={`${tabsLead}px`}
       // The issues page fills the column, so the centred empty-composer state
       // is wrong there even with no session selected.
       centered={!shownSession && !pageOpen && !welcomeBot}
@@ -4537,8 +4540,12 @@ function App() {
                     }
               }
               // Not past a parent's breadcrumb, whose width the lead leaves out.
-              alignX={crumb ? 0 : sidebarDrawn}
-              afterToggle={!crumb && !sidebarDrawn}
+              // Nor where the sidebar ends short of the lead, as the rail does
+              // beside a windowed Mac's traffic lights: the row cannot reach
+              // the sheet's edge, so it sits after the toggle as with the
+              // sidebar shut, and the sheet keeps its round corner.
+              alignX={crumb || sidebarDrawn < tabsLead ? 0 : sidebarDrawn}
+              afterToggle={!crumb && sidebarDrawn < tabsLead}
             />
           )}
           {/* Keeps the far end at the far end on pages with no tab row. */}
