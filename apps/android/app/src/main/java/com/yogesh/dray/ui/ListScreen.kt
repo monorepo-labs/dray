@@ -44,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -351,6 +352,10 @@ private fun SessionRow(rows: List<ListRow>, i: Int, longPress: () -> Unit, onCli
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        // A teammate's task carries their face (#1742); the reader's own carry none.
+        CompositionLocalProvider(LocalTeam provides store.teams[row.key.server]) {
+            Box(Modifier.padding(start = 6.dp)) { TeamFace(item.createdBy, size = 16.dp) }
+        }
         Box(Modifier.widthIn(min = 36.dp), contentAlignment = Alignment.CenterEnd) {
             when {
                 row.key.server in store.lost -> Icon(Icons.Outlined.WifiOff, "Server offline", Modifier.size(15.dp), tint = Dray.tertiary)

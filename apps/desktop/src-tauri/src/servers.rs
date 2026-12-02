@@ -119,6 +119,10 @@ pub struct ServerInfo {
     /// The server this machine is reached through (#1660), which lists it:
     /// no row in Settings, since it is that server's to add and remove.
     pub via: Option<String>,
+    /// A teammate's server (#1742): its team and owner, listed by the site.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub team: Option<crate::machines::TeamLink>,
     /// What machine it is, for Settings' icon: the live welcome's word, else
     /// the last one saved, else `Server`.
     pub kind: ServerKind,
@@ -294,6 +298,7 @@ impl Conn {
             ignored: None,
             boat: None,
             cloud: None,
+            team: None,
             os: None,
             unknown: Default::default(),
         };
@@ -369,6 +374,7 @@ fn info(conn: &Conn) -> ServerInfo {
         }),
         cloud: conn.saved.cloud.is_some(),
         via: conn.via.as_ref().map(|v| v.parent.clone()),
+        team: conn.saved.team.clone(),
         kind: kind_of(&conn.saved, conn.met.as_ref()),
     }
 }
@@ -708,6 +714,7 @@ pub async fn start(sink: Sink) {
             ignored: None,
             boat: None,
             cloud: None,
+            team: None,
             os: None,
             unknown: Default::default(),
         };
@@ -717,6 +724,7 @@ pub async fn start(sink: Sink) {
     announce();
     tokio::spawn(watch_boats());
     tokio::spawn(watch_cloud());
+    tokio::spawn(watch_team());
     tokio::spawn(crate::presence::run());
     // Hourly, for an app left open for days on a connection that never drops.
     tokio::spawn(async {
@@ -836,7 +844,16 @@ async fn run(id: String) {
         let kept_token = crate::issues::credential(&credential_name(&id)).await.unwrap_or_default();
         // `admitted` is a socket the SSH fallback already opened, kept rather
         // than thrown away and opened a second time.
-        let (url, token, tunnel, admitted) = match &saved.ssh {
+        let (url, token, tunnel, admitted) = match (&saved.team, &saved.ssh) {
+            (Some(team), _) => match admit_teammate(&id, &saved, team).await {
+                Ok((admitted, key)) => (saved.url.clone(), key, None, Some(admitted)),
+                Err(e) => {
+                    set_status(&id, ServerStatus::Disconnected, Some(e));
+                    pause(&mut backoff, &mut back).await;
+                    continue;
+                }
+            },
+            (None, ssh) => match ssh {
             Some(target) => match ssh::open(target, |stage| set(&id, ServerStatus::Connecting, Some(stage), None, None)).await {
                 Ok(tunnel) => {
                     remember_boat(&id, tunnel.boat.as_deref(), target).await;
@@ -882,6 +899,7 @@ async fn run(id: String) {
                 }
             },
             None => (saved.url, kept_token, None, None),
+            },
         };
         // Through a tunnel, a refused admit is usually ssh refusing the forward,
         // and ssh's own sentence says that better than a closed socket does.
@@ -1682,6 +1700,7 @@ async fn apply_listing(listing: cloud::Listing) {
                         ignored: None,
                         boat: None,
                         cloud: Some(machine.id),
+                        team: None,
                         os: None,
                         unknown: Default::default(),
                     };
@@ -1707,6 +1726,211 @@ async fn apply_listing(listing: cloud::Listing) {
         let _ = save().await;
     }
     announce();
+}
+
+/// How often the team listing is read: a server joins the list within this of
+/// its owner linking it, or of the reader joining its team.
+const TEAM_READ: Duration = Duration::from_secs(60);
+
+/// Serializes listing reads, so two never add one server twice.
+static TEAM_SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// One server the site lists for this account.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TeamListed {
+    id: String,
+    name: String,
+    address: Option<String>,
+    org: TeamListedOrg,
+    owner: Option<TeamListedOwner>,
+}
+
+#[derive(Deserialize)]
+struct TeamListedOrg {
+    id: String,
+    name: String,
+    slug: String,
+}
+
+#[derive(Deserialize)]
+struct TeamListedOwner {
+    id: String,
+    name: String,
+}
+
+/// Reads the team servers this app's account may use, and keeps one row per
+/// server: added, renamed or readdressed as the site says, gone once it no
+/// longer lists one. Signed out, every team row goes. This machine's own
+/// server is left out: its owner already reaches it as This Mac.
+async fn sync_team() -> Result<(), String> {
+    let _held = TEAM_SYNC.lock().await;
+    let listed = match crate::dray_account::app_credential().await {
+        None => Vec::new(),
+        Some((token, site)) => {
+            let answer = crate::http()
+                .get(format!("{site}/api/app/servers"))
+                .bearer_auth(token)
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if answer.status() == reqwest::StatusCode::UNAUTHORIZED {
+                Vec::new()
+            } else if !answer.status().is_success() {
+                return Err(format!("{site} answered {}", answer.status()));
+            } else {
+                #[derive(Deserialize)]
+                struct Listing {
+                    servers: Vec<TeamListed>,
+                }
+                answer.json::<Listing>().await.map_err(|e| e.to_string())?.servers
+            }
+        }
+    };
+    let own = crate::org_link::linked_server_id().await;
+    let me = crate::dray_account::signed_in_user().await.map(|u| u.id);
+    let listed: Vec<TeamListed> = listed
+        .into_iter()
+        .filter(|s| Some(&s.id) != own.as_ref())
+        // A server this account linked elsewhere is its owner's, reached by
+        // its own token: listing it again would draw it twice.
+        .filter(|s| s.owner.as_ref().map(|o| &o.id) != me.as_ref())
+        .collect();
+    let gone = {
+        let mut list = conns();
+        let mut gone = Vec::new();
+        list.retain_mut(|conn| {
+            let Some(team) = &conn.saved.team else { return true };
+            let kept = listed.iter().any(|s| s.id == team.server_id);
+            if !kept {
+                if let Some(task) = conn.task.take() {
+                    task.abort();
+                }
+                gone.push(conn.saved.id.clone());
+            }
+            kept
+        });
+        for server in &listed {
+            let url = server.address.as_deref().and_then(|a| normalize(a).ok()).unwrap_or_default();
+            let link = crate::machines::TeamLink {
+                server_id: server.id.clone(),
+                org: server.org.name.clone(),
+                org_id: Some(server.org.id.clone()),
+                org_slug: Some(server.org.slug.clone()),
+                owner: server.owner.as_ref().map(|o| o.name.clone()),
+            };
+            match list.iter_mut().find(|c| c.saved.team.as_ref().is_some_and(|t| t.server_id == server.id)) {
+                Some(conn) => {
+                    let moved = conn.saved.url != url;
+                    conn.saved.url = url;
+                    conn.saved.name = server.name.clone();
+                    conn.saved.team = Some(link);
+                    if moved {
+                        conn.restart();
+                    }
+                }
+                None => {
+                    let name = server.name.clone();
+                    refuse_taken(&list, &name, None).ok();
+                    list.push(Conn::new(Saved {
+                        id: format!("team-{}", &server.id.replace('-', "")[..8.min(server.id.len())]),
+                        name,
+                        url,
+                        ssh: None,
+                        off: false,
+                        beta: false,
+                        ignored: None,
+                        boat: None,
+                        cloud: None,
+                        team: Some(link),
+                        os: None,
+                        unknown: Default::default(),
+                    }));
+                }
+            }
+        }
+        gone
+    };
+    for id in &gone {
+        let _ = crate::issues::set_credential(&credential_name(id), None).await;
+        forget_cache(id).await;
+    }
+    let _ = save().await;
+    announce();
+    Ok(())
+}
+
+/// Reads the team listing every [`TEAM_READ`], and at once when asked.
+async fn watch_team() {
+    loop {
+        if let Err(e) = sync_team().await {
+            eprintln!("[team] couldn't read the team's servers: {e}");
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(TEAM_READ) => {}
+            _ = TEAM_NOW.notified() => {}
+        }
+    }
+}
+
+/// Wakes [`watch_team`]: a sign-in, a sign-out, the reader opening Settings.
+static TEAM_NOW: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// `refresh_team_servers`: read the listing now rather than within the minute.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn refresh_team_servers() -> Result<(), String> {
+    sync_team().await
+}
+
+/// Gets this device into a teammate's server: its device key where it holds
+/// one, else a pass from the site, whose welcome hands back a key to keep.
+/// A refused key (the device was removed, or the reader left and rejoined)
+/// is dropped and a pass asked for, which the site refuses outright for
+/// anyone no longer in the team.
+async fn admit_teammate(
+    id: &str,
+    saved: &Saved,
+    team: &crate::machines::TeamLink,
+) -> Result<((Socket, Welcome), String), String> {
+    let owner = team.owner.clone().unwrap_or_else(|| "its owner".into());
+    if saved.url.is_empty() {
+        return Err(format!("Remote access is off on {}, so teammates can't reach it. Ask {owner} to turn it on.", saved.name));
+    }
+    let device = dray_proto::machine_name();
+    let hello = |field: &str, value: &str| {
+        let mut hello = json!({ "v": PROTOCOL, "device": device, "counts": true, "deflate": true });
+        hello[field] = json!(value);
+        hello
+    };
+    if let Some(key) = crate::issues::credential(&credential_name(id)).await.filter(|k| !k.is_empty()) {
+        match admit_with(&saved.url, hello("member", &key)).await {
+            Ok(admitted) => return Ok((admitted, key)),
+            Err(e) if e.starts_with(crate::machines::REFUSED) => {
+                let _ = crate::issues::set_credential(&credential_name(id), None).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let (token, site) = crate::dray_account::app_credential().await.ok_or("Sign in to Dray to reach your team's servers.")?;
+    let answer = crate::http()
+        .post(format!("{site}/api/app/servers/{}/pass", team.server_id))
+        .bearer_auth(token)
+        .json(&json!({ "device": device }))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| format!("couldn't reach {site}: {e}"))?;
+    if answer.status() == reqwest::StatusCode::FORBIDDEN {
+        TEAM_NOW.notify_one();
+        return Err(format!("You're no longer in {}.", team.org));
+    }
+    let body: Value = answer.json().await.map_err(|e| e.to_string())?;
+    let pass = body["pass"].as_str().ok_or_else(|| format!("{site} gave no pass"))?;
+    let (ws, welcome) = admit_with(&saved.url, hello("pass", pass)).await?;
+    let key = welcome.device_key.clone().ok_or("the server let this device in but gave it no key; update it")?;
+    crate::issues::set_credential(&credential_name(id), Some(&key)).await?;
+    Ok(((ws, welcome), key))
 }
 
 /// Lists the machines every [`CLOUD_READ`] while Dray Cloud is on.
@@ -2169,7 +2393,7 @@ pub async fn add_server(url: String, token: String, name: Option<String>, ticket
                 conn.saved.name = name;
                 conn.restart();
             } else {
-                list.push(Conn::new(Saved { id: id.clone(), name, url, ssh: None, off: false, beta: false, ignored: None, boat: None, cloud: None, os: None, unknown: Default::default() }));
+                list.push(Conn::new(Saved { id: id.clone(), name, url, ssh: None, off: false, beta: false, ignored: None, boat: None, cloud: None, team: None, os: None, unknown: Default::default() }));
             }
             retire_twins(&mut list, &token);
         })
@@ -2365,7 +2589,7 @@ pub async fn add_ssh_server(line: String, name: Option<String>, ticket: Option<S
             conn.saved.id.clone()
         } else {
             let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
-            list.push(Conn::new(Saved { id: id.clone(), name, url: String::new(), ssh: Some(target), off: false, beta: false, ignored: None, boat: None, cloud: None, os: None, unknown: Default::default() }));
+            list.push(Conn::new(Saved { id: id.clone(), name, url: String::new(), ssh: Some(target), off: false, beta: false, ignored: None, boat: None, cloud: None, team: None, os: None, unknown: Default::default() }));
             id
         };
         retire_twins(&mut list, &token);
@@ -3425,7 +3649,7 @@ mod tests {
     /// or a re-add after rotating a token. This Mac's row is no name to route to.
     #[test]
     fn a_name_belongs_to_one_server() {
-        let saved = |id: &str, name: &str| Saved { id: id.into(), name: name.into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, os: None, unknown: Default::default() };
+        let saved = |id: &str, name: &str| Saved { id: id.into(), name: name.into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, team: None, os: None, unknown: Default::default() };
         let list = vec![Conn::new(saved("a", "vps")), Conn::new(saved(LOCAL, "This Mac"))];
         assert!(refuse_taken(&list, "vps", None).is_err());
         assert!(refuse_taken(&list, "vps", Some("b")).is_err());
@@ -3437,7 +3661,7 @@ mod tests {
     /// loop is left to drain them, so they would wait for ever.
     #[test]
     fn turning_off_answers_calls_in_flight() {
-        let saved = Saved { id: "s".into(), name: "box".into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, os: None, unknown: Default::default() };
+        let saved = Saved { id: "s".into(), name: "box".into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, team: None, os: None, unknown: Default::default() };
         let mut conn = Conn::new(saved);
         let (reply, mut answer) = oneshot::channel();
         conn.pending.insert(1, reply);
@@ -3450,7 +3674,7 @@ mod tests {
     #[tokio::test]
     async fn a_cancel_answers_the_call_and_tells_the_server() {
         // Off, so no run loop of its own fails to connect and clears `outgoing`.
-        let saved = Saved { id: "cancel-test".into(), name: "box".into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, os: None, unknown: Default::default() };
+        let saved = Saved { id: "cancel-test".into(), name: "box".into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, team: None, os: None, unknown: Default::default() };
         let mut conn = Conn::new(saved);
         let (tx, mut frames) = mpsc::unbounded_channel();
         conn.outgoing = Some(tx);
@@ -3574,7 +3798,7 @@ mod tests {
         let (url, remote) = forwarding_server().await;
         // A row with no login, the way a Mac added by address is one.
         let id = "forward-no-ssh";
-        let saved = Saved { id: id.into(), name: "box".into(), url: url.clone(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, os: None, unknown: Default::default() };
+        let saved = Saved { id: id.into(), name: "box".into(), url: url.clone(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, team: None, os: None, unknown: Default::default() };
         let mut conn = Conn::new(saved);
         conn.status = ServerStatus::Connected;
         conn.live = Some((url, "t".into()));
@@ -3632,7 +3856,7 @@ mod tests {
     }
 
     async fn served_for(id: &str, answers: bool) -> Option<()> {
-        let saved = Saved { id: id.into(), name: id.into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, os: None, unknown: Default::default() };
+        let saved = Saved { id: id.into(), name: id.into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, team: None, os: None, unknown: Default::default() };
         conns().push(Conn::new(saved));
         let (ws, _) = admit(&fake_server(answers).await, "t").await.unwrap();
         let served = tokio::time::timeout(SILENCE * 3, serve(id, ws)).await.ok();

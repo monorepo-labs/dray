@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpFromLine, Bot, Check, ChevronDown, Copy, Lock, MoreHorizontal, Plus, RotateCw, Sparkle } from "lucide-react";
+import { ArrowUpFromLine, Bot, Check, ChevronDown, Copy, Lock, Mail, MoreHorizontal, Plus, RotateCw, Sparkle, Users } from "lucide-react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
@@ -10,6 +10,7 @@ import SettingsHeaderAction from "@/components/settings/headerAction";
 import { KindIcon, LaptopIcon, QrIcon, RemoteIcon, ShareIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, Note, Notes, SettingsCard, SettingsSection, ToggleChip } from "@/components/settings/SettingsCard";
 import ServerSetupDialog from "@/components/settings/ServerSetupDialog";
+import { TeamDevices } from "@/components/settings/TeamDevices";
 import { SpaceNameField } from "@/components/settings/SpacesSettings";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,6 +41,7 @@ import { relativeTime } from "@/lib/format";
 import { MACHINE } from "@/lib/platform";
 import { badgeOf, connectsVia, groupByOrg, maskAddress, orgsOf, reasonOf, sameHost, shows, type OrgFilter } from "@/lib/serverOrgs";
 import { serverName, useLocalServer, useServers } from "@/lib/servers";
+import { useAccountTeams } from "@/lib/team";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 import { unfinishedWarning } from "@/lib/serverCache";
 import { cn } from "@/lib/utils";
@@ -118,17 +120,44 @@ async function linkWhenUp(server: ServerId, org: LinkedOrg) {
 export default function ServersSettings() {
   const all = useServers();
   const local = useLocalServer();
-  // A relayed machine is its own server's to add and remove.
-  const servers = all.filter((s) => !s.cloud && !s.via);
+  // A relayed machine is its own server's to add and remove, and a
+  // teammate's server (#1742) is the site's: listed, never linked or removed here.
+  const servers = all.filter((s) => !s.cloud && !s.via && !s.team);
+  const teamServers = all.filter((s) => s.team && !s.via);
+  const account = useAccountTeams();
+  // The listing is read every minute; opening the page reads it now.
+  useEffect(() => {
+    void invoke("refresh_team_servers", {}, LOCAL).catch(() => {});
+  }, []);
   const links = useServerOrgs([
     { id: LOCAL, connected: local?.status === "connected" },
     ...servers.map((s) => ({ id: s.id, connected: s.status === "connected" })),
   ]);
   const ids = [LOCAL, ...servers.map((s) => s.id)];
-  const orgs = orgsOf(ids.map(links.orgOf), links.orgOf(LOCAL)?.id);
+  const teams = account?.teams ?? [];
+  const orgs = orgsOf(
+    [...ids.map(links.orgOf), ...teamServers.map(teamOrg), ...teams.map(({ id, name, slug }) => ({ id, name, slug }))],
+    links.orgOf(LOCAL)?.id,
+  );
+  // Only an org's owners and admins may link a server to it, so Move to
+  // offers those, and any the account list hasn't named.
+  const movable = orgs.filter((o) => {
+    const team = teams.find((t) => t.id === o.id);
+    return !team || /owner|admin/.test(team.role);
+  });
   const [filter, setFilter] = useState<OrgFilter>("all");
-  const groups = groupByOrg(ids, links.orgOf, orgs).filter((g) => shows(filter, g));
-  const site = links.site ?? DEFAULT_SITE;
+  const items: PageItem[] = [...ids.map((id) => ({ id })), ...teamServers.map((server) => ({ id: server.id, team: server }))];
+  const grouped = groupByOrg(items, (item) => (item.team ? teamOrg(item.team) : links.orgOf(item.id)), orgs);
+  // A team the account is in with nothing linked yet still gets its card.
+  const groups = [
+    ...orgs.flatMap((org) => {
+      const group = grouped.find((g) => g.org?.id === org.id);
+      if (group) return [group];
+      return teams.some((t) => t.id === org.id) ? [{ org, items: [] as PageItem[] }] : [];
+    }),
+    ...grouped.filter((g) => !g.org),
+  ].filter((g) => shows(filter, g));
+  const site = account?.site ?? links.site ?? DEFAULT_SITE;
 
   const [adding, setAdding] = useState(false);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -170,7 +199,7 @@ export default function ServersSettings() {
     act().catch((e) => setLinkErrors((all) => ({ ...all, [id]: String(e) })));
   };
   const orgMenu = (id: string): OrgMenu => ({
-    orgs,
+    orgs: movable,
     current: links.orgOf(id),
     onMove: (org) => linkAction(id, () => linkTo(id, org)),
     onUnlink: () => {
@@ -307,9 +336,57 @@ export default function ServersSettings() {
       </SettingsHeaderAction>
 
       <div className="flex flex-col gap-4">
-        {groups.map((group) => (
-          <SettingsSection key={group.org?.id ?? "none"} icon={<OrgBadge org={group.org} />} title={group.org?.name ?? "No organization"}>
-            <SettingsCard>{group.items.map(row)}</SettingsCard>
+        {groups.map((group) => {
+          const team = group.org && teams.find((t) => t.id === group.org!.id);
+          return (
+            <SettingsSection
+              key={group.org?.id ?? "none"}
+              icon={<OrgBadge org={group.org} />}
+              title={group.org?.name ?? "No organization"}
+              action={
+                team && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="pl-2 font-normal"
+                    onClick={() => void openUrl(`${site}/app/${team.slug}/members`).catch(console.error)}
+                  >
+                    <Users />
+                    {team.members === 1 ? "Just you" : `${team.members} people`}
+                  </Button>
+                )
+              }
+            >
+              <SettingsCard>
+                {group.items.map((item) => (item.team ? <TeamRow key={item.id} server={item.team} /> : row(item.id)))}
+                {group.items.length === 0 && (
+                  <CardRow
+                    dim
+                    title="No servers yet"
+                    detail="Move one here from its ⋯, or run dray login on it"
+                  />
+                )}
+              </SettingsCard>
+            </SettingsSection>
+          );
+        })}
+        {(account?.invites ?? []).map((invite) => (
+          <SettingsSection
+            key={invite.id}
+            icon={<OrgBadge org={{ id: invite.id, name: invite.orgName, slug: "" }} />}
+            title={invite.orgName}
+          >
+            <SettingsCard>
+              <CardRow
+                icon={<IconTile><Mail /></IconTile>}
+                title={`${invite.inviterName ?? "Someone"} invited you`}
+                detail={`To join ${invite.orgName} as ${invite.role === "admin" ? "an admin" : "a member"}`}
+              >
+                <Button variant="secondary" size="sm" onClick={() => void openUrl(`${site}/invite/${invite.id}`).catch(console.error)}>
+                  Accept…
+                </Button>
+              </CardRow>
+            </SettingsCard>
           </SettingsSection>
         ))}
         <PageNotes />
@@ -350,6 +427,42 @@ export default function ServersSettings() {
         />
       )}
     </>
+  );
+}
+
+/// What the page lists: one of the reader's own servers by id, or a
+/// teammate's (#1742), drawn in its team's card.
+type PageItem = { id: string; team?: ServerInfo };
+
+/// The org a teammate's server is in, as the listing named it. A row saved
+/// by an older build has no org id until the next listing, and keys on its name.
+function teamOrg(server: ServerInfo): LinkedOrg {
+  const team = server.team!;
+  return { id: team.orgId ?? team.org, name: team.org, slug: team.orgSlug ?? "" };
+}
+
+/// A teammate's server (#1742): whose it is and how it is reached, and its
+/// switch. No ⋯: it is linked, renamed and removed on its owner's side, and
+/// leaving the team is what takes it off this page.
+function TeamRow({ server }: { server: ServerInfo }) {
+  const owner = server.team?.owner;
+  const state = stateOf(server);
+  return (
+    <Row
+      icon={<IconTile status={server.on ? server.status : null} dim={!server.on}><KindIcon kind={server.kind} /></IconTile>}
+      name={server.name}
+      dim={!server.on}
+      detail={
+        <span>
+          {owner ? `${owner}'s` : "A teammate's"} · {connectsVia(server)}
+          {state && <> · {state}</>}
+        </span>
+      }
+      toggle={{
+        on: server.on,
+        onChange: (on) => void invoke("set_server_on", { id: server.id, on }, LOCAL).catch(console.error),
+      }}
+    />
   );
 }
 
@@ -701,6 +814,7 @@ function ThisMacRow({
     >
       {linkError && !link?.pending && <p className="text-xs text-muted-foreground">{linkError}</p>}
       {REMOTE_MCP && !down && <Assistants server={LOCAL} />}
+      {!down && <TeamDevices server={LOCAL} />}
     </Row>
   );
 }
@@ -836,6 +950,7 @@ function RemoteRow({
       {showsUpdate(server, update) && <UpdateLine server={server} state={update} onChange={onUpdateLine} />}
       {linkError && !link?.pending && <p className="text-xs text-muted-foreground">{linkError}</p>}
       {REMOTE_MCP && connected && <Assistants server={server.id} />}
+      {connected && <TeamDevices server={server.id} />}
     </Row>
   );
 }

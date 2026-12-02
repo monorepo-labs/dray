@@ -74,6 +74,17 @@ sealed interface ConnState {
     data class Failed(val problem: Problem) : ConnState
 }
 
+/**
+ * How a teammate's phone gets into a team server (#1742): a pass from drayhq.com for its first
+ * connect, then the device key the server answers, kept for every reconnect after.
+ */
+interface TeamAccess {
+    /** A fresh pass, or a [DrayError] naming why none can be had (signed out, no longer in the team). */
+    suspend fun pass(): String
+    /** Keeps the device key a pass earned, or forgets a refused one (`null`). */
+    fun keep(key: String?)
+}
+
 /** A reply frame: its `ok` value and the frame whole, which the store files as a transcript's cache. */
 class Reply(val ok: JsonElement, val raw: String, val err: JsonElement?)
 
@@ -94,6 +105,10 @@ class Connection(
         private set
     /** A machine the server at `url` shares, by its id there: the socket and `/file` reach it through that server. */
     var via: String? = null
+    /** Set for a teammate's server: `token` is then the device key, empty until a pass earns one. */
+    var team: TeamAccess? = null
+    /** The pass the next hello sends, fetched just before it opens. */
+    private var pass: String? = null
     var welcome: Welcome? = null
         private set
     var onEvent: (name: String, frame: JsonObject) -> Unit = { _, _ -> }
@@ -157,6 +172,23 @@ class Connection(
             return
         }
         onState(ConnState.Connecting(attempt))
+        val team = team
+        if (team != null && token.isEmpty() && pass == null) {
+            scope.launch(Dispatchers.Main.immediate) {
+                runCatching { team.pass() }
+                    .onSuccess { if (gen == generation) { pass = it; connect() } }
+                    .onFailure {
+                        if (gen != generation) return@onFailure
+                        // The site said no: no longer in the team, or signed out. Waiting can't
+                        // change that, so it stops and says why.
+                        if (it is DrayError) {
+                            stopped = true
+                            onState(ConnState.Failed(Problem.Other(it.message ?: "Couldn't get a pass")))
+                        } else failed(it)
+                    }
+            }
+            return
+        }
         val request = Request.Builder().url(address).build()
         socket = http.newWebSocket(request, Listener(gen))
         // A host that drops packets would hold the handshake; past this the attempt counts as unreachable.
@@ -170,7 +202,12 @@ class Connection(
         private var welcomed = false
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            val hello = jsonOf("v" to SERVE_PROTOCOL, "token" to token, "via" to via)
+            val hello = when {
+                team == null -> jsonOf("v" to SERVE_PROTOCOL, "token" to token, "via" to via)
+                token.isNotEmpty() -> jsonOf("v" to SERVE_PROTOCOL, "member" to token, "device" to android.os.Build.MODEL)
+                else -> jsonOf("v" to SERVE_PROTOCOL, "pass" to pass, "device" to android.os.Build.MODEL)
+            }
+            pass = null
             val fields = hello.filterValues { it != JsonNull }
             webSocket.send(JsonObject(fields).toString())
         }
@@ -183,6 +220,10 @@ class Connection(
                     welcomed = true
                     frame["err"]?.let { return@launch failed(DrayError(it.message)) }
                     welcome = decodeOrNull<Welcome>(frame)
+                    welcome?.deviceKey?.let { key ->
+                        token = key
+                        team?.keep(key)
+                    }
                     connected = true
                     retry = 1.0
                     attempt = 0
@@ -215,6 +256,14 @@ class Connection(
         val gen = ++generation
         socket?.cancel()
         drop(error.message ?: "Disconnected")
+        // A refused device key (removed, or the reader left the team): forget it and ask the site
+        // for a pass, which it refuses outright for anyone no longer in the team.
+        if (team != null && token.isNotEmpty() && error is DrayError) {
+            token = ""
+            team?.keep(null)
+            connect()
+            return
+        }
         val problem = Problem.of(error, online())
         if (!problem.retries) {
             stopped = true

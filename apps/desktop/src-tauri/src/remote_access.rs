@@ -185,6 +185,8 @@ async fn serve_and_tunnel(sink: Sink) {
             match exposed {
                 Ok(url) => {
                     let _ = store::write_atomic(&file, format!("{url}\n")).await;
+                    // Teammates find the server by this address, so the site hears of it now.
+                    crate::team::wake();
                     *WRITTEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(file.clone());
                     let address = url.replacen("https://", "wss://", 1);
                     set(&sink, Some(address.clone()), None);

@@ -144,6 +144,8 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
 
     CompositionLocalProvider(
         LocalImageServer provides key.server,
+        LocalTeam provides store.teams[key.server],
+        LocalChatAuthors provides segments.flatMap { promptAuthors(store.transcripts[it]?.events.orEmpty()) }.toSet(),
         LocalCallSession provides key,
         LocalChatList provides list,
         LocalOpenImage provides { ref: ImageRef ->

@@ -17,6 +17,7 @@ import com.yogesh.dray.push.Push
 import com.yogesh.dray.push.PushAlert
 import com.yogesh.dray.wire.str
 import com.yogesh.dray.wire.wireJson
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import com.yogesh.dray.ui.App
 import com.yogesh.dray.ui.DrayTheme
@@ -47,6 +48,15 @@ class MainActivity : ComponentActivity() {
 
     private fun take(intent: Intent?) {
         intent?.dataString?.let { PairLink.parse(it) }?.let { incoming = it }
+        // The site sending a Dray sign-in back: trade its code, then list the team's servers.
+        val store = (application as DrayApplication).store
+        intent?.dataString?.takeIf { store.account.isCallback(it) }?.let { link ->
+            store.scope.launch {
+                store.account.finish(link)?.let { store.lastError = it } ?: store.syncTeam()
+            }
+        }
+        // A debug build's `drayHq` extra points the account at a local site.
+        if (BuildConfig.DEBUG) intent?.getStringExtra("drayHq")?.let { store.account.useSite(it) }
         // A tapped alert opens its chat.
         if (intent?.action == Alerts.OPEN) {
             val server = intent.getStringExtra(Alerts.EXTRA_SERVER)

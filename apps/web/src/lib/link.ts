@@ -49,8 +49,10 @@ export async function serverForToken(token: string) {
     orgId: string;
     orgName: string;
     orgSlug: string;
+    linkedBy: string | null;
+    address: string | null;
   }>(
-    `select s.id, s.name, o.id as "orgId", o.name as "orgName", o.slug as "orgSlug"
+    `select s.id, s.name, o.id as "orgId", o.name as "orgName", o.slug as "orgSlug", s."linkedBy", s.address
        from server s join organization o on o.id = s."organizationId"
       where s."tokenHash" = $1`,
     [hashSecret(token)],

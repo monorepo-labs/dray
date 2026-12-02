@@ -270,6 +270,7 @@ const ChatRow = memo(function ChatRow({ item, time, tight, isNew, bots, taskOf, 
           issues={item.event.payload.issues}
           cwd={item.event.payload.cwd}
           reaction={item.reaction}
+          author={item.event.payload.author}
           onOpenSession={onOpenSession}
           onOpenBot={onOpenBot}
         />

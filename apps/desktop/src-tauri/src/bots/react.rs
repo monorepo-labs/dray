@@ -153,6 +153,7 @@ mod tests {
                 }),
                 cwd: None,
                 kickoff,
+                author: None,
             },
         );
         event.id = id.into();

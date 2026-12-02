@@ -3,12 +3,15 @@ import type { CSSProperties } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
 import SessionAvatar from "@/components/SessionAvatar";
+import Avatar from "@/components/Avatar";
+import { useTeammate } from "@/components/TeamFace";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import ClampedBody from "@/components/chat/ClampedBody";
 import FileLink from "@/components/chat/FileLink";
 import ImageRow from "@/components/chat/ImageRow";
 import { ReactionBadge } from "@/components/chat/Reactions";
 import { InlineButton, InlineLink, inlineMark } from "@/components/chat/InlineMark";
-import { useChatSession } from "@/hooks/useChatSession";
+import { pathServer, useChatSession } from "@/hooks/useChatSession";
 import { absolutePath } from "@/lib/filePath";
 import { basename } from "@/lib/format";
 import {
@@ -26,7 +29,7 @@ import { commandBrand } from "@/lib/pluginBrand";
 import { stripSenderPrefix } from "@/lib/relay";
 import { useSendProgress } from "@/lib/uploads";
 import { cn } from "@/lib/utils";
-import type { Bot, ImageRef, IssueRef, MessageSender } from "@/types/events";
+import type { Author, Bot, ImageRef, IssueRef, MessageSender } from "@/types/events";
 
 /// Where a bot's reaction sits: out to the side of the top corner, in the 15% no
 /// bubble reaches and inside the bubble's own height, so it lands without
@@ -74,6 +77,7 @@ export default function UserMessage({
   from = null,
   cwd: writtenIn = null,
   reaction = null,
+  author = null,
   onOpenSession,
   onOpenBot,
 }: {
@@ -95,6 +99,8 @@ export default function UserMessage({
   cwd?: string | null;
   /// A bot's emoji on this message, drawn as a badge on the bubble's corner.
   reaction?: string | null;
+  /// The teammate who sent it, or `null` for the server's owner (#1742).
+  author?: Author | null;
   /// Opens the sending session. Absent where nothing can navigate, which draws
   /// the attribution as a plain line rather than hiding it.
   onOpenSession?: (sessionId: string) => void;
@@ -105,8 +111,8 @@ export default function UserMessage({
   // conversation into a different tree, so a mention resolved against the
   // session's own cwd there would open the fork's copy of the file rather than
   // the one this message named.
-  const { cwd: sessionCwd } = useChatSession();
-  const cwd = writtenIn ?? sessionCwd;
+  const session = useChatSession();
+  const cwd = writtenIn ?? session.cwd;
   const bots = useBots();
   const body = withLineBreaks(stripSenderPrefix(text, from));
   // The prompt's own links are what bound an issue tag's title, and they are
@@ -130,8 +136,12 @@ export default function UserMessage({
   const pictured = images.length > missing.length;
   // Dimmed the way a queued prompt is: the same message a moment early.
   const uploading = useSendProgress(eventId ?? "");
+  // Who on the team wrote it, where that is not the reader. A relayed message
+  // names its session instead, which says more.
+  const teammate = useTeammate(pathServer(session), from ? undefined : author?.id, session.authors);
+  const shownTeammate = from ? null : teammate;
 
-  return (
+  const message = (
     <div className={cn("flex flex-col items-end gap-1.5", uploading !== null && "opacity-55")}>
       {/* Topmost, above even the attachments: who is talking is read before
           anything they sent. The mark is generated from the session's id rather
@@ -414,6 +424,22 @@ export default function UserMessage({
           Uploading {Math.floor(uploading * 100)}%
         </span>
       )}
+    </div>
+  );
+  if (!shownTeammate) return message;
+  // A teammate's message: their face beside the bubble's foot, on its own
+  // side, the way a group chat draws who is talking. The name is the tooltip.
+  return (
+    <div className="flex w-full items-end justify-end gap-2">
+      <div className="min-w-0 flex-1">{message}</div>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="shrink-0">
+            <Avatar src={shownTeammate.image ?? null} name={shownTeammate.name} className="size-7 text-xs" />
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="left">{shownTeammate.name}</TooltipContent>
+      </Tooltip>
     </div>
   );
 }

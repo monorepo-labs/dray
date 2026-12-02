@@ -43,6 +43,8 @@ data class Welcome(
     val dev: Boolean? = null,
     /** A hash of the server's token, so one machine reached two ways is one (`serverId`). */
     val identity: String? = null,
+    /** Handed to a device a teammate's pass just let in (#1742), for every reconnect after. */
+    val deviceKey: String? = null,
     /** Dray.app's own server, not a `dray-serve`. Absent before #1731, when `dictation` alone said so. */
     val app: Boolean? = null,
 ) {
@@ -55,6 +57,28 @@ data class Welcome(
 
 @Serializable
 data class Need(val text: String, val at: String)
+
+/** One person in a server's team (#1742), as `team_members` answers. */
+@Serializable
+data class TeamMember(val id: String, val name: String = "", val image: String? = null, val role: String = "")
+
+/** `team_members`: who is in, who owns it, and who this phone is there. */
+@Serializable
+data class Team(
+    val members: List<TeamMember> = emptyList(),
+    val ownerId: String? = null,
+    val you: TeamMember? = null,
+    val owner: Boolean = true,
+) {
+    /** Anyone besides the owner, which is when faces are drawn. */
+    val shared: Boolean get() = members.size > 1
+
+    /** The member an id names, or the owner for none. */
+    fun member(id: String?): TeamMember? = members.firstOrNull { it.id == (id ?: ownerId) }
+
+    /** Whether `id` (none the owner) is this phone's own account there. */
+    fun isMe(id: String?): Boolean = if (owner) id == null || id == you?.id else id != null && id == you?.id
+}
 
 /** One index entry. Fields the phone does not read are left undecoded, so a newer server adding some costs nothing. */
 @Serializable
@@ -87,6 +111,8 @@ data class SessionItem(
     val forkFrom: String? = null,
     /** Issues the task was started on or tagged with. */
     val issues: List<IssueLink> = emptyList(),
+    /** The teammate who started it (#1742); none is the server's owner. */
+    val createdBy: String? = null,
 ) {
     val busy: Boolean get() = status == "in_progress"
     val project: String get() = projectPath.trimEnd('/').substringAfterLast('/')
@@ -266,6 +292,8 @@ sealed interface Payload {
     data class UserMessage(
         val text: String, val fromTitle: String?, val fromId: String?, val queued: Boolean,
         val images: List<ImageRef>, val kickoff: Boolean, val fromBot: String?,
+        /** The teammate who sent it (#1742); none is the server's owner. */
+        val authorId: String? = null,
     ) : Payload
     data class AssistantText(val text: String) : Payload
     data class ToolStarted(val callId: String, val name: String, val toolType: String, val input: JsonElement, val title: String?) : Payload
@@ -329,6 +357,7 @@ sealed interface Payload {
                     fromTitle = from["title"].str, fromId = from["sessionId"].str,
                     queued = o["queued"].bool ?: false, images = images(o),
                     kickoff = o["kickoff"].bool ?: false, fromBot = from["botId"].str,
+                    authorId = o["author"].obj["id"].str,
                 )
             }
             "assistant_text" -> AssistantText(o["text"].str ?: return null)

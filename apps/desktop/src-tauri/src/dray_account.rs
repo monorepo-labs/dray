@@ -170,6 +170,35 @@ pub async fn signed_in_user() -> Option<DrayUser> {
     read().await.map(|h| h.user)
 }
 
+/// The app's own credential and the site it holds it with, for asking the
+/// site which team servers this account may use and for a pass into one.
+pub(crate) async fn app_credential() -> Option<(String, String)> {
+    let _file = FILE.lock().await;
+    read().await.map(|h| (h.token, h.site))
+}
+
+/// `account_teams`: the signed-in account's teams and the invites waiting for
+/// it, with the site they are on so an invite opens there (#1742). Empty
+/// signed out, and from a site older than teams.
+pub async fn teams() -> Result<Value, String> {
+    let Some((token, site)) = app_credential().await else {
+        return Ok(json!({ "teams": [], "invites": [], "site": crate::org_link::site() }));
+    };
+    let answer = crate::http()
+        .get(format!("{site}/api/app/teams"))
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| format!("couldn't reach {site}: {e}"))?;
+    let mut body: Value = match answer.status().is_success() {
+        true => answer.json().await.map_err(|e| e.to_string())?,
+        false => json!({ "teams": [], "invites": [] }),
+    };
+    body["site"] = json!(site);
+    Ok(body)
+}
+
 async fn read() -> Option<Held> {
     serde_json::from_slice(&tokio::fs::read(path().await.ok()?).await.ok()?).ok()
 }

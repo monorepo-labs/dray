@@ -97,7 +97,7 @@ fun TurnView(turn: Turn) {
                     if (!turn.finalLifted && collapsible && i == segments.lastIndex && !isOpen) finalShown = true
                 }
                 seg.cards.forEach { ItemRow(it) }
-                seg.prompt?.let { UserBubble(TurnPrompt(it.text, it.from, it.images), queued = false) }
+                seg.prompt?.let { UserBubble(TurnPrompt(it.text, it.from, it.images, it.author), queued = false) }
             }
         } else {
             turn.work.forEach { ItemRow(it) }
@@ -122,7 +122,7 @@ fun ItemRow(item: Item) {
         is Item.Text -> MarkdownText(item.text)
         is Item.Tool -> ToolRow(item.call)
         is Item.Group -> GroupRow(item)
-        is Item.Prompt -> UserBubble(TurnPrompt(item.text, item.from, item.images))
+        is Item.Prompt -> UserBubble(TurnPrompt(item.text, item.from, item.images, item.author))
         is Item.Failure -> FailureRow(item.text)
         is Item.Secret -> SecretItemLine(item)
     }
@@ -153,7 +153,7 @@ fun FailureRow(text: String) {
 
 /** The reader's own words: right-aligned in the sent blue. A relayed one names its sender above. */
 @Composable
-fun UserBubble(prompt: TurnPrompt, queued: Boolean = false) {
+fun UserBubble(prompt: TurnPrompt, queued: Boolean = false) = WithTeamFace(prompt.author, shown = prompt.from == null) {
     Column(
         Modifier.fillMaxWidth().padding(start = 48.dp).alpha(if (queued) 0.55f else 1f),
         horizontalAlignment = Alignment.End,

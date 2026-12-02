@@ -225,6 +225,8 @@ import type { PeopleFilter } from "@/lib/prInbox";
 import { holdSettle } from "@/lib/heldFlags";
 import { confirmMerge, mergeBlock, readLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptRepo } from "@/lib/serverCache";
+import { useReadOnlyFor } from "@/lib/team";
+import TeammateTask from "@/components/TeammateTask";
 import { botAt, botBrowser, botChat, botEntries, botOf, botSession, greetingOf, inBotTree, listenForBots, readPreviews, refreshBots, serverOfBot, useBots } from "@/lib/bots";
 import NewBotDialog from "@/components/NewBotDialog";
 import AgentIcon from "@/components/AgentIcon";
@@ -3800,6 +3802,8 @@ function App() {
   const crumb = strip ? undefined : hiddenParent;
   // Off the index, never the snapshot: `session_changed` writes only there.
   const selectedItem =sessionIndexItems.find((i) => i.sessionId === selectedSessionId);
+  // A teammate's task on a server the reader joined (#1742): read, never driven.
+  const readOnlyFor = useReadOnlyFor(selectedItem, !!selectedItem && !!botAt(bots, selectedItem.cwd));
   // The empty composer is a bot's first chat when it is aimed at the bot's folder.
   const newBot = !shownSession && projectPath ? botAt(bots, projectPath) : undefined;
   // A bot whose empty chat opens on a welcome (Dray Bot) draws as a chat
@@ -4824,7 +4828,9 @@ function App() {
         // `shownSession`, like the rest of the layout: gated on the snapshot,
         // the composer came up under Files or Diff for as long as a transcript
         // took to load.
-        pageOpen || (shownSession && viewTab !== "chat") ? null : (
+        pageOpen || (shownSession && viewTab !== "chat") ? null : readOnlyFor ? (
+          <TeammateTask member={readOnlyFor} />
+        ) : (
         <ChatInput
           onSend={(message, attachments) => void sendFromComposer(message, attachments)}
           commands={slashCommands}
