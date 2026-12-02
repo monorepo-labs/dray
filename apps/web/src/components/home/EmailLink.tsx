@@ -5,15 +5,16 @@ import { type FormEvent, useId, useState } from "react";
 import { readEmail } from "@/lib/email";
 import { posthog } from "@/lib/posthog";
 
-// The account pages' INPUT, at 16px: iOS Safari zooms into any smaller field on focus.
+// The account pages' INPUT, rounded like the buttons, at 16px: iOS Safari
+// zooms into any smaller field on focus.
 const FIELD =
-  "h-10 w-full rounded-none border border-white/20 bg-transparent px-3 text-[16px] text-white outline-none placeholder:text-white/40 focus:border-white/60 disabled:opacity-60 light:border-black/15 light:text-[#0A0A0A] light:placeholder:text-black/40 light:focus:border-black/50";
+  "h-10 w-full rounded-[6px] border border-white/20 bg-transparent px-3 text-[16px] text-white outline-none placeholder:text-white/40 focus:border-white/60 disabled:opacity-60 light:border-black/15 light:text-[#0A0A0A] light:placeholder:text-black/40 light:focus:border-black/50";
 
-// The hero's outline button, square to sit under the field.
+// The hero's outline button, full width under the field.
 const BUTTON =
-  "inline-flex h-10 w-full cursor-pointer items-center justify-center border border-white/20 px-4 text-[14px] leading-5 font-medium text-white transition-colors hover:bg-white/10 disabled:opacity-60 light:border-black/15 light:text-[#0A0A0A] light:hover:bg-black/5";
+  "inline-flex h-10 w-full cursor-pointer items-center justify-center rounded-[6px] border border-white/20 px-4 text-[14px] leading-5 font-medium text-white transition-colors hover:bg-white/10 disabled:opacity-60 light:border-black/15 light:text-[#0A0A0A] light:hover:bg-black/5";
 
-type State ="idle" | "sending" | "sent" | "invalid" | "slow" | "failed";
+type State = "idle" | "sending" | "sent" | "invalid" | "slow" | "failed";
 
 const STATUS: Partial<Record<State, string>> = {
   sent: "Sent. Check your inbox.",
