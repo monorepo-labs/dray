@@ -77,6 +77,7 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
   const visible = found.slice(0, shown);
   const hasMore = found.length > visible.length;
   const server = serverOfSession(sessionId);
+  const searchOpen = searching || query !== "";
 
   const open = (entry: LibraryEntry, e: { metaKey: boolean; ctrlKey: boolean }) => {
     if (entry.kind === "link") return openLink(entry.target, e);
@@ -99,8 +100,11 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
         {big && (
           <HeaderButton
             label="Search"
-            active={searching || query !== ""}
-            onClick={() => (searching && query === "" ? setSearching(false) : setSearching(true))}
+            active={searchOpen}
+            onClick={() => {
+              setQuery("");
+              setSearching(!searchOpen);
+            }}
           >
             <MagnifyingGlassIcon className="size-4" />
           </HeaderButton>
@@ -139,7 +143,7 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
         )}
       </div>
 
-      {big && (searching || query !== "") && (
+      {big && searchOpen && (
         <div className="px-3 pb-2">
           <label className="flex h-7 items-center gap-1.5 rounded-lg border border-input px-2 text-ui focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30">
             <MagnifyingGlassIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -232,6 +236,9 @@ function HeaderButton({
           size="icon-xs"
           aria-label={label}
           aria-pressed={active}
+          // Keeps focus in the search box, whose blur would close it before
+          // this click reads it as open and opens it again.
+          onMouseDown={(e) => e.preventDefault()}
           onClick={onClick}
           className={cn("hover:text-foreground", active ? "text-foreground" : "text-muted-foreground")}
         >
