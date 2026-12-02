@@ -9,7 +9,7 @@ import {
   PhotoIcon,
   Squares2X2Icon,
 } from "@heroicons/react/16/solid";
-import { ArrowLeft, Copy, Pin, PinOff, Plus, RotateCw, Trash2 } from "lucide-react";
+import { ArrowLeft, Copy, Minus, Pin, PinOff, Plus, RotateCw, Trash2 } from "lucide-react";
 
 import { DocModeToggle, DocSaveButton, DocStaleStrip, DocTextarea } from "@/components/DocEditing";
 import FileIcon from "@/components/FileIcon";
@@ -76,7 +76,10 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
   const found = big ? narrow(entries, filter, query) : entries;
   const visible = found.slice(0, shown);
   const hasMore = found.length > visible.length;
+  const expanded = visible.length > PAGE;
+  const showLess = () => setShownBy((prev) => ({ ...prev, [sessionId]: PAGE }));
   const server = serverOfSession(sessionId);
+  const searchOpen = searching || query !== "";
 
   const open = (entry: LibraryEntry, e: { metaKey: boolean; ctrlKey: boolean }) => {
     if (entry.kind === "link") return openLink(entry.target, e);
@@ -99,8 +102,11 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
         {big && (
           <HeaderButton
             label="Search"
-            active={searching || query !== ""}
-            onClick={() => (searching && query === "" ? setSearching(false) : setSearching(true))}
+            active={searchOpen}
+            onClick={() => {
+              setQuery("");
+              setSearching(!searchOpen);
+            }}
           >
             <MagnifyingGlassIcon className="size-4" />
           </HeaderButton>
@@ -122,7 +128,9 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
               </TooltipTrigger>
               <TooltipContent>Filter</TooltipContent>
             </Tooltip>
-            <DropdownMenuContent align="end" className="w-40">
+            {/* Focus left on the trigger after a pick reopens its tooltip and
+                draws it lit, as if a filter were still being chosen. */}
+            <DropdownMenuContent align="end" className="w-40" onCloseAutoFocus={(e) => e.preventDefault()}>
               <DropdownMenuRadioGroup value={filter} onValueChange={(v) => setFilter(v as LibraryFilter)}>
                 {(["all", ...groups] as LibraryFilter[]).map((id) => {
                   const Icon = GROUP_ICON[id];
@@ -139,7 +147,7 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
         )}
       </div>
 
-      {big && (searching || query !== "") && (
+      {big && searchOpen && (
         <div className="px-3 pb-2">
           <label className="flex h-7 items-center gap-1.5 rounded-lg border border-input px-2 text-ui focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30">
             <MagnifyingGlassIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -175,11 +183,19 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
             onRemove={entry.filed ? () => void onRemove(entry.key.slice("item:".length)) : undefined}
           />
         ))}
+        {expanded && (
+          <button type="button" onClick={showLess} className={FOOT_ROW}>
+            <span className={TILE}>
+              <Minus className="size-3.5" />
+            </span>
+            Show less
+          </button>
+        )}
         {hasMore && (
           <button
             type="button"
             onClick={() => setShownBy((prev) => ({ ...prev, [sessionId]: shown + PAGE }))}
-            className="flex cursor-default items-center gap-2 rounded-[8px] p-1 text-left text-ui text-muted-foreground transition-colors hover:bg-sidebar-accent/50 hover:text-foreground"
+            className={FOOT_ROW}
           >
             <span className={TILE}>
               <Plus className="size-3.5" />
@@ -195,6 +211,9 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
 /// The icon's tile, filled in both modes: light gray in light, the card in
 /// dark. Its 4px corner plus the row's 4px inset is the row's 8px, so the two
 /// curves run parallel.
+const FOOT_ROW =
+  "flex cursor-default items-center gap-2 rounded-[8px] p-1 text-left text-ui text-muted-foreground transition-colors hover:bg-sidebar-accent/50 hover:text-foreground";
+
 const TILE =
   "flex size-6 shrink-0 items-center justify-center rounded-[4px] bg-muted text-muted-foreground dark:bg-card";
 
@@ -232,6 +251,9 @@ function HeaderButton({
           size="icon-xs"
           aria-label={label}
           aria-pressed={active}
+          // Keeps focus where it was: the search box's blur would close it
+          // before this click reads it as open and opens it again.
+          onMouseDown={(e) => e.preventDefault()}
           onClick={onClick}
           className={cn("hover:text-foreground", active ? "text-foreground" : "text-muted-foreground")}
         >
