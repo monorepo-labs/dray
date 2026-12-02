@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState } from "react";
+import { Check } from "lucide-react";
 
 import BotAvatar from "@/components/BotAvatar";
 import Orb from "@/components/Orb";
@@ -7,15 +8,17 @@ import { ChecksRunningIcon } from "@/components/PrPanel";
 import PrStateIcon from "@/components/PrStateIcon";
 import { MergeControl } from "@/components/TasksPanel";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useChatSession } from "@/hooks/useChatSession";
 import { useHoverPrefetch } from "@/hooks/useHoverPrefetch";
 import { seededAvatar } from "@/lib/botAvatar";
+import { botAt, setAutoMerge, useBots } from "@/lib/bots";
 import { cardRepo, FULL_FOR, runningLabel, type MergeCardPayload } from "@/lib/mergeCard";
 import { openLink } from "@/lib/openLink";
 import { noteSession, serverOfSession } from "@/lib/transport";
 import { isModClick } from "@/lib/platform";
 import { mergeVerdict, readyToMerge } from "@/lib/pr";
 import { cn } from "@/lib/utils";
-import type { AgentEvent, BackgroundTask, MergeMethod, PrMark } from "@/types/events";
+import type { AgentEvent, BackgroundTask, Bot, MergeMethod, PrMark } from "@/types/events";
 
 /// What a card needs from the app: the sidebar's PR marks for live status,
 /// the task's current title, and the Tasks tab's merge.
@@ -96,6 +99,10 @@ export default function MergeCard({ event }: { event: AgentEvent }) {
     if (payload && found === null) host?.missing(repo, payload.number);
   }, [host, repo, payload, found]);
   const { onPointerEnter, onPointerLeave, onPointerDown } = useHoverPrefetch(payload?.taskId);
+  // The bot whose chat this is, for its Auto merge switch.
+  const { cwd } = useChatSession();
+  const bots = useBots();
+  const owner = chat.bot && cwd ? botAt(bots, cwd) : undefined;
   const warm = { onPointerEnter, onPointerLeave, onPointerDown };
   if (!payload) return null;
   const card = { ...payload, projectPath: repo };
@@ -194,6 +201,48 @@ export default function MergeCard({ event }: { event: AgentEvent }) {
         {mergeable && merge && <MergeControl onMerge={merge} keep={event.id} named />}
         {conflicted && host && <FixConflicts onFix={() => host.fixConflicts(card)} />}
       </div>
+      {pr?.state === "OPEN" && owner?.autoMerge !== undefined && <AutoMerge bot={owner} />}
+    </div>
+  );
+}
+
+/// The bot's Auto merge switch and, while it is on, how to use it: a 👍 on the
+/// bot's message about the PR is the go-ahead it merges on. Absent where the
+/// bot's agent takes no such permission (`autoMerge` undefined).
+function AutoMerge({ bot }: { bot: Bot }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const on = bot.autoMerge === true;
+  const toggle = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await setAutoMerge(bot, !on);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mt-3 flex items-center gap-2 text-ui text-muted-foreground">
+      {on && <span className="truncate">React 👍 to approve</span>}
+      {error && (
+        <span className="truncate text-destructive" title={error}>
+          Failed
+        </span>
+      )}
+      <Button
+        variant={on ? "secondary" : "outline"}
+        size="xs"
+        aria-pressed={on}
+        disabled={busy}
+        onClick={() => void toggle()}
+        className="ml-auto"
+      >
+        {on && <Check data-icon="inline-start" />}
+        Auto merge
+      </Button>
     </div>
   );
 }

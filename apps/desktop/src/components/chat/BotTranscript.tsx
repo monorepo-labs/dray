@@ -1,16 +1,15 @@
-import { Undo2, X } from "lucide-react";
-import { memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Undo2 } from "lucide-react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import AssistantMessage from "@/components/chat/AssistantMessage";
 import DiffView from "@/components/chat/DiffView";
 import EventRow from "@/components/chat/EventRow";
 import { PartyChip, type Party } from "@/components/chat/PartyChip";
-import { Reactable, ReactionsContext } from "@/components/chat/Reactions";
+import { Reactable } from "@/components/chat/Reactions";
 import { Button } from "@/components/ui/button";
 import UserMessage from "@/components/chat/UserMessage";
 import { OrbLine } from "@/components/chat/WorkingIndicator";
 import { useStreamingBlock, useStreamingKind } from "@/hooks/useStreamingBlock";
-import { APPROVALS, noteTipShown, retireTip, showsTip, tipTarget, useApproveTip } from "@/lib/approveTip";
 import { seededAvatar } from "@/lib/botAvatar";
 import { botNamed, useBots } from "@/lib/bots";
 import {
@@ -102,18 +101,6 @@ export default function BotTranscript({
   const streaming = useStreamingKind(sessionId);
   const review = useMemo(() => (busy && events ? inReviewTurn(events) : false), [busy, events]);
 
-  // "React 👍 to approve" under the bot's reply to a task's work, until the
-  // reader approves once or dismisses it. A settled chat takes no reaction.
-  const { mine, react } = useContext(ReactionsContext);
-  const tipState = useApproveTip();
-  const target = useMemo(() => tipTarget(items, mine), [items, mine]);
-  const tip = react && showsTip(tipState, target, busy) ? target : null;
-  const approved = [...mine.values()].some((emoji) => APPROVALS.has(emoji));
-  useEffect(() => {
-    if (approved) retireTip();
-    else if (tip) noteTipShown(tip);
-  }, [approved, tip]);
-
   const drawn = rows.map((item, i) => {
     // A time label opens the chat and follows every pause, as a messenger's.
     const at = itemTime(item);
@@ -127,7 +114,6 @@ export default function BotTranscript({
         // after the reader's message keeps the full gap.
         tight={!time && item.kind === "assistant" && rows[i - 1]?.kind === "assistant"}
         isNew={"event" in item && item.event.id === newFrom}
-        tip={tip !== null && "event" in item && item.event.id === tip}
         bots={bots}
         taskOf={taskOf}
         onOpenSession={onOpenSession}
@@ -196,8 +182,6 @@ type ChatRowProps = {
   tight: boolean;
   /// Unread replies begin here.
   isNew: boolean;
-  /// Draws the "React 👍 to approve" tip under it.
-  tip: boolean;
   bots: Bot[];
   taskOf: TaskOf | undefined;
   onOpenSession: (sessionId: string, alone?: boolean) => void;
@@ -214,7 +198,6 @@ function sameRow(a: ChatRowProps, b: ChatRowProps): boolean {
     a.time === b.time &&
     a.tight === b.tight &&
     a.isNew === b.isNew &&
-    a.tip === b.tip &&
     a.bots === b.bots &&
     a.taskOf === b.taskOf &&
     a.onOpenSession === b.onOpenSession &&
@@ -238,7 +221,7 @@ function sameItem(x: BotRow, y: BotRow): boolean {
 }
 
 /// One row of the chat, with the time label and NEW divider above it.
-const ChatRow = memo(function ChatRow({ item, time, tight, isNew, tip, bots, taskOf, onOpenSession, onOpenBot }: ChatRowProps) {
+const ChatRow = memo(function ChatRow({ item, time, tight, isNew, bots, taskOf, onOpenSession, onOpenBot }: ChatRowProps) {
   return (
     <>
       {isNew && <NewDivider />}
@@ -291,14 +274,11 @@ const ChatRow = memo(function ChatRow({ item, time, tight, isNew, tip, bots, tas
           onOpenBot={onOpenBot}
         />
       ) : item.kind === "assistant" && item.event.payload.type === "assistant_text" ? (
-        <>
-          <Reactable event={item.event} className={tight ? "-mt-2.5" : undefined}>
-            <BotBubble className="max-w-full">
-              <AssistantMessage text={item.event.payload.text} />
-            </BotBubble>
-          </Reactable>
-          {tip && <ApproveTipLine />}
-        </>
+        <Reactable event={item.event} className={tight ? "-mt-2.5" : undefined}>
+          <BotBubble className="max-w-full">
+            <AssistantMessage text={item.event.payload.text} />
+          </BotBubble>
+        </Reactable>
       ) : (
         <EventRow event={item.event} resultByCallId={NO_RESULTS} onOpenSession={onOpenSession} onOpenBot={onOpenBot} />
       )}
@@ -405,19 +385,6 @@ function TalkLine({
           )
         ))}
     </>
-  );
-}
-
-/// How to approve a task's work without a word, under the bot's reply about
-/// it: 4px under the bubble, the label in line with its text.
-function ApproveTipLine() {
-  return (
-    <div className="-mt-3 flex h-6 items-center gap-1 self-start pl-3 text-[12px] text-muted-foreground">
-      <span>React 👍 to approve</span>
-      <Button variant="ghost" size="icon-xs" aria-label="Dismiss tip" className="text-muted-foreground" onClick={retireTip}>
-        <X />
-      </Button>
-    </div>
   );
 }
 

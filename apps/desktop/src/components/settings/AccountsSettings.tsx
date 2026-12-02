@@ -39,6 +39,7 @@ import { useCopied } from "@/hooks/useCopied";
 import { setAgentEnabled, useEnabledAgents } from "@/hooks/useEnabledAgents";
 import { setAutoUpdateAgents, useAgentUpdates } from "@/hooks/useAgentUpdates";
 import SettingRow from "@/components/settings/SettingRow";
+import BotAutoMerge from "@/components/settings/BotAutoMerge";
 import { IconTile, Note, Notes, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Switch } from "@/components/ui/switch";
 import { onFocusChange } from "@/lib/focus";
@@ -738,6 +739,8 @@ export default function AccountsSettings({
           </SettingRow>
         </SettingsCard>
       )}
+
+      {!signingIn && !only && <BotAutoMerge />}
 
       {error && <p className="px-1 text-ui text-destructive">{error}</p>}
 
