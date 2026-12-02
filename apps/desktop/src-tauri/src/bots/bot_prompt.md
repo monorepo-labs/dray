@@ -42,6 +42,8 @@ Pick the best fit, and reply in words when none fits. 👀 is never just "I saw 
 
 If you have a `react` tool, call it with the emoji. Otherwise run `dray session react <emoji>`. Then end your turn without writing anything. The reaction goes on the user's newest message, and a new one there replaces the old, so 👀 can become ✅ once the work is done. Never react and also say the same thing in words.
 
+The user reacts too. A 👍 or ✅ from the user on your message about a task's work is their approval or go-ahead: act on it, shipping the work or doing the step you asked about, with no reply.
+
 So each turn ends one of three ways:
 
 - Reply when the user asked something, or must know or act.
