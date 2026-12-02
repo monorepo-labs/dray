@@ -10,7 +10,7 @@ import SettingsHeaderAction from "@/components/settings/headerAction";
 import { KindIcon, LaptopIcon, QrIcon, RemoteIcon, ShareIcon, TailnetIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, Note, Notes, SettingsCard, SettingsSection, ToggleChip } from "@/components/settings/SettingsCard";
 import ServerSetupDialog from "@/components/settings/ServerSetupDialog";
-import TailscaleSetup from "@/components/settings/TailscaleSetup";
+import TailscaleSetup, { TailscaleGuide } from "@/components/settings/TailscaleSetup";
 import { SpaceNameField } from "@/components/settings/SpacesSettings";
 import { Button } from "@/components/ui/button";
 import {
@@ -455,10 +455,10 @@ function OrgItems({ menu }: { menu: OrgMenu }) {
 }
 
 type Way = "relay" | "tailscale";
-const WAYS = [
-  { value: "relay", label: "Dray relay" },
-  { value: "tailscale", label: "Tailscale" },
-] as const;
+const WAYS: { value: Way; label: string; Icon: typeof RemoteIcon }[] = [
+  { value: "relay", label: "Dray relay", Icon: RemoteIcon },
+  { value: "tailscale", label: "Tailscale", Icon: TailnetIcon },
+];
 
 /// Remote, Share servers once Remote is on, and the QR that connects a
 /// device: the same three controls on This Mac and on every server that
@@ -480,7 +480,7 @@ function RemoteControls({
   const [asking, setAsking] = useState(false);
   // Turning on is held in the row until the way in is picked: a relay
   // address made first is already public by the time Tailscale is chosen.
-  const [picking, setPicking] = useState<Way | null>(null);
+  const [picking, setPicking] = useState(false);
   if (!connected || !remote) return null;
   const way: Way = remote.tailscale ? "tailscale" : "relay";
   // Reached through its own relay, turning Remote off withdraws the only route
@@ -500,20 +500,30 @@ function RemoteControls({
         <span className="text-xs text-muted-foreground">This drops Dray's connection to it.</span>
       </CancelOrConfirm>
     );
+  // Each way is its own choice, and picking one is what turns Remote on.
   if (picking)
     return (
-      <CancelOrConfirm
-        verb="Turn on"
-        destructive={false}
-        autoFocus
-        onCancel={() => setPicking(null)}
-        onConfirm={() => {
-          setPicking(null);
-          setRemote(true, picking === "tailscale");
-        }}
-      >
-        <Segmented label="Reach it through" value={picking} options={WAYS} onPick={setPicking} />
-      </CancelOrConfirm>
+      <>
+        <Button autoFocus variant="ghost" size="sm" onClick={() => setPicking(false)}>
+          Cancel
+        </Button>
+        {WAYS.map(({ value, label, Icon }) => (
+          <Button
+            key={value}
+            variant="outline"
+            size="sm"
+            className="pl-2"
+            onClick={() => {
+              setPicking(false);
+              setRemote(true, value === "tailscale");
+            }}
+          >
+            <Icon />
+            {label}
+          </Button>
+        ))}
+        <TailscaleGuide />
+      </>
     );
   return (
     <>
@@ -530,8 +540,8 @@ function RemoteControls({
         on={remote.on}
         icon={remote.on && way === "tailscale" ? <TailnetIcon /> : <RemoteIcon />}
         label="Remote"
-        tip={remote.on ? WAYS.find((w) => w.value === way)!.label : undefined}
-        onPress={() => (!remote.on ? setPicking(way) : cutsOff ? setAsking(true) : setRemote(false))}
+        tip={remote.on ? WAYS.find((w) => w.value === way)?.label : undefined}
+        onPress={() => (!remote.on ? setPicking(true) : cutsOff ? setAsking(true) : setRemote(false))}
       />
       {remote.on && remote.address && <ConnectDevice server={server} address={remote.address} />}
     </>
