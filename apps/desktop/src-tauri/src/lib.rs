@@ -1359,7 +1359,7 @@ pub fn run() {
                 // It skips the rest of Tauri's own exit arm too, which is where
                 // `AppHandle::restart` relaunches from — so `restart` here is a
                 // quit that never comes back. That was DRA-160; the updater
-                // launches the new bundle itself before asking to exit.
+                // sets up its own relaunch before asking to exit.
                 unsafe { libc::_exit(0) }
             }
         });
