@@ -112,6 +112,10 @@ fn command(bin: &Path, root: bool) -> Command {
     } else {
         Command::new(bin)
     };
+    // The Mac app's binary is the CLI only when a shell (`SHLVL`) or this
+    // starts it; under launchd it tries to open a second GUI, prints "The
+    // Tailscale GUI failed to start" and exits 0. Other platforms ignore it.
+    cmd.env("TAILSCALE_BE_CLI", "1");
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     cmd
 }
@@ -457,6 +461,18 @@ mod tests {
             Err(TailscaleNeed::SignIn { fix: false, url: Some("https://login.tailscale.com/a/abc".into()) })
         );
         assert_eq!(need_of(&status(r#"{"BackendState":"Stopped"}"#), true), Err(TailscaleNeed::Start { fix: true }));
+    }
+
+    #[test]
+    fn runs_the_mac_app_as_its_cli() {
+        let cmd = command(Path::new("/Applications/Tailscale.app/Contents/MacOS/Tailscale"), false);
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        assert!(envs.contains(&("TAILSCALE_BE_CLI".as_ref(), Some("1".as_ref()))));
+        // What the app printed, exit 0, run from launchd without it (1.104.7).
+        assert!(parse_status("The Tailscale GUI failed to start: The operation couldn’t be completed. (Tailscale.CLIError error 3.)").is_none());
+        // And with it, on the same Mac, names changed.
+        let real = r#"{"Version":"1.104.7-tfb3b9b296-g0651cc45e","BackendState":"Running","AuthURL":"","Self":{"DNSName":"mac.tail1a2b.ts.net."},"CertDomains":["mac.tail1a2b.ts.net"]}"#;
+        assert_eq!(need_of(&status(real), true), Ok("mac.tail1a2b.ts.net".into()));
     }
 
     #[test]
