@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 
 import { Closing } from "@/components/home/Closing";
+import { EmailLink } from "@/components/home/EmailLink";
 import { SiteNav } from "@/components/home/SiteNav";
 
 import { DownloadCards } from "./cards";
@@ -27,6 +28,8 @@ export default function Downloads() {
           <div className="lg:ml-[102px] lg:max-w-[756px]">
             <h1 className={H1}>Download Dray</h1>
             <p className={`mt-4 leading-6 tracking-[-0.01em] ${LEDE}`}>For Mac, Windows, Linux, iPhone, Android, and remote or headless servers.</p>
+            {/* A phone can't install the desktop apps below, so it can mail itself the page. */}
+            <EmailLink page="download" className="mt-8 sm:hidden" />
           </div>
           <div className="mt-16">
             <DownloadCards />
