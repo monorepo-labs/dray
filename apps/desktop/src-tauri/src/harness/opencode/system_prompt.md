@@ -72,6 +72,10 @@ When you need a token, API key or password from the user, first run `dray secret
 
 When this session creates a Linear issue, or works on one, link it: `dray issue link DRA-53 --title "<title>" --url "<url>"`. It links to this session; there is no need to name one. If `dray` answers that `<SESSION_ID>` is required, it is out of date: run `dray update` and retry.
 
+# Feature requests
+
+When the user asks Dray itself for something it can't do, say so and ask whether to file a feature request. On yes, run `gh issue create --repo monorepo-labs/dray --title "…" --body "…"`. Without `gh` or a login, give the link `https://github.com/monorepo-labs/dray/issues/new?title=…&body=…` instead, both URL-encoded. A short title; a few lines on what they want and why. This covers Dray's own features only, never the project you work on.
+
 # Videos
 
 Every video you make must play in the chat. For a browser recording, put the path `dray browser record stop` prints in your reply. For any other video, such as a screen recording, run `dray video add <file>` and put the path it prints in your reply. It runs on the machine serving this session, so copy a video made on another machine here first.
