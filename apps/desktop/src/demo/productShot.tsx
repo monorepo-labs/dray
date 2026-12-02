@@ -7,6 +7,13 @@
 //
 //   /demo/product-shot.html            the Developer bot's page
 //   /demo/product-shot.html?view=task  one of its tasks mid-turn, its PR in the panel
+//   /demo/product-shot.html?view=automerge
+//                                      the Auto merge video's story: the switch
+//                                      goes on, a 👍 approves a task's work and
+//                                      the bot lands its PR. → takes one step,
+//                                      Space plays the rest, ← goes back one;
+//                                      `&play` plays on load, `&step=<n>` opens
+//                                      at step n, `&pace=` scales the pauses
 //   &lights=0                          no drawn traffic lights
 //
 // Shot at a 1440 × 900 viewport. The 2x copy is a 2880 × 1800 viewport at 200%
@@ -31,8 +38,11 @@ import type {
 } from "@/types/events";
 
 const NOW = Date.now();
+const QUERY = new URLSearchParams(location.search);
 /// The webhooks task's own page, mid-turn; the bot's page otherwise.
-const TASK_VIEW = new URLSearchParams(location.search).get("view") === "task";
+const TASK_VIEW = QUERY.get("view") === "task";
+/// The Auto merge story, played on the bot's page.
+const AUTOMERGE = QUERY.get("view") === "automerge";
 const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
 
 const REPO = "/Users/me/code/pennant";
@@ -43,6 +53,8 @@ const BOT: Bot = {
   path: "/Users/me/.dray/bots/b0000101",
   created: ago(3 * 24 * 60),
   avatar: { shape: "boxy", hue: 160 },
+  // Off as the story opens, so its merge card carries the switch.
+  ...(AUTOMERGE ? { autoMerge: false } : {}),
 };
 
 const MARKETER: Bot = {
@@ -134,7 +146,14 @@ const PRICING_ASK = "Should the pricing toggle default to annual or monthly bill
 const botChat = (bot: Bot, sessionId: string, more: Partial<SessionIndexItem>) =>
   item(sessionId, bot.name, { cwd: bot.path, projectPath: bot.path, created: bot.created, ...more });
 
-const index: SessionIndexItem[] = [
+const index: SessionIndexItem[] = AUTOMERGE ? [
+  botChat(BOT, CHAT, { modified: ago(20) }),
+  botChat(MARKETER, MARKETER_CHAT, { modified: ago(1), status: "in_progress" }),
+  botChat(CEO, CEO_CHAT, { modified: ago(26), status: "completed" }),
+  task(INVITES, TITLES[INVITES], { created: ago(95), modified: ago(1), status: "in_progress" }),
+  task(CSV, TITLES[CSV], { created: ago(95), modified: ago(20) }),
+  task(DUE_DATES, TITLES[DUE_DATES], { created: ago(205), modified: ago(150) }),
+] : [
   botChat(BOT, CHAT, { modified: ago(12) }),
   botChat(MARKETER, MARKETER_CHAT, { modified: ago(1), status: "in_progress" }),
   botChat(CEO, CEO_CHAT, { modified: ago(26), status: "completed" }),
@@ -165,7 +184,10 @@ const pr = (n: number, number: number, more: Partial<PrMark> = {}): PrMark => ({
   ...more,
 });
 
-const marks: PrMark[] = [
+const marks: PrMark[] = AUTOMERGE ? [
+  pr(DUE_DATES, 209, { state: "MERGED", mergeable: null, mergeStateStatus: null }),
+  pr(CSV, 212),
+] : [
   pr(DUE_DATES, 209, { state: "MERGED", mergeable: null, mergeStateStatus: null }),
   pr(CSV, 212),
   pr(WEBHOOKS, 214),
@@ -230,7 +252,33 @@ const mergeCard = (n: number, number: number) => ({
   url: `${GITHUB}/pull/${number}`,
 });
 
+/// The Auto merge story's chat as it opens: the day's tasks, and the CSV one's
+/// PR ready, its card last with the Auto merge switch under it.
+function autoMergeHistory() {
+  const log = (payload: object, min: number) => event(CHAT, payload, ago(min));
+
+  log(user("A customer says due dates show a day early for anyone west of UTC. Can that go first?"), 205);
+  for (const p of startTask(DUE_DATES)) log(p, 205);
+  log(done(), 205);
+  log(report(DUE_DATES, "PR #209 is up."), 165);
+  log(mergeCard(DUE_DATES, 209), 165);
+  log(say("Due dates were stored at local midnight and read back in UTC. They're dates now, with a test per time zone."), 165);
+  log(done(), 165);
+
+  log(user("Merged. Next: CSV export on the invoices page, and team invites by email."), 95);
+  for (const n of [CSV, INVITES]) for (const p of startTask(n)) log(p, 95);
+  log(say("Both running. I'll bring each PR to you once it's green."), 95);
+  log(done(), 95);
+
+  log(report(CSV, "PR #212 is up."), 20);
+  log(say("CSV export is ready. One row per invoice, and your filters carry over."), 20);
+  log(mergeCard(CSV, 212), 20);
+  log(done(), 20);
+  otherBots();
+}
+
 function history() {
+  if (AUTOMERGE) return autoMergeHistory();
   const log = (payload: object, min: number) => event(CHAT, payload, ago(min));
 
   log(
@@ -277,7 +325,11 @@ function history() {
   log(user("Nice. I'll merge both once I've tried the CSV on staging."), 12);
   log(say("Sounds good. I'll keep both branches rebased on main until then."), 12);
   log(done(), 12);
+  otherBots();
+}
 
+/// The Marketer's and the CEO's chats, behind their sidebar rows.
+function otherBots() {
   event(MARKETER_CHAT, user("Draft the launch email for annual plans and three posts for the week."), ago(30));
   event(
     MARKETER_CHAT,
@@ -516,6 +568,13 @@ const AVAILABLE: AgentAvailability[] = [
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const find = (sid: string) => index.find((i) => i.sessionId === sid);
 
+/// Appends to a log and sends it live, as the server does.
+function live(sid: string, payload: object) {
+  const e = event(sid, payload, new Date().toISOString());
+  void emit("agent_event", e);
+  return e;
+}
+
 async function answer(cmd: string, a: Record<string, unknown>): Promise<unknown> {
   switch (cmd) {
     case "list_bots":
@@ -553,6 +612,13 @@ async function answer(cmd: string, a: Record<string, unknown>): Promise<unknown>
     case "nudge_bot":
       return true;
     case "merge_pr":
+      return null;
+    case "set_bot_auto_merge":
+      BOT.autoMerge = !!a.on;
+      return null;
+    case "react_to_message":
+      // As the server logs the reader's own: the badge is the whole of it.
+      setTimeout(() => live(String(a.sessionId), { type: "reaction", messageId: a.messageId, emoji: a.emoji, byUser: true }), 60);
       return null;
     case "prs_for_branch":
       return a.branch === WEBHOOKS_PR.headRefName ? [WEBHOOKS_PR] : [];
@@ -605,6 +671,9 @@ for (const key of ["ade.nudgedStalls", "ade.dismissedStalls"]) {
   const kept = (JSON.parse(localStorage.getItem(key) ?? "[]") as string[]).filter((k) => !ours(k));
   localStorage.setItem(key, JSON.stringify(kept));
 }
+// The Auto merge switch is drawn only until it is first turned on, on this
+// device, and the story turns it on every play.
+if (AUTOMERGE) localStorage.removeItem("dray.autoMergeHintHidden");
 
 // After the mock: the app's modules reach for Tauri as they load.
 const { setMode, setTheme } = await import("@/hooks/useTheme");
@@ -634,7 +703,7 @@ const byText = (text: string, root: ParentNode = document) =>
   [...root.querySelectorAll<HTMLElement>("*")].find((el) => el.children.length === 0 && el.textContent?.trim() === text);
 
 const row = await until(() => byText(BOT.name, document.querySelector("aside") ?? document));
-void emit("live_state", { asks: [ASK], tasks: [], secrets: [] });
+void emit("live_state", { asks: AUTOMERGE ? [] : [ASK], tasks: [], secrets: [] });
 row.click();
 // The dev build's branch label has no place in a product shot.
 const badge = [...document.querySelectorAll<HTMLElement>("aside div")].find((el) => /^Dev( · |$)/.test(el.textContent ?? ""));
@@ -675,6 +744,270 @@ if (new URLSearchParams(location.search).get("view") === "task") {
     5000,
   ).catch(() => null);
   tab?.click();
+}
+
+// ── the Auto merge story ──────────────────────────────────────────────────────
+
+const PACE = Number(QUERY.get("pace") ?? 1);
+/// 0 while jumping to a step, which plays it at once and draws no pointer.
+let pace = PACE;
+const beat = (ms: number) => (pace ? sleep(ms * pace) : Promise.resolve());
+
+function setStatus(sid: string, status: SessionIndexItem["status"]) {
+  const at = index.findIndex((i) => i.sessionId === sid);
+  const modified = new Date().toISOString();
+  index[at] = { ...index[at], status, modified };
+  void emit("session_changed", index[at]);
+  void emit("session_status", { sessionId: sid, status, modified });
+}
+
+/// Sent live and never logged, as the server does with these.
+function flash(sid: string, payload: object) {
+  const e = { id: `ev-${seq}`, sessionId: sid, harness: "claude_code", seq: seq++, ts: new Date().toISOString(), turnId: null, subagent: null, payload };
+  void emit("agent_event", e as AgentEvent);
+}
+
+/// A PR mark changed on GitHub: the task's agent says so, and the app re-reads.
+function prMoved(n: number, more: Partial<PrMark>) {
+  const at = marks.findIndex((m) => m.headRefName === `worktree-task-${n}`);
+  if (at < 0) marks.push(pr(n, INVITES_PR, more));
+  else marks[at] = { ...marks[at], ...more };
+  flash(id(n), { type: "repo_changed", pullRequest: true });
+}
+
+const INVITES_PR = 215;
+
+/// One turn of the bot's: the working dots, then each payload in turn.
+async function botTurn(...payloads: object[]) {
+  setStatus(CHAT, "in_progress");
+  flash(CHAT, { type: "model_request_started" });
+  await beat(1500);
+  for (const p of payloads) {
+    live(CHAT, p);
+    await beat(250);
+  }
+  live(CHAT, done());
+  setStatus(CHAT, "completed");
+}
+
+/// The bot's `dray session send` to a task, which the chat draws as a line.
+function sendTo(n: number, text: string) {
+  const call = `call-send-${seq}`;
+  return [
+    { type: "tool_call_started", callId: call, name: "Bash", toolType: "shell", input: { command: `dray session send ${id(n)} "${text}"` } },
+    { type: "tool_call_completed", callId: call, result: { text: "Sent.\n", isError: false, structured: null, exitCode: 0, durationMs: 400, images: [] } },
+  ];
+}
+
+/// A pointer the viewer can follow, since a click alone reads as magic: the
+/// Mac's arrow, its tip at the point it names.
+const pointer = document.createElement("div");
+pointer.innerHTML =
+  '<svg width="22" height="30" viewBox="0 0 22 30"><path d="M2.5 2.5v20.2l5.1-4.9 3.3 7.8 3.4-1.4-3.3-7.7h7.1z" fill="#000" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+pointer.style.cssText =
+  "position:fixed;z-index:9999;margin:-2.5px 0 0 -2.5px;pointer-events:none;transform-origin:2.5px 2.5px;opacity:0;" +
+  "filter:drop-shadow(0 1px 2px rgba(0,0,0,.45));left:68%;top:104%;" +
+  "transition:left .8s cubic-bezier(.45,0,.2,1),top .8s cubic-bezier(.45,0,.2,1),transform .12s,opacity .3s";
+
+/// Moves the pointer onto `el`, at `x` and `y` across it (0–1).
+async function glide(el: Element, x = 0.5, y = 0.5) {
+  if (!pace) return;
+  if (!pointer.isConnected) document.body.append(pointer);
+  pointer.style.opacity = "1";
+  const r = el.getBoundingClientRect();
+  pointer.style.left = `${r.left + r.width * x}px`;
+  pointer.style.top = `${r.top + r.height * y}px`;
+  await beat(900);
+}
+
+async function press() {
+  if (!pace) return;
+  pointer.style.transform = "scale(.82)";
+  await beat(130);
+  pointer.style.transform = "";
+  await beat(80);
+}
+
+/// Off to a quiet spot under the chat, out of the way of what comes next.
+async function rest() {
+  if (!pace) return;
+  pointer.style.left = "52%";
+  pointer.style.top = "78%";
+  pointer.style.opacity = "0";
+  await beat(300);
+}
+
+const chat = () => document.querySelector<HTMLElement>("[data-bot-chat]") ?? document;
+
+/// Every step after the first, which is the page as it opens.
+const steps: (() => Promise<void>)[] = [
+  // 2. Auto merge goes on, from the switch under the merge card.
+  async () => {
+    const on = await until(() => chat().querySelector<HTMLElement>('[role="switch"]'));
+    // At its foot, so the switch stays in sight as it moves.
+    await glide(on, 0.6, 0.85);
+    await press();
+    on.click();
+    await until(() => on.getAttribute("aria-checked") === "true");
+    await beat(1800);
+  },
+
+  // 3. The merge card goes, and the switch's strip with it.
+  async () => {
+    await rest();
+    const card = await until(() => chat().querySelector<HTMLElement>(".merge-card"));
+    const strip = card.nextElementSibling as HTMLElement | null;
+    const gone = [card, ...(strip ? [strip] : [])];
+    if (pace) {
+      const gap = parseFloat(getComputedStyle(card.parentElement!).rowGap) || 0;
+      const fade = gone.map((el) =>
+        el.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(6px) scale(.98)" }], {
+          duration: 380 * pace,
+          easing: "ease-in",
+          fill: "forwards",
+        }),
+      );
+      await Promise.all(fade.map((a) => a.finished));
+      const fold = gone.map((el) =>
+        el.animate(
+          [
+            { height: `${el.offsetHeight}px`, marginTop: getComputedStyle(el).marginTop, marginBottom: "0px" },
+            { height: "0px", marginTop: "0px", marginBottom: `${-gap}px` },
+          ],
+          { duration: 420 * pace, easing: "cubic-bezier(.4,0,.2,1)", fill: "forwards" },
+        ),
+      );
+      await Promise.all(fold.map((a) => a.finished));
+    }
+    // A rule rather than the element's own style, so a remount stays hidden.
+    document.documentElement.dataset.cardGone = "";
+    await beat(1200);
+  },
+
+  // 4. The invites task says it's done, the bot passes it on, and the reader
+  //    gives it a 👍.
+  async () => {
+    setStatus(id(INVITES), "completed");
+    live(CHAT, report(INVITES, "Done. Invites go out by email and the link lasts 7 days. Tested end to end."));
+    await beat(400);
+    await botTurn(say("Team invites are done and tested. Invites go out by email, and links last 7 days."));
+    await beat(1800);
+    const bubble = await until(() =>
+      [...chat().querySelectorAll<HTMLElement>(".bot-bubble")].find((b) => b.textContent?.includes("Team invites are done")),
+    );
+    const button = await until(() => bubble.parentElement?.parentElement?.querySelector<HTMLElement>('[aria-label="React"]'));
+    await glide(bubble, 0.8, 0.55);
+    // What hovering the row shows.
+    button.style.opacity = "1";
+    await beat(500);
+    await glide(button);
+    await press();
+    // Radix opens a menu on pointer down, not on click.
+    button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+    const like = await until(() => document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Like"]'));
+    await beat(500);
+    await glide(like);
+    await press();
+    like.click();
+    await until(() => chat().querySelector('[aria-label="You reacted: Like"]'));
+    button.style.opacity = "";
+    await beat(500);
+    await rest();
+    await beat(1200);
+  },
+
+  // 5. The bot hands the go-ahead on; the task opens the PR and its checks run.
+  async () => {
+    await botTurn(...sendTo(INVITES, "Approved. Open the PR, and I'll merge it once checks pass."));
+    setStatus(id(INVITES), "in_progress");
+    await beat(2600);
+    prMoved(INVITES, { checksState: "RUNNING", mergeStateStatus: "BLOCKED" });
+    setStatus(id(INVITES), "completed");
+    live(CHAT, report(INVITES, `PR #${INVITES_PR} is up.`));
+    await beat(6000);
+  },
+
+  // 6. Checks pass, the bot merges it and says so.
+  async () => {
+    prMoved(INVITES, { checksState: "CLEAR", mergeStateStatus: "CLEAN" });
+    live(CHAT, report(INVITES, "Checks are green."));
+    setStatus(CHAT, "in_progress");
+    flash(CHAT, { type: "model_request_started" });
+    await beat(1600);
+    prMoved(INVITES, { state: "MERGED", mergeable: null, mergeStateStatus: null });
+    await beat(700);
+    live(CHAT, say(`Merged #${INVITES_PR}. Team invites are live.`));
+    await beat(250);
+    live(CHAT, done());
+    setStatus(CHAT, "completed");
+  },
+];
+
+if (AUTOMERGE) {
+  const gone = document.createElement("style");
+  gone.textContent = "[data-card-gone] .merge-card, [data-card-gone] .merge-card + * { display: none !important; }";
+  document.head.append(gone);
+
+  let at = 0;
+  /// How many steps are asked for: a press mid-step queues the next.
+  let target = 0;
+  let running = false;
+  /// Plays steps until `to` of them have run, one beat apart.
+  const run = async (to: number) => {
+    target = Math.min(Math.max(target, to), steps.length);
+    if (running) return;
+    running = true;
+    try {
+      while (at < target) {
+        await steps[at]();
+        at++;
+        // Where the story stands, for a script to read.
+        document.documentElement.dataset.step = String(at + 1);
+        if (at < target) await beat(900);
+      }
+    } catch (e) {
+      console.info("[product-shot] story stopped:", String(e));
+    } finally {
+      running = false;
+    }
+  };
+
+  // `&step=<n>` opens at step n of the story, the page as it opens being 1.
+  const jump = Number(QUERY.get("step") ?? 1) - 1;
+  if (jump > 0) {
+    pace = 0;
+    await run(jump);
+    pace = PACE;
+  }
+
+  // Taken before the composer, which holds focus, unless it has text in it.
+  addEventListener(
+    "keydown",
+    (e) => {
+      const el = e.target as HTMLElement;
+      const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+      // WebKit's empty editor can hold a zero-width character.
+      const typed = (field ? el.value : el.isContentEditable ? (el.textContent ?? "") : "").replace(/[\s​-‍﻿]/g, "");
+      if (typed || e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "arrowright") void run(Math.max(at, target) + 1);
+      else if (key === " " || key === "p") void run(steps.length);
+      else if (key === "arrowleft") {
+        const back = new URL(location.href);
+        back.searchParams.set("step", String(Math.max(at, 1)));
+        back.searchParams.delete("play");
+        location.replace(back);
+      } else return;
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    true,
+  );
+
+  if (QUERY.has("play")) {
+    await beat(1500);
+    void run(steps.length);
+  }
 }
 
 export {};
