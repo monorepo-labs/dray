@@ -104,10 +104,13 @@ function useServerValue<T>(server: ServerId, enabled: boolean, cmd: string, even
 /// as `null` and draws no Remote chip.
 export function useRemoteAccess(server: ServerId, connected: boolean) {
   const [remote, setRemote] = useServerValue<RemoteAccess>(server, connected, "get_remote_access", "remote_access_changed");
-  const set = (on: boolean) => {
+  /// `tailscale` picks the way in along with the switch; absent keeps it.
+  const set = (on: boolean, tailscale?: boolean) => {
     if (!remote) return;
-    setRemote({ on, address: on ? remote.address : null, error: null });
-    void invoke<RemoteAccess>("set_remote_access", { on }, server)
+    const way = tailscale ?? remote.tailscale ?? false;
+    const keeps = on && way === (remote.tailscale ?? false);
+    setRemote({ on, tailscale: way, address: keeps ? remote.address : null, error: null, need: null });
+    void invoke<RemoteAccess>("set_remote_access", { on, tailscale }, server)
       .then(setRemote)
       .catch((e) => setRemote({ ...remote, error: String(e) }));
   };

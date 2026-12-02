@@ -2128,7 +2128,8 @@ macro_rules! table {
 async fn dispatch_remote_access(cmd: &str, args: Value, sink: Sink) -> Answer {
     table! { cmd, args;
         get_remote_access() => ok(crate::remote_access::get_remote_access());
-        set_remote_access(on: bool) => crate::remote_access::set_remote_access(sink, on).await;
+        set_remote_access(on: bool, tailscale: Option<bool>) => crate::remote_access::set_remote_access(sink, on, tailscale).await;
+        remote_access_fix() => crate::remote_access::remote_access_fix().await;
         remote_access_token() => crate::remote_access::remote_access_token().await;
         remote_access_qr() => crate::remote_access::remote_access_qr().await;
     }
@@ -2149,7 +2150,10 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
     if !dray_proto::REMOTE_MCP && cmd.starts_with("mcp_") {
         return Err(Json::text(format!("unknown command {cmd}")));
     }
-    if matches!(cmd, "get_remote_access" | "set_remote_access" | "remote_access_token" | "remote_access_qr") {
+    if matches!(
+        cmd,
+        "get_remote_access" | "set_remote_access" | "remote_access_token" | "remote_access_qr" | "remote_access_fix"
+    ) {
         return dispatch_remote_access(cmd, args, sink).await;
     }
     #[cfg(feature = "desktop")]

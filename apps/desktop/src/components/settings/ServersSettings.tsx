@@ -7,9 +7,10 @@ import Segmented from "@/components/Segmented";
 import CommandChip from "@/components/settings/CommandChip";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import SettingsHeaderAction from "@/components/settings/headerAction";
-import { KindIcon, LaptopIcon, QrIcon, RemoteIcon, ShareIcon } from "@/components/settings/ServerIcons";
+import { KindIcon, LaptopIcon, QrIcon, RemoteIcon, ShareIcon, TailnetIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, Note, Notes, SettingsCard, SettingsSection, ToggleChip } from "@/components/settings/SettingsCard";
 import ServerSetupDialog from "@/components/settings/ServerSetupDialog";
+import TailscaleSetup, { TailscaleChoice, TailscaleGuideNote } from "@/components/settings/TailscaleSetup";
 import { SpaceNameField } from "@/components/settings/SpacesSettings";
 import { Button } from "@/components/ui/button";
 import {
@@ -50,6 +51,7 @@ import type {
   LinkedOrg,
   LinkState,
   Pairing,
+  RemoteAccess,
   ServerInfo,
   Stage,
 } from "@/types/events";
@@ -360,6 +362,9 @@ function PageNotes() {
       <Note icon={<ShareIcon />}>Shared servers go down when the server sharing them is off</Note>
       <Note icon={<Lock />}>End-to-end encrypted</Note>
       <Note icon={<Sparkle />}>You can also ask your bot to add servers</Note>
+      <Note icon={<TailnetIcon />}>
+        <TailscaleGuideNote />
+      </Note>
     </Notes>
   );
 }
@@ -453,6 +458,13 @@ function OrgItems({ menu }: { menu: OrgMenu }) {
   );
 }
 
+type Way = "relay" | "tailscale";
+// Tailscale first, the order Yogesh picked for the row.
+const WAYS: { value: Way; label: string; Icon: typeof RemoteIcon }[] = [
+  { value: "tailscale", label: "Tailscale", Icon: TailnetIcon },
+  { value: "relay", label: "Dray relay", Icon: RemoteIcon },
+];
+
 /// Remote, Share servers once Remote is on, and the QR that connects a
 /// device: the same three controls on This Mac and on every server that
 /// answers Remote access.
@@ -471,7 +483,14 @@ function RemoteControls({
   const [remote, setRemote] = useRemoteAccess(server, connected);
   const [sharing, setSharing] = useSharing(server, connected);
   const [asking, setAsking] = useState(false);
+  // Turning on is held in the row until the way in is picked: a relay
+  // address made first is already public by the time Tailscale is chosen.
+  const [picking, setPicking] = useState(false);
   if (!connected || !remote) return null;
+  const way: Way = remote.tailscale ? "tailscale" : "relay";
+  // A server from before #1712 sends no `tailscale` and drops it from a
+  // switch, so picking Tailscale there would start the public relay instead.
+  const speaksTailscale = (remote as Partial<RemoteAccess>).tailscale !== undefined;
   // Reached through its own relay, turning Remote off withdraws the only route
   // in, and the saved setting keeps it off across restarts: asked first.
   const cutsOff = remote.on && !!reachedAt && !!remote.address && sameHost(reachedAt, remote.address);
@@ -489,6 +508,29 @@ function RemoteControls({
         <span className="text-xs text-muted-foreground">This drops Dray's connection to it.</span>
       </CancelOrConfirm>
     );
+  // Each way is its own choice, and picking one is what turns Remote on.
+  if (picking)
+    return (
+      <>
+        <Button autoFocus variant="ghost" size="sm" onClick={() => setPicking(false)}>
+          Cancel
+        </Button>
+        {WAYS.filter((w) => w.value === "relay" || speaksTailscale).map(({ value, label, Icon }) => {
+          const pick = () => {
+            setPicking(false);
+            setRemote(true, value === "tailscale");
+          };
+          return value === "tailscale" ? (
+            <TailscaleChoice key={value} icon={<Icon />} onPick={pick} />
+          ) : (
+            <Button key={value} variant="outline" size="sm" className="pl-2" onClick={pick}>
+              <Icon />
+              {label}
+            </Button>
+          );
+        })}
+      </>
+    );
   return (
     <>
       {remote.on && sharing !== null && (
@@ -502,9 +544,10 @@ function RemoteControls({
       )}
       <ToggleChip
         on={remote.on}
-        icon={<RemoteIcon />}
+        icon={remote.on && way === "tailscale" ? <TailnetIcon /> : <RemoteIcon />}
         label="Remote"
-        onPress={() => (cutsOff ? setAsking(true) : setRemote(!remote.on))}
+        tip={remote.on ? WAYS.find((w) => w.value === way)?.label : undefined}
+        onPress={() => (!remote.on ? setPicking(true) : cutsOff ? setAsking(true) : setRemote(false))}
       />
       {remote.on && remote.address && <ConnectDevice server={server} address={remote.address} />}
     </>
@@ -518,12 +561,22 @@ function RemoteLine({ server, connected }: { server: ServerId; connected: boolea
   if (!connected || !remote?.on) return null;
   if (remote.error) return <span className="text-destructive">{remote.error}</span>;
   if (remote.address) return null;
+  // What Tailscale still wants is drawn under the row, by `TailnetNeed`.
+  if (remote.tailscale && remote.need) return null;
   return (
     <span className="inline-flex items-center gap-1.5">
       <Spinner className="size-3" />
-      Starting remote access. The first time takes about 30 seconds.
+      {remote.tailscale ? "Starting remote access" : "Starting remote access. The first time takes about 30 seconds."}
     </span>
   );
+}
+
+/// What Tailscale still wants on a server before it can serve there.
+function TailnetNeed({ server, connected }: { server: ServerId; connected: boolean }) {
+  const [remote] = useRemoteAccess(server, connected);
+  if (!connected || !remote?.on || !remote.tailscale || !remote.need) return null;
+  // Keyed by the need, so a press still waiting on the last one leaves no spinner on the next.
+  return <TailscaleSetup key={remote.need.kind} need={remote.need} server={server} />;
 }
 
 /// Copies a server's token, fetched on the press and held nowhere. WebKit
@@ -699,6 +752,7 @@ function ThisMacRow({
         ) : null
       }
     >
+      <TailnetNeed server={LOCAL} connected={connected} />
       {linkError && !link?.pending && <p className="text-xs text-muted-foreground">{linkError}</p>}
       {REMOTE_MCP && !down && <Assistants server={LOCAL} />}
     </Row>
@@ -833,6 +887,7 @@ function RemoteRow({
       }}
     >
       {connected && remote}
+      <TailnetNeed server={server.id} connected={connected} />
       {showsUpdate(server, update) && <UpdateLine server={server} state={update} onChange={onUpdateLine} />}
       {linkError && !link?.pending && <p className="text-xs text-muted-foreground">{linkError}</p>}
       {REMOTE_MCP && connected && <Assistants server={server.id} />}
