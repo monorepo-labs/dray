@@ -29,7 +29,7 @@ export default function Downloads() {
             <h1 className={H1}>Download Dray</h1>
             <p className={`mt-4 leading-6 tracking-[-0.01em] ${LEDE}`}>For Mac, Windows, Linux, iPhone, Android, and remote or headless servers.</p>
             {/* A phone can't install the desktop apps below, so it can mail itself the page. */}
-            <EmailLink page="download" className="mt-8 sm:hidden" />
+            <EmailLink from="downloads"className="mt-8 sm:hidden" />
           </div>
           <div className="mt-16">
             <DownloadCards />

@@ -4,6 +4,8 @@ import { useRef, useState } from "react";
 
 import { DownloadButton, WindowsButton } from "@/components/DownloadButton";
 import { LinuxMenu } from "@/components/LinuxMenu";
+import { EmailLink } from "@/components/home/EmailLink";
+import { StoreButtons } from "@/components/home/PhoneDownloads";
 import { CARD_TITLE, LABEL as LABEL_TYPE, Title } from "@/components/home/Section";
 import { Stripes } from "@/components/home/Stripes";
 import { FEEDBACK, INSTALL_LINE, REPO, SPONSOR } from "@/lib/links";
@@ -36,11 +38,16 @@ export function Closing() {
 
         <div className="mt-12 grid gap-[2px] sm:grid-cols-2 lg:mt-20">
           <Way label="On your devices" title="Download the app.">
-            {/* Stacked full width on a phone, like the hero's. */}
-            <div className="flex flex-wrap items-center gap-3 max-sm:flex-col max-sm:items-stretch">
-              <DownloadButton from="cta" className="inline-flex h-10 items-center gap-2 max-sm:w-full max-sm:justify-center rounded-[6px] bg-white px-4 text-[14px] leading-5 font-medium text-[#0B0B0F] shadow-[inset_0_-1px_0_#4D4C4C,0_1px_2px_#00000040] transition-opacity hover:opacity-90 [&>svg]:-mt-0.5" />
-              <LinuxMenu from="cta" className="inline-flex h-10 cursor-pointer items-center gap-2 max-sm:w-full max-sm:justify-center rounded-[6px] border border-white/30 px-4 text-[14px] leading-5 font-medium text-white transition-colors hover:bg-white/10" />
-              <WindowsButton from="cta" beta="text-white/70" className="inline-flex h-10 items-center gap-2 max-sm:w-full max-sm:justify-center rounded-[6px] border border-white/30 px-4 text-[14px] leading-5 font-medium text-white transition-colors hover:bg-white/10" />
+            {/* A phone can't install the desktop apps: its own store button
+                and the link mailed for later, like the hero's. */}
+            <div className="sm:hidden">
+              <StoreButtons from="cta" />
+              <EmailLink from="cta" onBlue className="mt-3" />
+            </div>
+            <div className="flex flex-wrap items-center gap-3 max-sm:hidden">
+              <DownloadButton from="cta" className="inline-flex h-10 items-center gap-2 rounded-[6px] bg-white px-4 text-[14px] leading-5 font-medium text-[#0B0B0F] shadow-[inset_0_-1px_0_#4D4C4C,0_1px_2px_#00000040] transition-opacity hover:opacity-90 [&>svg]:-mt-0.5" />
+              <LinuxMenu from="cta" className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-[6px] border border-white/30 px-4 text-[14px] leading-5 font-medium text-white transition-colors hover:bg-white/10" />
+              <WindowsButton from="cta" beta="text-white/70" className="inline-flex h-10 items-center gap-2 rounded-[6px] border border-white/30 px-4 text-[14px] leading-5 font-medium text-white transition-colors hover:bg-white/10" />
             </div>
           </Way>
           <Way label="On a server" title="Install the CLI." line="Run tasks on a remote Linux or macOS machine.">

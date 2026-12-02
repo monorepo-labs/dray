@@ -9,7 +9,7 @@ import { OUTLINE } from "./PhoneDownloads";
 
 // The account pages' INPUT, at 16px: iOS Safari zooms into any smaller field on focus.
 const FIELD =
-  "h-10 min-w-0 flex-1 rounded-none border border-white/20 bg-transparent px-3 text-[16px] text-white outline-none placeholder:text-[#5C5C5C] focus:border-white/60 disabled:opacity-60 light:border-black/15 light:text-[#0A0A0A] light:focus:border-black/50";
+  "h-10 min-w-0 grow basis-[160px] rounded-none border border-white/20 bg-transparent px-3 text-[16px] text-white outline-none placeholder:text-white/40 focus:border-white/60 disabled:opacity-60 light:border-black/15 light:text-[#0A0A0A] light:placeholder:text-black/40 light:focus:border-black/50";
 
 type State = "idle" | "sending" | "sent" | "invalid" | "slow" | "failed";
 
@@ -22,8 +22,17 @@ const STATUS: Partial<Record<State, string>> = {
 
 /// A phone visitor's way to the desktop app: their address, and the
 /// `/download` link mailed to it. The address goes to the route and nowhere
-/// else — never to PostHog, never into a URL.
-export function EmailLink({ page, className = "" }: { page: "home" | "download"; className?: string }) {
+/// else — never to PostHog, never into a URL. `from` names its place, as the
+/// download buttons' does; `onBlue` lightens the error for the closing band.
+export function EmailLink({
+  from,
+  onBlue = false,
+  className = "",
+}: {
+  from: "hero" | "cta" | "downloads";
+  onBlue?: boolean;
+  className?: string;
+}) {
   const [email, setEmail] = useState("");
   const [state, setState] = useState<State>("idle");
   const status = useId();
@@ -39,7 +48,7 @@ export function EmailLink({ page, className = "" }: { page: "home" | "download";
       body: JSON.stringify({ email: to }),
     }).catch(() => null);
     if (res?.ok) {
-      posthog.capture("download_link_requested", { page });
+      posthog.capture("download_link_requested", { page: location.pathname, from });
       setEmail("");
       return setState("sent");
     }
@@ -50,7 +59,7 @@ export function EmailLink({ page, className = "" }: { page: "home" | "download";
   return (
     // POST with no named field, so a submit before hydration can't put the address in a URL.
     <form method="post" noValidate onSubmit={submit} className={className}>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <input
           type="email"
           inputMode="email"
@@ -68,14 +77,14 @@ export function EmailLink({ page, className = "" }: { page: "home" | "download";
           }}
           className={FIELD}
         />
-        <button type="submit" disabled={state === "sending"} className={`${OUTLINE} shrink-0 cursor-pointer disabled:opacity-60`}>
+        <button type="submit" disabled={state === "sending"} className={`${OUTLINE} grow justify-center cursor-pointer disabled:opacity-60`}>
           {state === "sending" ? "Sending…" : "Email me the link"}
         </button>
       </div>
       <p
         id={status}
         aria-live="polite"
-        className={`mt-2 text-[13px] leading-5 empty:mt-0 ${state === "sent" ? "text-white/70 light:text-black/60" : "text-[#FF5A4E]"}`}
+        className={`mt-2 text-[13px] leading-5 empty:mt-0 ${state === "sent" ? "text-white/70 light:text-black/60" : onBlue ? "text-[#FFC2BD]" : "text-[#FF5A4E]"}`}
       >
         {message}
       </p>
