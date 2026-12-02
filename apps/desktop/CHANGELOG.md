@@ -34,6 +34,35 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.38.0 · 2026-12-02 · notify
+
+### New
+
+- **Tailscale for Remote access.** Turning Remote on for a server now
+  asks how: Dray relay or Tailscale. On Tailscale the server is reachable
+  only on your tailnet. A setup guide walks you through it, from the
+  Tailscale choice or the foot of Settings → Servers, and the row says
+  what's missing, with a fix where Dray can make one. From a terminal,
+  `dray server tunnel on --via tailscale` or `--via relay`.
+- **Auto merge with 👍.** A 👍 on a bot's message is a yes to what it
+  asked or proposed. Turn on Auto merge for a Claude Code bot, under an
+  open pull request's merge card or in Settings → Agents, and a 👍 lets
+  it merge the task's work itself.
+
+### Improved
+
+- A bot's Library lists only documents, images and videos from `docs/`,
+  leaving out code, fonts and licences.
+- Ask an agent for something Dray can't do, and it offers to file a
+  feature request for it.
+- A bot's message to one of its tasks shows the bot's own avatar.
+
+### Fixed
+
+- After an update, Dray reopens in its pinned Dock icon, not a second one.
+- The main view's top-left corner is round again beside the sidebar rail
+  on a windowed Mac.
+
 ## 0.37.1 · 2026-12-01
 
 ### Improved
