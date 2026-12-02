@@ -34,6 +34,13 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.38.1 · 2026-12-02
+
+### Fixed
+
+- Remote access over Tailscale works with Tailscale's Mac app, which Dray
+  read as not running.
+
 ## 0.38.0 · 2026-12-02 · notify
 
 ### New
