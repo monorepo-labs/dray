@@ -5,13 +5,15 @@ import { type FormEvent, useId, useState } from "react";
 import { readEmail } from "@/lib/email";
 import { posthog } from "@/lib/posthog";
 
-import { OUTLINE } from "./PhoneDownloads";
-
 // The account pages' INPUT, at 16px: iOS Safari zooms into any smaller field on focus.
 const FIELD =
-  "h-10 min-w-0 grow basis-[160px] rounded-none border border-white/20 bg-transparent px-3 text-[16px] text-white outline-none placeholder:text-white/40 focus:border-white/60 disabled:opacity-60 light:border-black/15 light:text-[#0A0A0A] light:placeholder:text-black/40 light:focus:border-black/50";
+  "h-10 w-full rounded-none border border-white/20 bg-transparent px-3 text-[16px] text-white outline-none placeholder:text-white/40 focus:border-white/60 disabled:opacity-60 light:border-black/15 light:text-[#0A0A0A] light:placeholder:text-black/40 light:focus:border-black/50";
 
-type State = "idle" | "sending" | "sent" | "invalid" | "slow" | "failed";
+// The hero's outline button, square to sit under the field.
+const BUTTON =
+  "inline-flex h-10 w-full cursor-pointer items-center justify-center border border-white/20 px-4 text-[14px] leading-5 font-medium text-white transition-colors hover:bg-white/10 disabled:opacity-60 light:border-black/15 light:text-[#0A0A0A] light:hover:bg-black/5";
+
+type State ="idle" | "sending" | "sent" | "invalid" | "slow" | "failed";
 
 const STATUS: Partial<Record<State, string>> = {
   sent: "Sent. Check your inbox.",
@@ -59,7 +61,7 @@ export function EmailLink({
   return (
     // POST with no named field, so a submit before hydration can't put the address in a URL.
     <form method="post" noValidate onSubmit={submit} className={className}>
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-col gap-3">
         <input
           type="email"
           inputMode="email"
@@ -77,7 +79,7 @@ export function EmailLink({
           }}
           className={FIELD}
         />
-        <button type="submit" disabled={state === "sending"} className={`${OUTLINE} grow justify-center cursor-pointer disabled:opacity-60`}>
+        <button type="submit" disabled={state === "sending"} className={BUTTON}>
           {state === "sending" ? "Sending…" : "Email me the link"}
         </button>
       </div>
