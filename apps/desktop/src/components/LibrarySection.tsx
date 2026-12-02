@@ -9,7 +9,7 @@ import {
   PhotoIcon,
   Squares2X2Icon,
 } from "@heroicons/react/16/solid";
-import { ArrowLeft, Copy, Pin, PinOff, Plus, RotateCw, Trash2 } from "lucide-react";
+import { ArrowLeft, Copy, Minus, Pin, PinOff, Plus, RotateCcw, RotateCw, Trash2 } from "lucide-react";
 
 import { DocModeToggle, DocSaveButton, DocStaleStrip, DocTextarea } from "@/components/DocEditing";
 import FileIcon from "@/components/FileIcon";
@@ -46,6 +46,13 @@ import type { Library } from "@/types/events";
 /// this many at a time behind Load more.
 const PAGE = 10;
 
+/// Two takes on going back to the first page after Load more, picked in a dev
+/// build with the switch under the list; a release build draws the row.
+type ResetStyle = "row" | "icon";
+const RESET_STYLE_KEY = "dray.dev.libraryReset";
+const readResetStyle = (): ResetStyle =>
+  import.meta.env.DEV && localStorage.getItem(RESET_STYLE_KEY) === "icon" ? "icon" : "row";
+
 export type LibraryProps = {
   library: Library;
   /// The bot's chat: a file opens in its Files view, on its server.
@@ -65,6 +72,7 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [shownBy, setShownBy] = useState<Record<string, number>>({});
+  const [resetStyle, setResetStyle] = useState<ResetStyle>(readResetStyle);
   const shown = shownBy[sessionId] ?? PAGE;
 
   const entries = libraryEntries(library);
@@ -76,6 +84,8 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
   const found = big ? narrow(entries, filter, query) : entries;
   const visible = found.slice(0, shown);
   const hasMore = found.length > visible.length;
+  const expanded = visible.length > PAGE;
+  const showLess = () => setShownBy((prev) => ({ ...prev, [sessionId]: PAGE }));
   const server = serverOfSession(sessionId);
   const searchOpen = searching || query !== "";
 
@@ -97,6 +107,11 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
           {/* The pick is named beside the count, since the icon alone hides it. */}
           {filter !== "all" && <span className="text-foreground">· {GROUP_LABEL[filter]}</span>}
         </span>
+        {expanded && resetStyle === "icon" && (
+          <HeaderButton label="Show less" active={false} onClick={showLess}>
+            <RotateCcw className="size-3.5" strokeWidth={2.75} />
+          </HeaderButton>
+        )}
         {big && (
           <HeaderButton
             label="Search"
@@ -126,7 +141,9 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
               </TooltipTrigger>
               <TooltipContent>Filter</TooltipContent>
             </Tooltip>
-            <DropdownMenuContent align="end" className="w-40">
+            {/* Focus left on the trigger after a pick reopens its tooltip and
+                draws it lit, as if a filter were still being chosen. */}
+            <DropdownMenuContent align="end" className="w-40" onCloseAutoFocus={(e) => e.preventDefault()}>
               <DropdownMenuRadioGroup value={filter} onValueChange={(v) => setFilter(v as LibraryFilter)}>
                 {(["all", ...groups] as LibraryFilter[]).map((id) => {
                   const Icon = GROUP_ICON[id];
@@ -179,11 +196,19 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
             onRemove={entry.filed ? () => void onRemove(entry.key.slice("item:".length)) : undefined}
           />
         ))}
+        {expanded && resetStyle === "row" && (
+          <button type="button" onClick={showLess} className={FOOT_ROW}>
+            <span className={TILE}>
+              <Minus className="size-3.5" />
+            </span>
+            Show less
+          </button>
+        )}
         {hasMore && (
           <button
             type="button"
             onClick={() => setShownBy((prev) => ({ ...prev, [sessionId]: shown + PAGE }))}
-            className="flex cursor-default items-center gap-2 rounded-[8px] p-1 text-left text-ui text-muted-foreground transition-colors hover:bg-sidebar-accent/50 hover:text-foreground"
+            className={FOOT_ROW}
           >
             <span className={TILE}>
               <Plus className="size-3.5" />
@@ -192,6 +217,25 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
           </button>
         )}
       </div>
+
+      {import.meta.env.DEV && big && (
+        <div className="flex items-center gap-1 px-3 pb-2 font-mono text-[10px] text-muted-foreground">
+          Dev · Show less as
+          {(["row", "icon"] as const).map((style) => (
+            <button
+              key={style}
+              type="button"
+              onClick={() => {
+                localStorage.setItem(RESET_STYLE_KEY, style);
+                setResetStyle(style);
+              }}
+              className={cn("rounded px-1", resetStyle === style ? "bg-muted text-foreground" : "hover:text-foreground")}
+            >
+              {style}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -199,6 +243,9 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
 /// The icon's tile, filled in both modes: light gray in light, the card in
 /// dark. Its 4px corner plus the row's 4px inset is the row's 8px, so the two
 /// curves run parallel.
+const FOOT_ROW =
+  "flex cursor-default items-center gap-2 rounded-[8px] p-1 text-left text-ui text-muted-foreground transition-colors hover:bg-sidebar-accent/50 hover:text-foreground";
+
 const TILE =
   "flex size-6 shrink-0 items-center justify-center rounded-[4px] bg-muted text-muted-foreground dark:bg-card";
 
@@ -236,8 +283,8 @@ function HeaderButton({
           size="icon-xs"
           aria-label={label}
           aria-pressed={active}
-          // Keeps focus in the search box, whose blur would close it before
-          // this click reads it as open and opens it again.
+          // Keeps focus where it was: the search box's blur would close it
+          // before this click reads it as open and opens it again.
           onMouseDown={(e) => e.preventDefault()}
           onClick={onClick}
           className={cn("hover:text-foreground", active ? "text-foreground" : "text-muted-foreground")}
