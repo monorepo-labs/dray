@@ -9,7 +9,7 @@ import {
   PhotoIcon,
   Squares2X2Icon,
 } from "@heroicons/react/16/solid";
-import { ArrowLeft, Copy, Minus, Pin, PinOff, Plus, RotateCcw, RotateCw, Trash2 } from "lucide-react";
+import { ArrowLeft, Copy, Minus, Pin, PinOff, Plus, RotateCw, Trash2 } from "lucide-react";
 
 import { DocModeToggle, DocSaveButton, DocStaleStrip, DocTextarea } from "@/components/DocEditing";
 import FileIcon from "@/components/FileIcon";
@@ -46,13 +46,6 @@ import type { Library } from "@/types/events";
 /// this many at a time behind Load more.
 const PAGE = 10;
 
-/// Two takes on going back to the first page after Load more, picked in a dev
-/// build with the switch under the list; a release build draws the row.
-type ResetStyle = "row" | "icon";
-const RESET_STYLE_KEY = "dray.dev.libraryReset";
-const readResetStyle = (): ResetStyle =>
-  import.meta.env.DEV && localStorage.getItem(RESET_STYLE_KEY) === "icon" ? "icon" : "row";
-
 export type LibraryProps = {
   library: Library;
   /// The bot's chat: a file opens in its Files view, on its server.
@@ -72,7 +65,6 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [shownBy, setShownBy] = useState<Record<string, number>>({});
-  const [resetStyle, setResetStyle] = useState<ResetStyle>(readResetStyle);
   const shown = shownBy[sessionId] ?? PAGE;
 
   const entries = libraryEntries(library);
@@ -107,11 +99,6 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
           {/* The pick is named beside the count, since the icon alone hides it. */}
           {filter !== "all" && <span className="text-foreground">· {GROUP_LABEL[filter]}</span>}
         </span>
-        {expanded && resetStyle === "icon" && (
-          <HeaderButton label="Show less" active={false} onClick={showLess}>
-            <RotateCcw className="size-3.5" strokeWidth={2.75} />
-          </HeaderButton>
-        )}
         {big && (
           <HeaderButton
             label="Search"
@@ -196,7 +183,7 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
             onRemove={entry.filed ? () => void onRemove(entry.key.slice("item:".length)) : undefined}
           />
         ))}
-        {expanded && resetStyle === "row" && (
+        {expanded && (
           <button type="button" onClick={showLess} className={FOOT_ROW}>
             <span className={TILE}>
               <Minus className="size-3.5" />
@@ -217,25 +204,6 @@ export default function LibrarySection({ library, sessionId, error, onPin, onRem
           </button>
         )}
       </div>
-
-      {import.meta.env.DEV && big && (
-        <div className="flex items-center gap-1 px-3 pb-2 font-mono text-[10px] text-muted-foreground">
-          Dev · Show less as
-          {(["row", "icon"] as const).map((style) => (
-            <button
-              key={style}
-              type="button"
-              onClick={() => {
-                localStorage.setItem(RESET_STYLE_KEY, style);
-                setResetStyle(style);
-              }}
-              className={cn("rounded px-1", resetStyle === style ? "bg-muted text-foreground" : "hover:text-foreground")}
-            >
-              {style}
-            </button>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
