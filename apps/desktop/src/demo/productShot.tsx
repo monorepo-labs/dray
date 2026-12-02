@@ -14,6 +14,11 @@
 //                                      Space plays the rest, ← goes back one;
 //                                      `&play` plays on load, `&step=<n>` opens
 //                                      at step n, `&pace=` scales the pauses
+//   /demo/product-shot.html?view=automerge2
+//                                      the second Auto merge story, the switch
+//                                      already on: two tasks report with proof,
+//                                      a 👍 approves each, and the bot lands both
+//                                      PRs as review passes. Same keys and options
 //   &lights=0                          no drawn traffic lights
 //
 // Shot at a 1440 × 900 viewport. The 2x copy is a 2880 × 1800 viewport at 200%
@@ -41,11 +46,17 @@ const NOW = Date.now();
 const QUERY = new URLSearchParams(location.search);
 /// The webhooks task's own page, mid-turn; the bot's page otherwise.
 const TASK_VIEW = QUERY.get("view") === "task";
-/// The Auto merge story, played on the bot's page.
-const AUTOMERGE = QUERY.get("view") === "automerge";
+/// The Auto merge stories, played on the bot's page.
+const AUTOMERGE = QUERY.get("view") === "automerge" || QUERY.get("view") === "automerge2";
+/// The second one, which opens with Auto merge already on.
+const SECOND = QUERY.get("view") === "automerge2";
 const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
 
 const REPO = "/Users/me/code/pennant";
+/// Where `dray image add` files a task's proof screenshots, which the chat
+/// draws where a reply names one. Served from `demo/product-shot/`, where
+/// `pennant.html` makes them, by `convertFileSrc` below.
+const MEDIA = "/Users/me/.dray/browser/recordings/019a7d00-0000-7000-8000-0000000000aa";
 const GITHUB = "https://github.com/acme/pennant";
 const BOT: Bot = {
   id: "b0000101",
@@ -53,8 +64,8 @@ const BOT: Bot = {
   path: "/Users/me/.dray/bots/b0000101",
   created: ago(3 * 24 * 60),
   avatar: { shape: "boxy", hue: 160 },
-  // Off as the story opens, so its merge card carries the switch.
-  ...(AUTOMERGE ? { autoMerge: false } : {}),
+  // Off as the first story opens, so its merge card carries the switch.
+  ...(AUTOMERGE ? { autoMerge: SECOND } : {}),
 };
 
 const MARKETER: Bot = {
@@ -129,8 +140,12 @@ const DUE_DATES = 15;
 const PRICING = 16;
 const AUDIT = 17;
 const PORTAL = 18;
+/// The chart task again, in the second Auto merge story, on an id whose face
+/// is not CHART's amber triangle, which reads as a warning there.
+const REVENUE = 25;
 
 const TITLES: Record<number, string> = {
+  [REVENUE]: "Dashboard: monthly revenue chart",
   [WEBHOOKS]: "Retry failed payments via Stripe webhooks",
   [CSV]: "Export invoices as CSV",
   [INVITES]: "Team invites by email",
@@ -146,7 +161,14 @@ const PRICING_ASK = "Should the pricing toggle default to annual or monthly bill
 const botChat = (bot: Bot, sessionId: string, more: Partial<SessionIndexItem>) =>
   item(sessionId, bot.name, { cwd: bot.path, projectPath: bot.path, created: bot.created, ...more });
 
-const index: SessionIndexItem[] = AUTOMERGE ? [
+const index: SessionIndexItem[] = SECOND ? [
+  botChat(BOT, CHAT, { modified: ago(95) }),
+  botChat(MARKETER, MARKETER_CHAT, { modified: ago(1), status: "in_progress" }),
+  botChat(CEO, CEO_CHAT, { modified: ago(26), status: "completed" }),
+  task(INVITES, TITLES[INVITES], { created: ago(95), modified: ago(1), status: "in_progress" }),
+  task(REVENUE, TITLES[REVENUE], { created: ago(95), modified: ago(1), status: "in_progress" }),
+  task(DUE_DATES, TITLES[DUE_DATES], { created: ago(205), modified: ago(150) }),
+] : AUTOMERGE ? [
   botChat(BOT, CHAT, { modified: ago(20) }),
   botChat(MARKETER, MARKETER_CHAT, { modified: ago(1), status: "in_progress" }),
   botChat(CEO, CEO_CHAT, { modified: ago(26), status: "completed" }),
@@ -184,7 +206,9 @@ const pr = (n: number, number: number, more: Partial<PrMark> = {}): PrMark => ({
   ...more,
 });
 
-const marks: PrMark[] = AUTOMERGE ? [
+const marks: PrMark[] = SECOND ? [
+  pr(DUE_DATES, 209, { state: "MERGED", mergeable: null, mergeStateStatus: null }),
+] : AUTOMERGE ? [
   pr(DUE_DATES, 209, { state: "MERGED", mergeable: null, mergeStateStatus: null }),
   pr(CSV, 212),
 ] : [
@@ -277,6 +301,26 @@ function autoMergeHistory() {
   otherBots();
 }
 
+/// The second story's chat as it opens: the due dates fix landed, and the
+/// invites and revenue chart tasks running.
+function secondHistory() {
+  const log = (payload: object, min: number) => event(CHAT, payload, ago(min));
+
+  log(user("A customer says due dates show a day early for anyone west of UTC. Can that go first?"), 205);
+  for (const p of startTask(DUE_DATES)) log(p, 205);
+  log(done(), 205);
+  log(report(DUE_DATES, "PR #209 is up."), 165);
+  log(mergeCard(DUE_DATES, 209), 165);
+  log(say("Due dates were stored at local midnight and read back in UTC. They're dates now, with a test per time zone."), 165);
+  log(done(), 165);
+
+  log(user("Merged. Next: team invites by email, and a monthly revenue chart on the dashboard."), 95);
+  for (const n of [INVITES, REVENUE]) for (const p of startTask(n)) log(p, 95);
+  log(say("Both running. Auto merge is on, so once you approve the work I'll land each PR when review passes."), 95);
+  log(done(), 95);
+  otherBots();
+}
+
 // ── the bot's own runs ────────────────────────────────────────────────────────
 
 /// What the bot's child still holds, for `live_state`: its running subagents
@@ -326,6 +370,7 @@ function shell(min: number, name: "Bash" | "Monitor", command: string, descripti
 }
 
 function history() {
+  if (SECOND) return secondHistory();
   if (AUTOMERGE) return autoMergeHistory();
   const log = (payload: object, min: number) => event(CHAT, payload, ago(min));
 
@@ -711,6 +756,14 @@ async function answer(cmd: string, a: Record<string, unknown>): Promise<unknown>
 // the shot. Before the app's modules load, which read it once.
 Object.defineProperty(navigator, "platform", { get: () => "MacIntel" });
 mockConvertFileSrc("macos");
+// The proof screenshots are files in this page's folder.
+const internals = (window as unknown as { __TAURI_INTERNALS__: { convertFileSrc: (p: string) => string } }).__TAURI_INTERNALS__;
+const assetSrc = internals.convertFileSrc;
+internals.convertFileSrc = (path: string) =>
+  path.startsWith(`${MEDIA}/`) ? `/demo/product-shot/${path.slice(MEDIA.length + 1)}` : assetSrc(path);
+// Loaded ahead, so a reply's picture lands at its full height with the reply
+// and the chat stays at the bottom, as it does for one already on disk.
+if (AUTOMERGE) for (const name of ["team-invites.png", "revenue-chart.png"]) new Image().src = `/demo/product-shot/${name}`;
 mockIPC(
   async (cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
@@ -843,15 +896,68 @@ function flash(sid: string, payload: object) {
   void emit("agent_event", e as AgentEvent);
 }
 
+const INVITES_PR = 215;
+const CHART_PR = 216;
+const PR_OF: Record<number, number> = { [INVITES]: INVITES_PR, [REVENUE]: CHART_PR };
+
 /// A PR mark changed on GitHub: the task's agent says so, and the app re-reads.
 function prMoved(n: number, more: Partial<PrMark>) {
   const at = marks.findIndex((m) => m.headRefName === `worktree-task-${n}`);
-  if (at < 0) marks.push(pr(n, INVITES_PR, more));
+  if (at < 0) marks.push(pr(n, PR_OF[n], more));
   else marks[at] = { ...marks[at], ...more };
   flash(id(n), { type: "repo_changed", pullRequest: true });
 }
 
-const INVITES_PR = 215;
+/// Open and waiting on a reviewer: "Needs review" on the task's row.
+const IN_REVIEW: Partial<PrMark> = { reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED" };
+const PASSED: Partial<PrMark> = { reviewDecision: "APPROVED", mergeStateStatus: "CLEAN" };
+const MERGED: Partial<PrMark> = { state: "MERGED", mergeable: null, mergeStateStatus: null };
+
+const INVITES_DONE = "Team invites are done and tested. Invites go out by email, and links last 7 days.";
+const INVITES_PROOF = `${MEDIA}/team-invites.png`;
+const CHART_DONE = "The revenue chart is on the dashboard: twelve months of paid invoices, with each month's total on hover.";
+const CHART_PROOF = `${MEDIA}/revenue-chart.png`;
+
+/// A task's last turn: it reports done with its screenshot, and the bot passes
+/// both on, the screenshot drawn in its reply.
+async function doneWithProof(n: number, reply: string, proof: string, alt: string) {
+  setStatus(id(n), "completed");
+  live(CHAT, report(n, `Done, and tested end to end. Screenshot: ${proof}`));
+  await beat(400);
+  await botTurn(say(`${reply}\n\n![${alt}](${proof})`));
+  // Drawn before anything lands under it: a jump to a later step otherwise
+  // adds rows first, and the picture growing after leaves the chat short of
+  // the bottom.
+  const file = proof.slice(MEDIA.length + 1);
+  await until(() => [...chat().querySelectorAll("img")].find((img) => img.src.endsWith(file) && img.complete));
+  await beat(1800);
+}
+
+/// The bot's merge once a PR passes review: it reads the news, merges, says so.
+async function lands(n: number, said: string) {
+  prMoved(n, PASSED);
+  live(CHAT, report(n, "Review passed."));
+  setStatus(CHAT, "in_progress");
+  flash(CHAT, { type: "model_request_started" });
+  await beat(1400);
+  prMoved(n, MERGED);
+  await beat(600);
+  live(CHAT, say(said));
+  await beat(250);
+  live(CHAT, done());
+  setStatus(CHAT, "completed");
+}
+
+/// The bot hands the reader's go-ahead to the task, which opens its PR.
+/// `meanwhile` plays while the task works.
+async function approve(n: number, more: Partial<PrMark>, after: string, meanwhile = () => beat(2600)) {
+  await botTurn(...sendTo(n, `Approved. Open the PR, and I'll merge it once ${after}.`));
+  setStatus(id(n), "in_progress");
+  await meanwhile();
+  prMoved(n, more);
+  setStatus(id(n), "completed");
+  live(CHAT, report(n, `PR #${PR_OF[n]} is up.`));
+}
 
 /// One turn of the bot's: the working dots, then each payload in turn.
 async function botTurn(...payloads: object[]) {
@@ -915,8 +1021,35 @@ async function rest() {
 
 const chat = () => document.querySelector<HTMLElement>("[data-bot-chat]") ?? document;
 
+/// The reader's 👍 on the bot's reply holding `text`, from its row's React button.
+async function like(text: string) {
+  const bubble = await until(() =>
+    [...chat().querySelectorAll<HTMLElement>(".bot-bubble")].find((b) => b.textContent?.includes(text)),
+  );
+  const row = bubble.parentElement?.parentElement;
+  const button = await until(() => row?.querySelector<HTMLElement>('[aria-label="React"]'));
+  await glide(bubble, 0.8, 0.3);
+  // What hovering the row shows.
+  button.style.opacity = "1";
+  await beat(500);
+  await glide(button);
+  await press();
+  // Radix opens a menu on pointer down, not on click.
+  button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+  const item = await until(() => document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Like"]'));
+  await beat(500);
+  await glide(item);
+  await press();
+  item.click();
+  await until(() => row?.querySelector('[aria-label="You reacted: Like"]'));
+  button.style.opacity = "";
+  await beat(500);
+  await rest();
+  await beat(1200);
+}
+
 /// Every step after the first, which is the page as it opens.
-const steps: (() => Promise<void>)[] = [
+const firstSteps: (() => Promise<void>)[] = [
   // 2. Auto merge goes on, from the switch under the merge card.
   async () => {
     const on = await until(() => chat().querySelector<HTMLElement>('[role="switch"]'));
@@ -960,46 +1093,16 @@ const steps: (() => Promise<void>)[] = [
     await beat(1200);
   },
 
-  // 4. The invites task says it's done, the bot passes it on, and the reader
-  //    gives it a 👍.
+  // 4. The invites task says it's done, the bot passes it on with the task's
+  //    screenshot, and the reader gives it a 👍.
   async () => {
-    setStatus(id(INVITES), "completed");
-    live(CHAT, report(INVITES, "Done. Invites go out by email and the link lasts 7 days. Tested end to end."));
-    await beat(400);
-    await botTurn(say("Team invites are done and tested. Invites go out by email, and links last 7 days."));
-    await beat(1800);
-    const bubble = await until(() =>
-      [...chat().querySelectorAll<HTMLElement>(".bot-bubble")].find((b) => b.textContent?.includes("Team invites are done")),
-    );
-    const button = await until(() => bubble.parentElement?.parentElement?.querySelector<HTMLElement>('[aria-label="React"]'));
-    await glide(bubble, 0.8, 0.55);
-    // What hovering the row shows.
-    button.style.opacity = "1";
-    await beat(500);
-    await glide(button);
-    await press();
-    // Radix opens a menu on pointer down, not on click.
-    button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
-    const like = await until(() => document.querySelector<HTMLElement>('[role="menuitem"][aria-label="Like"]'));
-    await beat(500);
-    await glide(like);
-    await press();
-    like.click();
-    await until(() => chat().querySelector('[aria-label="You reacted: Like"]'));
-    button.style.opacity = "";
-    await beat(500);
-    await rest();
-    await beat(1200);
+    await doneWithProof(INVITES, INVITES_DONE, INVITES_PROOF, "Team settings, an invite just sent");
+    await like(INVITES_DONE);
   },
 
   // 5. The bot hands the go-ahead on; the task opens the PR and its checks run.
   async () => {
-    await botTurn(...sendTo(INVITES, "Approved. Open the PR, and I'll merge it once checks pass."));
-    setStatus(id(INVITES), "in_progress");
-    await beat(2600);
-    prMoved(INVITES, { checksState: "RUNNING", mergeStateStatus: "BLOCKED" });
-    setStatus(id(INVITES), "completed");
-    live(CHAT, report(INVITES, `PR #${INVITES_PR} is up.`));
+    await approve(INVITES, { checksState: "RUNNING", mergeStateStatus: "BLOCKED" }, "checks pass");
     await beat(6000);
   },
 
@@ -1018,6 +1121,43 @@ const steps: (() => Promise<void>)[] = [
     setStatus(CHAT, "completed");
   },
 ];
+
+/// The second story's, Auto merge on from the start.
+const secondSteps: (() => Promise<void>)[] = [
+  // 2. The invites task is done; the bot passes it on with its screenshot.
+  () => doneWithProof(INVITES, INVITES_DONE, INVITES_PROOF, "Team settings, an invite just sent"),
+
+  // 3. The reader's 👍 approves it.
+  () => like(INVITES_DONE),
+
+  // 4. The task opens its PR, which goes into review.
+  async () => {
+    await approve(INVITES, IN_REVIEW, "review passes");
+    await beat(2400);
+  },
+
+  // 5. The chart task is done, with its own screenshot.
+  () => doneWithProof(REVENUE, CHART_DONE, CHART_PROOF, "The dashboard's monthly revenue chart"),
+
+  // 6. And its 👍.
+  () => like(CHART_DONE),
+
+  // 7. While the chart task opens its PR, the first one passes review and
+  //    lands; then the chart's PR is up, in review.
+  async () => {
+    await approve(REVENUE, IN_REVIEW, "review passes", async () => {
+      await beat(600);
+      await lands(INVITES, `Merged #${INVITES_PR}. Team invites are live.`);
+      await beat(1400);
+    });
+    await beat(3200);
+  },
+
+  // 8. Soon after, the chart's PR lands too.
+  () => lands(REVENUE, `Merged #${CHART_PR}. The revenue chart is live.`),
+];
+
+const steps = SECOND ? secondSteps : firstSteps;
 
 if (AUTOMERGE) {
   const gone = document.createElement("style");
@@ -1039,7 +1179,10 @@ if (AUTOMERGE) {
         at++;
         // Where the story stands, for a script to read.
         document.documentElement.dataset.step = String(at + 1);
-        if (at < target) await beat(900);
+        // A jump still lets each step's layout settle: a reply's picture
+        // growing under rows that land at once leaves the chat short of the
+        // bottom.
+        if (at < target) await (pace ? beat(900) : sleep(400));
       }
     } catch (e) {
       console.info("[product-shot] story stopped:", String(e));

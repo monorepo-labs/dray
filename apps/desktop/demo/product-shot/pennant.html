@@ -1,0 +1,240 @@
+<!doctype html>
+<!-- Pennant's own pages, made up, as a task's proof-of-work screenshots in
+     product-shot's Auto merge stories. Not Dray: plain HTML, no app code.
+     ?shot=invites  Settings → Team after an invite went out
+     ?shot=chart    the dashboard's monthly revenue chart
+     &scale=2       CSS zoom, for the capture: at a 2560×1600 viewport the
+                    1280×800 page comes out at twice the pixels. `dray browser
+                    zoom` does not reach a screenshot. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Pennant</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; }
+      html, body { height: 100%; }
+      body {
+        font: 14px/1.45 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+        color: #18181b;
+        background: #f6f6f4;
+        display: flex;
+        -webkit-font-smoothing: antialiased;
+      }
+      nav {
+        width: 224px;
+        flex: none;
+        background: #fff;
+        border-right: 1px solid #e7e5e1;
+        padding: 18px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .brand { display: flex; align-items: center; gap: 9px; padding: 2px 8px 18px; font-weight: 650; font-size: 16px; letter-spacing: -0.01em; }
+      .org {
+        display: flex; align-items: center; gap: 9px; margin: 0 0 14px; padding: 8px;
+        border: 1px solid #e7e5e1; border-radius: 9px; font-size: 13px; font-weight: 550;
+      }
+      .org i { width: 22px; height: 22px; border-radius: 6px; background: #f97316; color: #fff; font-weight: 600; font-size: 11px; line-height: 22px; font-style: normal; text-align: center; }
+      .org span:last-child { margin-left: auto; color: #a1a1aa; }
+      nav a {
+        display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 7px;
+        color: #52525b; text-decoration: none; font-weight: 500;
+      }
+      nav a svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+      nav a.on { background: #f0eefc; color: #4338ca; }
+      nav .grow { flex: 1; }
+      .me { display: flex; align-items: center; gap: 9px; padding: 8px; font-size: 13px; color: #3f3f46; }
+      main { flex: 1; min-width: 0; padding: 28px 40px; overflow: hidden; }
+      h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.015em; }
+      .sub { color: #71717a; margin-top: 2px; }
+      .tabs { display: flex; gap: 22px; border-bottom: 1px solid #e7e5e1; margin: 20px 0 22px; }
+      .tabs span { padding: 0 0 10px; color: #71717a; font-weight: 500; }
+      .tabs span.on { color: #18181b; box-shadow: inset 0 -2px #4f46e5; }
+      .card { background: #fff; border: 1px solid #e7e5e1; border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; }
+      .card h2 { font-size: 15px; font-weight: 600; }
+      .card h2 small { color: #a1a1aa; font-weight: 500; font-size: 13px; margin-left: 4px; }
+      .card p.note { color: #71717a; font-size: 13px; margin-top: 2px; }
+      .row { display: flex; gap: 10px; margin-top: 14px; }
+      .field {
+        height: 38px; border: 1px solid #d9d6d0; border-radius: 8px; padding: 0 12px;
+        display: flex; align-items: center; color: #a1a1aa; background: #fff;
+      }
+      .field.email { flex: 1; }
+      .field.role { width: 150px; color: #27272a; justify-content: space-between; }
+      .btn {
+        height: 38px; padding: 0 16px; border-radius: 8px; background: #4f46e5; color: #fff;
+        font-weight: 600; display: flex; align-items: center; gap: 7px;
+        box-shadow: 0 1px 2px rgb(0 0 0 / .12), inset 0 1px rgb(255 255 255 / .15);
+      }
+      table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+      td { padding: 10px 0; border-top: 1px solid #f0efec; vertical-align: middle; }
+      tr:first-child td { border-top: 0; }
+      .who { display: flex; align-items: center; gap: 11px; }
+      .av { width: 30px; height: 30px; border-radius: 50%; color: #fff; font-weight: 600; font-size: 12px; line-height: 30px; text-align: center; flex: none; }
+      .who b { font-weight: 550; display: block; }
+      .who small { color: #71717a; font-size: 12.5px; }
+      .muted { color: #71717a; }
+      .pill { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: 12px; font-weight: 550; background: #f4f4f5; color: #52525b; }
+      .pill.new { background: #ecfdf3; color: #067647; }
+      .act { text-align: right; color: #4f46e5; font-weight: 550; font-size: 13px; }
+      .act span + span { margin-left: 16px; color: #71717a; }
+      .toast {
+        position: fixed; right: 28px; bottom: 26px; background: #18181b; color: #fafafa; border-radius: 10px;
+        padding: 11px 16px 11px 13px; display: flex; align-items: center; gap: 10px; font-weight: 500;
+        box-shadow: 0 10px 30px rgb(0 0 0 / .18);
+      }
+      .toast i { width: 18px; height: 18px; border-radius: 50%; background: #22c55e; display: grid; place-items: center; }
+      .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 22px 0 16px; }
+      .kpi { background: #fff; border: 1px solid #e7e5e1; border-radius: 12px; padding: 14px 16px; }
+      .kpi span { color: #71717a; font-size: 13px; }
+      .kpi b { display: block; font-size: 24px; font-weight: 650; letter-spacing: -0.02em; margin-top: 2px; }
+      .kpi em { font-style: normal; font-size: 12.5px; font-weight: 550; color: #067647; }
+      .kpi em.down { color: #b42318; }
+      .head { display: flex; align-items: baseline; justify-content: space-between; }
+      .seg { display: flex; border: 1px solid #e7e5e1; border-radius: 8px; overflow: hidden; font-size: 12.5px; }
+      .seg span { padding: 4px 11px; color: #71717a; }
+      .seg span.on { background: #f4f4f5; color: #18181b; font-weight: 550; }
+      svg.chart text { font: 12px Inter, ui-sans-serif, system-ui, sans-serif; fill: #a1a1aa; }
+    </style>
+  </head>
+  <body>
+    <nav>
+      <div class="brand">
+        <svg width="24" height="24" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#4f46e5"/><path d="M8 5.5v13" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><path d="M8.9 6.2 17.5 9.4 8.9 12.6z" fill="#fff"/></svg>
+        Pennant
+      </div>
+      <div class="org"><i>N</i><span>Northwind Studio</span><span>⌄</span></div>
+      <a data-page="chart"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Dashboard</a>
+      <a><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>Invoices</a>
+      <a><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.9.8 3.1 2.6 3.5 5.2"/></svg>Customers</a>
+      <a><svg viewBox="0 0 24 24"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg>Products</a>
+      <a><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Reports</a>
+      <div class="grow"></div>
+      <a data-page="invites"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</a>
+      <div class="me"><span class="av" style="background:#0ea5e9;width:26px;height:26px;line-height:26px;font-size:11px">AR</span>Ana Ruiz</div>
+    </nav>
+
+    <main id="invites" hidden>
+      <h1>Settings</h1>
+      <p class="sub">Manage your workspace, billing and the people on your team.</p>
+      <div class="tabs"><span>General</span><span>Billing</span><span class="on">Team</span><span>Integrations</span><span>Notifications</span></div>
+
+      <div class="card">
+        <h2>Invite teammates</h2>
+        <p class="note">They get an email with a link to join Northwind Studio. Links expire after 7 days.</p>
+        <div class="row">
+          <div class="field email">name@company.com</div>
+          <div class="field role">Member <span class="muted">⌄</span></div>
+          <div class="btn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></svg>
+            Send invite
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Pending invites <small>2</small></h2>
+        <table>
+          <tr>
+            <td><div class="who"><span class="av" style="background:#d4d4d8;color:#52525b">J</span><div><b>jonas@northwind.co</b><small>Invited by Ana Ruiz · just now</small></div></div></td>
+            <td><span class="pill">Member</span></td>
+            <td class="muted">Expires in 7 days</td>
+            <td><span class="pill new">Sent</span></td>
+            <td class="act"><span>Resend</span><span>Revoke</span></td>
+          </tr>
+          <tr>
+            <td><div class="who"><span class="av" style="background:#d4d4d8;color:#52525b">P</span><div><b>priya@northwind.co</b><small>Invited by Ana Ruiz · yesterday</small></div></div></td>
+            <td><span class="pill">Admin</span></td>
+            <td class="muted">Expires in 6 days</td>
+            <td><span class="pill">Opened</span></td>
+            <td class="act"><span>Resend</span><span>Revoke</span></td>
+          </tr>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Members <small>3</small></h2>
+        <table>
+          <tr>
+            <td><div class="who"><span class="av" style="background:#0ea5e9">AR</span><div><b>Ana Ruiz</b><small>ana@northwind.co</small></div></div></td>
+            <td><span class="pill">Owner</span></td>
+            <td class="muted">Active now</td>
+          </tr>
+          <tr>
+            <td><div class="who"><span class="av" style="background:#8b5cf6">ML</span><div><b>Marcus Lee</b><small>marcus@northwind.co</small></div></div></td>
+            <td><span class="pill">Admin</span></td>
+            <td class="muted">Active 2h ago</td>
+          </tr>
+          <tr>
+            <td><div class="who"><span class="av" style="background:#14b8a6">SO</span><div><b>Sofia Okafor</b><small>sofia@northwind.co</small></div></div></td>
+            <td><span class="pill">Member</span></td>
+            <td class="muted">Active yesterday</td>
+          </tr>
+        </table>
+      </div>
+
+      <div class="toast">
+        <i><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17 19 7"/></svg></i>
+        Invite sent to jonas@northwind.co
+      </div>
+    </main>
+
+    <main id="chart" hidden>
+      <h1>Dashboard</h1>
+      <p class="sub">Northwind Studio · December 2026</p>
+      <div class="kpis">
+        <div class="kpi"><span>Monthly recurring revenue</span><b>$42,310</b><em>↑ 8.1% vs November</em></div>
+        <div class="kpi"><span>Paid this month</span><b>$38,920</b><em>↑ 5.4%</em></div>
+        <div class="kpi"><span>Outstanding</span><b>$12,480</b><em class="muted" style="color:#71717a">31 invoices</em></div>
+        <div class="kpi"><span>Overdue</span><b>$2,140</b><em class="down">↓ 4 invoices</em></div>
+      </div>
+      <div class="card" style="position:relative;padding-bottom:12px">
+        <div class="head">
+          <div><h2>Monthly revenue</h2><p class="note">Paid invoices, by the month they were paid</p></div>
+          <div class="seg"><span>6M</span><span class="on">12M</span><span>All</span></div>
+        </div>
+        <svg class="chart" id="bars" width="100%"></svg>
+      </div>
+    </main>
+
+    <script>
+      const query = new URLSearchParams(location.search);
+      const shot = query.get("shot") ?? "invites";
+      document.documentElement.style.zoom = query.get("scale") ?? "1";
+      document.getElementById(shot).hidden = false;
+      document.querySelector(`nav a[data-page="${shot}"]`)?.classList.add("on");
+
+      if (shot === "chart") {
+        const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        const k = [21.4, 22.9, 24.1, 25.0, 27.6, 28.9, 30.2, 32.8, 34.1, 36.5, 39.1, 42.3];
+        const svg = document.getElementById("bars");
+        // Laid out in its own units: the capture's viewport is set after load.
+        const W = 936, H = 450, left = 44, top = 26, bottom = 30, max = 50;
+        svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+        const plotH = H - top - bottom;
+        const y = (v) => top + plotH * (1 - v / max);
+        let out = "";
+        for (let v = 0; v <= max; v += 10) {
+          out += `<line x1="${left}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="#f0efec"/>`;
+          out += `<text x="${left - 10}" y="${y(v) + 4}" text-anchor="end">$${v}k</text>`;
+        }
+        const step = (W - left) / months.length;
+        const bw = step * 0.56;
+        months.forEach((m, i) => {
+          const x = left + step * i + (step - bw) / 2;
+          const last = i === months.length - 1;
+          out += `<rect x="${x}" y="${y(k[i])}" width="${bw}" height="${y(0) - y(k[i])}" rx="5" fill="${last ? "#4f46e5" : "#c7c4f6"}"/>`;
+          out += `<text x="${x + bw / 2}" y="${H - 8}" text-anchor="middle" style="${last ? "fill:#18181b;font-weight:600" : ""}">${m}</text>`;
+        });
+        // The hover card on December, left of its bar.
+        const tx = left + step * 11 + (step - bw) / 2 - 10, tw = 142, ty = y(k[11]) + 2;
+        out += `<rect x="${tx - tw}" y="${ty}" width="${tw}" height="50" rx="8" fill="#18181b" style="filter:drop-shadow(0 6px 14px rgb(0 0 0 / .16))"/>`;
+        out += `<text x="${tx - tw + 12}" y="${ty + 20}" style="fill:#d4d4d8;font-size:12.5px">December</text>`;
+        out += `<text x="${tx - tw + 12}" y="${ty + 39}" style="fill:#fafafa;font-size:14px;font-weight:650">$42,310</text>`;
+        out += `<text x="${tx - 12}" y="${ty + 39}" text-anchor="end" style="fill:#86efac;font-size:12.5px">↑ 8.1%</text>`;
+        svg.innerHTML = out;
+      }
+    </script>
+  </body>
+</html>
