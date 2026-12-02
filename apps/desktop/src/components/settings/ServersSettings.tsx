@@ -51,6 +51,7 @@ import type {
   LinkedOrg,
   LinkState,
   Pairing,
+  RemoteAccess,
   ServerInfo,
   Stage,
 } from "@/types/events";
@@ -487,6 +488,9 @@ function RemoteControls({
   const [picking, setPicking] = useState(false);
   if (!connected || !remote) return null;
   const way: Way = remote.tailscale ? "tailscale" : "relay";
+  // A server from before #1712 sends no `tailscale` and drops it from a
+  // switch, so picking Tailscale there would start the public relay instead.
+  const speaksTailscale = (remote as Partial<RemoteAccess>).tailscale !== undefined;
   // Reached through its own relay, turning Remote off withdraws the only route
   // in, and the saved setting keeps it off across restarts: asked first.
   const cutsOff = remote.on && !!reachedAt && !!remote.address && sameHost(reachedAt, remote.address);
@@ -511,7 +515,7 @@ function RemoteControls({
         <Button autoFocus variant="ghost" size="sm" onClick={() => setPicking(false)}>
           Cancel
         </Button>
-        {WAYS.map(({ value, label, Icon }) => {
+        {WAYS.filter((w) => w.value === "relay" || speaksTailscale).map(({ value, label, Icon }) => {
           const pick = () => {
             setPicking(false);
             setRemote(true, value === "tailscale");

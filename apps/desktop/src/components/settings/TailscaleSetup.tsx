@@ -66,7 +66,7 @@ export default function TailscaleSetup({ need, server }: { need: TailscaleNeed; 
           Sign in
         </Button>
       ) : null;
-      if (!action) command = "sudo tailscale up --operator=$USER";
+      if (!action) command = "sudo tailscale set --operator=$USER && sudo tailscale up";
       break;
     case "https":
       action = (

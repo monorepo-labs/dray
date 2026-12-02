@@ -124,7 +124,7 @@ Tailscale keeps the server on your own tailnet at `wss://<machine>.<tailnet>.ts.
 **Turn it on.** Press **Remote** on a server's row, then pick **Tailscale** (three joined dots) or **Dray relay** (two arcs). The pick turns Remote on. **Cancel** leaves it off. While it is on, the Remote chip shows the picked icon.
 
 - **What is missing.** If Tailscale on the server is missing, signed out, not running, or the tailnet has HTTPS certificates off, the row says so, with a button where Dray can fix it (on Linux with sudo it installs Tailscale too), or a command to run. The copy button on the Tailscale choice, and **Copy agent prompt** in the guide, copy a prompt for your coding agent to set Tailscale up.
-- **Every device needs Tailscale on.** A phone or Mac with Tailscale off cannot reach the server, and Dray says it is reachable only over Tailscale.
+- **Every device needs Tailscale on.** A phone or Mac with Tailscale off cannot reach the server. The Mac app says it is reachable only over Tailscale.
 - **Switching.** Turn Remote off, then pick the other way. The address changes, so pair your devices again.
 - Dray uses `tailscale serve` on HTTPS port 443. If something else is already served there, Dray leaves it alone and says what it found.
 

@@ -76,15 +76,28 @@ async fn may_sudo() -> bool {
     if crate::platform::is_root() {
         return true;
     }
-    Command::new("sudo")
+    // Asked once a while, not on every look: each `sudo -n` a user may not
+    // run is an auth-log line, and on many distros a mail to root.
+    static ASKED: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+    if let Some((at, may)) = *ASKED.lock().unwrap_or_else(|e| e.into_inner()) {
+        if at.elapsed() < SUDO_KEPT {
+            return may;
+        }
+    }
+    let may = Command::new("sudo")
         .args(["-n", "true"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .await
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|s| s.success());
+    *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), may));
+    may
 }
+
+/// How long an answer from `sudo -n` is kept.
+const SUDO_KEPT: Duration = Duration::from_secs(10 * 60);
 
 fn user() -> String {
     std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default()
@@ -271,21 +284,28 @@ fn denied(said: &str) -> bool {
 pub async fn unserve() {
     let Some(file) = served_file().await else { return };
     let Ok(ours) = tokio::fs::read_to_string(&file).await else { return };
-    if let Some(bin) = binary() {
-        let host = check().await.ok();
-        let now = match &host {
-            Some(host) => current_target(&bin, host).await,
-            None => None,
-        };
-        if host.is_some() && now.as_deref() == Some(ours.trim()) {
+    // The record goes only once the handler is gone or is no longer Dray's.
+    // Kept while tailscaled can't be asked, so the next start knows the
+    // handler it finds is its own leftover rather than someone else's.
+    let (Some(bin), Some(host)) = (binary(), host().await) else { return };
+    let gone = match current_target(&bin, &host).await {
+        Some(now) if now == ours.trim() => {
             let mut cmd = command(&bin, false);
             cmd.args(["serve", "--https=443", "--set-path=/", "off"]);
-            if let Ok((false, said)) = run(cmd, RUN_WAIT).await {
-                crate::tunnel::log("tailscale", &format!("could not stop serving: {}", said.trim()));
+            match run(cmd, RUN_WAIT).await {
+                Ok((true, _)) => true,
+                Ok((false, said)) => {
+                    crate::tunnel::log("tailscale", &format!("could not stop serving: {}", said.trim()));
+                    false
+                }
+                Err(_) => false,
             }
         }
+        _ => true,
+    };
+    if gone {
+        let _ = tokio::fs::remove_file(file).await;
     }
-    let _ = tokio::fs::remove_file(file).await;
 }
 
 /// Sees to what [`check`] reported, where Dray can: installs on Linux with
@@ -295,10 +315,10 @@ pub async fn fix() -> Result<Option<String>, String> {
     match check().await {
         Ok(_) => Ok(None),
         Err(TailscaleNeed::Install { fix: true }) => install().await.map(|()| None),
-        Err(TailscaleNeed::Start { fix: true }) => start().await.map(|()| None),
+        Err(TailscaleNeed::Start { fix: true }) => start().await,
         Err(TailscaleNeed::SignIn { fix: true, url }) => match url {
             Some(url) => Ok(Some(url)),
-            None => sign_in().await.map(Some),
+            None => sign_in().await,
         },
         Err(_) => Err("Dray can't do this one here".into()),
     }
@@ -320,13 +340,13 @@ async fn install() -> Result<(), String> {
     Err(format!("Tailscale did not install: {}", last_line(&said, "the install did not finish")))
 }
 
-async fn start() -> Result<(), String> {
+async fn start() -> Result<Option<String>, String> {
     let bin = binary().ok_or("Tailscale is not installed")?;
     // A daemon that answers is one switched off, which `up` turns back on.
     let mut probe = command(&bin, false);
     probe.args(["status", "--json"]);
     if run(probe, RUN_WAIT).await.ok().and_then(|(_, t)| parse_status(&t)).is_some() {
-        return sign_in().await.map(|_| ());
+        return sign_in().await;
     }
     let line: &[&str] = if cfg!(target_os = "macos") {
         &["open", "-a", "Tailscale"]
@@ -338,7 +358,7 @@ async fn start() -> Result<(), String> {
     let mut cmd = Command::new(line[0]);
     cmd.args(&line[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     match run(cmd, RUN_WAIT).await? {
-        (true, _) => Ok(()),
+        (true, _) => Ok(None),
         (false, said) => Err(last_line(&said, "could not start Tailscale")),
     }
 }
@@ -352,16 +372,22 @@ fn last_line(said: &str, otherwise: &str) -> String {
 /// Held so it outlives the call; a second sign-in replaces it.
 static SIGNING_IN: std::sync::Mutex<Option<tokio::process::Child>> = std::sync::Mutex::new(None);
 
-/// Starts `tailscale up` and answers the sign-in page it prints. On Linux it
-/// runs under sudo and makes this user the operator, so `serve` needs no root.
-async fn sign_in() -> Result<String, String> {
+/// Starts `tailscale up` and answers the sign-in page it prints, or nothing
+/// for a machine already signed in, which `up` just connects. On Linux it
+/// runs under sudo, after making this user the operator so `serve` needs no
+/// root. `up` takes no flags: given any, it refuses a machine whose other
+/// settings differ from their defaults until every one is restated, and
+/// `set` changes the operator alone.
+async fn sign_in() -> Result<Option<String>, String> {
     let bin = binary().ok_or("Tailscale is not installed")?;
     let linux = cfg!(target_os = "linux");
+    if linux {
+        let mut set = command(&bin, true);
+        set.args(["set", &format!("--operator={}", user())]);
+        let _ = run(set, RUN_WAIT).await;
+    }
     let mut cmd = command(&bin, linux);
     cmd.arg("up");
-    if linux {
-        cmd.arg(format!("--operator={}", user()));
-    }
     let mut child = cmd.spawn().map_err(|e| format!("could not run tailscale: {e}"))?;
     // Both pipes are read to the end whatever happens here, or a full one
     // blocks the sign-in still waiting behind it.
@@ -381,15 +407,29 @@ async fn sign_in() -> Result<String, String> {
         while let Some(chunk) = rx.recv().await {
             text.push_str(&chunk);
             if let Some(url) = login_url(&text) {
-                return Ok(url);
+                return (Some(url), text);
             }
         }
-        Err(last_line(&text, "tailscale up ended"))
+        (None, text)
     })
     .await;
-    *SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
-    // Timing out is `up` connecting a machine already signed in, which prints nothing.
-    found.unwrap_or_else(|_| Err("Tailscale printed no sign-in page".into()))
+    match found {
+        Ok((Some(url), _)) => {
+            *SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+            Ok(Some(url))
+        }
+        // Both pipes closed: `up` has ended, and its exit says whether it
+        // connected a machine already signed in or failed.
+        Ok((None, text)) => match child.wait().await {
+            Ok(status) if status.success() => Ok(None),
+            _ => Err(last_line(&text, "tailscale up failed")),
+        },
+        // Still running with no page: connecting a signed-in machine.
+        Err(_) => {
+            *SIGNING_IN.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+            Ok(None)
+        }
+    }
 }
 
 /// The first Tailscale admin or sign-in page named in `text`.

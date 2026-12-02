@@ -892,7 +892,7 @@ fn tunnel_on(via: Option<Via>) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     if tailscale == Some(true) {
-        return Err("Tailscale is not ready here after 2 minutes. Sign in (sudo tailscale up --operator=$USER), \
+        return Err("Tailscale is not ready here after 2 minutes. Sign in (sudo tailscale set --operator=$USER && sudo tailscale up), \
                     turn on HTTPS certificates for your tailnet (https://login.tailscale.com/admin/dns), \
                     and run this again."
             .into());

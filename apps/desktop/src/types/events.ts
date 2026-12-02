@@ -524,6 +524,11 @@ transcription: TranscriptionSettings,
  */
 remoteAccess: boolean, 
 /**
+ * Whether Remote access goes over the reader's tailnet rather than
+ * Dray's relay (#1712). One or the other, never both.
+ */
+remoteTailscale: boolean, 
+/**
  * Whether a client holding this server's token reaches the machines it
  * lists through it (#847). Off by default: it hands that token every
  * machine's reach, SSH logins included.
