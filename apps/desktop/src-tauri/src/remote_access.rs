@@ -76,7 +76,10 @@ static WRITTEN: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Serves at launch if the switch was left on.
 pub async fn start(sink: Sink) {
     let _held = SWITCHING.lock().await;
-    if crate::settings::read().await.remote_access {
+    let saved = crate::settings::read().await;
+    // Reported while off too, so turning on starts from the way last picked.
+    state().0.tailscale = saved.remote_tailscale;
+    if saved.remote_access {
         switch(&sink, true).await;
     }
 }
