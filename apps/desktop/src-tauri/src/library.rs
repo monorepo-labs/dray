@@ -1,5 +1,5 @@
-//! A bot's Library (#1741): every file in its `docs/` folder, read off disk on
-//! each ask, plus the links and files it filed with `dray bot library add`,
+//! A bot's Library (#1741): every document, image and video in its `docs/`
+//! folder, read off disk on each ask, plus the links and files it filed with `dray bot library add`,
 //! and which of them are pinned. `library.json` under the home holds the filed
 //! items and pins, keyed by bot id. Not in the bot's folder: that is committed
 //! after every turn, and a pin would land as a "Learned" row.
@@ -128,7 +128,7 @@ fn normalize_url(raw: &str) -> Result<String> {
 }
 
 /// What `target` files as: an absolute path is a file, which must exist and
-/// sit outside `docs/` (whose files are listed already); anything else a link.
+/// not be a `docs/` file listed already; anything else a link.
 async fn classify(bot: &bots::Bot, target: &str) -> Result<(&'static str, String)> {
     let target = target.trim();
     if !Path::new(target).is_absolute() {
@@ -139,7 +139,10 @@ async fn classify(bot: &bots::Bot, target: &str) -> Result<(&'static str, String
     let docs = Path::new(&bot.path).join(bots::DOCS);
     let real = tokio::fs::canonicalize(target).await.unwrap_or_else(|_| target.into());
     let docs_real = tokio::fs::canonicalize(&docs).await.unwrap_or(docs);
-    anyhow::ensure!(!real.starts_with(&docs_real), "{target} is in docs/, so it is in the Library already");
+    anyhow::ensure!(
+        !(real.starts_with(&docs_real) && shown(&real)),
+        "{target} is in docs/, so it is in the Library already"
+    );
     Ok(("file", target.to_string()))
 }
 
@@ -206,8 +209,24 @@ pub async fn remove_bot(bot_id: &str) -> Result<()> {
     .await
 }
 
-/// Every file under `docs/`, newest first. Hidden entries are skipped, which
-/// takes `.DS_Store` and an editor's swap files with them.
+/// What `docs/` shows: documents, plain text, images and videos. A bot hosting
+/// a page out of `docs/` leaves its code, data, fonts and licences there too,
+/// and none of that is something the reader came to open (#1767). Each is a
+/// kind the clients name (`library.ts`, `Library.kt`, `BotLibrary.swift`), so
+/// no listed doc draws as a bare file.
+const SHOWN: &[&str] = &[
+    "md", "markdown", "mdx", "txt", "pdf", "doc", "docx", "rtf", "odt", "pages", // documents
+    "png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "heic", "bmp", "ico", // images
+    "mp4", "mov", "webm", "mkv", "m4v", "avi", // videos
+];
+
+fn shown(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| SHOWN.iter().any(|s| s.eq_ignore_ascii_case(e)))
+}
+
+/// Every document, image and video under `docs/`, newest first. Hidden
+/// entries are skipped, which takes `.DS_Store` and an editor's swap files
+/// with them.
 async fn list_docs(dir: &Path) -> Vec<LibraryDoc> {
     let mut found: Vec<(std::time::SystemTime, LibraryDoc)> = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), 0usize)];
@@ -226,7 +245,7 @@ async fn list_docs(dir: &Path) -> Vec<LibraryDoc> {
                 }
                 continue;
             }
-            if !kind.is_file() {
+            if !kind.is_file() || !shown(&path) {
                 continue;
             }
             let Ok(meta) = entry.metadata().await else { continue };
@@ -334,6 +353,9 @@ mod tests {
         assert_eq!(classify(&bot, "localhost:4401").await.unwrap().0, "link");
         let in_docs = dir.join(bots::DOCS).join("plan.md").to_string_lossy().into_owned();
         assert!(classify(&bot, &in_docs).await.unwrap_err().to_string().contains("already"));
+        std::fs::write(dir.join(bots::DOCS).join("report.html"), "x").unwrap();
+        let unlisted = dir.join(bots::DOCS).join("report.html").to_string_lossy().into_owned();
+        assert_eq!(classify(&bot, &unlisted).await.unwrap().0, "file");
         assert!(classify(&bot, &dir.join("gone.png").to_string_lossy()).await.is_err());
         assert!(classify(&bot, &dir.to_string_lossy()).await.unwrap_err().to_string().contains("folder"));
         std::fs::remove_dir_all(&dir).ok();
@@ -361,6 +383,34 @@ mod tests {
         assert!(listed[0].path.ends_with("weekly.md"));
         assert_eq!(listed[0].title.as_deref(), Some("Weekly review"));
         assert_eq!(listed[1].title, None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn shows_documents_images_and_videos_alone() {
+        for keep in ["plan.md", "notes.TXT", "deck.pdf", "brief.docx", "listing-icon@2x.png", "demo.mp4", "a/b.mov"] {
+            assert!(shown(Path::new(keep)), "{keep}");
+        }
+        for drop in [
+            "posts.json", "index.html", "server.py", "check.py", "LICENSE-inter", "geist.woff2", "inter.ttf",
+            "data.csv", "app.log", "style.css", "md",
+        ] {
+            assert!(!shown(Path::new(drop)), "{drop}");
+        }
+    }
+
+    #[tokio::test]
+    async fn lists_only_shown_kinds_from_a_hosted_page() {
+        let dir = scratch();
+        std::fs::create_dir_all(dir.join("dash/fonts")).unwrap();
+        for f in ["dash/index.html", "dash/posts.json", "dash/server.py", "dash/fonts/LICENSE-geist", "dash/fonts/geist.woff2"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        std::fs::write(dir.join("dash/listing-icon@2x.png"), "x").unwrap();
+        std::fs::write(dir.join("plan.md"), "# Plan").unwrap();
+        let mut rels: Vec<_> = list_docs(&dir).await.into_iter().map(|d| d.rel).collect();
+        rels.sort();
+        assert_eq!(rels, ["dash/listing-icon@2x.png", "plan.md"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

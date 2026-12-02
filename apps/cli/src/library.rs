@@ -9,8 +9,8 @@ use super::{parent_session_id, send, unexpected, MACHINE};
 pub enum LibraryCommand {
     /// File something the user will come back to in this bot's Library: a
     /// link, such as a dashboard or a page you host, or a file anywhere on
-    /// this machine, such as a report, an image or a video. Files you put in
-    /// your docs/ folder are listed there on their own.
+    /// this machine, such as a report, an image or a video. Documents, images
+    /// and videos you put in your docs/ folder are listed there on their own.
     Add(AddArgs),
     /// List this bot's Library: its docs and what was filed.
     Ls(LsArgs),
