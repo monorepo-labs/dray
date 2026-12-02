@@ -103,6 +103,14 @@ export function useBots(): Bot[] {
 /// The server a bot runs on.
 export const serverOfBot = (bot: Bot): ServerId => serverOfPath(bot.path);
 
+/// Lets `bot` merge pull requests itself, or takes that back: a permission in
+/// its agent's own settings, written by its server.
+export async function setAutoMerge(bot: Bot, on: boolean): Promise<void> {
+  const server = serverOfBot(bot);
+  await invoke("set_bot_auto_merge", { id: bot.id, on }, server);
+  await refreshBots(server);
+}
+
 /// Each chat's inbox row, asked of the server that chat runs on.
 export async function readPreviews(sessionIds: string[]): Promise<Record<string, BotPreview>> {
   const by = new Map<ServerId, string[]>();

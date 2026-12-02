@@ -1,14 +1,17 @@
 import { createContext, useContext, useEffect, useState } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
+import AutoMergeHint from "@/components/chat/AutoMergeHint";
 import Orb from "@/components/Orb";
 import { Button } from "@/components/ui/button";
 import { ChecksRunningIcon } from "@/components/PrPanel";
 import PrStateIcon from "@/components/PrStateIcon";
 import { MergeControl } from "@/components/TasksPanel";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useChatSession } from "@/hooks/useChatSession";
 import { useHoverPrefetch } from "@/hooks/useHoverPrefetch";
 import { seededAvatar } from "@/lib/botAvatar";
+import { botAt, useBots } from "@/lib/bots";
 import { cardRepo, FULL_FOR, runningLabel, type MergeCardPayload } from "@/lib/mergeCard";
 import { openLink } from "@/lib/openLink";
 import { noteSession, serverOfSession } from "@/lib/transport";
@@ -96,6 +99,10 @@ export default function MergeCard({ event }: { event: AgentEvent }) {
     if (payload && found === null) host?.missing(repo, payload.number);
   }, [host, repo, payload, found]);
   const { onPointerEnter, onPointerLeave, onPointerDown } = useHoverPrefetch(payload?.taskId);
+  // The bot whose chat this is, for its Auto merge switch.
+  const { cwd } = useChatSession();
+  const bots = useBots();
+  const owner = chat.bot && cwd ? botAt(bots, cwd) : undefined;
   const warm = { onPointerEnter, onPointerLeave, onPointerDown };
   if (!payload) return null;
   const card = { ...payload, projectPath: repo };
@@ -150,51 +157,54 @@ export default function MergeCard({ event }: { event: AgentEvent }) {
   }
 
   return (
-    // Light lifts the card with `--shadow-card` alone; dark has no drop to cast
-    // (`--shadow-card` is `none` there), so a faint half-pixel edge draws it.
-    <div className="merge-card w-full max-w-lg self-start rounded-xl bg-card p-3.5 shadow-[var(--shadow-raised-card,var(--shadow-card))] dark:border-[0.5px] dark:border-border/50">
-      <div className="flex items-center gap-2.5">
-        <button type="button" onClick={open} className="size-7 shrink-0 cursor-pointer" aria-label={`Open ${title}`}>
-          {face}
-        </button>
-        <div className="min-w-0 flex-1">
-          <button
-            type="button"
-            onClick={open}
-            {...warm}
-            className="block max-w-full cursor-pointer truncate text-left text-chat font-medium hover:underline"
-          >
-            {title}
+    <>
+      {/* Light lifts the card with `--shadow-card` alone; dark has no drop to cast
+          (`--shadow-card` is `none` there), so a faint half-pixel edge draws it. */}
+      <div className="merge-card w-full max-w-lg self-start rounded-xl bg-card p-3.5 shadow-[var(--shadow-raised-card,var(--shadow-card))] dark:border-[0.5px] dark:border-border/50">
+        <div className="flex items-center gap-2.5">
+          <button type="button" onClick={open} className="size-7 shrink-0 cursor-pointer" aria-label={`Open ${title}`}>
+            {face}
           </button>
-          <p className="flex items-center gap-1.5 text-ui text-muted-foreground">
-            <PrStateIcon pr={pr ?? { state: "OPEN", isDraft: false }} strokeWidth={1.5} />
-            {/* Dray's browser on a click, the system's on ⌘-click. */}
+          <div className="min-w-0 flex-1">
             <button
               type="button"
-              className="shrink-0 cursor-pointer tabular-nums underline-offset-2 hover:text-foreground hover:underline"
-              onClick={(e) => openLink(card.url, e)}
+              onClick={open}
+              {...warm}
+              className="block max-w-full cursor-pointer truncate text-left text-chat font-medium hover:underline"
             >
-              #{card.number}
+              {title}
             </button>
-            {(running || status) && <span aria-hidden>·</span>}
-            {running && <ChecksRunningIcon />}
-            {status && (
-              <span
-                // The running work is what gives way when the line runs out.
-                className={cn(tasks.length ? "shrink-0" : "truncate", blocked ? "text-muted-foreground" : statusTone(pr))}
-                title={blocked ?? undefined}
+            <p className="flex items-center gap-1.5 text-ui text-muted-foreground">
+              <PrStateIcon pr={pr ?? { state: "OPEN", isDraft: false }} strokeWidth={1.5} />
+              {/* Dray's browser on a click, the system's on ⌘-click. */}
+              <button
+                type="button"
+                className="shrink-0 cursor-pointer tabular-nums underline-offset-2 hover:text-foreground hover:underline"
+                onClick={(e) => openLink(card.url, e)}
               >
-                {status}
-              </span>
-            )}
-            {tasks.length > 0 && <span aria-hidden>·</span>}
-            <RunningWork tasks={tasks} />
-          </p>
+                #{card.number}
+              </button>
+              {(running || status) && <span aria-hidden>·</span>}
+              {running && <ChecksRunningIcon />}
+              {status && (
+                <span
+                  // The running work is what gives way when the line runs out.
+                  className={cn(tasks.length ? "shrink-0" : "truncate", blocked ? "text-muted-foreground" : statusTone(pr))}
+                  title={blocked ?? undefined}
+                >
+                  {status}
+                </span>
+              )}
+              {tasks.length > 0 && <span aria-hidden>·</span>}
+              <RunningWork tasks={tasks} />
+            </p>
+          </div>
+          {mergeable && merge && <MergeControl onMerge={merge} keep={event.id} named />}
+          {conflicted && host && <FixConflicts onFix={() => host.fixConflicts(card)} />}
         </div>
-        {mergeable && merge && <MergeControl onMerge={merge} keep={event.id} named />}
-        {conflicted && host && <FixConflicts onFix={() => host.fixConflicts(card)} />}
       </div>
-    </div>
+      {pr?.state === "OPEN" && owner && <AutoMergeHint bot={owner} />}
+    </>
   );
 }
 

@@ -101,7 +101,9 @@ pub async fn react_to_message(session_id: String, message_id: String, emoji: Str
     .context("only the agent's messages take a reaction")?;
     let payload = AgentEventPayload::Reaction { message_id, emoji: picked.to_string(), by_user: true };
     manager().log_event(&session_id, item.harness, payload, &sink).await?;
-    crate::orchestration::send_review(to.session_id, user_reaction_prompt(picked, &reacted), sink).await?;
+    // Read when the 👍 lands, so a switch flipped since the bot's spawn counts.
+    let merges = picked == "👍" && super::auto_merge::is_on(std::path::Path::new(&item.cwd)).await;
+    crate::orchestration::send_review(to.session_id, user_reaction_prompt(picked, &reacted, merges), sink).await?;
     Ok(())
 }
 
@@ -110,17 +112,23 @@ pub async fn react_to_message(session_id: String, message_id: String, emoji: Str
 const QUOTE_CAP: usize = 280;
 
 /// What the agent is told of the user's reaction: the emoji, its word, and the
-/// start of the message it is on.
-pub fn user_reaction_prompt(emoji: &str, reacted: &str) -> String {
+/// start of the message it is on. `merges`: a 👍 from a user who turned on
+/// Auto merge, which approves merging a pull request the message is about.
+pub fn user_reaction_prompt(emoji: &str, reacted: &str, merges: bool) -> String {
     let word = EMOJI.iter().find(|(e, _)| *e == emoji).map_or("", |(_, w)| w);
     let flat = reacted.split_whitespace().collect::<Vec<_>>().join(" ");
     let quote = match flat.char_indices().nth(QUOTE_CAP) {
         Some((at, _)) => format!("{}…", &flat[..at]),
         None => flat,
     };
+    let merge = if merges {
+        "\n\nAuto merge is on: if that message is about a task's finished work, this is the user's approval to land it. Merge it yourself as your Auto merge instructions say."
+    } else {
+        ""
+    };
     format!(
         "The user reacted {emoji} ({word}) to your message:\n\n> {quote}\n\n\
-         A reaction, not a typed message. Answer it the way you would a short message: briefly, and only with what it calls for."
+         A reaction, not a typed message. Answer it the way you would a short message: briefly, and only with what it calls for.{merge}"
     )
 }
 
@@ -194,12 +202,19 @@ mod tests {
 
     #[test]
     fn tells_the_agent_which_message_and_quotes_a_long_one_short() {
-        let told = user_reaction_prompt("👍", "Fixed the\n\nbug  in `parse`.");
+        let told = user_reaction_prompt("👍", "Fixed the\n\nbug  in `parse`.", false);
         assert!(told.starts_with("The user reacted 👍 (like) to your message:"));
         assert!(told.contains("> Fixed the bug in `parse`.\n"));
+        assert!(!told.contains("Auto merge"));
 
         let long = "ä".repeat(QUOTE_CAP + 50);
-        let told = user_reaction_prompt("❤️", &long);
+        let told = user_reaction_prompt("❤️", &long, false);
         assert!(told.contains(&format!("> {}…\n", "ä".repeat(QUOTE_CAP))));
+    }
+
+    #[test]
+    fn a_thumbs_up_under_auto_merge_approves_the_merge() {
+        let told = user_reaction_prompt("👍", "#12 is ready to merge.", true);
+        assert!(told.contains("Auto merge is on") && told.contains("Auto merge instructions"));
     }
 }

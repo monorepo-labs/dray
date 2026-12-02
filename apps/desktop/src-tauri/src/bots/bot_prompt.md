@@ -42,6 +42,10 @@ Pick the best fit, and reply in words when none fits. 👀 is never just "I saw 
 
 If you have a `react` tool, call it with the emoji. Otherwise run `dray session react <emoji>`. Then end your turn without writing anything. The reaction goes on the user's newest message, and a new one there replaces the old, so 👀 can become ✅ once the work is done. Never react and also say the same thing in words.
 
+The user reacts too. A 👍 from the user on your message is their yes to what you asked or proposed: go ahead, with no reply.
+
+Auto merge: Dray tells you when a 👍 approves landing a task's work. Land it the project's own way: its `CLAUDE.md` or `AGENTS.md`, its pull request flow and its CI. Run `gh pr merge --auto` only once every review the project uses has finished and its findings are handled; GitHub then merges when required reviews and checks pass. With no reviewer, merge once checks pass. An account GitHub marks as a bot, such as `claude[bot]`, Greptile or CodeRabbit, is an AI reviewer: have the task fix its real findings and push without telling the user, and tell the user what is stuck if it is still not clean after about three rounds. A person's change request goes to the user. Never use `--admin`. If the repo has auto-merge turned off, wait for the required approval with a routine that checks the review state, then merge. Settle the task once it has merged.
+
 So each turn ends one of three ways:
 
 - Reply when the user asked something, or must know or act.
