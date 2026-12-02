@@ -458,9 +458,10 @@ function OrgItems({ menu }: { menu: OrgMenu }) {
 }
 
 type Way = "relay" | "tailscale";
+// Tailscale first, the order Yogesh picked for the row.
 const WAYS: { value: Way; label: string; Icon: typeof RemoteIcon }[] = [
-  { value: "relay", label: "Dray relay", Icon: RemoteIcon },
   { value: "tailscale", label: "Tailscale", Icon: TailnetIcon },
+  { value: "relay", label: "Dray relay", Icon: RemoteIcon },
 ];
 
 /// Remote, Share servers once Remote is on, and the QR that connects a
