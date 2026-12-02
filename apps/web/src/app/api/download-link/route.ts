@@ -28,7 +28,7 @@ export async function POST(req: Request) {
     await sendMail({
       to: email,
       subject: "Dray for your computer",
-      text: `Here's the link to download Dray for Mac, Windows or Linux:\n\n${LINK}\n\nDray is free and open source.\n`,
+      text: `Here's the link you requested to download Dray: ${LINK}\n`,
     });
   } catch (e) {
     console.error("[download-link] send failed", e);
