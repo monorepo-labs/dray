@@ -10,7 +10,8 @@
 //   /demo/product-shot.html?view=automerge
 //                                      the Auto merge video's story: the switch
 //                                      goes on, a 👍 approves a task's work and
-//                                      the bot lands its PR. → takes one step,
+//                                      the bot lands its PR, and a thanks gets
+//                                      a ❤️. → takes one step,
 //                                      Space plays the rest, ← goes back one;
 //                                      `&play` plays on load, `&step=<n>` opens
 //                                      at step n, `&pace=` scales the pauses
@@ -18,7 +19,8 @@
 //                                      the second Auto merge story, the switch
 //                                      already on: two tasks report with proof,
 //                                      a 👍 approves each, and the bot lands both
-//                                      PRs as review passes. Same keys and options
+//                                      PRs as review passes, then the same ❤️.
+//                                      Same keys and options
 //   &lights=0                          no drawn traffic lights
 //
 // Shot at a 1440 × 900 viewport. The 2x copy is a 2880 × 1800 viewport at 200%
@@ -54,8 +56,9 @@ const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
 
 const REPO = "/Users/me/code/pennant";
 /// Where `dray image add` files a task's proof screenshots, which the chat
-/// draws where a reply names one. Served from `demo/product-shot/`, where
-/// `pennant.html` makes them, by `convertFileSrc` below.
+/// draws where a reply names one. Served from `demo/product-shot/` by
+/// `convertFileSrc` below: this page's own bot view at 1440 × 900, and
+/// its task view cropped to the chat and PR panel.
 const MEDIA = "/Users/me/.dray/browser/recordings/019a7d00-0000-7000-8000-0000000000aa";
 const GITHUB = "https://github.com/acme/pennant";
 const BOT: Bot = {
@@ -282,6 +285,7 @@ function autoMergeHistory() {
   const log = (payload: object, min: number) => event(CHAT, payload, ago(min));
 
   log(user("A customer says due dates show a day early for anyone west of UTC. Can that go first?"), 205);
+  subagent(205, "Explore", "Find where due dates are stored and read", { min: 203 });
   for (const p of startTask(DUE_DATES)) log(p, 205);
   log(done(), 205);
   log(report(DUE_DATES, "PR #209 is up."), 165);
@@ -290,14 +294,21 @@ function autoMergeHistory() {
   log(done(), 165);
 
   log(user("Merged. Next: CSV export on the invoices page, and team invites by email."), 95);
+  subagent(95, "Explore", "Map how workspace members are stored", { min: 91 });
   for (const n of [CSV, INVITES]) for (const p of startTask(n)) log(p, 95);
+  shell(95, "Bash", "vercel logs pennant-staging --follow", "Follow the staging logs");
   log(say("Both running. I'll bring each PR to you once it's green."), 95);
   log(done(), 95);
 
   log(report(CSV, "PR #212 is up."), 20);
+  subagent(20, "general-purpose", "Export 10k test invoices to time the CSV", { min: 17 });
   log(say("CSV export is ready. One row per invoice, and your filters carry over."), 20);
   log(mergeCard(CSV, 212), 20);
   log(done(), 20);
+  rebasing = subagent(6, "general-purpose", "Keep the CSV and invites branches rebased on main", {
+    status: "Rebasing worktree-task-13 on main",
+    tool: "Bash",
+  });
   otherBots();
 }
 
@@ -307,6 +318,7 @@ function secondHistory() {
   const log = (payload: object, min: number) => event(CHAT, payload, ago(min));
 
   log(user("A customer says due dates show a day early for anyone west of UTC. Can that go first?"), 205);
+  subagent(205, "Explore", "Find where due dates are stored and read", { min: 203 });
   for (const p of startTask(DUE_DATES)) log(p, 205);
   log(done(), 205);
   log(report(DUE_DATES, "PR #209 is up."), 165);
@@ -315,9 +327,16 @@ function secondHistory() {
   log(done(), 165);
 
   log(user("Merged. Next: team invites by email, and a monthly revenue chart on the dashboard."), 95);
+  subagent(95, "Explore", "Map how workspace members are stored", { min: 91 });
+  subagent(95, "Explore", "Find what the dashboard reads revenue from", { min: 92 });
   for (const n of [INVITES, REVENUE]) for (const p of startTask(n)) log(p, 95);
+  shell(95, "Bash", "vercel logs pennant-staging --follow", "Follow the staging logs");
   log(say("Both running. Auto merge is on, so once you approve the work I'll land each PR when review passes."), 95);
   log(done(), 95);
+  rebasing = subagent(6, "general-purpose", "Keep the invites and chart branches rebased on main", {
+    status: "Rebasing worktree-task-13 on main",
+    tool: "Bash",
+  });
   otherBots();
 }
 
@@ -339,34 +358,49 @@ const answered = (callId: string, text: string, ms = 1000) => ({
   result: { text, isError: false, structured: null, exitCode: null, durationMs: ms, images: [] },
 });
 
+/// A run of the bot's still going: its spawning call, task id and label, for
+/// ending it mid-story.
+type Run = { call: string; taskId: string; label: string };
+/// The Auto merge stories' background subagent, which finishes as they end.
+let rebasing: Run | undefined;
+
 /// A subagent the bot sent off at `min` minutes ago: done at `end.min`, or
-/// still going in the background on `end.status`.
-function subagent(min: number, kind: string, description: string, end: { min: number } | { status: string; tool: string }) {
+/// still going in the background on `end.status`. `at` is `ago`'s stand-in
+/// for one sent live.
+function subagent(
+  min: number,
+  kind: string,
+  description: string,
+  end: { min: number } | { status: string; tool: string },
+  at: (min: number) => string = ago,
+): Run | undefined {
   const call = `call-agent-${seq}`;
   const agentId = `a${String(seq).padStart(16, "0")}`;
   const prompt = `${description}. Report back what you find.`;
-  event(CHAT, { type: "tool_call_started", callId: call, name: "Agent", toolType: "subagent_spawn", input: { description, prompt, subagent_type: kind } }, ago(min));
-  child(event(CHAT, { type: "subagent_started", agentId, label: kind, description, prompt }, ago(min)), call, kind);
+  event(CHAT, { type: "tool_call_started", callId: call, name: "Agent", toolType: "subagent_spawn", input: { description, prompt, subagent_type: kind } }, at(min));
+  child(event(CHAT, { type: "subagent_started", agentId, label: kind, description, prompt }, at(min)), call, kind);
   if ("min" in end) {
-    child(event(CHAT, { type: "subagent_completed", agentId, status: "completed", summary: null, usage: null }, ago(end.min)), call, kind);
-    event(CHAT, answered(call, "Done.", (min - end.min) * 60_000), ago(end.min));
+    child(event(CHAT, { type: "subagent_completed", agentId, status: "completed", summary: null, usage: null }, at(end.min)), call, kind);
+    event(CHAT, answered(call, "Done.", (min - end.min) * 60_000), at(end.min));
     return;
   }
   // Run in the background: the call answers at once and the run goes on.
-  event(CHAT, answered(call, `Async agent launched successfully.\nagentId: ${agentId}`), ago(min));
-  child(event(CHAT, { type: "subagent_progress", agentId, description: end.status, lastTool: end.tool, usage: null }, ago(1)), call, kind);
+  event(CHAT, answered(call, `Async agent launched successfully.\nagentId: ${agentId}`), at(min));
+  child(event(CHAT, { type: "subagent_progress", agentId, description: end.status, lastTool: end.tool, usage: null }, at(Math.min(min, 1))), call, kind);
   LIVE_TASKS.push({ taskId: agentId, taskType: "local_agent", description });
+  return { call, taskId: agentId, label: kind };
 }
 
 /// A shell the bot left running, `Bash` in the background or a `Monitor`.
-function shell(min: number, name: "Bash" | "Monitor", command: string, description: string) {
+function shell(min: number, name: "Bash" | "Monitor", command: string, description: string, at: (min: number) => string = ago): Run {
   const call = `call-shell-${seq}`;
   const taskId = `b${seq}x7k2`;
   const input = name === "Bash" ? { command, description, run_in_background: true } : { command, description };
-  event(CHAT, { type: "tool_call_started", callId: call, name, toolType: "shell", input }, ago(min));
-  event(CHAT, answered(call, `Command running in background with ID: ${taskId}`), ago(min));
-  child(event(CHAT, { type: "subagent_started", agentId: taskId, label: "local_bash", description, prompt: null }, ago(min)), call, "local_bash");
+  event(CHAT, { type: "tool_call_started", callId: call, name, toolType: "shell", input }, at(min));
+  event(CHAT, answered(call, `Command running in background with ID: ${taskId}`), at(min));
+  child(event(CHAT, { type: "subagent_started", agentId: taskId, label: "local_bash", description, prompt: null }, at(min)), call, "local_bash");
   LIVE_TASKS.push({ taskId, taskType: "local_bash", description });
+  return { call, taskId, label: "local_bash" };
 }
 
 function history() {
@@ -721,6 +755,10 @@ async function answer(cmd: string, a: Record<string, unknown>): Promise<unknown>
     case "set_bot_auto_merge":
       BOT.autoMerge = !!a.on;
       return null;
+    case "send_msg":
+      // As the server does: the prompt comes back as the session's own event.
+      setTimeout(() => live(String(a.sessionId), user(String(a.prompt))), 60);
+      return { snapshot: null, queued: null, issues: [] };
     case "react_to_message":
       // As the server logs the reader's own: the badge is the whole of it.
       setTimeout(() => live(String(a.sessionId), { type: "reaction", messageId: a.messageId, emoji: a.emoji, byUser: true }), 60);
@@ -763,7 +801,7 @@ internals.convertFileSrc = (path: string) =>
   path.startsWith(`${MEDIA}/`) ? `/demo/product-shot/${path.slice(MEDIA.length + 1)}` : assetSrc(path);
 // Loaded ahead, so a reply's picture lands at its full height with the reply
 // and the chat stays at the bottom, as it does for one already on disk.
-if (AUTOMERGE) for (const name of ["team-invites.png", "revenue-chart.png"]) new Image().src = `/demo/product-shot/${name}`;
+if (AUTOMERGE) for (const name of ["bot-view.png", "task-view.png"]) new Image().src = `/demo/product-shot/${name}`;
 mockIPC(
   async (cmd, args) => {
     const a = (args ?? {}) as Record<string, unknown>;
@@ -827,9 +865,9 @@ const tasks = {
   ts: ago(1),
   turnId: null,
   subagent: null,
-  payload: { type: "background_tasks_changed", tasks: LIVE_TASKS },
+  payload: { type: "background_tasks_changed", tasks: [...LIVE_TASKS] },
 };
-void emit("live_state", { asks: AUTOMERGE ? [] : [ASK], tasks: AUTOMERGE ? [] : [tasks], secrets: [] });
+void emit("live_state", { asks: AUTOMERGE ? [] : [ASK], tasks: [tasks], secrets: [] });
 row.click();
 // The dev build's branch label has no place in a product shot.
 const badge = [...document.querySelectorAll<HTMLElement>("aside div")].find((el) => /^Dev( · |$)/.test(el.textContent ?? ""));
@@ -854,8 +892,7 @@ if (!byText(TITLES[PORTAL], document.querySelector("aside:last-of-type") ?? docu
 // the stalled-tasks card above it would crowd the conversation off screen.
 (await until(() => document.querySelector<HTMLElement>('[data-bot-chat] [aria-label="Dismiss"]'), 3000).catch(() => null))?.click();
 // Finished subagents fold under their heading; the shot shows them beside the running ones.
-if (!AUTOMERGE)
-  (await until(() => document.querySelector<HTMLElement>('[aria-label="Show completed subagents"]'), 3000).catch(() => null))?.click();
+(await until(() => document.querySelector<HTMLElement>('[aria-label="Show completed subagents"]'), 3000).catch(() => null))?.click();
 
 // The task's own page: opened from the bot's Tasks tab, its PR in the panel.
 if (new URLSearchParams(location.search).get("view") === "task") {
@@ -896,6 +933,33 @@ function flash(sid: string, payload: object) {
   void emit("agent_event", e as AgentEvent);
 }
 
+/// What the bot's child holds now, as the CLI reports each change.
+const tasksChanged = () => flash(CHAT, { type: "background_tasks_changed", tasks: [...LIVE_TASKS] });
+
+/// A run the bot starts now, logged as `make` logs it and sent live.
+function startRun<T>(make: (at: (min: number) => string) => T): T {
+  const log = logs.get(CHAT)!;
+  const from = log.length;
+  const run = make(() => new Date().toISOString());
+  for (const e of log.slice(from)) void emit("agent_event", e);
+  tasksChanged();
+  return run;
+}
+
+/// A run that ends now, off the panel's running rows.
+function endRun(run: Run | undefined) {
+  const at = run ? LIVE_TASKS.findIndex((t) => t.taskId === run.taskId) : -1;
+  if (!run || at < 0) return;
+  LIVE_TASKS.splice(at, 1);
+  const e = event(CHAT, { type: "subagent_completed", agentId: run.taskId, status: "completed", summary: null, usage: null }, new Date().toISOString());
+  child(e, run.call, run.label);
+  void emit("agent_event", e);
+  tasksChanged();
+}
+
+/// Each open PR's `Monitor`, by task, which ends as the PR lands.
+const watching = new Map<number, Run>();
+
 const INVITES_PR = 215;
 const CHART_PR = 216;
 const PR_OF: Record<number, number> = { [INVITES]: INVITES_PR, [REVENUE]: CHART_PR };
@@ -914,9 +978,9 @@ const PASSED: Partial<PrMark> = { reviewDecision: "APPROVED", mergeStateStatus: 
 const MERGED: Partial<PrMark> = { state: "MERGED", mergeable: null, mergeStateStatus: null };
 
 const INVITES_DONE = "Team invites are done and tested. Invites go out by email, and links last 7 days.";
-const INVITES_PROOF = `${MEDIA}/team-invites.png`;
+const INVITES_PROOF = `${MEDIA}/bot-view.png`;
 const CHART_DONE = "The revenue chart is on the dashboard: twelve months of paid invoices, with each month's total on hover.";
-const CHART_PROOF = `${MEDIA}/revenue-chart.png`;
+const CHART_PROOF = `${MEDIA}/task-view.png`;
 
 /// A task's last turn: it reports done with its screenshot, and the bot passes
 /// both on, the screenshot drawn in its reply.
@@ -941,6 +1005,7 @@ async function lands(n: number, said: string) {
   flash(CHAT, { type: "model_request_started" });
   await beat(1400);
   prMoved(n, MERGED);
+  endRun(watching.get(n));
   await beat(600);
   live(CHAT, say(said));
   await beat(250);
@@ -957,6 +1022,9 @@ async function approve(n: number, more: Partial<PrMark>, after: string, meanwhil
   prMoved(n, more);
   setStatus(id(n), "completed");
   live(CHAT, report(n, `PR #${PR_OF[n]} is up.`));
+  // The bot keeps an eye on it until it lands.
+  const what = after === "checks pass" ? "CI" : "review";
+  watching.set(n, startRun((at) => shell(0, "Monitor", `gh pr checks ${PR_OF[n]} --watch`, `Watch ${what} on PR #${PR_OF[n]}`, at)));
 }
 
 /// One turn of the bot's: the working dots, then each payload in turn.
@@ -1096,7 +1164,7 @@ const firstSteps: (() => Promise<void>)[] = [
   // 4. The invites task says it's done, the bot passes it on with the task's
   //    screenshot, and the reader gives it a 👍.
   async () => {
-    await doneWithProof(INVITES, INVITES_DONE, INVITES_PROOF, "Team settings, an invite just sent");
+    await doneWithProof(INVITES, INVITES_DONE, INVITES_PROOF, "The Developer bot with its tasks");
     await like(INVITES_DONE);
   },
 
@@ -1114,30 +1182,74 @@ const firstSteps: (() => Promise<void>)[] = [
     flash(CHAT, { type: "model_request_started" });
     await beat(1600);
     prMoved(INVITES, { state: "MERGED", mergeable: null, mergeStateStatus: null });
+    endRun(watching.get(INVITES));
     await beat(700);
-    live(CHAT, say(`Merged #${INVITES_PR}. Team invites are live.`));
+    live(CHAT, say("Team invites are merged."));
     await beat(250);
     live(CHAT, done());
     setStatus(CHAT, "completed");
+    await beat(1200);
+    endRun(rebasing);
   },
+
+  // 7. The reader says thanks, and the bot hearts it.
+  () => thanks(),
 ];
+
+/// The reader thanks the bot, typed into the real composer and sent, and the
+/// bot answers with a ❤️ on it in place of a reply.
+async function thanks() {
+  const text = "Thanks!";
+  const field = await until(() => document.querySelector<HTMLElement>('[contenteditable="true"]'));
+  await glide(field, 0.25, 0.5);
+  await press();
+  field.focus();
+  for (const ch of text) {
+    document.execCommand("insertText", false, ch);
+    await beat(110);
+  }
+  await beat(500);
+  const send = await until(() => field.closest("form")?.querySelector<HTMLElement>('button[type="submit"]'));
+  await glide(send);
+  await press();
+  send.click();
+  const sent = await until(() =>
+    [...logs.get(CHAT)!].reverse().find((e) => e.payload.type === "user_message" && e.payload.text.trim() === text),
+  );
+  await rest();
+  setStatus(CHAT, "in_progress");
+  flash(CHAT, { type: "model_request_started" });
+  await beat(1500);
+  live(CHAT, { type: "reaction", messageId: sent.id, emoji: "❤️", byUser: false });
+  await beat(250);
+  live(CHAT, done());
+  setStatus(CHAT, "completed");
+}
+
+/// The subagent story 2 sends to read #215, which is done before it lands.
+let checking: Run | undefined;
 
 /// The second story's, Auto merge on from the start.
 const secondSteps: (() => Promise<void>)[] = [
   // 2. The invites task is done; the bot passes it on with its screenshot.
-  () => doneWithProof(INVITES, INVITES_DONE, INVITES_PROOF, "Team settings, an invite just sent"),
+  () => doneWithProof(INVITES, INVITES_DONE, INVITES_PROOF, "The Developer bot with its tasks"),
 
   // 3. The reader's 👍 approves it.
   () => like(INVITES_DONE),
 
-  // 4. The task opens its PR, which goes into review.
+  // 4. The task opens its PR, which goes into review, and the bot sends a
+  //    subagent to read it against the ask.
   async () => {
     await approve(INVITES, IN_REVIEW, "review passes");
-    await beat(2400);
+    await beat(900);
+    checking = startRun((at) =>
+      subagent(0, "Explore", "Read PR #215 against the invites ask", { status: "Reading app/settings/team/invite.ts", tool: "Read" }, at),
+    );
+    await beat(1500);
   },
 
   // 5. The chart task is done, with its own screenshot.
-  () => doneWithProof(REVENUE, CHART_DONE, CHART_PROOF, "The dashboard's monthly revenue chart"),
+  () => doneWithProof(REVENUE, CHART_DONE, CHART_PROOF, "The webhooks task with its PR"),
 
   // 6. And its 👍.
   () => like(CHART_DONE),
@@ -1146,15 +1258,23 @@ const secondSteps: (() => Promise<void>)[] = [
   //    lands; then the chart's PR is up, in review.
   async () => {
     await approve(REVENUE, IN_REVIEW, "review passes", async () => {
+      endRun(checking);
       await beat(600);
-      await lands(INVITES, `Merged #${INVITES_PR}. Team invites are live.`);
+      await lands(INVITES, "Team invites are merged.");
       await beat(1400);
     });
     await beat(3200);
   },
 
-  // 8. Soon after, the chart's PR lands too.
-  () => lands(REVENUE, `Merged #${CHART_PR}. The revenue chart is live.`),
+  // 8. Soon after, the chart's PR lands too, and the rebasing subagent is done.
+  async () => {
+    await lands(REVENUE, "The revenue chart is merged.");
+    await beat(1200);
+    endRun(rebasing);
+  },
+
+  // 9. The reader says thanks, and the bot hearts it.
+  () => thanks(),
 ];
 
 const steps = SECOND ? secondSteps : firstSteps;
@@ -1197,6 +1317,10 @@ if (AUTOMERGE) {
     pace = 0;
     await run(jump);
     pace = PACE;
+    // Rows that land faster than a reply's picture lays out can still leave
+    // the chat short of the bottom, which a play never does.
+    await sleep(800);
+    document.querySelector<HTMLElement>('[aria-label="Scroll to bottom"]')?.click();
   }
 
   // Taken before the composer, which holds focus, unless it has text in it.
