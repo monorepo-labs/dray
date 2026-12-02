@@ -229,8 +229,15 @@ const SCRIPT: &str = concat!(
     // A login with no logind session names no runtime dir, and systemctl then
     // cannot see the user manager linger keeps running.
     "[ -n \"$XDG_RUNTIME_DIR\" ] || [ ! -d /run/systemd/system ] || export XDG_RUNTIME_DIR=/run/user/$(id -u); ",
-    "if ! systemctl --user is-active --quiet dray 2>/dev/null && systemctl --user show-environment >/dev/null 2>&1; then ",
-    "echo DRAY-SSH starting; if ! out=$(dray service start 2>&1); then echo DRAY-SSH failed; echo \"$out\"; exit 0; fi; fi; ",
+    "start() { echo DRAY-SSH starting; if ! out=$(dray service start 2>&1); then echo DRAY-SSH failed; echo \"$out\"; exit 0; fi; }; ",
+    "if [ -d /run/systemd/system ]; then ",
+    "if ! systemctl --user is-active --quiet dray 2>/dev/null && systemctl --user show-environment >/dev/null 2>&1; then start; fi; ",
+    // No systemd to keep it up (a container, some VMs), so after a reboot or a
+    // crash nothing has restarted it: alive is the pid `serve-port` names still
+    // being a Dray server, as `dray server status` reads it there. `dray` too,
+    // for a Linux app's own server. macOS is launchd's, never started from here.
+    "elif [ \"$(uname)\" = Linux ]; then pid=$(sed -n 3p \"$HOME/.dray/serve-port\" 2>/dev/null); ",
+    "case \"$(cat /proc/${pid:-0}/comm 2>/dev/null)\" in dray|dray-serve) ;; *) start;; esac; fi; ",
     "[ -r \"$HOME/.dray/serve-token\" ] || { echo DRAY-SSH notoken; exit 0; }; ",
     "if [ -r \"$HOME/.dray/tunnel-url\" ]; then echo \"DRAY-SSH tunnel $(cat \"$HOME/.dray/tunnel-url\")\"; ",
     // The dot stands for a double quote.
