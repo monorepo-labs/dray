@@ -1,8 +1,10 @@
-/// Dray Cloud's plans and machine rates: every name, price and included amount
-/// the site shows, in one place. The numbers are proposals and will move; a
-/// change here moves the pricing page, the plan pick and the web app together.
+import { SUPPORT_EMAIL } from "./links";
 
-export type PlanId = "free" | "starter" | "pro" | "max";
+/// Dray Cloud's plans and machine rates: every name, price and included amount
+/// the site shows, in one place. The numbers are placeholders and will move;
+/// a change here moves the pricing page, the plan pick and the web app together.
+
+export type PlanId = "free" | "starter" | "plus" | "pro" | "max";
 
 export type Plan = {
   id: PlanId;
@@ -11,25 +13,46 @@ export type Plan = {
   price: number;
   /// Dollars of Cloud machine time included each month.
   cloud: number;
+  /// How many Cloud tasks may have a machine awake at once.
+  tasksAwake: number;
   /// The largest machine the plan may start, as `MACHINES` sizes it.
   maxVcpu: number;
   maxMemoryGb: number;
   unlimitedMembers: boolean;
 };
 
+const paid = (id: PlanId, name: string, price: number, cloud: number, tasksAwake: number, maxVcpu: number, maxMemoryGb: number): Plan => ({
+  id,
+  name,
+  price,
+  cloud,
+  tasksAwake,
+  maxVcpu,
+  maxMemoryGb,
+  unlimitedMembers: true,
+});
+
 export const PLANS: Plan[] = [
-  { id: "free", name: "Free", price: 0, cloud: 0, maxVcpu: 0, maxMemoryGb: 0, unlimitedMembers: false },
-  { id: "starter", name: "Starter", price: 20, cloud: 20, maxVcpu: 4, maxMemoryGb: 16, unlimitedMembers: true },
-  { id: "pro", name: "Pro", price: 100, cloud: 120, maxVcpu: 8, maxMemoryGb: 32, unlimitedMembers: true },
-  { id: "max", name: "Max", price: 200, cloud: 260, maxVcpu: 8, maxMemoryGb: 32, unlimitedMembers: true },
+  { id: "free", name: "Free", price: 0, cloud: 0, tasksAwake: 0, maxVcpu: 0, maxMemoryGb: 0, unlimitedMembers: false },
+  paid("starter", "Starter", 20, 20, 10, 4, 16),
+  paid("plus", "Plus", 50, 55, 25, 8, 32),
+  paid("pro", "Pro", 100, 120, 50, 8, 32),
+  paid("max", "Max", 200, 260, 100, 8, 32),
 ];
 
 /// What the free plan is, since it includes no Cloud to count.
 export const FREE_ITEMS = ["Dray on your computer", "Servers and sandboxes", "Your own subscriptions and keys"];
-export const FREE_SUMMARY = "Your own machines, subscriptions and keys";
 
 /// The plan the pricing page draws in blue.
 export const FEATURED: PlanId = "pro";
+
+/// After the largest plan: a card that writes to us instead.
+export const CONTACT = {
+  name: "More",
+  title: "Contact us",
+  items: ["More Cloud each month", "More tasks awake", "Invoices"],
+  href: `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("Dray Cloud")}`,
+};
 
 /// What Add credits offers, in dollars. Credit is spent after a plan's
 /// included Cloud runs out, at the same rates.
@@ -62,12 +85,16 @@ export function dollars(n: number): string {
 
 export const machineLimit = (p: Plan) => `${p.maxVcpu} vCPU · ${p.maxMemoryGb} GB`;
 
-/// A paid plan's card on the pricing page: what it adds over the plan below.
-/// A line repeating the plan below's (Max's machines, its members) is left out.
+/// A plan's card: what it adds over the plan below. A line repeating the
+/// plan below's (the same machines, members) is left out.
 export function planItems(plan: Plan): string[] {
   if (plan.price === 0) return FREE_ITEMS;
   const below = PLANS[PLANS.indexOf(plan) - 1];
-  const items = [`Everything in ${below.name}`, `${dollars(plan.cloud)} of Cloud each month`];
+  const items = [
+    `Everything in ${below.name}`,
+    `${dollars(plan.cloud)} of Cloud each month`,
+    `${plan.tasksAwake} tasks awake at once`,
+  ];
   if (plan.maxVcpu !== below.maxVcpu || plan.maxMemoryGb !== below.maxMemoryGb)
     items.push(`Machines up to ${machineLimit(plan)}`);
   if (plan.unlimitedMembers && !below.unlimitedMembers) items.push("Unlimited members");

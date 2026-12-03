@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Closing } from "@/components/home/Closing";
 import { SiteNav } from "@/components/home/SiteNav";
 import { CheckList, Tick } from "@/components/site/CheckList";
+import { ContactCard } from "@/components/site/ContactCard";
 import { PixelField } from "@/components/site/PixelField";
 import { PlanIcon } from "@/components/site/PlanIcon";
 import { BODY_LARGE, CARD_TITLE, LABEL, PAGE, PRIMARY, SECONDARY, SMALL, SURFACE, TITLE } from "@/components/site/ui";
@@ -25,10 +26,11 @@ export default function PricingPage() {
 
           <section className="relative flex flex-col gap-12 pt-20 lg:gap-20 lg:pt-30">
             <h1 className={`lg:pl-[102px] ${TITLE}`}>Pay for machine time.</h1>
-            <div className="grid gap-0.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid gap-0.5 sm:grid-cols-2 lg:grid-cols-3">
               {PLANS.map((plan) => (
                 <PlanCard key={plan.id} plan={plan} />
               ))}
+              <ContactCard button />
             </div>
           </section>
 

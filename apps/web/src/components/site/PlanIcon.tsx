@@ -23,6 +23,16 @@ export function PlanIcon({ plan, size = 24, className = "" }: { plan: PlanId; si
         </>
       )}
       {plan === "starter" && <path d={`M17.5 19H9${CLOUD}`} {...SHAPE} />}
+      {plan === "plus" && (
+        <>
+          {/* A plus cut out of the cloud's middle. */}
+          <mask id={cut} maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+            <rect width="24" height="24" fill="white" />
+            <path d="M12 10.5v5M9.5 13h5" stroke="black" strokeWidth="2" strokeLinecap="round" />
+          </mask>
+          <path d={`M17.5 19H9${CLOUD}`} mask={`url(#${cut})`} {...SHAPE} />
+        </>
+      )}
       {plan === "pro" && (
         <>
           {/* The bolt is cut out of the cloud with a clear edge round it, so it
