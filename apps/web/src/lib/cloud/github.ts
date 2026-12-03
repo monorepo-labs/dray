@@ -51,7 +51,7 @@ export function readGrant(text: string, key: string): Grant | null {
 
 /// The GitHub accounts `userId` has linked to Dray, oldest first. Better
 /// Auth's own `account` rows, from GitHub sign-in or a linked account.
-async function linkedGitHub(userId: string): Promise<number[]> {
+export async function linkedGitHub(userId: string): Promise<number[]> {
   // Loaded here, so the plane's tests run without Postgres until a repo binds.
   const { pool } = await import("../db.ts");
   const { rows } = await pool.query<{ accountId: string }>(

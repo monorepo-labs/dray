@@ -85,7 +85,12 @@ export async function cloudAccount(userId: string, origin: string) {
   const [plans, credits, github, projects, user] = await Promise.all([
     pool.query(`select * from cloud_plan where "organizationId" = any($1)`, [ids]),
     pool.query(`select "organizationId", sum("amountCents") as cents from cloud_credit where "organizationId" = any($1) group by 1`, [ids]),
-    pool.query(`select "organizationId", login, "installationId" from org_github_account where "organizationId" = any($1) order by "createdAt"`, [ids]),
+    pool.query(
+      `select o."organizationId", o.login, i."installationId" from org_github_account o
+         left join github_installation i on i."githubAccountId" = o."githubAccountId"
+        where o."organizationId" = any($1) order by o."createdAt"`,
+      [ids],
+    ),
     pool.query(`select "organizationId", ${PROJECT} from cloud_project where "organizationId" = any($1) order by "createdAt"`, [ids]),
     pool.query<{ githubLogin: string | null }>(`select "githubLogin" from "user" where id = $1`, [userId]),
   ]);

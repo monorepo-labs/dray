@@ -159,7 +159,8 @@ export const drayTables = {
       },
       indexes: [{ fields: ["userId", "provider"], unique: true }],
     },
-    // Dray Cloud (#1810). An org's plan: no row, no Cloud for that org.
+    // Dray Cloud (#1810). An org's plan, Free included. A row says nothing about
+    // Cloud on its own: Cloud is open on a paid plan or a credit balance.
     // Written by hand until payments land.
     cloudPlan: {
       modelName: "cloud_plan",
@@ -216,8 +217,23 @@ export const drayTables = {
       },
       indexes: [{ fields: ["organizationId", "day"], unique: true }],
     },
+    // The Dray GitHub App's install on a GitHub owner: one per owner, however
+    // many orgs hold that owner, so an org never keeps a copy of its own.
+    githubInstallation: {
+      modelName: "github_installation",
+      fields: {
+        // GitHub's numeric id for the user or org, which outlives a rename.
+        githubAccountId: { type: "number", bigint: true, required: true, unique: true },
+        login: { type: "string", required: true },
+        installationId: { type: "number", bigint: true, required: true, unique: true },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+        updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+    },
     // The GitHub owners an org holds: a repo under one runs its Cloud tasks
-    // there. One owner in two of a user's orgs is asked about.
+    // there. One owner in two of a user's orgs is asked about. Written only by
+    // `cloud/github-owners.ts`, which proves per org that the user linking
+    // it owns that GitHub account or administers that GitHub org.
     orgGithubAccount: {
       modelName: "org_github_account",
       fields: {
@@ -227,11 +243,15 @@ export const drayTables = {
           index: true,
           references: { model: "organization", field: "id", onDelete: "cascade" },
         },
-        // GitHub's numeric id for the user or org, which outlives a rename.
         githubAccountId: { type: "number", bigint: true, required: true, index: true },
         login: { type: "string", required: true },
-        // The Dray GitHub App's install on that owner, once there is one.
-        installationId: { type: "number", bigint: true, required: false },
+        // Who proved ownership for this org, and when.
+        verifiedBy: {
+          type: "string",
+          required: false,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        verifiedAt: { type: "date", required: true, defaultValue: () => new Date() },
         createdAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
       indexes: [{ fields: ["organizationId", "githubAccountId"], unique: true }],

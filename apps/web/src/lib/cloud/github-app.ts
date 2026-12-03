@@ -138,3 +138,48 @@ export async function installationView(installation: number): Promise<{ repos: s
     void revoke(token);
   }
 }
+
+export type OwnerInstall = { installation: number; account: { id: number; login: string; type: "User" | "Organization" } };
+
+/// The Dray GitHub App's install on a GitHub user or org by login, or null
+/// where it isn't installed there.
+export async function ownerInstallation(login: string): Promise<OwnerInstall | null> {
+  for (const kind of ["orgs", "users"]) {
+    try {
+      const found = await call<{ id: number; account: { id: number; login: string; type: string } }>(
+        "GET",
+        `/${kind}/${encodeURIComponent(login)}/installation`,
+        appJwt(),
+      );
+      const type = found.account.type === "Organization" ? "Organization" : "User";
+      return { installation: found.id, account: { id: found.account.id, login: found.account.login, type } };
+    } catch (e) {
+      if (!missing(e)) throw e;
+    }
+  }
+  return null;
+}
+
+/// Whether GitHub user `githubId` is an active admin of GitHub org `org`,
+/// asked through the app's install there. By id, since a login can be
+/// renamed. Needs the app's Members (read) permission; GitHub refuses the
+/// token without it, which is thrown.
+export async function isOrgAdmin(installation: number, org: string, githubId: number): Promise<boolean> {
+  const { token } = await call<{ token: string }>("POST", `/app/installations/${installation}/access_tokens`, appJwt(), {
+    permissions: { members: "read" },
+  });
+  try {
+    const { login: username } = await call<{ login: string }>("GET", `/user/${githubId}`, token);
+    const m = await call<{ state: string; role: string }>(
+      "GET",
+      `/orgs/${encodeURIComponent(org)}/memberships/${encodeURIComponent(username)}`,
+      token,
+    );
+    return m.state === "active" && m.role === "admin";
+  } catch (e) {
+    if (missing(e)) return false;
+    throw e;
+  } finally {
+    void revoke(token);
+  }
+}
