@@ -137,6 +137,7 @@ pub mod sink;
 #[cfg(feature = "desktop")]
 pub mod star;
 pub mod store;
+pub mod task_pr;
 pub mod thin;
 pub mod title;
 #[cfg(any(feature = "serve", feature = "desktop"))]

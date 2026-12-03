@@ -126,11 +126,13 @@ struct WorkStatus: Decodable {
 /// comment carries the why. HEAD wins while the session has a checkout of its
 /// own, a relocated session's shared checkout never answers, and the rest is
 /// the branch recorded at creation — a pull request's head for a tree made on
-/// one — with `worktree-<name>` only where nothing was recorded.
+/// one — with `worktree-<name>` only where nothing was recorded. A tree still
+/// on its own branch loses to a record naming the branch it pushed to (#1838).
 func sessionBranch(branch: String?, worktreeName: String?, worktreeRemoved: Bool, observed: String?) -> String? {
     if worktreeRemoved { return branch }
-    if let observed, !observed.isEmpty { return observed }
-    return branch ?? worktreeName.map { "worktree-\($0)" }
+    let own = worktreeName.map { "worktree-\($0)" }
+    if let observed, !observed.isEmpty, !(observed == own && branch != nil) { return observed }
+    return branch ?? own
 }
 
 enum MergeVerdict: Equatable {

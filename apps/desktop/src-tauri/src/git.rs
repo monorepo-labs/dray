@@ -1531,6 +1531,33 @@ pub async fn current_branch(cwd: &str) -> Option<String> {
     git_line(cwd, &["symbolic-ref", "--short", "-q", "HEAD"]).await
 }
 
+/// The branch on `origin` this tree's work was pushed to, read off the tracking
+/// ref the push moved: `git push origin HEAD:my-fix` leaves the tree on its own
+/// branch and moves `origin/my-fix` to HEAD. `own` wins where both are there.
+/// `None` where HEAD holds nothing the default branch lacks — every fresh tree
+/// sits on a commit other branches share — or where several branches name it.
+pub async fn pushed_head(cwd: &str, own: &str) -> Option<String> {
+    let base = default_base(cwd).await?;
+    if git(cwd, &["merge-base", "--is-ancestor", "HEAD", &base]).await.is_some() {
+        return None;
+    }
+    let refs = git(cwd, &["for-each-ref", "--points-at", "HEAD", "--format=%(refname)", "refs/remotes/origin/"]).await?;
+    let names: Vec<&str> =
+        refs.lines().filter_map(|r| r.strip_prefix("refs/remotes/origin/")).filter(|n| *n != "HEAD").collect();
+    if names.contains(&own) {
+        return Some(own.to_string());
+    }
+    match names.as_slice() {
+        [one] => Some(one.to_string()),
+        _ => None,
+    }
+}
+
+/// Whether `commit` is HEAD or behind it in `cwd`.
+pub async fn has_commit(cwd: &str, commit: &str) -> bool {
+    git(cwd, &["merge-base", "--is-ancestor", commit, "HEAD"]).await.is_some()
+}
+
 /// The checked-out branch by `rev-parse`: `None` on a detached HEAD, where it
 /// answers the literal string `HEAD`, and on an unborn branch, where it fails.
 /// [`current_branch`] names an unborn branch, which the callers here do not
@@ -3585,6 +3612,46 @@ mod tests {
 
         fs::remove_dir_all(&bare).await.ok();
         fs::remove_dir_all(&dir).await.ok();
+    }
+
+    /// `git push origin HEAD:my-fix` from a tree on its own branch (#1838): the
+    /// push is read back off the tracking ref it moved, and only for work the
+    /// default branch lacks.
+    #[tokio::test]
+    async fn a_push_under_another_name_is_read_back() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let bare = std::env::temp_dir().join(format!("dray-origin-{}", Uuid::now_v7()));
+        fs::create_dir_all(&bare).await.unwrap();
+        run(bare.to_str().unwrap(), &["init", "-q", "--bare", "."]).await.unwrap();
+        run(at, &["remote", "add", "origin", bare.to_str().unwrap()]).await.unwrap();
+        run(at, &["branch", "-M", "main"]).await.unwrap();
+        run(at, &["push", "-q", "-u", "origin", "main"]).await.unwrap();
+        run(at, &["remote", "set-head", "origin", "main"]).await.unwrap();
+        run(at, &["checkout", "-qb", "worktree-a"]).await.unwrap();
+        // A fresh tree shares main's commit with any branch made from it.
+        run(at, &["push", "-q", "origin", "HEAD:empty"]).await.unwrap();
+        assert_eq!(pushed_head(at, "worktree-a").await, None);
+
+        fs::write(dir.join("keep.txt"), "changed\n").await.unwrap();
+        run(at, &["commit", "-qam", "work"]).await.unwrap();
+        assert_eq!(pushed_head(at, "worktree-a").await, None, "nothing pushed yet");
+        run(at, &["push", "-q", "origin", "HEAD:my-fix"]).await.unwrap();
+        assert_eq!(pushed_head(at, "worktree-a").await.as_deref(), Some("my-fix"));
+        let tip = resolve_commit(at, "HEAD").await.unwrap();
+        assert!(has_commit(at, &tip).await);
+
+        // Two names for one commit is no answer, unless one is the tree's own.
+        run(at, &["push", "-q", "origin", "HEAD:other"]).await.unwrap();
+        assert_eq!(pushed_head(at, "worktree-a").await, None);
+        run(at, &["push", "-q", "origin", "HEAD"]).await.unwrap();
+        assert_eq!(pushed_head(at, "worktree-a").await.as_deref(), Some("worktree-a"));
+
+        // Committed on past the push: HEAD names nothing on origin.
+        fs::write(dir.join("keep.txt"), "more\n").await.unwrap();
+        run(at, &["commit", "-qam", "more"]).await.unwrap();
+        assert_eq!(pushed_head(at, "worktree-a").await, None);
+        assert!(has_commit(at, &tip).await, "the pushed tip is still behind HEAD");
     }
 
     /// The branch picker's rules, one branch per case: only on the remote,
