@@ -162,7 +162,18 @@ describe("sandbox connections", { skip: !DB && "set TEST_DATABASE_URL to a scrat
     const gone = await call("POST", "/api/sandbox-connections/boat/test");
     assert.deepEqual([gone.status, gone.json.error], [400, "invalid_key"]);
     assert.ok(await row(), "a failed test keeps the connection");
+    const listed = await call("GET", "/api/sandbox-connections");
+    assert.equal(listed.json.connections[0].lastError, "invalid_key", "the list says it stopped working");
     boat.keys.add(BOAT_KEY);
+    const back = await call("POST", "/api/sandbox-connections/boat/test");
+    assert.equal(back.json.connection.lastError, null);
+  });
+
+  test("boat out of reach says nothing about the key", async () => {
+    boat.dropNext();
+    const down = await call("POST", "/api/sandbox-connections/boat/test");
+    assert.deepEqual([down.status, down.json.error], [502, "provider_unreachable"]);
+    assert.equal((await row()).lastError, null);
   });
 
   test("the user's own boat account is a Dray Cloud provider, on their key and Dray's shared image", async () => {
@@ -242,6 +253,18 @@ describe("sandbox connections", { skip: !DB && "set TEST_DATABASE_URL to a scrat
     assert.equal(boat.grants.refreshed - before, 1);
     assert.equal(boat.grants.reused, 0, "no used refresh token went back to boat");
     assert.ok((await row()).accessExpiresAt > new Date());
+  });
+
+  test("OAuth: a grant boat has ended is noted as needing a reconnect", async () => {
+    const held = await row();
+    await db.query(`update sandbox_connection set "accessExpiresAt" = now() - interval '1 minute' where "userId" = $1`, [USER]);
+    const saved = new Map(boat.refreshes);
+    boat.refreshes.clear();
+    const ended = await call("POST", "/api/sandbox-connections/boat/test");
+    assert.deepEqual([ended.status, ended.json.error], [401, "reconnect"]);
+    assert.equal((await row()).lastError, "reconnect");
+    for (const [k, v] of saved) boat.refreshes.set(k, v);
+    await db.query(`update sandbox_connection set "accessExpiresAt" = $2, "lastError" = null where "userId" = $1`, [USER, held.accessExpiresAt]);
   });
 
   test("OAuth: a cancelled consent saves nothing, and remove revokes the grant", async () => {

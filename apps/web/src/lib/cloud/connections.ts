@@ -25,6 +25,8 @@ export type ConnectionView = {
   org: string | null;
   scope: string | null;
   checkedAt: Date | null;
+  /// The provider's code for why the last check or refresh failed; null while it works.
+  lastError: string | null;
   createdAt: Date;
 };
 
@@ -34,7 +36,7 @@ type OAuthSecret = { access: string; refresh: string };
 /// Bound into every seal, so a secret copied onto another row will not open.
 const bound = (userId: string, provider: string) => `sandbox:${provider}:${userId}`;
 
-const VIEW = `provider, method, hint, account, org, scope, "checkedAt", "createdAt"`;
+const VIEW = `provider, method, hint, account, org, scope, "checkedAt", "lastError", "createdAt"`;
 
 export async function listConnections(userId: string): Promise<ConnectionView[]> {
   const { rows } = await pool.query<ConnectionView>(
@@ -47,16 +49,16 @@ export async function listConnections(userId: string): Promise<ConnectionView[]>
 async function save(
   userId: string,
   provider: ProviderId,
-  fields: { method: "api_key" | "oauth"; secret: string; hint: string | null; account: string | null; org: string | null; scope: string | null; accessExpiresAt: Date | null; checked: boolean },
+  fields: { method: "api_key" | "oauth"; secret: string; hint: string | null; account: string | null; org: string | null; scope: string | null; accessExpiresAt: Date | null; lastError: string | null },
 ): Promise<ConnectionView> {
   const { rows } = await pool.query<ConnectionView>(
     `insert into sandbox_connection
-       (id, "userId", provider, method, secret, hint, account, org, scope, "accessExpiresAt", "checkedAt", "createdAt", "updatedAt")
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, case when $11 then now() end, now(), now())
+       (id, "userId", provider, method, secret, hint, account, org, scope, "accessExpiresAt", "lastError", "checkedAt", "createdAt", "updatedAt")
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::text, case when $11::text is null then now() end, now(), now())
      on conflict ("userId", provider) do update set
        method = excluded.method, secret = excluded.secret, hint = excluded.hint, account = excluded.account,
        org = excluded.org, scope = excluded.scope, "accessExpiresAt" = excluded."accessExpiresAt",
-       "checkedAt" = excluded."checkedAt", "createdAt" = now(), "updatedAt" = now()
+       "lastError" = excluded."lastError", "checkedAt" = excluded."checkedAt", "createdAt" = now(), "updatedAt" = now()
      returning ${VIEW}`,
     [
       crypto.randomUUID(),
@@ -69,7 +71,7 @@ async function save(
       fields.org,
       fields.scope,
       fields.accessExpiresAt,
-      fields.checked,
+      fields.lastError,
     ],
   );
   return rows[0];
@@ -116,7 +118,7 @@ export async function connectWithKey(userId: string, provider: ProviderId, apiKe
     org: where,
     scope: null,
     accessExpiresAt: null,
-    checked: true,
+    lastError: null,
   });
   await revokeHeld(userId, before);
   return saved;
@@ -144,7 +146,7 @@ export async function connectWithOAuth(userId: string, provider: ProviderId, tok
     org: null,
     scope: tokens.scope,
     accessExpiresAt: tokens.expiresAt,
-    checked: !needsOrg,
+    lastError: needsOrg ? "org_refused" : null,
   });
   return { connection, needsOrg };
 }
@@ -156,21 +158,39 @@ export async function setOrg(userId: string, provider: ProviderId, org: unknown)
   if (!credential) return null;
   const { account } = await checkBoat(credential.secret, where);
   const { rows } = await pool.query<ConnectionView>(
-    `update sandbox_connection set org = $3, account = coalesce($4, account), "checkedAt" = now(), "updatedAt" = now()
+    `update sandbox_connection set org = $3, account = coalesce($4, account), "lastError" = null, "checkedAt" = now(), "updatedAt" = now()
       where "userId" = $1 and provider = $2 returning ${VIEW}`,
     [userId, provider, where, account],
   );
   return rows[0] ?? null;
 }
 
+/// Keeps the provider's refusal on the row, so a list can say a connection
+/// stopped working without asking the provider again. Only a refusal: boat out
+/// of reach (5xx) says nothing about the credential.
+async function noteRefusal(userId: string, provider: ProviderId, e: unknown) {
+  if (!(e instanceof ProviderError) || e.status >= 500) return;
+  await pool.query(
+    `update sandbox_connection set "lastError" = $3, "checkedAt" = now(), "updatedAt" = now() where "userId" = $1 and provider = $2`,
+    [userId, provider, e.code],
+  );
+}
+
 /// Asks the provider again whether the saved credential works. A refusal is
-/// thrown and the connection kept, so the user sees why and can replace it.
+/// thrown, noted on the row and the connection kept, so the user sees why and
+/// can replace it.
 export async function testConnection(userId: string, provider: ProviderId): Promise<ConnectionView | null> {
-  const credential = await credentialFor(userId, provider);
-  if (!credential) return null;
-  const { account } = await checkBoat(credential.secret, credential.org);
+  let account: string | null;
+  try {
+    const credential = await credentialFor(userId, provider);
+    if (!credential) return null;
+    ({ account } = await checkBoat(credential.secret, credential.org));
+  } catch (e) {
+    await noteRefusal(userId, provider, e);
+    throw e;
+  }
   const { rows } = await pool.query<ConnectionView>(
-    `update sandbox_connection set account = coalesce($3, account), "checkedAt" = now(), "updatedAt" = now()
+    `update sandbox_connection set account = coalesce($3, account), "lastError" = null, "checkedAt" = now(), "updatedAt" = now()
       where "userId" = $1 and provider = $2 returning ${VIEW}`,
     [userId, provider, account],
   );
@@ -253,7 +273,10 @@ export async function providerForUser(
   provider: ProviderId,
   background: (task: () => Promise<void>) => void,
 ): Promise<Provider | null> {
-  const credential = await credentialFor(userId, provider);
+  const credential = await credentialFor(userId, provider).catch(async (e) => {
+    await noteRefusal(userId, provider, e);
+    throw e;
+  });
   if (!credential) return null;
   return boatProvider({
     apiKey: credential.secret,

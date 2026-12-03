@@ -310,6 +310,8 @@ export async function fakeBoat({ key, org, pageSize = 2, login = "octo", images 
     dropNext: () => drops++,
     keys,
     grants,
+    /// Live refresh tokens; clearing it is boat ending every grant.
+    refreshes,
     /// What boat's consent page does once the user allows: a one-time code
     /// for the authorize URL Dray sent the browser to.
     authorize(href) {

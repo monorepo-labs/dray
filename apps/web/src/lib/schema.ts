@@ -134,6 +134,9 @@ export const drayTables = {
         scope: { type: "string", required: false },
         accessExpiresAt: { type: "date", required: false },
         checkedAt: { type: "date", required: false },
+        // The provider's code for why the last check or refresh failed, null
+        // while it works, so a list can show a broken connection unasked.
+        lastError: { type: "string", required: false },
         createdAt: { type: "date", required: true, defaultValue: () => new Date() },
         updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
