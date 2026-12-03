@@ -112,6 +112,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
       name: "Starter",
       priceCents: 2000,
       includedCents: 2000,
+      tasksAwake: 10,
       centsPerHour: 10,
       periodStart: "2026-11-18T00:00:00.000Z",
       periodEnd: "2026-12-18T00:00:00.000Z",
@@ -122,7 +123,8 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.deepEqual(org.github, ["pennant-hq"]);
     assert.deepEqual(org.integration, [{ login: "pennant-hq", installed: false, repos: [], url: null }]);
     assert.ok(org.links.manage.endsWith(`/app/pennant-${tag}/settings`));
-    assert.equal(other.plan, null);
+    // Free is a plan row with nothing included: Cloud there runs on credit alone.
+    assert.deepEqual([other.plan.name, other.plan.priceCents, other.plan.includedCents, other.plan.tasksAwake], ["Free", 0, 0, 0]);
     assert.deepEqual(res.json.accounts.github, "alex-rivera");
     assert.equal(res.json.accounts.claude, null);
   });

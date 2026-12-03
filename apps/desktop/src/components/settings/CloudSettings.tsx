@@ -32,6 +32,7 @@ import {
   parseDotenv,
   price,
   pageOrg,
+  paidPlan,
   pickPageOrg,
   planLine,
   projectRows,
@@ -169,11 +170,11 @@ const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, {
 
 function PlanSection({ org }: { org: CloudOrg }) {
   const plan = org.plan;
-  if (!plan) {
+  if (!plan || !paidPlan(org)) {
     return (
       <SettingsSection title="Plan">
         <SettingsCard>
-          <CardRow icon={<IconTile dim><CloudIcon /></IconTile>} title="No plan" dim>
+          <CardRow icon={<IconTile dim><CloudIcon /></IconTile>} title={plan?.name ?? "No plan"} dim>
             <Outward primary onClick={() => void openUrl(org.links.manage)}>
               Choose a plan
             </Outward>

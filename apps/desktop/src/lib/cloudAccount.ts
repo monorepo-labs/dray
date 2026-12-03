@@ -14,6 +14,8 @@ export type CloudPlan = {
   priceCents: number;
   /// Cloud spend the plan includes each period.
   includedCents: number;
+  /// Tasks whose machines may be awake at once, from the site's plan table.
+  tasksAwake?: number | null;
   centsPerHour: number;
   periodStart: string;
   periodEnd: string;
@@ -144,26 +146,35 @@ export function orgForRepo(orgs: CloudOrg[], slug: string, chosen?: string | nul
   return picked ? { kind: "org", org: picked } : { kind: "ask", orgs: matches };
 }
 
-/// The org is on a plan that is not canceled.
-export const hasPlan = (org: CloudOrg): boolean => !!org.plan && org.plan.status !== "canceled";
+/// The org is on a paid plan that is not canceled. Free is a plan row too,
+/// once the org passed the card check or bought credits, and includes nothing.
+export const paidPlan = (org: CloudOrg): boolean =>
+  !!org.plan && org.plan.priceCents > 0 && org.plan.status !== "canceled";
 
-/// Cloud can run there: one org, and that org on a plan. A repo in two orgs
-/// waits on the reader's pick.
+/// The org can run Cloud: a paid plan, or credit to spend, which a Free org
+/// has from its trial or a top-up.
+export const hasPlan = (org: CloudOrg): boolean => paidPlan(org) || org.creditsCents > 0;
+
+/// Cloud can run there: one org, and that org on a paid plan or holding
+/// credit. A repo in two orgs waits on the reader's pick.
 export const cloudOpen = (pick: OrgPick): boolean => pick.kind === "org" && hasPlan(pick.org);
 
-/// Plan hours left this period, or null with no plan to count against.
+/// Hours left to run: the plan's this period, or on credit alone what the
+/// balance buys. Null with no rate to count by.
 export function hoursLeft(org: CloudOrg): number | null {
   const plan = org.plan;
-  if (!plan || !hasPlan(org) || !plan.centsPerHour) return null;
+  if (!plan?.centsPerHour || !hasPlan(org)) return null;
+  if (!paidPlan(org)) return Math.floor(org.creditsCents / plan.centsPerHour);
   const used = org.usage.reduce((sum, d) => sum + d.seconds, 0) / 3600;
   return Math.max(0, Math.round(plan.includedCents / plan.centsPerHour - used));
 }
 
-/// "Starter · 138 h", as the machine menu's org list says it.
+/// "Starter · 138 h", or "Free · 50 h" on credit, as the org lists say it.
 export function planLine(org: CloudOrg): string {
   if (!hasPlan(org)) return "No plan";
   const left = hoursLeft(org);
-  return [org.plan!.name, left !== null && `${left.toLocaleString("en-US")} h`].filter(Boolean).join(" · ");
+  const name = org.plan?.name ?? dollars(org.creditsCents);
+  return [name, left !== null && `${left.toLocaleString("en-US")} h`].filter(Boolean).join(" · ");
 }
 
 const PAGE_ORG = "dray.cloudPageOrg";

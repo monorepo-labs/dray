@@ -129,13 +129,13 @@ export async function cloudAccount(userId: string, origin: string) {
       name: org.name,
       slug: org.slug,
       github: owners.map((o) => o.login),
-      // Free includes no Cloud, so it reads as no plan here.
-      plan: plan && known?.price !== 0
+      plan: plan
         ? {
             // `lib/plans.ts` wins over the row, so a price change is one edit there.
             name: known?.name ?? plan.plan,
             priceCents: known ? known.price * 100 : num(plan.priceCents),
             includedCents: known ? known.cloud * 100 : num(plan.includedCents),
+            tasksAwake: known?.tasksAwake ?? null,
             centsPerHour: num(plan.centsPerHour),
             periodStart: plan.periodStart.toISOString(),
             periodEnd: plan.periodEnd.toISOString(),

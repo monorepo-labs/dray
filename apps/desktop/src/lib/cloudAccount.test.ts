@@ -199,6 +199,17 @@ describe("orgs on the page and in the machine menu", () => {
     expect(planLine(org("big", [], { plan: { ...PLAN, name: "Pro", includedCents: 12000 } }))).toBe("Pro · 1,200 h");
   });
 
+  it("opens Cloud to a Free org holding credit, and only then", () => {
+    const free = { ...PLAN, name: "Free", priceCents: 0, includedCents: 0 };
+    const broke = org("f", ["x"], { plan: free, creditsCents: 0 });
+    const trial = org("f", ["x"], { plan: free, creditsCents: 500 });
+    expect(cloudOpen(orgForRepo([broke], "x/app"))).toBe(false);
+    expect(planLine(broke)).toBe("No plan");
+    expect(cloudOpen(orgForRepo([trial], "x/app"))).toBe(true);
+    expect(hoursLeft(trial)).toBe(50);
+    expect(planLine(trial)).toBe("Free · 50 h");
+  });
+
   it("shows the org last picked on the page, else the first on a plan", () => {
     const bare = org("bare", [], { plan: null });
     const paid = org("paid", []);
