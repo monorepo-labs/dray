@@ -2,7 +2,6 @@ package com.yogesh.dray.model
 
 import com.yogesh.dray.wire.SlashCommand
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -85,7 +84,8 @@ object Composer {
     fun resetTime(at: Long, now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): String {
         val then = Instant.ofEpochMilli(at).atZone(zone)
         val time = then.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale))
-        val days = ChronoUnit.DAYS.between(LocalDate.ofInstant(Instant.ofEpochMilli(now), zone), then.toLocalDate())
+        // Not `LocalDate.ofInstant`: Android has it only from API 34, and minSdk is 26.
+        val days = ChronoUnit.DAYS.between(Instant.ofEpochMilli(now).atZone(zone).toLocalDate(), then.toLocalDate())
         return when {
             days <= 0 -> time
             days == 1L -> "$time tomorrow"
