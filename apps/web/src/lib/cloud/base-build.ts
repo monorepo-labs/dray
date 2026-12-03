@@ -38,10 +38,10 @@ export function runtimeScript(runtime: string): string {
     const [tool, version = ""] = part.split(/\s+/);
     const v = /^[0-9][0-9.]*$/.test(version) ? version : "";
     if (tool === "node") out.push(`use_node ${q(v)}`);
-    else if (tool === "pnpm") out.push(v ? `use_npm_global pnpm ${q(v)}` : "pnpm --version");
+    else if (tool === "pnpm") out.push(v ? `use_npm_global pnpm ${q(v)}` : `echo "pnpm $(pnpm --version)"`);
     else if (tool === "yarn") out.push(`corepack enable --install-directory "$HOME/.local/bin" yarn && yarn --version`);
     else if (tool === "bun") out.push(`command -v bun >/dev/null || curl -fsSL https://bun.sh/install | bash; bun --version`);
-    else if (tool === "npm") out.push("npm --version");
+    else if (tool === "npm") out.push(`echo "npm $(npm --version)"`);
     else if (tool === "rust") out.push("cargo --version");
     else if (tool === "go") out.push("use_go");
     else if (tool === "python") out.push("python3 --version");
