@@ -651,6 +651,7 @@ fn this_machine_only(request: &Request) -> bool {
             // A path is this machine's, and another may not learn its secrets.
             | Request::SecretPath(_)
             | Request::ListSecrets
+            | Request::GithubToken
     )
 }
 
@@ -917,7 +918,7 @@ pub(crate) mod elsewhere {
             .and_then(|o| o.strip_prefix("github.com/"))
             .filter(|slug| slug.split('/').count() == 2)
             .ok_or_else(|| anyhow!("Cloud runs projects with a GitHub remote — pass --project <repo path> for one"))?;
-        let id = match crate::serve::host_call("start_cloud_machine", serde_json::Value::Null).await {
+        let id = match crate::serve::host_call("start_cloud_machine", json!({ "repo": slug })).await {
             Some(Ok(id)) => id.as_str().unwrap_or_default().to_string(),
             Some(Err(e)) => bail!("couldn't start a cloud machine: {}", e.as_str().unwrap_or(&e.to_string())),
             None => bail!("Dray Cloud starts machines through the Dray app — open it and try again"),
@@ -1282,6 +1283,9 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
         Request::RequestSecret(ask) => crate::secrets::request(ask, app).await,
         Request::SecretPath(secret) => crate::secrets::path_of(&secret.name).await,
         Request::ListSecrets => crate::secrets::list().await,
+        Request::GithubToken => crate::cloud_machine::github_token()
+            .await
+            .map(|(token, expires_at)| Response::GithubToken { token, expires_at }),
         Request::CancelSecret(cancel) => crate::secrets::cancel(cancel, app).await,
         request @ (Request::ListTranscription
         | Request::DownloadTranscription(_)
@@ -1539,7 +1543,10 @@ pub async fn answer_host(cmd: &str, args: serde_json::Value) -> Result<serde_jso
         // Refused while off, since a machine started then is never listed and
         // its start would only time out.
         "start_cloud_machine" => match crate::servers::cloud_info().await.on {
-            true => crate::servers::start_cloud_machine().await.map(serde_json::Value::from),
+            true => {
+                let repo = args["repo"].as_str().map(str::to_string);
+                crate::servers::start_cloud_machine(repo).await.map(serde_json::Value::from)
+            }
             false => Err("Dray Cloud is off. Turn it on in Settings, Servers.".into()),
         },
         "drop_cloud_machine" => {

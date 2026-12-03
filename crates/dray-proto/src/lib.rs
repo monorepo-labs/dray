@@ -60,8 +60,9 @@ pub mod login;
 /// transcription verbs. v32 added `dray bot library`, for v30's reason.
 /// v33 added `tailscale` on `set_remote_access`: an older app ignores it
 /// and turns the relay on, a public address where a tailnet-only one was
-/// asked for.
-pub const PROTOCOL_VERSION: u32 = 33;
+/// asked for. v34 added `github_token`, a Dray Cloud machine's GitHub token
+/// for git and `gh`, which an older server reads as a broken CLI.
+pub const PROTOCOL_VERSION: u32 = 34;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -169,6 +170,7 @@ impl Request {
             | Request::DeleteTranscription(_)
             | Request::SelectTranscription(_) => 31,
             Request::AddLibraryItem(_) | Request::ListLibrary(_) | Request::RemoveLibraryItem(_) => 32,
+            Request::GithubToken => 34,
         }
     }
 }
@@ -245,6 +247,9 @@ pub enum Request {
     AddLibraryItem(AddLibraryItem),
     ListLibrary(RoutineScope),
     RemoveLibraryItem(LibraryItemRef),
+    /// `dray github token`: a Dray Cloud machine's token for its one repo,
+    /// held in the server's memory alone (#1792). This machine only.
+    GithubToken,
 }
 
 /// A catalog model by id, like `parakeet-unified-en-0.6b`.
@@ -1300,6 +1305,9 @@ pub enum Response {
     SecretCancelled { name: String, withdrawn: bool },
     /// Where a saved secret's file is on this machine.
     SecretPath { name: String, path: String },
+    /// `expires_at` is unix seconds; the server answers one with ten minutes
+    /// or more left.
+    GithubToken { token: String, expires_at: u64 },
     Secrets { secrets: Vec<SecretSummary> },
     /// The model and effort a session runs its next turn on, by label.
     /// `changed` is false for a read, or a pick it already had.
@@ -1700,6 +1708,8 @@ mod tests {
         // app keeps the way already picked, which is what was asked.
         let tailnet = Request::SetRemoteAccess(SetRemoteAccess { on: true, tailscale: Some(true) });
         assert_eq!(Envelope::new(tailnet.clone()).v, 33);
+        let github = Request::GithubToken;
+        assert_eq!(Envelope::new(github.clone()).v, 34);
         let based = [
             Request::CreateSession(CreateSession { base: Some("main".into()), ..Default::default() }),
             Request::CreateDraft(CreateDraft { base: Some("main".into()), ..Default::default() }),
@@ -1819,7 +1829,7 @@ mod tests {
             .chain([&cancel])
             .chain(&transcription)
             .chain(&library)
-            .chain([&tailnet])
+            .chain([&tailnet, &github])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

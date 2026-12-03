@@ -23,6 +23,8 @@ fn main() {
             }
         }
     }
+    #[cfg(unix)]
+    ade_lib::cloud_machine::prepare_github();
     serve(port);
 }
 
