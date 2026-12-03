@@ -82,7 +82,7 @@ export function buildScript(slug: string, p: Setup): string {
     .map((s, i) => [s, i] as const)
     .filter(([s]) => s.run !== null)
     // The token goes with the clone, before any of the project's own commands run.
-    .map(([s, i]) => (s.run === "clone" ? `step ${i} clone\nunset DRAY_GIT_TOKEN` : `step ${i} bash -c ${q(s.run!)}`));
+    .map(([s, i]) => (s.run === "clone" ? `step ${i} ${q(s.step.name)} clone\nunset DRAY_GIT_TOKEN` : `step ${i} ${q(s.step.name)} bash -c ${q(s.run!)}`));
   return `#!/usr/bin/env bash
 # Dray Cloud base build for ${slug}, written by the control plane.
 set -u
@@ -96,9 +96,9 @@ P="$D/progress"
 DEST="${dest}"
 now() { date +%s%3N; }
 step() {
-  local i=$1; shift
+  local i=$1 name=$2; shift 2
   echo "$i start $(now)" >>"$P"
-  printf '\\n== %s\\n' "$i"
+  printf '\\n%s\\n' "$name"
   if ( cd "$DEST" 2>/dev/null || cd "$HOME"; "$@" ); then echo "$i done $(now)" >>"$P"
   else local code=$?; echo "$i fail $(now) $code" >>"$P"; echo "end fail" >>"$P"; exit 1; fi
 }
@@ -149,7 +149,7 @@ seal() {
 }
 export -f use_node use_npm_global use_go
 ${steps.join("\n")}
-step ${snap} seal
+step ${snap} Snapshot seal
 echo sealed >>"$P"
 `;
 }
@@ -216,19 +216,26 @@ async function load(buildId: string) {
   return p.rows[0] ? { build, project: p.rows[0] } : null;
 }
 
-async function save(id: string, fields: Partial<Pick<BuildRow, "steps" | "log" | "machineId">>) {
-  await pool.query(
+/// Writes to a build still in flight; false where it has ended meanwhile.
+async function save(id: string, fields: Partial<Pick<BuildRow, "steps" | "log" | "machineId">>): Promise<boolean> {
+  const { rowCount } = await pool.query(
     `update cloud_base_build set steps = coalesce($2, steps), log = coalesce($3, log), "machineId" = coalesce($4, "machineId")
       where id = $1 and status = 'building'`,
     [id, fields.steps ? JSON.stringify(fields.steps) : null, fields.log ? JSON.stringify(fields.log) : null, fields.machineId ?? null],
   );
+  return rowCount === 1;
 }
 
 /// Ends a build as failed: the step that was running is marked so, `reason`
 /// joins the log, the project shows Failed and the machine goes.
 async function fail(provider: Provider, build: BuildRow, project: ProjectRow, reason: string | null, steps = build.steps, log = build.log) {
-  const at = steps.findIndex((s) => s.state === "running");
-  const marked = steps.map((s, i) => (i === (at === -1 ? steps.findIndex((x) => x.state === "waiting") : at) ? { ...s, state: "failed" as const } : s));
+  // The step it failed on: one the script marked, else the one running, else the next.
+  const at = steps.some((s) => s.state === "failed")
+    ? -1
+    : steps.findIndex((s) => s.state === "running") === -1
+      ? steps.findIndex((s) => s.state === "waiting")
+      : steps.findIndex((s) => s.state === "running");
+  const marked = steps.map((s, i) => (i === at ? { ...s, state: "failed" as const } : s));
   const lines = reason ? [...log, reason].slice(-LOG_LINES) : log;
   const { rowCount } = await pool.query(
     `update cloud_base_build set status = 'failed', steps = $2, log = $3, "endedAt" = now() where id = $1 and status = 'building'`,
@@ -313,7 +320,11 @@ async function step(provider: Provider, buildId: string): Promise<boolean> {
       return failWith(`Couldn't start a machine: ${e instanceof Error ? e.message : e}`);
     }
     const steps = build.steps.map((s, i) => (i === 0 ? { ...s, state: "running" as const } : s));
-    await save(build.id, { machineId: m.id, steps });
+    // Canceled while the machine was being made: nothing else would delete it.
+    if (!(await save(build.id, { machineId: m.id, steps }))) {
+      await drop(provider, m.id);
+      return false;
+    }
     return true;
   }
 

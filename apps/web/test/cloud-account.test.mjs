@@ -248,16 +248,17 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.ok(!JSON.stringify(p).includes("secret-db"));
 
     machine.progress = "1 start 1000\n1 done 3500\n2 start 3500";
-    machine.log = "\x1b[36m== 1\x1b[0m\nCloning into 'pennant'...\n";
+    machine.log = "\x1b[36mClone\x1b[0m\nCloning into 'pennant'...\n";
     p = await read((p) => states(p).Runtime === "running");
     assert.equal(p.build.steps[1].ms, 2500);
-    assert.deepEqual(p.build.log, ["== 1", "Cloning into 'pennant'..."]);
+    assert.deepEqual(p.build.log, ["Clone", "Cloning into 'pennant'..."]);
 
     machine.progress += "\n2 done 4000\n3 start 4000\n3 fail 9000 1\nend fail";
     machine.log += "ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with frozen-lockfile\n";
     p = await read((p) => p.status === "failed");
     assert.equal(p.build.status, "failed");
     assert.equal(states(p).Install, "failed");
+    assert.equal(states(p)["Build web"], "waiting");
     assert.equal(p.build.log.at(-1), "ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with frozen-lockfile");
     const list = await call("GET", "/api/app/cloud");
     assert.deepEqual(list.json.orgs[0].projects[0].build.step, "Install");
