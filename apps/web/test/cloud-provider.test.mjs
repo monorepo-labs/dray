@@ -3,7 +3,9 @@ import { after, before, describe, test } from "node:test";
 import { boatProvider } from "../src/lib/cloud/boat.ts";
 import { PLAN } from "../src/lib/cloud/cloud.ts";
 import { fakeProvider } from "../src/lib/cloud/fake.ts";
+import { instaboxProvider } from "../src/lib/cloud/instabox.ts";
 import { fakeBoat } from "./fake-boat.mjs";
+import { openInstabox } from "./fake-instabox.mjs";
 
 /// Every Dray Cloud provider against one contract, so a new provider is
 /// added by passing this file a harness for it. Then what is Boat's alone.
@@ -144,6 +146,7 @@ async function openBoat() {
 }
 
 contract("boat", openBoat);
+contract("instabox", () => openInstabox({ instaboxProvider, plan: PLAN }));
 
 describe("boat", () => {
   let h;
