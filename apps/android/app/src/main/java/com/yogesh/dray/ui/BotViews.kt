@@ -102,6 +102,25 @@ import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.parseDate
 import com.yogesh.dray.wire.shortAge
 import com.yogesh.dray.wire.str
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import com.yogesh.dray.model.DiffRow
+import com.yogesh.dray.model.unifiedDiff
+import com.yogesh.dray.store.AutoMergeHint
+import com.yogesh.dray.store.learnedDiff
+import com.yogesh.dray.store.setBotAutoMerge
+import com.yogesh.dray.store.undoLearned
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.unit.DpOffset
+import com.yogesh.dray.store.deleteBot
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -115,47 +134,92 @@ private val unread = Color(0xFFCC272E)
 /**
  * A bot in the list, the desktop sidebar's inbox row: its face, its name over how long since it
  * last spoke, and one line of its newest reply — typing dots while it works. The face carries the
- * state: yellow while it waits on the reader, the unread count once a reply lands.
+ * state: yellow while it waits on the reader, the unread count once a reply lands. A long press
+ * opens the desktop row's menu: Edit and Delete bot.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BotListRow(server: String, bot: Bot, chat: SessionKey?, onClick: () -> Unit) {
     val store = LocalStore.current
+    val haptics = LocalHapticFeedback.current
+    var menu by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
     val item = chat?.let { store.items[it] }
     // A task's card is drawn in this chat, so the bot waits on the reader too.
     val asking = (chat?.let { store.isAsking(it) } ?: false) || store.hiddenAsks(store.botTasks(store.botChat(server, bot))).isNotEmpty()
     val isUnread = item?.status == "completed"
     val preview = chat?.let { store.botState.previews[it] }
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(Dray.Radius.md)).clickable(onClick = onClick)
-            .padding(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box {
-            BotFace(bot, 48.dp)
-            Box(Modifier.align(Alignment.BottomEnd)) { Badge(asking, isUnread, preview?.replies ?: 0) }
+    Box {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(Dray.Radius.md))
+                .combinedClickable(onClick = onClick, onLongClickLabel = "Bot actions", onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    menu = true
+                })
+                .padding(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box {
+                BotFace(bot, 48.dp)
+                Box(Modifier.align(Alignment.BottomEnd)) { Badge(asking, isUnread, preview?.replies ?: 0) }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        bot.name, Modifier.weight(1f),
+                        style = Dray.Font.body.copy(fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (server in store.lost) Icon(Icons.Outlined.WifiOff, "Server offline", Modifier.size(14.dp), tint = Dray.tertiary)
+                    else parseDate(item?.modified)?.let { Text(shortAge(it), style = Dray.Font.footnote.copy(color = Dray.tertiary)) }
+                }
+                // No line at all with nothing to say, so the name sits level with the face.
+                // A server that words the line sends it plain; an older one sends the raw reply.
+                val line = preview?.takeIf { it.plain }?.text
+                    ?: previewLine(preview?.text ?: bot.greeting?.lastOrNull() ?: bot.welcome ?: "")
+                if (item?.busy == true && !asking) {
+                    Box(Modifier.heightIn(min = 20.dp), contentAlignment = Alignment.CenterStart) { TypingDots() }
+                } else if (line.isNotEmpty()) {
+                    Text(line, style = Dray.Font.subhead.copy(color = Dray.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    bot.name, Modifier.weight(1f),
-                    style = Dray.Font.body.copy(fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                if (server in store.lost) Icon(Icons.Outlined.WifiOff, "Server offline", Modifier.size(14.dp), tint = Dray.tertiary)
-                else parseDate(item?.modified)?.let { Text(shortAge(it), style = Dray.Font.footnote.copy(color = Dray.tertiary)) }
-            }
-            // No line at all with nothing to say, so the name sits level with the face.
-            // A server that words the line sends it plain; an older one sends the raw reply.
-            val line = preview?.takeIf { it.plain }?.text
-                ?: previewLine(preview?.text ?: bot.greeting?.lastOrNull() ?: bot.welcome ?: "")
-            if (item?.busy == true && !asking) {
-                Box(Modifier.heightIn(min = 20.dp), contentAlignment = Alignment.CenterStart) { TypingDots() }
-            } else if (line.isNotEmpty()) {
-                Text(line, style = Dray.Font.subhead.copy(color = Dray.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+        DropdownMenu(menu, { menu = false }, Modifier.widthIn(min = 250.dp), offset = DpOffset(20.dp, 0.dp), containerColor = Dray.raised) {
+            MenuAction("Edit…", Icons.Outlined.Edit) { menu = false; editing = true }
+            HorizontalDivider(color = Dray.border)
+            MenuAction("Delete bot…", Icons.Outlined.DeleteOutline, color = Dray.destructive) { menu = false; deleting = true }
         }
     }
+    if (editing) BotSheet(editing = server to bot, close = { editing = false })
+    if (deleting) DeleteBotConfirm(server, bot) { deleting = false }
+}
+
+/** The desktop's confirm, word for word: the server settles the bot's open chat itself. */
+@Composable
+private fun DeleteBotConfirm(server: String, bot: Bot, close: () -> Unit) {
+    val store = LocalStore.current
+    val haptics = LocalHapticFeedback.current
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Dray.card,
+        title = { Text("Delete ${bot.name}?", style = Dray.Font.headline) },
+        text = { Text("Its instructions and memory go with it, and its chat is settled.", style = Dray.Font.subhead.copy(color = Dray.secondary)) },
+        confirmButton = {
+            TextButton({
+                close()
+                // The store's scope: the row, and this dialog with it, leaves the list before the reply lands.
+                store.scope.launch {
+                    runCatching { store.deleteBot(server, bot) }.onFailure {
+                        store.lastError = it.message
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                }
+            }) { Text("Delete", color = Dray.destructive) }
+        },
+        dismissButton = { TextButton(close) { Text("Cancel", color = Dray.secondary) } },
+    )
 }
 
 /** Ringed in the page's colour, the desktop's cut-out hole. */
@@ -357,7 +421,7 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, openTask: (S
                 ReplyBubble(item.text, item.reaction, it)
             }
             is BotItem.Notice -> FailureRow(item.text)
-            is BotItem.Card -> MergeCardView(key.server, item.card, late, openTask)
+            is BotItem.Card -> MergeCardView(key.server, item.card, late, openTask, owner = store.bot(key))
             is BotItem.Issues -> IssueCardView(key.server, item, settled = store.items[key]?.archived == true)
             is BotItem.Task -> line("Started a new task") { taskChip(item.sessionId, item.title) }
             is BotItem.BotMessage -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -365,16 +429,7 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, openTask: (S
                 BotUserBubble(item.text)
             }
             is BotItem.BotSent -> line("Messaged") { botChip(item.botId, item.name) }
-            is BotItem.Learned -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(lessonKind(item.lesson), style = Dray.Font.subhead.copy(color = Dray.tertiary))
-                Text(
-                    item.lesson.summary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = Dray.Font.subhead.copy(
-                        color = Dray.text.copy(alpha = if (item.undone) 0.5f else 0.8f),
-                        textDecoration = if (item.undone) TextDecoration.LineThrough else null,
-                    ),
-                )
-            }
+            is BotItem.Learned -> LearnedRow(SessionKey(key.server, item.sessionId), item)
             is BotItem.Secret -> SecretAnswerLine(item.answer, key.server)
             is BotItem.Sent -> {}
         }
@@ -401,7 +456,16 @@ internal fun Chip(seed: String, bot: Bot?, title: String, open: (() -> Unit)?, s
  * Fix conflicts. One line once merged or long past.
  */
 @Composable
-fun MergeCardView(server: String, card: MergeCard, compact: Boolean, openTask: (SessionKey) -> Unit) {
+fun MergeCardView(server: String, card: MergeCard, compact: Boolean, openTask: (SessionKey) -> Unit, owner: Bot? = null) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        MergeCardBody(server, card, compact, openTask)
+        val pr = LocalStore.current.marks[com.yogesh.dray.model.ProjectKey(server, card.prPath)]?.values?.firstOrNull { it.number == card.number }
+        if (pr?.state == "OPEN" && owner != null) AutoMergeStrip(server, owner)
+    }
+}
+
+@Composable
+private fun MergeCardBody(server: String, card: MergeCard, compact: Boolean, openTask: (SessionKey) -> Unit) {
     val store = LocalStore.current
     val uri = LocalUriHandler.current
     val pr = store.marks[com.yogesh.dray.model.ProjectKey(server, card.prPath)]?.values?.firstOrNull { it.number == card.number }
@@ -458,6 +522,144 @@ fun MergeCardView(server: String, card: MergeCard, compact: Boolean, openTask: (
             }
             if (pr != null && verdict != null) MergeControl(server, card, pr, verdict, task)
         }
+    }
+}
+
+/**
+ * Under a merge card in a bot's chat, outside it: the bot's Auto merge switch and what it is for,
+ * until the reader turns it on once or picks Don't show again. Read when drawn, so the card it was
+ * turned on under keeps it and later cards do not. Absent where the bot's agent takes no such
+ * permission (`autoMerge` null). The desktop's `AutoMergeHint`.
+ */
+@Composable
+private fun AutoMergeStrip(server: String, bot: Bot) {
+    val store = LocalStore.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var hidden by remember { mutableStateOf(AutoMergeHint.hidden(context)) }
+    // Turned on here, so this strip stays to show it took.
+    var here by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf(false) }
+    val on = bot.autoMerge == true
+    LaunchedEffect(on) { if (on) AutoMergeHint.hide(context) }
+    if (bot.autoMerge == null || hidden || (on && !here)) return
+    fun toggle(next: Boolean) {
+        error = false
+        if (next) { AutoMergeHint.hide(context); here = true }
+        scope.launch { runCatching { store.setBotAutoMerge(server, bot, next) }.onFailure { error = true } }
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PickSwitch(on, set = ::toggle)
+        Text(
+            when {
+                error -> "Couldn't change Auto merge"
+                on -> "Next time, 👍 finished work and your bot takes it from there"
+                else -> "Let your bot merge work you've approved"
+            },
+            Modifier.weight(1f).clickable { toggle(!on) },
+            style = Dray.Font.footnote.copy(color = if (error) Dray.destructive else Dray.secondary),
+        )
+        if (!here) Text(
+            "Don't show again",
+            Modifier.clip(CircleShape).clickable { AutoMergeHint.hide(context); hidden = true }.padding(horizontal = 8.dp, vertical = 6.dp),
+            style = Dray.Font.footnote.copy(color = Dray.tertiary),
+        )
+    }
+}
+
+/**
+ * What a turn taught the bot, one file a line: the kind in grey, then the summary. A tap opens the
+ * change beneath (`bot_learned_diff`), and Undo lives only there, under it (`bot_undo_learned`),
+ * which reverts that one file and tells the bot. The desktop's `LearnedLine`.
+ */
+@Composable
+private fun LearnedRow(key: SessionKey, item: BotItem.Learned) {
+    val store = LocalStore.current
+    val scope = rememberCoroutineScope()
+    var rows by remember { mutableStateOf<List<DiffRow>?>(null) }
+    var open by remember { mutableStateOf(false) }
+    var reading by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun toggle() {
+        if (open) { open = false; return }
+        if (rows != null) { open = true; return }
+        if (reading) return
+        reading = true
+        error = null
+        scope.launch {
+            try {
+                val d = store.learnedDiff(key, item.commit, item.lesson.path)
+                rows = withContext(Dispatchers.Default) { unifiedDiff(d.before, d.after) }
+                open = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "The change couldn't be read."
+            } finally {
+                reading = false
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = if (open) "Hide change" else "Show change", onClick = ::toggle),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(lessonKind(item.lesson), style = Dray.Font.subhead.copy(color = Dray.tertiary))
+            Text(
+                item.lesson.summary, Modifier.weight(1f, fill = false), maxLines = if (open) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
+                style = Dray.Font.subhead.copy(
+                    color = Dray.text.copy(alpha = if (item.undone) 0.5f else 0.8f),
+                    textDecoration = if (item.undone) TextDecoration.LineThrough else null,
+                ),
+            )
+            if (reading) CircularProgressIndicator(Modifier.size(12.dp), color = Dray.tertiary, strokeWidth = 1.5.dp)
+            else Chevron(open)
+        }
+        error?.let { Text(sentence(it), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
+        val r = rows
+        if (open && r != null) {
+            LearnedDiff(item.lesson.path, r)
+            if (item.undone) Text("Undone", style = Dray.Font.footnote.copy(color = Dray.tertiary))
+            else Row(
+                Modifier.clip(CircleShape).clickable(enabled = !busy) {
+                    busy = true
+                    error = null
+                    scope.launch {
+                        runCatching { store.undoLearned(key, item.commit, item.lesson.path) }
+                            .onFailure { error = it.message ?: "Couldn't undo it." }
+                        busy = false
+                    }
+                }.padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Outlined.Undo, null, Modifier.size(16.dp), tint = if (busy) Dray.tertiary else Dray.secondary)
+                Text(if (busy) "Undoing…" else "Undo", style = Dray.Font.footnote.copy(color = if (busy) Dray.tertiary else Dray.secondary))
+            }
+        }
+    }
+}
+
+/** A lesson's change as the Changes screen draws a file's, in a well: its path, then the unified diff. */
+@Composable
+private fun LearnedDiff(path: String, rows: List<DiffRow>) {
+    val digits = remember(rows) { rows.maxOfOrNull { (it as? DiffRow.Line)?.number ?: 0 }?.toString()?.length ?: 1 }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).background(Dray.well).padding(vertical = 4.dp)) {
+        Row(Modifier.padding(horizontal = Dray.Space.s, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(Dray.Space.s), verticalAlignment = Alignment.CenterVertically) {
+            FileIcon(path)
+            Text(path, style = Dray.Font.footnote.copy(color = Dray.tertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (rows.isEmpty()) Text("No line changes", Modifier.padding(horizontal = Dray.Space.s, vertical = 6.dp), style = Dray.Font.footnote.copy(color = Dray.tertiary))
+        SelectionContainer { Column { for (row in rows) DiffLine(row, digits) } }
     }
 }
 

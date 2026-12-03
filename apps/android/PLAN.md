@@ -122,6 +122,15 @@ reads and drives it over the same WebSocket the desktop and iOS use
   image viewer, a video in place after `read_file` lets `/file` stream it, and
   anything else is shared out: its bytes where the server hands them over,
   else its path.
+- **Auto merge, Delete bot and Learned rows** (#1836, the desktop's #1771):
+  the phone posts a task's merge card itself (`auto_merge_card`, the
+  desktop's `useAutoMergeCards` gate in `model/AutoMergeCard.kt`, run with the
+  30s marks poll), and under an open PR's card in a bot's chat draws the Auto
+  merge strip until turned on or dismissed (`autoMergeHintHidden`); Settings →
+  Auto merge holds every bot's switch (`set_bot_auto_merge`). A bot row's long
+  press offers Edit and Delete bot (`delete_bot`, the desktop's confirm). A
+  Learned row opens its diff (`bot_learned_diff`) with Undo under it
+  (`bot_undo_learned`).
 - **A bot's attachments** (#1829, iOS's `BotAttachments`): under the Library
   in the Tasks sheet (`BotAttachments.kt`), every picture and recording in the
   bot's chat, newest first, read back ten at a time through `list_attachments`,
