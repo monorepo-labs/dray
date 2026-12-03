@@ -148,6 +148,7 @@ export function boatProvider({ apiKey, apiUrl, org, plan, background }: BoatConf
     },
 
     async create(files: File[], tag?: string) {
+      if (!plan.image) throw new ProviderError(500, "no_image", "No machine image is set for this boat account.");
       const res = await boat<{ sandbox: Sandbox; hostedPorts?: { url?: string }[] }>(
         "POST",
         "/sandboxes",

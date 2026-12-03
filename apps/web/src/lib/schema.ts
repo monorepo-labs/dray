@@ -108,5 +108,36 @@ export const drayTables = {
       },
       indexes: [{ fields: ["serverId", "userId"], unique: true }],
     },
+    // A user's own sandbox provider account (#1798), where Dray makes their
+    // task machines on their bill. One per provider. `secret` is sealed by
+    // `cloud/vault.ts`, bound to the user and provider, and never leaves the
+    // server: an API key, or for OAuth the JSON of its two tokens.
+    sandboxConnection: {
+      modelName: "sandbox_connection",
+      fields: {
+        userId: {
+          type: "string",
+          required: true,
+          references: { model: "user", field: "id", onDelete: "cascade" },
+        },
+        provider: { type: "string", required: true },
+        // `api_key` or `oauth`.
+        method: { type: "string", required: true },
+        secret: { type: "string", required: true },
+        // An API key's last four characters, so the reader can tell keys apart.
+        hint: { type: "string", required: false },
+        // Who the provider says the credential belongs to, from the last check.
+        account: { type: "string", required: false },
+        // The provider org machines bill to; null bills the account's default.
+        org: { type: "string", required: false },
+        // OAuth alone: the scopes the user granted, and when the access token lapses.
+        scope: { type: "string", required: false },
+        accessExpiresAt: { type: "date", required: false },
+        checkedAt: { type: "date", required: false },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+        updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+      indexes: [{ fields: ["userId", "provider"], unique: true }],
+    },
   },
 } satisfies BetterAuthPlugin;
