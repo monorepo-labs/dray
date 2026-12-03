@@ -347,16 +347,16 @@ struct SecretGroupAsk: View {
                 .background(Theme.card, in: .rect(cornerRadius: Theme.Radius.lg, style: .continuous))
                 .padding(.horizontal, -Theme.Space.m)
                 .padding(.top, 2)
-                HStack {
-                    Button { send(decline: false) } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "checkmark.shield.fill")
-                            Text(sending == false ? "Sharing…" : "Share")
-                        }
+                Button { send(decline: false) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.shield.fill")
+                        Text(sending == false ? "Sharing…" : "Share")
                     }
-                    .buttonStyle(FilledStyle())
-                    .disabled(busy || !ready)
+                    // Idiom, not size class: the iPad's detail column can report compact.
+                    .frame(maxWidth: UIDevice.current.userInterfaceIdiom == .phone ? .infinity : nil)
                 }
+                .buttonStyle(FilledStyle())
+                .disabled(busy || !ready)
                 if let error {
                     Text(error).font(Theme.Font.footnote).foregroundStyle(Theme.destructive)
                 }
