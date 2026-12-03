@@ -8,6 +8,15 @@
 - **This keeps a secret out of chat; it does not hide it from the agent**, which can read the file. The card says so.
 - One-time files are swept a day after they are written, at start and hourly. Saved ones stay until Settings → Vault deletes them, and reach a task only through `request` (below). `dray secret path NAME` answers for an always-allowed name alone: answering for any saved one let an agent skip the card the user had not waived. `SecretPath` and `ListSecrets` are `this_machine_only`: a path is this machine's.
 
+## Several in one card
+
+**`dray secret request A B C --reason …` asks for several names in one card** (protocol v35, since an older server would card the first alone and answer like success). Each name is still its own `secret_requested`, with its own request id, file and answer; what joins them is `group`, one id shared by the names asked together. So everything per name above holds per field: a name agents may use without asking is handed over at once and left off the card, Use saved, the closest match and the ⌄ are per field, and `cancel` takes one name back.
+
+- `secretCard` ([transcript.ts](../src/lib/transcript.ts)) draws a group as one card where its first open ask stands; [SecretGroupRequest](../src/components/chat/SecretRequest.tsx) has a field per name, labelled by the name alone, with the heading `--label` or "N secrets". The switches cover every field, Share waits on every pasted field, and Decline closes the card whole.
+- The card answers through `answer_secret_requests` (serve wire only), every field at once: all are checked before any file is written, then the agent gets **one** hidden prompt naming each file. `answer_secret_request` is the same path with one field, and keeps its prompts word for word.
+- A bot's task asks the same way. `BotAsk` carries the group, so the bot's chat draws one card, and the answer crosses as one `secret_deliver_many`, which tells the task of them all in one prompt. One field alone still goes as `secret_deliver`.
+- A client that knows no groups draws one card per name and answers each on its own, one prompt each. That is what the phones do today.
+
 ## Saved, and used without asking
 
 - **A name already saved here** puts `saved` on the card, which then offers Use saved NAME in one click above the paste field. The agent gets the saved file's path in the same hidden prompt.
@@ -51,6 +60,8 @@ A bot's task on another machine takes back its ask the same way, on its own serv
 ## Phones
 
 **Android draws the card and Settings › Vault** (#1604, [SecretCard.kt](../../android/app/src/main/java/com/yogesh/dray/ui/SecretCard.kt), [SecretsSettings.kt](../../android/app/src/main/java/com/yogesh/dray/ui/SecretsSettings.kt)). The card sits in `Store.asks` beside permission cards but survives `strand`, since a turn ending must not drop it; `live_state`'s `secrets` refills it. Its lines sit outside the folds. The phone hides Dray's own kickoff prompt as the desktop does, or the answer's hidden prompt drew as a bubble.
+
+**Neither phone groups yet**: a card asking for several names draws as a card per name there, each answered alone. To draw one, a phone decodes `group`, gathers a group's open asks into one card with a field each, and answers with `answer_secret_requests` (`sessionId`, `answers: [{requestId, value?, keep, useSaved, always, from?}]`).
 
 **iOS draws them too** (#1605, [Secrets.swift](../../ios/Dray/Secrets.swift), [PLAN.md](../../ios/PLAN.md)). Its cards sit in `Store.secretAsks`, apart from `asks`, since Dray Island shares that store and has no card for them; the rest follows Android.
 

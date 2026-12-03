@@ -61,8 +61,10 @@ pub mod login;
 /// v33 added `tailscale` on `set_remote_access`: an older app ignores it
 /// and turns the relay on, a public address where a tailnet-only one was
 /// asked for. v34 added `github_token`, a Dray Cloud machine's GitHub token
-/// for git and `gh`, which an older server reads as a broken CLI.
-pub const PROTOCOL_VERSION: u32 = 34;
+/// for git and `gh`, which an older server reads as a broken CLI. v35 added
+/// `more` on a secret request: an older app ignores it and posts a card for
+/// the first name alone, which answers like success.
+pub const PROTOCOL_VERSION: u32 = 35;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -162,6 +164,7 @@ impl Request {
             Request::DetachSession(_) => 25,
             Request::AttachSession(_) => 26,
             Request::IssueCard(_) => 27,
+            Request::RequestSecret(ask) if !ask.more.is_empty() => 35,
             Request::RequestSecret(_) | Request::SecretPath(_) | Request::ListSecrets => 28,
             Request::CancelSecret(_) => 30,
             Request::ListTranscription
@@ -467,6 +470,10 @@ pub struct RequestSecret {
     /// What the agent calls it, like `GITHUB_TOKEN`, and the name "Save as"
     /// keeps it under.
     pub name: String,
+    /// Further names asked in the same card, each still answered to its own
+    /// file, like an account id beside its key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<String>,
     /// The card's heading, where it should differ from `name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
@@ -475,6 +482,19 @@ pub struct RequestSecret {
     /// Where the user makes or finds one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+}
+
+/// One name of a request naming several, as [`Response::SecretRequested`]
+/// answers a single one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretAsked {
+    pub name: String,
+    #[serde(default)]
+    pub replaced: bool,
+    /// Set where it went without a card: used without asking, and this is its file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// An agent withdrawing its own open secret card in `session_id`'s chat, by
@@ -1300,6 +1320,14 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         bot: bool,
     },
+    /// A request naming several: each name's own answer, in the order asked.
+    /// Those without a `path` share one card.
+    SecretsRequested {
+        secrets: Vec<SecretAsked>,
+        /// The card went to the bot's chat on another machine.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        bot: bool,
+    },
     /// `withdrawn` is false where no card for `name` was open in that chat:
     /// answered, declined, withdrawn already, or never asked there.
     SecretCancelled { name: String, withdrawn: bool },
@@ -1796,6 +1824,9 @@ mod tests {
         }
         let cancel = Request::CancelSecret(Default::default());
         assert_eq!(Envelope::new(cancel.clone()).v, 30);
+        // Only an ask naming several needs the app that cards them all.
+        let several = Request::RequestSecret(RequestSecret { more: vec!["B".into()], ..Default::default() });
+        assert_eq!(Envelope::new(several.clone()).v, 35);
         let transcription = [
             Request::ListTranscription,
             Request::DownloadTranscription(Default::default()),
@@ -1829,7 +1860,7 @@ mod tests {
             .chain([&cancel])
             .chain(&transcription)
             .chain(&library)
-            .chain([&tailnet, &github])
+            .chain([&tailnet, &github, &several])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

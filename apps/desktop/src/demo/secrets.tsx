@@ -4,7 +4,7 @@ import ReactDOM from "react-dom/client";
 
 import EventRow from "@/components/chat/EventRow";
 import PermissionRequest from "@/components/chat/PermissionRequest";
-import SecretRequest from "@/components/chat/SecretRequest";
+import SecretRequest, { SecretGroupRequest } from "@/components/chat/SecretRequest";
 import SecretsSettings, { SecretDialog } from "@/components/settings/SecretsSettings";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -52,6 +52,7 @@ mockIPC(async (cmd, args) => {
     case "list_secrets":
       return SAVED[call.server] ?? [];
     case "answer_secret_request":
+    case "answer_secret_requests":
     case "save_secret":
     case "delete_secret":
     case "set_secret_always":
@@ -214,6 +215,23 @@ function Demo() {
               reason="Sign gh in"
               savedNames={["GITHUB_TOKEN", "NPM_TOKEN", "OPENAI_API_KEY"]}
               closest="GITHUB_TOKEN"
+              autoFocus={false}
+            />
+          </Section>
+
+          <Section title="Several in one card" note="dray secret request R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET --label 'Cloudflare R2': a field each, one Share. R2_BUCKET is saved, so its field offers it.">
+            <SecretGroupRequest
+              sessionId={TASK}
+              asks={["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"].map((name) => ({
+                type: "secret_requested" as const,
+                requestId: `g-${name}`,
+                name,
+                label: "Cloudflare R2",
+                reason: "Upload release builds",
+                url: "https://dash.cloudflare.com/profile/api-tokens",
+                group: "g",
+                ...(name === "R2_BUCKET" ? { savedNames: ["R2_BUCKET", "NPM_TOKEN"], closest: "R2_BUCKET" } : {}),
+              }))}
               autoFocus={false}
             />
           </Section>

@@ -519,6 +519,12 @@ pub enum AgentEventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         task: Option<SecretTask>,
+        /// Shared by the names one `dray secret request` asked together, which
+        /// draw as one card with a field each. Each is still its own ask, so a
+        /// client that knows no groups draws one card per name and answers it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        group: Option<String>,
     },
     /// How a [`SecretRequested`](Self::SecretRequested) card was closed. Never
     /// carries the value, nor the file's path.
