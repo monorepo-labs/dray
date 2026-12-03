@@ -17,6 +17,7 @@ pub enum GithubCommand {
     Credential { operation: String },
 }
 
+/// `dray github token|credential`, asked of this machine's own server alone.
 pub fn run(command: GithubCommand) -> Result<(), String> {
     match command {
         GithubCommand::Token => {
