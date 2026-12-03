@@ -220,8 +220,11 @@ pub async fn restore_from(input: impl Read + Send + 'static, project_path: Optio
         bail!("this machine already has session {id}");
     }
     let homes = Homes::here().await?;
-    let item = restore_into(manifest, &staging.0, &homes, project_path).await?;
-    crate::store::append_session_index_item(item.clone()).await?;
+    let (item, undo) = restore_into(manifest, &staging.0, &homes, project_path).await?;
+    if let Err(e) = crate::store::append_session_index_item(item.clone()).await {
+        undo.run().await;
+        return Err(e);
+    }
     Ok(item)
 }
 
@@ -480,8 +483,7 @@ fn unpack(input: impl Read, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Puts an unpacked archive back: the checkout, the agents' files and Dray's
-/// log. Answers the index entry, which the caller writes.
+/// The unpacked archive's manifest, refused where a newer build wrote it.
 fn read_manifest(staging: &Path) -> Result<Manifest> {
     let manifest: Manifest = serde_json::from_slice(&std::fs::read(staging.join(MANIFEST)).context("no manifest")?)
         .context("the manifest is not one this build reads")?;
@@ -491,12 +493,15 @@ fn read_manifest(staging: &Path) -> Result<Manifest> {
     Ok(manifest)
 }
 
+/// Puts an unpacked archive back: the checkout, the agents' files and Dray's
+/// log. Answers the index entry, which the caller writes, and what to undo
+/// should that write fail; a failure here undoes itself.
 async fn restore_into(
     manifest: Manifest,
     staging: &Path,
     homes: &Homes,
     project_path: Option<String>,
-) -> Result<SessionIndexItem> {
+) -> Result<(SessionIndexItem, Undo)> {
     let mut item: SessionIndexItem =
         serde_json::from_value(manifest.session.clone()).context("the archived session")?;
     let id = item.session_id.clone();
@@ -515,7 +520,7 @@ async fn restore_into(
     item.project_path = project;
     item.worktree_removed = false;
     item.status = SessionStatus::Idle;
-    Ok(item)
+    Ok((item, undo))
 }
 
 /// [`restore_into`]'s writes, each noted in `undo` as it lands.
@@ -574,6 +579,9 @@ struct Undo {
     branch: Option<(PathBuf, String)>,
     /// `(project, tree)`, added by this restore.
     worktree: Option<(PathBuf, String)>,
+    /// `(project, branch or commit)` an existing project root was on before
+    /// this restore checked the archive out there.
+    checkout: Option<(PathBuf, String)>,
 }
 
 impl Undo {
@@ -584,6 +592,13 @@ impl Undo {
         if let Some(project) = self.cloned {
             let _ = std::fs::remove_dir_all(project);
             return;
+        }
+        if let Some((project, was)) = self.checkout {
+            // The root was clean before (`place_checkout` refuses otherwise),
+            // so whatever is untracked now came from the archive. Ignored
+            // files are left alone.
+            let _ = git(&project, &["checkout", "-q", "-f", &was]).await;
+            let _ = git(&project, &["clean", "-q", "-f", "-d"]).await;
         }
         if let Some((project, tree)) = self.worktree {
             let _ = git(&project, &["worktree", "remove", "--force", &tree]).await;
@@ -780,7 +795,11 @@ async fn archive_repo(cwd: &str, id: &str, kept_trees: &[String], bundle: &Path)
         let bundle = bundle.to_str().context("the staging path is not UTF-8")?;
         let mut args = vec!["bundle", "create", bundle];
         args.extend(refs.iter().map(|(name, _)| name.as_str()));
-        args.extend(["--not", "--remotes"]);
+        // `origin` alone: a restore clones or fetches nothing else, so a
+        // commit only `upstream` holds would be a prerequisite it never has.
+        if remote.is_some() {
+            args.extend(["--not", "--remotes=origin"]);
+        }
         git(dir, &args).await
     }
     .await;
@@ -848,10 +867,22 @@ async fn restore_repo(repo: &RepoPart, id: &str, bundle: &Path, project: &str, c
 }
 
 async fn place_checkout(repo: &RepoPart, project_dir: &Path, cwd: &str, undo: &mut Undo) -> Result<()> {
+    let target = Path::new(cwd);
+    let in_place = target == project_dir;
+    if in_place && !git(project_dir, &["status", "--porcelain"]).await?.is_empty() {
+        bail!("{} has uncommitted changes; restore into another folder", project_dir.display());
+    }
     if let Some(branch) = &repo.branch {
         let at = git(project_dir, &["rev-parse", "-q", "--verify", &format!("refs/heads/{branch}")]).await.ok();
         match at {
             Some(at) if at == repo.head => {}
+            // A clone made its default branch at the remote's tip, which
+            // holds nothing local; the archive's commit is the one wanted.
+            // Detached first, since git will not move a checked-out branch.
+            Some(_) if undo.cloned.is_some() => {
+                git(project_dir, &["checkout", "-q", "--detach"]).await?;
+                git(project_dir, &["branch", "-f", "--no-track", "--", branch, &repo.head]).await?;
+            }
             Some(_) => bail!("{branch} already exists here at another commit"),
             None => {
                 git(project_dir, &["branch", "--no-track", "--", branch, &repo.head]).await?;
@@ -859,10 +890,13 @@ async fn place_checkout(repo: &RepoPart, project_dir: &Path, cwd: &str, undo: &m
             }
         }
     }
-    let target = Path::new(cwd);
-    if target == project_dir {
-        if !git(project_dir, &["status", "--porcelain"]).await?.is_empty() {
-            bail!("{} has uncommitted changes; restore into another folder", project_dir.display());
+    if in_place {
+        if undo.cloned.is_none() {
+            let was = match git(project_dir, &["symbolic-ref", "-q", "--short", "HEAD"]).await {
+                Ok(branch) if !branch.is_empty() => branch,
+                _ => git(project_dir, &["rev-parse", "HEAD"]).await?,
+            };
+            undo.checkout = Some((project_dir.to_path_buf(), was));
         }
         match &repo.branch {
             Some(branch) => git(project_dir, &["checkout", "-q", branch]).await?,
@@ -952,10 +986,11 @@ mod tests {
         }
     }
 
-    /// A worktree task as the source machine holds it: a commit no remote
-    /// has, a staged edit edited again, an untracked file and a deletion, with
-    /// Claude Code's transcript, and Dray's log with a picture.
-    async fn source(root: &Path) -> (SessionIndexItem, Homes) {
+    /// A task as the source machine holds it: a commit `origin` lacks (one
+    /// `upstream` has), a staged edit edited again, an untracked file and a
+    /// deletion, with Claude Code's transcript, and Dray's log with a picture.
+    /// In a worktree, or in the project root on `in_root`'s branch.
+    async fn source(root: &Path, in_root: Option<&str>) -> (SessionIndexItem, Homes) {
         let origin = root.join("origin.git");
         std::fs::create_dir_all(&origin).unwrap();
         sh(&origin, &["init", "-q", "--bare"]);
@@ -971,11 +1006,21 @@ mod tests {
         sh(&project, &["push", "-q", "origin", "main"]);
 
         let id = "019a0000-0000-7000-8000-000000000001";
-        let cwd = project.join(".claude/worktrees/brisk-ivory");
-        sh(&project, &["worktree", "add", "-q", "-b", "worktree-brisk-ivory", cwd.to_str().unwrap()]);
+        let cwd = match in_root {
+            Some(branch) => {
+                sh(&project, &["checkout", "-q", "-B", branch]);
+                project.clone()
+            }
+            None => {
+                let cwd = project.join(".claude/worktrees/brisk-ivory");
+                sh(&project, &["worktree", "add", "-q", "-b", "worktree-brisk-ivory", cwd.to_str().unwrap()]);
+                cwd
+            }
+        };
         std::fs::write(cwd.join("b.txt"), "b\n").unwrap();
         sh(&cwd, &["add", "b.txt"]);
         sh(&cwd, &["commit", "-q", "-m", "local only"]);
+        sh(&cwd, &["update-ref", "refs/remotes/upstream/main", "HEAD"]);
         std::fs::write(cwd.join("a.txt"), "a staged\n").unwrap();
         sh(&cwd, &["add", "a.txt"]);
         std::fs::write(cwd.join("a.txt"), "a staged then edited\n").unwrap();
@@ -1007,7 +1052,8 @@ mod tests {
 
         let item = serde_json::from_value(serde_json::json!({
             "sessionId": id, "harness": "claude_code", "cwd": cwd,
-            "projectPath": project, "branch": "worktree-brisk-ivory", "worktreeName": "brisk-ivory",
+            "projectPath": project, "branch": in_root.unwrap_or("worktree-brisk-ivory"),
+            "worktreeName": if in_root.is_some() { None } else { Some("brisk-ivory") },
             "title": "Archive me", "created": "c", "modified": "m", "archived": false, "pinned": false,
             "status": "completed", "someFutureField": 7,
         }))
@@ -1034,11 +1080,11 @@ mod tests {
         let staging = Staging::new("test-restore").unwrap();
         unpack(bytes.as_slice(), &staging.0).unwrap();
         let manifest = read_manifest(&staging.0).unwrap();
-        restore_into(manifest, &staging.0, to, project).await.unwrap()
+        restore_into(manifest, &staging.0, to, project).await.unwrap().0
     }
 
-    fn check_checkout(cwd: &Path) {
-        assert_eq!(sh(cwd, &["symbolic-ref", "--short", "HEAD"]), "worktree-brisk-ivory");
+    fn check_checkout(cwd: &Path, branch: &str) {
+        assert_eq!(sh(cwd, &["symbolic-ref", "--short", "HEAD"]), branch);
         assert_eq!(sh(cwd, &["log", "-1", "--format=%s"]), "local only");
         assert_eq!(std::fs::read_to_string(cwd.join("a.txt")).unwrap(), "a staged then edited\n");
         assert_eq!(sh(cwd, &["show", ":a.txt"]), "a staged", "the index is what was staged");
@@ -1052,14 +1098,14 @@ mod tests {
     #[tokio::test]
     async fn a_task_comes_back_where_it_was() {
         let root = std::env::temp_dir().join(format!("dray-archive-{}", uuid::Uuid::now_v7().simple()));
-        let (item, from) = source(&root).await;
+        let (item, from) = source(&root, None).await;
         let to = homes(&root.join("fresh"));
         let restored = round_trip(&item, &from, &to, None, &root.join("src")).await;
 
         assert_eq!(restored.cwd, item.cwd);
         assert_eq!(restored.status, SessionStatus::Idle);
         assert_eq!(restored.unknown["someFutureField"], 7);
-        check_checkout(Path::new(&restored.cwd));
+        check_checkout(Path::new(&restored.cwd), "worktree-brisk-ivory");
 
         let claude = to.claude.join("projects").join(claude_dir(&item.cwd));
         let id = &item.session_id;
@@ -1080,14 +1126,14 @@ mod tests {
     #[tokio::test]
     async fn a_task_restored_elsewhere_moves_its_paths() {
         let root = std::env::temp_dir().join(format!("dray-archive-{}", uuid::Uuid::now_v7().simple()));
-        let (item, from) = source(&root).await;
+        let (item, from) = source(&root, None).await;
         let to = homes(&root.join("fresh"));
         let project = root.join("elsewhere/proj").to_string_lossy().into_owned();
         let restored = round_trip(&item, &from, &to, Some(project.clone()), &root.join("home")).await;
 
         assert_eq!(restored.project_path, project);
         assert_eq!(restored.cwd, crate::store::worktree_path(&project, "brisk-ivory"));
-        check_checkout(Path::new(&restored.cwd));
+        check_checkout(Path::new(&restored.cwd), "worktree-brisk-ivory");
         let claude = to.claude.join("projects").join(claude_dir(&restored.cwd));
         assert!(claude.join(format!("{}.jsonl", item.session_id)).is_file());
         std::fs::remove_dir_all(&root).unwrap();
@@ -1096,7 +1142,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_restore_leaves_nothing_in_the_way_of_a_retry() {
         let root = std::env::temp_dir().join(format!("dray-archive-{}", uuid::Uuid::now_v7().simple()));
-        let (item, from) = source(&root).await;
+        let (item, from) = source(&root, None).await;
         let staging = Staging::new("test-archive").unwrap();
         let (manifest, files) = collect(&item, &from, &staging.0).await.unwrap();
         let mut bytes = Vec::new();
@@ -1112,7 +1158,7 @@ mod tests {
         let restore = || async {
             let staging = Staging::new("test-restore").unwrap();
             unpack(bytes.as_slice(), &staging.0).unwrap();
-            restore_into(read_manifest(&staging.0).unwrap(), &staging.0, &to, None).await
+            restore_into(read_manifest(&staging.0).unwrap(), &staging.0, &to, None).await.map(|(item, _)| item)
         };
         let err = restore().await.unwrap_err();
         assert!(err.to_string().contains("already there"), "{err:#}");
@@ -1121,7 +1167,52 @@ mod tests {
 
         std::fs::remove_file(&blocker).unwrap();
         let restored = restore().await.unwrap();
-        check_checkout(Path::new(&restored.cwd));
+        check_checkout(Path::new(&restored.cwd), "worktree-brisk-ivory");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A clone makes `main` at `origin`'s tip, behind the archived commit.
+    #[tokio::test]
+    async fn a_task_on_the_default_branch_comes_back_over_a_fresh_clone() {
+        let root = std::env::temp_dir().join(format!("dray-archive-{}", uuid::Uuid::now_v7().simple()));
+        let (item, from) = source(&root, Some("main")).await;
+        let to = homes(&root.join("fresh"));
+        let restored = round_trip(&item, &from, &to, None, &root.join("src")).await;
+        assert_eq!(restored.cwd, item.project_path);
+        check_checkout(Path::new(&restored.cwd), "main");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_restore_in_place_puts_the_project_back() {
+        let root = std::env::temp_dir().join(format!("dray-archive-{}", uuid::Uuid::now_v7().simple()));
+        let (item, from) = source(&root, Some("feature")).await;
+        let staging = Staging::new("test-archive").unwrap();
+        let (manifest, files) = collect(&item, &from, &staging.0).await.unwrap();
+        let mut bytes = Vec::new();
+        write_tar(&manifest, files, &mut bytes).unwrap();
+        // The machine already holds a clean clone of the project, on `main`.
+        let project = Path::new(&item.project_path);
+        std::fs::remove_dir_all(project).unwrap();
+        sh(&root, &["clone", "-q", root.join("origin.git").to_str().unwrap(), project.to_str().unwrap()]);
+
+        let to = homes(&root.join("fresh"));
+        let blocker = to.claude.join("projects").join(claude_dir(&item.cwd)).join(format!("{}.jsonl", item.session_id));
+        std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+        std::fs::write(&blocker, "someone else's").unwrap();
+        let restore = || async {
+            let staging = Staging::new("test-restore").unwrap();
+            unpack(bytes.as_slice(), &staging.0).unwrap();
+            restore_into(read_manifest(&staging.0).unwrap(), &staging.0, &to, None).await.map(|(item, _)| item)
+        };
+        assert!(restore().await.is_err());
+        assert_eq!(sh(project, &["symbolic-ref", "--short", "HEAD"]), "main");
+        assert_eq!(sh(project, &["status", "--porcelain"]), "", "nothing of the archive left");
+        assert!(sh(project, &["branch", "--list", "feature"]).is_empty());
+
+        std::fs::remove_file(&blocker).unwrap();
+        let restored = restore().await.unwrap();
+        check_checkout(Path::new(&restored.cwd), "feature");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
