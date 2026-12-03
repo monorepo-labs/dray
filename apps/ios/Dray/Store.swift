@@ -1435,6 +1435,24 @@ final class Store {
         ], as: JSON.self)
     }
 
+    /// Answers a grouped card whole: the server checks every field before writing any
+    /// file, then tells the agent of them all in one prompt. A declined field is `{requestId}` alone.
+    func answerSecrets(_ key: SessionKey, _ answers: [[String: JSON]]) async throws {
+        _ = try await call(key.server, "answer_secret_requests", [
+            "sessionId": .string(key.id), "answers": .array(answers.map(JSON.object)),
+        ], as: JSON.self)
+    }
+
+    /// The open asks the card led by `request` draws: its whole group where it is the
+    /// group's first, none where another leads, and itself where it was asked alone.
+    func secretCard(_ key: SessionKey, _ request: SecretRequest) -> [SecretRequest] {
+        guard let group = request.group else { return [request] }
+        let asks = (secretAsks[key] ?? []).compactMap { e -> SecretRequest? in
+            if case .secretRequested(let r) = e.payload, r.group == group { r } else { nil }
+        }
+        return asks.first?.requestId == request.requestId ? asks : []
+    }
+
     private func retire(_ key: SessionKey, _ requestId: String) {
         asks[key]?.removeAll { $0.payload.askId == requestId }
     }

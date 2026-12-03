@@ -510,6 +510,8 @@ struct SecretRequest: Decodable, Hashable {
     let bot: Bool?
     /// Set in a bot's chat: the task on another machine the card answers.
     let task: SecretTask?
+    /// Shared by the names one `dray secret request` asked together, which draw as one card.
+    let group: String?
 }
 
 /// The task on another machine a bot's secret card answers.
