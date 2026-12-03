@@ -4,10 +4,17 @@
 //! Shipped in the bundle it would ride every download and every update, so the
 //! bundle carries only the five helper apps (on Linux and Windows, nothing:
 //! the app's own binary is the subprocess) and this fetches the framework a
-//! few seconds after the window first opens — from the CDN the `cef` crate's
-//! own build script reads, pinned to the crate's CEF version. Same shape as the
-//! transcription models: `.part` + rename, size and hash checked before
-//! anything is unpacked, progress as an event every few megabytes.
+//! few seconds after the window first opens, pinned to the crate's CEF
+//! version. Same shape as the transcription models: `.part` + rename, size and
+//! hash checked before anything is unpacked, progress as an event every few
+//! megabytes.
+//!
+//! The framework is our own build, from `monorepo-labs/dray-cef`'s releases:
+//! the official builds on `cef-builds.spotifycdn.com` (which the `cef` crate
+//! builds against) leave H.264 and AAC out, so most video on the web, X's
+//! included, would not play. Same version, same file names, same API; only
+//! the codecs differ, so the crate's bindings load it as they would the
+//! official one.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,10 +28,16 @@ use tokio::{fs, sync::Notify};
 use ts_rs::TS;
 
 /// The CEF version the `cef` crate in Cargo.toml binds. Framework and
-/// bindings have to agree, so bumping the crate means re-pinning [`ARM64`]
-/// and [`X64`] below from `cef-builds.spotifycdn.com/index.json` as well.
+/// bindings have to agree, so bumping the crate means building that version
+/// in `dray-cef` and re-pinning [`ARM64`] and [`X64`] below from its release.
 pub const VERSION: &str = "158.0.6";
 const BUILD: &str = "158.0.6+g23f1736+chromium-158.0.8127.89";
+/// `dray-cef`'s release of [`BUILD`], tagged with it.
+const RELEASE: &str =
+    "https://github.com/monorepo-labs/dray-cef/releases/download/158.0.6%2Bg23f1736%2Bchromium-158.0.8127.89";
+/// The official builds, for the one platform `dray-cef` does not build yet:
+/// Windows arm64 plays no H.264 or AAC.
+#[cfg(windows)]
 const CDN: &str = "https://cef-builds.spotifycdn.com";
 #[cfg(target_os = "macos")]
 pub const FRAMEWORK: &str = "Chromium Embedded Framework.framework";
@@ -41,8 +54,10 @@ const LIBRARY: &str = "libcef.so";
 const LIBRARY: &str = "libcef.dll";
 
 /// One minimal tarball per architecture. Size and hash are of the file as
-/// downloaded and checked by hand; the CDN publishes only a sha1.
+/// downloaded and checked by hand against the `.sha256` beside it.
 struct Tarball {
+    /// [`RELEASE`], or the official CDN where `dray-cef` has no build.
+    host: &'static str,
     platform: &'static str,
     size: u64,
     sha256: &'static str,
@@ -50,34 +65,39 @@ struct Tarball {
 
 #[cfg(target_os = "macos")]
 const ARM64: Tarball = Tarball {
+    host: RELEASE,
     platform: "macosarm64",
-    size: 140_851_604,
-    sha256: "53f687e1a662820c352ceb884e342ddcf5ff1610bc166c4ae09f1e0cbb278d9d",
+    size: 141_563_023,
+    sha256: "accd1571b5b1596dd31b2226fa68acf01a56f3a1e76b3edb27c654b579ab224e",
 };
 
 #[cfg(target_os = "macos")]
 const X64: Tarball = Tarball {
+    host: RELEASE,
     platform: "macosx64",
-    size: 149_303_893,
-    sha256: "8452a95fd8d90fdcd70450efc10ad46a6dc34b19bbebd6f294d6a7d8c475edf6",
+    size: 150_199_428,
+    sha256: "13236d91219e60cbacaf58d1d4ec114c71da7fee2e15f177d9280b4a44146d21",
 };
 
 #[cfg(target_os = "linux")]
 const ARM64: Tarball = Tarball {
+    host: RELEASE,
     platform: "linuxarm64",
-    size: 435_458_439,
-    sha256: "e5f8178a4fa59355a0fb6e7309e6e7028352ac4653cc9eb7886a947941e043c1",
+    size: 178_387_306,
+    sha256: "5b791d7a6f715a404e89054a8515d31e197a00d94900bfc70077a93c494e29d3",
 };
 
 #[cfg(target_os = "linux")]
 const X64: Tarball = Tarball {
+    host: RELEASE,
     platform: "linux64",
-    size: 339_902_305,
-    sha256: "c0bac72cf0bc15e49940d5e59768c6c83f5a0b883e7ae01b025bf3bb6963db07",
+    size: 171_727_702,
+    sha256: "9ff3e1efb020fab2c9ad2e23dc1f8b3e09b2a8ec58070d770dc0dfbc480092cd",
 };
 
 #[cfg(windows)]
 const ARM64: Tarball = Tarball {
+    host: CDN,
     platform: "windowsarm64",
     size: 174_232_721,
     sha256: "d4d72a2e7a49f1937769c363e81f44fd9a5794bd1ad05fee778311198c0768b7",
@@ -85,9 +105,10 @@ const ARM64: Tarball = Tarball {
 
 #[cfg(windows)]
 const X64: Tarball = Tarball {
+    host: RELEASE,
     platform: "windows64",
-    size: 180_965_986,
-    sha256: "1da0b9fe0e915bd41448939f944003d848f8d9e4d15c7d85d7a17cce656b1a9a",
+    size: 181_926_203,
+    sha256: "110edfa0558860cf15c1cd0eab6353c170a7cc9adac34b13a2662993d728dce8",
 };
 
 fn tarball() -> Option<&'static Tarball> {
@@ -110,7 +131,7 @@ impl Tarball {
 
     /// `+` is a space to an S3 front, so it goes over the wire encoded.
     fn url(&self) -> String {
-        format!("{CDN}/{}", self.name().replace('+', "%2B"))
+        format!("{}/{}", self.host, self.name().replace('+', "%2B"))
     }
 }
 
@@ -164,7 +185,17 @@ fn cef_dir() -> PathBuf {
 }
 
 fn version_dir() -> PathBuf {
-    cef_dir().join(VERSION)
+    cef_dir().join(install_name())
+}
+
+/// The version directory's name: the version and the tarball's hash. The
+/// version alone named the official build too, so a machine holding that
+/// one would never have fetched ours; with the hash, any re-pin moves it.
+fn install_name() -> String {
+    match tarball() {
+        Some(t) => format!("{VERSION}-{}", &t.sha256[..12]),
+        None => VERSION.into(),
+    }
 }
 
 /// The downloaded framework, if its library is there. The directory only
@@ -270,7 +301,7 @@ async fn download(app: &AppHandle) -> Result<()> {
     }
 
     set(app, ChromiumStatus::Extracting);
-    let stage = dir.join(format!("{VERSION}.part"));
+    let stage = dir.join(format!("{}.part", install_name()));
     let _ = fs::remove_dir_all(&stage).await;
     fs::create_dir_all(&stage).await?;
     let unpacked = unpack(tarball, &part, &stage).await;
@@ -368,12 +399,13 @@ fn skipped(rel: &Path) -> bool {
     rel == Path::new("chrome-sandbox") || name.ends_with(".lib") || name.starts_with("bootstrap")
 }
 
-/// Everything in `~/.dray/cef` but the current version: older frameworks,
-/// stale `.part`s from a killed run.
+/// Everything in `~/.dray/cef` but the current version: older frameworks
+/// (the official 158.0.6 among them), stale `.part`s from a killed run.
 async fn sweep(dir: &Path) {
+    let keep = install_name();
     let Ok(mut entries) = fs::read_dir(dir).await else { return };
     while let Ok(Some(entry)) = entries.next_entry().await {
-        if entry.file_name() == VERSION.as_ref() as &std::ffi::OsStr {
+        if entry.file_name().to_str() == Some(keep.as_str()) {
             continue;
         }
         let path = entry.path();
@@ -466,11 +498,11 @@ pub async fn chromium_remove(app: AppHandle) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// The file names are what the CDN's index lists for this version, spelled
+    /// The file names are the official ones, which `dray-cef` keeps, spelled
     /// out here so a re-pin cannot drift from the hashes beside them.
     #[cfg(target_os = "macos")]
     #[test]
-    fn tarball_names_match_the_cdn_index() {
+    fn tarball_names_match_the_release() {
         assert_eq!(
             ARM64.name(),
             "cef_binary_158.0.6+g23f1736+chromium-158.0.8127.89_macosarm64_minimal.tar.bz2"
@@ -479,13 +511,11 @@ mod tests {
             X64.name(),
             "cef_binary_158.0.6+g23f1736+chromium-158.0.8127.89_macosx64_minimal.tar.bz2"
         );
-        assert!(ARM64.url().starts_with("https://cef-builds.spotifycdn.com/cef_binary_158.0.6%2B"));
-        assert!(!ARM64.url().contains('+'));
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn tarball_names_match_the_cdn_index() {
+    fn tarball_names_match_the_release() {
         assert_eq!(
             ARM64.name(),
             "cef_binary_158.0.6+g23f1736+chromium-158.0.8127.89_linuxarm64_minimal.tar.bz2"
@@ -495,12 +525,29 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn tarball_names_match_the_cdn_index() {
+    fn tarball_names_match_the_release() {
         assert_eq!(
             ARM64.name(),
             "cef_binary_158.0.6+g23f1736+chromium-158.0.8127.89_windowsarm64_minimal.tar.bz2"
         );
         assert_eq!(X64.name(), "cef_binary_158.0.6+g23f1736+chromium-158.0.8127.89_windows64_minimal.tar.bz2");
+        assert!(ARM64.url().starts_with("https://cef-builds.spotifycdn.com/cef_binary_158.0.6%2B"));
+    }
+
+    /// The release's tag is the build, and `+` goes over the wire encoded in
+    /// the tag and the file name alike.
+    #[test]
+    fn x64_comes_from_our_release() {
+        assert_eq!(RELEASE.replace("%2B", "+").rsplit('/').next(), Some(BUILD));
+        let tag = BUILD.replace('+', "%2B");
+        assert_eq!(
+            X64.url(),
+            format!(
+                "https://github.com/monorepo-labs/dray-cef/releases/download/{tag}/cef_binary_{tag}_{}_minimal.tar.bz2",
+                X64.platform
+            )
+        );
+        assert!(!X64.url().contains('+'));
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -519,9 +566,18 @@ mod tests {
         // Tests run as a dev build, so this also pins the split from the
         // release app's `.dray/cef`.
         #[cfg(target_os = "macos")]
-        assert!(version_dir().ends_with(Path::new(".dray/cef-dev").join(VERSION)));
+        assert!(version_dir().starts_with(std::env::home_dir().unwrap().join(".dray/cef-dev")));
         #[cfg(not(target_os = "macos"))]
-        assert!(version_dir().ends_with(Path::new(".dray-dev/cef").join(VERSION)));
+        assert!(version_dir().starts_with(std::env::home_dir().unwrap().join(".dray-dev/cef")));
+    }
+
+    /// Never the bare version, which is where the official build without
+    /// codecs sits on machines that fetched it.
+    #[test]
+    fn install_dir_names_the_tarball() {
+        let name = install_name();
+        assert_ne!(name, VERSION);
+        assert_eq!(name, format!("{VERSION}-{}", &tarball().unwrap().sha256[..12]));
     }
 
     #[test]

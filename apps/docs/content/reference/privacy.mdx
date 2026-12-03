@@ -154,7 +154,7 @@ Besides analytics, Dray connects to the network for:
 - **The changelog.** Reading what's new from drayhq.com.
 - **Your Dray account.** Signing in through drayhq.com, and checking now and then that the sign-in still holds. The sign-in and this machine's link to your org are kept in `~/.dray/account.json` and `~/.dray/org-link.json`.
 - **iPhone alerts,** only while an iPhone has asked this server for them: each alert goes through drayhq.com to Apple, as [above](#the-iphone-and-ipad-app).
-- **Downloads you trigger or need:** the Chromium framework for Dray's browser (from Spotify's CEF build server), dictation models (from Hugging Face).
+- **Downloads you trigger or need:** the Chromium framework for Dray's browser (from Dray's own CEF build on GitHub, [monorepo-labs/dray-cef](https://github.com/monorepo-labs/dray-cef)), dictation models (from Hugging Face).
 - **GitHub and Linear,** when you use pull requests or issues, through `gh` or your Linear key.
 - **Dray's relay** (`relay.drayhq.com`), only while [Remote access](/reference/remote-access#remote-access) is on. It passes your encrypted connections through without being able to read them, and gets your server's certificate from ZeroSSL or Let's Encrypt, which publish its address in public certificate logs.
 - **OpenTunnel,** only while a [public link](/reference/remote-access#share-a-dev-server) is live.
