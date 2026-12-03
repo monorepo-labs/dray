@@ -176,8 +176,12 @@ async fn recheck(sink: &Sink) -> Option<Held> {
         }
         memory.checked = Some(Instant::now());
     }
+    // What the org's server list shows beside the name: this machine's OS
+    // and its tasks not settled.
+    let tasks = crate::store::read_index().await.map(|all| all.iter().filter(|s| !s.archived).count()).unwrap_or(0);
     let answer = crate::http()
         .get(format!("{}/api/link/server", held.site))
+        .query(&[("os", std::env::consts::OS.to_string()), ("tasks", tasks.to_string())])
         .bearer_auth(&held.token)
         .timeout(CHECK_TIMEOUT)
         .send()

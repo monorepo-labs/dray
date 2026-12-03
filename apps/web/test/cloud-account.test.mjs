@@ -188,6 +188,20 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.equal(canceled.json.build.status, "canceled");
   });
 
+  test("a server's check-in keeps its OS and task count, and ignores junk", async () => {
+    const token = `drs_${randomBytes(24).toString("base64url")}`;
+    await db.query(
+      `insert into server (id, "organizationId", name, "linkedAt", "tokenHash", "lastUsedAt") values ($1, $2, 'box', now(), $3, now())`,
+      [`${ORG}-srv`, ORG, createHash("sha256").update(token).digest("hex")],
+    );
+    const seen = async () => (await db.query(`select os, "taskCount" from server where id = $1`, [`${ORG}-srv`])).rows[0];
+    assert.equal((await call("GET", "/api/link/server?os=linux&tasks=3", { token })).status, 200);
+    assert.deepEqual(await seen(), { os: "linux", taskCount: 3 });
+    await call("GET", "/api/link/server?os=<script>&tasks=-1", { token });
+    await call("GET", "/api/link/server", { token });
+    assert.deepEqual(await seen(), { os: "linux", taskCount: 3 });
+  });
+
   test("another user's org is not found, and a bad repo is refused", async () => {
     assert.equal((await call("GET", PROJECT, { token: STRANGER_TOKEN })).status, 404);
     assert.equal((await call("GET", `${PROJECT}/env`, { token: STRANGER_TOKEN })).status, 404);

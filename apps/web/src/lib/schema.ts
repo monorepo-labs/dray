@@ -35,6 +35,10 @@ export const drayTables = {
         // a default so the migration starts every existing server's 90 days
         // at deploy rather than lapsing old ones at once.
         lastUsedAt: { type: "date", required: true, defaultValue: () => new Date() },
+        // What the server says of itself on check-in: its OS (`macos`,
+        // `linux`, `windows`) and its tasks not settled.
+        os: { type: "string", required: false },
+        taskCount: { type: "number", required: false },
       },
     },
     // A device-code link in flight: made by a server asking to be linked,
@@ -268,6 +272,35 @@ export const drayTables = {
         updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
       indexes: [{ fields: ["organizationId", "slug"], unique: true }],
+    },
+    // One Cloud machine run, start to end: what usage is counted from.
+    // `perHourCents` is the size's rate when it started (`lib/plans.ts`), so
+    // a later price change never rewrites what a run cost.
+    machineRun: {
+      modelName: "machine_run",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "cascade" },
+        },
+        // Who started it.
+        userId: {
+          type: "string",
+          required: false,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        // The provider's id for the machine.
+        machineId: { type: "string", required: true, index: true },
+        size: { type: "string", required: true },
+        // The task it ran, by its title.
+        task: { type: "string", required: false },
+        startedAt: { type: "date", required: true, defaultValue: () => new Date() },
+        // Null while it runs.
+        endedAt: { type: "date", required: false },
+        perHourCents: { type: "number", required: true },
+      },
     },
     // One build of a project's base.
     cloudBaseBuild: {
