@@ -21,7 +21,7 @@ create table "cloud_project" ("id" text not null primary key, "organizationId" t
 
 create table "machine_run" ("id" text not null primary key, "organizationId" text not null references "organization" ("id") on delete cascade, "userId" text references "user" ("id") on delete set null, "machineId" text not null, "size" text not null, "task" text, "startedAt" timestamptz default CURRENT_TIMESTAMP not null, "endedAt" timestamptz, "perHourCents" integer not null);
 
-create table "cloud_base_build" ("id" text not null primary key, "projectId" text not null references "cloud_project" ("id") on delete cascade, "status" text not null, "steps" jsonb not null, "log" jsonb not null, "machineId" text, "startedBy" text references "user" ("id") on delete set null, "startedAt" timestamptz default CURRENT_TIMESTAMP not null, "endedAt" timestamptz);
+create table "cloud_base_build" ("id" text not null primary key, "projectId" text not null references "cloud_project" ("id") on delete cascade, "status" text not null, "steps" jsonb not null, "log" jsonb not null, "providerMachineId" text, "startedBy" text references "user" ("id") on delete set null, "startedAt" timestamptz default CURRENT_TIMESTAMP not null, "endedAt" timestamptz);
 
 create index "cloud_credit_organizationId_idx" on "cloud_credit" ("organizationId");
 
@@ -60,5 +60,16 @@ begin
        order by "githubAccountId", "createdAt" desc
     on conflict do nothing;
     alter table "org_github_account" drop column "installationId";
+  end if;
+end $$;
+
+-- By hand, on Postgres-dev: an earlier schema here named the build's machine
+-- `machineId`, which db:migrate re-added beside `providerMachineId`. It is
+-- empty there; drop it once `providerMachineId` exists.
+do $$
+begin
+  if exists (select 1 from information_schema.columns where table_name = 'cloud_base_build' and column_name = 'providerMachineId')
+     and exists (select 1 from information_schema.columns where table_name = 'cloud_base_build' and column_name = 'machineId') then
+    alter table "cloud_base_build" drop column "machineId";
   end if;
 end $$;

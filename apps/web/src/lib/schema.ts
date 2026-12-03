@@ -338,7 +338,9 @@ export const drayTables = {
         steps: { type: "json", required: true },
         // The newest lines of output.
         log: { type: "json", required: true },
-        machineId: { type: "string", required: false },
+        // The provider's id for the build's machine; `machine_run.machineId`
+        // names a Dray machine instead.
+        providerMachineId: { type: "string", required: false },
         startedBy: {
           type: "string",
           required: false,
