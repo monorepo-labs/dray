@@ -86,7 +86,7 @@ fn is_network_url(url: &str) -> bool {
     }
 }
 
-fn repo_key(url: &str) -> String {
+pub(crate) fn repo_key(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let rest = rest.split_once('@').map_or(rest, |(_, rest)| rest);
     // scp form, `host:owner/repo`.
