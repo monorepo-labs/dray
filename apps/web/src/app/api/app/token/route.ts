@@ -1,7 +1,7 @@
 import { claimAppCode } from "@/lib/app-auth";
 import { createPersonalOrg } from "@/lib/auth";
 import { pool } from "@/lib/db";
-import { type AppUser, hashSecret, newSecret, userForAppToken } from "@/lib/link";
+import { APP_TOKEN_LIVE, type AppUser, hashSecret, newSecret, seenFrom, userForAppToken } from "@/lib/link";
 
 function refuse(error: string, status = 400) {
   return Response.json({ error }, { status });
@@ -65,7 +65,7 @@ export async function POST(req: Request) {
     if (held?.manages) {
       // Already linked to an org this account runs: keep it there.
       serverId = held.id;
-      await db.query(`update server set "tokenHash" = $2, "linkedBy" = $3, "linkedAt" = now() where id = $1`, [
+      await db.query(`update server set "tokenHash" = $2, "linkedBy" = $3, "linkedAt" = now(), "lastUsedAt" = now() where id = $1`, [
         serverId,
         hashSecret(token),
         claim.userId,
@@ -75,7 +75,7 @@ export async function POST(req: Request) {
       // loses access with it, as `/api/link/token` does.
       serverId = held.id;
       await db.query(
-        `update server set "organizationId" = $2, "tokenHash" = $3, "linkedBy" = $4, "linkedAt" = now(), name = $5
+        `update server set "organizationId" = $2, "tokenHash" = $3, "linkedBy" = $4, "linkedAt" = now(), "lastUsedAt" = now(), name = $5
           where id = $1`,
         [serverId, orgId, hashSecret(token), claim.userId, claim.name],
       );
@@ -94,12 +94,15 @@ export async function POST(req: Request) {
       [crypto.randomUUID(), serverId, claim.userId],
     );
     const appToken = newSecret("dra_");
-    await db.query(`insert into app_session (id, "userId", "tokenHash", name) values ($1, $2, $3, $4)`, [
-      crypto.randomUUID(),
-      claim.userId,
-      hashSecret(appToken),
-      claim.name,
-    ]);
+    // Sign-ins are rare enough to carry the sweep, so a refused credential's
+    // row, with where it was used from, doesn't outlive its 90 days for long.
+    await db.query(`delete from app_session a where not (${APP_TOKEN_LIVE})`);
+    const { ip, location } = seenFrom(req);
+    await db.query(
+      `insert into app_session (id, "userId", "tokenHash", name, app, "createdAt", "lastUsedAt", ip, location)
+       values ($1, $2, $3, $4, $5, now(), now(), $6, $7)`,
+      [crypto.randomUUID(), claim.userId, hashSecret(appToken), claim.name, claim.app, ip, location],
+    );
     const user: AppUser | null = await userForAppToken(appToken, db);
     const { rows } = await db.query<{ name: string; orgId: string; orgName: string; orgSlug: string }>(
       `select s.name, o.id as "orgId", o.name as "orgName", o.slug as "orgSlug"

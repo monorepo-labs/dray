@@ -30,6 +30,11 @@ export const drayTables = {
         // The server's own credential, hashed. Lives on the row so deleting
         // the row — unlinking — revokes it with nothing else to remember.
         tokenHash: { type: "string", required: false, unique: true },
+        // Moved at most once an hour as the server checks in; a link idle
+        // past `SERVER_IDLE_DAYS` (`lib/link.ts`) is refused. Required with
+        // a default so the migration starts every existing server's 90 days
+        // at deploy rather than lapsing old ones at once.
+        lastUsedAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
     },
     // A device-code link in flight: made by a server asking to be linked,
@@ -65,8 +70,10 @@ export const drayTables = {
         denied: { type: "boolean", required: true, defaultValue: false },
       },
     },
-    // A desktop app signed in to an account. Its own credential, hashed,
-    // good for saying who you are and nothing else.
+    // An app signed in to an account. Its own credential, hashed, good for
+    // saying who you are and nothing else, and refused once `createdAt` is
+    // past `APP_TOKEN_LIFE_DAYS` (`lib/link.ts`). No `expiresAt` column: the
+    // migration would fill existing rows with now() and expire them all.
     appSession: {
       modelName: "app_session",
       fields: {
@@ -80,6 +87,12 @@ export const drayTables = {
         // The machine the app runs on, as its server named itself.
         name: { type: "string", required: true },
         createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+        // `desktop`, `ios`, `android` or `cli`, as the app said at sign-in.
+        app: { type: "string", required: true, defaultValue: "desktop" },
+        // Moved at most once an hour, with where the app was seen from.
+        lastUsedAt: { type: "date", required: false },
+        ip: { type: "string", required: false },
+        location: { type: "string", required: false },
       },
     },
     // Every rate limit on the site (`lib/rate.ts`): one counter per phone

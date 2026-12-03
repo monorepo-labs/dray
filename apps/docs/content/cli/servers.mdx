@@ -100,6 +100,8 @@ A server links to one org at a time. Running `login` again and approving in anot
 
 `logout` unlinks the server, on drayhq.com too. If drayhq.com can't be reached, the server forgets the link anyway and says so; unlink it on the org's Servers page as well. Unlinking there also revokes the server's credential at once; the server itself forgets the link the next time it's asked where it stands.
 
+A link left unused for 90 days expires. A running server checks in with drayhq.com every few hours, so only one that was stopped or offline that long loses its link. It then says "This server's link to … expired after 90 days unused. Run `dray login` to link it again." in its log and in Settings → Servers. Run `login` again to relink it.
+
 ### On a Mac with the Dray app
 
 The app runs this Mac's server, so `start`, `run` and `status` are refused with `the Dray app runs this Mac's server`. `install` still installs tools and then stops. `tunnel on` and `tunnel off` work, and do the same as the Remote access switch in Settings → Servers.

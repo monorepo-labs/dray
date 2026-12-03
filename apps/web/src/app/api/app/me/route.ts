@@ -3,11 +3,11 @@ import { bearer, hashSecret, userForAppToken } from "@/lib/link";
 
 const SIGNED_OUT = () => Response.json({ error: "invalid_token" }, { status: 401 });
 
-/// Who the desktop app is signed in as. A 401 means the credential was
-/// revoked or its account deleted, and the app should forget it.
+/// Who the app is signed in as. A 401 means the credential was revoked,
+/// outlived its 90 days or lost its account, and the app should forget it.
 export async function GET(req: Request) {
   const token = bearer(req);
-  const user = token ? await userForAppToken(token) : null;
+  const user = token ? await userForAppToken(token, pool, req) : null;
   return user ? Response.json({ user }) : SIGNED_OUT();
 }
 

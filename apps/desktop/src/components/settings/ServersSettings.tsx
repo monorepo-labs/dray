@@ -802,12 +802,17 @@ function ThisMacRow({
   const server = useLocalServer();
   const connected = server?.status === "connected";
   const down = server?.status === "disconnected";
-  const detail = down ? (
-    <span className="text-destructive">{server.error ?? `The server on this ${MACHINE} is not running.`}</span>
-  ) : link?.pending ? (
+  const detail = link?.pending ? (
     withLink(link, null)
   ) : (
-    <RemoteLine server={LOCAL} connected={connected} />
+    <>
+      {down ? (
+        <span className="text-destructive">{server.error ?? `The server on this ${MACHINE} is not running.`}</span>
+      ) : (
+        <RemoteLine server={LOCAL} connected={connected} />
+      )}
+      {linkError && <span>{linkError}</span>}
+    </>
   );
   return (
     <Row
@@ -839,7 +844,6 @@ function ThisMacRow({
       }
     >
       <TailnetNeed server={LOCAL} connected={connected} />
-      {linkError && !link?.pending && <p className="text-xs text-muted-foreground">{linkError}</p>}
       {REMOTE_MCP && !down && <Assistants server={LOCAL} />}
     </Row>
   );
@@ -893,10 +897,13 @@ function RemoteRow({
   const remote = <RemoteLine server={server.id} connected={connected} />;
   const detail = withLink(
     link,
-    <span>
-      {connectsVia(server)}
-      {state && <> · {state}</>}
-    </span>,
+    <>
+      <span>
+        {connectsVia(server)}
+        {state && <> · {state}</>}
+      </span>
+      {linkError && <span>{linkError}</span>}
+    </>,
   );
   // A newer release on its channel: one press updates it. Another Mac's
   // Dray.app follows that app's updater, so its line says so instead.
@@ -975,7 +982,6 @@ function RemoteRow({
       {connected && remote}
       <TailnetNeed server={server.id} connected={connected} />
       {showsUpdate(server, update) && <UpdateLine server={server} state={update} onChange={onUpdateLine} />}
-      {linkError && !link?.pending && <p className="text-xs text-muted-foreground">{linkError}</p>}
       {REMOTE_MCP && connected && <Assistants server={server.id} />}
     </Row>
   );

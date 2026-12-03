@@ -3,11 +3,14 @@ import type { Metadata } from "next";
 import { ServerRow } from "@/components/account/ServerRow";
 import { BOX, LEAD, MUTED, ROWS, TITLE } from "@/components/account/styles";
 import { pool } from "@/lib/db";
+import { SERVER_LINK_LIVE } from "@/lib/link";
 import { loadOrg } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Servers - Dray" };
 
 /// The org's linked servers, renamed and unlinked here by owners and admins.
+/// A lapsed link is hidden, not deleted: its row stays until that server
+/// checks in and is told why (`dropLapsedServer`).
 export default async function ServersPage({ params }: { params: Promise<{ slug: string }> }) {
   const { org, canManage } = await loadOrg((await params).slug);
   const { rows } = await pool.query<{
@@ -18,7 +21,7 @@ export default async function ServersPage({ params }: { params: Promise<{ slug: 
   }>(
     `select s.id, s.name, s."linkedAt", u.name as "linkedBy"
        from server s left join "user" u on u.id = s."linkedBy"
-      where s."organizationId" = $1
+      where s."organizationId" = $1 and ${SERVER_LINK_LIVE}
       order by s."linkedAt" desc`,
     [org.id],
   );

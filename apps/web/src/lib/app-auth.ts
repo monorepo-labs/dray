@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { pool } from "./db";
-import { hashSecret, newSecret } from "./link";
+import { APP_KINDS, type AppKind, hashSecret, newSecret } from "./link";
 
 /// How long the one-time code handed back to the app lives.
 const CODE_LIFE_SECS = 5 * 60;
@@ -13,6 +13,7 @@ export type AppAuthRequest = {
   challenge: string;
   redirect: string;
   name: string;
+  app: AppKind;
 };
 
 const TOKEN = /^[A-Za-z0-9_-]{32,128}$/;
@@ -26,10 +27,12 @@ export function readAppAuth(params: URLSearchParams): AppAuthRequest | null {
   const challenge = params.get("challenge") ?? "";
   const redirect = params.get("redirect") ?? "";
   const name = (params.get("name") ?? "").trim().slice(0, 80) || "This machine";
+  // Older desktop builds send none.
+  const app = APP_KINDS.find((k) => k === params.get("app")) ?? "desktop";
   if (provider !== "github" && provider !== "google" && provider !== "email") return null;
   if (!TOKEN.test(state) || !TOKEN.test(challenge)) return null;
   if (!isLoopback(redirect)) return null;
-  return { provider, state, challenge, redirect, name };
+  return { provider, state, challenge, redirect, name, app };
 }
 
 function isLoopback(url: string): boolean {
@@ -66,7 +69,7 @@ export async function mintAppCode(userId: string, req: AppAuthRequest): Promise<
     [
       crypto.randomUUID(),
       `app-auth:${hashSecret(code)}`,
-      JSON.stringify({ userId, challenge: req.challenge, redirect: req.redirect, name: req.name }),
+      JSON.stringify({ userId, challenge: req.challenge, redirect: req.redirect, name: req.name, app: req.app }),
       CODE_LIFE_SECS,
     ],
   );
@@ -78,14 +81,15 @@ export async function mintAppCode(userId: string, req: AppAuthRequest): Promise<
 export async function claimAppCode(
   code: string,
   verifier: string,
-): Promise<{ userId: string; redirect: string; name: string } | null> {
+): Promise<{ userId: string; redirect: string; name: string; app: AppKind } | null> {
   const { rows } = await pool.query<{ value: string; live: boolean }>(
     `delete from verification where identifier = $1 returning value, "expiresAt" > now() as live`,
     [`app-auth:${hashSecret(code)}`],
   );
   const row = rows[0];
   if (!row?.live) return null;
-  const held = JSON.parse(row.value) as { userId: string; challenge: string; redirect: string; name: string };
+  const held = JSON.parse(row.value) as { userId: string; challenge: string; redirect: string; name: string; app?: AppKind };
   const proof = createHash("sha256").update(verifier).digest("base64url");
-  return proof === held.challenge ? held : null;
+  // A code minted before `app` was kept says nothing, and only desktop signed in then.
+  return proof === held.challenge ? { ...held, app: held.app ?? "desktop" } : null;
 }
