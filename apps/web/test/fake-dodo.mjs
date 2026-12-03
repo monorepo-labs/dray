@@ -5,12 +5,14 @@ import { createServer } from "node:http";
 /// payment, and refunding one, which refuses a second full refund as Dodo does.
 ///
 /// State the test sets: `subscriptions` (id → Subscription), `payments`
-/// (id → Payment). `refunds` lists every refund created.
+/// (id → Payment), `refundFailures` (how many refunds to refuse first, as
+/// Dodo does while its balance is short). `refunds` lists every refund created.
 
 export async function fakeDodo() {
   const subscriptions = new Map();
   const payments = new Map();
   const refunds = [];
+  const state = { refundFailures: 0 };
 
   const server = createServer(async (req, res) => {
     let body = "";
@@ -34,6 +36,10 @@ export async function fakeDodo() {
       const p = payments.get(payment_id);
       if (!p) return send(404, { code: "NOT_FOUND" });
       if (p.refunds.length) return send(400, { code: "REFUND_EXCEEDS" });
+      if (state.refundFailures > 0) {
+        state.refundFailures--;
+        return send(409, { code: "CONFLICT", message: "Insufficient funds in wallet" });
+      }
       const refund = { refund_id: `ref_${refunds.length + 1}`, payment_id, amount: p.total_amount, status: "succeeded" };
       p.refunds.push(refund);
       refunds.push(refund);
@@ -47,6 +53,7 @@ export async function fakeDodo() {
     subscriptions,
     payments,
     refunds,
+    state,
     close: () => new Promise((r) => server.close(r)),
   };
 }

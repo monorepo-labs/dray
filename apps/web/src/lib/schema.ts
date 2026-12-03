@@ -183,8 +183,9 @@ export const drayTables = {
         // A Free org has a customer and no subscription.
         dodoCustomerId: { type: "string", required: false, unique: true },
         dodoSubscriptionId: { type: "string", required: false, unique: true },
-        // Ends at `periodEnd` rather than renewing.
-        cancelAtPeriodEnd: { type: "boolean", required: true, defaultValue: false },
+        // Ends at `periodEnd` rather than renewing. Null reads as false: a
+        // table created fresh gets no default, and older inserts name no value.
+        cancelAtPeriodEnd: { type: "boolean", required: false, defaultValue: false },
         // A downgrade waiting for `periodEnd`.
         nextPlan: { type: "string", required: false },
         createdAt: { type: "date", required: true, defaultValue: () => new Date() },

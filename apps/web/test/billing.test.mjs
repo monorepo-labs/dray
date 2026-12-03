@@ -21,10 +21,11 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
   const tag = randomBytes(4).toString("hex");
   const ORG = `org-${tag}`;
   const TRIAL_ORG = `org2-${tag}`;
+  const SHORT_ORG = `org3-${tag}`;
   let app, db, dodo;
   let n = 0;
 
-  async function post(event, { id = `msg_${tag}_${++n}`, secret = KEY } = {}) {
+  async function post(event, { id = `msg_${tag}_${++n}`, secret = KEY, failing = false } = {}) {
     const body = JSON.stringify({ business_id: "bus_1", timestamp: new Date().toISOString(), ...event });
     const ts = Math.floor(Date.now() / 1000);
     const sig = createHmac("sha256", secret).update(`${id}.${ts}.${body}`).digest("base64");
@@ -33,7 +34,7 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
       headers: { "webhook-id": id, "webhook-timestamp": String(ts), "webhook-signature": `v1,${sig}`, "Content-Type": "application/json" },
       body,
     });
-    if (res.status >= 500) assert.fail(`${res.status}\n${app.log().slice(-3000)}`);
+    if (res.status >= 500 && !failing) assert.fail(`${res.status}\n${app.log().slice(-3000)}`);
     return { status: res.status, json: await res.json().catch(() => null), id };
   }
 
@@ -73,7 +74,7 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
     assert.equal(migrate.status, 0, migrate.stdout + migrate.stderr);
     db = new pg.Client({ connectionString: DB });
     await db.connect();
-    for (const id of [ORG, TRIAL_ORG]) {
+    for (const id of [ORG, TRIAL_ORG, SHORT_ORG]) {
       await db.query(`insert into organization (id, name, slug, "createdAt") values ($1, $1, $1, now())`, [id]);
     }
     dodo = await fakeDodo();
@@ -94,7 +95,7 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
   after(async () => {
     await app?.stop();
     await dodo?.close();
-    for (const id of [ORG, TRIAL_ORG]) await db?.query(`delete from organization where id = $1`, [id]);
+    for (const id of [ORG, TRIAL_ORG, SHORT_ORG]) await db?.query(`delete from organization where id = $1`, [id]);
     await db?.query(`delete from billing_event where id like $1`, [`msg_${tag}_%`]);
     await db?.end();
   });
@@ -138,6 +139,18 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
     await post({ type: "payment.succeeded", data: again });
     assert.equal(await balance(TRIAL_ORG), 500, "no second trial");
     assert.equal(dodo.refunds.length, 2, "the second dollar is refunded too");
+  });
+
+  test("a refund Dodo refuses is tried again on redelivery, the trial granted once", async () => {
+    const p = payment(`pay_s_${tag}`, SHORT_ORG, { kind: "card_check" }, 100);
+    // The SDK retries a 409 twice itself; the third refusal reaches us.
+    dodo.state.refundFailures = 3;
+    const first = await post({ type: "payment.succeeded", data: p }, { failing: true });
+    assert.equal(first.status, 500, "so Dodo retries");
+    assert.equal(await balance(SHORT_ORG), 500, "the trial does not wait on the refund");
+    assert.equal((await post({ type: "payment.succeeded", data: p }, { id: first.id })).json.applied, "applied");
+    assert.equal(await balance(SHORT_ORG), 500);
+    assert.equal(dodo.refunds.filter((r) => r.payment_id === p.payment_id).length, 1);
   });
 
   test("a subscription's life moves the plan row", async () => {

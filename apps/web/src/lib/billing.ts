@@ -61,7 +61,7 @@ type PlanRow = {
   periodEnd: Date;
   dodoCustomerId: string | null;
   dodoSubscriptionId: string | null;
-  cancelAtPeriodEnd: boolean;
+  cancelAtPeriodEnd: boolean | null;
   nextPlan: string | null;
 };
 
@@ -144,6 +144,9 @@ async function checkout(org: Org, buyer: Buyer, productId: string, returnTo: str
     customer: row?.dodoCustomerId ? { customer_id: row.dodoCustomerId } : { email: buyer.email, name: buyer.name },
     feature_flags: { always_create_new_customer: !row?.dodoCustomerId },
     metadata: { org: org.id, ...metadata },
+    // Plans and credits are priced in dollars; left to Dodo, the buyer's
+    // country picks the currency and the amounts stop meaning what they say.
+    billing_currency: "USD",
     return_url: new URL(returnTo, buyer.origin).toString(),
   });
   if (!session.checkout_url) throw new Error("Dodo answered no checkout URL");
@@ -151,8 +154,14 @@ async function checkout(org: Org, buyer: Buyer, productId: string, returnTo: str
 }
 
 /// Writes the subscription back as Dodo now has it, ahead of the webhook.
-async function resync(orgId: string, subscriptionId: string) {
-  const sub = await dodo().subscriptions.retrieve(subscriptionId);
+/// Dodo applies a plan change a moment after answering it, so `until` waits
+/// up to 8s for the change to show; the webhook settles it either way.
+async function resync(orgId: string, subscriptionId: string, until: (sub: Subscription) => boolean = () => true) {
+  let sub = await dodo().subscriptions.retrieve(subscriptionId);
+  for (let i = 0; i < 8 && !until(sub); i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    sub = await dodo().subscriptions.retrieve(subscriptionId);
+  }
   await withOrg(orgId, (db) => syncSubscription(db, sub, orgId));
 }
 
@@ -200,9 +209,10 @@ export async function checkoutUrl(org: Org, planId: PlanId, buyer: Buyer): Promi
       quantity: 1,
       ...(upgrade
         ? { proration_billing_mode: "prorated_immediately", effective_at: "immediately", on_payment_failure: "prevent_change" }
-        : { proration_billing_mode: "do_not_bill", effective_at: "next_billing_date" }),
+        : // Dodo takes only this mode for a change at renewal, billing the new price from then.
+          { proration_billing_mode: "full_immediately", effective_at: "next_billing_date" }),
     });
-    await resync(org.id, sub.subscription_id);
+    await resync(org.id, sub.subscription_id, (s) => (upgrade ? s.product_id === product : !!s.scheduled_change));
     return upgrade ? done : cloudPage;
   }
   await resync(org.id, sub.subscription_id);

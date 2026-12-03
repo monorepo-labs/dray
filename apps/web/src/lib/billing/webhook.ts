@@ -111,7 +111,8 @@ export async function syncSubscription(db: Db, sub: Subscription, orgId: string)
       randomUUID(),
       orgId,
       plan.id,
-      sub.recurring_pre_tax_amount,
+      // The plan's own dollars: Dodo's amount is in whatever currency it billed.
+      plan.price * 100,
       plan.cloud * 100,
       DEFAULT_RATE,
       new Date(sub.previous_billing_date),
@@ -192,7 +193,6 @@ async function orgOf(event: UnwrapWebhookEvent): Promise<string | null> {
 }
 
 /// Refunds the card check's $1 unless that payment was refunded already.
-/// Runs before the transaction: a failure here answers 500 and Dodo retries.
 async function refundCardCheck(p: Payment) {
   const fresh = await dodo().payments.retrieve(p.payment_id);
   if (fresh.refunds.length > 0) return;
@@ -212,10 +212,6 @@ export async function applyWebhook(id: string, event: UnwrapWebhookEvent): Promi
   if (event.type.startsWith("subscription.")) {
     sub = await dodo().subscriptions.retrieve((event.data as Subscription).subscription_id);
   }
-  if (event.type === "payment.succeeded" && event.data.metadata.kind === "card_check") {
-    await refundCardCheck(event.data);
-  }
-
   const apply = async (db: Db) => {
     const fresh = await db.query(`insert into billing_event (id, type) values ($1, $2) on conflict (id) do nothing`, [id, event.type]);
     if (!fresh.rowCount) return "duplicate" as const;
@@ -227,5 +223,20 @@ export async function applyWebhook(id: string, event: UnwrapWebhookEvent): Promi
     return "applied" as const;
   };
   // An event for no org of ours is still recorded, so it is not looked up again.
-  return orgId ? withOrg(orgId, apply) : withOrg(`event:${id}`, apply);
+  const applied = await (orgId ? withOrg(orgId, apply) : withOrg(`event:${id}`, apply));
+
+  // The trial is granted on the charge, and the refund follows it. Dodo
+  // refunds from its balance, which a fresh payment may not have reached yet
+  // (409, "Insufficient funds in wallet"), so a failed refund forgets the
+  // event: Dodo's retry refunds again, and the grant, keyed on the payment,
+  // stays one.
+  if (applied === "applied" && event.type === "payment.succeeded" && event.data.metadata.kind === "card_check") {
+    try {
+      await refundCardCheck(event.data);
+    } catch (e) {
+      await pool.query(`delete from billing_event where id = $1`, [id]);
+      throw e;
+    }
+  }
+  return applied;
 }
