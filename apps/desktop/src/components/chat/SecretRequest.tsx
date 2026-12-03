@@ -1,12 +1,13 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { KeyIcon, ShieldCheckIcon } from "@heroicons/react/16/solid";
-import { ArrowLeft, Bot, ChevronDown, ExternalLink, Lock, X } from "lucide-react";
+import { KeyIcon, LockClosedIcon, ShieldCheckIcon } from "@heroicons/react/16/solid";
+import { ArrowLeft, ChevronDown, ExternalLink, X } from "lucide-react";
 import type { ComponentProps, ComponentType, ReactNode, SVGProps } from "react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
 import type { Party } from "@/components/chat/PartyChip";
 import SecretPicker from "@/components/chat/SecretPicker";
+import { NewBotIcon } from "@/components/icons/SidebarIcons";
 import MachineMark from "@/components/MachineMark";
 import { CardRow, SettingsCard } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
@@ -720,7 +721,7 @@ export function SecretGroupRequest({
                           iconToggle(
                             field.keep || field.auto,
                             "Save to Vault",
-                            <Lock />,
+                            <LockClosedIcon />,
                             () => setField(ask, { keep: !field.keep }),
                             busy || field.auto,
                           )
@@ -731,7 +732,7 @@ export function SecretGroupRequest({
                         {iconToggle(
                           field.auto,
                           "Let agents use it without asking you",
-                          <Bot />,
+                          <NewBotIcon />,
                           () => setField(ask, { auto: !field.auto }),
                           busy,
                         )}
