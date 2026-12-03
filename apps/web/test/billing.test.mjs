@@ -7,8 +7,8 @@ import { fakeDodo } from "./fake-dodo.mjs";
 import { nextDev } from "./next-dev.mjs";
 
 /// Dodo's webhooks under a real `next dev` against a fake Dodo: signatures,
-/// credits, the trial's card check, a subscription's life, refunds, and a
-/// redelivery changing nothing. Needs a scratch Postgres it may migrate and
+/// credits, the trial's card check, a subscription's life and its periods,
+/// refunds and disputes, and a redelivery changing nothing. Needs a scratch Postgres it may migrate and
 /// write to: `TEST_DATABASE_URL=postgres://… pnpm test`.
 
 const DB = process.env.TEST_DATABASE_URL;
@@ -22,6 +22,10 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
   const ORG = `org-${tag}`;
   const TRIAL_ORG = `org2-${tag}`;
   const SHORT_ORG = `org3-${tag}`;
+  const PERIOD_ORG = `org4-${tag}`;
+  const SECOND_ORG = `org5-${tag}`;
+  const ORGS = [ORG, TRIAL_ORG, SHORT_ORG, PERIOD_ORG, SECOND_ORG];
+  const USER = `user-${tag}`;
   let app, db, dodo;
   let n = 0;
 
@@ -38,8 +42,8 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
     return { status: res.status, json: await res.json().catch(() => null), id };
   }
 
-  const payment = (id, org, metadata, total = 0) => {
-    const p = { payment_id: id, total_amount: total, metadata: { org, ...metadata }, customer: { customer_id: `cus_${org}`, email: "a@b.c", name: "A" }, refunds: [], subscription_ids: [] };
+  const payment = (id, org, metadata, total = 0, tax = 0, currency = "USD") => {
+    const p = { payment_id: id, total_amount: total, tax, currency, metadata: { org, ...metadata }, customer: { customer_id: `cus_${org}`, email: "a@b.c", name: "A" }, refunds: [], subscription_ids: [] };
     dodo.payments.set(id, p);
     return p;
   };
@@ -74,9 +78,10 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
     assert.equal(migrate.status, 0, migrate.stdout + migrate.stderr);
     db = new pg.Client({ connectionString: DB });
     await db.connect();
-    for (const id of [ORG, TRIAL_ORG, SHORT_ORG]) {
+    for (const id of ORGS) {
       await db.query(`insert into organization (id, name, slug, "createdAt") values ($1, $1, $1, now())`, [id]);
     }
+    await db.query(`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values ($1, 'T', $2, true, now(), now())`, [USER, `${USER}@example.com`]);
     dodo = await fakeDodo();
     app = await nextDev("/api/billing/dodo", {
       DATABASE_URL: DB,
@@ -95,8 +100,13 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
   after(async () => {
     await app?.stop();
     await dodo?.close();
-    for (const id of [ORG, TRIAL_ORG, SHORT_ORG]) await db?.query(`delete from organization where id = $1`, [id]);
+    // Money rows restrict an org's delete, so they go first.
+    for (const table of ["cloud_credit", "cloud_period", "cloud_plan", "machine_run"]) {
+      await db?.query(`delete from ${table} where "organizationId" = any($1)`, [ORGS]);
+    }
     await db?.query(`delete from billing_event where id like $1`, [`msg_${tag}_%`]);
+    await db?.query(`delete from organization where id = any($1)`, [ORGS]);
+    await db?.query(`delete from "user" where id = $1`, [USER]);
     await db?.end();
   });
 
@@ -108,22 +118,43 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
   });
 
   test("bought credit lands once, however often it is delivered", async () => {
-    const p = payment(`pay_c_${tag}`, ORG, { kind: "credits", cents: "2500" }, 2700);
+    const p = payment(`pay_c_${tag}`, ORG, { kind: "credits", cents: "2500" }, 3000, 500);
     const first = await post({ type: "payment.succeeded", data: p });
     assert.equal(first.json.applied, "applied");
     assert.equal((await post({ type: "payment.succeeded", data: p }, { id: first.id })).json.applied, "duplicate");
     // Another delivery of the same payment under a new id still credits once.
     await post({ type: "payment.succeeded", data: p });
     assert.equal(await balance(ORG), 2500, "the amount priced, not the total with tax");
+    assert.equal((await db.query(`select kind from cloud_credit where "paymentId" = $1`, [p.payment_id])).rows[0].kind, "topup");
     const row = await plan(ORG);
     assert.equal(row.plan, "free", "credit turns Cloud on for a Free org");
     assert.equal(row.dodoCustomerId, `cus_${ORG}`);
   });
 
-  test("a refund of bought credit takes it back", async () => {
-    const res = await post({ type: "refund.succeeded", data: { refund_id: `ref_c_${tag}`, payment_id: `pay_c_${tag}`, amount: 2700, metadata: {}, customer: { customer_id: `cus_${ORG}` } } });
-    assert.equal(res.json.applied, "applied");
-    assert.equal(await balance(ORG), 0, "never more than was bought");
+  test("refunds take back their share of a top-up, never more in all than it bought", async () => {
+    const refund = (n, amount) => ({ refund_id: `ref_${n}_${tag}`, payment_id: `pay_c_${tag}`, amount, metadata: {}, customer: { customer_id: `cus_${ORG}` } });
+    // $30 paid with tax for $25 of credit: $18 back is 60% of it, $15.
+    assert.equal((await post({ type: "refund.succeeded", data: refund(1, 1800) })).json.applied, "applied");
+    assert.equal(await balance(ORG), 1000);
+    // Another 60% would be $15 again; only $10 is left to take.
+    await post({ type: "refund.succeeded", data: refund(2, 1800) });
+    assert.equal(await balance(ORG), 0);
+    await post({ type: "refund.succeeded", data: refund(3, 3000) });
+    assert.equal(await balance(ORG), 0);
+  });
+
+  test("a top-up credits what was paid, and nothing paid in another currency", async () => {
+    // Priced at $1000, but Dodo charged $6 with $1 of tax.
+    await post({ type: "payment.succeeded", data: payment(`pay_low_${tag}`, ORG, { kind: "credits", cents: "100000" }, 600, 100) });
+    assert.equal(await balance(ORG), 500);
+    await post({ type: "payment.succeeded", data: payment(`pay_eur_${tag}`, ORG, { kind: "credits", cents: "500" }, 600, 100, "EUR") });
+    assert.equal(await balance(ORG), 500);
+  });
+
+  test("a lost dispute takes back what the top-up has left", async () => {
+    const dispute = { dispute_id: `dsp_${tag}`, payment_id: `pay_low_${tag}`, amount: "600", currency: "USD", dispute_status: "dispute_lost", metadata: {} };
+    assert.equal((await post({ type: "dispute.lost", data: dispute })).json.applied, "applied");
+    assert.equal(await balance(ORG), 0);
   });
 
   test("the card check is refunded and grants the trial once per org", async () => {
@@ -141,15 +172,26 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
     assert.equal(dodo.refunds.length, 2, "the second dollar is refunded too");
   });
 
-  test("a refund Dodo refuses is tried again on redelivery, the trial granted once", async () => {
-    const p = payment(`pay_s_${tag}`, SHORT_ORG, { kind: "card_check" }, 100);
+  test("a trial is once per user too, whatever org they take it in", async () => {
+    const p = payment(`pay_u1_${tag}`, SHORT_ORG, { kind: "card_check", user: USER }, 100);
+    await post({ type: "payment.succeeded", data: p });
+    assert.equal(await balance(SHORT_ORG), 500);
+    const elsewhere = payment(`pay_u2_${tag}`, SECOND_ORG, { kind: "card_check", user: USER }, 100);
+    await post({ type: "payment.succeeded", data: elsewhere });
+    assert.equal(await balance(SECOND_ORG), 0);
+    assert.ok(dodo.refunds.some((r) => r.payment_id === elsewhere.payment_id), "its dollar is refunded all the same");
+  });
+
+  test("a refund Dodo refuses is finished by the redelivery, the trial granted once", async () => {
+    const p = payment(`pay_s_${tag}`, SECOND_ORG, { kind: "card_check" }, 100);
     // The SDK retries a 409 twice itself; the third refusal reaches us.
     dodo.state.refundFailures = 3;
     const first = await post({ type: "payment.succeeded", data: p }, { failing: true });
     assert.equal(first.status, 500, "so Dodo retries");
-    assert.equal(await balance(SHORT_ORG), 500, "the trial does not wait on the refund");
-    assert.equal((await post({ type: "payment.succeeded", data: p }, { id: first.id })).json.applied, "applied");
-    assert.equal(await balance(SHORT_ORG), 500);
+    assert.equal(await balance(SECOND_ORG), 500, "the trial does not wait on the refund");
+    // The grant committed; the redelivery is a duplicate and still refunds.
+    assert.equal((await post({ type: "payment.succeeded", data: p }, { id: first.id })).json.applied, "duplicate");
+    assert.equal(await balance(SECOND_ORG), 500);
     assert.equal(dodo.refunds.filter((r) => r.payment_id === p.payment_id).length, 1);
   });
 
@@ -189,6 +231,38 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
     const row = await plan(ORG);
     assert.equal(row.plan, "pro");
     assert.equal(row.dodoSubscriptionId, `sub_new_${tag}`);
+  });
+
+  test("a second subscription taking over cancels the first", async () => {
+    subscription(`sub_a_${tag}`, PERIOD_ORG, {});
+    await post({ type: "subscription.active", data: dodo.subscriptions.get(`sub_a_${tag}`) });
+    subscription(`sub_b_${tag}`, PERIOD_ORG, { customer: { customer_id: `cus_b_${tag}` } });
+    await post({ type: "subscription.active", data: dodo.subscriptions.get(`sub_b_${tag}`) });
+    const row = await plan(PERIOD_ORG);
+    assert.equal(row.dodoSubscriptionId, `sub_b_${tag}`);
+    assert.equal(row.dodoCustomerId, `cus_b_${tag}`, "the portal opens on what bills");
+    assert.deepEqual(dodo.updates.filter((u) => u.id === `sub_a_${tag}`).map((u) => u.status), ["cancelled"]);
+  });
+
+  test("a renewal closes the period once and debits what went past the plan", async () => {
+    const sub = `sub_b_${tag}`;
+    // Ten hours at $10 an hour in the period ending at the renewal: $100 used of $55 included.
+    await db.query(
+      `insert into machine_run (id, "organizationId", "machineId", size, "startedAt", "endedAt", "perHourCents")
+       values ($1, $2, 'm1', 'standard', '2026-12-10T00:00:00Z', '2026-12-10T10:00:00Z', 1000)`,
+      [`run-${tag}`, PERIOD_ORG],
+    );
+    subscription(sub, PERIOD_ORG, { customer: { customer_id: `cus_b_${tag}` }, previous_billing_date: "2027-01-03T00:00:00Z", next_billing_date: "2027-02-03T00:00:00Z" });
+    await post({ type: "subscription.renewed", data: dodo.subscriptions.get(sub) });
+    await post({ type: "subscription.renewed", data: dodo.subscriptions.get(sub) });
+    const { rows } = await db.query(`select "periodStart", "usedCents", "closedAt" from cloud_period where "organizationId" = $1 order by "periodStart"`, [PERIOD_ORG]);
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].usedCents, 10000);
+    assert.ok(rows[0].closedAt);
+    assert.equal(rows[1].closedAt, null, "the new period is open");
+    const debits = await db.query(`select "amountCents" from cloud_credit where "organizationId" = $1 and kind = 'usage'`, [PERIOD_ORG]);
+    assert.deepEqual(debits.rows.map((r) => r.amountCents), [-4500]);
+    assert.equal((await plan(PERIOD_ORG)).periodStart.toISOString(), "2027-01-03T00:00:00.000Z");
   });
 
   test("an event for no org of ours is recorded and ignored", async () => {

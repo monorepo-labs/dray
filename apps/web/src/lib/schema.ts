@@ -159,8 +159,10 @@ export const drayTables = {
       },
       indexes: [{ fields: ["userId", "provider"], unique: true }],
     },
-    // Dray Cloud (#1810). An org's plan: no row, no Cloud for that org.
-    // Kept in step with Dodo by `billing/webhook.ts`.
+    // Dray Cloud (#1810). An org's plan, kept in step with Dodo by
+    // `billing/webhook.ts`. A Free org that has paid for anything has a row
+    // too, holding its Dodo customer. Money records restrict an org's delete
+    // (#1814): the hook in `auth.ts` refuses it with a sentence first.
     cloudPlan: {
       modelName: "cloud_plan",
       fields: {
@@ -168,13 +170,15 @@ export const drayTables = {
           type: "string",
           required: true,
           unique: true,
-          references: { model: "organization", field: "id", onDelete: "cascade" },
+          references: { model: "organization", field: "id", onDelete: "restrict" },
         },
         plan: { type: "string", required: true },
         priceCents: { type: "number", required: true },
-        // Cloud spend the plan includes each period, and what an hour costs.
+        // Cloud spend the plan includes each period, and what an hour of the
+        // default size costs, in millionths of a dollar: rates like $0.075 an
+        // hour don't fit whole cents.
         includedCents: { type: "number", required: true },
-        centsPerHour: { type: "number", required: true },
+        microsPerHour: { type: "number", required: true },
         periodStart: { type: "date", required: true },
         periodEnd: { type: "date", required: true },
         // `active`, `past_due` or `canceled`.
@@ -192,8 +196,29 @@ export const drayTables = {
         updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
     },
+    // One billing period of an org, open until it ends: what it included and,
+    // once closed, what it used. A renewal moves `cloud_plan`'s period on, so
+    // this is where a past period's overage is worked out, and closing it is
+    // what writes the period's one `usage` debit.
+    cloudPeriod: {
+      modelName: "cloud_period",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          references: { model: "organization", field: "id", onDelete: "restrict" },
+        },
+        periodStart: { type: "date", required: true },
+        periodEnd: { type: "date", required: true },
+        plan: { type: "string", required: true },
+        includedCents: { type: "number", required: true },
+        usedCents: { type: "number", required: false },
+        closedAt: { type: "date", required: false },
+      },
+      indexes: [{ fields: ["organizationId", "periodStart"], unique: true }],
+    },
     // An org's credits as a ledger: the balance is the sum, and every change
-    // keeps its reason.
+    // keeps its kind.
     cloudCredit: {
       modelName: "cloud_credit",
       fields: {
@@ -201,14 +226,33 @@ export const drayTables = {
           type: "string",
           required: true,
           index: true,
-          references: { model: "organization", field: "id", onDelete: "cascade" },
+          references: { model: "organization", field: "id", onDelete: "restrict" },
         },
         // Positive for a top-up, negative for spend past the plan.
         amountCents: { type: "number", required: true },
-        reason: { type: "string", required: true },
-        // The Dodo payment or refund behind it, so a webhook delivered twice
-        // credits once.
+        // `topup`, `trial`, `usage`, `refund`, `grant` or `adjustment`,
+        // checked by the database. A trial is one per org and one per user,
+        // by partial unique indexes the migration adds.
+        kind: { type: "string", required: true },
+        note: { type: "string", required: false },
+        // The Dodo payment, refund or dispute behind it, so a webhook
+        // delivered twice credits once.
         paymentId: { type: "string", required: false, unique: true },
+        // A refund's or dispute's top-up, by its payment, so refunds of one
+        // payment never take back more than it bought.
+        refundOf: { type: "string", required: false, index: true },
+        // Who took a trial.
+        userId: {
+          type: "string",
+          required: false,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        // The period a `usage` debit closes, one debit each.
+        periodId: {
+          type: "string",
+          required: false,
+          references: { model: "cloud_period", field: "id", onDelete: "restrict" },
+        },
         createdAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
     },
@@ -218,6 +262,15 @@ export const drayTables = {
       modelName: "billing_event",
       fields: {
         type: { type: "string", required: true },
+        // The org and the Dodo object (subscription, payment, refund or
+        // dispute) it was about, to audit by.
+        organizationId: {
+          type: "string",
+          required: false,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "set null" },
+        },
+        objectId: { type: "string", required: false, index: true },
         receivedAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
     },

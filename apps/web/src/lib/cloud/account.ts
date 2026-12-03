@@ -1,3 +1,4 @@
+import { rollFree, withOrg } from "../billing/ledger.ts";
 import { pool } from "../db.ts";
 import { appConfigured, installationView } from "./github-app.ts";
 import { isSlug } from "./github.ts";
@@ -81,6 +82,8 @@ function buildSummary(build: BuildRow | null, status: Status) {
 export async function cloudAccount(userId: string, origin: string) {
   const orgs = await orgsOf(userId);
   const ids = orgs.map((o) => o.id);
+  // A Free month that has ended moves on before its usage is read by it.
+  for (const id of ids) await withOrg(id, (db) => rollFree(db, id));
   const [plans, credits, github, projects, user] = await Promise.all([
     pool.query(`select * from cloud_plan where "organizationId" = any($1)`, [ids]),
     pool.query(`select "organizationId", sum("amountCents") as cents from cloud_credit where "organizationId" = any($1) group by 1`, [ids]),
@@ -132,7 +135,8 @@ export async function cloudAccount(userId: string, origin: string) {
             name: plan.plan,
             priceCents: num(plan.priceCents),
             includedCents: num(plan.includedCents),
-            centsPerHour: num(plan.centsPerHour),
+            // Stored in millionths of a dollar; the app's wire keeps cents.
+            centsPerHour: num(plan.microsPerHour) / 10_000,
             periodStart: plan.periodStart.toISOString(),
             periodEnd: plan.periodEnd.toISOString(),
             status: plan.status,

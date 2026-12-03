@@ -2,7 +2,8 @@ import type { Subscription } from "dodopayments/resources/subscriptions";
 
 import { pool } from "./db.ts";
 import { cardCheckProduct, creditsProduct, dodo, dodoConfigured, planProduct } from "./billing/dodo.ts";
-import { type Kind, month, syncSubscription, TRIAL_CENTS, trialOpen, withOrg } from "./billing/webhook.ts";
+import { ensureFree, month, planOf, type PlanRow, planRow, rollFree, syncSubscription, TRIAL_CENTS, trialOpen, withOrg } from "./billing/ledger.ts";
+import type { Purpose } from "./billing/webhook.ts";
 import { CREDIT_AMOUNTS, planById, type PlanId } from "./plans.ts";
 
 /// Dray Cloud billing through Dodo Payments: what the site's pages read and
@@ -43,7 +44,7 @@ export type CloudUsage = {
 };
 
 /// Who is paying and where Dodo should send them back to.
-export type Buyer = { email: string; name: string; origin: string };
+export type Buyer = { userId: string; email: string; name: string; origin: string };
 type Org = { id: string; slug: string };
 
 /// Dollars a top-up may be; `CREDIT_AMOUNTS` in `plans.ts` is what the page offers.
@@ -52,30 +53,6 @@ export const CREDIT_MAX = 1000;
 export const TRIAL_DOLLARS = TRIAL_CENTS / 100;
 
 export { dodoConfigured as paymentsOn, CREDIT_AMOUNTS };
-
-type PlanRow = {
-  plan: string;
-  status: string;
-  periodStart: Date;
-  periodEnd: Date;
-  dodoCustomerId: string | null;
-  dodoSubscriptionId: string | null;
-  cancelAtPeriodEnd: boolean | null;
-  nextPlan: string | null;
-};
-
-async function planRow(orgId: string): Promise<PlanRow | null> {
-  const { rows } = await pool.query<PlanRow>(
-    `select plan, status, "periodStart", "periodEnd", "dodoCustomerId", "dodoSubscriptionId", "cancelAtPeriodEnd", "nextPlan"
-       from cloud_plan where "organizationId" = $1`,
-    [orgId],
-  );
-  return rows[0] ?? null;
-}
-
-/// A row's plan as the site names it: none, canceled or unknown read as Free.
-const planOf = (row: { plan: string; status: string } | null | undefined): PlanId =>
-  (row && row.status !== "canceled" && planById(row.plan)?.id) || "free";
 
 /// Each org's plan, keyed by org id.
 export async function orgPlans(orgIds: string[]): Promise<Record<string, PlanId>> {
@@ -86,11 +63,17 @@ export async function orgPlans(orgIds: string[]): Promise<Record<string, PlanId>
   return Object.fromEntries(orgIds.map((id) => [id, planOf(rows.find((r) => r.organizationId === id))]));
 }
 
-export async function cloudUsage(orgId: string): Promise<CloudUsage> {
-  const row = await planRow(orgId);
+/// The org's plan, this period's usage and its credit. `userId` is the reader,
+/// whose own past trial closes the trial to them.
+export async function cloudUsage(orgId: string, userId: string | null = null): Promise<CloudUsage> {
+  // A Free month that has ended is moved on, and closed, by whoever reads it.
+  const row = await withOrg(orgId, async (db) => {
+    await rollFree(db, orgId);
+    return planRow(db, orgId);
+  });
   const plan = planOf(row);
   const paid = plan !== "free" && !!row;
-  const period = paid ? { from: row.periodStart, to: row.periodEnd } : month();
+  const period = row ? { from: row.periodStart, to: row.periodEnd } : month();
   const [credits, runs, trial] = await Promise.all([
     pool.query<{ cents: string | null }>(`select sum("amountCents") as cents from cloud_credit where "organizationId" = $1`, [orgId]),
     pool.query<{ name: string | null; image: string | null; size: string; task: string | null; startedAt: Date; endedAt: Date | null; perHourCents: number }>(
@@ -100,7 +83,7 @@ export async function cloudUsage(orgId: string): Promise<CloudUsage> {
         order by r."startedAt" desc`,
       [orgId, period.from, period.to],
     ),
-    trialOpen(pool, orgId),
+    trialOpen(pool, orgId, userId),
   ]);
   const now = Date.now();
   const machineRuns = runs.rows.map((r) => {
@@ -133,16 +116,28 @@ export async function cloudUsage(orgId: string): Promise<CloudUsage> {
   };
 }
 
-/// A hosted checkout for one product, tagged with the org and what it buys.
-async function checkout(org: Org, buyer: Buyer, productId: string, returnTo: string, metadata: Record<string, string> & { kind: Kind }, amount?: number) {
-  const row = await planRow(org.id);
+/// The org's Dodo customer, made the first time the org pays for anything.
+/// Made here under the org's lock, never by checkout: two first checkouts
+/// would each make one, and the portal would open on whichever the row kept.
+/// One per org, since Dodo otherwise finds a customer by email and would put
+/// one person's orgs on one customer, each seeing the others' invoices.
+async function customerOf(org: Org, buyer: Buyer): Promise<string> {
+  return withOrg(org.id, async (db) => {
+    const row = await planRow(db, org.id);
+    if (row?.dodoCustomerId) return row.dodoCustomerId;
+    const customer = await dodo().customers.create({ email: buyer.email, name: buyer.name, metadata: { org: org.id } });
+    await ensureFree(db, org.id, customer.customer_id);
+    return customer.customer_id;
+  });
+}
+
+/// A hosted checkout for one product, tagged with the org, the buyer and what
+/// it buys.
+async function checkout(org: Org, buyer: Buyer, productId: string, returnTo: string, metadata: Record<string, string> & { kind: Purpose }, amount?: number) {
   const session = await dodo().checkoutSessions.create({
     product_cart: [{ product_id: productId, quantity: 1, ...(amount !== undefined && { amount }) }],
-    // Dodo finds a customer by email by default, which would put one person's
-    // orgs on one customer and show each org the others' invoices.
-    customer: row?.dodoCustomerId ? { customer_id: row.dodoCustomerId } : { email: buyer.email, name: buyer.name },
-    feature_flags: { always_create_new_customer: !row?.dodoCustomerId },
-    metadata: { org: org.id, ...metadata },
+    customer: { customer_id: await customerOf(org, buyer) },
+    metadata: { org: org.id, user: buyer.userId, ...metadata },
     // Plans and credits are priced in dollars; left to Dodo, the buyer's
     // country picks the currency and the amounts stop meaning what they say.
     billing_currency: "USD",
@@ -154,14 +149,13 @@ async function checkout(org: Org, buyer: Buyer, productId: string, returnTo: str
 
 /// Writes the subscription back as Dodo now has it, ahead of the webhook.
 /// Dodo applies a plan change a moment after answering it, so `until` waits
-/// up to 8s for the change to show; the webhook settles it either way.
+/// up to 8s for the change to show, outside the lock; the write reads it
+/// again under it. The webhook settles it either way.
 async function resync(orgId: string, subscriptionId: string, until: (sub: Subscription) => boolean = () => true) {
-  let sub = await dodo().subscriptions.retrieve(subscriptionId);
-  for (let i = 0; i < 8 && !until(sub); i++) {
+  for (let i = 0; i < 8 && !until(await dodo().subscriptions.retrieve(subscriptionId)); i++) {
     await new Promise((r) => setTimeout(r, 1000));
-    sub = await dodo().subscriptions.retrieve(subscriptionId);
   }
-  await withOrg(orgId, (db) => syncSubscription(db, sub, orgId));
+  await withOrg(orgId, (db) => syncSubscription(db, subscriptionId, orgId));
 }
 
 async function liveSubscription(row: PlanRow | null): Promise<Subscription | null> {
@@ -180,7 +174,7 @@ export async function checkoutUrl(org: Org, planId: PlanId, buyer: Buyer): Promi
   if (!plan) throw new Error(`No plan ${planId}`);
   const cloudPage = `/app/${org.slug}/cloud`;
   const done = `/plan/done?${new URLSearchParams({ org: org.slug, plan: plan.id })}`;
-  const row = await planRow(org.id);
+  const row = await planRow(pool, org.id);
   const sub = await liveSubscription(row);
   const current = planOf(row);
 
@@ -235,17 +229,17 @@ export async function creditsUrl(org: Org, dollars: number, buyer: Buyer): Promi
 }
 
 /// The free trial's card check: $1 charged, refunded once the webhook lands,
-/// and the trial credited then. Null where the org can't take the trial.
+/// and the trial credited then. Null where the org or the buyer can't take it.
 export async function trialUrl(org: Org, buyer: Buyer): Promise<string | null> {
   const product = cardCheckProduct();
-  if (!product || !(await trialOpen(pool, org.id))) return null;
+  if (!product || !(await trialOpen(pool, org.id, buyer.userId))) return null;
   return checkout(org, buyer, product, `/app/${org.slug}/cloud`, { kind: "card_check" });
 }
 
 /// Dodo's customer portal for the org's cards and invoices. Null before the
 /// org has paid for anything.
 export async function portalUrl(org: Org, buyer: Pick<Buyer, "origin">): Promise<string | null> {
-  const row = await planRow(org.id);
+  const row = await planRow(pool, org.id);
   if (!row?.dodoCustomerId) return null;
   const session = await dodo().customers.customerPortal.create(row.dodoCustomerId, {
     return_url: new URL(`/app/${org.slug}/cloud`, buyer.origin).toString(),

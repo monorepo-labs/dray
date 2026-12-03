@@ -1,8 +1,9 @@
 import { createServer } from "node:http";
 
 /// A stand-in for the Dodo Payments calls the webhook makes
-/// (https://docs.dodopayments.com/api-reference): reading a subscription or a
-/// payment, and refunding one, which refuses a second full refund as Dodo does.
+/// (https://docs.dodopayments.com/api-reference): reading or updating a
+/// subscription, reading a payment, and refunding one, which refuses a second
+/// full refund as Dodo does. `updates` lists every subscription update.
 ///
 /// State the test sets: `subscriptions` (id → Subscription), `payments`
 /// (id → Payment), `refundFailures` (how many refunds to refuse first, as
@@ -12,6 +13,7 @@ export async function fakeDodo() {
   const subscriptions = new Map();
   const payments = new Map();
   const refunds = [];
+  const updates = [];
   const state = { refundFailures: 0 };
 
   const server = createServer(async (req, res) => {
@@ -26,6 +28,14 @@ export async function fakeDodo() {
     if (req.method === "GET" && (m = path.match(/^\/subscriptions\/([^/]+)$/))) {
       const sub = subscriptions.get(m[1]);
       return sub ? send(200, sub) : send(404, { code: "NOT_FOUND" });
+    }
+    if (req.method === "PATCH" && (m = path.match(/^\/subscriptions\/([^/]+)$/))) {
+      const sub = subscriptions.get(m[1]);
+      if (!sub) return send(404, { code: "NOT_FOUND" });
+      const change = JSON.parse(body);
+      updates.push({ id: m[1], ...change });
+      Object.assign(sub, change);
+      return send(200, sub);
     }
     if (req.method === "GET" && (m = path.match(/^\/payments\/([^/]+)$/))) {
       const p = payments.get(m[1]);
@@ -53,6 +63,7 @@ export async function fakeDodo() {
     subscriptions,
     payments,
     refunds,
+    updates,
     state,
     close: () => new Promise((r) => server.close(r)),
   };
