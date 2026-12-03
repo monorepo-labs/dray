@@ -13,7 +13,8 @@ import { archiveKey, presign, type R2, remove } from "./r2.ts";
 /// task asleep a day is archived to R2, its machine deleted, and restored on a
 /// fresh one at the next message.
 
-export const PLAN: Plan = { image: "dray-cloud", port: 7317, idleSeconds: 900 };
+/// `DRAY_CLOUD_IMAGE` names another saved image, a staging build of it say.
+export const PLAN: Plan = { image: process.env.DRAY_CLOUD_IMAGE || "dray-cloud", port: 7317, idleSeconds: 900 };
 
 /// Idle time before a machine is archived and paused, off the idle report.
 export const pauseAfter = () => Number(process.env.DRAY_CLOUD_PAUSE_AFTER) || 600;
@@ -100,10 +101,12 @@ export function machineRoute(pick: () => Cloud | null, handler: (cloud: Cloud, r
 export async function pauseRow(cloud: Cloud, row: Row, archived: string[] | null) {
   const m = row.providerId ? await cloud.provider.get(row.providerId) : null;
   if (m) await cloud.provider.pause(m);
-  await pool.query(`update cloud_machine set state = 'paused', archived = $2, "updatedAt" = now() where id = $1`, [
-    row.id,
-    archived === null ? null : JSON.stringify(archived),
-  ]);
+  // Only an awake row: a delete or another pause may have landed meanwhile.
+  const { rowCount } = await pool.query(
+    `update cloud_machine set state = 'paused', archived = $2, "updatedAt" = now() where id = $1 and state = 'awake'`,
+    [row.id, archived === null ? null : JSON.stringify(archived)],
+  );
+  if (!rowCount) return;
   await closeRun(row.id);
   if (cloud.r2 && archived) {
     for (const s of row.archived ?? []) if (!archived.includes(s)) await remove(cloud.r2, archiveKey(row.id, s)).catch(() => {});
@@ -189,9 +192,10 @@ export async function sweep(cloud: Cloud, userId?: string) {
     const m = listed.get(row.providerId!);
     if (!m) {
       console.error(`cloud ${row.id}: ${row.providerId} is gone from ${cloud.provider.name}`);
-      await pool.query(`update cloud_machine set state = $2, "providerId" = null, "updatedAt" = now() where id = $1`, [
+      await pool.query(`update cloud_machine set state = $2, "providerId" = null, "updatedAt" = now() where id = $1 and state = $3`, [
         row.id,
         row.archived ? "archived" : "deleted",
+        row.state,
       ]);
       await closeRun(row.id, true);
       continue;
@@ -200,16 +204,31 @@ export async function sweep(cloud: Cloud, userId?: string) {
       const stopped = m.state === "stopped" || m.state === "stopping" || m.state === "error";
       const silent = row.lastSeenAt && (now - row.lastSeenAt.getTime()) / 1000 > SILENT;
       if (stopped || silent) {
+        // Written first and only over the awake row this read: a delete or a
+        // pause landing meanwhile wins, and a machine deleting reads stopping.
+        const { rowCount } = await pool.query(
+          `update cloud_machine set state = 'paused', archived = null, "updatedAt" = now() where id = $1 and state = 'awake'`,
+          [row.id],
+        );
+        if (!rowCount) continue;
         if (!stopped) await cloud.provider.pause(m);
-        await pool.query(`update cloud_machine set state = 'paused', archived = null, "updatedAt" = now() where id = $1`, [row.id]);
         await closeRun(row.id, true);
       }
       continue;
     }
     const idleFor = row.idleSince ? (now - row.idleSince.getTime()) / 1000 : 0;
     if (row.archived && idleFor >= deleteAfter()) {
-      await cloud.provider.delete(m);
-      await pool.query(`update cloud_machine set state = 'archived', "providerId" = null, "updatedAt" = now() where id = $1`, [row.id]);
+      const { rowCount } = await pool.query(
+        `update cloud_machine set state = 'archived', "providerId" = null, "updatedAt" = now() where id = $1 and state = 'paused' and "providerId" = $2`,
+        [row.id, row.providerId],
+      );
+      if (!rowCount) continue;
+      // Claimed first, so a wake landing now finds it archived and restores
+      // rather than resuming a machine about to go; put back if the delete fails.
+      await cloud.provider.delete(m).catch(async (e) => {
+        await pool.query(`update cloud_machine set state = 'paused', "providerId" = $2 where id = $1 and state = 'archived'`, [row.id, row.providerId]);
+        throw e;
+      });
     }
   }
 }

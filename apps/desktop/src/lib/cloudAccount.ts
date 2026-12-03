@@ -2,7 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
 import { githubSlug, setCloudAllowed } from "@/lib/cloud";
-import { invoke, LOCAL } from "@/lib/transport";
+import { invoke, listen, LOCAL } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
 /// Dray Cloud as the reader's account sees it (Settings › Cloud): each org's
@@ -307,12 +307,16 @@ export function refreshCloudAccount(): Promise<void> {
 let started = false;
 
 /// Reads the account on the first subscriber that wants it, so a launch that
-/// never looks at Cloud never asks the site.
+/// never looks at Cloud never asks the site. A sign-in or sign-out reads it
+/// again, or the page would keep the answer from before.
 export function useCloudAccount(wanted = true): State {
   useEffect(() => {
     if (wanted && !started) {
       started = true;
       void refreshCloudAccount();
+      void listen("account_changed", ({ server }) => {
+        if (server === LOCAL) void refreshCloudAccount();
+      });
     }
   }, [wanted]);
   return useSyncExternalStore(changed.subscribe, () => state);
