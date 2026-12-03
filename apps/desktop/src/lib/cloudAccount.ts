@@ -53,8 +53,13 @@ export type CloudOrg = {
 };
 
 /// The accounts a Cloud machine works as: the reader's GitHub login, and the
-/// Claude login, which has nowhere to live yet.
-export type CloudAccounts = { github: string | null; claude: { plan: string; email: string } | null; manage: string };
+/// Claude login its agents run on. A setup-token reads no profile, so the
+/// Claude one names no email or plan.
+export type CloudAccounts = {
+  github: string | null;
+  claude: { hint: string | null; createdAt: string; expiresAt: string | null } | null;
+  manage: string;
+};
 
 export type CloudApp = { name: string; path: string; enabled: boolean; build: string; test: string };
 
@@ -107,6 +112,15 @@ const call = <T>(method: string, path: string, body?: unknown) =>
   invoke<T>("cloud_api", { method, path, body: body ?? null }, LOCAL);
 
 const projectPath = (org: string, slug: string) => `orgs/${org}/projects/${slug}`;
+
+/// Signing Cloud in to Claude: the local server runs `claude setup-token`,
+/// answers its link, and takes the code back. The token stays on the server.
+export const claudeLogin = {
+  start: () => invoke<{ url: string }>("cloud_claude_login_start", {}, LOCAL),
+  finish: (code: string) => invoke<null>("cloud_claude_login_finish", { code }, LOCAL),
+  cancel: () => invoke<null>("cloud_claude_login_cancel", {}, LOCAL),
+  signOut: () => invoke<null>("cloud_claude_sign_out", {}, LOCAL),
+};
 
 export const cloudApi = {
   account: () => call<{ orgs: CloudOrg[]; accounts: CloudAccounts }>("GET", ""),

@@ -105,6 +105,8 @@ pub mod mcp;
 pub mod org_link;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod dray_account;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod cloud_login;
 pub mod cloud_setup;
 // Every server reaches other machines on its own (#760).
 #[cfg(any(feature = "serve", feature = "desktop"))]

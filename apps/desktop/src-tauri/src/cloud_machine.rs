@@ -170,6 +170,45 @@ async fn token_in(home: &Path, held: &tokio::sync::Mutex<Option<Held>>, now: u64
     Ok((token.to_string(), expires_at))
 }
 
+/// The Claude login of the user this machine runs for, as the control plane
+/// last answered it, and when.
+static CLAUDE: tokio::sync::Mutex<Option<(Option<String>, u64)>> = tokio::sync::Mutex::const_new(None);
+/// How long one answer stands: a sign-in or sign-out in Settings reaches a
+/// machine's next agent within this.
+const CLAUDE_FRESH: u64 = 300;
+
+/// The Claude token this machine's agents run on, from the reader's sign-in in
+/// Settings › Cloud. Held in memory alone, like the GitHub token. None off
+/// Dray Cloud, on a machine started without a grant, or where the user has
+/// signed Cloud into no Claude: the agent then uses whatever login it finds.
+pub async fn claude_token() -> Option<String> {
+    let home = crate::store::get_home_app_dir().await.ok()?;
+    let text = tokio::fs::read_to_string(home.join(CLOUD_FILE)).await.ok()?;
+    let cloud = read_cloud_file(&text).ok()?;
+    let github = cloud.github?;
+    let mut held = CLAUDE.lock().await;
+    let now = now_unix();
+    if let Some((token, _)) = held.as_ref().filter(|(_, at)| now < at + CLAUDE_FRESH) {
+        return token.clone();
+    }
+    let url = format!("{}/agents/claude", cloud.url.trim_end_matches('/'));
+    let answer = crate::http().post(&url).bearer_auth(github.grant.trim()).timeout(Duration::from_secs(20)).send().await;
+    let token = match answer {
+        Ok(a) if a.status().is_success() => a.json::<serde_json::Value>().await.ok().and_then(|b| b["token"].as_str().map(str::to_string)),
+        Ok(a) if a.status() == reqwest::StatusCode::NOT_FOUND => None,
+        Ok(a) => {
+            eprintln!("[cloud] Claude token refused ({})", a.status());
+            return held.as_ref().and_then(|(t, _)| t.clone());
+        }
+        Err(e) => {
+            eprintln!("[cloud] could not reach {url}: {e}");
+            return held.as_ref().and_then(|(t, _)| t.clone());
+        }
+    };
+    *held = Some((token.clone(), now));
+    token
+}
+
 /// Points git and `gh` at this machine's GitHub token, for this process and
 /// every child: a git credential helper and a `gh` shim, both asking the
 /// server through `dray github`, and the user's name on commits. Nothing

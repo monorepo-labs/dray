@@ -167,6 +167,11 @@ pub async fn init(
     if let Some(endpoint) = crate::orchestration::child_endpoint() {
         command.env("DRAY_ENDPOINT", endpoint);
     }
+    // On Dray Cloud, the login the reader signed Cloud into.
+    #[cfg(any(feature = "serve", feature = "desktop"))]
+    if let Some(token) = crate::cloud_machine::claude_token().await {
+        command.env("CLAUDE_CODE_OAUTH_TOKEN", token);
+    }
     if bot {
         command.env(no_reply::TERMINAL_TOOLS_ENV, no_reply::TOOL_NAMES);
         command.env(no_reply::SILENT_TURN_REMINDER_ENV, "0");
