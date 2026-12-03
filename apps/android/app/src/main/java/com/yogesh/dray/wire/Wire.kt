@@ -87,6 +87,10 @@ data class SessionItem(
     val forkFrom: String? = null,
     /** Issues the task was started on or tagged with. */
     val issues: List<IssueLink> = emptyList(),
+    /** When the server sends `continue` after a usage limit resets (#477); stays set while cancelled. */
+    val continueAt: String? = null,
+    /** The reader cancelled that continue, and may turn it back on until it is due. */
+    val continueOff: Boolean? = null,
 ) {
     val busy: Boolean get() = status == "in_progress"
     val project: String get() = projectPath.trimEnd('/').substringAfterLast('/')
@@ -174,6 +178,14 @@ data class DeletedEvent(val sessionId: String)
 
 @Serializable
 data class Queued(val id: String, val text: String, val attachmentPaths: List<String> = emptyList())
+
+/** A command `list_slash_commands` answers: the harness's own, the reader's and every plugin's. */
+@Serializable
+data class SlashCommand(val name: String, val description: String = "", val argumentHint: String = "", val aliases: List<String> = emptyList())
+
+/** One `search_files` match: the path from the project root, split so the row weights the name. */
+@Serializable
+data class FileMatch(val path: String, val name: String = "", val dir: String = "")
 
 @Serializable
 data class QueueChanged(val sessionId: String, val queued: List<Queued> = emptyList())

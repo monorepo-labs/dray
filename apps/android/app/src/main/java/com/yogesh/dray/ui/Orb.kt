@@ -34,6 +34,8 @@ enum class OrbKind {
     Reconnecting,
     /** Reading something in: a transcript, a list. No desktop twin; searching is the nearest. */
     Loading,
+    /** Held for a time to come: the auto-continue after a usage limit resets. */
+    Waiting,
 }
 
 /** The Thinking Orbs look a kind draws as. */
@@ -46,6 +48,7 @@ internal val OrbKind.look: OrbLook
         OrbKind.Background -> OrbLook(OrbState.Background, OrbVariant.Spiral)
         OrbKind.Reconnecting -> OrbLook(OrbState.Searching, OrbVariant.Lighthouse, speed = 3.0)
         OrbKind.Loading -> OrbLook(OrbState.Searching)
+        OrbKind.Waiting -> OrbLook(OrbState.Waiting)
     }
 
 /**
