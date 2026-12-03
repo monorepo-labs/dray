@@ -155,5 +155,145 @@ export const drayTables = {
       },
       indexes: [{ fields: ["userId", "provider"], unique: true }],
     },
+    // Dray Cloud (#1810). An org's plan: no row, no Cloud for that org.
+    // Written by hand until payments land.
+    cloudPlan: {
+      modelName: "cloud_plan",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          unique: true,
+          references: { model: "organization", field: "id", onDelete: "cascade" },
+        },
+        plan: { type: "string", required: true },
+        priceCents: { type: "number", required: true },
+        // Cloud spend the plan includes each period, and what an hour costs.
+        includedCents: { type: "number", required: true },
+        centsPerHour: { type: "number", required: true },
+        periodStart: { type: "date", required: true },
+        periodEnd: { type: "date", required: true },
+        // `active`, `past_due` or `canceled`.
+        status: { type: "string", required: true },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+        updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+    },
+    // An org's credits as a ledger: the balance is the sum, and every change
+    // keeps its reason.
+    cloudCredit: {
+      modelName: "cloud_credit",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "cascade" },
+        },
+        // Positive for a top-up, negative for spend past the plan.
+        amountCents: { type: "number", required: true },
+        reason: { type: "string", required: true },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+    },
+    // Machine time per org per UTC day (`YYYY-MM-DD`), for the plan's chart.
+    cloudUsageDay: {
+      modelName: "cloud_usage_day",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "cascade" },
+        },
+        day: { type: "string", required: true },
+        seconds: { type: "number", required: true },
+        cents: { type: "number", required: true },
+      },
+      indexes: [{ fields: ["organizationId", "day"], unique: true }],
+    },
+    // The GitHub owners an org holds: a repo under one runs its Cloud tasks
+    // there. One owner in two of a user's orgs is asked about.
+    orgGithubAccount: {
+      modelName: "org_github_account",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "cascade" },
+        },
+        // GitHub's numeric id for the user or org, which outlives a rename.
+        githubAccountId: { type: "number", bigint: true, required: true, index: true },
+        login: { type: "string", required: true },
+        // The Dray GitHub App's install on that owner, once there is one.
+        installationId: { type: "number", bigint: true, required: false },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+      indexes: [{ fields: ["organizationId", "githubAccountId"], unique: true }],
+    },
+    // A repo's base on Cloud: what its machines start from. `env` is sealed
+    // by `cloud/vault.ts`, bound to the org and the repo; `envNames` lets a
+    // list count and name the variables without opening it.
+    cloudProject: {
+      modelName: "cloud_project",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "cascade" },
+        },
+        repoId: { type: "number", bigint: true, required: false },
+        slug: { type: "string", required: true },
+        branch: { type: "string", required: true },
+        // `not_set_up`, `building`, `ready` or `failed`.
+        status: { type: "string", required: true },
+        runtime: { type: "string", required: true },
+        install: { type: "string", required: true },
+        workspace: { type: "string", required: false },
+        // [{ name, path, enabled, build, test }]
+        apps: { type: "json", required: true },
+        env: { type: "string", required: false },
+        envNames: { type: "json", required: true },
+        // The provider's image once a base is built.
+        snapshot: { type: "string", required: false },
+        builtAt: { type: "date", required: false },
+        createdBy: {
+          type: "string",
+          required: false,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+        updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+      indexes: [{ fields: ["organizationId", "slug"], unique: true }],
+    },
+    // One build of a project's base.
+    cloudBaseBuild: {
+      modelName: "cloud_base_build",
+      fields: {
+        projectId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "cloud_project", field: "id", onDelete: "cascade" },
+        },
+        // `building`, `ready`, `failed` or `canceled`.
+        status: { type: "string", required: true },
+        // [{ name, detail, state, ms }]
+        steps: { type: "json", required: true },
+        // The newest lines of output.
+        log: { type: "json", required: true },
+        machineId: { type: "string", required: false },
+        startedBy: {
+          type: "string",
+          required: false,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        startedAt: { type: "date", required: true, defaultValue: () => new Date() },
+        endedAt: { type: "date", required: false },
+      },
+    },
   },
 } satisfies BetterAuthPlugin;

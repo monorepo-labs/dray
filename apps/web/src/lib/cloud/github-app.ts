@@ -123,3 +123,18 @@ export async function canPush(token: string, slug: string, githubId: number): Pr
     throw e;
   }
 }
+
+/// An installation as Settings › Cloud shows it: the repos it covers, by
+/// `owner/name` and at most a hundred, and GitHub's own page for picking them.
+export async function installationView(installation: number): Promise<{ repos: string[]; url: string }> {
+  const info = await call<{ html_url: string }>("GET", `/app/installations/${installation}`, appJwt());
+  const { token } = await call<{ token: string }>("POST", `/app/installations/${installation}/access_tokens`, appJwt(), {
+    permissions: { metadata: "read" },
+  });
+  try {
+    const res = await call<{ repositories: { full_name: string }[] }>("GET", "/installation/repositories?per_page=100", token);
+    return { repos: res.repositories.map((r) => r.full_name), url: info.html_url };
+  } finally {
+    void revoke(token);
+  }
+}
