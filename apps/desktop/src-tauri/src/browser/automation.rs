@@ -910,6 +910,7 @@ struct Driving(String);
 
 impl Driving {
     fn start(session: &str) -> Self {
+        crate::idle::touch(crate::idle::Kind::Browser);
         DRIVING.lock().unwrap().push(session.to_string());
         Driving(session.to_string())
     }
@@ -917,6 +918,7 @@ impl Driving {
 
 impl Drop for Driving {
     fn drop(&mut self) {
+        crate::idle::touch(crate::idle::Kind::Browser);
         let mut driving = DRIVING.lock().unwrap();
         if let Some(i) = driving.iter().position(|s| *s == self.0) {
             driving.remove(i);
@@ -926,6 +928,19 @@ impl Drop for Driving {
 
 pub fn driving(session: &str) -> bool {
     DRIVING.lock().unwrap().iter().any(|s| s == session)
+}
+
+/// Every session with a verb running or a recording under way, and whether
+/// it records: what the idle report counts as the browser in use.
+pub fn in_use() -> Vec<(String, bool)> {
+    let recording: Vec<String> = RECORDING.lock().unwrap().keys().cloned().collect();
+    let mut sessions: Vec<(String, bool)> = recording.iter().map(|s| (s.clone(), true)).collect();
+    for session in DRIVING.lock().unwrap().iter() {
+        if !sessions.iter().any(|(s, _)| s == session) {
+            sessions.push((session.clone(), false));
+        }
+    }
+    sessions
 }
 
 async fn perform(session: &str, action: BrowserAction) -> Answer {
@@ -1718,6 +1733,17 @@ const HELPERS_JS: &str = r#"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A verb running is the browser in use for the idle report, and its end
+    /// leaves it idle again.
+    #[test]
+    fn a_running_verb_is_the_browser_in_use() {
+        let session = format!("idle-{}", uuid::Uuid::new_v4());
+        let driving = Driving::start(&session);
+        assert!(in_use().contains(&(session.clone(), false)));
+        drop(driving);
+        assert!(!in_use().iter().any(|(s, _)| *s == session));
+    }
 
     #[test]
     fn locators_serialize_the_way_the_page_script_reads_them() {

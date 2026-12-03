@@ -60,6 +60,7 @@ pub mod download;
 pub mod events;
 pub mod files;
 pub mod git;
+pub mod idle;
 pub mod github;
 #[path = "harness/harness.rs"]
 pub mod harness;

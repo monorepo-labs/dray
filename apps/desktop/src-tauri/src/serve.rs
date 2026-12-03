@@ -2192,6 +2192,10 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // not yet listening when it connected — `dray-serve` included, which
         // an app installed after it meets as This Mac.
         live_state() => ok(HUB.live.lock().unwrap_or_else(|e| e.into_inner()).payload());
+        // Whether anything runs on this machine and since when, which Dray
+        // Cloud pauses an idle one by (#1800); clients say when their reader types.
+        machine_idle() => ok(crate::idle::report().await);
+        note_typing(session_id: String) => ok(crate::idle::note_typing(session_id));
         // Transcription, on whatever this server holds: a phone's or a
         // desktop's upload, and the models Settings manages here (#1731).
         transcribe_upload(path: String, via: Option<String>) => crate::transcription::transcribe_upload(path, via).await;
