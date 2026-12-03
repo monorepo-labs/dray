@@ -89,6 +89,7 @@ const org: CloudOrg = {
     { slug: "pennant-hq/marketing-site", branch: "main", status: "failed", apps: 1, builtAt: null, build: { step: "Build", detail: "pnpm build", startedAt: iso(600_000) } },
   ],
   links: { manage: "https://drayhq.com/app/pennant-hq/settings", credits: "https://drayhq.com/app/pennant-hq/settings" },
+  integration: [{ login: "pennant-hq", installed: true, repos: ["pennant-hq/pennant", "pennant-hq/pennant-api", "pennant-hq/marketing-site"], url: "https://github.com/organizations/pennant-hq/settings/installations/1" }],
 };
 
 const projects: Project[] = [
@@ -114,7 +115,7 @@ mockIPC(async (cmd, args) => {
   if (call.cmd !== "cloud_api") return null;
   const { method, path } = call.args as { method: string; path: string; body: unknown };
   await wait(150);
-  if (path === "") return { orgs: [org] };
+  if (path === "") return { orgs: [org], accounts: { github: "alex-rivera", claude: { plan: "Max", email: "alex@pennant.dev" }, manage: "https://drayhq.com/app/account" } };
   const slug = path.split("/").slice(3, 5).join("/");
   const config = (configs[slug] ??= {
     slug,

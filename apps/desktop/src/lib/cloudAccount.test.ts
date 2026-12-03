@@ -35,6 +35,7 @@ const org = (id: string, github: string[], over: Partial<CloudOrg> = {}): CloudO
   usage: [],
   projects: [],
   links: { manage: "", credits: "" },
+  integration: [],
   ...over,
 });
 

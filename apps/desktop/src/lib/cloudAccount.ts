@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
-import { githubSlug } from "@/lib/cloud";
+import { githubSlug, setCloudAllowed } from "@/lib/cloud";
 import { invoke, LOCAL } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
@@ -48,7 +48,13 @@ export type CloudOrg = {
   projects: CloudProjectSummary[];
   /// The site's own pages for the plan and for credits.
   links: { manage: string; credits: string };
+  /// The Dray GitHub App on each of the org's GitHub owners.
+  integration: { login: string; installed: boolean; repos: string[]; url: string | null }[];
 };
+
+/// The accounts a Cloud machine works as: the reader's GitHub login, and the
+/// Claude login, which has nowhere to live yet.
+export type CloudAccounts = { github: string | null; claude: { plan: string; email: string } | null; manage: string };
 
 export type CloudApp = { name: string; path: string; enabled: boolean; build: string; test: string };
 
@@ -103,7 +109,7 @@ const call = <T>(method: string, path: string, body?: unknown) =>
 const projectPath = (org: string, slug: string) => `orgs/${org}/projects/${slug}`;
 
 export const cloudApi = {
-  account: () => call<{ orgs: CloudOrg[] }>("GET", ""),
+  account: () => call<{ orgs: CloudOrg[]; accounts: CloudAccounts }>("GET", ""),
   project: (org: string, slug: string) => call<CloudProjectConfig>("GET", projectPath(org, slug)),
   reveal: (org: string, slug: string) => call<{ env: Record<string, string> }>("GET", `${projectPath(org, slug)}/env`),
   save: (org: string, slug: string, body: ProjectSave) => call<CloudProjectConfig>("PUT", projectPath(org, slug), body),
@@ -272,20 +278,21 @@ export function usageBars(plan: CloudPlan, usage: UsageDay[], now = Date.now()):
 
 /// The account's Cloud state, read once and again on demand. `error` is
 /// `signed_out` while the app holds no sign-in.
-type State = { orgs: CloudOrg[] | null; error: string | null; loading: boolean };
-let state: State = { orgs: null, error: null, loading: false };
+type State = { orgs: CloudOrg[] | null; accounts: CloudAccounts | null; error: string | null; loading: boolean };
+let state: State = { orgs: null, accounts: null, error: null, loading: false };
 const changed = channel<void>();
 
 export function refreshCloudAccount(): Promise<void> {
   state = { ...state, loading: true };
   changed.emit();
   return cloudApi.account().then(
-    ({ orgs }) => {
-      state = { orgs, error: null, loading: false };
+    ({ orgs, accounts }) => {
+      state = { orgs, accounts, error: null, loading: false };
+      setCloudAllowed((slug) => cloudOpen(orgForRepo(orgs, slug, chosenOrg(slug))));
       changed.emit();
     },
     (e) => {
-      state = { orgs: state.orgs, error: String(e), loading: false };
+      state = { ...state, error: String(e), loading: false };
       changed.emit();
     },
   );

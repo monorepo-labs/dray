@@ -3,11 +3,14 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 
 import { openUrl } from "@tauri-apps/plugin-opener";
 
-import { CheckIcon, CloudIcon, FolderIcon } from "@/components/DrayIcons";
+import AgentIcon from "@/components/AgentIcon";
+import { CheckIcon, CloudIcon, FolderIcon, IntegrationsIcon } from "@/components/DrayIcons";
+import GitHubIcon from "@/components/GitHubIcon";
 import { useOwnSettingsTitle } from "@/components/settings/headerAction";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -19,6 +22,7 @@ import {
   clock,
   cloudApi,
   type CloudApp,
+  type CloudAccounts,
   type CloudOrg,
   type CloudProjectConfig,
   type CloudProjectSummary,
@@ -45,7 +49,7 @@ import type { Project } from "@/types/events";
 ///
 /// The org is the first one on a plan; picking another waits on its design.
 export default function CloudSettings({ projects }: { projects: Project[] }) {
-  const { orgs, error, loading } = useCloudAccount();
+  const { orgs, accounts, error, loading } = useCloudAccount();
   const [open, setOpen] = useState<string | null>(() => takeCloudRoute());
 
   if (error === "signed_out") return <SignedOut />;
@@ -74,6 +78,7 @@ export default function CloudSettings({ projects }: { projects: Project[] }) {
       <PlanSection org={org} />
       <CreditsSection org={org} />
       <ProjectsSection rows={projectRows(org, orgs, projects)} onOpen={setOpen} />
+      {accounts && <AccountsSection org={org} accounts={accounts} />}
     </>
   );
 }
@@ -326,6 +331,71 @@ function ProjectsSection({ rows, onOpen }: { rows: CloudProjectSummary[]; onOpen
         )}
       </SettingsCard>
     </SettingsSection>
+  );
+}
+
+/// Who a Cloud machine works as: the Claude login its agents use, the
+/// reader's GitHub account, and the Dray GitHub App on the org's owners.
+function AccountsSection({ org, accounts }: { org: CloudOrg; accounts: CloudAccounts }) {
+  return (
+    <SettingsSection title="Accounts">
+      <SettingsCard>
+        <CardRow
+          icon={<IconTile><AgentIcon harness="claude_code" brand className="size-4" /></IconTile>}
+          title="Claude"
+          detail={accounts.claude ? `${accounts.claude.plan} · ${accounts.claude.email}` : "Not signed in"}
+        />
+        <CardRow
+          icon={<IconTile><GitHubIcon className="size-4" /></IconTile>}
+          title="GitHub"
+          detail={accounts.github ?? "Not linked"}
+        >
+          <Button variant="outline" size="sm" onClick={() => void openUrl(accounts.manage)}>
+            {accounts.github ? "Change" : "Link"}
+          </Button>
+        </CardRow>
+        {org.integration.length === 0 ? (
+          <CardRow icon={<IconTile dim><IntegrationsIcon /></IconTile>} title="GitHub Integration" detail="Not installed" dim />
+        ) : (
+          org.integration.map((owner) => (
+            <CardRow
+              key={owner.login}
+              icon={<IconTile><IntegrationsIcon /></IconTile>}
+              title="GitHub Integration"
+              detail={<IntegrationDetail login={owner.login} installed={owner.installed} repos={owner.repos} />}
+            >
+              {owner.url && <Outward onClick={() => void openUrl(owner.url!)}>Manage</Outward>}
+            </CardRow>
+          ))
+        )}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+/// "pennant-hq · 3 repos", the count opening the list.
+function IntegrationDetail({ login, installed, repos }: { login: string; installed: boolean; repos: string[] }) {
+  if (!installed) return <span>{login} · Not installed</span>;
+  return (
+    <span className="flex items-center gap-1">
+      {login} ·
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          disabled={repos.length === 0}
+          className="flex cursor-pointer items-center gap-0.5 font-medium text-foreground outline-none disabled:cursor-default"
+        >
+          {repos.length} {repos.length === 1 ? "repo" : "repos"}
+          {repos.length > 0 && <ChevronDown className="size-3" strokeWidth={2.4} />}
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+          {repos.map((repo) => (
+            <DropdownMenuItem key={repo} className="text-ui" onSelect={() => void openUrl(`https://github.com/${repo}`)}>
+              {repo}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </span>
   );
 }
 

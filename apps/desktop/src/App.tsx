@@ -190,7 +190,7 @@ import { CloudFailedNotice, CloudNotice, CloudSetupNotice } from "@/components/c
 import { needsSetup, openCloudProject, useCloudAccount } from "@/lib/cloudAccount";
 import BoatWarnings from "@/components/BoatWarnings";
 import { boatAsleep, restoreHeld } from "@/lib/boat";
-import { githubSlug, onCloud, setCloudFailure, useCloud, useCloudFailure, usePlacing } from "@/lib/cloud";
+import { githubSlug, onCloud, setCloudFailure, useCloud, useCloudFailure, useCloudPicks, usePlacing } from "@/lib/cloud";
 import TranscriptSkeleton from "@/components/chat/TranscriptSkeleton";
 import { checkoutsOf, groupProjects, keyOfPath, lastUsedCheckout, nextCheckout } from "@/lib/projectGroups";
 import { cloudServer, serverConnected, serverName, shownOffline, useServers } from "@/lib/servers";
@@ -596,6 +596,7 @@ function App() {
   const placing = usePlacing();
   const cloudFailure = useCloudFailure();
   useCloud();
+  useCloudPicks();
   // A new task bound for Cloud runs wherever placement puts it, so an agent
   // missing from the picked checkout's machine says nothing about it.
   const cloudTask = !selectedSessionId && onCloud(projects, projectPath);
@@ -4940,7 +4941,10 @@ function App() {
             ) : cloudUnbuilt ? (
               <CloudSetupNotice
                 project={cloudUnbuilt.split("/")[1]}
-                onStartAnyway={() => setBareCloudOk(cloudUnbuilt)}
+                onStartAnyway={() => {
+                  setBareCloudOk(cloudUnbuilt);
+                  retryCloud();
+                }}
                 onSetUp={() => {
                   openCloudProject(cloudUnbuilt);
                   setSettingsTab("cloud");

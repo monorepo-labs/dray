@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 
+import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { channel } from "@/lib/channel";
+import { projectKey } from "@/lib/projectGroups";
 import { cloudServer, subscribeServers } from "@/lib/servers";
 import { invoke, listen, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import type { CloudInfo, Project } from "@/types/events";
@@ -57,13 +59,49 @@ export function githubSlug(remote: string | null | undefined): string | null {
   return remote?.match(/^github\.com\/([^/]+\/[^/]+)$/)?.[1] ?? null;
 }
 
-/// Whether a new task in `path` goes to a fresh cloud machine. The composer no
-/// longer offers Cloud, so this holds only where `path` is itself a checkout on
+/// Which projects send new tasks to Cloud, by project key: the composer's
+/// machine picker, kept apart from the checkout pick since Cloud is no one
+/// checkout until a task is placed.
+const PICKS = "dray.cloudPicks";
+let picks: string[] = readLocalStorage<string[]>(PICKS, []);
+
+export function cloudPicked(key: string): boolean {
+  return picks.includes(key);
+}
+
+/// Its own hook: a pick changes nothing `useCloud` returns.
+export function useCloudPicks(): string[] {
+  return useSyncExternalStore(subscribe, () => picks);
+}
+
+export function setCloudPick(key: string, on: boolean) {
+  if (cloudPicked(key) === on) return;
+  picks = on ? [...picks, key] : picks.filter((k) => k !== key);
+  writeLocalStorage(PICKS, picks);
+  changed.emit();
+}
+
+/// Whether the reader's account may run `slug` on Cloud: one org claims it and
+/// that org is on a plan. Set by `cloudAccount.ts`, which reads the account;
+/// a hook rather than an import, since that module imports this one.
+let accountAllows: (slug: string) => boolean = () => false;
+
+export function setCloudAllowed(allows: (slug: string) => boolean) {
+  accountAllows = allows;
+  changed.emit();
+}
+
+export const cloudAllowed = (slug: string) => accountAllows(slug);
+
+/// Whether a new task in `path` goes to a fresh cloud machine: Cloud picked
+/// for its project and open to the repo's org, or `path` itself a checkout on
 /// one, which reusing would hand one task's machine to another.
 export function onCloud(projects: Project[], path: string | null): boolean {
   const project = path ? projects.find((p) => p.path === path) : undefined;
-  if (!project || !cloudReady() || !githubSlug(project.remote)) return false;
-  return cloudServer(serverOfPath(project.path));
+  const slug = githubSlug(project?.remote);
+  if (!project || !slug) return false;
+  if (cloudPicked(projectKey(project)) && accountAllows(slug)) return true;
+  return cloudReady() && cloudServer(serverOfPath(project.path));
 }
 
 export type PlaceStep = "starting" | "cloning";
