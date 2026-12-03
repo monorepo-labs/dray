@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.SessionKey
+import com.yogesh.dray.model.cardAsks
 import com.yogesh.dray.model.TurnPrompt
 import com.yogesh.dray.model.buildTurns
 import com.yogesh.dray.model.plural
@@ -125,7 +126,7 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
                         verticalArrangement = Arrangement.spacedBy(28.dp, Alignment.Bottom),
                     ) {
                         // Built bottom up: the list is reversed, so it rests on its newest row.
-                        asks.forEach { ask -> item("ask-${ask.id}") { MaxWidth { AskCard(key, ask) } } }
+                        cardAsks(asks).forEach { ask -> item("ask-${ask.id}") { MaxWidth { AskCard(key, ask) } } }
                         item("status") {
                             MaxWidth {
                                 when {

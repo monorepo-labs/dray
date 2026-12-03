@@ -1026,6 +1026,12 @@ class Store(private val context: Context) {
         retire(key, requestId)
     }
 
+    /** Answers a grouped secret card whole, one `secretReply` per field, so the agent gets one prompt. */
+    suspend fun answerSecrets(key: SessionKey, answers: List<Map<String, Any>>) {
+        call(key.server, "answer_secret_requests", jsonOf("sessionId" to key.id, "answers" to answers))
+        answers.forEach { retire(key, it["requestId"] as String) }
+    }
+
     private fun retire(key: SessionKey, requestId: String) {
         asks[key]?.let { list -> asks[key] = list.filter { it.payload.askId != requestId } }
     }

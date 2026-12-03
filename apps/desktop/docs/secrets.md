@@ -15,7 +15,7 @@
 - `secretCard` ([transcript.ts](../src/lib/transcript.ts)) draws a group as one card where its first open ask stands; [SecretGroupRequest](../src/components/chat/SecretRequest.tsx) has a row per name, labelled by the name alone, with the heading `--label` or "N secrets". Rows sit on one tile 4px in from the card's edge (Yogesh's design, in Paper's Secrets page), each with its field and two icon toggles: a filled lock for Save to Vault, the sidebar's New bot glyph for Auto, the same toggle Settings → Vault uses. Each row's × declines that name alone; it folds to the struck-out name with Undo and goes out with Share, so the agent still hears about the whole card in one message ("They declined B"). Share waits on every pasted field not declined, and the card's own × declines it whole.
 - The card answers through `answer_secret_requests` (serve wire only), every field at once: all are checked before any file is written, then the agent gets **one** hidden prompt naming each file. `answer_secret_request` is the same path with one field, and keeps its prompts word for word.
 - A bot's task asks the same way. `BotAsk` carries the group, so the bot's chat draws one card, and the answer crosses as one `secret_deliver_many`, which tells the task of them all in one prompt. One field alone still goes as `secret_deliver`.
-- A client that knows no groups draws one card per name and answers each on its own, one prompt each. That is what the phones do today.
+- A client that knows no groups draws one card per name and answers each on its own, one prompt each. That is what iOS does today.
 
 ## Saved, and used without asking
 
@@ -61,7 +61,7 @@ A bot's task on another machine takes back its ask the same way, on its own serv
 
 **Android draws the card and Settings › Vault** (#1604, [SecretCard.kt](../../android/app/src/main/java/com/yogesh/dray/ui/SecretCard.kt), [SecretsSettings.kt](../../android/app/src/main/java/com/yogesh/dray/ui/SecretsSettings.kt)). The card sits in `Store.asks` beside permission cards but survives `strand`, since a turn ending must not drop it; `live_state`'s `secrets` refills it. Its lines sit outside the folds. The phone hides Dray's own kickoff prompt as the desktop does, or the answer's hidden prompt drew as a bubble.
 
-**Neither phone groups yet**: a card asking for several names draws as a card per name there, each answered alone. To draw one, a phone decodes `group`, gathers a group's open asks into one card with a field each, and answers with `answer_secret_requests` (`sessionId`, `answers: [{requestId, value?, keep, useSaved, always, from?}]`).
+**Android groups them** (#1827): `cardAsks` draws a group where its first open ask stands and `SecretGroupCard` has the desktop card's rows, toggles and per-row ×, answered whole through `answer_secret_requests`. **iOS does not yet**: a card asking for several names draws as a card per name there, each answered alone. To draw one, it decodes `group`, gathers a group's open asks into one card with a field each, and answers with `answer_secret_requests` (`sessionId`, `answers: [{requestId, value?, keep, useSaved, always, from?}]`, a declined field `{requestId}` alone).
 
 **iOS draws them too** (#1605, [Secrets.swift](../../ios/Dray/Secrets.swift), [PLAN.md](../../ios/PLAN.md)). Its cards sit in `Store.secretAsks`, apart from `asks`, since Dray Island shares that store and has no card for them; the rest follows Android.
 
