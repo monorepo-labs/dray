@@ -9,7 +9,7 @@ import type { Party } from "@/components/chat/PartyChip";
 import SecretPicker from "@/components/chat/SecretPicker";
 import { NewBotIcon } from "@/components/icons/SidebarIcons";
 import MachineMark from "@/components/MachineMark";
-import { CardRow, IconToggle, SettingsCard } from "@/components/settings/SettingsCard";
+import { IconToggle } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Input, inputClassName } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -367,35 +367,17 @@ export function SecretCard({
   );
 }
 
-type Field = { pasting: boolean; pick: string; filled: boolean; keep: boolean; auto: boolean };
+type Field = { pasting: boolean; pick: string; filled: boolean; keep: boolean; auto: boolean; declined: boolean };
 
 function freshField(ask: SecretRequestedPayload): Field {
-  return { pasting: !ask.closest, pick: ask.closest ?? ask.savedNames?.[0] ?? ask.name, filled: false, keep: false, auto: false };
-}
-
-/// Where a several-name card's per-field switches and Share sit. Takes under
-/// review (#1817): picked in a dev build from the row under the card, and
-/// gone once one is chosen.
-type Take = "I" | "J" | "K" | "L" | "M" | "N";
-const TAKES: Take[] = ["I", "J", "K", "L", "M", "N"];
-const TAKE_KEY = "dray.dev.secretCardTake";
-const stored = import.meta.env.DEV ? (localStorage.getItem(TAKE_KEY) as Take | null) : null;
-let take: Take = stored && TAKES.includes(stored) ? stored : "I";
-const takeListeners = new Set<() => void>();
-
-function useTake(): [Take, (next: Take) => void] {
-  const [, rerender] = useState(0);
-  useEffect(() => {
-    const listener = () => rerender((n) => n + 1);
-    takeListeners.add(listener);
-    return () => void takeListeners.delete(listener);
-  }, []);
-  const set = (next: Take) => {
-    take = next;
-    localStorage.setItem(TAKE_KEY, next);
-    for (const listener of takeListeners) listener();
+  return {
+    pasting: !ask.closest,
+    pick: ask.closest ?? ask.savedNames?.[0] ?? ask.name,
+    filled: false,
+    keep: false,
+    auto: false,
+    declined: false,
   };
-  return [take, set];
 }
 
 /// Several names `dray secret request` asked at once, like an account id
@@ -423,7 +405,6 @@ export function SecretGroupRequest({
   const [picking, setPicking] = useState<SecretRequestedPayload | null>(null);
   const [sending, setSending] = useState<"share" | "decline" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [layout, setLayout] = useTake();
   const baseId = useId();
   const inFlight = useRef(false);
 
@@ -436,8 +417,10 @@ export function SecretGroupRequest({
     if (ask) inputs.current.get(ask.requestId)?.focus({ preventScroll: true });
   }, [autoFocus, asks]);
 
-  const pasted = asks.filter((a) => fieldOf(a).pasting);
-  const ready = pasted.every((a) => fieldOf(a).filled);
+  const open = asks.filter((a) => !fieldOf(a).declined);
+  const pasted = open.filter((a) => fieldOf(a).pasting);
+  // A declined row goes out with Share, so every row declined leaves nothing to share.
+  const ready = open.length > 0 && pasted.every((a) => fieldOf(a).filled);
   const kept = pasted.filter((a) => fieldOf(a).keep || fieldOf(a).auto).length;
 
   const send = async (decline: boolean) => {
@@ -445,7 +428,7 @@ export function SecretGroupRequest({
     const valueOf = (ask: SecretRequestedPayload) => inputs.current.get(ask.requestId)?.value.trim() ?? "";
     if (!decline) {
       // Enter in a field with another still empty goes on to that one.
-      const empty = asks.find((a) => fieldOf(a).pasting && !valueOf(a));
+      const empty = open.find((a) => fieldOf(a).pasting && !valueOf(a));
       if (empty) {
         inputs.current.get(empty.requestId)?.focus();
         return;
@@ -456,7 +439,7 @@ export function SecretGroupRequest({
     setError(null);
     const answers = asks.map((ask) => {
       const field = fieldOf(ask);
-      if (decline) return { requestId: ask.requestId };
+      if (decline || field.declined) return { requestId: ask.requestId };
       if (!field.pasting) return { requestId: ask.requestId, useSaved: true, always: field.auto, from: field.pick };
       return { requestId: ask.requestId, value: valueOf(ask), keep: field.keep || field.auto, always: field.auto };
     });
@@ -588,155 +571,95 @@ export function SecretGroupRequest({
     );
   };
 
-  /// One field's Vault and Auto switches, each in a column slot so a header
-  /// names them once. Save to Vault shows only while pasting, as on the
-  /// single card.
-  const slot = "flex w-10 shrink-0 justify-center";
-  const switches = (ask: SecretRequestedPayload) => {
-    const field = fieldOf(ask);
-    return (
-      <>
-        <span className={slot}>
-          {field.pasting && (
-            <Switch
-              aria-label={`Save ${ask.name} to Vault`}
-              checked={field.keep || field.auto}
-              onCheckedChange={(keep) => setField(ask, { keep })}
-              disabled={busy || field.auto}
-            />
-          )}
-        </span>
-        <span className={slot}>
-          <Switch
-            aria-label={`Let agents use ${ask.name} without asking you`}
-            checked={field.auto}
-            onCheckedChange={(auto) => setField(ask, { auto })}
-            disabled={busy}
-          />
-        </span>
-      </>
-    );
-  };
-  const columns = (
-    <>
-      <span className={cn(slot, "text-ui font-medium text-muted-foreground")}>Vault</span>
-      <span className={cn(slot, "text-ui font-medium text-muted-foreground")}>Auto</span>
-    </>
-  );
-  const name = (ask: SecretRequestedPayload, id: string) => (
-    <label htmlFor={id} className="font-mono text-code">
+  const name = (ask: SecretRequestedPayload, id: string, declined: boolean) => (
+    <label
+      htmlFor={declined ? undefined : id}
+      className={cn("min-w-0 flex-1 truncate font-mono text-code font-medium", declined && "text-muted-foreground line-through")}
+    >
       {ask.name}
     </label>
   );
-  // Settings' rows split on the page's tone; here that tone is the card's own fill.
-  const listCard = "bg-(--veil-raised) divide-[var(--permission-card,var(--card))]";
-
-  /// Name and switches on one line, the field the row's whole width under
-  /// them. `edge` runs the rows out to the card's border, their content kept
-  /// on the card's own inset.
-  const rowsCard = (edge: boolean) => (
-    <SettingsCard className={cn(listCard, edge && "-mx-[15px] rounded-none")}>
-      <CardRow title={null} className={cn("py-1", edge && "pr-[15px] pl-[11px]")}>
-        {columns}
-      </CardRow>
-      {asks.map((ask) => {
-        const id = `${baseId}-${ask.requestId}`;
-        return (
-          <CardRow
-            key={ask.requestId}
-            title={name(ask, id)}
-            className={cn(edge && "pr-[15px] pl-[11px]")}
-            below={<div className={cn("flex min-w-0 pb-1 text-sm text-foreground", !edge && "pr-1")}>{control(ask, id)}</div>}
+  /// Declines one secret, or takes that back. Either way nothing is sent until
+  /// Share, so the agent hears about the whole card in one message.
+  const rowDecline = (ask: SecretRequestedPayload, declined: boolean) =>
+    declined ? (
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        className="-my-0.5 shrink-0 text-muted-foreground"
+        disabled={busy}
+        onClick={() => setField(ask, { declined: false })}
+      >
+        Undo
+      </Button>
+    ) : (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={`Decline ${ask.name}`}
+            className="-my-0.5 shrink-0 rounded-lg text-muted-foreground"
+            disabled={busy}
+            // Its field unmounts, taking the pasted text with it.
+            onClick={() => setField(ask, { declined: true, filled: false })}
           >
-            {switches(ask)}
-          </CardRow>
-        );
-      })}
-    </SettingsCard>
-  );
-
-  const body = (() => {
-    switch (layout) {
-      case "I":
-        return (
-          <div className="flex flex-col gap-3">
-            {rowsCard(true)}
-            <div className="flex">{share()}</div>
-          </div>
-        );
-      case "J":
-        return (
-          <div className="flex flex-col gap-3">
-            {rowsCard(false)}
-            <div className="flex">{share()}</div>
-          </div>
-        );
-      // Vault and Auto as icon toggles beside the field, no column heading.
-      // L runs K's rows out to the card's border; M and N sit 4px in from it,
-      // as the issue card's tiles do, M each secret on its own tile like an
-      // issue's, N the rows joined. Content keeps the card's 15px inset.
-      case "K":
-      case "L":
-      case "M":
-      case "N": {
-        const edge = layout === "L";
-        const near = layout === "M" || layout === "N";
-        const rows = asks.map((ask) => {
-                const field = fieldOf(ask);
-                const id = `${baseId}-${ask.requestId}`;
-                return (
-                  <CardRow
-                    key={ask.requestId}
-                    title={name(ask, id)}
-                    className={cn(
-                      edge && "pr-[15px] pl-[11px]",
-                      near && "pr-[11px] pl-[7px]",
-                      layout === "M" && "rounded-xl bg-[color-mix(in_oklab,var(--muted)_55%,transparent)]",
-                    )}
-                    below={
-                      <div className={cn("flex min-w-0 items-center gap-2 pb-1 text-sm text-foreground", layout === "K" && "pr-1")}>
-                        {control(ask, id)}
-                        {field.pasting ? (
-                          <IconToggle
-                            on={field.keep || field.auto}
-                            tip="Save to Vault"
-                            icon={<LockClosedIcon />}
-                            onPress={() => setField(ask, { keep: !field.keep })}
-                            disabled={busy || field.auto}
-                          />
-                        ) : (
-                          // Holds Auto in line with the rows above it.
-                          <span className="size-8 shrink-0" />
-                        )}
-                        <IconToggle
-                          on={field.auto}
-                          tip="Let agents use it without asking you"
-                          icon={<NewBotIcon />}
-                          onPress={() => setField(ask, { auto: !field.auto })}
-                          disabled={busy}
-                        />
-                      </div>
-                    }
+            <X className="size-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="top">Decline {ask.name}</TooltipContent>
+      </Tooltip>
+    );
+  /// Each secret a row on a tile 4px in from the card's edge, as the issue
+  /// card's are, its content still on the card's 16px line: the name and its
+  /// own decline, then the field with Save to Vault and Auto as icon toggles
+  /// beside it. A declined row folds to its name.
+  const body = (
+    <div className="flex flex-col gap-3">
+      {/* Rows split on the card's own fill, as Settings' rows do on the page's. */}
+      <div className="-mx-3 flex flex-col divide-y divide-[var(--permission-card,var(--card))] rounded-[16px] bg-(--veil-raised)">
+        {asks.map((ask) => {
+          const field = fieldOf(ask);
+          const id = `${baseId}-${ask.requestId}`;
+          return (
+            <div key={ask.requestId} className="flex flex-col gap-2 px-3 py-2">
+              <div className="flex min-w-0 items-center gap-2">
+                {name(ask, id, field.declined)}
+                {asks.length > 1 && rowDecline(ask, field.declined)}
+              </div>
+              {!field.declined && (
+                <div className="flex min-w-0 items-center gap-2 pb-1 text-sm text-foreground">
+                  {control(ask, id)}
+                  {field.pasting ? (
+                    <IconToggle
+                      on={field.keep || field.auto}
+                      tip="Save to Vault"
+                      icon={<LockClosedIcon />}
+                      onPress={() => setField(ask, { keep: !field.keep })}
+                      disabled={busy || field.auto}
+                    />
+                  ) : (
+                    // Holds Auto in line with the rows above it.
+                    <span className="size-8 shrink-0" />
+                  )}
+                  <IconToggle
+                    on={field.auto}
+                    tip="Let agents use it without asking you"
+                    icon={<NewBotIcon />}
+                    onPress={() => setField(ask, { auto: !field.auto })}
+                    disabled={busy}
                   />
-                );
-              });
-        return (
-          <div className="flex flex-col gap-3">
-            {layout === "M" ? (
-              <div className="-mx-[11px] flex flex-col gap-0.5">{rows}</div>
-            ) : (
-              <SettingsCard
-                className={cn(listCard, edge && "-mx-[15px] rounded-none", layout === "N" && "-mx-[11px] rounded-[14px]")}
-              >
-                {rows}
-              </SettingsCard>
-            )}
-            <div className="flex">{share()}</div>
-          </div>
-        );
-      }
-    }
-  })();
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex">{share()}</div>
+    </div>
+  );
 
   const { label: heading, reason, url } = first;
   return (
@@ -745,7 +668,7 @@ export function SecretGroupRequest({
         onSubmit={onSubmit}
         autoComplete="off"
         data-secret-card
-        className="flex w-full flex-col gap-[18px] rounded-[18px] border border-[var(--card-edge,var(--border))] bg-[var(--permission-card,var(--card))] px-[15px] pt-[13px] pb-[15px] shadow-[var(--shadow-raised-card,var(--shadow-card))]"
+        className="flex w-full flex-col gap-3 rounded-[16px] border border-[var(--card-edge,var(--border))] bg-[var(--permission-card,var(--card))] px-[15px] pt-[11px] pb-[15px] shadow-[var(--shadow-raised-card,var(--shadow-card))]"
       >
         <div className="flex flex-col gap-3">
           {asker && (
@@ -762,7 +685,7 @@ export function SecretGroupRequest({
               {decline}
             </div>
           )}
-          <div className="flex min-w-0 flex-col gap-1.5">
+          <div className="flex min-w-0 flex-col gap-1">
             <div className="flex items-start gap-3">
               <div className="flex min-w-0 flex-1 items-start gap-1.5">
                 <KeyIcon className="my-0.5 size-4 shrink-0" aria-hidden />
@@ -799,16 +722,6 @@ export function SecretGroupRequest({
         <p className="px-[15px] text-ui text-muted-foreground">
           {lifeLine(kept === 0 ? false : kept === pasted.length ? true : "some", task)}
         </p>
-      )}
-      {import.meta.env.DEV && (
-        <div className="flex items-center gap-1 px-[15px] text-ui text-muted-foreground">
-          Take
-          {TAKES.map((t) => (
-            <Button key={t} type="button" size="xs" variant={t === layout ? "secondary" : "ghost"} onClick={() => setLayout(t)}>
-              {t}
-            </Button>
-          ))}
-        </div>
       )}
       {picking && (
         <SecretPicker

@@ -236,6 +236,23 @@ function Demo() {
             />
           </Section>
 
+          <Section title="Several, for a task on another machine" note="The several card in the bot's chat, asked by one of its tasks: the task and its machine above the title, and the values go to remotebox.">
+            <SecretGroupRequest
+              sessionId={BOT_CHAT}
+              asks={["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"].map((name) => ({
+                type: "secret_requested" as const,
+                requestId: `rg-${name}`,
+                name,
+                label: "Cloudflare R2",
+                reason: "Upload release builds",
+                url: "https://dash.cloudflare.com/profile/api-tokens",
+                group: "rg",
+                task: { ...remote, requestId: `rg-${name}` },
+              }))}
+              autoFocus={false}
+            />
+          </Section>
+
           <Section title="Bot's card for a task on another machine" note="In the bot's chat, asked by one of its tasks, so the task is named above the title; the value goes to remotebox.">
             <SecretRequest
               sessionId={BOT_CHAT}
