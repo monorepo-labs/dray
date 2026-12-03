@@ -43,8 +43,11 @@ export function sessionBranch(
   observed?: string | null,
 ): string | null {
   if (session.worktreeRemoved) return session.branch;
-  if (observed) return observed;
-  return session.branch ?? (session.worktreeName ? `worktree-${session.worktreeName}` : null);
+  const own = session.worktreeName ? `worktree-${session.worktreeName}` : null;
+  // A tree still on its own branch whose record names another pushed its work
+  // there, and the server recorded that branch for its PR (#1838).
+  if (observed && !(observed === own && session.branch)) return observed;
+  return session.branch ?? own;
 }
 
 /// Which pull request a sidebar row draws, out of every one on its branch.
