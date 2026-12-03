@@ -1399,6 +1399,29 @@ final class Store {
         }
     }
 
+    /// Takes back the newest queued prompt and puts its words back in the reply, as the desktop's Esc does.
+    func cancelQueued(_ key: SessionKey) async {
+        do {
+            let cancelled = try await call(key.server, "cancel_queued", ["sessionId": .string(key.id)], as: Queued?.self)
+            // Nothing to take back: the flush won, or the row outlived its queue. Either way it is drawn for nothing.
+            guard let cancelled else { queued[key] = nil; return }
+            queued[key]?.removeAll { $0.id == cancelled.id }
+            let before = drafts[key] ?? ""
+            drafts[key] = before.isEmpty ? cancelled.text : before + "\n" + cancelled.text
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// The auto-continue after a usage limit, off or back on. `session_changed` brings the row back.
+    func setAutoContinue(_ key: SessionKey, on: Bool) async {
+        do {
+            _ = try await call(key.server, "set_auto_continue", ["sessionId": .string(key.id), "on": .bool(on)], as: JSON.self)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     func respond(_ key: SessionKey, requestId: String, optionId: String) async {
         do {
             _ = try await connections[key.server]?.call("respond_permission", [
