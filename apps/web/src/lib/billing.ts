@@ -3,7 +3,7 @@ import type { Subscription } from "dodopayments/resources/subscriptions";
 import { pool } from "./db.ts";
 import { cardCheckProduct, creditsProduct, dodo, dodoConfigured, planProduct } from "./billing/dodo.ts";
 import { type Kind, month, syncSubscription, TRIAL_CENTS, trialOpen, withOrg } from "./billing/webhook.ts";
-import { planById, type PlanId } from "./plans.ts";
+import { CREDIT_AMOUNTS, planById, type PlanId } from "./plans.ts";
 
 /// Dray Cloud billing through Dodo Payments: what the site's pages read and
 /// the payments they start. Plans are per org and bought here; the app only
@@ -46,13 +46,12 @@ export type CloudUsage = {
 export type Buyer = { email: string; name: string; origin: string };
 type Org = { id: string; slug: string };
 
-/// Dollars a top-up may be.
+/// Dollars a top-up may be; `CREDIT_AMOUNTS` in `plans.ts` is what the page offers.
 export const CREDIT_MIN = 5;
 export const CREDIT_MAX = 1000;
-export const CREDIT_AMOUNTS = [10, 25, 50, 100];
 export const TRIAL_DOLLARS = TRIAL_CENTS / 100;
 
-export { dodoConfigured as paymentsOn };
+export { dodoConfigured as paymentsOn, CREDIT_AMOUNTS };
 
 type PlanRow = {
   plan: string;

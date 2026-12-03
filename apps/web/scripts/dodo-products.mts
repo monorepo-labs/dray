@@ -8,11 +8,24 @@
 //   node --env-file=.env.local scripts/dodo-products.mts --webhook https://…/api/billing/dodo
 
 import { appendFileSync, readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { parseArgs } from "node:util";
 
 import DodoPayments from "dodopayments";
 
-import { PAID_PLANS } from "../src/lib/plans.ts";
+// The site's modules import each other without extensions, as Next resolves
+// them; plain Node needs the `.ts` added.
+registerHooks({
+  resolve(specifier, context, next) {
+    try {
+      return next(specifier, context);
+    } catch (e) {
+      if (specifier.startsWith(".") && !specifier.endsWith(".ts")) return next(`${specifier}.ts`, context);
+      throw e;
+    }
+  },
+});
+const { PAID_PLANS } = await import("../src/lib/plans.ts");
 
 const { values } = parseArgs({ options: { webhook: { type: "string" }, env: { type: "string", default: ".env.local" } } });
 const envFile = values.env!;
