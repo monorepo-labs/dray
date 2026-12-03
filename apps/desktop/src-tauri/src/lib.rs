@@ -109,6 +109,8 @@ pub mod dray_account;
 pub mod machines;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod cloud_machine;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod archive;
 #[cfg(feature = "desktop")]
 pub mod boat;
 #[cfg(feature = "desktop")]

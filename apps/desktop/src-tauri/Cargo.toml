@@ -133,6 +133,9 @@ form_urlencoded = { version = "1", optional = true }
 # build this one alone. See headless/download.rs.
 zip = { version = "9", optional = true, default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1", optional = true }
+# Chromium's tarball off a Mac (chromium.rs) and a task's archive (archive.rs).
+# Already in the lock under the updater.
+tar = { version = "0.4", optional = true }
 # The This Mac row's pairing QR for the phone. SVG alone: no `image` tree.
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 
@@ -267,6 +270,7 @@ serve = [
   "dep:form_urlencoded",
   "dep:zip",
   "dep:flate2",
+  "dep:tar",
   # Transcribes a phone's or a desktop's dictation (#1731), statically linked:
   # +3.8MB stripped on Linux x64, no library beside the binary to install.
   "dep:transcribe-serve",
@@ -295,15 +299,10 @@ optional = true
 features = ["xlib", "xinput"]
 
 # Chromium's tarball unpacked in-process off a Mac: an AppImage cannot declare
-# `bzip2`, and a desktop without it would fail every download. Both already
-# in the lock — `bzip2` on the pure-Rust libbz2 under `download-cef`, `tar`
-# under the updater. See chromium.rs.
+# `bzip2`, and a desktop without it would fail every download. Already in the
+# lock on the pure-Rust libbz2 under `download-cef`. See chromium.rs.
 [target.'cfg(not(target_os = "macos"))'.dependencies.bzip2]
 version = "0.6"
-optional = true
-
-[target.'cfg(not(target_os = "macos"))'.dependencies.tar]
-version = "0.4"
 optional = true
 
 # Process liveness and killing, and the process table (platform.rs,

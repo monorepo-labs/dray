@@ -2280,6 +2280,11 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         fork_session(session_id: String, fork_id: String, worktree: bool) =>
             crate::fork_session(&session_id, &fork_id, worktree, sink).await;
         session_index_item(session_id: String) => crate::session_index_item(&session_id).await;
+        // Dray Cloud keeps an idle task as one file and rebuilds it on a fresh
+        // machine (#1791).
+        archive_session(session_id: String, path: String) => crate::archive::archive_session(session_id, path).await;
+        restore_session(path: String, project_path: Option<String>) =>
+            crate::archive::restore_session(path, project_path, sink).await;
         session_keeps_children(session_id: String) => crate::session_keeps_children(&session_id).await;
         fx_subagent_events(session_id: String, agent: String) =>
             crate::harness::fx::history::fx_subagent_events(session_id, agent).await;
