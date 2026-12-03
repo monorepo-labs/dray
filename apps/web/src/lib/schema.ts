@@ -177,7 +177,7 @@ export const drayTables = {
         centsPerHour: { type: "number", required: true },
         periodStart: { type: "date", required: true },
         periodEnd: { type: "date", required: true },
-        // `active`, `past_due` or `canceled`.
+        // `active`, `trialing`, `past_due` or `canceled`.
         status: { type: "string", required: true },
         createdAt: { type: "date", required: true, defaultValue: () => new Date() },
         updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
@@ -194,7 +194,8 @@ export const drayTables = {
           index: true,
           references: { model: "organization", field: "id", onDelete: "cascade" },
         },
-        // Positive for a top-up, negative for spend past the plan.
+        // Positive for a top-up, negative for spend past the plan, whose
+        // reason is `usage <period start>`.
         amountCents: { type: "number", required: true },
         reason: { type: "string", required: true },
         createdAt: { type: "date", required: true, defaultValue: () => new Date() },
@@ -273,6 +274,43 @@ export const drayTables = {
       },
       indexes: [{ fields: ["organizationId", "slug"], unique: true }],
     },
+    // One Cloud task's machine. Its id outlives the provider's machine: a task
+    // idle a day is archived to R2, its machine deleted, and restored on a new
+    // one at the next message. Serve token and heartbeat secret derive from it.
+    cloudMachine: {
+      modelName: "cloud_machine",
+      fields: {
+        // The repo's org, which pays.
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "cascade" },
+        },
+        // Who started it: only they list, wake and delete it.
+        userId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "user", field: "id", onDelete: "cascade" },
+        },
+        // `owner/name`.
+        slug: { type: "string", required: true },
+        // `small`, `standard` or `large`.
+        size: { type: "string", required: true },
+        // `awake`, `paused`, `archived` or `deleted`.
+        state: { type: "string", required: true },
+        // The provider's machine; null while archived or deleted.
+        providerId: { type: "string", required: false, index: true },
+        // Session ids archived in R2 at `cloud-archives/<id>/<session>.tar.gz`;
+        // null where the last archive failed, which keeps the machine.
+        archived: { type: "json", required: false },
+        // Since when its idle report says idle: starts the pause and delete clocks.
+        idleSince: { type: "date", required: false },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+        updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+    },
     // One Cloud machine run, start to end: what usage is counted from.
     // `perHourCents` is the size's rate when it started (`lib/plans.ts`), so
     // a later price change never rewrites what a run cost.
@@ -291,7 +329,8 @@ export const drayTables = {
           required: false,
           references: { model: "user", field: "id", onDelete: "set null" },
         },
-        // The provider's id for the machine.
+        // The `cloud_machine` it woke, so one task's runs stay together
+        // across a restore onto a new provider machine.
         machineId: { type: "string", required: true, index: true },
         size: { type: "string", required: true },
         // The task it ran, by its title.
