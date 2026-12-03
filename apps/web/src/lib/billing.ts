@@ -1,9 +1,11 @@
 import type { PlanId } from "./plans";
 
-/// Dray Cloud billing, stubbed. Payments (Dodo) and the tables that hold an
-/// org's plan, credits and machine time are not built yet, so every org reads
-/// as Free with nothing used, and checkout goes straight to the done page.
-/// Each function here is the one seam the real thing replaces.
+/// Dray Cloud billing, stubbed. Payments (Dodo) and the Cloud tables are not
+/// built yet, so every org reads as Free with nothing used, and checkout goes
+/// straight to the done page. Each function here is the one seam the real
+/// thing replaces, reading the desktop Cloud task's schema: `orgPlans` and
+/// the plan card from `cloud_plan`, credits from the `cloud_credit` ledger,
+/// used this period from `cloud_usage_day`.
 
 export type MachineRun = {
   startedBy: { name: string; image?: string | null };
