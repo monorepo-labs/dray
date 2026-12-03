@@ -417,7 +417,13 @@ bot?: boolean,
  * Set on the bot's side: the card answers this task on another
  * machine, which gets the value as a one-time file there.
  */
-task?: SecretTask, } | { "type": "secret_answered", requestId: string, name: string, outcome: SecretOutcome, 
+task?: SecretTask, 
+/**
+ * Shared by the names one `dray secret request` asked together, which
+ * draw as one card with a field each. Each is still its own ask, so a
+ * client that knows no groups draws one card per name and answers it.
+ */
+group?: string, } | { "type": "secret_answered", requestId: string, name: string, outcome: SecretOutcome, 
 /**
  * Kept on this machine under `name` rather than deleted after a day.
  */

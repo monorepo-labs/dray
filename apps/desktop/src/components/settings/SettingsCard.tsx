@@ -178,12 +178,7 @@ export function ToggleChip({
       size="sm"
       aria-pressed={on}
       onClick={onPress}
-      className={cn(
-        "pl-2",
-        on
-          ? "bg-accent-add/15 text-accent-add hover:bg-accent-add/25 hover:text-accent-add dark:hover:bg-accent-add/25"
-          : "text-muted-foreground [&_svg]:text-muted-foreground",
-      )}
+      className={cn("pl-2", toggleTone(on))}
     >
       {icon}
       {label}
@@ -194,6 +189,50 @@ export function ToggleChip({
     <Tooltip>
       <TooltipTrigger asChild>{chip}</TooltipTrigger>
       <TooltipContent>{tip}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function toggleTone(on: boolean): string {
+  return on
+    ? "bg-accent-add/15 text-accent-add hover:bg-accent-add/25 hover:text-accent-add dark:hover:bg-accent-add/25"
+    : "text-muted-foreground [&_svg]:text-muted-foreground";
+}
+
+/// A ToggleChip with its icon alone, for a row with no room for the label:
+/// the tooltip says what it does.
+export function IconToggle({
+  on,
+  icon,
+  tip,
+  onPress,
+  disabled = false,
+  size = "icon",
+}: {
+  on: boolean;
+  icon: ReactNode;
+  tip: string;
+  onPress: () => void;
+  disabled?: boolean;
+  size?: "icon" | "icon-sm";
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant={on ? "ghost" : "outline"}
+          size={size}
+          aria-pressed={on}
+          aria-label={tip}
+          disabled={disabled}
+          onClick={onPress}
+          className={cn("shrink-0 rounded-lg", toggleTone(on))}
+        >
+          {icon}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="top">{tip}</TooltipContent>
     </Tooltip>
   );
 }

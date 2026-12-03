@@ -2251,6 +2251,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
             session_id: String, request_id: String, value: Option<String>, keep: bool,
             use_saved: Option<bool>, always: Option<bool>, from: Option<String>,
         ) => crate::secrets::answer_secret_request(session_id, request_id, value, keep, use_saved, always, from, sink).await;
+        // A card asking for several names, answered whole.
+        answer_secret_requests(session_id: String, answers: Vec<crate::secrets::SecretReply>) =>
+            crate::secrets::answer_secret_requests(session_id, answers, sink).await;
         set_secret_always(name: String, on: bool) => crate::secrets::set_secret_always(name, on, sink).await;
         list_secrets() => crate::secrets::list_secrets().await;
         save_secret(name: String, value: String) => crate::secrets::save_secret(name, value, sink).await;
@@ -2307,6 +2310,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // rides this call alone and goes straight to a one-time file.
         secret_deliver(session_id: String, request_id: String, value: Option<String>) =>
             crate::secrets::deliver(session_id, request_id, value, sink).await;
+        secret_deliver_many(session_id: String, answers: Vec<crate::secrets::Delivery>) =>
+            crate::secrets::deliver_many(session_id, answers, sink).await;
         // An asking server collecting its questions' answers here (#1463).
         bot_answers(asks: Vec<String>, ack: Vec<String>, undelivered: Vec<String>) =>
             crate::remote_asks::take(asks, ack, undelivered, &sink).await;

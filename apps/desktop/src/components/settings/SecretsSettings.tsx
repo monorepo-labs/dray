@@ -1,10 +1,11 @@
 import { KeyIcon } from "@/components/DrayIcons";
-import { Bot, ChevronDown, EyeOff, MoreHorizontal, Plus } from "lucide-react";
+import { ChevronDown, EyeOff, MoreHorizontal, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import SettingsHeaderAction from "@/components/settings/headerAction";
-import { CardRow, IconTile, Note, Notes, SettingsCard } from "@/components/settings/SettingsCard";
+import { NewBotIcon } from "@/components/icons/SidebarIcons";
+import { CardRow, IconTile, IconToggle, Note, Notes, SettingsCard } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -17,7 +18,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { serverName, useServers } from "@/lib/servers";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 
@@ -107,7 +107,7 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
         </SettingsCard>
       )}
       <Notes>
-        <Note icon={<Bot />}>Switched on, agents use a secret without asking</Note>
+        <Note icon={<NewBotIcon />}>Switched on, agents use a secret without asking</Note>
         <Note icon={<EyeOff />}>Saved on each machine. Values can't be read back</Note>
       </Notes>
       {editing && (
@@ -141,15 +141,13 @@ function SecretRow({ server, secret, onReplace }: { server: ServerId; secret: Se
           <CancelOrConfirm verb="Delete" busy={busy} autoFocus onCancel={() => setMode("idle")} onConfirm={remove} />
         ) : (
           <>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <label className="flex items-center gap-2 text-muted-foreground">
-                  <Bot className="size-3.5" aria-hidden />
-                  <Switch aria-label={`Let agents use ${secret.name} without asking`} checked={!!secret.always} onCheckedChange={setAuto} />
-                </label>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">Let agents use it without asking</TooltipContent>
-            </Tooltip>
+            <IconToggle
+              size="icon-sm"
+              on={!!secret.always}
+              tip="Let agents use it without asking"
+              icon={<NewBotIcon />}
+              onPress={() => setAuto(!secret.always)}
+            />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="ghost" size="icon-sm" aria-label={`${secret.name} options`}>
