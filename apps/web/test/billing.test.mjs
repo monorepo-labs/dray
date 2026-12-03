@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHmac, randomBytes } from "node:crypto";
+import { after, before, describe, test } from "node:test";
+import pg from "pg";
+import { fakeDodo } from "./fake-dodo.mjs";
+import { nextDev } from "./next-dev.mjs";
+
+/// Dodo's webhooks under a real `next dev` against a fake Dodo: signatures,
+/// credits, the trial's card check, a subscription's life, refunds, and a
+/// redelivery changing nothing. Needs a scratch Postgres it may migrate and
+/// write to: `TEST_DATABASE_URL=postgres://… pnpm test`.
+
+const DB = process.env.TEST_DATABASE_URL;
+const AUTH_SECRET = "auth-secret-auth-secret-auth-secret";
+const KEY = randomBytes(24);
+const SECRET = `whsec_${KEY.toString("base64")}`;
+const PRODUCTS = { starter: "pdt_starter", plus: "pdt_plus", pro: "pdt_pro" };
+
+describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres" }, () => {
+  const tag = randomBytes(4).toString("hex");
+  const ORG = `org-${tag}`;
+  const TRIAL_ORG = `org2-${tag}`;
+  let app, db, dodo;
+  let n = 0;
+
+  async function post(event, { id = `msg_${tag}_${++n}`, secret = KEY } = {}) {
+    const body = JSON.stringify({ business_id: "bus_1", timestamp: new Date().toISOString(), ...event });
+    const ts = Math.floor(Date.now() / 1000);
+    const sig = createHmac("sha256", secret).update(`${id}.${ts}.${body}`).digest("base64");
+    const res = await fetch(`${app.base}/api/billing/dodo`, {
+      method: "POST",
+      headers: { "webhook-id": id, "webhook-timestamp": String(ts), "webhook-signature": `v1,${sig}`, "Content-Type": "application/json" },
+      body,
+    });
+    if (res.status >= 500) assert.fail(`${res.status}\n${app.log().slice(-3000)}`);
+    return { status: res.status, json: await res.json().catch(() => null), id };
+  }
+
+  const payment = (id, org, metadata, total = 0) => {
+    const p = { payment_id: id, total_amount: total, metadata: { org, ...metadata }, customer: { customer_id: `cus_${org}`, email: "a@b.c", name: "A" }, refunds: [], subscription_ids: [] };
+    dodo.payments.set(id, p);
+    return p;
+  };
+
+  const subscription = (id, org, fields) => {
+    const sub = {
+      subscription_id: id,
+      status: "active",
+      product_id: PRODUCTS.plus,
+      recurring_pre_tax_amount: 5000,
+      previous_billing_date: "2026-12-03T00:00:00Z",
+      next_billing_date: "2027-01-03T00:00:00Z",
+      cancel_at_next_billing_date: false,
+      scheduled_change: null,
+      customer: { customer_id: `cus_${org}`, email: "a@b.c", name: "A" },
+      metadata: { org, kind: "plan" },
+      ...fields,
+    };
+    dodo.subscriptions.set(id, sub);
+    return sub;
+  };
+
+  const balance = async (org) => Number((await db.query(`select coalesce(sum("amountCents"), 0) as c from cloud_credit where "organizationId" = $1`, [org])).rows[0].c);
+  const plan = async (org) => (await db.query(`select * from cloud_plan where "organizationId" = $1`, [org])).rows[0];
+
+  before(async () => {
+    const migrate = spawnSync("node_modules/.bin/auth", ["migrate", "--config", "src/lib/auth.ts", "-y"], {
+      cwd: new URL("..", import.meta.url),
+      env: { ...process.env, DATABASE_URL: DB, BETTER_AUTH_SECRET: AUTH_SECRET },
+      encoding: "utf8",
+    });
+    assert.equal(migrate.status, 0, migrate.stdout + migrate.stderr);
+    db = new pg.Client({ connectionString: DB });
+    await db.connect();
+    for (const id of [ORG, TRIAL_ORG]) {
+      await db.query(`insert into organization (id, name, slug, "createdAt") values ($1, $1, $1, now())`, [id]);
+    }
+    dodo = await fakeDodo();
+    app = await nextDev("/api/billing/dodo", {
+      DATABASE_URL: DB,
+      BETTER_AUTH_SECRET: AUTH_SECRET,
+      DODO_PAYMENTS_API_KEY: "test-key",
+      DODO_PAYMENTS_BASE_URL: dodo.url,
+      DODO_WEBHOOK_SECRET: SECRET,
+      DODO_PRODUCT_STARTER: PRODUCTS.starter,
+      DODO_PRODUCT_PLUS: PRODUCTS.plus,
+      DODO_PRODUCT_PRO: PRODUCTS.pro,
+      DODO_PRODUCT_CREDITS: "pdt_credits",
+      DODO_PRODUCT_CARD_CHECK: "pdt_check",
+    });
+  });
+
+  after(async () => {
+    await app?.stop();
+    await dodo?.close();
+    for (const id of [ORG, TRIAL_ORG]) await db?.query(`delete from organization where id = $1`, [id]);
+    await db?.query(`delete from billing_event where id like $1`, [`msg_${tag}_%`]);
+    await db?.end();
+  });
+
+  test("a bad signature is refused and changes nothing", async () => {
+    payment(`pay_bad_${tag}`, ORG, { kind: "credits", cents: "2500" });
+    const res = await post({ type: "payment.succeeded", data: dodo.payments.get(`pay_bad_${tag}`) }, { secret: randomBytes(24) });
+    assert.equal(res.status, 401);
+    assert.equal(await balance(ORG), 0);
+  });
+
+  test("bought credit lands once, however often it is delivered", async () => {
+    const p = payment(`pay_c_${tag}`, ORG, { kind: "credits", cents: "2500" }, 2700);
+    const first = await post({ type: "payment.succeeded", data: p });
+    assert.equal(first.json.applied, "applied");
+    assert.equal((await post({ type: "payment.succeeded", data: p }, { id: first.id })).json.applied, "duplicate");
+    // Another delivery of the same payment under a new id still credits once.
+    await post({ type: "payment.succeeded", data: p });
+    assert.equal(await balance(ORG), 2500, "the amount priced, not the total with tax");
+    const row = await plan(ORG);
+    assert.equal(row.plan, "free", "credit turns Cloud on for a Free org");
+    assert.equal(row.dodoCustomerId, `cus_${ORG}`);
+  });
+
+  test("a refund of bought credit takes it back", async () => {
+    const res = await post({ type: "refund.succeeded", data: { refund_id: `ref_c_${tag}`, payment_id: `pay_c_${tag}`, amount: 2700, metadata: {}, customer: { customer_id: `cus_${ORG}` } } });
+    assert.equal(res.json.applied, "applied");
+    assert.equal(await balance(ORG), 0, "never more than was bought");
+  });
+
+  test("the card check is refunded and grants the trial once per org", async () => {
+    const p = payment(`pay_t1_${tag}`, TRIAL_ORG, { kind: "card_check" }, 100);
+    assert.equal((await post({ type: "payment.succeeded", data: p })).json.applied, "applied");
+    assert.equal(await balance(TRIAL_ORG), 500);
+    assert.deepEqual(dodo.refunds.map((r) => r.payment_id), [p.payment_id]);
+    // Its refund's own webhook leaves the trial alone.
+    await post({ type: "refund.succeeded", data: { ...dodo.refunds[0], metadata: {}, customer: p.customer } });
+    assert.equal(await balance(TRIAL_ORG), 500);
+
+    const again = payment(`pay_t2_${tag}`, TRIAL_ORG, { kind: "card_check" }, 100);
+    await post({ type: "payment.succeeded", data: again });
+    assert.equal(await balance(TRIAL_ORG), 500, "no second trial");
+    assert.equal(dodo.refunds.length, 2, "the second dollar is refunded too");
+  });
+
+  test("a subscription's life moves the plan row", async () => {
+    const sub = subscription(`sub_${tag}`, ORG, {});
+    // The event's copy is stale; the webhook reads the subscription as it is now.
+    assert.equal((await post({ type: "subscription.active", data: { ...sub, status: "pending" } })).json.applied, "applied");
+    let row = await plan(ORG);
+    assert.equal(row.plan, "plus");
+    assert.equal(row.includedCents, 5500);
+    assert.equal(row.dodoSubscriptionId, sub.subscription_id);
+    assert.equal(row.periodEnd.toISOString(), "2027-01-03T00:00:00.000Z");
+
+    subscription(sub.subscription_id, ORG, { cancel_at_next_billing_date: true, scheduled_change: { id: "sc", product_id: PRODUCTS.starter, effective_at: "2027-01-03T00:00:00Z", addons: [], created_at: "", quantity: 1 } });
+    await post({ type: "subscription.updated", data: sub });
+    row = await plan(ORG);
+    assert.equal(row.cancelAtPeriodEnd, true);
+    assert.equal(row.nextPlan, "starter");
+
+    subscription(sub.subscription_id, ORG, { status: "on_hold" });
+    await post({ type: "subscription.on_hold", data: sub });
+    assert.equal((await plan(ORG)).status, "past_due");
+
+    subscription(sub.subscription_id, ORG, { status: "cancelled" });
+    await post({ type: "subscription.cancelled", data: sub });
+    row = await plan(ORG);
+    assert.equal(row.plan, "free");
+    assert.equal(row.dodoSubscriptionId, null);
+    assert.equal(row.dodoCustomerId, `cus_${ORG}`, "the customer stays for the portal");
+  });
+
+  test("an old subscription ending leaves a newer one alone", async () => {
+    subscription(`sub_new_${tag}`, ORG, { product_id: PRODUCTS.pro, recurring_pre_tax_amount: 10000 });
+    await post({ type: "subscription.active", data: dodo.subscriptions.get(`sub_new_${tag}`) });
+    subscription(`sub_${tag}`, ORG, { status: "expired" });
+    await post({ type: "subscription.expired", data: dodo.subscriptions.get(`sub_${tag}`) });
+    const row = await plan(ORG);
+    assert.equal(row.plan, "pro");
+    assert.equal(row.dodoSubscriptionId, `sub_new_${tag}`);
+  });
+
+  test("an event for no org of ours is recorded and ignored", async () => {
+    const p = payment(`pay_x_${tag}`, "no-such-org", { kind: "credits", cents: "500" });
+    assert.equal((await post({ type: "payment.succeeded", data: p })).json.applied, "ignored");
+  });
+});

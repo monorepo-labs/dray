@@ -160,7 +160,7 @@ export const drayTables = {
       indexes: [{ fields: ["userId", "provider"], unique: true }],
     },
     // Dray Cloud (#1810). An org's plan: no row, no Cloud for that org.
-    // Written by hand until payments land.
+    // Kept in step with Dodo by `billing/webhook.ts`.
     cloudPlan: {
       modelName: "cloud_plan",
       fields: {
@@ -179,6 +179,14 @@ export const drayTables = {
         periodEnd: { type: "date", required: true },
         // `active`, `past_due` or `canceled`.
         status: { type: "string", required: true },
+        // Dodo's customer and subscription, once the org has paid for anything.
+        // A Free org has a customer and no subscription.
+        dodoCustomerId: { type: "string", required: false, unique: true },
+        dodoSubscriptionId: { type: "string", required: false, unique: true },
+        // Ends at `periodEnd` rather than renewing.
+        cancelAtPeriodEnd: { type: "boolean", required: true, defaultValue: false },
+        // A downgrade waiting for `periodEnd`.
+        nextPlan: { type: "string", required: false },
         createdAt: { type: "date", required: true, defaultValue: () => new Date() },
         updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
@@ -197,7 +205,19 @@ export const drayTables = {
         // Positive for a top-up, negative for spend past the plan.
         amountCents: { type: "number", required: true },
         reason: { type: "string", required: true },
+        // The Dodo payment or refund behind it, so a webhook delivered twice
+        // credits once.
+        paymentId: { type: "string", required: false, unique: true },
         createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+    },
+    // Every Dodo webhook applied, by its `webhook-id`, written in the same
+    // transaction as what it changed: a redelivery finds its row and stops.
+    billingEvent: {
+      modelName: "billing_event",
+      fields: {
+        type: { type: "string", required: true },
+        receivedAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
     },
     // Machine time per org per UTC day (`YYYY-MM-DD`), for the plan's chart.
