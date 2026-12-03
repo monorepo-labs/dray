@@ -92,6 +92,19 @@ const org: CloudOrg = {
   integration: [{ login: "pennant-hq", installed: true, repos: ["pennant-hq/pennant", "pennant-hq/pennant-api", "pennant-hq/marketing-site"], url: "https://github.com/organizations/pennant-hq/settings/installations/1" }],
 };
 
+/// A second org on Pro, for the org picker beside the title.
+const acme: CloudOrg = {
+  ...org,
+  id: "org_acme",
+  name: "Acme Labs",
+  slug: "acme-labs",
+  github: ["acme-labs"],
+  plan: { ...org.plan!, name: "Pro", priceCents: 10000, includedCents: 12000 },
+  usage: [],
+  projects: [],
+  integration: [],
+};
+
 const projects: Project[] = [
   { path: "/home/alex/pennant", name: "pennant", space: null, lastSelected: "", remote: "github.com/pennant-hq/pennant" },
   { path: "/home/alex/pennant-docs", name: "pennant-docs", space: null, lastSelected: "", remote: "github.com/pennant-hq/pennant-docs" },
@@ -115,7 +128,7 @@ mockIPC(async (cmd, args) => {
   if (call.cmd !== "cloud_api") return null;
   const { method, path } = call.args as { method: string; path: string; body: unknown };
   await wait(150);
-  if (path === "") return { orgs: [org], accounts: { github: "alex-rivera", claude: { plan: "Max", email: "alex@pennant.dev" }, manage: "https://drayhq.com/app/account" } };
+  if (path === "") return { orgs: [org, acme], accounts: { github: "alex-rivera", claude: { plan: "Max", email: "alex@pennant.dev" }, manage: "https://drayhq.com/app/account" } };
   const slug = path.split("/").slice(3, 5).join("/");
   const config = (configs[slug] ??= {
     slug,
