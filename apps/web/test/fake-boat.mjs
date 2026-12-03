@@ -14,6 +14,9 @@ const RESUME_KEYS = new Set(["failFast", "type", "env", "environment", "noEnv", 
 const HOST_KEYS = new Set(["port", "public", "localhost", "title"]);
 const PATCH_KEYS = new Set(["name", "ttlSeconds", "subdomain"]);
 const STOP_KEYS = new Set(["force"]);
+const SAVE_KEYS = new Set(["sandboxId", "name"]);
+const USAGE_KEYS = new Set(["since", "until"]);
+const SAVED_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const RUNNING = new Set(["ready", "idle", "running"]);
 
 const words = ["frazil", "pneuma", "rallye", "otter", "swift", "harbor", "lumen", "quill"];
@@ -23,6 +26,7 @@ const alphabet = "23456789abcdefghjkmnpqrstuvwxyz";
 /// expects on list and create. Every call lands in `calls`.
 export async function fakeBoat({ key, org, pageSize = 2 }) {
   const sandboxes = new Map();
+  const saved = new Map();
   const calls = [];
   let n = 0;
   let drops = 0;
@@ -136,7 +140,18 @@ export async function fakeBoat({ key, org, pageSize = 2 }) {
       });
     }
 
-    const m = path.match(/^\/sandboxes\/(bx_[a-z0-9]{8})(?:\/(fork|resume|stop|host))?$/);
+    if (path === "/saved-snapshots" && req.method === "POST") {
+      const bad = unknown(body, SAVE_KEYS);
+      if (bad) return fail(res, 400, "invalid_request", bad);
+      if (typeof body?.name !== "string" || !SAVED_NAME.test(body.name)) return fail(res, 400, "invalid_name");
+      const source = sandboxes.get(body.sandboxId);
+      if (!source) return fail(res, 404, "not_found");
+      const snapshot = { name: body.name, status: "saving", sourceSandboxId: source.id, createdAt: now() };
+      saved.set(body.name, snapshot);
+      return ok(res, 202, { ok: true, type: "snapshot.saved.saving", status: "saving", snapshot });
+    }
+
+    const m = path.match(/^\/sandboxes\/(bx_[a-z0-9]{8})(?:\/(fork|resume|stop|host|usage))?$/);
     const s = m && sandboxes.get(m[1]);
     if (!s) return fail(res, 404, "not_found");
     const action = m[2];
@@ -161,6 +176,24 @@ export async function fakeBoat({ key, org, pageSize = 2 }) {
       if (bad) return fail(res, 400, "invalid_request", bad);
       if (body.ttlSeconds !== undefined) s.ttlSeconds = body.ttlSeconds;
       return ok(res, 200, { ok: true, type: "sandbox.updated", sandbox: view(s) });
+    }
+    if (action === "usage" && req.method === "GET") {
+      const bad = [...url.searchParams.keys()].find((k) => !USAGE_KEYS.has(k));
+      if (bad) return fail(res, 400, "invalid_query", bad);
+      const seconds = s.usedSeconds ?? 0;
+      return ok(res, 200, {
+        ok: true,
+        type: "sandbox.usage",
+        sandboxId: s.id,
+        sandboxType: "default",
+        billingMultiplier: 1,
+        since: url.searchParams.get("since") ?? s.createdAt,
+        until: url.searchParams.get("until") ?? now(),
+        seconds,
+        dollars: seconds / 100000,
+        secondsPerDollar: 100000,
+        running: RUNNING.has(s.state),
+      });
     }
     if (req.method !== "POST") return fail(res, 405, "method_not_allowed");
 
@@ -201,6 +234,7 @@ export async function fakeBoat({ key, org, pageSize = 2 }) {
   return {
     url: `http://127.0.0.1:${server.address().port}/api/v1`,
     sandboxes,
+    saved,
     calls,
     add,
     now,

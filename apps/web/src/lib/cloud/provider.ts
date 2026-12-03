@@ -1,0 +1,73 @@
+/// The seam between Dray Cloud's control plane and whoever rents it machines.
+/// The control plane speaks only this; every provider-specific shape (ids,
+/// labels, URLs, a quirk worked around) stays inside an implementation.
+
+/// What the app reads a machine's state as. A provider maps its own states
+/// onto these, and an unknown one onto `starting`, so the app keeps waiting
+/// rather than giving up on a machine that may be fine.
+export type State = "starting" | "running" | "stopping" | "stopped" | "error";
+
+/// One Dray Cloud machine as the app receives it. `url` is dray-serve's
+/// WebSocket, null until the provider has assigned the machine an address.
+export type Machine = { id: string; state: State; url: string | null };
+
+/// A file written into the machine's home before dray-serve starts.
+export type File = { path: string; content: string };
+
+/// What every machine is built with, fixed per deployment.
+export type Plan = {
+  /// The saved image a new machine starts from.
+  image: string;
+  /// dray-serve's port, which the provider exposes as `Machine.url`.
+  port: number;
+  /// Idle time before the provider pauses a machine; a busy heartbeat restarts it.
+  idleSeconds: number;
+};
+
+export type Snapshot = { name: string; state: "saving" | "ready" | "failed"; error?: string };
+
+/// Billable machine time inside `[since, until]`, as the provider meters it.
+/// `running` says the meter is still moving, so the figure will grow.
+export type Usage = { since: string; until: string; seconds: number; costUsd: number; running: boolean };
+
+/// A provider's refusal or failure. `status` and `code` reach the client as
+/// the HTTP answer, so a provider picks them for what they mean to the app:
+/// 404 gone, 409 a state conflict, 429 a start limit, anything else 502.
+export class ProviderError extends Error {
+  // Plain fields, not parameter properties, which Node's type stripping refuses.
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/// A machine provider, scoped to Dray Cloud: `list` and `get` never answer a
+/// machine the same account made for anything else. Every call that acts on a
+/// machine takes one `get` or `list` returned, so nothing outside that scope
+/// can be acted on.
+export interface Provider {
+  readonly name: string;
+  list(): Promise<Machine[]>;
+  /// The Dray Cloud machine with this id, or null for any other id.
+  get(id: string): Promise<Machine | null>;
+  /// `tag`, an opaque value, is kept on the machine for `tagged` to find it
+  /// by, and never copied to a fork.
+  create(files: File[], tag?: string): Promise<Machine>;
+  /// The Dray Cloud machine created with `tag`, or null once it is gone.
+  tagged(tag: string): Promise<Machine | null>;
+  /// Stops the machine and keeps its disk.
+  pause(m: Machine): Promise<Machine>;
+  resume(m: Machine): Promise<Machine>;
+  /// Deletes the machine and its disk for good.
+  delete(m: Machine): Promise<void>;
+  /// Restarts the idle clock, so a busy machine is not paused under a turn.
+  keepAwake(m: Machine): Promise<void>;
+  /// Saves the machine's disk under `name`, which a later plan's `image` can name.
+  snapshot(m: Machine, name: string): Promise<Snapshot>;
+  /// A new machine holding a copy of this one's disk.
+  fork(m: Machine): Promise<Machine>;
+  usage(m: Machine, window?: { since?: string; until?: string }): Promise<Usage>;
+}

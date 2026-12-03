@@ -1,6 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { pool } from "../db";
-import { appConfigured, canPush, GitHubError, installationFor, mintToken, repoInfo, revoke } from "./github-app";
+import { appConfigured, canPush, GitHubError, installationFor, mintToken, repoInfo, revoke } from "./github-app.ts";
 
 /// Repo access for Dray Cloud machines (#1792). At create a machine is bound
 /// to one user and one repo, and gets a signed grant naming both; afterwards it
@@ -53,6 +52,8 @@ export function readGrant(text: string, key: string): Grant | null {
 /// The GitHub accounts `userId` has linked to Dray, oldest first. Better
 /// Auth's own `account` rows, from GitHub sign-in or a linked account.
 async function linkedGitHub(userId: string): Promise<number[]> {
+  // Loaded here, so the plane's tests run without Postgres until a repo binds.
+  const { pool } = await import("../db.ts");
   const { rows } = await pool.query<{ accountId: string }>(
     `select "accountId" from "account" where "userId" = $1 and "providerId" = 'github' order by "createdAt"`,
     [userId],

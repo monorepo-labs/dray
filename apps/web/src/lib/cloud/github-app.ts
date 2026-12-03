@@ -20,11 +20,11 @@ export const MACHINE_PERMISSIONS = {
 } as const;
 
 export class GitHubError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
+  // A plain field, not a parameter property, which Node's type stripping refuses.
+  readonly status: number;
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
 

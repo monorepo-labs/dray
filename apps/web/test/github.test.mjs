@@ -162,7 +162,7 @@ describe("with the GitHub App", { skip: !DB && "set TEST_DATABASE_URL to a scrat
     assert.deepEqual(file.github.author, { name: "octo", email: "42+octo@users.noreply.github.com" });
     const claims = JSON.parse(Buffer.from(grant.split(".")[1], "base64url").toString());
     assert.deepEqual({ ...claims, n: "?" }, { v: 1, u: USER, g: OCTO, i: 7, r: APP, s: "acme/app", n: "?" });
-    assert.deepEqual(machine.labels, { dray: "cloud", "dray-github": claims.n });
+    assert.deepEqual(machine.labels, { dray: "cloud", "dray-tag": claims.n });
     // The look-up token read metadata alone and was revoked straight after.
     const [lookup] = mints();
     assert.deepEqual(lookup.body, { repositories: ["app"], permissions: { metadata: "read" } });
