@@ -62,6 +62,10 @@ struct ReplyDock: View {
     private var effortNow: String? { effort ?? (moving ? nil : item?.effort) }
     private var stanceNow: String { stance ?? item?.permissionMode ?? "" }
     private var fastNow: Bool { fast ?? item?.fast ?? false }
+    /// Where `/` and `@` look: the agent the next reply goes to, in the session's own folder.
+    private var assist: AssistScope? {
+        item.map { AssistScope(server: key.server, cwd: $0.cwd, harness: harness, files: store.bot(key) == nil) }
+    }
     private var note: String? { failed.map { "Couldn't send. \(sentence($0))" } ?? Dictations.shared.notes[key] }
 
     var body: some View {
@@ -73,6 +77,11 @@ struct ReplyDock: View {
                     Text("Your next message goes to \(Picks.agentLabels[harness] ?? harness)")
                         .font(Theme.Font.footnoteMedium).foregroundStyle(Theme.text).lineLimit(1)
                 }
+            } else if !open, let at = item?.continueAt {
+                AutoContinueNotice(at: at, off: item?.continueOff == true) { on in
+                    Haptic.tap()
+                    Task { await store.setAutoContinue(key, on: on) }
+                }
             }
             if !open, let line = hint ?? note {
                 KeptNote(line: line, draft: key).transition(.opacity)
@@ -83,7 +92,7 @@ struct ReplyDock: View {
                 // Dim while the server or the network is away; the banner up top says why, and typing still works.
                 if typing {
                     ChatInput(placeholder: "Message", text: Binding(get: { store.drafts[key] ?? "" }, set: { store.drafts[key] = $0 }),
-                              sending: sending, sendable: !text.isEmpty && !sending && connected, send: send)
+                              sending: sending, sendable: !text.isEmpty && !sending && connected, send: send, assist: assist)
                 } else {
                     // New task's size while it listens; back to rest size once the bubble takes the room.
                     DockOrb(draft: key, size: phase == .recording || phase == .transcribing ? 120 : 76, tap: tapped)
@@ -149,7 +158,7 @@ struct ReplyDock: View {
         }
         .sheet(isPresented: $editing) {
             TextSheet(title: sheetTitle, text: Binding(get: { store.drafts[key] ?? "" }, set: { store.drafts[key] = $0 }),
-                      send: { editing = false; send() }, sendable: dictation == .idle)
+                      send: { editing = false; send() }, sendable: dictation == .idle, assist: assist)
         }
         .sheet(isPresented: $picking) { thisTask }
         // Leaving mid-recording sends what was said into this session's draft, the desktop's rule.
