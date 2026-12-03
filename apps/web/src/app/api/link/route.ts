@@ -3,11 +3,9 @@ import { isTaken } from "@/lib/auth";
 import {
   LINK_LIFE_SECS,
   POLL_SECS,
-  SERVER_LINK_LIVE,
   hashSecret,
   newSecret,
   newUserCode,
-  serverForToken,
   showCode,
 } from "@/lib/link";
 
@@ -23,11 +21,13 @@ export async function POST(req: Request) {
   const name = typeof body?.name === "string" ? body.name.trim().slice(0, 80) : "";
   if (!name) return Response.json({ error: "invalid_request", error_description: "A server needs a name." }, { status: 400 });
   const token = typeof body?.token === "string" ? body.token : null;
-  const current = token ? await serverForToken(token) : null;
+  // Lapsed or not: a server that hasn't heard its link lapsed re-keys its
+  // own row rather than leaving it behind.
+  const current = token
+    ? ((await pool.query<{ id: string }>(`select id from server where "tokenHash" = $1`, [hashSecret(token)])).rows[0] ?? null)
+    : null;
 
   await pool.query(`delete from server_link where "expiresAt" < now() - interval '1 hour'`);
-  // Lapsed links go too, so the Servers page never lists one as linked.
-  await pool.query(`delete from server s where not (${SERVER_LINK_LIVE})`);
   const { rows } = await pool.query<{ n: number }>(
     `select count(*)::int as n from server_link where "expiresAt" > now()`,
   );

@@ -9,9 +9,10 @@ import { loadOrg } from "@/lib/session";
 export const metadata: Metadata = { title: "Servers - Dray" };
 
 /// The org's linked servers, renamed and unlinked here by owners and admins.
+/// A lapsed link is hidden, not deleted: its row stays until that server
+/// checks in and is told why (`dropLapsedServer`).
 export default async function ServersPage({ params }: { params: Promise<{ slug: string }> }) {
   const { org, canManage } = await loadOrg((await params).slug);
-  await pool.query(`delete from server s where s."organizationId" = $1 and not (${SERVER_LINK_LIVE})`, [org.id]);
   const { rows } = await pool.query<{
     id: string;
     name: string;
@@ -20,7 +21,7 @@ export default async function ServersPage({ params }: { params: Promise<{ slug: 
   }>(
     `select s.id, s.name, s."linkedAt", u.name as "linkedBy"
        from server s left join "user" u on u.id = s."linkedBy"
-      where s."organizationId" = $1
+      where s."organizationId" = $1 and ${SERVER_LINK_LIVE}
       order by s."linkedAt" desc`,
     [org.id],
   );
