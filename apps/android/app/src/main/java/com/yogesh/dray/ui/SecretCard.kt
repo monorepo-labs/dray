@@ -469,48 +469,42 @@ private fun GroupRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (field.declined) Text(
-                "Undo",
-                Modifier.height(32.dp).clip(RoundedCornerShape(Dray.Radius.sm)).clickable(enabled = !busy) { set { it.copy(declined = false) } }
-                    .padding(horizontal = 10.dp).wrapLine(),
-                style = Dray.Font.footnote.copy(color = Dray.secondary),
-            )
-            // The pasted text goes with the field it was typed in.
-            else CloseTarget("Decline ${ask.name}", enabled = !busy, size = 32.dp) { set { it.copy(declined = true, value = "") } }
+            if (field.declined) RowLink("Undo", enabled = !busy) { set { it.copy(declined = false) } }
+            else {
+                // On the name's line, as iOS has it, so the field keeps its whole width.
+                if (ask.closest != null) RowLink(if (field.pasting) "Use saved" else "Paste a new one", enabled = !busy) {
+                    set { it.copy(pasting = !it.pasting) }
+                }
+                // The pasted text goes with the field it was typed in.
+                CloseTarget("Decline ${ask.name}", enabled = !busy, size = 32.dp) { set { it.copy(declined = true, value = "") } }
+            }
         }
         if (!field.declined) Row(Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f)) {
-                if (field.pasting) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (ask.closest != null) Box(
-                        Modifier.pullStart(8.dp).size(CONTROL).clip(CircleShape).clickable(enabled = !busy) { set { it.copy(pasting = false) } }
-                            .semantics { contentDescription = "Use saved" },
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, Modifier.size(20.dp), tint = Dray.secondary) }
-                    Box(
-                        Modifier.weight(1f).height(CONTROL).clip(controlShape).background(fieldFill).padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (field.value.isEmpty()) Text("Paste the value", style = Dray.Font.subhead.copy(color = Dray.tertiary), maxLines = 1)
-                        BasicTextField(
-                            field.value, { v -> set { it.copy(value = v) } },
-                            Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = ask.name },
-                            enabled = !busy,
-                            singleLine = true,
-                            textStyle = Dray.Font.subhead.copy(fontFamily = FontFamily.Monospace),
-                            cursorBrush = SolidColor(Dray.text),
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
-                                keyboardType = KeyboardType.Password, imeAction = ImeAction.Send,
-                            ),
-                            keyboardActions = KeyboardActions(onSend = { send() }),
-                        )
-                    }
-                } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (field.pasting) Box(
+                    Modifier.fillMaxWidth().height(CONTROL).clip(controlShape).background(fieldFill).padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (field.value.isEmpty()) Text("Paste the value", style = Dray.Font.subhead.copy(color = Dray.tertiary), maxLines = 1)
+                    BasicTextField(
+                        field.value, { v -> set { it.copy(value = v) } },
+                        Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = ask.name },
+                        enabled = !busy,
+                        singleLine = true,
+                        textStyle = Dray.Font.subhead.copy(fontFamily = FontFamily.Monospace),
+                        cursorBrush = SolidColor(Dray.text),
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Password, imeAction = ImeAction.Send,
+                        ),
+                        keyboardActions = KeyboardActions(onSend = { send() }),
+                    )
+                } else {
                     val many = ask.savedNames.size > 1
                     // Shaped like the field it stands in for: what this row sends.
                     Row(
-                        Modifier.weight(1f).height(CONTROL).clip(controlShape).background(fieldFill)
+                        Modifier.fillMaxWidth().height(CONTROL).clip(controlShape).background(fieldFill)
                             .clickable(enabled = !busy && many, onClick = pick).padding(horizontal = 12.dp)
                             .semantics { contentDescription = if (many) "Use saved ${field.pick}, or pick another" else "Use saved ${field.pick}" },
                         verticalAlignment = Alignment.CenterVertically,
@@ -526,16 +520,9 @@ private fun GroupRow(
                         )
                         if (many) Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp), tint = Dray.secondary)
                     }
-                    Text(
-                        "Paste new",
-                        Modifier.height(CONTROL).clip(controlShape).clickable(enabled = !busy) { set { it.copy(pasting = true) } }
-                            .padding(horizontal = 8.dp).wrapLine(),
-                        style = Dray.Font.subhead.copy(color = Dray.secondary),
-                        maxLines = 1,
-                    )
                 }
             }
-            // Use saved keeps nothing new, so it has no lock; its field takes that room, which a phone needs for the name.
+            // Use saved keeps nothing new, so it has no lock and its field takes that room.
             if (field.pasting) IconToggle(field.keep || field.auto, "Save to Vault", enabled = !busy && !field.auto, { set { it.copy(keep = !it.keep) } }) { tint ->
                 Icon(Icons.Filled.Lock, null, Modifier.size(18.dp), tint = tint)
             }
@@ -544,6 +531,18 @@ private fun GroupRow(
             }
         }
     }
+}
+
+/** A row's quiet text button on the name's line: Undo, or the switch between pasting and a saved one. */
+@Composable
+private fun RowLink(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Text(
+        label,
+        Modifier.height(32.dp).clip(RoundedCornerShape(Dray.Radius.sm)).clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp).wrapLine(),
+        style = Dray.Font.footnote.copy(color = Dray.secondary),
+        maxLines = 1,
+    )
 }
 
 /** On, the add green on its own wash; off, an outlined square. Settings › Vault's toggle on the desktop. */
