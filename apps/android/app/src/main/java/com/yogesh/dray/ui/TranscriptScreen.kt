@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -53,7 +54,9 @@ import com.yogesh.dray.model.TurnPrompt
 import com.yogesh.dray.model.buildTurns
 import com.yogesh.dray.model.plural
 import com.yogesh.dray.wire.ImageRef
+import com.yogesh.dray.store.cancelQueued
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** One task's transcript, live, with the reply dock at its foot. */
 @Composable
@@ -71,6 +74,9 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
     var runs by remember { mutableStateOf<String?>(null) }
     var showingRuns by remember { mutableStateOf(false) }
     var subagent by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    // One take-back at a time: a second tap before the reply would take the next one back too.
+    var cancelling by remember(key) { mutableStateOf(false) }
 
     LaunchedEffect(key) { store.open(key) }
 
@@ -139,7 +145,14 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
                         if (transcript != null) store.transcriptErrors[key]?.let { err ->
                             item("refresh-error") { MaxWidth { RefreshError(err) { store.retryLoad(key) } } }
                         }
-                        queued.reversed().forEach { q -> item("queued-${q.id}") { MaxWidth { UserBubble(TurnPrompt(q.text, null, emptyList()), queued = true) } } }
+                        queued.reversed().forEach { q ->
+                            val cancel = if (q != queued.last() || cancelling) null else ({
+                                cancelling = true
+                                scope.launch { store.cancelQueued(key); cancelling = false }
+                                Unit
+                            })
+                            item("queued-${q.id}") { MaxWidth { UserBubble(TurnPrompt(q.text, null, emptyList()), queued = true, cancel = cancel) } }
+                        }
                         turns.reversed().forEach { t -> item(t.id) { MaxWidth { TurnView(t) } } }
                         if (!store.checking(key)) placeholder(key, transcript == null, turns.isEmpty() && !busy && queued.isEmpty())
                         if (transcript?.olderBefore != null) item("older") { MaxWidth { Older(key) } }

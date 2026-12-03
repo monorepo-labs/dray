@@ -58,7 +58,13 @@ reads and drives it over the same WebSocket the desktop and iOS use
 - **Reply dock**: a message field (text first, as Android chat is, with
   Dray's own dictation on the mic), the session's model and effort under it
   opening **This task** (model, effort, fast mode, stance, each locked mid-turn
-  per `Picks.lockedMidTurn`), and Stop while a turn runs.
+  per `Picks.lockedMidTurn`), and Stop while a turn runs. The field's `/`
+  lists the agent's commands (`list_slash_commands`) and `@` searches the
+  project's files (`search_files`), `slash.ts` and `mention.ts` restated in
+  `model/Composer.kt`; no `@` files in a bot's chat. The newest queued bubble
+  has Cancel (`cancel_queued`), its text back in the draft. A session waiting
+  out a usage limit shows when it continues, with Cancel and the way back on
+  (`continueAt`, `set_auto_continue`), the desktop's `AutoContinueNotice`.
 - **Permission and question cards**, answered in place, in the transcript and
   under the row in the list.
 - **Servers** in Settings: state, on/off, Fix, remove, add.
