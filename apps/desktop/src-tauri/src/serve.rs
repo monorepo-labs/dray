@@ -184,7 +184,7 @@ pub async fn run(port: u16) -> Result<()> {
     // The heartbeat is the only reader.
     let beat_home = home.clone();
     tokio::spawn(async move {
-        if let Some(sandbox) = crate::cloud_machine::boat_id().await {
+        if let Some(sandbox) = crate::cloud_machine::machine_id().await {
             crate::cloud_machine::heartbeat(beat_home, sandbox).await;
         }
     });

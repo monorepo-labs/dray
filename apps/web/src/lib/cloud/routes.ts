@@ -1,6 +1,7 @@
 import { after } from "next/server";
 import { boatProvider } from "./boat.ts";
 import { cloudRoute, PLAN } from "./cloud.ts";
+import { instaboxProvider } from "./instabox.ts";
 import type { Provider } from "./provider.ts";
 
 export { deleteMachine, githubToken, heartbeat, machines, resumeMachine, startMachine, stopMachine } from "./cloud.ts";
@@ -15,6 +16,14 @@ function providerFromEnv(): Provider | null {
         apiKey: process.env.BOAT_API_KEY,
         apiUrl: process.env.BOAT_API_URL,
         org: process.env.BOAT_ORG,
+        plan: PLAN,
+        background: after,
+      });
+    case "instabox":
+      if (!process.env.INSTABOX_API_KEY) return null;
+      return instaboxProvider({
+        apiKey: process.env.INSTABOX_API_KEY,
+        apiUrl: process.env.INSTABOX_API_URL,
         plan: PLAN,
         background: after,
       });

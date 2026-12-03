@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+import { PLAN } from "../src/lib/cloud/cloud.ts";
+import { instaboxProvider } from "../src/lib/cloud/instabox.ts";
+import { openInstabox } from "./fake-instabox.mjs";
+
+/// What is Instabox's alone; the shared contract runs in cloud-provider.test.mjs.
+
+const FILES = [
+  { path: ".dray/serve-token", content: "t" },
+  { path: ".dray/cloud.json", content: '{"url":"https://x/api/cloud"}' },
+];
+
+describe("instabox", () => {
+  let h;
+  before(async () => (h = await openInstabox({ instaboxProvider, plan: PLAN })));
+  after(() => h?.close());
+  const callsTo = (method, path) => h.box.calls.filter((c) => c.method === method && c.path === path);
+
+  let made;
+  test("a create starts from the saved image by name, then writes its files and publishes the port", async () => {
+    made = await h.provider.create(FILES);
+    const [create] = callsTo("POST", "/v1/machines");
+    const image = [...h.box.snapshots.values()].find((s) => s.name === PLAN.image);
+    assert.deepEqual(create.body, {
+      snapshotId: image.id,
+      metadata: { dray: "cloud" },
+      failFast: true,
+      autoSuspendAfterSeconds: 900,
+    });
+    assert.equal(made.url, null, "no url before the port is published");
+    await h.settle();
+    const box = h.box.machines.get(made.id);
+    assert.deepEqual(Object.fromEntries(box.files), Object.fromEntries(FILES.map((f) => [f.path, f.content])));
+    assert.deepEqual(callsTo("POST", `/v1/machines/${made.id}/ports`).map((c) => c.body), [
+      { port: 7317, access: "public", name: "dray-serve" },
+    ]);
+    assert.equal((await h.provider.get(made.id)).url, `wss://7317-${box.name}.instabox.test`);
+  });
+
+  test("every change carries a fresh Idempotency-Key, and a delete names the sandbox", async () => {
+    const changes = h.box.calls.filter((c) => c.method !== "GET" && !c.path.endsWith("/exec") && !c.path.endsWith("/ports"));
+    const keys = changes.map((c) => c.headers["idempotency-key"]);
+    assert.ok(keys.every(Boolean));
+    assert.equal(new Set(keys).size, keys.length);
+  });
+
+  test("get never asks about a name or another shape, nor answers a sandbox made for anything else", async () => {
+    const before = h.box.calls.length;
+    assert.equal(await h.provider.get(h.box.machines.get(made.id).name), null);
+    assert.equal(h.box.calls.length, before);
+    const other = await h.provider.create([]);
+    await h.settle();
+    h.box.machines.get(other.id).metadata = { mine: "yes" };
+    assert.equal(await h.provider.get(other.id), null);
+    assert.ok(!(await h.provider.list()).some((m) => m.id === other.id));
+    h.box.machines.delete(other.id);
+  });
+
+  test("keepAwake renews one lease for the idle period", async () => {
+    const m = await h.provider.get(made.id);
+    await h.provider.keepAwake(m);
+    await h.provider.keepAwake(m);
+    assert.deepEqual(callsTo("PUT", `/v1/machines/${made.id}/activity-leases/dray-busy`).map((c) => c.body), [
+      { ttlSeconds: 900 },
+      { ttlSeconds: 900 },
+    ]);
+    assert.equal(h.box.machines.get(made.id).leases.size, 1);
+  });
+
+  test("a fork takes fresh metadata, so neither the tag nor the source's url, and gets its own port", async () => {
+    const tagged = await h.provider.create(FILES, "nonce-9");
+    await h.settle();
+    const fork = await h.provider.fork(tagged);
+    assert.deepEqual(callsTo("POST", `/v1/machines/${tagged.id}/fork`)[0].body, { metadata: { dray: "cloud" } });
+    await h.settle();
+    const forked = h.box.machines.get(fork.id);
+    assert.equal(forked.metadata["dray-tag"], undefined);
+    assert.equal((await h.provider.get(fork.id)).url, `wss://7317-${forked.name}.instabox.test`);
+    assert.deepEqual(callsTo("POST", `/v1/machines/${fork.id}/exec`), [], "the files ride the copied disk");
+    await h.provider.delete(fork);
+    await h.provider.delete(tagged);
+    const [del] = callsTo("DELETE", `/v1/machines/${tagged.id}`);
+    assert.equal(del.headers["x-confirm-delete"], tagged.id);
+  });
+
+  test("pause suspends, a second pause asks nothing, resume starts", async () => {
+    const paused = await h.provider.pause(await h.provider.get(made.id));
+    assert.equal(paused.state, "stopping");
+    await h.provider.pause(paused);
+    assert.equal(callsTo("POST", `/v1/machines/${made.id}/suspend`).length, 1);
+    h.box.machines.get(made.id).state = "suspended";
+    const resumed = await h.provider.resume(await h.provider.get(made.id));
+    assert.equal(resumed.state, "starting");
+    assert.equal(h.box.machines.get(made.id).state, "resuming");
+  });
+
+  test("usage reads the org's bill for the one sandbox, over the window asked", async () => {
+    h.box.machines.get(made.id).runningSeconds = 300;
+    const u = await h.provider.usage(await h.provider.get(made.id), { since: "2026-11-01T00:00:00Z", until: "2026-12-01T00:00:00Z" });
+    assert.equal(u.seconds, 300);
+    assert.equal(u.costUsd, 300 / 100_000);
+    const [call] = callsTo("GET", "/v1/usage/machines");
+    assert.equal(new URLSearchParams(call.query).get("from"), "2026-11-01T00:00:00Z");
+    assert.equal(new URLSearchParams(call.query).get("q"), made.id);
+  });
+
+  test("a refused call is a ProviderError carrying Instabox's code", async () => {
+    const m = await h.provider.get(made.id);
+    await assert.rejects(h.provider.snapshot(m, "sn_taken"), { status: 400, code: "bad_request" });
+    h.box.dropNext();
+    await assert.rejects(h.provider.list(), { status: 502, code: "instabox_unreachable" });
+  });
+});
+
+describe("instabox on a free plan", () => {
+  let h;
+  before(async () => (h = await openInstabox({ instaboxProvider, plan: { ...PLAN, image: "agent-browser" }, freePlan: true })));
+  after(() => h?.close());
+
+  test("a refused idle pause is dropped, and a name no snapshot holds is a template", async () => {
+    // The harness saved a snapshot under the plan's image; take it away.
+    h.box.snapshots.clear();
+    const m = await h.provider.create(FILES);
+    const creates = h.box.calls.filter((c) => c.method === "POST" && c.path === "/v1/machines");
+    assert.deepEqual(creates.map((c) => c.status), [403, 202]);
+    assert.deepEqual(creates[1].body, { templateId: "agent-browser", metadata: { dray: "cloud" }, failFast: true });
+    assert.equal(h.box.machines.size, 1);
+    await h.settle();
+    assert.equal(h.box.machines.get(m.id).files.size, 2);
+  });
+});
