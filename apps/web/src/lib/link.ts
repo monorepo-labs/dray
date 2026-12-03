@@ -71,22 +71,61 @@ export type AppUser = {
   providers: string[];
 };
 
-/// The account an app credential belongs to. Takes the caller's client
-/// where it reads inside a transaction that made the row.
+/// How long an app credential is good for, counted from sign-in. Never
+/// renewed on use, or a leaked one would live as long as it kept being used.
+export const APP_TOKEN_LIFE_DAYS = 90;
+
+/// SQL that holds for an `app_session` row `a` still inside its life.
+export const APP_TOKEN_LIVE = `a."createdAt" > now() - make_interval(days => ${APP_TOKEN_LIFE_DAYS})`;
+
+/// The apps that sign in, as `/api/app/authorize` takes them.
+export const APP_KINDS = ["desktop", "ios", "android", "cli"] as const;
+export type AppKind = (typeof APP_KINDS)[number];
+
+/// The caller's address and rough place, as Vercel's edge reports them.
+/// Both null in local dev, where no edge sits in front.
+export function seenFrom(req: Request): { ip: string | null; location: string | null } {
+  const h = req.headers;
+  const ip = h.get("x-forwarded-for")?.split(",")[0]?.trim() || null;
+  let city = h.get("x-vercel-ip-city");
+  try {
+    city = city && decodeURIComponent(city);
+  } catch {}
+  const place = [city, h.get("x-vercel-ip-country")].filter(Boolean).join(", ");
+  return { ip, location: place || null };
+}
+
+/// The account an app credential belongs to, while it is inside its life.
+/// Takes the caller's client where it reads inside a transaction that made
+/// the row. Given the request, marks the credential used, at most once an
+/// hour so a once-a-minute check costs one write an hour.
 export async function userForAppToken(
   token: string,
   db: { query: typeof pool.query } = pool,
+  seen?: Request,
 ): Promise<AppUser | null> {
-  const { rows } = await db.query<AppUser>(
+  const { rows } = await db.query<AppUser & { sessionId: string; stale: boolean }>(
     `select u.id, u.name, u.email, u.username, u."githubLogin", u.image,
             array(select l."providerId" from "account" l
                    where l."userId" = u.id and l."providerId" in ('github', 'google')
-                   order by l."createdAt") as providers
+                   order by l."createdAt") as providers,
+            a.id as "sessionId",
+            (a."lastUsedAt" is null or a."lastUsedAt" < now() - interval '1 hour') as stale
        from app_session a join "user" u on u.id = a."userId"
-      where a."tokenHash" = $1`,
+      where a."tokenHash" = $1 and ${APP_TOKEN_LIVE}`,
     [hashSecret(token)],
   );
-  return rows[0] ?? null;
+  if (!rows[0]) return null;
+  const { sessionId, stale, ...user } = rows[0];
+  if (seen && stale) {
+    const { ip, location } = seenFrom(seen);
+    await db.query(
+      `update app_session set "lastUsedAt" = now(), ip = coalesce($2, ip), location = coalesce($3, location)
+        where id = $1`,
+      [sessionId, ip, location],
+    );
+  }
+  return user;
 }
 
 /// What a server is told about where it is linked.

@@ -337,6 +337,7 @@ pub async fn start(sink: Sink, method: SignInMethod) -> Result<SignInStarted, St
         .append_pair("challenge", &challenge)
         .append_pair("redirect", &format!("http://127.0.0.1:{port}/auth/callback"))
         .append_pair("name", &dray_proto::machine_name())
+        .append_pair("app", "desktop")
         .finish();
     let url = format!("{site}/api/app/authorize?{query}");
     let generation = {

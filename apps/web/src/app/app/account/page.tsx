@@ -3,10 +3,15 @@ import { redirect } from "next/navigation";
 
 import { AccountForm } from "@/components/account/AccountForm";
 import { AppShell } from "@/components/account/AppShell";
+import { type Device, DeviceList } from "@/components/account/DeviceList";
 import { TITLE } from "@/components/account/styles";
+import { pool } from "@/lib/db";
+import { APP_TOKEN_LIVE, type AppKind } from "@/lib/link";
 import { listOrgs, requireSession } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Account - Dray" };
+
+const APP_NAMES: Record<AppKind, string> = { desktop: "Desktop", ios: "iOS", android: "Android", cli: "CLI" };
 
 /// The reader's own settings, apart from any org's.
 export default async function AccountPage() {
@@ -20,6 +25,49 @@ export default async function AccountPage() {
     <AppShell org={org} orgs={orgs} user={user}>
       <h1 className={TITLE}>Account</h1>
       <AccountForm user={{ name: user.name, email: user.email, username: user.username ?? "" }} />
+      <DeviceList devices={await devices(user.id)} />
     </AppShell>
   );
+}
+
+/// The apps signed in to the account, most recently used first. Credentials
+/// past their life are refused anyway, so they are dropped here rather than
+/// listed.
+async function devices(userId: string): Promise<Device[]> {
+  await pool.query(`delete from app_session a where a."userId" = $1 and not (${APP_TOKEN_LIVE})`, [userId]);
+  const { rows } = await pool.query<{
+    id: string;
+    name: string;
+    app: AppKind;
+    createdAt: Date;
+    lastUsedAt: Date | null;
+    ip: string | null;
+    location: string | null;
+  }>(
+    `select id, name, app, "createdAt", "lastUsedAt", ip, location from app_session
+      where "userId" = $1 order by coalesce("lastUsedAt", "createdAt") desc`,
+    [userId],
+  );
+  const now = Date.now();
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    app: APP_NAMES[r.app] ?? r.app,
+    signedIn: day(r.createdAt),
+    lastUsed: r.lastUsedAt ? ago(r.lastUsedAt, now) : "—",
+    location: r.location ?? r.ip ?? "—",
+  }));
+}
+
+function day(at: Date): string {
+  return at.toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" });
+}
+
+/// Last used is only moved once an hour, so nothing finer than that is claimed.
+function ago(at: Date, now: number): string {
+  const hours = Math.floor((now - at.getTime()) / 3_600_000);
+  if (hours < 1) return "This hour";
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return days < 7 ? `${days}d ago` : day(at);
 }
