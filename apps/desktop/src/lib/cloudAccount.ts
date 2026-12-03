@@ -225,7 +225,7 @@ export function withDetected(
     } else {
       if (app.build) detected.add(`${app.path}:build`);
       if (app.test) detected.add(`${app.path}:test`);
-      apps.push({ name: app.name, path: app.path, enabled: true, build: app.build ?? "", test: app.test ?? "" });
+      apps.push({ name: app.name, path: app.path, enabled: !!(app.build || app.test), build: app.build ?? "", test: app.test ?? "" });
     }
   }
   return {

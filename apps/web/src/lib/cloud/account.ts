@@ -251,16 +251,19 @@ export async function saveProject(userId: string, orgId: string, rawSlug: string
   return project(userId, orgId, slug);
 }
 
+/// An app as a step names it: `@dray/web` reads as `web`.
+const short = (name: string) => name.split("/").pop() || name;
+
 /// The steps a build of `p` will take, all waiting: a machine, the clone,
 /// install, each app switched on with a build, the tests, and the snapshot.
 export function plannedSteps(slug: string, p: Pick<ProjectRow, "branch" | "install" | "apps">): Step[] {
   const on = p.apps.filter((a) => a.enabled);
-  const tested = on.filter((a) => a.test).map((a) => a.name);
+  const tested = on.filter((a) => a.test).map((a) => short(a.name));
   return [
     { name: "Machine", detail: null, state: "waiting", ms: null },
     { name: "Clone", detail: `${slug} @ ${p.branch || "main"}`, state: "waiting", ms: null },
     ...(p.install ? [{ name: "Install", detail: p.install, state: "waiting" as const, ms: null }] : []),
-    ...on.filter((a) => a.build).map((a) => ({ name: `Build ${a.name}`, detail: a.build, state: "waiting" as const, ms: null })),
+    ...on.filter((a) => a.build).map((a) => ({ name: `Build ${short(a.name)}`, detail: a.build, state: "waiting" as const, ms: null })),
     ...(tested.length ? [{ name: "Test", detail: tested.join(" · "), state: "waiting" as const, ms: null }] : []),
     { name: "Snapshot", detail: null, state: "waiting", ms: null },
   ];
