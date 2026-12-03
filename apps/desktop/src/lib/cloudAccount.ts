@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
 import { githubSlug } from "@/lib/cloud";
@@ -296,16 +296,13 @@ let started = false;
 /// Reads the account on the first subscriber that wants it, so a launch that
 /// never looks at Cloud never asks the site.
 export function useCloudAccount(wanted = true): State {
-  return useSyncExternalStore(
-    (listener) => {
-      if (wanted && !started) {
-        started = true;
-        void refreshCloudAccount();
-      }
-      return changed.subscribe(listener);
-    },
-    () => state,
-  );
+  useEffect(() => {
+    if (wanted && !started) {
+      started = true;
+      void refreshCloudAccount();
+    }
+  }, [wanted]);
+  return useSyncExternalStore(changed.subscribe, () => state);
 }
 
 /// A project Settings › Cloud should open on, set by the composer's Set up.

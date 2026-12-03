@@ -131,13 +131,14 @@ mockIPC(async (cmd, args) => {
   if (path.endsWith("/build")) {
     if (method === "DELETE") Object.assign(config, { status: "not_set_up", build: null });
     else Object.assign(config, { status: "building", build: { ...build(false), startedAt: new Date().toISOString() } });
-    return config;
+    return structuredClone(config);
   }
   if (method === "PUT") {
     const body = call.args.body as { apps: CloudProjectConfig["apps"]; env: { name: string }[]; runtime: string; install: string };
     Object.assign(config, { apps: body.apps, env: body.env.map((e) => e.name), runtime: body.runtime, install: body.install });
   }
-  return config;
+  // A copy, as the site's JSON always is: the same object back reads to React as nothing changed.
+  return structuredClone(config);
 });
 
 if (view === "setup" || view === "building" || view === "failed") openCloudProject("pennant-hq/pennant");
