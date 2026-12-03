@@ -116,7 +116,9 @@ reads and drives it over the same WebSocket the desktop and iOS use
   system share sheet with the title and link; neither page opens a browser.
 - **Secrets** (#1604, the desktop's [secrets.md](../desktop/docs/secrets.md)):
   `dray secret request`'s card (`SecretCard.kt`) in the chat, a bot's chat and
-  under the row, answered through `answer_secret_request`; its closed lines in
+  under the row, answered through `answer_secret_request`; several names asked
+  together as one card (`SecretGroupCard`, answered through
+  `answer_secret_requests`); its closed lines in
   both chats; Settings › Vault (`SecretsSettings.kt`), one machine at a time.
   A value lives in plain `remember`, never saved state, and is cleared once sent.
 - **A bot's Library** (#1747, the desktop's #1741): a section of its Tasks
