@@ -737,6 +737,29 @@ final class Store {
         await loadPreviews(server)
     }
 
+    /// Set once the strip under merge cards should stop asking: turned on once, or dismissed.
+    static let autoMergeHintKey = "dray.autoMergeHintHidden"
+
+    /// Lets a bot merge pull requests itself, or takes that back: a permission its server writes into its agent's settings.
+    func setAutoMerge(_ server: UUID, _ bot: Bot, _ on: Bool) async throws {
+        _ = try await call(server, "set_bot_auto_merge", ["id": .string(bot.id), "on": .bool(on)], as: JSON.self)
+        // Turned on once, the strip under merge cards has said its piece.
+        if on { UserDefaults.standard.set(true, forKey: Self.autoMergeHintKey) }
+        await loadBots(server)
+    }
+
+    /// `delete_bot`, which settles the bot's open chat itself.
+    func deleteBot(_ server: UUID, _ bot: Bot) async -> Bool {
+        do {
+            _ = try await call(server, "delete_bot", ["id": .string(bot.id)], as: JSON.self)
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+        await loadBots(server)
+        return true
+    }
+
     /// The bot whose chat this session is: one running in its folder.
     func bot(_ key: SessionKey) -> Bot? {
         guard let cwd = items[key]?.cwd else { return nil }

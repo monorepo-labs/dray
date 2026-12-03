@@ -715,7 +715,7 @@ private func drawn(_ text: String) -> String {
     text.unicodeScalars.last == "\r" ? String(text.dropLast()) : text
 }
 
-private struct DiffLine: View {
+struct DiffLine: View {
     let row: DiffRow
     let digits: Int
     var colored: AttributedString?
