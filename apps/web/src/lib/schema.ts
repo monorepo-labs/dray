@@ -322,6 +322,37 @@ export const drayTables = {
         perHourCents: { type: "number", required: true },
       },
     },
+    // Every reveal, save and remove of a project's env vars: who, when, which
+    // project and which names, never a value (Yogesh, review finding 12: any
+    // member may edit, so it is logged). Outlives the project and the user,
+    // whose email at the time is kept beside the id.
+    cloudEnvAudit: {
+      modelName: "cloud_env_audit",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "cascade" },
+        },
+        projectId: {
+          type: "string",
+          required: false,
+          references: { model: "cloud_project", field: "id", onDelete: "set null" },
+        },
+        slug: { type: "string", required: true },
+        userId: {
+          type: "string",
+          required: false,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        actor: { type: "string", required: true },
+        // `reveal`, `set` or `remove`.
+        action: { type: "string", required: true },
+        names: { type: "json", required: true },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+    },
     // One build of a project's base.
     cloudBaseBuild: {
       modelName: "cloud_base_build",

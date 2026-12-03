@@ -1,5 +1,5 @@
 -- Dray Cloud's base tables (#1810): what `pnpm db:migrate` runs for the Cloud
--- account tables, `machine_run` and `server.os`/`taskCount` in
+-- account tables, the env audit, `machine_run` and `server.os`/`taskCount` in
 -- src/lib/schema.ts, made with `auth generate` against a database at main's
 -- schema. Kept to review; db:migrate stays the way to apply it.
 
@@ -44,6 +44,10 @@ create unique index "cloud_usage_day_organizationId_day_uidx" on "cloud_usage_da
 create unique index "org_github_account_organizationId_githubAccountId_uidx" on "org_github_account" ("organizationId", "githubAccountId");
 
 create unique index "cloud_project_organizationId_slug_uidx" on "cloud_project" ("organizationId", "slug");
+
+create table "cloud_env_audit" ("id" text not null primary key, "organizationId" text not null references "organization" ("id") on delete cascade, "projectId" text references "cloud_project" ("id") on delete set null, "slug" text not null, "userId" text references "user" ("id") on delete set null, "actor" text not null, "action" text not null, "names" jsonb not null, "createdAt" timestamptz default CURRENT_TIMESTAMP not null);
+
+create index "cloud_env_audit_organizationId_idx" on "cloud_env_audit" ("organizationId");
 
 -- By hand, after db:migrate, on a database migrated from 046cfa45 (Postgres-dev),
 -- where `org_github_account` kept the app's install per org. db:migrate adds

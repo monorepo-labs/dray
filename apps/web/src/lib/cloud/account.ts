@@ -201,7 +201,25 @@ export async function revealEnv(userId: string, orgId: string, rawSlug: string):
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
   const p = await projectRow(orgId, slug);
-  return { env: p?.env ? JSON.parse(open(p.env, bound(orgId, slug))) : {} };
+  const env: Record<string, string> = p?.env ? JSON.parse(open(p.env, bound(orgId, slug))) : {};
+  // Logged before any value leaves: a reveal the log can't hold doesn't happen.
+  if (p && Object.keys(env).length) await audit(pool, { userId, orgId, projectId: p.id, slug, action: "reveal", names: Object.keys(env) });
+  return { env };
+}
+
+type Db = { query: typeof pool.query };
+
+/// One line of `cloud_env_audit`: names only, never a value.
+async function audit(
+  db: Db,
+  a: { userId: string; orgId: string; projectId: string | null; slug: string; action: "reveal" | "set" | "remove"; names: string[] },
+) {
+  if (!a.names.length) return;
+  await db.query(
+    `insert into cloud_env_audit (id, "organizationId", "projectId", slug, "userId", actor, action, names, "createdAt")
+     select $1, $2, $3, $4, $5, coalesce(u.email, $5), $6, $7, now() from (select 1) one left join "user" u on u.id = $5`,
+    [crypto.randomUUID(), a.orgId, a.projectId, a.slug, a.userId, a.action, JSON.stringify([...a.names].sort())],
+  );
 }
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
@@ -249,14 +267,31 @@ export async function saveProject(userId: string, orgId: string, rawSlug: string
     sealed,
     JSON.stringify(names),
   ];
-  await pool.query(
-    `insert into cloud_project (id, "organizationId", slug, branch, status, runtime, install, workspace, apps, env, "envNames", "createdBy", "createdAt", "updatedAt")
-     values ($1, $2, $3, $4, 'not_set_up', $5, $6, $7, $8, $9, $10, $11, now(), now())
-     on conflict ("organizationId", slug) do update set
-       branch = excluded.branch, runtime = excluded.runtime, install = excluded.install, workspace = excluded.workspace,
-       apps = excluded.apps, env = excluded.env, "envNames" = excluded."envNames", "updatedAt" = now()`,
-    [crypto.randomUUID(), orgId, slug, ...fields, userId],
-  );
+  // A name given a value was set; a saved name left out was removed.
+  const set = edits.filter((e) => typeof e?.value === "string").map((e) => text(e.name, 128));
+  const removed = Object.keys(before).filter((name) => !(name in env));
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    const { rows } = await client.query<{ id: string }>(
+      `insert into cloud_project (id, "organizationId", slug, branch, status, runtime, install, workspace, apps, env, "envNames", "createdBy", "createdAt", "updatedAt")
+       values ($1, $2, $3, $4, 'not_set_up', $5, $6, $7, $8, $9, $10, $11, now(), now())
+       on conflict ("organizationId", slug) do update set
+         branch = excluded.branch, runtime = excluded.runtime, install = excluded.install, workspace = excluded.workspace,
+         apps = excluded.apps, env = excluded.env, "envNames" = excluded."envNames", "updatedAt" = now()
+       returning id`,
+      [crypto.randomUUID(), orgId, slug, ...fields, userId],
+    );
+    const projectId = rows[0].id;
+    await audit(client, { userId, orgId, projectId, slug, action: "set", names: [...new Set(set)] });
+    await audit(client, { userId, orgId, projectId, slug, action: "remove", names: removed });
+    await client.query("commit");
+  } catch (e) {
+    await client.query("rollback").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
   return project(userId, orgId, slug);
 }
 

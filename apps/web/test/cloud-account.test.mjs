@@ -163,6 +163,25 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     const bad = await call("PUT", PROJECT, { body: { ...body, env: [{ name: "not a name", value: "x" }] } });
     assert.equal(bad.status, 400);
 
+    // Every set, remove and reveal is logged with who and which names, in
+    // order, and no value ever reaches the log.
+    const log = await db.query(
+      `select action, names, "userId", actor, slug from cloud_env_audit where "organizationId" = $1 order by "createdAt", action`,
+      [ORG],
+    );
+    assert.deepEqual(
+      log.rows.map((r) => [r.action, r.names]),
+      [
+        ["set", ["DATABASE_URL", "POSTHOG_KEY"]],
+        ["remove", ["POSTHOG_KEY"]],
+        ["set", ["NEW"]],
+        ["reveal", ["DATABASE_URL", "NEW"]],
+      ],
+    );
+    assert.ok(log.rows.every((r) => r.userId === USER && r.actor === `${USER}@example.com` && r.slug === "pennant-hq/pennant"));
+    const raw = JSON.stringify(log.rows);
+    assert.ok(!raw.includes("secret-db") && !raw.includes("phc_secret") && !raw.includes('"n"'));
+
     const list = await call("GET", "/api/app/cloud");
     assert.deepEqual(list.json.orgs[0].projects.map((p) => [p.slug, p.status, p.apps]), [["pennant-hq/pennant", "not_set_up", 1]]);
   });
