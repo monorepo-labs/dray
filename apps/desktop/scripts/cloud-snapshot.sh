@@ -111,8 +111,10 @@ step "Stopping the server and clearing what is this sandbox's own"
 systemctl --user stop dray
 # The control plane writes serve-token and cloud.json into every create; the
 # rest is this build sandbox's, and every task's machine would start with it.
+# A gh login made here would ride every machine; GitHub reaches a machine
+# through its own token alone (#1792).
 rm -rf "$HOME/.dray/sessions" "$HOME/.dray/serve-token" "$HOME/.dray/cloud.json" \
-  "$HOME/.dray/serve-port" "$HOME/.dray/tunnel-url"
+  "$HOME/.dray/serve-port" "$HOME/.dray/tunnel-url" "$HOME/.dray/bin" "$HOME/.config/gh/hosts.yml"
 
 # boat writes a create's files before it reports ready, but nothing says
 # before a lingering user service starts. A server up first mints a token of

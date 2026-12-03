@@ -1,6 +1,8 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { after } from "next/server";
 import { boat, BoatError, listByLabel, type Sandbox } from "./boat";
+import { appConfigured, GitHubError } from "./github-app";
+import { bind, isSlug, mint, readGrant, RepoRefused } from "./github";
 
 /// Dray Cloud's control plane: one boat sandbox per task, each labelled
 /// `dray=cloud` and listed by label, so nothing here keeps state. The contract
@@ -11,6 +13,8 @@ const TTL_SECONDS = 900;
 const LABEL = { dray: "cloud" };
 const SNAPSHOT = "dray-cloud";
 const SANDBOX_ID = /^bx_[23456789abcdefghjkmnpqrstuvwxyz]{8}$/;
+/// Carries a machine's GitHub grant nonce, so a grant dies with its machine.
+const GRANT_LABEL = "dray-github";
 
 export type State = "starting" | "running" | "stopping" | "stopped" | "error";
 export type Machine = { id: string; state: State; url: string | null };
@@ -62,12 +66,13 @@ function bearer(req: Request) {
 const error = (status: number, error: string, message?: string) =>
   Response.json(message ? { error, message } : { error }, { status });
 
-type Secrets = { serveToken: string; machineSecret: string };
-type Who = "client" | "machine";
+type Secrets = { serveToken: string; machineSecret: string; grantKey: string };
+/// `grant` is a machine's GitHub grant, which its handler checks itself.
+type Who = "client" | "machine" | "grant";
 
 /// Wraps a route: 404 while `DRAY_CLOUD_KEY` is unset, 401 for the wrong
-/// bearer, and boat's failures turned into an answer. Env is read per request
-/// so a route never caches a value from build time.
+/// bearer, and boat's and GitHub's failures turned into an answer. Env is read
+/// per request so a route never caches a value from build time.
 export function route<C>(
   who: Who,
   handler: (req: Request, secrets: Secrets, ctx: C) => Promise<Response>,
@@ -77,13 +82,22 @@ export function route<C>(
     if (!key) return new Response(null, { status: 404 });
     const secret = process.env.DRAY_CLOUD_SECRET;
     if (!secret || !process.env.BOAT_API_KEY) return error(500, "misconfigured");
-    const secrets = { serveToken: derive(secret, "serve-token"), machineSecret: derive(secret, "machine") };
-    if (!same(bearer(req), who === "client" ? key : secrets.machineSecret)) {
+    const secrets = {
+      serveToken: derive(secret, "serve-token"),
+      machineSecret: derive(secret, "machine"),
+      grantKey: derive(secret, "github-grant"),
+    };
+    if (who !== "grant" && !same(bearer(req), who === "client" ? key : secrets.machineSecret)) {
       return error(401, "unauthorized");
     }
     try {
       return await handler(req, secrets, ctx);
     } catch (e) {
+      if (e instanceof RepoRefused) return error(409, "github", e.message);
+      if (e instanceof GitHubError) {
+        console.error(`github ${e.status}: ${e.message}`);
+        return error(502, "github_unavailable", e.message);
+      }
       if (!(e instanceof BoatError)) throw e;
       console.error(`boat ${e.status} ${e.code}: ${e.message}`);
       // A missing sandbox, a state conflict and a start limit mean something
@@ -112,26 +126,62 @@ export async function machines(serveToken: string) {
 }
 
 /// A new machine for one task, created from the saved snapshot. Never shared,
-/// so a task's checkout, agents and memory are its own.
-export async function startMachine(origin: string, secrets: Secrets): Promise<Response> {
-  return Response.json({ machine: await create(origin, secrets.serveToken, secrets.machineSecret) });
+/// so a task's checkout, agents and memory are its own. With `{repo}` and the
+/// GitHub App set up, the machine is bound to that repo for GitHub tokens.
+/// Without the app it starts as before, so Cloud keeps working until the app
+/// exists: public repos clone, nothing pushes.
+export async function startMachine(req: Request, origin: string, secrets: Secrets): Promise<Response> {
+  const body = await req.json().catch(() => null);
+  const repo = body?.repo;
+  if (repo !== undefined && repo !== null && !isSlug(repo)) return error(400, "invalid_repo");
+  let github: Awaited<ReturnType<typeof bind>> | undefined;
+  if (repo && appConfigured()) {
+    // Until machines belong to accounts (#1016), the shared key acts for one.
+    const owner = process.env.DRAY_CLOUD_OWNER;
+    if (!owner) return error(500, "misconfigured", "DRAY_CLOUD_OWNER is unset");
+    github = await bind(owner, repo, secrets.grantKey);
+  }
+  return Response.json({ machine: await create(origin, secrets.serveToken, secrets.machineSecret, github) });
 }
 
-async function create(origin: string, serveToken: string, machineSecret: string) {
+/// Trades a machine's grant for a token on its one repo.
+export async function githubToken(req: Request, { grantKey }: Secrets): Promise<Response> {
+  if (!appConfigured()) return new Response(null, { status: 404 });
+  const grant = readGrant(bearer(req), grantKey);
+  if (!grant) return error(401, "unauthorized");
+  return Response.json(await mint(grant, alive));
+}
+
+/// Whether a machine carrying `nonce` is up, the only state that asks for tokens.
+async function alive(nonce: string) {
+  const all = await listMachines();
+  return all.some((s) => s.labels?.[GRANT_LABEL] === nonce && ["starting", "running"].includes(stateOf(s)));
+}
+
+async function create(
+  origin: string,
+  serveToken: string,
+  machineSecret: string,
+  github?: { nonce: string; grant: string; author: { name: string; email: string } },
+) {
   const res = await boat<{ sandbox: Sandbox; hostedPorts?: { url?: string; error?: string }[] }>(
     "POST",
     "/sandboxes",
     {
       from: SNAPSHOT,
       noEnv: true,
-      labels: LABEL,
+      labels: github ? { ...LABEL, [GRANT_LABEL]: github.nonce } : LABEL,
       ttlSeconds: TTL_SECONDS,
       hostedPorts: [{ port: PORT, public: true, localhost: true }],
       files: [
         { path: ".dray/serve-token", content: serveToken },
         {
           path: ".dray/cloud.json",
-          content: JSON.stringify({ url: `${origin}/api/cloud`, secret: machineSecret }),
+          content: JSON.stringify({
+            url: `${origin}/api/cloud`,
+            secret: machineSecret,
+            ...(github && { github: { grant: github.grant, author: github.author } }),
+          }),
         },
       ],
     },
