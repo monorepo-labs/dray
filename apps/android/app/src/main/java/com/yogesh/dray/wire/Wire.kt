@@ -107,6 +107,8 @@ data class Bot(
     val greeting: List<String>? = null,
     /** Its place in the bot list, set by dragging on the desktop. None on a new bot or an older server. */
     val order: Long? = null,
+    /** Whether it may merge PRs itself (`set_bot_auto_merge`); absent where its agent takes no such permission, or the server is older. */
+    val autoMerge: Boolean? = null,
 )
 
 /** One branch's pull request, as `pr_marks` answers it. `checksState` is `RUNNING`, `FAILING` or `CLEAR`. */
@@ -121,6 +123,10 @@ data class PrMark(
     val mergeable: String? = null,
     val mergeStateStatus: String? = null,
     val reviewDecision: String? = null,
+    /** The tip's commit; a new one restarts the merge card's wait for checks. None from an older server. */
+    val headOid: String? = null,
+    /** How many checks the tip carries: zero is both "no CI" and "not started yet". */
+    val checkCount: Int? = null,
     /** What a row on the pull requests page draws; only where the read asked for it. */
     val listing: PrListing? = null,
 )

@@ -635,7 +635,7 @@ private fun Lines(file: ChangedFile, rows: List<DiffRow>) {
 }
 
 @Composable
-private fun DiffLine(row: DiffRow, digits: Int) {
+internal fun DiffLine(row: DiffRow, digits: Int) {
     when (row) {
         is DiffRow.Gap -> Text(
             "⋯ ${row.count} unchanged ${if (row.count == 1) "line" else "lines"}",

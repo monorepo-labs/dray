@@ -10,7 +10,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import com.yogesh.dray.store.OpenIntoBot
-import com.yogesh.dray.store.allBots
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.widthIn
@@ -93,6 +92,8 @@ import com.yogesh.dray.net.parseConnectLine
 import com.yogesh.dray.net.socketUrl
 import com.yogesh.dray.store.Server
 import com.yogesh.dray.store.Store
+import com.yogesh.dray.store.allBots
+import com.yogesh.dray.store.setBotAutoMerge
 import com.yogesh.dray.wire.Welcome
 import com.yogesh.dray.wire.arr
 import com.yogesh.dray.wire.get
@@ -134,6 +135,7 @@ fun SettingsScreen(focus: String?, back: () -> Unit, dictation: () -> Unit = {},
                 OpenBotRow()
                 SettingsRow("Vault", icon = { Icon(Icons.Outlined.Key, null, Modifier.size(20.dp), tint = Dray.secondary) }) { pages.add(Page.Secrets) }
             }
+            BotAutoMerge()
             About()
         }
         Page.Servers -> SettingsPage("Servers", ::pop) {
@@ -178,6 +180,41 @@ private fun OpenBotRow() {
                 )
             }
         }
+    }
+}
+
+/**
+ * Each bot's Auto merge switch, the same one its chat's merge cards carry: the desktop's Settings →
+ * Agents → Auto merge. Only bots whose agent takes the permission are listed.
+ */
+@Composable
+private fun BotAutoMerge() {
+    val store = LocalStore.current
+    val scope = rememberCoroutineScope()
+    val bots = store.allBots.filter { it.second.autoMerge != null }
+    if (bots.isEmpty()) return
+    var failed by remember { mutableStateOf<String?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        GroupLabel("Auto merge")
+        RowGroup {
+            bots.forEachIndexed { i, (server, bot) ->
+                if (i > 0) RowDivider(inset = 50.dp)
+                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    BotFace(bot, 22.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(bot.name, style = Dray.Font.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // Two servers can each hold a bot of one name.
+                        if (store.live.size > 1) Text(store.name(server), style = Dray.Font.footnote.copy(color = Dray.tertiary), maxLines = 1)
+                        if (failed == "$server ${bot.id}") Text("Couldn't change Auto merge", style = Dray.Font.footnote.copy(color = Dray.destructive))
+                    }
+                    PickSwitch(bot.autoMerge == true) { on ->
+                        failed = null
+                        scope.launch { runCatching { store.setBotAutoMerge(server, bot, on) }.onFailure { failed = "$server ${bot.id}" } }
+                    }
+                }
+            }
+        }
+        GroupLabel("Lets a bot merge work you approve with 👍.")
     }
 }
 

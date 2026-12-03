@@ -30,7 +30,6 @@ extension Store {
 /// other saved one a pick away; the agent gets it under the name it asked for.
 struct SecretAsk: View {
     @Environment(Store.self) private var store
-    @Environment(\.openTask) private var openTask
     let key: SessionKey
     let request: SecretRequest
     /// Named only where the card sits in someone else's chat: in its own, the chat is the asker.
@@ -97,62 +96,7 @@ struct SecretAsk: View {
     }
 
     private var head: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.m) {
-            if let who {
-                HStack(spacing: Theme.Space.m) {
-                    Button { who.key.map { openTask?($0) } } label: {
-                        HStack(spacing: 6) {
-                            BotFace(seed: who.id, size: 16)
-                            Text(who.title).lineLimit(1)
-                            if let machine = who.machine { MachineMark(machine: machine) }
-                        }
-                        .font(Theme.Font.subhead)
-                        .foregroundStyle(Theme.secondary)
-                    }
-                    .buttonStyle(RowButtonStyle())
-                    .disabled(who.key == nil || openTask == nil)
-                    Spacer(minLength: 0)
-                    decline
-                }
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Image(systemName: "key.fill").imageScale(.small)
-                        Text(request.label ?? request.name).fontWeight(.semibold)
-                    }
-                    .font(Theme.Font.subhead)
-                    .foregroundStyle(Theme.text)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if who == nil { decline }
-                }
-                Text(request.reason).font(Theme.Font.subhead).foregroundStyle(Theme.secondary)
-                // The system browser: the session's own could be driven by the agent.
-                if let url = request.url.flatMap(URL.init(string:)) {
-                    Link(destination: url) {
-                        HStack(spacing: Theme.Space.xs) {
-                            Image(systemName: "arrow.up.right").imageScale(.small)
-                            Text(host(url)).lineLimit(1).truncationMode(.middle)
-                        }
-                        .font(Theme.Font.subhead)
-                        .foregroundStyle(Theme.text)
-                    }
-                }
-            }
-        }
-    }
-
-    private var decline: some View {
-        Button { send(.decline) } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.tertiary)
-                .frame(width: 28, height: 28)
-        }
-        .buttonStyle(RowButtonStyle())
-        // Its 28pt box rides the title's 20pt line, centred on it.
-        .padding(.vertical, -4)
-        .accessibilityLabel("Decline")
+        SecretHead(who: who, title: request.label ?? request.name, reason: request.reason, url: request.url) { send(.decline) }
     }
 
     private var pasteRow: some View {
@@ -227,14 +171,7 @@ struct SecretAsk: View {
             .toggleStyle(SwitchStyle())
     }
 
-    /// What happens to a pasted value, as the server does it: deleted after a day unless
-    /// saved, and a relayed task always gets that day-long copy on its own machine.
-    /// "Out of chat and logs" and no more: the agent can read the file, so it could print it.
-    private var lifeLine: String {
-        let out = "Kept out of chat and logs."
-        if let task = request.task { return "\(out) On \(task.machine) for 24 hours." }
-        return keeps ? "\(out) Saved on this machine." : "\(out) Deleted in 24 hours."
-    }
+    private var lifeLine: String { secretLifeLine(keeps: keeps, task: request.task) }
 
     private func send(_ answer: Answer) {
         let pasted = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -256,9 +193,378 @@ struct SecretAsk: View {
         }
     }
 
+}
+
+/// What happens to a pasted value, as the server does it: deleted after a day unless
+/// saved, and a relayed task always gets that day-long copy on its own machine. `nil`
+/// is a grouped card keeping some and not others.
+/// "Out of chat and logs" and no more: the agent can read the file, so it could print it.
+private func secretLifeLine(keeps: Bool?, task: SecretTask?) -> String {
+    let out = "Kept out of chat and logs."
+    if let task { return "\(out) On \(task.machine) for 24 hours." }
+    guard let keeps else { return "\(out) Unsaved ones deleted in 24 hours." }
+    return keeps ? "\(out) Saved on this machine." : "\(out) Deleted in 24 hours."
+}
+
+/// A secret card's top: who asks where it sits in someone else's chat, the title
+/// with Decline beside it, the reason and the page to get the value from.
+private struct SecretHead: View {
+    @Environment(\.openTask) private var openTask
+    let who: SecretParty?
+    let title: String
+    let reason: String
+    let url: String?
+    let onDecline: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.m) {
+            if let who {
+                HStack(spacing: Theme.Space.m) {
+                    Button { who.key.map { openTask?($0) } } label: {
+                        HStack(spacing: 6) {
+                            BotFace(seed: who.id, size: 16)
+                            Text(who.title).lineLimit(1)
+                            if let machine = who.machine { MachineMark(machine: machine) }
+                        }
+                        .font(Theme.Font.subhead)
+                        .foregroundStyle(Theme.secondary)
+                    }
+                    .buttonStyle(RowButtonStyle())
+                    .disabled(who.key == nil || openTask == nil)
+                    Spacer(minLength: 0)
+                    decline
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: "key.fill").imageScale(.small)
+                        Text(title).fontWeight(.semibold)
+                    }
+                    .font(Theme.Font.subhead)
+                    .foregroundStyle(Theme.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if who == nil { decline }
+                }
+                Text(reason).font(Theme.Font.subhead).foregroundStyle(Theme.secondary)
+                // The system browser: the session's own could be driven by the agent.
+                if let url = url.flatMap(URL.init(string:)) {
+                    Link(destination: url) {
+                        HStack(spacing: Theme.Space.xs) {
+                            Image(systemName: "arrow.up.right").imageScale(.small)
+                            Text(host(url)).lineLimit(1).truncationMode(.middle)
+                        }
+                        .font(Theme.Font.subhead)
+                        .foregroundStyle(Theme.text)
+                    }
+                }
+            }
+        }
+    }
+
+    private var decline: some View {
+        Button(action: onDecline) {
+            Image(systemName: "xmark")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.tertiary)
+                .frame(width: 28, height: 28)
+        }
+        .buttonStyle(RowButtonStyle())
+        // Its 28pt box rides the title's 20pt line, centred on it.
+        .padding(.vertical, -4)
+        .accessibilityLabel("Decline")
+    }
+
     private func host(_ url: URL) -> String {
         guard let h = url.host() else { return url.absoluteString }
         return url.path() == "/" || url.path().isEmpty ? h : h + url.path()
+    }
+}
+
+// MARK: Several in one card
+
+/// Several names one `dray secret request` asked together, like an account id beside
+/// its key (desktop `SecretGroupRequest`): a row each with its field, Save to Vault and
+/// Auto, one Share, and the card's × declining it all. Each row still answers its own
+/// ask, and the agent hears of them all in one prompt.
+struct SecretGroupAsk: View {
+    @Environment(Store.self) private var store
+    let key: SessionKey
+    /// The group's open asks, in the order asked.
+    let asks: [SecretRequest]
+    let asker: SecretParty?
+
+    private struct Field {
+        var pasting: Bool
+        var pick: String
+        var value = ""
+        var keep = false
+        var auto = false
+        var declined = false
+
+        init(_ ask: SecretRequest) {
+            pasting = ask.closest == nil
+            pick = ask.closest ?? ask.savedNames?.first ?? ask.name
+        }
+
+        var keeps: Bool { keep || auto }
+        var filled: Bool { !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// Keyed by request id: a field answered elsewhere leaves, a late relayed one arrives.
+    @State private var fields: [String: Field] = [:]
+    @State private var sending: Bool?
+    @State private var error: String?
+    /// The request id whose saved-secret sheet is open.
+    @State private var choosing: String?
+    @FocusState private var focus: String?
+
+    private var first: SecretRequest { asks[0] }
+    private var who: SecretParty? { asker ?? first.task.map { store.secretParty($0, chat: key.server) } }
+    private var busy: Bool { sending != nil }
+    private var open: [SecretRequest] { asks.filter { !field($0).declined } }
+    private var pasted: [SecretRequest] { open.filter { field($0).pasting } }
+    /// A declined row goes out with Share, so every row declined leaves nothing to share.
+    private var ready: Bool { !open.isEmpty && pasted.allSatisfy { field($0).filled } }
+
+    private func field(_ ask: SecretRequest) -> Field { fields[ask.requestId] ?? Field(ask) }
+
+    private func binding(_ ask: SecretRequest) -> Binding<Field> {
+        Binding(get: { field(ask) }, set: { fields[ask.requestId] = $0 })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
+                SecretHead(who: who, title: first.label ?? "\(asks.count) secrets", reason: first.reason, url: first.url) { send(decline: true) }
+                // Rows on one tile 4pt in from the card's edge, split by the card's own fill.
+                VStack(spacing: 0) {
+                    ForEach(Array(asks.enumerated()), id: \.element.requestId) { i, ask in
+                        if i > 0 { Theme.well.frame(height: 1) }
+                        row(ask)
+                    }
+                }
+                .background(Theme.card, in: .rect(cornerRadius: Theme.Radius.lg, style: .continuous))
+                .padding(.horizontal, -Theme.Space.m)
+                .padding(.top, 2)
+                HStack {
+                    Button { send(decline: false) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.shield.fill")
+                            Text(sending == false ? "Sharing…" : "Share")
+                        }
+                    }
+                    .buttonStyle(FilledStyle())
+                    .disabled(busy || !ready)
+                }
+                if let error {
+                    Text(error).font(Theme.Font.footnote).foregroundStyle(Theme.destructive)
+                }
+            }
+            .padding(.top, 14)
+            .padding([.horizontal, .bottom], Theme.Space.l)
+            .background(Theme.well, in: .rect(cornerRadius: Theme.Radius.group, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.group, style: .continuous).strokeBorder(Theme.hairline))
+            if !pasted.isEmpty {
+                let kept = pasted.filter { field($0).keeps }.count
+                Text(secretLifeLine(keeps: kept == 0 ? false : kept == pasted.count ? true : nil, task: first.task))
+                    .font(Theme.Font.footnote).foregroundStyle(Theme.tertiary).padding(.horizontal, Theme.Space.l)
+            }
+        }
+        .disabled(busy)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(isPresented: Binding(get: { choosing != nil }, set: { if !$0 { choosing = nil } })) {
+            if let ask = asks.first(where: { $0.requestId == choosing }) {
+                NavigationStack {
+                    SavedSecretPicker(names: ask.savedNames ?? [], machine: store.name(of: key.server), pick: binding(ask).pick)
+                }
+                .presentationDetents([.medium, .large])
+            }
+        }
+    }
+
+    /// One secret: its name with a way between pasting and a saved one, and its own
+    /// decline; then the field with Save to Vault and Auto. A declined row folds to its
+    /// name, struck, with Undo, and nothing goes out until Share.
+    private func row(_ ask: SecretRequest) -> some View {
+        let f = binding(ask)
+        let canUseSaved = ask.closest != nil
+        return VStack(alignment: .leading, spacing: Theme.Space.s) {
+            HStack(spacing: Theme.Space.s) {
+                Text(ask.name)
+                    .font(Theme.Font.subhead).monospaced()
+                    .foregroundStyle(f.wrappedValue.declined ? Theme.tertiary : Theme.text)
+                    .strikethrough(f.wrappedValue.declined, color: Theme.tertiary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if f.wrappedValue.declined {
+                    small("Undo") { f.wrappedValue.declined = false }
+                } else {
+                    if canUseSaved {
+                        small(f.wrappedValue.pasting ? "Use saved" : "Paste a new one") { f.wrappedValue.pasting.toggle() }
+                    }
+                    Button {
+                        // Its value goes with it.
+                        withAnimation(Theme.motion) {
+                            f.wrappedValue.declined = true
+                            f.wrappedValue.value = ""
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.tertiary)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(RowButtonStyle())
+                    .padding(.vertical, -4)
+                    .padding(.trailing, -6)
+                    .accessibilityLabel("Decline \(ask.name)")
+                }
+            }
+            if !f.wrappedValue.declined {
+                HStack(spacing: Theme.Space.s) {
+                    if f.wrappedValue.pasting { paste(ask, f) } else { useSaved(ask, f) }
+                    if f.wrappedValue.pasting {
+                        IconToggle(on: f.wrappedValue.keeps, label: "Save to Vault") { f.wrappedValue.keep.toggle() } icon: {
+                            Image(systemName: "lock.fill").font(.system(size: 14))
+                        }
+                        .disabled(f.wrappedValue.auto)
+                    }
+                    IconToggle(on: f.wrappedValue.auto, label: "Let agents use it without asking you") { f.wrappedValue.auto.toggle() } icon: {
+                        NewBotGlyph().fill(style: FillStyle(eoFill: true)).frame(width: 16, height: 16)
+                    }
+                }
+                .padding(.bottom, Theme.Space.xs)
+            }
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.vertical, Theme.Space.s + 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func paste(_ ask: SecretRequest, _ f: Binding<Field>) -> some View {
+        // Not a password field's content type: no password manager offers to fill or save it.
+        SecureField("", text: f.value, prompt: Text("Paste the value").foregroundStyle(Theme.tertiary))
+            .textContentType(.oneTimeCode)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .submitLabel(.next)
+            .focused($focus, equals: ask.requestId)
+            .onSubmit { send(decline: false) }
+            .font(Theme.Font.body)
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, Theme.Space.m)
+            .frame(height: 40)
+            .background(Theme.raised, in: .rect(cornerRadius: Theme.Radius.md, style: .continuous))
+            .accessibilityLabel(ask.name)
+    }
+
+    /// Shaped like the field it stands in for: what this row sends. ⌄ where there is another to pick.
+    private func useSaved(_ ask: SecretRequest, _ f: Binding<Field>) -> some View {
+        let picker = (ask.savedNames ?? []).count > 1
+        return Button { choosing = ask.requestId } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "key.fill").font(.system(size: 13))
+                (Text("Use saved ") + Text(f.wrappedValue.pick).monospaced()).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if picker { Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.secondary) }
+            }
+            .font(Theme.Font.subhead)
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, Theme.Space.m)
+            .frame(height: 40)
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.border))
+        }
+        .buttonStyle(RowButtonStyle())
+        .allowsHitTesting(picker)
+        .accessibilityLabel(picker ? "Use saved \(f.wrappedValue.pick), or pick another" : "Use saved \(f.wrappedValue.pick)")
+    }
+
+    private func small(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button { withAnimation(Theme.motion, action) } label: {
+            Text(title).font(Theme.Font.footnote).foregroundStyle(Theme.secondary).frame(height: 28)
+        }
+        .buttonStyle(RowButtonStyle())
+        .padding(.vertical, -4)
+    }
+
+    private func send(decline: Bool) {
+        guard sending == nil else { return }
+        if !decline {
+            // Return in a field with another still empty goes on to that one.
+            if let empty = pasted.first(where: { !field($0).filled }) {
+                focus = empty.requestId
+                return
+            }
+        }
+        sending = decline
+        error = nil
+        let answers: [[String: JSON]] = asks.map { ask in
+            let f = field(ask)
+            let id = JSON.string(ask.requestId)
+            if decline || f.declined { return ["requestId": id] }
+            if !f.pasting { return ["requestId": id, "useSaved": .bool(true), "always": .bool(f.auto), "from": .string(f.pick)] }
+            return ["requestId": id, "value": .string(f.value.trimmingCharacters(in: .whitespacesAndNewlines)),
+                    "keep": .bool(f.keeps), "always": .bool(f.auto)]
+        }
+        Task {
+            do {
+                try await store.answerSecrets(key, answers)
+                for id in fields.keys { fields[id]?.value = "" }
+                decline ? Haptic.tap() : Haptic.success()
+            } catch let e {
+                error = sentence(e.localizedDescription)
+                sending = nil
+            }
+        }
+    }
+}
+
+/// An on/off control with its icon alone, Settings' Auto toggle on the desktop: green
+/// tinted on, an outline off.
+private struct IconToggle<Icon: View>: View {
+    let on: Bool
+    let label: String
+    let action: () -> Void
+    @ViewBuilder let icon: Icon
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button {
+            Haptic.select()
+            withAnimation(Theme.motion, action)
+        } label: {
+            icon
+                .foregroundStyle(on ? Theme.add : Theme.secondary)
+                .frame(width: 40, height: 40)
+                .background(on ? Theme.add.opacity(0.15) : .clear, in: .rect(cornerRadius: Theme.Radius.md, style: .continuous))
+                .overlay {
+                    if !on { RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.border) }
+                }
+                .opacity(enabled ? 1 : 0.5)
+        }
+        .buttonStyle(RowButtonStyle())
+        .accessibilityLabel(label)
+        .accessibilityValue(on ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
+    }
+}
+
+/// The desktop sidebar's New bot glyph on its 16pt grid: a soft square with two eyes
+/// cut out. Fill it even-odd.
+struct NewBotGlyph: Shape {
+    func path(in r: CGRect) -> Path {
+        let s = r.width / 16
+        func box(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect {
+            CGRect(x: r.minX + x * s, y: r.minY + y * s, width: w * s, height: h * s)
+        }
+        var p = Path()
+        p.addRoundedRect(in: box(1.75, 2.25, 12.5, 11.5), cornerSize: CGSize(width: 5 * s, height: 5 * s), style: .continuous)
+        // The desktop's 2pt strokes with 1.8 round caps, as capsules.
+        for x in [6.25, 9.75] {
+            p.addRoundedRect(in: box(x - 0.9, 6.0, 1.8, 3.8), cornerSize: CGSize(width: 0.9 * s, height: 0.9 * s))
+        }
+        return p
     }
 }
 
