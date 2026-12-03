@@ -24,6 +24,13 @@ export type Plan = {
   idleSeconds: number;
 };
 
+/// A machine's size as the provider spells it.
+export type Spec = { vcpus: number; memMiB: number };
+
+/// What one create may set apart from the plan: the image a project's base was
+/// saved as, and a size.
+export type CreateOptions = { image?: string; spec?: Spec };
+
 export type Snapshot = { name: string; state: "saving" | "ready" | "failed"; error?: string };
 
 /// Billable machine time inside `[since, until]`, as the provider meters it.
@@ -54,8 +61,8 @@ export interface Provider {
   /// The Dray Cloud machine with this id, or null for any other id.
   get(id: string): Promise<Machine | null>;
   /// `tag`, an opaque value, is kept on the machine for `tagged` to find it
-  /// by, and never copied to a fork.
-  create(files: File[], tag?: string): Promise<Machine>;
+  /// by, and never copied to a fork. Files are written in order.
+  create(files: File[], tag?: string, options?: CreateOptions): Promise<Machine>;
   /// The Dray Cloud machine created with `tag`, or null once it is gone.
   tagged(tag: string): Promise<Machine | null>;
   /// Stops the machine and keeps its disk.

@@ -1,0 +1,193 @@
+import type { PoolClient } from "pg";
+import { pool } from "../db.ts";
+import { allows, type MachineId, machineById, planById } from "../plans.ts";
+import { ProviderError, type Spec } from "./provider.ts";
+
+/// Dray Cloud's meter. `machine_run` is the one record: a run per awake
+/// period at its size's rate, and every usage figure is read off it. An open
+/// run counts to its machine's last heartbeat, not to now, so a machine that
+/// went quiet stops costing. Sleeping is never a run. Spend comes out of a
+/// paid plan's included amount, then the org's credit; debiting a closed
+/// period's overage is the billing side's.
+
+export type Size = MachineId;
+
+export const isSize = (v: unknown): v is Size => typeof v === "string" && !!machineById(v);
+
+function machine(size: Size) {
+  const m = machineById(size);
+  if (!m) throw new Error(`lib/plans.ts has no ${size} machine`);
+  return m;
+}
+
+export const specOf = (size: Size): Spec => ({ vcpus: machine(size).vcpu, memMiB: machine(size).memoryGb * 1024 });
+/// Whole cents an hour, since `perHourCents` is an integer.
+export const centsPerHour = (size: Size) => Math.round(machine(size).perHour * 100);
+
+const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
+const DAY = 86_400_000;
+/// How long past its last heartbeat an open run still counts: a beat is a
+/// minute apart, so this covers a few missed ones and no more.
+export const GRACE = 5 * 60_000;
+
+export type Run = { startedAt: Date; endedAt: Date | null; lastSeenAt: Date | null; perHourCents: number };
+
+/// Where a run stops counting: its end, or for an open one its last sign of
+/// life plus [`GRACE`], never past `now`.
+export const runEnd = (r: Run, now: number) =>
+  r.endedAt?.getTime() ?? Math.min(now, (r.lastSeenAt ?? r.startedAt).getTime() + GRACE);
+
+/// Seconds and cents of `runs` inside `[from, to)`.
+export function spent(runs: Run[], from: number, to: number, now: number) {
+  let seconds = 0;
+  let cents = 0;
+  for (const r of runs) {
+    const s = Math.max(r.startedAt.getTime(), from);
+    const e = Math.min(runEnd(r, now), to);
+    if (e <= s) continue;
+    seconds += (e - s) / 1000;
+    cents += ((e - s) / 3_600_000) * num(r.perHourCents);
+  }
+  return { seconds, cents };
+}
+
+/// Each UTC day's seconds and cents inside `[from, to)`, for the plan's chart.
+export function days(runs: Run[], from: number, to: number, now: number) {
+  const out: { day: string; seconds: number; cents: number }[] = [];
+  for (let d = Math.floor(from / DAY) * DAY; d < Math.min(to, now); d += DAY) {
+    const { seconds, cents } = spent(runs, Math.max(d, from), Math.min(d + DAY, to), now);
+    if (seconds > 0) out.push({ day: new Date(d).toISOString().slice(0, 10), seconds: Math.round(seconds), cents: Math.round(cents) });
+  }
+  return out;
+}
+
+const RUN = `"startedAt", "endedAt", "lastSeenAt", "perHourCents"`;
+
+/// The org's runs that touch `[from, to)`.
+export async function runsIn(q: Pick<PoolClient, "query">, orgId: string, from: Date, to: Date): Promise<Run[]> {
+  const { rows } = await q.query<Run>(
+    `select ${RUN} from machine_run where "organizationId" = $1 and "startedAt" < $3 and ("endedAt" is null or "endedAt" > $2)`,
+    [orgId, from, to],
+  );
+  return rows;
+}
+
+type PlanRow = { plan: string; priceCents: number; includedCents: number; periodStart: Date; periodEnd: Date; status: string };
+
+/// A plan someone pays for: a row naming a priced plan that isn't canceled.
+/// A Free row is no plan. Never gate on a row existing.
+export const paidPlan = (p: PlanRow | null | undefined): p is PlanRow =>
+  !!p && p.status !== "canceled" && (planOfRow(p)?.price ?? 0) > 0;
+
+const planOfRow = (p: PlanRow) => planById(p.plan.toLowerCase());
+
+/// The period spend is read over: a paid plan's, else the calendar month.
+export function periodOf(plan: PlanRow | null, now = Date.now()) {
+  if (paidPlan(plan)) return { from: plan.periodStart, to: plan.periodEnd };
+  const d = new Date(now);
+  return { from: new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)), to: new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)) };
+}
+
+async function planOf(q: Pick<PoolClient, "query">, orgId: string): Promise<PlanRow | null> {
+  const { rows } = await q.query<PlanRow>(`select * from cloud_plan where "organizationId" = $1`, [orgId]);
+  return rows[0] ?? null;
+}
+
+/// Runs `work` in a transaction holding the org's lock, so two starts can't
+/// both pass the cap.
+async function locked<T>(orgId: string, work: (q: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    await client.query("select pg_advisory_xact_lock(hashtext($1))", [`cloud-org:${orgId}`]);
+    const out = await work(client);
+    await client.query("commit");
+    return out;
+  } catch (e) {
+    await client.query("rollback").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+/// What the org has left this period, in cents: the paid plan's included
+/// amount and the credit balance, less what its runs have cost so far.
+async function leftIn(q: PoolClient, orgId: string, plan: PlanRow | null, now = Date.now()) {
+  const { from, to } = periodOf(plan, now);
+  const used = spent(await runsIn(q, orgId, from, to), from.getTime(), to.getTime(), now).cents;
+  const balance = num((await q.query(`select sum("amountCents") as c from cloud_credit where "organizationId" = $1`, [orgId])).rows[0].c);
+  return (paidPlan(plan) ? num(plan.includedCents) : 0) + balance - used;
+}
+
+/// Awake machines an org may hold at once: one per $2 paid in the last 30
+/// days, never under 10 once it has paid anything or 3 on the trial's credit
+/// alone. Paid is a paid plan's price for a period begun in those 30 days and
+/// credit bought in them; the trial's credit is not paid.
+async function capIn(q: PoolClient, orgId: string, plan: PlanRow | null, now = Date.now()) {
+  const since = new Date(now - 30 * DAY);
+  const bought = num(
+    (
+      await q.query(
+        `select sum("amountCents") as c from cloud_credit where "organizationId" = $1 and "amountCents" > 0 and reason <> 'trial' and "createdAt" >= $2`,
+        [orgId, since],
+      )
+    ).rows[0].c,
+  );
+  const paid = bought + (paidPlan(plan) && plan.periodStart >= since ? num(plan.priceCents) : 0);
+  const hasPaid = paidPlan(plan) || bought > 0;
+  return Math.max(hasPaid ? 10 : 3, Math.floor(paid / 200));
+}
+
+export type RunStart = { machineId: string; userId: string; size: Size; task: string | null };
+
+/// Opens a run for a machine about to wake, once the org's plan, spend and
+/// cap allow it, and answers the run's id. Refused with a sentence for the
+/// reader: no paid plan and no credit, a size past the plan, nothing left to
+/// spend, or as many awake as it may hold.
+export async function admit(orgId: string, run: RunStart): Promise<string> {
+  return locked(orgId, async (q) => {
+    const open = await q.query<{ id: string }>(`select id from machine_run where "machineId" = $1 and "endedAt" is null`, [run.machineId]);
+    if (open.rows[0]) return open.rows[0].id;
+    const plan = await planOf(q, orgId);
+    const paid = paidPlan(plan);
+    const left = await leftIn(q, orgId, plan);
+    if (!paid && left <= 0) throw new ProviderError(402, "no_plan", "This organization has no Cloud plan or credit.");
+    if (paid && !allows(planOfRow(plan)!, machine(run.size))) {
+      throw new ProviderError(403, "size_not_in_plan", `${planOfRow(plan)!.name} doesn't include ${machine(run.size).name} machines.`);
+    }
+    if (left <= 0) throw new ProviderError(402, "no_usage_left", "This organization has used all its Cloud. Add credits on drayhq.com.");
+    const cap = await capIn(q, orgId, plan);
+    const awake = num((await q.query(`select count(*) as n from machine_run where "organizationId" = $1 and "endedAt" is null`, [orgId])).rows[0].n);
+    if (awake >= cap) {
+      throw new ProviderError(429, "machine_cap", `This organization already has ${awake} Cloud machines running, its most at once.`);
+    }
+    const id = crypto.randomUUID();
+    await q.query(
+      `insert into machine_run (id, "organizationId", "userId", "machineId", size, task, "startedAt", "lastSeenAt", "perHourCents")
+       values ($1, $2, $3, $4, $5, $6, now(), now(), $7)`,
+      [id, orgId, run.userId, run.machineId, run.size, run.task, centsPerHour(run.size)],
+    );
+    return id;
+  });
+}
+
+/// Takes back a run whose machine never started, so it costs nothing.
+export async function cancelRun(runId: string) {
+  await pool.query(`delete from machine_run where id = $1`, [runId]);
+}
+
+/// A heartbeat: the machine's open run counts on to now.
+export async function seen(machineId: string) {
+  await pool.query(`update machine_run set "lastSeenAt" = now() where "machineId" = $1 and "endedAt" is null`, [machineId]);
+}
+
+/// Ends the machine's open run: now, or at its last heartbeat where the
+/// machine stopped without saying so.
+export async function closeRun(machineId: string, atLastSeen = false) {
+  await pool.query(
+    `update machine_run set "endedAt" = greatest("startedAt", ${atLastSeen ? `coalesce("lastSeenAt", "startedAt")` : "now()"})
+      where "machineId" = $1 and "endedAt" is null`,
+    [machineId],
+  );
+}

@@ -98,11 +98,11 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
 
   /// The saved image, by id or by name, or else a template of that id: on
   /// Instabox both are what a new sandbox starts from.
-  async function source(): Promise<{ snapshotId: string } | { templateId: string }> {
-    if (SNAPSHOT_ID.test(plan.image)) return { snapshotId: plan.image };
+  async function source(image: string): Promise<{ snapshotId: string } | { templateId: string }> {
+    if (SNAPSHOT_ID.test(image)) return { snapshotId: image };
     const { snapshots } = await api<{ snapshots: { id: string; name: string; status: string }[] }>("GET", "/v1/snapshots");
-    const saved = snapshots.filter((s) => s.name === plan.image && s.status === "ready").at(-1);
-    return saved ? { snapshotId: saved.id } : { templateId: plan.image };
+    const saved = snapshots.filter((s) => s.name === image && s.status === "ready").at(-1);
+    return saved ? { snapshotId: saved.id } : { templateId: image };
   }
 
   /// Waits for an operation to finish, by Instabox's long poll.
@@ -181,9 +181,9 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
       return s ? machine(s) : null;
     },
 
-    async create(files, tag) {
+    async create(files, tag, options = {}) {
       const meta = tag ? { [CLOUD.key]: CLOUD.value, [TAG]: tag } : { [CLOUD.key]: CLOUD.value };
-      const body = { ...(await source()), metadata: meta, failFast: true };
+      const body = { ...(await source(options.image ?? plan.image)), ...options.spec, metadata: meta, failFast: true };
       let op: Operation;
       try {
         op = await api<Operation>("POST", "/v1/machines", { ...body, autoSuspendAfterSeconds: plan.idleSeconds });

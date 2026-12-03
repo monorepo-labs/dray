@@ -1,6 +1,7 @@
 import { pool } from "../db.ts";
 import { appConfigured, installationView } from "./github-app.ts";
 import { isSlug } from "./github.ts";
+import { days, periodOf, runsIn } from "./meter.ts";
 import { ProviderError } from "./provider.ts";
 import { open, seal } from "./vault.ts";
 
@@ -92,14 +93,9 @@ export async function cloudAccount(userId: string, origin: string) {
   const out = [];
   for (const org of orgs) {
     const plan = plans.rows.find((p) => p.organizationId === org.id);
-    const usage = plan
-      ? (
-          await pool.query<{ day: string; seconds: number; cents: number }>(
-            `select day, seconds, cents from cloud_usage_day where "organizationId" = $1 and day >= $2 and day < $3 order by day`,
-            [org.id, plan.periodStart.toISOString().slice(0, 10), plan.periodEnd.toISOString().slice(0, 10)],
-          )
-        ).rows
-      : [];
+    // Per UTC day this period, off `machine_run`, the one record of usage.
+    const period = periodOf(plan ?? null);
+    const usage = days(await runsIn(pool, org.id, period.from, period.to), period.from.getTime(), period.to.getTime(), Date.now());
     const owners = github.rows.filter((g) => g.organizationId === org.id);
     const integration = [];
     for (const owner of owners) {

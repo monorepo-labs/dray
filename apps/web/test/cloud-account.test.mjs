@@ -77,11 +77,17 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
       ORG,
       `${ORG}-c2`,
     ]);
-    await db.query(`insert into cloud_usage_day (id, "organizationId", day, seconds, cents) values ($1, $2, '2026-11-20', 7200, 20), ($3, $2, '2025-01-01', 3600, 10)`, [
-      `${ORG}-u1`,
+    // Usage is read off runs: one inside the period, one long before it.
+    await db.query(`insert into cloud_machine (id, "organizationId", "userId", slug, size, state) values ($1, $2, $3, 'pennant-hq/pennant', 'standard', 'deleted')`, [
+      `${ORG}-m`,
       ORG,
-      `${ORG}-u2`,
+      USER,
     ]);
+    await db.query(
+      `insert into machine_run (id, "organizationId", "machineId", size, "startedAt", "endedAt", "perHourCents")
+       values ($1, $2, $3, 'standard', '2026-11-20T01:00:00Z', '2026-11-20T03:00:00Z', 10), ($4, $2, $3, 'standard', '2025-01-01T01:00:00Z', '2025-01-01T02:00:00Z', 10)`,
+      [`${ORG}-u1`, ORG, `${ORG}-m`, `${ORG}-u2`],
+    );
     await db.query(
       `insert into org_github_account (id, "organizationId", "githubAccountId", login, "createdAt") values ($1, $2, 4242, 'pennant-hq', now())`,
       [`${ORG}-gh`, ORG],
@@ -91,6 +97,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
 
   after(async () => {
     await app?.stop();
+    for (const t of ["machine_run", "cloud_machine"]) await db?.query(`delete from ${t} where "organizationId" = $1`, [ORG]);
     for (const id of [ORG, OTHER]) await db?.query(`delete from organization where id = $1`, [id]);
     for (const id of [USER, STRANGER]) await db?.query(`delete from "user" where id = $1`, [id]);
     await db?.end();
