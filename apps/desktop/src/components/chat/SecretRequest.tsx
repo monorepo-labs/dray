@@ -376,8 +376,8 @@ function freshField(ask: SecretRequestedPayload): Field {
 /// Where a several-name card's per-field switches and Share sit. Takes under
 /// review (#1817): picked in a dev build from the row under the card, and
 /// gone once one is chosen.
-type Take = "I" | "J" | "K" | "L";
-const TAKES: Take[] = ["I", "J", "K", "L"];
+type Take = "I" | "J" | "K" | "L" | "M" | "N";
+const TAKES: Take[] = ["I", "J", "K", "L", "M", "N"];
 const TAKE_KEY = "dray.dev.secretCardTake";
 const stored = import.meta.env.DEV ? (localStorage.getItem(TAKE_KEY) as Take | null) : null;
 let take: Take = stored && TAKES.includes(stored) ? stored : "I";
@@ -671,24 +671,30 @@ export function SecretGroupRequest({
             <div className="flex">{share()}</div>
           </div>
         );
-      // Vault and Auto as icon toggles beside the field, no column heading;
-      // L runs K's rows out to the card's border.
+      // Vault and Auto as icon toggles beside the field, no column heading.
+      // L runs K's rows out to the card's border; M and N sit 4px in from it,
+      // as the issue card's tiles do, M each secret on its own tile like an
+      // issue's, N the rows joined. Content keeps the card's 15px inset.
       case "K":
-      case "L": {
+      case "L":
+      case "M":
+      case "N": {
         const edge = layout === "L";
-        return (
-          <div className="flex flex-col gap-3">
-            <SettingsCard className={cn(listCard, edge && "-mx-[15px] rounded-none")}>
-              {asks.map((ask) => {
+        const near = layout === "M" || layout === "N";
+        const rows = asks.map((ask) => {
                 const field = fieldOf(ask);
                 const id = `${baseId}-${ask.requestId}`;
                 return (
                   <CardRow
                     key={ask.requestId}
                     title={name(ask, id)}
-                    className={cn(edge && "pr-[15px] pl-[11px]")}
+                    className={cn(
+                      edge && "pr-[15px] pl-[11px]",
+                      near && "pr-[11px] pl-[7px]",
+                      layout === "M" && "rounded-xl bg-[color-mix(in_oklab,var(--muted)_55%,transparent)]",
+                    )}
                     below={
-                      <div className={cn("flex min-w-0 items-center gap-2 pb-1 text-sm text-foreground", !edge && "pr-1")}>
+                      <div className={cn("flex min-w-0 items-center gap-2 pb-1 text-sm text-foreground", layout === "K" && "pr-1")}>
                         {control(ask, id)}
                         {field.pasting ? (
                           <IconToggle
@@ -713,8 +719,18 @@ export function SecretGroupRequest({
                     }
                   />
                 );
-              })}
-            </SettingsCard>
+              });
+        return (
+          <div className="flex flex-col gap-3">
+            {layout === "M" ? (
+              <div className="-mx-[11px] flex flex-col gap-0.5">{rows}</div>
+            ) : (
+              <SettingsCard
+                className={cn(listCard, edge && "-mx-[15px] rounded-none", layout === "N" && "-mx-[11px] rounded-[14px]")}
+              >
+                {rows}
+              </SettingsCard>
+            )}
             <div className="flex">{share()}</div>
           </div>
         );
