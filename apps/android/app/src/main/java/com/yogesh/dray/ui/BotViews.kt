@@ -726,7 +726,12 @@ fun BotReplySheet(chat: SessionKey, task: SessionKey, title: String, text: Strin
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BotTasksSheet(server: String, bot: Bot, tasks: List<SessionKey>, open: (SessionKey) -> Unit, openImage: (Shot) -> Unit, dismiss: () -> Unit) {
+fun BotTasksSheet(
+    server: String, bot: Bot, tasks: List<SessionKey>,
+    /** The bot's chat, newest session first, whose pictures and recordings list under the Library. */
+    chat: List<SessionKey>,
+    open: (SessionKey) -> Unit, openImages: (List<Shot>, Int) -> Unit, dismiss: () -> Unit,
+) {
     val store = LocalStore.current
     LaunchedEffect(Unit) {
         tasks.mapNotNull { k -> store.items[k]?.let { k.server to it.projectPath } }.toSet().forEach { (s, p) -> store.ensureMarks(s, p) }
@@ -778,14 +783,18 @@ fun BotTasksSheet(server: String, bot: Bot, tasks: List<SessionKey>, open: (Sess
     val entry = openEntry?.let { k -> library.entries.firstOrNull { it.key == k } }
     LaunchedEffect(openEntry, entry == null, library.library == null) { if (entry == null && library.library != null) openEntry = null }
     // A picture goes to the chat's own viewer, which the sheet would sit over.
-    val opener = rememberLibraryOpener(server, view = { openEntry = it.key }, image = { dismiss(); openImage(it) })
+    val opener = rememberLibraryOpener(server, view = { openEntry = it.key }, image = { dismiss(); openImages(listOf(it), 0) })
+
+    val attachments = rememberBotAttachments(server, chat)
+    var playing by rememberSaveable { mutableStateOf<String?>(null) }
+    val video = playing?.let { id -> attachments.items.firstOrNull { it.id == id } }
 
     ModalBottomSheet(
         dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false), containerColor = Dray.card,
         // The details take Back for themselves, to step out to the list.
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = routine == null && entry == null),
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = routine == null && entry == null && video == null),
     ) {
-        BackHandler(routine != null || entry != null) { openRoutine = null; openEntry = null }
+        BackHandler(routine != null || entry != null || video != null) { openRoutine = null; openEntry = null; playing = null }
         if (routine != null) {
             Column(Modifier.imePadding().padding(horizontal = 8.dp).padding(bottom = 24.dp).verticalScroll(rememberScrollState())) {
                 RoutineDetails(routines, routine) { openRoutine = null }
@@ -797,6 +806,10 @@ fun BotTasksSheet(server: String, bot: Bot, tasks: List<SessionKey>, open: (Sess
             Column(Modifier.imePadding().padding(horizontal = 8.dp).padding(bottom = 24.dp)) {
                 LibraryView(server, entry) { openEntry = null }
             }
+            return@ModalBottomSheet
+        }
+        if (video != null) {
+            Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 24.dp)) { AttachmentVideo(server, video) { playing = null } }
             return@ModalBottomSheet
         }
         Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 24.dp).verticalScroll(rememberScrollState())) {
@@ -815,7 +828,9 @@ fun BotTasksSheet(server: String, bot: Bot, tasks: List<SessionKey>, open: (Sess
                 if (i > 0 || pinned.isNotEmpty()) Spacer(Modifier.height(16.dp))
                 for (k in run) TaskRow(server, k) { dismiss(); open(k) }
             }
+            // The desktop More tab's order: Library, attachments, routines.
             BotLibrary(library, opener::open)
+            BotAttachments(attachments, openImages = { shots, at -> dismiss(); openImages(shots, at) }) { playing = it.id }
             BotRoutines(routines) { openRoutine = it.id }
         }
     }
