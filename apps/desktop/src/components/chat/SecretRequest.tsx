@@ -8,6 +8,7 @@ import BotAvatar from "@/components/BotAvatar";
 import type { Party } from "@/components/chat/PartyChip";
 import SecretPicker from "@/components/chat/SecretPicker";
 import MachineMark from "@/components/MachineMark";
+import { CardRow, IconTile, SettingsCard } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Input, inputClassName } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -374,10 +375,11 @@ function freshField(ask: SecretRequestedPayload): Field {
 /// Where a several-name card's per-field switches and Share sit. Takes under
 /// review (#1817): picked in a dev build from the row under the card, and
 /// gone once one is chosen.
-type Take = "A" | "B" | "C" | "D" | "E";
-const TAKES: Take[] = ["A", "B", "C", "D", "E"];
+type Take = "F" | "G" | "H";
+const TAKES: Take[] = ["F", "G", "H"];
 const TAKE_KEY = "dray.dev.secretCardTake";
-let take: Take = (import.meta.env.DEV && (localStorage.getItem(TAKE_KEY) as Take | null)) || "A";
+const stored = import.meta.env.DEV ? (localStorage.getItem(TAKE_KEY) as Take | null) : null;
+let take: Take = stored && TAKES.includes(stored) ? stored : "F";
 const takeListeners = new Set<() => void>();
 
 function useTake(): [Take, (next: Take) => void] {
@@ -585,168 +587,143 @@ export function SecretGroupRequest({
     );
   };
 
-  /// One field's two switches. `short` labels them Vault and Auto, as
-  /// Settings → Vault does; Save to Vault shows only while pasting, as on
-  /// the single card.
-  const switches = (ask: SecretRequestedPayload, id: string, short: boolean) => {
+  /// One field's Vault and Auto switches, each in a column slot so a header
+  /// names them once. Save to Vault shows only while pasting, as on the
+  /// single card.
+  const slot = "flex w-10 shrink-0 justify-center";
+  const switches = (ask: SecretRequestedPayload) => {
     const field = fieldOf(ask);
     return (
       <>
-        {field.pasting && (
-          <label htmlFor={`${id}-keep`} className="flex shrink-0 items-center gap-2">
+        <span className={slot}>
+          {field.pasting && (
             <Switch
-              id={`${id}-keep`}
+              aria-label={`Save ${ask.name} to Vault`}
               checked={field.keep || field.auto}
               onCheckedChange={(keep) => setField(ask, { keep })}
               disabled={busy || field.auto}
             />
-            {short ? "Vault" : "Save to Vault"}
-          </label>
-        )}
-        <label htmlFor={`${id}-auto`} className="flex shrink-0 items-center gap-2">
-          <Switch id={`${id}-auto`} checked={field.auto} onCheckedChange={(auto) => setField(ask, { auto })} disabled={busy} />
-          {short ? "Auto" : "Let agents use it without asking you"}
-        </label>
+          )}
+        </span>
+        <span className={slot}>
+          <Switch
+            aria-label={`Let agents use ${ask.name} without asking you`}
+            checked={field.auto}
+            onCheckedChange={(auto) => setField(ask, { auto })}
+            disabled={busy}
+          />
+        </span>
       </>
     );
   };
-
-  const label = (ask: SecretRequestedPayload, id: string) => (
-    <label htmlFor={id} className="truncate font-mono text-sm leading-5 text-muted-foreground">
+  const columns = (
+    <>
+      <span className={cn(slot, "text-ui font-medium text-muted-foreground")}>Vault</span>
+      <span className={cn(slot, "text-ui font-medium text-muted-foreground")}>Auto</span>
+    </>
+  );
+  const name = (ask: SecretRequestedPayload, id: string) => (
+    <label htmlFor={id} className="font-mono text-code">
       {ask.name}
     </label>
   );
-  const switchRow = "flex flex-wrap items-center gap-x-5 gap-y-2 text-sm leading-5 text-muted-foreground";
+  // Settings' rows split on the page's tone; here that tone is the card's own fill.
+  const listCard = "bg-(--veil-raised) divide-[var(--permission-card,var(--card))]";
 
   const body = (() => {
     switch (layout) {
-      // Each field is the single card's body again: field, then its switches.
-      case "A":
-      case "D":
-        return (
-          <div className="flex flex-col gap-5">
-            {asks.map((ask, i) => {
-              const id = `${baseId}-${ask.requestId}`;
-              const last = i === asks.length - 1;
-              return (
-                <div key={ask.requestId} className="flex min-w-0 flex-col gap-1.5">
-                  {label(ask, id)}
-                  <div className="flex flex-col gap-3">
-                    <div className="flex min-w-0 items-center gap-2">
-                      {control(ask, id)}
-                      {layout === "D" && last && share()}
-                    </div>
-                    <div className={switchRow}>{switches(ask, id, false)}</div>
-                  </div>
-                </div>
-              );
-            })}
-            {layout === "A" && <div className="flex">{share()}</div>}
-          </div>
-        );
-      // Each field's switches on its own line, labelled short.
-      case "B":
+      // Settings → Vault's own rows: a key tile, the name, its switches at the
+      // row's end, and the field under the name.
+      case "F":
         return (
           <div className="flex flex-col gap-3">
-            {asks.map((ask) => {
-              const id = `${baseId}-${ask.requestId}`;
-              return (
-                <div key={ask.requestId} className="flex min-w-0 flex-col gap-1.5">
-                  {label(ask, id)}
-                  <div className="flex min-w-0 items-center gap-4">
-                    {control(ask, id)}
-                    <div className="flex w-[148px] shrink-0 items-center justify-end gap-4 text-sm leading-5 text-muted-foreground">
-                      {switches(ask, id, true)}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-            <div className="flex pt-1">{share()}</div>
-          </div>
-        );
-      // C as a table: a header row, and every row and column ruled.
-      case "E":
-        return (
-          <div className="flex flex-col gap-3">
-            <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
-              <div className="flex divide-x divide-border bg-muted/50 text-sm leading-5 text-muted-foreground">
-                <span className="min-w-0 flex-1 px-3 py-1.5">Secret</span>
-                <span className="w-16 shrink-0 py-1.5 text-center">Vault</span>
-                <span className="w-16 shrink-0 py-1.5 text-center">Auto</span>
-              </div>
+            <SettingsCard className={listCard}>
+              <CardRow title="Secret" dim className="py-1">
+                {columns}
+              </CardRow>
               {asks.map((ask) => {
-                const field = fieldOf(ask);
                 const id = `${baseId}-${ask.requestId}`;
                 return (
-                  <div key={ask.requestId} className="flex divide-x divide-border">
-                    <div className="flex min-w-0 flex-1 flex-col gap-1.5 px-3 py-2.5">
-                      {label(ask, id)}
-                      {control(ask, id)}
-                    </div>
-                    <div className="flex w-16 shrink-0 items-center justify-center">
-                      {field.pasting && (
-                        <Switch
-                          aria-label={`Save ${ask.name} to Vault`}
-                          checked={field.keep || field.auto}
-                          onCheckedChange={(keep) => setField(ask, { keep })}
-                          disabled={busy || field.auto}
-                        />
-                      )}
-                    </div>
-                    <div className="flex w-16 shrink-0 items-center justify-center">
-                      <Switch
-                        aria-label={`Let agents use ${ask.name} without asking you`}
-                        checked={field.auto}
-                        onCheckedChange={(auto) => setField(ask, { auto })}
-                        disabled={busy}
-                      />
-                    </div>
-                  </div>
+                  <CardRow
+                    key={ask.requestId}
+                    icon={
+                      <IconTile>
+                        <KeyIcon />
+                      </IconTile>
+                    }
+                    title={name(ask, id)}
+                    below={<div className="flex min-w-0 pr-[88px] pb-1 text-sm text-foreground">{control(ask, id)}</div>}
+                  >
+                    {switches(ask)}
+                  </CardRow>
                 );
               })}
-            </div>
+            </SettingsCard>
             <div className="flex">{share()}</div>
           </div>
         );
-      // A grid: the switches in columns, named once above them.
-      case "C":
+      // The same card bare: no tiles, the columns named once over it the way
+      // a Settings section's heading names what sits under it.
+      case "G":
         return (
-          <div className="flex flex-col gap-3">
-            <div className="grid grid-cols-[minmax(0,1fr)_44px_44px] items-center gap-x-4 gap-y-1.5 text-sm leading-5">
-              <span />
-              <span className="text-center text-muted-foreground">Vault</span>
-              <span className="text-center text-muted-foreground">Auto</span>
+          <div className="flex flex-col gap-1">
+            <div className="flex h-8 items-center gap-2 pr-2 pl-3 text-ui font-medium text-muted-foreground">
+              <span className="min-w-0 flex-1">Secret</span>
+              {columns}
+            </div>
+            <SettingsCard className={listCard}>
               {asks.map((ask) => {
-                const field = fieldOf(ask);
                 const id = `${baseId}-${ask.requestId}`;
                 return (
-                  <div key={ask.requestId} className="contents">
-                    <div className="col-span-3 pt-1.5">{label(ask, id)}</div>
-                    {control(ask, id)}
-                    <div className="flex justify-center">
-                      {field.pasting && (
-                        <Switch
-                          aria-label={`Save ${ask.name} to Vault`}
-                          checked={field.keep || field.auto}
-                          onCheckedChange={(keep) => setField(ask, { keep })}
-                          disabled={busy || field.auto}
-                        />
-                      )}
-                    </div>
-                    <div className="flex justify-center">
-                      <Switch
-                        aria-label={`Let agents use ${ask.name} without asking you`}
-                        checked={field.auto}
-                        onCheckedChange={(auto) => setField(ask, { auto })}
-                        disabled={busy}
-                      />
-                    </div>
-                  </div>
+                  <CardRow
+                    key={ask.requestId}
+                    title={name(ask, id)}
+                    below={<div className="flex min-w-0 pr-1 pb-1 text-sm text-foreground">{control(ask, id)}</div>}
+                  >
+                    {switches(ask)}
+                  </CardRow>
                 );
               })}
-            </div>
-            <div className="flex pt-1">{share()}</div>
+            </SettingsCard>
+            <div className="flex pt-2">{share()}</div>
+          </div>
+        );
+      // The chat's own markdown table: ruled under the header and between
+      // rows, no box and no fill.
+      case "H":
+        return (
+          <div className="flex flex-col gap-3">
+            <table className="w-full border-collapse text-sm leading-5">
+              <thead>
+                <tr className="border-b border-border/60 text-muted-foreground">
+                  <th className="py-2 pr-4 text-left font-medium">Secret</th>
+                  <th className="w-14 py-2 text-center font-medium">Vault</th>
+                  <th className="w-14 py-2 text-center font-medium">Auto</th>
+                </tr>
+              </thead>
+              <tbody>
+                {asks.map((ask) => {
+                  const id = `${baseId}-${ask.requestId}`;
+                  return (
+                    <tr key={ask.requestId} className="border-b border-border/30 last:border-b-0">
+                      <td className="py-2.5 pr-4">
+                        <div className="flex min-w-0 flex-col gap-1.5">
+                          <label htmlFor={id} className="truncate font-mono text-sm leading-5 text-muted-foreground">
+                            {ask.name}
+                          </label>
+                          {control(ask, id)}
+                        </div>
+                      </td>
+                      {/* Both switches line up with the field, not the name over it. */}
+                      <td colSpan={2} className="py-2.5 align-bottom">
+                        <div className="flex h-8 items-center justify-around">{switches(ask)}</div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <div className="flex">{share()}</div>
           </div>
         );
     }
