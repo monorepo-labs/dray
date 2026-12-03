@@ -374,8 +374,8 @@ function freshField(ask: SecretRequestedPayload): Field {
 /// Where a several-name card's per-field switches and Share sit. Takes under
 /// review (#1817): picked in a dev build from the row under the card, and
 /// gone once one is chosen.
-type Take = "A" | "B" | "C" | "D";
-const TAKES: Take[] = ["A", "B", "C", "D"];
+type Take = "A" | "B" | "C" | "D" | "E";
+const TAKES: Take[] = ["A", "B", "C", "D", "E"];
 const TAKE_KEY = "dray.dev.secretCardTake";
 let take: Take = (import.meta.env.DEV && (localStorage.getItem(TAKE_KEY) as Take | null)) || "A";
 const takeListeners = new Set<() => void>();
@@ -663,6 +663,50 @@ export function SecretGroupRequest({
               );
             })}
             <div className="flex pt-1">{share()}</div>
+          </div>
+        );
+      // C as a table: a header row, and every row and column ruled.
+      case "E":
+        return (
+          <div className="flex flex-col gap-3">
+            <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
+              <div className="flex divide-x divide-border bg-muted/50 text-sm leading-5 text-muted-foreground">
+                <span className="min-w-0 flex-1 px-3 py-1.5">Secret</span>
+                <span className="w-16 shrink-0 py-1.5 text-center">Vault</span>
+                <span className="w-16 shrink-0 py-1.5 text-center">Auto</span>
+              </div>
+              {asks.map((ask) => {
+                const field = fieldOf(ask);
+                const id = `${baseId}-${ask.requestId}`;
+                return (
+                  <div key={ask.requestId} className="flex divide-x divide-border">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5 px-3 py-2.5">
+                      {label(ask, id)}
+                      {control(ask, id)}
+                    </div>
+                    <div className="flex w-16 shrink-0 items-center justify-center">
+                      {field.pasting && (
+                        <Switch
+                          aria-label={`Save ${ask.name} to Vault`}
+                          checked={field.keep || field.auto}
+                          onCheckedChange={(keep) => setField(ask, { keep })}
+                          disabled={busy || field.auto}
+                        />
+                      )}
+                    </div>
+                    <div className="flex w-16 shrink-0 items-center justify-center">
+                      <Switch
+                        aria-label={`Let agents use ${ask.name} without asking you`}
+                        checked={field.auto}
+                        onCheckedChange={(auto) => setField(ask, { auto })}
+                        disabled={busy}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex">{share()}</div>
           </div>
         );
       // A grid: the switches in columns, named once above them.
