@@ -1,8 +1,8 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
 /// Per-user secrets at rest: AES-256-GCM under `DRAY_VAULT_KEY`, 32 bytes in
-/// base64. Each database has its own key: production's, and the one local dev
-/// and Vercel Preview share. Losing a key loses every value sealed under it.
+/// base64. A row opens only under the key that sealed it, so every environment
+/// on one database needs the same key, and losing it loses every sealed value.
 /// No `@/` imports, so `node --test` can load this file as is.
 
 const VERSION = "v1";
