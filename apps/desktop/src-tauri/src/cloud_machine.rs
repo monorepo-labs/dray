@@ -1,6 +1,6 @@
-//! Dray Cloud on the machine's side (#857): a `dray-serve` on the boat sandbox
-//! the control plane started for one task. It names its sandbox and keeps it
-//! up while it works, and holds the task's GitHub token (#1792).
+//! Dray Cloud on the machine's side (#857): a `dray-serve` on the machine the
+//! control plane started for one task, from any provider. It names its machine
+//! and keeps it up while it works, and holds the task's GitHub token (#1792).
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -23,15 +23,23 @@ const SHIM_DIR: &str = "bin";
 /// The host every GitHub token is for. The helper answers nothing else.
 const GITHUB: &str = "https://github.com";
 
-/// This sandbox's id, or `None` off boat. `BOAT_ID` is set for a login alone,
-/// and the systemd unit that runs `dray-serve` is not one, so it is read
-/// through a login shell, once, at start.
-pub async fn boat_id() -> Option<String> {
-    if let Some(id) = std::env::var("BOAT_ID").ok().filter(|id| sandbox_id(id)) {
+/// Files a provider leaves its machine's id in, read where `BOAT_ID` is unset.
+/// Instabox writes its sandbox's id there, bare, at every boot.
+const ID_FILES: &[&str] = &["/etc/instabox/identity"];
+
+/// This machine's id, as its provider names it, or `None` off Dray Cloud.
+/// `BOAT_ID` is set for a login alone, and the systemd unit that runs
+/// `dray-serve` is not one, so it is read through a login shell, once, at
+/// start — after the id files, which cost nothing.
+pub async fn machine_id() -> Option<String> {
+    if let Some(id) = std::env::var("BOAT_ID").ok().filter(|id| id_shaped(id)) {
         return Some(id);
     }
-    // A login shell is how the sandbox's unit passes its id here. Windows has
-    // no such shell, and waiting ten seconds for one to fail buys nothing.
+    if let Some(id) = id_from_files(ID_FILES).await {
+        return Some(id);
+    }
+    // A login shell is how a boat sandbox's unit passes its id here. Windows
+    // has no such shell, and waiting ten seconds for one to fail buys nothing.
     #[cfg(not(unix))]
     return None;
 
@@ -48,15 +56,30 @@ pub async fn boat_id() -> Option<String> {
         let out = tokio::time::timeout(Duration::from_secs(10), run).await.ok()?.ok()?;
         let out = String::from_utf8(out.stdout).ok()?;
         let id = out.rsplit_once("__DRAY_BOAT__\n")?.1.trim();
-        sandbox_id(id).then(|| id.to_string())
+        id_shaped(id).then(|| id.to_string())
     }
 }
 
-/// boat's id shape, `bx_` and a few letters. Checked because the value lands
-/// in a file and in a request.
-fn sandbox_id(id: &str) -> bool {
+/// The first of `paths` holding an id alone.
+async fn id_from_files(paths: &[impl AsRef<Path>]) -> Option<String> {
+    for path in paths {
+        if let Ok(text) = tokio::fs::read_to_string(path).await {
+            let id = text.trim();
+            if id_shaped(id) {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Any provider's id shape: letters, digits, `_` and `-`, starting with a
+/// letter or digit. Checked because the value lands in a request; the control
+/// plane's provider checks its own shape again.
+fn id_shaped(id: &str) -> bool {
     id.len() <= 64
-        && id.strip_prefix("bx_").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric()))
+        && id.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 #[derive(Deserialize)]
@@ -309,11 +332,24 @@ mod tests {
     }
 
     #[test]
-    fn only_a_boat_id_is_taken() {
-        assert!(sandbox_id("bx_23456789"));
-        for bad in ["", "bx_", "23456789", "bx_23 456", "bx_../x", &format!("bx_{}", "a".repeat(80))] {
-            assert!(!sandbox_id(bad), "{bad:?}");
+    fn only_an_id_shaped_value_is_taken() {
+        for good in ["bx_23456789", "m_agrdvgkekef5yxl6jwxwmnvbim", "box-1"] {
+            assert!(id_shaped(good), "{good:?}");
         }
+        for bad in ["", "_x", "-x", "bx_23 456", "bx_../x", "a/b", "m_x\nm_y", &format!("bx_{}", "a".repeat(80))] {
+            assert!(!id_shaped(bad), "{bad:?}");
+        }
+    }
+
+    /// Instabox's `/etc/instabox/identity` as captured: the id and a newline.
+    #[tokio::test]
+    async fn an_id_file_names_the_machine() {
+        let dir = temp_home();
+        let (missing, junk, identity) = (dir.join("none"), dir.join("junk"), dir.join("identity"));
+        std::fs::write(&junk, "not an id\n").unwrap();
+        std::fs::write(&identity, "m_agrdvgkekef5yxl6jwxwmnvbim\n").unwrap();
+        assert_eq!(id_from_files(&[&missing, &junk, &identity]).await.as_deref(), Some("m_agrdvgkekef5yxl6jwxwmnvbim"));
+        assert_eq!(id_from_files(&[&missing, &junk]).await, None);
     }
 
     /// The heartbeat as a control plane receives it, off a local listener.
