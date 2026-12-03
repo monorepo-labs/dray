@@ -1,5 +1,6 @@
+import type { PoolClient } from "pg";
 import { pool } from "../db.ts";
-import { appConfigured, installationFor, mintToken } from "./github-app.ts";
+import { appConfigured, installationFor, mintToken, repoInfo } from "./github-app.ts";
 import { type Machine, type Provider, ProviderError } from "./provider.ts";
 import { open } from "./vault.ts";
 
@@ -186,30 +187,39 @@ export function readProgress(steps: Step[], progress: string): { steps: Step[]; 
   return { steps: out, sealed, failed };
 }
 
-/// The log's newest lines, colour codes and carriage-return redraws removed.
-export function readLog(text: string): string[] {
+/// The log's newest lines, colour codes and carriage-return redraws removed,
+/// and every env value of four characters or more masked: a step's output
+/// can print what it was given, and the log is stored unsealed.
+export function readLog(text: string, secrets: string[] = []): string[] {
+  const hidden = secrets.filter((v) => v.length >= 4).sort((a, b) => b.length - a.length);
+  const mask = (l: string) => hidden.reduce((line, v) => line.split(v).join("••••"), l);
   return text
     .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
     .split("\n")
     .map((l) => (l.includes("\r") ? (l.split("\r").filter(Boolean).pop() ?? "") : l).slice(0, LINE_MAX))
     .slice(-LOG_LINES - 1)
     .filter((l, i, all) => i < all.length - 1 || l !== "")
-    .slice(-LOG_LINES);
+    .slice(-LOG_LINES)
+    .map(mask);
 }
 
-type BuildRow = { id: string; projectId: string; status: string; steps: Step[]; log: string[]; machineId: string | null; startedAt: Date };
+type BuildRow = { id: string; projectId: string; status: string; steps: Step[]; log: string[]; providerMachineId: string | null; startedAt: Date };
+/// The one connection a build is moved on through, the one holding its lock:
+/// queries through the pool beside it could wait on a pool that lock holders
+/// have drained.
+type Db = Pick<PoolClient, "query">;
 type ProjectRow = Setup & { id: string; organizationId: string; slug: string; env: string | null; updatedAt: Date; builtAt: Date | null };
 
 const envBound = (orgId: string, slug: string) => `cloud-env:${orgId}:${slug}`;
 
-async function load(buildId: string) {
-  const b = await pool.query<BuildRow>(
-    `select id, "projectId", status, steps, log, "machineId", "startedAt" from cloud_base_build where id = $1`,
+async function load(db: Db, buildId: string) {
+  const b = await db.query<BuildRow>(
+    `select id, "projectId", status, steps, log, "providerMachineId", "startedAt" from cloud_base_build where id = $1`,
     [buildId],
   );
   const build = b.rows[0];
   if (!build) return null;
-  const p = await pool.query<ProjectRow>(
+  const p = await db.query<ProjectRow>(
     `select id, "organizationId", slug, branch, runtime, install, apps, env, "updatedAt", "builtAt" from cloud_project where id = $1`,
     [build.projectId],
   );
@@ -217,18 +227,19 @@ async function load(buildId: string) {
 }
 
 /// Writes to a build still in flight; false where it has ended meanwhile.
-async function save(id: string, fields: Partial<Pick<BuildRow, "steps" | "log" | "machineId">>): Promise<boolean> {
-  const { rowCount } = await pool.query(
-    `update cloud_base_build set steps = coalesce($2, steps), log = coalesce($3, log), "machineId" = coalesce($4, "machineId")
+async function save(db: Db, id: string, fields: Partial<Pick<BuildRow, "steps" | "log" | "providerMachineId">>): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `update cloud_base_build set steps = coalesce($2, steps), log = coalesce($3, log),
+       "providerMachineId" = coalesce($4, "providerMachineId")
       where id = $1 and status = 'building'`,
-    [id, fields.steps ? JSON.stringify(fields.steps) : null, fields.log ? JSON.stringify(fields.log) : null, fields.machineId ?? null],
+    [id, fields.steps ? JSON.stringify(fields.steps) : null, fields.log ? JSON.stringify(fields.log) : null, fields.providerMachineId ?? null],
   );
   return rowCount === 1;
 }
 
 /// Ends a build as failed: the step that was running is marked so, `reason`
 /// joins the log, the project shows Failed and the machine goes.
-async function fail(provider: Provider, build: BuildRow, project: ProjectRow, reason: string | null, steps = build.steps, log = build.log) {
+async function fail(db: Db, provider: Provider, build: BuildRow, project: ProjectRow, reason: string | null, steps = build.steps, log = build.log) {
   // The step it failed on: one the script marked, else the one running, else the next.
   const at = steps.some((s) => s.state === "failed")
     ? -1
@@ -237,12 +248,12 @@ async function fail(provider: Provider, build: BuildRow, project: ProjectRow, re
       : steps.findIndex((s) => s.state === "running");
   const marked = steps.map((s, i) => (i === at ? { ...s, state: "failed" as const } : s));
   const lines = reason ? [...log, reason].slice(-LOG_LINES) : log;
-  const { rowCount } = await pool.query(
+  const { rowCount } = await db.query(
     `update cloud_base_build set status = 'failed', steps = $2, log = $3, "endedAt" = now() where id = $1 and status = 'building'`,
     [build.id, JSON.stringify(marked), JSON.stringify(lines)],
   );
-  if (rowCount) await pool.query(`update cloud_project set status = 'failed' where id = $1 and status = 'building'`, [project.id]);
-  await drop(provider, build.machineId);
+  if (rowCount) await db.query(`update cloud_project set status = 'failed' where id = $1 and status = 'building'`, [project.id]);
+  await drop(provider, build.providerMachineId);
 }
 
 /// Deletes a build's machine. A base needs nothing of it once saved or
@@ -255,21 +266,27 @@ export async function drop(provider: Provider, machineId: string | null) {
 
 /// A read-only token on the repo, or null where the Dray GitHub App isn't set
 /// up here and the repo must be public. Throws, worded for the reader, where
-/// the app is set up and not on this repo.
-async function cloneToken(slug: string): Promise<string | null> {
+/// the app is set up and not on this repo. Notes the repo's GitHub id on the
+/// project the first time, which outlives a rename.
+async function cloneToken(db: Db, project: ProjectRow): Promise<string | null> {
   if (!appConfigured()) return null;
-  const installation = await installationFor(slug);
-  if (installation === null) throw new ProviderError(409, "not_installed", `The Dray GitHub App isn't installed on ${slug}.`);
-  const minted = await mintToken(installation, { name: slug.split("/")[1] }, { contents: "read", metadata: "read" });
+  const installation = await installationFor(project.slug);
+  if (installation === null) throw new ProviderError(409, "not_installed", `The Dray GitHub App isn't installed on ${project.slug}.`);
+  const minted = await mintToken(installation, { name: project.slug.split("/")[1] }, { contents: "read", metadata: "read" });
+  const repo = await repoInfo(minted.token, project.slug).catch(() => null);
+  if (repo) await db.query(`update cloud_project set "repoId" = $2 where id = $1 and "repoId" is null`, [project.id, repo.id]);
   return minted.token;
 }
 
+const openEnv = (project: ProjectRow): Record<string, string> =>
+  project.env ? JSON.parse(open(project.env, envBound(project.organizationId, project.slug))) : {};
+
 /// Writes the script and its secrets and starts it, detached. Safe to repeat:
 /// the script runs once whatever starts it.
-async function launch(provider: Provider, m: Machine, project: ProjectRow) {
+async function launch(db: Db, provider: Provider, m: Machine, project: ProjectRow) {
   const exec = provider.exec!;
-  const env: Record<string, string> = project.env ? JSON.parse(open(project.env, envBound(project.organizationId, project.slug))) : {};
-  const token = await cloneToken(project.slug);
+  const env = openEnv(project);
+  const token = await cloneToken(db, project);
   const put = async (name: string, content: string) => {
     const res = await exec(m, ["sh", "-c", `mkdir -p ${DIR} && umask 077 && cat > ${DIR}/$1`, "sh", name], { stdin: content });
     if (res.exitCode !== 0) throw new Error(`writing ${name}: ${res.stderr.trim()}`);
@@ -295,24 +312,24 @@ export async function advanceBuild(provider: Provider, buildId: string): Promise
   try {
     locked = (await client.query<{ ok: boolean }>(`select pg_try_advisory_lock(hashtext($1)) as ok`, [`base:${buildId}`])).rows[0].ok;
     if (!locked) return true;
-    return await step(provider, buildId);
+    return await step(client, provider, buildId);
   } finally {
     if (locked) await client.query(`select pg_advisory_unlock(hashtext($1))`, [`base:${buildId}`]).catch(() => {});
     client.release();
   }
 }
 
-async function step(provider: Provider, buildId: string): Promise<boolean> {
-  const found = await load(buildId);
+async function step(db: Db, provider: Provider, buildId: string): Promise<boolean> {
+  const found = await load(db, buildId);
   if (!found || found.build.status !== "building") return false;
   const { build, project } = found;
   const failWith = (reason: string | null, steps?: Step[], log?: string[]) =>
-    fail(provider, build, project, reason, steps, log).then(() => false);
+    fail(db, provider, build, project, reason, steps, log).then(() => false);
 
   if (!provider.exec || !provider.stop) return failWith(`${provider.name} can't run a base build.`);
   if (Date.now() - build.startedAt.getTime() > TIMEOUT_MS) return failWith("Timed out after 90 minutes.");
 
-  if (!build.machineId) {
+  if (!build.providerMachineId) {
     let m: Machine;
     try {
       m = await provider.create([], `base-${build.id}`);
@@ -321,14 +338,14 @@ async function step(provider: Provider, buildId: string): Promise<boolean> {
     }
     const steps = build.steps.map((s, i) => (i === 0 ? { ...s, state: "running" as const } : s));
     // Canceled while the machine was being made: nothing else would delete it.
-    if (!(await save(build.id, { machineId: m.id, steps }))) {
+    if (!(await save(db, build.id, { providerMachineId: m.id, steps }))) {
       await drop(provider, m.id);
       return false;
     }
     return true;
   }
 
-  const m = await provider.get(build.machineId);
+  const m = await provider.get(build.providerMachineId);
   if (!m) return failWith("The build machine is gone.");
   if (m.state === "error") return failWith("The build machine failed.");
   const snapshotAt = build.steps.length - 1;
@@ -337,7 +354,7 @@ async function step(provider: Provider, buildId: string): Promise<boolean> {
     if (m.state !== "running") return true;
     const at = Date.now();
     try {
-      await launch(provider, m, project);
+      await launch(db, provider, m, project);
     } catch (e) {
       // Refused by GitHub: the clone is what failed, not the machine.
       const cloning = e instanceof ProviderError && e.code === "not_installed";
@@ -345,7 +362,7 @@ async function step(provider: Provider, buildId: string): Promise<boolean> {
       return failWith(e instanceof Error ? e.message : String(e), steps);
     }
     const ms = at - build.startedAt.getTime();
-    await save(build.id, { steps: build.steps.map((s, i) => (i === 0 ? { ...s, state: "done", ms } : s)) });
+    await save(db, build.id, { steps: build.steps.map((s, i) => (i === 0 ? { ...s, state: "done", ms } : s)) });
     return true;
   }
 
@@ -357,50 +374,51 @@ async function step(provider: Provider, buildId: string): Promise<boolean> {
       return true;
     }
     if (m.state !== "stopped") return true;
-    return finish(provider, build, project, m);
+    return finish(db, provider, build, project, m);
   }
 
   if (m.state !== "running") return true;
   const read = await provider.exec(m, ["sh", "-c", `cat ${DIR}/progress 2>/dev/null; printf '${SEP.replace(/\n/g, "\\n")}'; tail -n ${LOG_LINES} ${DIR}/log 2>/dev/null`]);
   const [progress = "", logText = ""] = read.stdout.split(SEP);
   const { steps, sealed, failed } = readProgress(build.steps, progress);
-  const log = readLog(logText);
+  const log = readLog(logText, Object.values(openEnv(project)));
   if (failed) return failWith(null, steps, log);
   if (!sealed) {
-    await save(build.id, { steps, log });
+    await save(db, build.id, { steps, log });
     return true;
   }
   await provider.exec(m, ["rm", "-rf", DIR]);
   steps[snapshotAt] = { ...steps[snapshotAt], state: "running" };
-  await save(build.id, { steps, log: [...log, SAVING].slice(-LOG_LINES) });
+  await save(db, build.id, { steps, log: [...log, SAVING].slice(-LOG_LINES) });
   await provider.stop(m);
   return true;
 }
 
 /// Saves the stopped machine as the project's base and ends the build.
-async function finish(provider: Provider, build: BuildRow, project: ProjectRow, m: Machine): Promise<boolean> {
+async function finish(db: Db, provider: Provider, build: BuildRow, project: ProjectRow, m: Machine): Promise<boolean> {
   const name = `base-${project.id.slice(0, 8)}-${build.id.slice(0, 8)}`;
   let snap;
   try {
     // Asked for once: a later call finds it by name and waits for it.
     snap = (await provider.savedSnapshot?.(name)) ?? (await provider.snapshot(m, name));
   } catch (e) {
-    return fail(provider, build, project, `Couldn't save the snapshot: ${e instanceof Error ? e.message : e}`).then(() => false);
+    return fail(db, provider, build, project, `Couldn't save the snapshot: ${e instanceof Error ? e.message : e}`).then(() => false);
   }
-  if (snap.state === "failed") return fail(provider, build, project, `Couldn't save the snapshot: ${snap.error ?? "failed"}`).then(() => false);
+  if (snap.state === "failed") return fail(db, provider, build, project, `Couldn't save the snapshot: ${snap.error ?? "failed"}`).then(() => false);
   // The machine stays until its disk is saved.
   if (snap.state === "saving" && provider.savedSnapshot) return true;
   const at = build.steps.length - 1;
   const from = build.startedAt.getTime() + build.steps.slice(0, at).reduce((n, s) => n + (s.ms ?? 0), 0);
   const steps = build.steps.map((s, i) => (i === at ? { ...s, state: "done" as const, ms: Math.max(0, Date.now() - from) } : s));
   const log = build.log;
-  const { rowCount } = await pool.query(
-    `update cloud_base_build set status = 'ready', steps = $2, log = $3, "endedAt" = now() where id = $1 and status = 'building'`,
-    [build.id, JSON.stringify(steps), JSON.stringify(log)],
+  const { rowCount } = await db.query(
+    `update cloud_base_build set status = 'ready', steps = $2, log = $3, snapshot = $4, "endedAt" = now()
+      where id = $1 and status = 'building'`,
+    [build.id, JSON.stringify(steps), JSON.stringify(log), snap.name],
   );
   if (rowCount) {
     // A setup saved after this build started is not what the base holds.
-    await pool.query(
+    await db.query(
       `update cloud_project set snapshot = $2, "builtAt" = now(),
          status = case when "updatedAt" > $3 then 'out_of_date' else 'ready' end
        where id = $1`,

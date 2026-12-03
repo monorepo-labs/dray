@@ -5,9 +5,6 @@ import { open, seal } from "./vault.ts";
 /// The agent logins a user's Cloud machines work as (#1810). Claude's is the
 /// token `claude setup-token` prints, which Dray's own server runs for the
 /// reader and posts here; it never reaches the app. Plain Node.
-///
-/// Reads and writes `agent_login`, which is not in schema.ts yet: the table
-/// waits on sign-off.
 
 const bound = (userId: string, agent: string) => `agent-login:${userId}:${agent}`;
 /// What `claude setup-token` prints: an OAuth token for inference alone.

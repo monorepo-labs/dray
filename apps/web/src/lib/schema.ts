@@ -339,9 +339,14 @@ export const drayTables = {
         status: { type: "string", required: true },
         // [{ name, detail, state, ms }]
         steps: { type: "json", required: true },
-        // The newest lines of output.
+        // The newest lines of output, env values masked.
         log: { type: "json", required: true },
-        machineId: { type: "string", required: false },
+        // The provider's id for the machine the build ran on, never a
+        // cloud_machine id: a build machine is no task's.
+        providerMachineId: { type: "string", required: false },
+        // The provider's image this build saved, so an old base can be found
+        // and cleaned up once a newer one replaces it on the project.
+        snapshot: { type: "string", required: false },
         startedBy: {
           type: "string",
           required: false,

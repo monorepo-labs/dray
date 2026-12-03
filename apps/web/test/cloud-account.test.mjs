@@ -172,7 +172,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.deepEqual(saved.json.env, ["DATABASE_URL", "POSTHOG_KEY"]);
     assert.ok(!saved.text.includes("secret-db"));
     const { rows } = await db.query(`select env from cloud_project where "organizationId" = $1`, [ORG]);
-    assert.ok(rows[0].env.startsWith("v1.") && !rows[0].env.includes("secret-db"));
+    assert.ok(rows[0].env.startsWith("v2.") && !rows[0].env.includes("secret-db"));
 
     // A null value keeps the saved one; a name left out is dropped.
     await call("PUT", PROJECT, { body: { ...body, env: [{ name: "DATABASE_URL", value: null }, { name: "NEW", value: "n" }] } });
@@ -204,6 +204,11 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     );
     const again = await call("POST", `${PROJECT}/build`);
     assert.equal(again.json.build.id, built.json.build.id);
+    const { rows: building } = await db.query(
+      `select count(*)::int as n from cloud_base_build b join cloud_project p on p.id = b."projectId" where p."organizationId" = $1 and b.status = 'building'`,
+      [ORG],
+    );
+    assert.equal(building[0].n, 1);
     const list = await call("GET", "/api/app/cloud");
     assert.equal(list.json.orgs[0].projects[0].status, "building");
 
@@ -211,9 +216,9 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.equal(canceled.json.status, "not_set_up");
     assert.equal(canceled.json.build.status, "canceled");
     // Cancel deletes the build's machine.
-    const { rows } = await db.query(`select "machineId" from cloud_base_build where id = $1`, [built.json.build.id]);
-    assert.ok(rows[0].machineId);
-    await until(async () => box.machines.get(rows[0].machineId)?.state === "deleted" || null);
+    const { rows } = await db.query(`select "providerMachineId" from cloud_base_build where id = $1`, [built.json.build.id]);
+    assert.ok(rows[0].providerMachineId);
+    await until(async () => box.machines.get(rows[0].providerMachineId)?.state === "deleted" || null);
   });
 
   /// Polls `fn` until it answers something truthy.
@@ -254,16 +259,20 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.deepEqual(p.build.log, ["Clone", "Cloning into 'pennant'..."]);
 
     machine.progress += "\n2 done 4000\n3 start 4000\n3 fail 9000 1\nend fail";
-    machine.log += "ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with frozen-lockfile\n";
+    machine.log += "connecting to postgres://secret-db\nERR_PNPM_OUTDATED_LOCKFILE  Cannot install with frozen-lockfile\n";
     p = await read((p) => p.status === "failed");
     assert.equal(p.build.status, "failed");
     assert.equal(states(p).Install, "failed");
     assert.equal(states(p)["Build web"], "waiting");
     assert.equal(p.build.log.at(-1), "ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with frozen-lockfile");
+    // An env value a step printed is masked before the log is stored.
+    assert.equal(p.build.log.at(-2), "connecting to ••••");
+    const stored = await db.query(`select log::text as log from cloud_base_build where id = $1`, [p.build.id]);
+    assert.ok(!stored.rows[0].log.includes("secret-db"));
     const list = await call("GET", "/api/app/cloud");
     assert.deepEqual(list.json.orgs[0].projects[0].build.step, "Install");
-    const { rows } = await db.query(`select "machineId" from cloud_base_build where id = $1`, [p.build.id]);
-    await until(async () => box.machines.get(rows[0].machineId)?.state === "deleted" || null);
+    const { rows } = await db.query(`select "providerMachineId" from cloud_base_build where id = $1`, [p.build.id]);
+    await until(async () => box.machines.get(rows[0].providerMachineId)?.state === "deleted" || null);
   });
 
   test("a sealed build is stopped, saved as the project's base, and goes out of date with its setup", async () => {
@@ -274,8 +283,8 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     let p = await read((p) => p.build.log.at(-1) === "Saving the snapshot");
     assert.equal(states(p).Snapshot, "running");
     assert.ok(machine.removed > 0);
-    const { rows } = await db.query(`select "machineId" from cloud_base_build where id = $1`, [p.build.id]);
-    const id = rows[0].machineId;
+    const { rows } = await db.query(`select "providerMachineId" from cloud_base_build where id = $1`, [p.build.id]);
+    const id = rows[0].providerMachineId;
     // Stopped, not suspended: Instabox saves no suspended disk.
     await until(async () => box.machines.get(id).state === "stopping" || null);
     box.machines.get(id).state = "stopped";
@@ -284,6 +293,8 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.equal(states(p).Snapshot, "done");
     const saved = (await db.query(`select snapshot, "builtAt" from cloud_project where "organizationId" = $1`, [ORG])).rows[0];
     assert.match(saved.snapshot, /^base-/);
+    const ran = await db.query(`select snapshot from cloud_base_build where id = $1`, [p.build.id]);
+    assert.equal(ran.rows[0].snapshot, saved.snapshot);
     assert.ok([...box.snapshots.values()].some((s) => s.name === saved.snapshot && s.status === "ready"));
     await until(async () => box.machines.get(id).state === "deleted" || null);
 
@@ -305,7 +316,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.equal(saved.json.hint, token.slice(-4));
     assert.ok(!saved.text.includes(token));
     const { rows } = await db.query(`select secret from agent_login where "userId" = $1`, [USER]);
-    assert.ok(rows[0].secret.startsWith("v1.") && !rows[0].secret.includes(token.slice(13)));
+    assert.ok(rows[0].secret.startsWith("v2.") && !rows[0].secret.includes(token.slice(13)));
     const list = await call("GET", "/api/app/cloud");
     assert.equal(list.json.accounts.claude.hint, token.slice(-4));
     assert.ok(!list.text.includes(token));

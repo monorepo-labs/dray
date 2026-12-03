@@ -288,15 +288,18 @@ export async function startBuild(userId: string, orgId: string, rawSlug: string,
   if (!provider) throw refused(503, "no_provider", "Cloud has no machines to build on here.");
   const p = await projectRow(orgId, slug);
   if (!p) throw refused(409, "not_saved", "Save the setup first.");
-  if (p.status === "building") return { project: await project(userId, orgId, slug), buildId: null };
   const buildId = crypto.randomUUID();
-  await pool.query(
-    `insert into cloud_base_build (id, "projectId", status, steps, log, "startedBy", "startedAt") values ($1, $2, 'building', $3, '[]', $4, now())`,
-    [buildId, p.id, JSON.stringify(plannedSteps(slug, p)), userId],
-  );
+  // One statement, so two Build presses at once make one build: the project
+  // moves to building only where it was not, and the build row rides that.
   // `updatedAt` stays: it says when the setup last changed, which a finished
   // build compares with its own start.
-  await pool.query(`update cloud_project set status = 'building' where id = $1`, [p.id]);
+  const { rowCount } = await pool.query(
+    `with claimed as (update cloud_project set status = 'building' where id = $2 and status <> 'building' returning id)
+     insert into cloud_base_build (id, "projectId", status, steps, log, "startedBy", "startedAt")
+     select $1, id, 'building', $3, '[]', $4, now() from claimed`,
+    [buildId, p.id, JSON.stringify(plannedSteps(slug, p)), userId],
+  );
+  if (!rowCount) return { project: await project(userId, orgId, slug), buildId: null };
   await advanceBuild(provider, buildId);
   return { project: await project(userId, orgId, slug), buildId };
 }
@@ -328,8 +331,9 @@ export async function cancelBuild(userId: string, orgId: string, rawSlug: string
   const slug = readSlug(rawSlug);
   const p = await projectRow(orgId, slug);
   if (!p || p.status !== "building") return project(userId, orgId, slug);
-  const { rows } = await pool.query<{ machineId: string | null }>(
-    `update cloud_base_build set status = 'canceled', "endedAt" = now() where "projectId" = $1 and status = 'building' returning "machineId"`,
+  const { rows } = await pool.query<{ providerMachineId: string | null }>(
+    `update cloud_base_build set status = 'canceled', "endedAt" = now() where "projectId" = $1 and status = 'building'
+     returning "providerMachineId"`,
     [p.id],
   );
   await pool.query(
@@ -337,6 +341,6 @@ export async function cancelBuild(userId: string, orgId: string, rawSlug: string
       where id = $1`,
     [p.id],
   );
-  if (provider) for (const r of rows) await drop(provider, r.machineId);
+  if (provider) for (const r of rows) await drop(provider, r.providerMachineId);
   return project(userId, orgId, slug);
 }
