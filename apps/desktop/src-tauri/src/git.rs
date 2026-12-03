@@ -1536,6 +1536,8 @@ pub async fn current_branch(cwd: &str) -> Option<String> {
 /// branch and moves `origin/my-fix` to HEAD. `own` wins where both are there.
 /// `None` where HEAD holds nothing the default branch lacks — every fresh tree
 /// sits on a commit other branches share — or where several branches name it.
+/// Asked only after a push from this tree: one that pulled or reset onto
+/// somebody's branch sits on its tip too.
 pub async fn pushed_head(cwd: &str, own: &str) -> Option<String> {
     let base = default_base(cwd).await?;
     if git(cwd, &["merge-base", "--is-ancestor", "HEAD", &base]).await.is_some() {

@@ -13,33 +13,51 @@ use crate::events::AgentEventPayload;
 use crate::sink::Sink;
 use crate::store;
 
-/// Per session, the tool calls running `gh pr create` this turn.
-static CREATING: Mutex<Option<HashMap<String, HashSet<String>>>> = Mutex::new(None);
-/// Per session, the PR a `gh pr create` this turn printed.
-static CREATED: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+/// What one session's turn has done so far that says where its work went.
+#[derive(Default)]
+struct Turn {
+    /// Calls running `gh pr create`, and the PR the last one printed.
+    creating: HashSet<String>,
+    created: Option<String>,
+    /// Calls running `git push`, and whether one succeeded.
+    pushing: HashSet<String>,
+    pushed: bool,
+}
 
-/// Watches a main-thread event for a `gh pr create` and the URL it prints.
-/// Only the call's own output counts: a `gh pr view` of another task's PR
-/// prints a URL too.
+static TURNS: Mutex<Option<HashMap<String, Turn>>> = Mutex::new(None);
+
+/// Watches a main-thread event for a `git push` or a `gh pr create` and the
+/// URL it prints. Only a call's own output counts: a `gh pr view` of another
+/// task's PR prints a URL too, and a tree that pulled someone's branch sits on
+/// its tip without having pushed anything.
 pub fn note_tool(session_id: &str, payload: &AgentEventPayload) {
     match payload {
         AgentEventPayload::ToolCallStarted { call_id, input, raw_input, .. } => {
-            let creates = input.to_string().contains("gh pr create")
-                || raw_input.as_deref().is_some_and(|r| r.contains("gh pr create"));
-            if creates {
-                let mut creating = CREATING.lock().unwrap();
-                creating.get_or_insert_default().entry(session_id.to_string()).or_default().insert(call_id.clone());
+            let said = |needle: &str| {
+                input.to_string().contains(needle) || raw_input.as_deref().is_some_and(|r| r.contains(needle))
+            };
+            let (creates, pushes) = (said("gh pr create"), said("git push"));
+            if creates || pushes {
+                let mut turns = TURNS.lock().unwrap();
+                let turn = turns.get_or_insert_default().entry(session_id.to_string()).or_default();
+                if creates {
+                    turn.creating.insert(call_id.clone());
+                }
+                if pushes {
+                    turn.pushing.insert(call_id.clone());
+                }
             }
         }
         AgentEventPayload::ToolCallCompleted { call_id, result } => {
-            let was = CREATING
-                .lock()
-                .unwrap()
-                .as_mut()
-                .and_then(|c| c.get_mut(session_id))
-                .is_some_and(|calls| calls.remove(call_id));
-            if let Some(url) = was.then(|| pr_url(&result.text)).flatten() {
-                CREATED.lock().unwrap().get_or_insert_default().insert(session_id.to_string(), url);
+            let mut turns = TURNS.lock().unwrap();
+            let Some(turn) = turns.as_mut().and_then(|t| t.get_mut(session_id)) else { return };
+            if turn.pushing.remove(call_id) && !result.is_error {
+                turn.pushed = true;
+            }
+            if turn.creating.remove(call_id) {
+                if let Some(url) = pr_url(&result.text) {
+                    turn.created = Some(url);
+                }
             }
         }
         _ => {}
@@ -60,14 +78,12 @@ fn pr_url(text: &str) -> Option<String> {
 }
 
 /// At a turn's end: records the branch session `session_id`'s work went to,
-/// where that is not the one on its row. Only a session with a tree of its own
+/// where that is not the one on its row and its turn pushed or opened a PR.
+/// Only a session with a tree of its own
 /// still on its own branch: one moved by `git checkout` says so itself, and a
 /// shared checkout's HEAD is nobody's in particular.
 pub async fn learn(session_id: &str, sink: &Sink) {
-    let created = CREATED.lock().unwrap().as_mut().and_then(|c| c.remove(session_id));
-    if let Some(creating) = CREATING.lock().unwrap().as_mut() {
-        creating.remove(session_id);
-    }
+    let Some(turn) = TURNS.lock().unwrap().as_mut().and_then(|t| t.remove(session_id)) else { return };
     let Ok(Some(item)) = store::get_session_index_item(session_id).await else { return };
     let Some(own) = item.worktree_name.as_deref().map(crate::git::worktree_branch) else { return };
     if item.worktree_removed || item.archived {
@@ -76,13 +92,14 @@ pub async fn learn(session_id: &str, sink: &Sink) {
     if crate::git::current_branch(&item.cwd).await.as_deref() != Some(own.as_str()) {
         return;
     }
-    let branch = match created {
+    let branch = match turn.created {
         Some(url) => created_head(&item.cwd, &url).await,
         None => None,
     };
     let branch = match branch {
         Some(b) => Some(b),
-        None => crate::git::pushed_head(&item.cwd, &own).await,
+        None if turn.pushed => crate::git::pushed_head(&item.cwd, &own).await,
+        None => None,
     };
     let Some(branch) = branch.filter(|b| item.branch.as_deref() != Some(b.as_str())) else { return };
     if taken_by_another(&item, &branch).await {
@@ -157,12 +174,17 @@ mod tests {
             },
         };
         let s = "task-pr-test";
+        let take = || TURNS.lock().unwrap().as_mut().and_then(|t| t.remove(s));
         note_tool(s, &started("a", "gh pr view 7"));
         note_tool(s, &done("a", "https://github.com/o/r/pull/7"));
-        assert!(CREATED.lock().unwrap().as_ref().is_none_or(|c| !c.contains_key(s)));
+        note_tool(s, &started("p", "git pull origin feature-x"));
+        note_tool(s, &done("p", "Fast-forward"));
+        assert!(take().is_none(), "neither a view nor a pull says where this tree's work went");
+
         note_tool(s, &started("b", "git push origin HEAD:my-fix && gh pr create --fill"));
         note_tool(s, &done("b", "https://github.com/o/r/pull/8\n"));
-        let got = CREATED.lock().unwrap().as_mut().and_then(|c| c.remove(s));
-        assert_eq!(got.as_deref(), Some("https://github.com/o/r/pull/8"));
+        let turn = take().unwrap();
+        assert!(turn.pushed);
+        assert_eq!(turn.created.as_deref(), Some("https://github.com/o/r/pull/8"));
     }
 }
