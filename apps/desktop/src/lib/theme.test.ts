@@ -132,6 +132,20 @@ describe("chosen mode", () => {
     }
   });
 
+  it("opens a fresh install on Dray dark and keeps a stored System", () => {
+    const stored: Record<string, string> = {};
+    vi.stubGlobal("localStorage", { getItem: (k: string) => stored[k] ?? null });
+    try {
+      expect(readStoredTheme()).toEqual({ name: DEFAULT_THEME, mode: "dark" });
+      stored["ade.mode"] = "system";
+      expect(readStoredTheme().mode).toBe("system");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const html = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
+    expect(html).toContain(`localStorage.getItem("ade.mode") || "dark"`);
+  });
+
   it("draws a dark-only theme dark whatever the reader chose", () => {
     expect(resolvedModeFor("cobalt2", "light")).toBe("dark");
     expect(resolvedModeFor(DEFAULT_THEME, "light")).toBe("light");
