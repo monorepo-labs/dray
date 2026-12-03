@@ -6,12 +6,19 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuRadioGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import OrgBadge from "@/components/settings/OrgBadge";
+import { Check } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cloudPicked, githubSlug, setCloudPick, useCloudPicks } from "@/lib/cloud";
-import { chosenOrg, cloudOpen, type CloudOrg, orgForRepo, useCloudAccount } from "@/lib/cloudAccount";
+import { chooseOrg, chosenOrg, claimingOrgs, cloudOpen, hasPlan, hoursLeft, orgForRepo, planLine, refreshCloudAccount, useCloudAccount } from "@/lib/cloudAccount";
 import { basename } from "@/lib/format";
 import { checkoutsOf, nextCheckout, projectKey, soleServer } from "@/lib/projectGroups";
 import { cloudServer, serverConnected, serverName, useServers } from "@/lib/servers";
@@ -38,23 +45,16 @@ function LaptopIcon({ className }: { className?: string }) {
 const machineIcon = (server: string, className = "size-3.5 shrink-0") =>
   server === LOCAL ? <LaptopIcon className={className} /> : <ServerFilledIcon className={className} />;
 
-/// Plan hours left this period, as the Cloud entry says them.
-function hoursLeft(org: CloudOrg): number | null {
-  const plan = org.plan;
-  if (!plan?.centsPerHour) return null;
-  const used = org.usage.reduce((sum, d) => sum + d.seconds, 0) / 3600;
-  return Math.max(0, Math.round(plan.includedCents / plan.centsPerHour - used));
-}
-
 /// Where a new task runs, among the picked project's checkouts. A project only
 /// on This Mac draws nothing, since no name is what says local. One checkout on
 /// a server is named and disabled: worth saying, with nothing to choose.
 ///
 /// Dray Cloud leads the list on a GitHub project one of the reader's orgs
 /// holds, with This Mac named beside it: a task there gets a machine of its
-/// own on send, so no checkout is picked. Its org has to be on a plan, and a
-/// repo two orgs claim waits on the reader's pick, which has no design yet.
-/// A machine of a task already on Cloud is never listed: each is one task's.
+/// own on send, so no checkout is picked. An org with no plan greys it out
+/// (Paper v2 · P7); a repo two orgs claim opens a list of both, and the
+/// pick is kept per repo (v2 · P6). A machine of a task already on Cloud is
+/// never listed: each is one task's.
 export default function MachineSelector({
   projects,
   value,
@@ -77,22 +77,27 @@ export default function MachineSelector({
   const stranded = !checkouts.includes(current);
   if (stranded && !checkouts.length) return null;
 
+  const claimants = slug && orgs ? claimingOrgs(orgs, slug) : [];
+  const offersCloud = claimants.length > 0;
   const pick = slug && orgs ? orgForRepo(orgs, slug, chosenOrg(slug)) : { kind: "none" as const };
-  const offersCloud = pick.kind !== "none";
-  const open = cloudOpen(pick);
-  const picked = open && cloudPicked(projectKey(current));
+  const picked = cloudOpen(pick) && cloudPicked(projectKey(current));
   const only = !stranded && checkouts.length === 1 && !offersCloud;
   if (only && serverOfPath(current.path) === LOCAL) return null;
-  const org = pick.kind === "org" ? pick.org : null;
-  const left = org && hoursLeft(org);
+  const sole = claimants.length === 1 ? claimants[0] : null;
+  const left = sole && hoursLeft(sole);
 
   const choose = (next: string) => {
     setCloudPick(projectKey(current), next === CLOUD);
     if (next !== CLOUD) onSelect(next);
   };
+  const chooseCloudOrg = (id: string) => {
+    if (!slug) return;
+    chooseOrg(slug, id);
+    setCloudPick(projectKey(current), true);
+  };
 
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(opened) => opened && offersCloud && void refreshCloudAccount()}>
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
@@ -122,16 +127,38 @@ export default function MachineSelector({
 
       <DropdownMenuContent align="start" className="w-auto max-w-96 min-w-60">
         <DropdownMenuRadioGroup value={picked ? CLOUD : current.path} onValueChange={choose}>
-          {offersCloud && (
-            <DropdownMenuRadioItem value={CLOUD} disabled={!open} className="gap-2 text-ui">
+          {sole && (
+            <DropdownMenuRadioItem value={CLOUD} disabled={!hasPlan(sole)} className="gap-2 text-ui">
               <CloudIcon className="size-3.5 text-foreground" />
               <span className="flex-1">Cloud</span>
-              {org && (
-                <span className="shrink-0 pl-3 text-xs text-muted-foreground">
-                  {[org.slug, left !== null && `${left} h`].filter(Boolean).join(" · ")}
-                </span>
-              )}
+              <span className="shrink-0 pl-3 text-xs text-muted-foreground">
+                {hasPlan(sole) ? [sole.slug, left !== null && `${left} h`].filter(Boolean).join(" · ") : `No plan on ${sole.slug}`}
+              </span>
             </DropdownMenuRadioItem>
+          )}
+          {claimants.length > 1 && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="gap-2 text-ui">
+                <CloudIcon className="size-3.5 text-foreground" />
+                <span className="flex-1">Cloud</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-66">
+                <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">Organization</DropdownMenuLabel>
+                {claimants.map((org) => (
+                  <DropdownMenuItem
+                    key={org.id}
+                    disabled={!hasPlan(org)}
+                    onSelect={() => chooseCloudOrg(org.id)}
+                    className="gap-2 text-ui"
+                  >
+                    <OrgBadge org={org} />
+                    <span className="min-w-0 flex-1 truncate">{org.slug}</span>
+                    <span className="shrink-0 pl-3 text-xs text-muted-foreground">{planLine(org)}</span>
+                    {picked && pick.kind === "org" && pick.org.id === org.id && <Check className="size-3.5" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
           )}
           {checkouts.map((checkout) => {
             const server = serverOfPath(checkout.path);

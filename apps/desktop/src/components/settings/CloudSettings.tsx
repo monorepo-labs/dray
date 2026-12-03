@@ -1,4 +1,4 @@
-import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ClipboardList, Eye, EyeOff, Plus, Trash2 } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ClipboardList, Eye, EyeOff, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -6,7 +6,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import AgentIcon from "@/components/AgentIcon";
 import { CheckIcon, CloudIcon, FolderIcon, IntegrationsIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
-import { useOwnSettingsTitle } from "@/components/settings/headerAction";
+import SettingsHeaderAction, { useOwnSettingsTitle } from "@/components/settings/headerAction";
+import OrgBadge from "@/components/settings/OrgBadge";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -30,6 +31,9 @@ import {
   type EnvEdit,
   parseDotenv,
   price,
+  pageOrg,
+  pickPageOrg,
+  planLine,
   projectRows,
   type ProjectSave,
   refreshCloudAccount,
@@ -51,12 +55,14 @@ import type { Project } from "@/types/events";
 export default function CloudSettings({ projects }: { projects: Project[] }) {
   const { orgs, accounts, error, loading } = useCloudAccount();
   const [open, setOpen] = useState<string | null>(() => takeCloudRoute());
+  // Fresh on every open: a plan or project changed on the site since launch shows at once.
+  useEffect(() => void refreshCloudAccount(), []);
 
   if (error === "signed_out") return <SignedOut />;
   if (!orgs) {
     return error ? <Failed message={error} /> : null;
   }
-  const org = orgs.find((o) => o.plan) ?? orgs[0];
+  const org = pageOrg(orgs);
   if (!org) return <NoOrg />;
   if (open) {
     return (
@@ -74,12 +80,40 @@ export default function CloudSettings({ projects }: { projects: Project[] }) {
   }
   return (
     <>
+      <OrgPicker orgs={orgs} org={org} />
       {error && <Failed message={error} busy={loading} />}
       <PlanSection org={org} />
       <CreditsSection org={org} />
       <ProjectsSection rows={projectRows(org, orgs, projects)} onOpen={setOpen} />
       {accounts && <AccountsSection org={org} accounts={accounts} />}
     </>
+  );
+}
+
+/// Which org the page shows, beside its title (Paper v2 · P1).
+function OrgPicker({ orgs, org }: { orgs: CloudOrg[]; org: CloudOrg }) {
+  return (
+    <SettingsHeaderAction>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" size="sm" className="ml-auto max-w-64 gap-1.5 pr-2 pl-1.5">
+            <OrgBadge org={org} />
+            <span className="truncate">{org.slug}</span>
+            <ChevronDown className="text-muted-foreground" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-66">
+          {orgs.map((o) => (
+            <DropdownMenuItem key={o.id} onSelect={() => pickPageOrg(o.id)} className="gap-2 text-ui">
+              <OrgBadge org={o} />
+              <span className="min-w-0 flex-1 truncate">{o.slug}</span>
+              <span className="shrink-0 pl-3 text-xs text-muted-foreground">{planLine(o)}</span>
+              {o.id === org.id && <Check className="size-3.5" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </SettingsHeaderAction>
   );
 }
 
@@ -166,8 +200,8 @@ function PlanSection({ org }: { org: CloudOrg }) {
         </CardRow>
         <div className="flex flex-col gap-3 p-3">
           <div className="flex items-baseline gap-1 text-ui">
-            <span className="text-2xl font-semibold tracking-[-0.02em]">{hours} h</span>
-            <span className="text-muted-foreground">/ {allowance} h</span>
+            <span className="text-2xl font-semibold tracking-[-0.02em]">{hours.toLocaleString("en-US")} h</span>
+            <span className="text-muted-foreground">/ {allowance.toLocaleString("en-US")} h</span>
             <span className="flex-1" />
             <span className="font-medium">{dollars(spent)}</span>
             <span className="text-muted-foreground">/ {dollars(plan.includedCents)}</span>

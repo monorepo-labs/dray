@@ -2,6 +2,7 @@ import { pool } from "../db.ts";
 import { appConfigured, installationView } from "./github-app.ts";
 import { isSlug } from "./github.ts";
 import { ProviderError } from "./provider.ts";
+import { tierOf } from "./tiers.ts";
 import { open, seal } from "./vault.ts";
 
 /// Dray Cloud as a signed-in user's orgs see it (#1810): each org's plan,
@@ -129,9 +130,11 @@ export async function cloudAccount(userId: string, origin: string) {
       github: owners.map((o) => o.login),
       plan: plan
         ? {
-            name: plan.plan,
-            priceCents: num(plan.priceCents),
-            includedCents: num(plan.includedCents),
+            // A tier the table knows wins over the row, so a price change is one edit.
+            name: tierOf(plan.plan)?.name ?? plan.plan,
+            priceCents: tierOf(plan.plan)?.priceCents ?? num(plan.priceCents),
+            includedCents: tierOf(plan.plan)?.includedCents ?? num(plan.includedCents),
+            tasksAwake: tierOf(plan.plan)?.tasksAwake ?? null,
             centsPerHour: num(plan.centsPerHour),
             periodStart: plan.periodStart.toISOString(),
             periodEnd: plan.periodEnd.toISOString(),

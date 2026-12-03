@@ -14,6 +14,8 @@ export type CloudPlan = {
   priceCents: number;
   /// Cloud spend the plan includes each period.
   includedCents: number;
+  /// Tasks whose machines may be awake at once, where the plan is a known tier.
+  tasksAwake?: number | null;
   centsPerHour: number;
   periodStart: string;
   periodEnd: string;
@@ -126,22 +128,59 @@ export type OrgPick =
   | { kind: "org"; org: CloudOrg }
   | { kind: "ask"; orgs: CloudOrg[] };
 
-export function orgForRepo(orgs: CloudOrg[], slug: string, chosen?: string | null): OrgPick {
+/// Every org of the reader's that claims `slug`: one linking its GitHub
+/// owner, or already holding the project.
+export function claimingOrgs(orgs: CloudOrg[], slug: string): CloudOrg[] {
   const owner = slug.split("/")[0]?.toLowerCase();
   const key = slug.toLowerCase();
-  const matches = orgs.filter(
+  return orgs.filter(
     (o) => o.github.some((login) => login.toLowerCase() === owner) || o.projects.some((p) => p.slug.toLowerCase() === key),
   );
+}
+
+export function orgForRepo(orgs: CloudOrg[], slug: string, chosen?: string | null): OrgPick {
+  const matches = claimingOrgs(orgs, slug);
   if (matches.length === 0) return { kind: "none" };
   if (matches.length === 1) return { kind: "org", org: matches[0] };
   const picked = matches.find((o) => o.id === chosen);
   return picked ? { kind: "org", org: picked } : { kind: "ask", orgs: matches };
 }
 
-/// Cloud can run there: one org, and that org on a plan that is not
-/// canceled. A repo in two orgs waits on the reader's pick.
-export const cloudOpen = (pick: OrgPick): boolean =>
-  pick.kind === "org" && !!pick.org.plan && pick.org.plan.status !== "canceled";
+/// The org is on a plan that is not canceled.
+export const hasPlan = (org: CloudOrg): boolean => !!org.plan && org.plan.status !== "canceled";
+
+/// Cloud can run there: one org, and that org on a plan. A repo in two orgs
+/// waits on the reader's pick.
+export const cloudOpen = (pick: OrgPick): boolean => pick.kind === "org" && hasPlan(pick.org);
+
+/// Plan hours left this period, or null with no plan to count against.
+export function hoursLeft(org: CloudOrg): number | null {
+  const plan = org.plan;
+  if (!plan || !hasPlan(org) || !plan.centsPerHour) return null;
+  const used = org.usage.reduce((sum, d) => sum + d.seconds, 0) / 3600;
+  return Math.max(0, Math.round(plan.includedCents / plan.centsPerHour - used));
+}
+
+/// "Starter · 138 h", as the machine menu's org list says it.
+export function planLine(org: CloudOrg): string {
+  if (!hasPlan(org)) return "No plan";
+  const left = hoursLeft(org);
+  return [org.plan!.name, left !== null && `${left.toLocaleString("en-US")} h`].filter(Boolean).join(" · ");
+}
+
+const PAGE_ORG = "dray.cloudPageOrg";
+
+/// The org Settings › Cloud shows: the one last picked there, else the
+/// first on a plan, else the first.
+export function pageOrg(orgs: CloudOrg[], picked = localStorage.getItem(PAGE_ORG)): CloudOrg | null {
+  return orgs.find((o) => o.id === picked) ?? orgs.find(hasPlan) ?? orgs[0] ?? null;
+}
+
+export function pickPageOrg(id: string) {
+  localStorage.setItem(PAGE_ORG, id);
+  state = { ...state };
+  changed.emit();
+}
 
 const CHOSEN = "dray.cloudOrg.";
 
@@ -150,6 +189,8 @@ export const chosenOrg = (slug: string): string | null => localStorage.getItem(C
 
 export function chooseOrg(slug: string, org: string) {
   localStorage.setItem(CHOSEN + slug.toLowerCase(), org);
+  // A new snapshot, or subscribers keep the old one and draw the old pick.
+  state = { ...state };
   changed.emit();
 }
 

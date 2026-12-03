@@ -10,8 +10,24 @@ vi.stubGlobal("localStorage", {
   removeItem: (k: string) => void store.delete(k),
 });
 
-const { orgForRepo, cloudOpen, chooseOrg, chosenOrg, needsSetup, projectRows, parseDotenv, withDetected, clock, usageBars, price } =
-  await import("./cloudAccount");
+const {
+  orgForRepo,
+  cloudOpen,
+  chooseOrg,
+  chosenOrg,
+  claimingOrgs,
+  hoursLeft,
+  planLine,
+  pageOrg,
+  pickPageOrg,
+  needsSetup,
+  projectRows,
+  parseDotenv,
+  withDetected,
+  clock,
+  usageBars,
+  price,
+} = await import("./cloudAccount");
 import type { CloudOrg, CloudPlan } from "./cloudAccount";
 import type { Project } from "@/types/events";
 
@@ -168,5 +184,28 @@ describe("formatting", () => {
     const bars = usageBars(PLAN, [{ day: "2026-11-19", seconds: 3600, cents: 10 }], Date.parse("2026-11-20T12:00:00Z"));
     expect(bars.length).toBe(30);
     expect(bars.slice(0, 4)).toEqual([0, 3600, 0, null]);
+  });
+});
+
+describe("orgs on the page and in the machine menu", () => {
+  it("lists every org claiming a repo, and says each one's plan and hours left", () => {
+    const a = org("a", ["x"], { slug: "pennant-hq", usage: [{ day: "2026-11-19", seconds: 62 * 3600, cents: 620 }] });
+    const b = org("b", ["X"], { slug: "acme-labs", plan: null });
+    expect(claimingOrgs([a, b, org("c", ["y"])], "x/app")).toEqual([a, b]);
+    expect(hoursLeft(a)).toBe(138);
+    expect(planLine(a)).toBe("Starter · 138 h");
+    expect(hoursLeft(b)).toBeNull();
+    expect(planLine(b)).toBe("No plan");
+    expect(planLine(org("big", [], { plan: { ...PLAN, name: "Pro", includedCents: 12000 } }))).toBe("Pro · 1,200 h");
+  });
+
+  it("shows the org last picked on the page, else the first on a plan", () => {
+    const bare = org("bare", [], { plan: null });
+    const paid = org("paid", []);
+    expect(pageOrg([bare, paid])).toBe(paid);
+    pickPageOrg("bare");
+    expect(pageOrg([bare, paid])).toBe(bare);
+    expect(pageOrg([paid], "gone")).toBe(paid);
+    expect(pageOrg([])).toBeNull();
   });
 });

@@ -69,7 +69,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     }
     await db.query(
       `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "centsPerHour", "periodStart", "periodEnd", status, "createdAt", "updatedAt")
-       values ($1, $2, 'Starter', 2000, 2000, 10, '2026-11-18', '2026-12-18', 'active', now(), now())`,
+       values ($1, $2, 'starter', 1, 1, 10, '2026-11-18', '2026-12-18', 'active', now(), now())`,
       [`${ORG}-plan`, ORG],
     );
     await db.query(`insert into cloud_credit (id, "organizationId", "amountCents", reason, "createdAt") values ($1, $2, 1500, 'top-up', now()), ($3, $2, -300, 'overage', now())`, [
@@ -101,6 +101,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.equal((await call("GET", "/api/app/cloud", { token: "dra_nobody" })).status, 401);
   });
 
+  // The row's own price is stale on purpose: the tier table wins.
   test("the account names each org's plan, credits, this period's usage and GitHub owners", async () => {
     const res = await call("GET", "/api/app/cloud");
     assert.equal(res.status, 200, res.text);
@@ -110,6 +111,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
       name: "Starter",
       priceCents: 2000,
       includedCents: 2000,
+      tasksAwake: 10,
       centsPerHour: 10,
       periodStart: "2026-11-18T00:00:00.000Z",
       periodEnd: "2026-12-18T00:00:00.000Z",

@@ -9,6 +9,7 @@ import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import SettingsHeaderAction from "@/components/settings/headerAction";
 import { KindIcon, LaptopIcon, QrIcon, RemoteIcon, ShareIcon, TailnetIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, Note, Notes, SettingsCard, SettingsSection, ToggleChip } from "@/components/settings/SettingsCard";
+import OrgBadge from "@/components/settings/OrgBadge";
 import ServerSetupDialog from "@/components/settings/ServerSetupDialog";
 import TailscaleSetup, { TailscaleChoice, TailscaleGuideNote } from "@/components/settings/TailscaleSetup";
 import { SpaceNameField } from "@/components/settings/SpacesSettings";
@@ -49,7 +50,7 @@ import { useRemoteAccess, useServerOrgs, useSharing } from "@/hooks/useServerOrg
 import { boatAsleep, resumeBoat } from "@/lib/boat";
 import { relativeTime } from "@/lib/format";
 import { MACHINE } from "@/lib/platform";
-import { badgeOf, connectsVia, groupByOrg, maskAddress, orgsOf, reasonOf, sameHost, shows, type OrgFilter } from "@/lib/serverOrgs";
+import { connectsVia, groupByOrg, maskAddress, orgsOf, reasonOf, sameHost, shows, type OrgFilter } from "@/lib/serverOrgs";
 import { serverName, useLocalServer, useServers } from "@/lib/servers";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 import { unfinishedWarning } from "@/lib/serverCache";
@@ -381,20 +382,6 @@ function PageNotes() {
 
 /// An org's initial on its own colour, or N on the page's ink for the
 /// servers linked to none.
-function OrgBadge({ org }: { org: LinkedOrg | null }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "flex size-4 shrink-0 items-center justify-center rounded-sm text-[10px] leading-3 font-semibold",
-        org ? cn(badgeOf(org), "text-white") : "bg-foreground/80 text-background",
-      )}
-    >
-      {(org?.name.trim()[0] ?? "N").toUpperCase()}
-    </span>
-  );
-}
-
 function OrgFilterMenu({
   orgs,
   value,
