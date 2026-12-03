@@ -1,14 +1,14 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { KeyIcon, ShieldCheckIcon } from "@heroicons/react/16/solid";
-import { ArrowLeft, ChevronDown, ExternalLink, X } from "lucide-react";
-import type { ComponentProps, ComponentType, SVGProps } from "react";
+import { ArrowLeft, Bot, ChevronDown, ExternalLink, Lock, X } from "lucide-react";
+import type { ComponentProps, ComponentType, ReactNode, SVGProps } from "react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
 import type { Party } from "@/components/chat/PartyChip";
 import SecretPicker from "@/components/chat/SecretPicker";
 import MachineMark from "@/components/MachineMark";
-import { CardRow, IconTile, SettingsCard } from "@/components/settings/SettingsCard";
+import { CardRow, SettingsCard } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Input, inputClassName } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -375,11 +375,11 @@ function freshField(ask: SecretRequestedPayload): Field {
 /// Where a several-name card's per-field switches and Share sit. Takes under
 /// review (#1817): picked in a dev build from the row under the card, and
 /// gone once one is chosen.
-type Take = "F" | "G" | "H";
-const TAKES: Take[] = ["F", "G", "H"];
+type Take = "I" | "J" | "K";
+const TAKES: Take[] = ["I", "J", "K"];
 const TAKE_KEY = "dray.dev.secretCardTake";
 const stored = import.meta.env.DEV ? (localStorage.getItem(TAKE_KEY) as Take | null) : null;
-let take: Take = stored && TAKES.includes(stored) ? stored : "F";
+let take: Take = stored && TAKES.includes(stored) ? stored : "I";
 const takeListeners = new Set<() => void>();
 
 function useTake(): [Take, (next: Take) => void] {
@@ -630,99 +630,113 @@ export function SecretGroupRequest({
   // Settings' rows split on the page's tone; here that tone is the card's own fill.
   const listCard = "bg-(--veil-raised) divide-[var(--permission-card,var(--card))]";
 
+  /// Name and switches on one line, the field the row's whole width under
+  /// them. `edge` runs the rows out to the card's border, their content kept
+  /// on the card's own inset.
+  const rowsCard = (edge: boolean) => (
+    <SettingsCard className={cn(listCard, edge && "-mx-[15px] rounded-none")}>
+      <CardRow title={null} className={cn("py-1", edge && "pr-[15px] pl-[11px]")}>
+        {columns}
+      </CardRow>
+      {asks.map((ask) => {
+        const id = `${baseId}-${ask.requestId}`;
+        return (
+          <CardRow
+            key={ask.requestId}
+            title={name(ask, id)}
+            className={cn(edge && "pr-[15px] pl-[11px]")}
+            below={<div className={cn("flex min-w-0 pb-1 text-sm text-foreground", !edge && "pr-1")}>{control(ask, id)}</div>}
+          >
+            {switches(ask)}
+          </CardRow>
+        );
+      })}
+    </SettingsCard>
+  );
+
+  /// Settings' ToggleChip with its icon alone: green while on, an outline
+  /// while off, the tooltip saying what it does.
+  const iconToggle = (on: boolean, tip: string, icon: ReactNode, onPress: () => void, disabled: boolean) => (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant={on ? "ghost" : "outline"}
+          size="icon"
+          aria-pressed={on}
+          aria-label={tip}
+          disabled={disabled}
+          onClick={onPress}
+          className={cn(
+            "shrink-0 rounded-lg",
+            on
+              ? "bg-accent-add/15 text-accent-add hover:bg-accent-add/25 hover:text-accent-add dark:hover:bg-accent-add/25"
+              : "text-muted-foreground",
+          )}
+        >
+          {icon}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="top">{tip}</TooltipContent>
+    </Tooltip>
+  );
+
   const body = (() => {
     switch (layout) {
-      // Settings → Vault's own rows: a key tile, the name, its switches at the
-      // row's end, and the field under the name.
-      case "F":
+      case "I":
         return (
           <div className="flex flex-col gap-3">
-            <SettingsCard className={listCard}>
-              <CardRow title="Secret" dim className="py-1">
-                {columns}
-              </CardRow>
-              {asks.map((ask) => {
-                const id = `${baseId}-${ask.requestId}`;
-                return (
-                  <CardRow
-                    key={ask.requestId}
-                    icon={
-                      <IconTile>
-                        <KeyIcon />
-                      </IconTile>
-                    }
-                    title={name(ask, id)}
-                    below={<div className="flex min-w-0 pr-[88px] pb-1 text-sm text-foreground">{control(ask, id)}</div>}
-                  >
-                    {switches(ask)}
-                  </CardRow>
-                );
-              })}
-            </SettingsCard>
+            {rowsCard(true)}
             <div className="flex">{share()}</div>
           </div>
         );
-      // The same card bare: no tiles, the columns named once over it the way
-      // a Settings section's heading names what sits under it.
-      case "G":
+      case "J":
         return (
-          <div className="flex flex-col gap-1">
-            <div className="flex h-8 items-center gap-2 pr-2 pl-3 text-ui font-medium text-muted-foreground">
-              <span className="min-w-0 flex-1">Secret</span>
-              {columns}
-            </div>
+          <div className="flex flex-col gap-3">
+            {rowsCard(false)}
+            <div className="flex">{share()}</div>
+          </div>
+        );
+      // Vault and Auto as icon toggles beside the field, no column heading.
+      case "K":
+        return (
+          <div className="flex flex-col gap-3">
             <SettingsCard className={listCard}>
               {asks.map((ask) => {
+                const field = fieldOf(ask);
                 const id = `${baseId}-${ask.requestId}`;
                 return (
                   <CardRow
                     key={ask.requestId}
                     title={name(ask, id)}
-                    below={<div className="flex min-w-0 pr-1 pb-1 text-sm text-foreground">{control(ask, id)}</div>}
-                  >
-                    {switches(ask)}
-                  </CardRow>
+                    below={
+                      <div className="flex min-w-0 items-center gap-2 pr-1 pb-1 text-sm text-foreground">
+                        {control(ask, id)}
+                        {field.pasting ? (
+                          iconToggle(
+                            field.keep || field.auto,
+                            "Save to Vault",
+                            <Lock />,
+                            () => setField(ask, { keep: !field.keep }),
+                            busy || field.auto,
+                          )
+                        ) : (
+                          // Holds Auto in line with the rows above it.
+                          <span className="size-8 shrink-0" />
+                        )}
+                        {iconToggle(
+                          field.auto,
+                          "Let agents use it without asking you",
+                          <Bot />,
+                          () => setField(ask, { auto: !field.auto }),
+                          busy,
+                        )}
+                      </div>
+                    }
+                  />
                 );
               })}
             </SettingsCard>
-            <div className="flex pt-2">{share()}</div>
-          </div>
-        );
-      // The chat's own markdown table: ruled under the header and between
-      // rows, no box and no fill.
-      case "H":
-        return (
-          <div className="flex flex-col gap-3">
-            <table className="w-full border-collapse text-sm leading-5">
-              <thead>
-                <tr className="border-b border-border/60 text-muted-foreground">
-                  <th className="py-2 pr-4 text-left font-medium">Secret</th>
-                  <th className="w-14 py-2 text-center font-medium">Vault</th>
-                  <th className="w-14 py-2 text-center font-medium">Auto</th>
-                </tr>
-              </thead>
-              <tbody>
-                {asks.map((ask) => {
-                  const id = `${baseId}-${ask.requestId}`;
-                  return (
-                    <tr key={ask.requestId} className="border-b border-border/30 last:border-b-0">
-                      <td className="py-2.5 pr-4">
-                        <div className="flex min-w-0 flex-col gap-1.5">
-                          <label htmlFor={id} className="truncate font-mono text-sm leading-5 text-muted-foreground">
-                            {ask.name}
-                          </label>
-                          {control(ask, id)}
-                        </div>
-                      </td>
-                      {/* Both switches line up with the field, not the name over it. */}
-                      <td colSpan={2} className="py-2.5 align-bottom">
-                        <div className="flex h-8 items-center justify-around">{switches(ask)}</div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
             <div className="flex">{share()}</div>
           </div>
         );
