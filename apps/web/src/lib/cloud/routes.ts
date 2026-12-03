@@ -3,7 +3,7 @@ import { boatProvider } from "./boat.ts";
 import { cloudRoute, PLAN } from "./cloud.ts";
 import type { Provider } from "./provider.ts";
 
-export { deleteMachine, heartbeat, machines, resumeMachine, startMachine, stopMachine } from "./cloud.ts";
+export { deleteMachine, githubToken, heartbeat, machines, resumeMachine, startMachine, stopMachine } from "./cloud.ts";
 
 /// The provider this deployment names in `DRAY_CLOUD_PROVIDER` (boat when
 /// unset), or null when it is unknown or its key is missing.

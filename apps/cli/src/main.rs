@@ -12,6 +12,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 
 mod bot;
 mod draft;
+mod github;
 mod machine;
 mod library;
 mod routine;
@@ -137,6 +138,10 @@ enum Command {
     Service(setup::ServiceCommand),
     #[command(hide = true)]
     Tunnel(setup::Tunnel),
+    /// A Dray Cloud machine's GitHub token, for its git credential helper
+    /// and `gh` shim.
+    #[command(subcommand, hide = true)]
+    Github(github::GithubCommand),
 }
 
 #[derive(Subcommand)]
@@ -585,6 +590,7 @@ fn run() -> Result<(), String> {
         Command::Serve(args) => setup::serve(args),
         Command::Service(command) => setup::service(command),
         Command::Tunnel(args) => setup::tunnel(args),
+        Command::Github(command) => github::run(command),
     }
 }
 

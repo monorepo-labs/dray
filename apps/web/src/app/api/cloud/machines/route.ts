@@ -7,7 +7,9 @@ export const dynamic = "force-dynamic";
 
 export const GET = route("client", async (_req, cloud) => Response.json(await machines(cloud)));
 
-export const POST = route("client", async (req, cloud) => startMachine(cloud, origin(req)));
+export const POST = route("client", async (req, cloud) =>
+  startMachine(cloud, origin(req), await req.json().catch(() => null)),
+);
 
 /// The origin the client reached, which a new machine heartbeats back to.
 /// Read off the headers: Next rewrites `req.url`'s host to its own idea of it.

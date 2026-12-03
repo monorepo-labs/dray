@@ -241,8 +241,10 @@ seal() {
   # Stopped before anything goes: without serve-port nothing finds a detached
   # server again.
   if systemd; then systemctl --user stop dray; else dray server stop; fi || exit 1
+  # A gh login made here would ride every machine; GitHub reaches a machine
+  # through its own token alone (#1792). `bin` holds dray-serve's gh shim.
   rm -rf "$STATE/sessions" "$STATE/serve-token" "$STATE/cloud.json" "$STATE/serve-port" "$STATE/dray.sock" \
-    "$STATE/tunnel-url" "$STATE"/*.log "$HOME/.cache/dray-image"
+    "$STATE/tunnel-url" "$STATE"/*.log "$HOME/.cache/dray-image" "$STATE/bin" "$HOME/.config/gh/hosts.yml"
   echo "Sealed: the next boot starts with no sessions and waits for the control plane's files."
 }
 

@@ -4,6 +4,7 @@ import { beforeEach, describe, test } from "node:test";
 import {
   cloudRoute,
   deleteMachine,
+  githubToken,
   heartbeat,
   machines,
   PLAN,
@@ -90,6 +91,19 @@ describe("control plane", () => {
       { path: ".dray/cloud.json", content: JSON.stringify({ url: "https://drayhq.com/api/cloud", secret: MACHINE_SECRET }) },
     ]);
     assert.equal(fake.held(res.json.machine.id).image, "dray-cloud");
+  });
+
+  test("without the GitHub App a repo binds nothing, and no token is minted", async () => {
+    delete process.env.GITHUB_APP_ID;
+    const res = await json(await through("client", (cloud) => startMachine(cloud, "https://drayhq.com", { repo: "acme/app" })));
+    assert.equal(res.status, 200);
+    const held = fake.held(res.json.machine.id);
+    assert.equal(held.tag, undefined);
+    assert.equal(JSON.parse(held.files[1].content).github, undefined);
+    const bad = await json(await through("client", (cloud) => startMachine(cloud, "https://drayhq.com", { repo: "../x" })));
+    assert.equal(bad.status, 400);
+    const token = await route("grant", async (r, cloud) => githubToken(cloud, r))(req("dgg1.x.y"), {});
+    assert.equal(token.status, 404);
   });
 
   test("resume wakes a stopped machine and leaves a running or starting one", async () => {

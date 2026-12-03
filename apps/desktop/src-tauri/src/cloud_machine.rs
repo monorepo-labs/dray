@@ -1,17 +1,27 @@
 //! Dray Cloud on the machine's side (#857): a `dray-serve` on the boat sandbox
 //! the control plane started for one task. It names its sandbox and keeps it
-//! up while it works.
+//! up while it works, and holds the task's GitHub token (#1792).
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Where the control plane leaves its address and this machine's secret, at
 /// create.
 const CLOUD_FILE: &str = "cloud.json";
 
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(60);
+
+/// A token with less than this left is minted again rather than handed out,
+/// so a push or a `gh` call never starts on one about to die.
+const REFRESH_BEFORE: u64 = 10 * 60;
+
+/// Where the `gh` shim goes, under the home.
+const SHIM_DIR: &str = "bin";
+
+/// The host every GitHub token is for. The helper answers nothing else.
+const GITHUB: &str = "https://github.com";
 
 /// This sandbox's id, or `None` off boat. `BOAT_ID` is set for a login alone,
 /// and the systemd unit that runs `dray-serve` is not one, so it is read
@@ -53,6 +63,195 @@ fn sandbox_id(id: &str) -> bool {
 struct CloudFile {
     url: String,
     secret: String,
+    /// Present where the control plane bound this machine to a repo.
+    #[serde(default)]
+    github: Option<GithubGrant>,
+}
+
+#[derive(Deserialize)]
+struct GithubGrant {
+    /// Signed by the control plane; traded for a token, never sent to GitHub.
+    grant: String,
+    #[serde(default)]
+    author: Option<Author>,
+}
+
+/// Whom commits made here name: the user, by GitHub's noreply address.
+#[derive(Deserialize)]
+#[cfg_attr(not(unix), allow(dead_code))]
+struct Author {
+    name: String,
+    email: String,
+}
+
+fn read_cloud_file(text: &str) -> Result<CloudFile> {
+    serde_json::from_str(text).context("cloud.json is not {url, secret}")
+}
+
+/// A token in this process's memory. Never written anywhere: a machine's disk
+/// outlives its task, archived whole once it has slept for days.
+struct Held {
+    token: String,
+    expires_at: u64,
+}
+
+static HELD: tokio::sync::Mutex<Option<Held>> = tokio::sync::Mutex::const_new(None);
+
+fn now_unix() -> u64 {
+    // Wall clock, not `Instant`: a machine asleep for an hour must count it.
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// This machine's GitHub token and its expiry in unix seconds, minted by the
+/// control plane where the one held has under ten minutes left.
+pub async fn github_token() -> Result<(String, u64)> {
+    let home = crate::store::get_home_app_dir().await?;
+    token_in(&home, &HELD, now_unix()).await
+}
+
+/// [`github_token`] against a given home and cache. The lock is held across
+/// the mint, so callers arriving together share one.
+async fn token_in(home: &Path, held: &tokio::sync::Mutex<Option<Held>>, now: u64) -> Result<(String, u64)> {
+    let mut held = held.lock().await;
+    if let Some(h) = held.as_ref().filter(|h| h.expires_at > now + REFRESH_BEFORE) {
+        return Ok((h.token.clone(), h.expires_at));
+    }
+    let text = tokio::fs::read_to_string(home.join(CLOUD_FILE))
+        .await
+        .map_err(|_| anyhow::anyhow!("this machine is not on Dray Cloud, so it has no GitHub token"))?;
+    let cloud = read_cloud_file(&text)?;
+    let Some(github) = cloud.github else {
+        bail!("Dray Cloud started this machine with no repo, so it has no GitHub token");
+    };
+    let url = format!("{}/github/token", cloud.url.trim_end_matches('/'));
+    let answer = crate::http()
+        .post(&url)
+        .bearer_auth(github.grant.trim())
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .with_context(|| format!("could not reach {url}"))?;
+    let status = answer.status();
+    let body: serde_json::Value = answer.json().await.unwrap_or_default();
+    if !status.is_success() {
+        // The control plane words a refusal for the user; pass it on whole.
+        match body["message"].as_str() {
+            Some(message) => bail!("Dray Cloud refused a GitHub token: {message}"),
+            None => bail!("Dray Cloud refused a GitHub token ({status})"),
+        }
+    }
+    let (Some(token), Some(expires_at)) = (body["token"].as_str(), body["expiresAt"].as_u64()) else {
+        bail!("Dray Cloud answered a GitHub token in a shape this build can't read");
+    };
+    *held = Some(Held { token: token.to_string(), expires_at });
+    Ok((token.to_string(), expires_at))
+}
+
+/// Points git and `gh` at this machine's GitHub token, for this process and
+/// every child: a git credential helper and a `gh` shim, both asking the
+/// server through `dray github`, and the user's name on commits. Nothing
+/// written holds the token. Runs before the runtime's threads, which must not
+/// see the environment move, and does nothing off Dray Cloud.
+#[cfg(unix)]
+pub fn prepare_github() {
+    let Some(home) = crate::store::home_override().or_else(|| std::env::home_dir().map(|h| h.join(".dray"))) else {
+        return;
+    };
+    // A machine whose create wrote no grant: git and `gh` keep their own ways.
+    let Some(github) = std::fs::read_to_string(home.join(CLOUD_FILE)).ok().and_then(|t| read_cloud_file(&t).ok()?.github)
+    else {
+        return;
+    };
+    // The CLI installs beside `dray-serve`; a bare name leans on a PATH a
+    // systemd unit may not have.
+    let dray = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("dray"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("dray"));
+    let bin = home.join(SHIM_DIR);
+    if let Err(e) = write_shim(&bin, &dray) {
+        eprintln!("[cloud] could not write the gh shim: {e:#}");
+    } else {
+        // First, so `binpath::gh` and every agent's shell find the shim.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let joined = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)));
+        if let Ok(joined) = joined {
+            std::env::set_var("PATH", joined);
+        }
+    }
+    let existing = std::env::var("GIT_CONFIG_COUNT").ok();
+    for (key, value) in git_env(existing.as_deref(), &dray, github.author.as_ref()) {
+        std::env::set_var(key, value);
+    }
+}
+
+#[cfg(unix)]
+fn write_shim(bin: &Path, dray: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(bin)?;
+    let path = bin.join("gh");
+    let staged = bin.join(".gh.tmp");
+    std::fs::write(&staged, gh_shim(dray))?;
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::rename(&staged, &path)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The `gh` on PATH ahead of the real one: it asks the server for the token,
+/// hands it to that one run as `GH_TOKEN`, and execs the next `gh` on PATH.
+/// A `GH_TOKEN` the caller set wins.
+#[cfg(unix)]
+fn gh_shim(dray: &Path) -> String {
+    format!(
+        r#"#!/bin/sh
+# Dray Cloud's gh (#1792): the real gh with this machine's GitHub token for
+# this run alone. Written by dray-serve; the token is never on disk.
+here=$(cd "$(dirname "$0")" && pwd -P)
+if [ -z "$GH_TOKEN" ] && token=$({dray} github token); then
+  export GH_TOKEN="$token"
+fi
+IFS=:
+for dir in $PATH; do
+  [ -n "$dir" ] && [ -x "$dir/gh" ] || continue
+  [ "$(cd "$dir" 2>/dev/null && pwd -P)" = "$here" ] && continue
+  unset IFS
+  exec "$dir/gh" "$@"
+done
+echo "gh: not installed" >&2
+exit 127
+"#,
+        dray = sh_quote(&dray.to_string_lossy()),
+    )
+}
+
+/// Git config as environment (`GIT_CONFIG_COUNT`), after any the caller set:
+/// a credential helper for github.com alone, with the list emptied first so a
+/// helper from a config file can't answer ahead of it, and the commit author.
+#[cfg(unix)]
+fn git_env(existing: Option<&str>, dray: &Path, author: Option<&Author>) -> Vec<(String, String)> {
+    let start: usize = existing.and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+    let helper = format!("credential.{GITHUB}.helper");
+    let mut entries = vec![
+        (helper.clone(), String::new()),
+        (helper, format!("!{} github credential", sh_quote(&dray.to_string_lossy()))),
+    ];
+    if let Some(author) = author {
+        entries.push(("user.name".into(), author.name.clone()));
+        entries.push(("user.email".into(), author.email.clone()));
+    }
+    let mut env = Vec::new();
+    for (i, (key, value)) in entries.iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{}", start + i), key.clone()));
+        env.push((format!("GIT_CONFIG_VALUE_{}", start + i), value.clone()));
+    }
+    env.push(("GIT_CONFIG_COUNT".into(), (start + entries.len()).to_string()));
+    env
 }
 
 /// Tells the control plane, every minute, whether this machine is working, so
@@ -83,7 +282,7 @@ async fn beat(home: &Path, sandbox: &str, busy: bool) -> Result<bool> {
     let Ok(text) = tokio::fs::read_to_string(home.join(CLOUD_FILE)).await else {
         return Ok(false);
     };
-    let cloud: CloudFile = serde_json::from_str(&text).context("cloud.json is not {url, secret}")?;
+    let cloud = read_cloud_file(&text)?;
     let url = format!("{}/heartbeat", cloud.url.trim_end_matches('/'));
     let answer = crate::http()
         .post(&url)
@@ -172,5 +371,198 @@ mod tests {
         let err = beat(&home, "bx_23456789", false).await.unwrap_err();
         assert!(err.to_string().contains("401"), "{err:#}");
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// A control plane answering each request with the next of `answers`,
+    /// recording the bearer and path of each.
+    async fn fake_plane(answers: Vec<(u16, &'static str)>) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            for (status, body) in answers {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                let mut buf = [0; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    head.extend_from_slice(&buf[..n]);
+                }
+                let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                let line = head.lines().next().unwrap_or_default().to_string();
+                let auth = head.lines().find_map(|l| l.strip_prefix("authorization: ")).unwrap_or_default().to_string();
+                log.lock().unwrap().push(format!("{line} | {auth}"));
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        (port, seen)
+    }
+
+    fn cloud_file(home: &Path, port: u16, github: bool) {
+        let grant = if github { r#","github":{"grant":"dgg1.abc.def","author":{"name":"octo","email":"42+octo@users.noreply.github.com"}}"# } else { "" };
+        std::fs::write(
+            home.join(CLOUD_FILE),
+            format!(r#"{{"url":"http://127.0.0.1:{port}/api/cloud","secret":"machine-secret"{grant}}}"#),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_token_is_held_until_ten_minutes_before_it_dies() {
+        let home = temp_home();
+        let (port, seen) = fake_plane(vec![
+            (200, r#"{"token":"ghs_one","expiresAt":10000,"repo":"acme/app"}"#),
+            (200, r#"{"token":"ghs_two","expiresAt":20000,"repo":"acme/app"}"#),
+        ])
+        .await;
+        cloud_file(&home, port, true);
+        let held = tokio::sync::Mutex::const_new(None);
+        assert_eq!(token_in(&home, &held, 1000).await.unwrap(), ("ghs_one".into(), 10000));
+        // Held: 9399 is still more than ten minutes before 10000.
+        assert_eq!(token_in(&home, &held, 9399).await.unwrap().0, "ghs_one");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // A wall clock past the margin, as after a long sleep, mints again.
+        assert_eq!(token_in(&home, &held, 9400).await.unwrap(), ("ghs_two".into(), 20000));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        for request in seen.iter() {
+            assert_eq!(request, "post /api/cloud/github/token http/1.1 | bearer dgg1.abc.def");
+        }
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refusal_names_the_control_planes_reason() {
+        let home = temp_home();
+        let (port, _) = fake_plane(vec![
+            (409, r#"{"error":"github","message":"octo can no longer push to acme/app."}"#),
+            (502, r#"{}"#),
+        ])
+        .await;
+        cloud_file(&home, port, true);
+        let held = tokio::sync::Mutex::const_new(None);
+        let err = token_in(&home, &held, 0).await.unwrap_err().to_string();
+        assert_eq!(err, "Dray Cloud refused a GitHub token: octo can no longer push to acme/app.");
+        let err = token_in(&home, &held, 0).await.unwrap_err().to_string();
+        assert!(err.contains("502"), "{err}");
+        assert!(held.lock().await.is_none());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_grant_no_token_and_no_call() {
+        let home = temp_home();
+        let held = tokio::sync::Mutex::const_new(None);
+        let err = token_in(&home, &held, 0).await.unwrap_err().to_string();
+        assert!(err.contains("not on Dray Cloud"), "{err}");
+        // A port nothing listens on: reaching for it would fail differently.
+        cloud_file(&home, 9, false);
+        let err = token_in(&home, &held, 0).await.unwrap_err().to_string();
+        assert!(err.contains("with no repo"), "{err}");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_config_rides_after_what_the_caller_set() {
+        let author = Author { name: "octo".into(), email: "42+octo@users.noreply.github.com".into() };
+        let env = git_env(Some("2"), Path::new("/home/u/.local/bin/dray"), Some(&author));
+        let get = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("GIT_CONFIG_COUNT"), Some("6"));
+        assert_eq!(get("GIT_CONFIG_KEY_2"), Some("credential.https://github.com.helper"));
+        assert_eq!(get("GIT_CONFIG_VALUE_2"), Some(""));
+        assert_eq!(get("GIT_CONFIG_VALUE_3"), Some("!'/home/u/.local/bin/dray' github credential"));
+        assert_eq!(get("GIT_CONFIG_KEY_5"), Some("user.email"));
+        assert_eq!(git_env(None, Path::new("dray"), None).last().unwrap().1, "2");
+    }
+
+    /// A `dray` standing in for the CLI: prints a token, or answers git's
+    /// helper protocol as the real one does.
+    #[cfg(unix)]
+    fn fake_dray(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("it's dray");
+        std::fs::write(
+            &path,
+            "#!/bin/sh\ncat >/dev/null\ncase \"$2\" in\n  token) echo ghs_live ;;\n  credential) [ \"$3\" = get ] && printf 'username=x-access-token\\npassword=ghs_live\\n' ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_gh_shim_hands_the_real_gh_its_token_for_one_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_home();
+        let dray = fake_dray(&root);
+        let bin = root.join(SHIM_DIR);
+        write_shim(&bin, &dray).unwrap();
+        let real = root.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("gh"), "#!/bin/sh\necho \"token=$GH_TOKEN args=$*\"\n").unwrap();
+        std::fs::set_permissions(real.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}:/usr/bin:/bin", bin.display(), real.display());
+        let run = |token: Option<&str>| {
+            let mut cmd = std::process::Command::new(bin.join("gh"));
+            cmd.args(["pr", "view", "1"]).env("PATH", &path).env_remove("GH_TOKEN");
+            if let Some(token) = token {
+                cmd.env("GH_TOKEN", token);
+            }
+            let out = cmd.output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(run(None), "token=ghs_live args=pr view 1\n");
+        assert_eq!(run(Some("mine")), "token=mine args=pr view 1\n");
+        // No token is ever written beside the shim.
+        let files: Vec<_> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(files, ["gh"]);
+        assert!(!std::fs::read_to_string(bin.join("gh")).unwrap().contains("ghs_"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Real git, reading the helper out of the environment alone, over a
+    /// global config whose own helper must not answer first.
+    #[cfg(unix)]
+    #[test]
+    fn git_asks_the_helper_for_github_and_nothing_else() {
+        use std::io::Write;
+        let root = temp_home();
+        let dray = fake_dray(&root);
+        let global = root.join("gitconfig");
+        std::fs::write(&global, "[credential]\n\thelper = \"!f() { echo username=me; echo password=from_the_file; }; f\"\n").unwrap();
+        let fill = |url: &str| {
+            let mut cmd = std::process::Command::new("git");
+            cmd.args(["credential", "fill"])
+                .env("GIT_CONFIG_GLOBAL", &global)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env_remove("GIT_CONFIG_COUNT");
+            for (key, value) in git_env(None, &dray, None) {
+                cmd.env(key, value);
+            }
+            let mut child = cmd
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.take().unwrap(), "url={url}\n").unwrap();
+            let out = child.wait_with_output().unwrap();
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+        };
+        let github = fill("https://github.com/acme/app.git");
+        assert!(github.contains("username=x-access-token\npassword=ghs_live\n"), "{github}");
+        let other = fill("https://gitlab.com/acme/app.git");
+        assert!(other.contains("password=from_the_file"), "{other}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

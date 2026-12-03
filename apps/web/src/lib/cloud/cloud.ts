@@ -1,4 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { appConfigured, GitHubError } from "./github-app.ts";
+import { bind, isSlug, mint, readGrant, RepoRefused } from "./github.ts";
 import { type Plan, type Provider, ProviderError } from "./provider.ts";
 
 /// Dray Cloud's control plane: one machine per task, rented from a `Provider`
@@ -26,8 +28,9 @@ function bearer(req: Request) {
 const error = (status: number, error: string, message?: string) =>
   Response.json(message ? { error, message } : { error }, { status });
 
-export type Cloud = { provider: Provider; serveToken: string; machineSecret: string };
-type Who = "client" | "machine";
+export type Cloud = { provider: Provider; serveToken: string; machineSecret: string; grantKey: string };
+/// `grant` is a machine's GitHub grant, which its handler checks itself.
+type Who = "client" | "machine" | "grant";
 
 /// Builds `route` over a provider picker, which answers null when the
 /// deployment names no usable provider.
@@ -42,13 +45,23 @@ export function cloudRoute(pick: () => Provider | null) {
       const secret = process.env.DRAY_CLOUD_SECRET;
       const provider = pick();
       if (!secret || !provider) return error(500, "misconfigured");
-      const cloud = { provider, serveToken: derive(secret, "serve-token"), machineSecret: derive(secret, "machine") };
-      if (!same(bearer(req), who === "client" ? key : cloud.machineSecret)) {
+      const cloud = {
+        provider,
+        serveToken: derive(secret, "serve-token"),
+        machineSecret: derive(secret, "machine"),
+        grantKey: derive(secret, "github-grant"),
+      };
+      if (who !== "grant" && !same(bearer(req), who === "client" ? key : cloud.machineSecret)) {
         return error(401, "unauthorized");
       }
       try {
         return await handler(req, cloud, ctx);
       } catch (e) {
+        if (e instanceof RepoRefused) return error(409, "github", e.message);
+        if (e instanceof GitHubError) {
+          console.error(`github ${e.status}: ${e.message}`);
+          return error(502, "github_unavailable", e.message);
+        }
         if (!(e instanceof ProviderError)) throw e;
         console.error(`${provider.name} ${e.status} ${e.code}: ${e.message}`);
         // A missing machine, a state conflict and a start limit mean something
@@ -66,13 +79,47 @@ export async function machines({ provider, serveToken }: Cloud) {
 
 /// A new machine for one task, created from the saved image. Never shared,
 /// so a task's checkout, agents and memory are its own. `origin` is where the
-/// machine heartbeats back to.
-export async function startMachine({ provider, serveToken, machineSecret }: Cloud, origin: string) {
-  const machine = await provider.create([
-    { path: ".dray/serve-token", content: serveToken },
-    { path: ".dray/cloud.json", content: JSON.stringify({ url: `${origin}/api/cloud`, secret: machineSecret }) },
-  ]);
+/// machine heartbeats back to. With `{repo}` in `body` and the GitHub App set
+/// up, the machine is bound to that repo for GitHub tokens (#1792), its grant
+/// tagged on the machine so it dies with it. Without the app it starts as
+/// before, so Cloud keeps working until the app exists: public repos clone,
+/// nothing pushes.
+export async function startMachine({ provider, serveToken, machineSecret, grantKey }: Cloud, origin: string, body?: unknown) {
+  const repo = (body as { repo?: unknown } | null)?.repo;
+  if (repo !== undefined && repo !== null && !isSlug(repo)) return error(400, "invalid_repo");
+  let github: Awaited<ReturnType<typeof bind>> | undefined;
+  if (repo && appConfigured()) {
+    // Until machines belong to accounts (#1016), the shared key acts for one.
+    const owner = process.env.DRAY_CLOUD_OWNER;
+    if (!owner) return error(500, "misconfigured", "DRAY_CLOUD_OWNER is unset");
+    github = await bind(owner, repo, grantKey);
+  }
+  const cloudJson = {
+    url: `${origin}/api/cloud`,
+    secret: machineSecret,
+    ...(github && { github: { grant: github.grant, author: github.author } }),
+  };
+  const machine = await provider.create(
+    [
+      { path: ".dray/serve-token", content: serveToken },
+      { path: ".dray/cloud.json", content: JSON.stringify(cloudJson) },
+    ],
+    github?.nonce,
+  );
   return Response.json({ machine });
+}
+
+/// Trades a machine's grant for a token on its one repo. Only a machine up
+/// under the grant's tag may: a stopped or deleted one's grant is dead.
+export async function githubToken({ provider, grantKey }: Cloud, req: Request) {
+  if (!appConfigured()) return new Response(null, { status: 404 });
+  const grant = readGrant(bearer(req), grantKey);
+  if (!grant) return error(401, "unauthorized");
+  const alive = async (tag: string) => {
+    const m = await provider.tagged(tag);
+    return m?.state === "starting" || m?.state === "running";
+  };
+  return Response.json(await mint(grant, alive));
 }
 
 export async function resumeMachine({ provider }: Cloud, id: string) {

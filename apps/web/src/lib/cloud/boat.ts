@@ -15,6 +15,8 @@ type Sandbox = {
 };
 
 const LABEL = { dray: "cloud" };
+/// Carries `create`'s tag. A fork is labelled afresh, so it never has one.
+const TAG_LABEL = "dray-tag";
 const SANDBOX_ID = /^bx_[23456789abcdefghjkmnpqrstuvwxyz]{8}$/;
 
 const STATES: Record<string, State> = {
@@ -140,14 +142,19 @@ export function boatProvider({ apiKey, apiUrl, org, plan, background }: BoatConf
       return s ? machine(s) : null;
     },
 
-    async create(files: File[]) {
+    async tagged(tag) {
+      const s = (await listLabelled()).find((s) => s.labels?.[TAG_LABEL] === tag);
+      return s ? machine(s) : null;
+    },
+
+    async create(files: File[], tag?: string) {
       const res = await boat<{ sandbox: Sandbox; hostedPorts?: { url?: string }[] }>(
         "POST",
         "/sandboxes",
         {
           from: plan.image,
           noEnv: true,
-          labels: LABEL,
+          labels: tag ? { ...LABEL, [TAG_LABEL]: tag } : LABEL,
           ttlSeconds: plan.idleSeconds,
           hostedPorts: [hostedPort],
           files,

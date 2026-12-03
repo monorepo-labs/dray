@@ -83,6 +83,19 @@ function contract(name, open) {
       await h.settle();
     });
 
+    test("a tag finds the machine made with it, never its fork, until it is deleted", async () => {
+      const tagged = await h.provider.create(FILES, "nonce-1");
+      await h.settle();
+      assert.equal((await h.provider.tagged("nonce-1"))?.id, tagged.id);
+      assert.equal(await h.provider.tagged("nonce-2"), null);
+      const forked = await h.provider.fork(tagged);
+      await h.settle();
+      assert.equal((await h.provider.tagged("nonce-1"))?.id, tagged.id, "the fork carries no tag");
+      await h.provider.delete(forked);
+      await h.provider.delete(tagged);
+      assert.equal(await h.provider.tagged("nonce-1"), null);
+    });
+
     test("delete takes the machine off the list for good", async () => {
       await h.provider.delete(await h.provider.get(fork.id));
       assert.equal(await h.provider.get(fork.id), null);

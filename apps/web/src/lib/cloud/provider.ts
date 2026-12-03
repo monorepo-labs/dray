@@ -53,7 +53,11 @@ export interface Provider {
   list(): Promise<Machine[]>;
   /// The Dray Cloud machine with this id, or null for any other id.
   get(id: string): Promise<Machine | null>;
-  create(files: File[]): Promise<Machine>;
+  /// `tag`, an opaque value, is kept on the machine for `tagged` to find it
+  /// by, and never copied to a fork.
+  create(files: File[], tag?: string): Promise<Machine>;
+  /// The Dray Cloud machine created with `tag`, or null once it is gone.
+  tagged(tag: string): Promise<Machine | null>;
   /// Stops the machine and keeps its disk.
   pause(m: Machine): Promise<Machine>;
   resume(m: Machine): Promise<Machine>;

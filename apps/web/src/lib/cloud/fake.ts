@@ -5,7 +5,7 @@ import { ProviderError } from "./provider.ts";
 /// until a test moves them with `set`; `tick` runs a fake clock that meters
 /// every running machine. Every call lands in `calls`.
 
-type Held = Machine & { files: File[]; image: string; seconds: number; awake: number; forkOf?: string };
+type Held = Machine & { files: File[]; image: string; seconds: number; awake: number; forkOf?: string; tag?: string };
 export type Call = { op: string; id?: string; arg?: unknown };
 
 export function fakeProvider(plan: Plan) {
@@ -53,9 +53,17 @@ export function fakeProvider(plan: Plan) {
       return m ? view(m) : null;
     },
 
-    async create(files) {
+    async create(files, tag) {
       enter("create", undefined, files);
-      return view(add(plan.image, files));
+      const m = add(plan.image, files);
+      m.tag = tag;
+      return view(m);
+    },
+
+    async tagged(tag) {
+      enter("tagged", undefined, tag);
+      const m = [...held.values()].find((m) => m.tag === tag);
+      return m ? view(m) : null;
     },
 
     async pause(m) {
