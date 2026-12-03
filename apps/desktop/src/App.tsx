@@ -186,10 +186,11 @@ import { useAgentAvailability, useMissingAgent } from "@/hooks/useAgentAvailabil
 import AgentMissingNotice from "@/components/composer/AgentMissingNotice";
 import ServerOfflineNotice from "@/components/composer/ServerOfflineNotice";
 import BoatNotice from "@/components/composer/BoatNotice";
-import { CloudFailedNotice, CloudNotice } from "@/components/composer/CloudNotice";
+import { CloudFailedNotice, CloudNotice, CloudSetupNotice } from "@/components/composer/CloudNotice";
+import { needsSetup, openCloudProject, useCloudAccount } from "@/lib/cloudAccount";
 import BoatWarnings from "@/components/BoatWarnings";
 import { boatAsleep, restoreHeld } from "@/lib/boat";
-import { onCloud, setCloudFailure, useCloud, useCloudFailure, usePlacing } from "@/lib/cloud";
+import { githubSlug, onCloud, setCloudFailure, useCloud, useCloudFailure, usePlacing } from "@/lib/cloud";
 import TranscriptSkeleton from "@/components/chat/TranscriptSkeleton";
 import { checkoutsOf, groupProjects, keyOfPath, lastUsedCheckout, nextCheckout } from "@/lib/projectGroups";
 import { cloudServer, serverConnected, serverName, shownOffline, useServers } from "@/lib/servers";
@@ -598,6 +599,12 @@ function App() {
   // A new task bound for Cloud runs wherever placement puts it, so an agent
   // missing from the picked checkout's machine says nothing about it.
   const cloudTask = !selectedSessionId && onCloud(projects, projectPath);
+  // A Cloud task in a project whose base isn't built says so first, until the
+  // reader starts it anyway.
+  const cloudAccount = useCloudAccount(cloudTask);
+  const [bareCloudOk, setBareCloudOk] = useState<string | null>(null);
+  const cloudSlug = cloudTask ? githubSlug(projects.find((p) => p.path === projectPath)?.remote) : null;
+  const cloudUnbuilt = cloudSlug && cloudSlug !== bareCloudOk && needsSetup(cloudAccount.orgs, cloudSlug) ? cloudSlug : null;
   useEffect(restoreHeld, []);
   // A turn or a background task on that server, which auto-extend keeps alive.
   // Read off the live maps, which hold every session whatever the sidebar
@@ -4930,6 +4937,16 @@ function App() {
               />
             ) : placing && !selectedSessionId ? (
               <CloudNotice step={placing} />
+            ) : cloudUnbuilt ? (
+              <CloudSetupNotice
+                project={cloudUnbuilt.split("/")[1]}
+                onStartAnyway={() => setBareCloudOk(cloudUnbuilt)}
+                onSetUp={() => {
+                  openCloudProject(cloudUnbuilt);
+                  setSettingsTab("cloud");
+                  setSettingsOpen(true);
+                }}
+              />
             ) : sleepingBoat ? (
               <BoatNotice server={sleepingBoat} />
             ) : selectedSession && harness !== selectedSession.harness ? (

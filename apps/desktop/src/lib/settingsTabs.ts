@@ -5,6 +5,7 @@ import { HAS_DICTATION, HAS_ISLAND } from "@/lib/platform";
 export const ALL_SETTINGS_TABS = [
   "servers",
   "accounts",
+  "cloud",
   "secrets",
   "transcription",
   "appearance",

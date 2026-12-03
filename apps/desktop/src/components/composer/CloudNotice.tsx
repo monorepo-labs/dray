@@ -57,3 +57,37 @@ export function CloudFailedNotice({
     </div>
   );
 }
+
+/// A new Cloud task in a project whose base isn't built: it can start anyway,
+/// on a bare machine, or the reader sets the project up first (P5).
+export function CloudSetupNotice({
+  project,
+  onStartAnyway,
+  onSetUp,
+}: {
+  project: string;
+  onStartAnyway: () => void;
+  onSetUp: () => void;
+}) {
+  return (
+    <div className="mb-2 flex min-h-7 items-center gap-2 px-1">
+      <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
+        <svg viewBox="0 0 24 24" aria-hidden className="size-3.5" fill="none" stroke="currentColor" strokeWidth="2">
+          <rect x="3" y="4" width="18" height="16" rx="3" />
+          <path d="M3 9h18" />
+          <circle cx="12" cy="14.5" r="1.4" fill="currentColor" stroke="none" />
+        </svg>
+      </span>
+      <p className="min-w-0 flex-1 truncate text-ui text-foreground">
+        {project}
+        <span className="text-muted-foreground"> · not set up for Cloud</span>
+      </p>
+      <Button variant="ghost" size="sm" onClick={onStartAnyway}>
+        Start anyway
+      </Button>
+      <Button size="sm" onClick={onSetUp}>
+        Set up
+      </Button>
+    </div>
+  );
+}
