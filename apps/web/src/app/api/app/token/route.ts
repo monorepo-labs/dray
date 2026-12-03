@@ -65,7 +65,7 @@ export async function POST(req: Request) {
     if (held?.manages) {
       // Already linked to an org this account runs: keep it there.
       serverId = held.id;
-      await db.query(`update server set "tokenHash" = $2, "linkedBy" = $3, "linkedAt" = now() where id = $1`, [
+      await db.query(`update server set "tokenHash" = $2, "linkedBy" = $3, "linkedAt" = now(), "lastUsedAt" = now() where id = $1`, [
         serverId,
         hashSecret(token),
         claim.userId,
@@ -75,7 +75,7 @@ export async function POST(req: Request) {
       // loses access with it, as `/api/link/token` does.
       serverId = held.id;
       await db.query(
-        `update server set "organizationId" = $2, "tokenHash" = $3, "linkedBy" = $4, "linkedAt" = now(), name = $5
+        `update server set "organizationId" = $2, "tokenHash" = $3, "linkedBy" = $4, "linkedAt" = now(), "lastUsedAt" = now(), name = $5
           where id = $1`,
         [serverId, orgId, hashSecret(token), claim.userId, claim.name],
       );

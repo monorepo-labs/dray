@@ -3,6 +3,7 @@ import { isTaken } from "@/lib/auth";
 import {
   LINK_LIFE_SECS,
   POLL_SECS,
+  SERVER_LINK_LIVE,
   hashSecret,
   newSecret,
   newUserCode,
@@ -25,6 +26,8 @@ export async function POST(req: Request) {
   const current = token ? await serverForToken(token) : null;
 
   await pool.query(`delete from server_link where "expiresAt" < now() - interval '1 hour'`);
+  // Lapsed links go too, so the Servers page never lists one as linked.
+  await pool.query(`delete from server s where not (${SERVER_LINK_LIVE})`);
   const { rows } = await pool.query<{ n: number }>(
     `select count(*)::int as n from server_link where "expiresAt" > now()`,
   );

@@ -41,21 +41,44 @@ export function bearer(req: Request): string | null {
   return header.startsWith("Bearer ") ? header.slice(7).trim() || null : null;
 }
 
-/// The server row a credential belongs to, with its org.
-export async function serverForToken(token: string) {
+/// How long a server's link lasts unused. Unlike an app's, it renews on use:
+/// a running server checks in a few times a day, so only one that stopped
+/// running, or lost the site, lapses.
+export const SERVER_IDLE_DAYS = 90;
+
+/// SQL that holds for a `server` row `s` used inside the idle window.
+export const SERVER_LINK_LIVE = `s."lastUsedAt" > now() - make_interval(days => ${SERVER_IDLE_DAYS})`;
+
+/// The server row a credential belongs to, with its org, while its link is
+/// live. Given the request, marks the link used, at most once an hour.
+export async function serverForToken(token: string, seen?: Request) {
   const { rows } = await pool.query<{
     id: string;
     name: string;
     orgId: string;
     orgName: string;
     orgSlug: string;
+    stale: boolean;
   }>(
-    `select s.id, s.name, o.id as "orgId", o.name as "orgName", o.slug as "orgSlug"
+    `select s.id, s.name, o.id as "orgId", o.name as "orgName", o.slug as "orgSlug",
+            s."lastUsedAt" < now() - interval '1 hour' as stale
        from server s join organization o on o.id = s."organizationId"
-      where s."tokenHash" = $1`,
+      where s."tokenHash" = $1 and ${SERVER_LINK_LIVE}`,
     [hashSecret(token)],
   );
-  return rows[0] ?? null;
+  if (!rows[0]) return null;
+  const { stale, ...row } = rows[0];
+  if (seen && stale) await pool.query(`update server set "lastUsedAt" = now() where id = $1`, [row.id]);
+  return row;
+}
+
+/// Unlinks a server whose link lapsed unused, answering whether `token` was
+/// one, so the server can be told why rather than just that it was refused.
+export async function dropLapsedServer(token: string): Promise<boolean> {
+  const { rowCount } = await pool.query(`delete from server s where s."tokenHash" = $1 and not (${SERVER_LINK_LIVE})`, [
+    hashSecret(token),
+  ]);
+  return Boolean(rowCount);
 }
 
 /// Who an app is signed in as.

@@ -30,6 +30,11 @@ export const drayTables = {
         // The server's own credential, hashed. Lives on the row so deleting
         // the row — unlinking — revokes it with nothing else to remember.
         tokenHash: { type: "string", required: false, unique: true },
+        // Moved at most once an hour as the server checks in; a link idle
+        // past `SERVER_IDLE_DAYS` (`lib/link.ts`) is refused. Required with
+        // a default so the migration starts every existing server's 90 days
+        // at deploy rather than lapsing old ones at once.
+        lastUsedAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
     },
     // A device-code link in flight: made by a server asking to be linked,

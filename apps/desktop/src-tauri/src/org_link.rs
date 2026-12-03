@@ -184,8 +184,14 @@ async fn recheck(sink: &Sink) -> Option<Held> {
         .await;
     let Ok(answer) = answer else { return Some(held) };
     if answer.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let lapsed = answer.json::<Value>().await.is_ok_and(|b| b["error"] == "link_expired");
         // Unlinked on the site. Kept if a write fails, and checked again.
         if write(None).await.is_ok() {
+            if lapsed {
+                let why = lapsed_message(&held.org.name);
+                eprintln!("{why}");
+                memory().error = Some(why);
+            }
             let _ = sink.emit(CHANGED, ());
             return None;
         }
@@ -206,6 +212,26 @@ async fn recheck(sink: &Sink) -> Option<Held> {
         }
     }
     Some(held)
+}
+
+/// What a server says once drayhq.com drops a link left unused for 90 days.
+fn lapsed_message(org: &str) -> String {
+    format!("This server's link to {org} expired after 90 days unused. Run `dray login` to link it again.")
+}
+
+/// Checks the link with the site every few hours for as long as the server
+/// runs. The site lapses a link unused for 90 days, and a server driven only
+/// from a phone never asks for its link state, so without this one in use
+/// would lapse. Stops asking once nothing is held.
+pub fn keep_alive(sink: Sink) {
+    const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+    tokio::spawn(async move {
+        loop {
+            memory().checked = None;
+            recheck(&sink).await;
+            tokio::time::sleep(EVERY).await;
+        }
+    });
 }
 
 /// Asks the site for a code and polls it until someone approves, cancels or

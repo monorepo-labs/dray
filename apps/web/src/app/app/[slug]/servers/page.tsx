@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { ServerRow } from "@/components/account/ServerRow";
 import { BOX, LEAD, MUTED, ROWS, TITLE } from "@/components/account/styles";
 import { pool } from "@/lib/db";
+import { SERVER_LINK_LIVE } from "@/lib/link";
 import { loadOrg } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Servers - Dray" };
@@ -10,6 +11,7 @@ export const metadata: Metadata = { title: "Servers - Dray" };
 /// The org's linked servers, renamed and unlinked here by owners and admins.
 export default async function ServersPage({ params }: { params: Promise<{ slug: string }> }) {
   const { org, canManage } = await loadOrg((await params).slug);
+  await pool.query(`delete from server s where s."organizationId" = $1 and not (${SERVER_LINK_LIVE})`, [org.id]);
   const { rows } = await pool.query<{
     id: string;
     name: string;
