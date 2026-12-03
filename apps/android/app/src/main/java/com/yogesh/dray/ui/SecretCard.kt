@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
@@ -425,9 +426,12 @@ fun SecretGroupCard(key: SessionKey, asks: List<SecretRequest>, asker: SecretPar
                 }
             }
 
+            // Full width on a phone, where the rows above fill the card; a tablet's wider card keeps it at its size.
+            val phone = LocalConfiguration.current.smallestScreenWidthDp < 600
             FilledButton(
                 if (sending == Answer.Paste) "Sharing…" else "Share",
                 enabled = !busy && secretCardReady(all),
+                modifier = if (phone) Modifier.fillMaxWidth() else Modifier,
                 icon = { Icon(Icons.Filled.VerifiedUser, null, Modifier.size(18.dp), tint = Dray.onPrimary) },
             ) { send(false) }
 
@@ -720,7 +724,8 @@ private fun FilledButton(
     Row(
         modifier.height(CONTROL).clip(shape).background(Dray.primary).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        // Centred where a modifier stretches it, as the grouped card's Share does on a phone.
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
         icon()
         val style = Dray.Font.pill.copy(color = Dray.onPrimary)
