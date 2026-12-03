@@ -2,7 +2,7 @@ import { pool } from "../db.ts";
 import { appConfigured, installationView } from "./github-app.ts";
 import { isSlug } from "./github.ts";
 import { ProviderError } from "./provider.ts";
-import { tierOf } from "./tiers.ts";
+import { planById } from "../plans.ts";
 import { open, seal } from "./vault.ts";
 
 /// Dray Cloud as a signed-in user's orgs see it (#1810): each org's plan,
@@ -122,19 +122,20 @@ export async function cloudAccount(userId: string, origin: string) {
         build: buildSummary(build, p.status),
       });
     }
+    const known = plan ? planById(String(plan.plan).toLowerCase()) : undefined;
     const page = `${origin}/app/${org.slug}/settings`;
     out.push({
       id: org.id,
       name: org.name,
       slug: org.slug,
       github: owners.map((o) => o.login),
-      plan: plan
+      // Free includes no Cloud, so it reads as no plan here.
+      plan: plan && known?.price !== 0
         ? {
-            // A tier the table knows wins over the row, so a price change is one edit.
-            name: tierOf(plan.plan)?.name ?? plan.plan,
-            priceCents: tierOf(plan.plan)?.priceCents ?? num(plan.priceCents),
-            includedCents: tierOf(plan.plan)?.includedCents ?? num(plan.includedCents),
-            tasksAwake: tierOf(plan.plan)?.tasksAwake ?? null,
+            // `lib/plans.ts` wins over the row, so a price change is one edit there.
+            name: known?.name ?? plan.plan,
+            priceCents: known ? known.price * 100 : num(plan.priceCents),
+            includedCents: known ? known.cloud * 100 : num(plan.includedCents),
             centsPerHour: num(plan.centsPerHour),
             periodStart: plan.periodStart.toISOString(),
             periodEnd: plan.periodEnd.toISOString(),

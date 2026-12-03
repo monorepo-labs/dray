@@ -14,8 +14,6 @@ export type CloudPlan = {
   priceCents: number;
   /// Cloud spend the plan includes each period.
   includedCents: number;
-  /// Tasks whose machines may be awake at once, where the plan is a known tier.
-  tasksAwake?: number | null;
   centsPerHour: number;
   periodStart: string;
   periodEnd: string;
