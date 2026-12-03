@@ -375,8 +375,8 @@ function freshField(ask: SecretRequestedPayload): Field {
 /// Where a several-name card's per-field switches and Share sit. Takes under
 /// review (#1817): picked in a dev build from the row under the card, and
 /// gone once one is chosen.
-type Take = "I" | "J" | "K";
-const TAKES: Take[] = ["I", "J", "K"];
+type Take = "I" | "J" | "K" | "L";
+const TAKES: Take[] = ["I", "J", "K", "L"];
 const TAKE_KEY = "dray.dev.secretCardTake";
 const stored = import.meta.env.DEV ? (localStorage.getItem(TAKE_KEY) as Take | null) : null;
 let take: Take = stored && TAKES.includes(stored) ? stored : "I";
@@ -697,11 +697,14 @@ export function SecretGroupRequest({
             <div className="flex">{share()}</div>
           </div>
         );
-      // Vault and Auto as icon toggles beside the field, no column heading.
+      // Vault and Auto as icon toggles beside the field, no column heading;
+      // L runs K's rows out to the card's border.
       case "K":
+      case "L": {
+        const edge = layout === "L";
         return (
           <div className="flex flex-col gap-3">
-            <SettingsCard className={listCard}>
+            <SettingsCard className={cn(listCard, edge && "-mx-[15px] rounded-none")}>
               {asks.map((ask) => {
                 const field = fieldOf(ask);
                 const id = `${baseId}-${ask.requestId}`;
@@ -709,8 +712,9 @@ export function SecretGroupRequest({
                   <CardRow
                     key={ask.requestId}
                     title={name(ask, id)}
+                    className={cn(edge && "pr-[15px] pl-[11px]")}
                     below={
-                      <div className="flex min-w-0 items-center gap-2 pr-1 pb-1 text-sm text-foreground">
+                      <div className={cn("flex min-w-0 items-center gap-2 pb-1 text-sm text-foreground", !edge && "pr-1")}>
                         {control(ask, id)}
                         {field.pasting ? (
                           iconToggle(
@@ -740,6 +744,7 @@ export function SecretGroupRequest({
             <div className="flex">{share()}</div>
           </div>
         );
+      }
     }
   })();
 
