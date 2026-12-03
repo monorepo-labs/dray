@@ -120,7 +120,7 @@ describe("sandbox connections", { skip: !DB && "set TEST_DATABASE_URL to a scrat
     assert.ok(!put.text.includes(BOAT_KEY));
 
     const saved = await row();
-    assert.ok(saved.secret.startsWith("v1."));
+    assert.ok(saved.secret.startsWith("v2."));
     assert.ok(!saved.secret.includes(BOAT_KEY));
 
     const list = await call("GET", "/api/sandbox-connections");
