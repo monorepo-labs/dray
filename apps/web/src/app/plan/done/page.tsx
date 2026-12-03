@@ -6,22 +6,25 @@ import { AccountBar } from "@/components/site/AccountBar";
 import { PixelField } from "@/components/site/PixelField";
 import { CARD_TITLE, PAGE, PRIMARY, SECONDARY, SURFACE, TITLE } from "@/components/site/ui";
 import { OPEN_APP_URL } from "@/lib/billing";
-import { planById } from "@/lib/plans";
+import { CREDIT_AMOUNTS, dollars, planById } from "@/lib/plans";
 import { loadOrg } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Cloud - Dray" };
 
-/// Where checkout returns once paid: back to Dray, or on to the org's
-/// billing. Checkout is a stub for now (`lib/billing.ts`), so this page takes
-/// the plan from the address rather than from a payment.
+/// Where checkout returns once paid, for a plan or for credits: back to Dray,
+/// or on to the org's billing. Checkout is a stub for now (`lib/billing.ts`),
+/// so this page takes what was bought from the address rather than from a payment.
 export default async function PlanDonePage({
   searchParams,
 }: {
-  searchParams: Promise<{ org?: string; plan?: string }>;
+  searchParams: Promise<{ org?: string; plan?: string; credits?: string }>;
 }) {
   const params = await searchParams;
   const plan = planById(params.plan);
-  if (typeof params.org !== "string" || !plan || plan.price === 0) redirect("/plan");
+  const credits = Number(params.credits);
+  const bought =
+    plan && plan.price > 0 ? `is on ${plan.name}` : CREDIT_AMOUNTS.includes(credits) ? `has ${dollars(credits)} more credit` : null;
+  if (typeof params.org !== "string" || !bought) redirect("/plan");
   const { org, session } = await loadOrg(params.org);
 
   return (
@@ -34,7 +37,7 @@ export default async function PlanDonePage({
             <h1 className={`lg:pl-[102px] ${TITLE}`}>
               Thank you, payment received.
               <br />
-              {org.slug} is on {plan.name}.
+              {org.slug} {bought}.
             </h1>
             <div className="grid gap-0.5 sm:grid-cols-2">
               <div data-scheme="dark" className="flex h-60 flex-col justify-between bg-site-blue p-6 text-white">

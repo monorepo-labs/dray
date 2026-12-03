@@ -1,14 +1,63 @@
 "use client";
 
+import { Check, ChevronDown, Plus } from "lucide-react";
 import Link from "next/link";
 import { useState, useTransition } from "react";
 
 import { choosePlan } from "@/app/plan/actions";
+import { CheckList } from "@/components/site/CheckList";
+import { Dropdown, MENU_ITEM, MENU_RULE } from "@/components/site/Dropdown";
 import { PlanIcon } from "@/components/site/PlanIcon";
-import { BODY_LARGE, ERROR, LINK, PRIMARY, SMALL } from "@/components/site/ui";
-import { dollars, FREE_SUMMARY, machineLimit, PLANS, type PlanId } from "@/lib/plans";
+import { CARD_TITLE, ERROR, LINK, PRIMARY, SMALL, TITLE } from "@/components/site/ui";
+import { dollars, PLANS, type PlanId, planItems } from "@/lib/plans";
 
-/// Every plan as a radio row, then Continue with the one picked.
+import { OrgLine } from "./OrgLine";
+
+type Org = { id: string; slug: string; plan: PlanId };
+
+/// The heading, "Pick a plan for <org>.", where the org is a switcher over
+/// every org the reader may pick a plan for.
+export function PlanHeading({ org, orgs }: { org: Org; orgs: Org[] }) {
+  return (
+    <h1 className={`flex flex-wrap items-baseline gap-x-[0.25em] lg:pl-[102px] ${TITLE}`}>
+      Pick a plan for
+      {orgs.length > 1 ? (
+        <Dropdown
+          label="Switch organization"
+          panelClassName="w-68 text-base leading-normal font-normal tracking-normal"
+          className="flex items-center gap-1 underline decoration-current/30 decoration-1 underline-offset-[6px] transition hover:decoration-current"
+          trigger={
+            <>
+              {org.slug}
+              <ChevronDown aria-hidden size={24} strokeWidth={1.5} className="mt-1 text-site-muted" />
+            </>
+          }
+        >
+          {orgs.map((o) => (
+            <Link
+              key={o.id}
+              href={`/plan?org=${o.slug}`}
+              aria-current={o.id === org.id ? "page" : undefined}
+              className="flex h-13 shrink-0 items-center gap-2.5 rounded-md px-2.5 transition-colors hover:bg-site-surface aria-[current=page]:bg-site-surface"
+            >
+              <OrgLine org={o} />
+              {o.id === org.id && <Check aria-hidden size={16} className="shrink-0 text-site-text" />}
+            </Link>
+          ))}
+          <div className={MENU_RULE} />
+          <Link href="/app/new" className={MENU_ITEM}>
+            <Plus aria-hidden size={16} className="text-site-muted" />
+            New organization
+          </Link>
+        </Dropdown>
+      ) : (
+        <span>{org.slug}.</span>
+      )}
+    </h1>
+  );
+}
+
+/// Every plan as a card in a grid, the picked one blue, then Continue with it.
 export function PlanPicker({ slug, initial }: { slug: string; initial: PlanId }) {
   const [picked, setPicked] = useState<PlanId>(initial);
   const [error, setError] = useState<string | null>(null);
@@ -24,15 +73,17 @@ export function PlanPicker({ slug, initial }: { slug: string; initial: PlanId })
         })
       }
     >
-      <fieldset className="flex flex-col gap-0.5">
+      <fieldset className="grid gap-0.5 sm:grid-cols-2 lg:grid-cols-4">
         <legend className="sr-only">Plan</legend>
         {PLANS.map((plan) => {
           const on = plan.id === picked;
-          const cell = `w-42 shrink-0 max-md:hidden ${SMALL} ${on ? "text-site-text" : "text-site-muted"}`;
           return (
             <label
               key={plan.id}
-              className={`flex h-18 cursor-pointer items-center gap-4 px-6 transition-colors ${on ? "bg-site-raised" : "bg-site-surface hover:bg-site-raised/70"}`}
+              data-scheme={on ? "dark" : undefined}
+              className={`flex cursor-pointer flex-col gap-8 p-6 transition-colors has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-site-text ${
+                on ? "bg-site-blue text-white" : "bg-site-surface hover:bg-site-raised"
+              }`}
             >
               <input
                 type="radio"
@@ -40,32 +91,29 @@ export function PlanPicker({ slug, initial }: { slug: string; initial: PlanId })
                 value={plan.id}
                 checked={on}
                 onChange={() => setPicked(plan.id)}
-                className="peer sr-only"
+                className="sr-only"
               />
-              <span
-                aria-hidden
-                className={`flex size-4.5 shrink-0 items-center justify-center rounded-full peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-site-text ${
-                  on ? "bg-site-text" : "shadow-[inset_0_0_0_1.5px_var(--site-label)]"
-                }`}
-              >
-                {on && <span className="size-2 rounded-full bg-site-page" />}
-              </span>
-              <PlanIcon plan={plan.id} />
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className={BODY_LARGE}>{plan.name}</span>
-                <span className={`${SMALL} ${on ? "text-site-text/70" : "text-site-muted"}`}>
-                  {plan.price ? `${dollars(plan.price)} a month` : "$0"}
-                </span>
-              </span>
-              {plan.price === 0 ? (
-                <span className={`w-134 ${cell}`}>{FREE_SUMMARY}</span>
-              ) : (
-                <>
-                  <span className={cell}>{dollars(plan.cloud)} of Cloud</span>
-                  <span className={cell}>Up to {machineLimit(plan)}</span>
-                  <span className={cell}>{plan.unlimitedMembers ? "Unlimited members" : ""}</span>
-                </>
-              )}
+              <div className="flex flex-col gap-6">
+                <div className="flex items-start justify-between">
+                  <PlanIcon plan={plan.id} />
+                  <span
+                    aria-hidden
+                    className={`flex size-4.5 items-center justify-center rounded-full ${
+                      on ? "bg-white" : "shadow-[inset_0_0_0_1.5px_var(--site-label)]"
+                    }`}
+                  >
+                    {on && <span className="size-2 rounded-full bg-site-blue" />}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-2">
+                  <span className={CARD_TITLE}>{plan.name}</span>
+                  <span className="flex items-baseline gap-1.5">
+                    <span className={TITLE}>{dollars(plan.price)}</span>
+                    {plan.price > 0 && <span className={`${SMALL} ${on ? "text-white/70" : "text-site-muted"}`}>/ month</span>}
+                  </span>
+                </div>
+              </div>
+              <CheckList items={planItems(plan)} onBlue={on} />
             </label>
           );
         })}

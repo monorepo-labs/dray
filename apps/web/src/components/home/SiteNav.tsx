@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { AppleGlyph } from "@/components/AppleGlyph";
 import { GitHubGlyph } from "@/components/GitHubGlyph";
 import { Wordmark } from "@/components/Wordmark";
 import { fetchStars, formatStars } from "@/lib/github";
@@ -7,7 +6,7 @@ import { REPO, SPONSOR } from "@/lib/links";
 import { SchemeToggle } from "./SchemeToggle";
 
 export const NAV_CELL =
-  "h-full shrink-0 items-center justify-center gap-1.5 border-l border-site-line text-[13px] leading-4 font-medium text-site-text transition-colors hover:bg-site-surface aria-[current=page]:bg-site-surface";
+  "h-full shrink-0 items-center justify-center gap-1.5 border-l border-white/20 font-mono text-[11px] leading-[14px] tracking-[0.06em] text-white uppercase transition-colors hover:bg-white/10 aria-[current=page]:bg-white/10 light:border-black/15 light:text-[#0A0A0A] light:hover:bg-black/5 light:aria-[current=page]:bg-black/5";
 
 /// The site's bar of cells: wordmark left, scheme, links, stars and Download
 /// right. Download opens the list of every platform rather than starting the
@@ -30,7 +29,7 @@ export async function SiteNav({ bare = false, current }: { bare?: boolean; curre
         Pricing
       </Link>
       <a href={SPONSOR} className={`${NAV_CELL} hidden w-24 sm:flex`}>
-        Sponsor
+        Support
       </a>
       <a
         href={REPO}
@@ -43,7 +42,6 @@ export async function SiteNav({ bare = false, current }: { bare?: boolean; curre
         {formatStars(stars)}
       </a>
       <a href="/download" aria-current={here("download")} className={`${NAV_CELL} flex w-[115px]`}>
-        <AppleGlyph className="-mt-0.5 size-[11px]" />
         Download
       </a>
     </SiteBar>
@@ -57,9 +55,9 @@ export function SiteBar({ bare = false, children }: { bare?: boolean; children: 
   return (
     <nav aria-label="Main" className="flex h-10 items-start justify-between">
       <Link href="/" aria-label="Dray home" className={`flex h-10 w-[120px] items-center pl-4 ${bare ? "" : "bg-black light:bg-white"}`}>
-        <Wordmark className="h-[11px] w-auto text-site-text" />
+        <Wordmark className="h-[11px] w-auto text-white light:text-[#0A0A0A]" />
       </Link>
-      <div className="flex h-10 border-r border-b border-site-line">{children}</div>
+      <div className="flex h-10 border-r border-b border-white/20 light:border-black/15">{children}</div>
     </nav>
   );
 }

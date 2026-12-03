@@ -1,9 +1,11 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, useTransition } from "react";
 
-import { BODY, DANGER, ERROR, INPUT, PRIMARY, SECONDARY, SURFACE } from "@/components/site/ui";
+import { leaveTeam } from "@/app/app/[slug]/members/actions";
+import { GitHubGlyph } from "@/components/GitHubGlyph";
+import { BODY, DANGER, ERROR, INPUT, PRIMARY, SECONDARY, SMALL, SURFACE } from "@/components/site/ui";
 import { authClient } from "@/lib/auth-client";
 
 import { AddressInput, orgProblem } from "./OrgForm";
@@ -22,17 +24,20 @@ export function OrgSettings({
   isOwner,
   canManage,
   onlyOrg,
+  github,
 }: {
   org: Org;
   isOwner: boolean;
   canManage: boolean;
   onlyOrg: boolean;
+  github: GitHub;
 }) {
   const leave = !isOwner;
   const remove = isOwner && !onlyOrg;
   return (
     <>
       <Details org={org} canManage={canManage} />
+      <GitHubRow github={github} canManage={canManage} />
       {(leave || remove) && (
         <section className="flex flex-col gap-4">
           <SectionTitle>{leave && remove ? "Leave or delete" : leave ? "Leave" : "Delete"}</SectionTitle>
@@ -101,22 +106,47 @@ function Details({ org, canManage }: { org: Org; canManage: boolean }) {
   );
 }
 
-function LeaveOrg({ org }: { org: Org }) {
-  const router = useRouter();
-  const [error, setError] = useState<string | null>(null);
+/// The GitHub account the org's Cloud machines clone and push as: its login
+/// and Manage once connected, Connect before.
+type GitHub = { login: string; manageUrl: string } | { connectUrl: string | null };
 
-  const leave = async () => {
-    const { error } = await authClient.organization.leave({ organizationId: org.id });
-    if (error) return setError(error.message ?? "Couldn't leave.");
-    router.push("/app");
-    router.refresh();
-  };
+function GitHubRow({ github, canManage }: { github: GitHub; canManage: boolean }) {
+  const connected = "login" in github;
+  const href = connected ? github.manageUrl : github.connectUrl;
+  return (
+    <section className="flex flex-col gap-4">
+      <SectionTitle>GitHub</SectionTitle>
+      <div className={`flex min-h-18 items-center gap-3 px-6 ${SURFACE}`}>
+        <GitHubGlyph className="size-5 shrink-0" />
+        <p className={`min-w-0 flex-1 truncate ${BODY}`}>{connected ? github.login : "GitHub"}</p>
+        <span className={`size-2 shrink-0 rounded-full ${connected ? "bg-site-online" : "bg-site-text/30"}`} />
+        <span className={`mr-3 text-site-muted ${SMALL}`}>{connected ? "Connected" : "Not connected"}</span>
+        {canManage &&
+          (href ? (
+            <a href={href} className={SECONDARY}>
+              {connected ? "Manage" : "Connect"}
+            </a>
+          ) : (
+            <button type="button" disabled className={SECONDARY}>
+              Connect
+            </button>
+          ))}
+      </div>
+    </section>
+  );
+}
+
+function LeaveOrg({ org }: { org: Org }) {
+  const [error, setError] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+
+  const leave = () => start(async () => setError(await leaveTeam(org.id)));
 
   return (
     <div className={`flex flex-1 flex-col justify-center ${SURFACE}`}>
       <div className="flex min-h-18 items-center justify-between gap-4 px-6">
         <p className={BODY}>Leave {org.slug}</p>
-        <button type="button" onClick={leave} className={SECONDARY}>
+        <button type="button" disabled={pending} onClick={leave} className={SECONDARY}>
           Leave
         </button>
       </div>

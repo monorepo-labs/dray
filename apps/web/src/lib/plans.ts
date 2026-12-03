@@ -31,6 +31,10 @@ export const FREE_SUMMARY = "Your own machines, subscriptions and keys";
 /// The plan the pricing page draws in blue.
 export const FEATURED: PlanId = "pro";
 
+/// What Add credits offers, in dollars. Credit is spent after a plan's
+/// included Cloud runs out, at the same rates.
+export const CREDIT_AMOUNTS = [10, 25, 50, 100];
+
 export type Machine = { name: string; vcpu: number; memoryGb: number; perHour: number; isDefault?: boolean };
 
 export const MACHINES: Machine[] = [

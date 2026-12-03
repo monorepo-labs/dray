@@ -1,4 +1,4 @@
-import { SiteBar } from "@/components/home/SiteNav";
+import { NAV_CELL, SiteBar } from "@/components/home/SiteNav";
 
 import { Avatar } from "./Avatar";
 
@@ -9,7 +9,7 @@ export function AccountBar({ user }: { user: { name: string; email: string; imag
     <SiteBar bare>
       <a
         href="/app"
-        className="flex h-full items-center gap-2 border-l border-site-line px-4 text-[13px] leading-4 font-medium transition-colors hover:bg-site-surface"
+        className={`${NAV_CELL} flex px-4 normal-case!`}
       >
         <Avatar user={user} size={20} />
         {user.email}

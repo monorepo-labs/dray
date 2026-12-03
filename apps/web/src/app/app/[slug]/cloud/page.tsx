@@ -1,7 +1,7 @@
-import { Plus } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { AddCredits } from "@/components/account/AddCredits";
 import { PageHeader, SectionTitle } from "@/components/account/PageHeader";
 import { Avatar } from "@/components/site/Avatar";
 import { PlanIcon } from "@/components/site/PlanIcon";
@@ -65,11 +65,7 @@ export default async function CloudPage({ params }: { params: Promise<{ slug: st
           <p className={CARD_TITLE}>Credits</p>
           <div className="flex items-end justify-between">
             <p className={TITLE}>{cents(usage.credits)}</p>
-            {/* Buying credit is a payment, which isn't built yet. */}
-            <button type="button" disabled className={SECONDARY}>
-              <Plus aria-hidden size={16} />
-              Add
-            </button>
+            {canManage && <AddCredits slug={org.slug} />}
           </div>
         </div>
       </div>

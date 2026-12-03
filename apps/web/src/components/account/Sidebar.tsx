@@ -5,12 +5,13 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 
 import { flipScheme } from "@/components/home/SchemeToggle";
-import { Avatar, OrgMark } from "@/components/site/Avatar";
+import { Avatar } from "@/components/site/Avatar";
 import { Dropdown, MENU_ITEM, MENU_RULE } from "@/components/site/Dropdown";
-import { PlanIcon } from "@/components/site/PlanIcon";
 import { Wordmark } from "@/components/Wordmark";
 import { authClient } from "@/lib/auth-client";
-import { planById, type PlanId } from "@/lib/plans";
+import type { PlanId } from "@/lib/plans";
+
+import { OrgLine } from "./OrgLine";
 
 type Org = { id: string; slug: string; plan: PlanId };
 type User = { name: string; email: string; image: string | null };
@@ -58,25 +59,6 @@ export function Sidebar({ org, orgs, user }: { org: Org; orgs: Org[]; user: User
       <div className="flex-1" />
       <AccountMenu user={user} />
     </aside>
-  );
-}
-
-/// One org as the switcher draws it: its mark, its address and its plan.
-function OrgLine({ org }: { org: Org }) {
-  const plan = planById(org.plan);
-  return (
-    <>
-      <OrgMark org={org} />
-      <span className="flex min-w-0 flex-1 flex-col text-left">
-        <span className="truncate text-sm leading-5 font-medium text-site-text">{org.slug}</span>
-        {plan && (
-          <span className="flex items-center gap-1 text-[13px] leading-4 text-site-muted">
-            <PlanIcon plan={plan.id} size={12} />
-            {plan.name}
-          </span>
-        )}
-      </span>
-    </>
   );
 }
 
