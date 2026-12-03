@@ -101,8 +101,19 @@ rm -rf "$SHARE/gh" && mkdir -p "$SHARE/gh"
 tar -xzf "$TMPDIR/$gh_file" -C "$SHARE/gh" --strip-components 1
 ln -sf "$SHARE/gh/bin/gh" "$BIN/gh"
 
-step "Claude Code"
+step "Agents: Claude Code, pi, fx, grok, OpenCode"
+# Each vendor's own installer, the one Dray's install_agent runs, so each
+# CLI's own updater knows how it was installed. Codex came with npm above.
 fetch https://claude.ai/install.sh | bash >/dev/null
+fetch https://pi.dev/install.sh | sh >/dev/null
+fetch https://fx.sh/setup.sh | bash >/dev/null
+# A deployment key would fetch an org's managed config onto every machine.
+fetch https://x.ai/cli/install.sh | env -u GROK_DEPLOYMENT_KEY bash >/dev/null
+fetch https://opencode.ai/v2/install | bash -s -- --no-modify-path >/dev/null
+ln -sf "$HOME/.opencode/bin/opencode" "$BIN/opencode"
+for agent in claude codex pi fx grok opencode; do
+  "$BIN/$agent" --version >/dev/null 2>&1 || die "$agent did not install into $BIN"
+done
 
 step "Dray"
 if [ -n "${DRAY_BIN_DIR:-}" ]; then
@@ -164,6 +175,8 @@ cat > "$BIN/dray-cloud" <<'HELPER'
 #   dray-cloud wait-files            wait for the control plane's files
 #   dray-cloud seal                  stop the server and clear what is this
 #                                    machine's own, before saving the image
+#   dray-cloud audit                 fail on any login, key or token left in
+#                                    $HOME; seal runs it last
 #   dray-cloud check                 say what runs
 #   dray-cloud env                   the environment above, for a shell
 set -u
@@ -243,15 +256,47 @@ seal() {
   if systemd; then systemctl --user stop dray; else dray server stop; fi || exit 1
   # A gh login made here would ride every machine; GitHub reaches a machine
   # through its own token alone (#1792). `bin` holds dray-serve's gh shim.
+  # `opentunnel` is the server's tunnel key and token: kept, every machine
+  # would share one public address and the key behind it.
   rm -rf "$STATE/sessions" "$STATE/serve-token" "$STATE/cloud.json" "$STATE/serve-port" "$STATE/dray.sock" \
-    "$STATE/tunnel-url" "$STATE"/*.log "$HOME/.cache/dray-image" "$STATE/bin" "$HOME/.config/gh/hosts.yml"
+    "$STATE/tunnel-url" "$STATE"/*.log "$HOME/.cache/dray-image" "$STATE/bin" "$HOME/.config/gh/hosts.yml" \
+    "$STATE/opentunnel" "$HOME"/.*_history "$HOME/.lesshst"
+  audit || { echo "Not sealed: remove the above, then seal again." >&2; exit 1; }
   echo "Sealed: the next boot starts with no sessions and waits for the control plane's files."
+}
+
+# Every machine is made from this disk, so a login left on it is everyone's.
+audit() {
+  local bad=0 f
+  for f in .claude/.credentials.json .codex/auth.json .pi/agent/auth.json .grok/auth.json .fx/auth.json \
+    .local/share/opencode/auth.json .config/opencode/auth.json .config/gh/hosts.yml .git-credentials \
+    .config/git/credentials .netrc .docker/config.json .dray/account.json .dray/org-link.json \
+    .dray/credentials.json .dray/serve-token .dray/opentunnel; do
+    [ -e "$HOME/$f" ] && { echo "found: ~/$f"; bad=1; }
+  done
+  # Claude Code keeps an API-key or OAuth login here beside its MCP list.
+  if jq -e '.oauthAccount // .primaryApiKey' "$HOME/.claude.json" >/dev/null 2>&1; then
+    echo "found: a login in ~/.claude.json"; bad=1
+  fi
+  # Toolchains and packages are skipped: their test fixtures carry sample keys.
+  local skip=( \( -name node_modules -o -path "$HOME/.rustup" -o -path "$HOME/.cargo/registry"
+    -o -path "$HOME/.local/share/node" -o -path "$HOME/.local/share/chrome" -o -path "$HOME/.cache" -o -path "$HOME/.npm" \) -prune -o )
+  while IFS= read -r f; do echo "found: $f"; bad=1; done < <(
+    find "$HOME" "${skip[@]}" -type f \( -name 'id_*' ! -name '*.pub' -o -name '*.pem' -o -name '*.key' -o -name '.env' \
+      -o -name '.env.*' -o -name '*_history' -o -name 'auth.json' -o -name '*credentials*' -o -name token \) -print)
+  while IFS= read -r f; do echo "found a key or token in: $f"; bad=1; done < <(
+    find "$HOME" "${skip[@]}" -type f -size -2M ! -path "$HOME/.local/bin/dray-cloud" -print0 \
+      | xargs -0 -r grep -IlE -e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' \
+        -e 'sk-ant-[A-Za-z0-9_-]{20,}|sk-(proj-)?[A-Za-z0-9_-]{32,}|xai-[A-Za-z0-9]{32,}|AKIA[0-9A-Z]{16}' \
+        -e 'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|_authToken=')
+  [ "$bad" = 0 ] && echo "Audit: no logins, keys, tokens, .env files or shell history in $HOME."
+  [ "$bad" = 0 ]
 }
 
 check() {
   x_up && echo "desktop: up on $DISPLAY" || echo "desktop: down"
   dray server status 2>&1 | head -n 1
-  for t in git gh node pnpm cargo python3 claude codex dray dray-serve cua-driver google-chrome; do
+  for t in git gh node pnpm cargo python3 claude codex pi fx grok opencode dray dray-serve cua-driver google-chrome; do
     printf '%-13s %s\n' "$t" "$(command -v "$t" || echo MISSING)"
   done
 }
@@ -261,13 +306,14 @@ case "${1:-boot}" in
   desktop) desktop ;;
   wait-files) wait_files ;;
   seal) seal ;;
+  audit) audit ;;
   check) check ;;
   env)
     for v in PATH DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS IS_SANDBOX; do
       [ -n "${!v:-}" ] && printf 'export %s=%q\n' "$v" "${!v}"
     done
     true ;;
-  *) echo "usage: dray-cloud boot [--foreground] | desktop | wait-files | seal | check | env" >&2; exit 2 ;;
+  *) echo "usage: dray-cloud boot [--foreground] | desktop | wait-files | seal | audit | check | env" >&2; exit 2 ;;
 esac
 HELPER
 sed -i "s/__SCREEN__/$SCREEN/" "$BIN/dray-cloud"
