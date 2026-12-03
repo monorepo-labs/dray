@@ -42,7 +42,10 @@ Tested against [demo/cloud.html](../demo/cloud.html): real `dray-serve`s, one fo
 - **It starts with or without systemd.** Under systemd, a lingering user unit for the desktop beside `dray setup`'s own `dray.service`, with drop-ins for `DISPLAY` and the wait on the control plane's files. Without, `~/.local/bin/dray-cloud boot --foreground` is the machine's start command: it starts the desktop and a detached `dray-serve` and brings either back when it dies.
 - **The desktop is Xvfb and openbox on `:0`, 1920×1080, with a session bus**: cua-driver reads windows' accessibility trees over AT-SPI, and without the bus it sees pixels alone.
 - **Root is allowed**: `IS_SANDBOX=1` lets Claude Code bypass permissions there, and the `google-chrome` wrapper adds `--no-sandbox` where Chrome's sandbox cannot run.
+- **Every harness Dray runs is on it**: Claude Code, Codex, pi, fx, grok and OpenCode, each by the installer `install_agent` runs (Codex by npm), so each one's own updater works. Logged into none: a machine's task brings its own login.
 - **`computer` is the cua-driver MCP**, registered for Claude Code and Codex at user scope, as boat's agents have it.
+- **`dray-cloud seal` refuses a disk holding a login** (`dray-cloud audit`): every agent's auth file, gh and git credentials, Dray's own account and tunnel files, any private key, `.env` file, shell history or token-shaped string under `$HOME`, toolchains and packages aside. Seal clears `~/.dray/opentunnel` first: dray-serve provisions its share tunnel at start, and a tunnel's key kept on the image would be one address and one key for every machine. On boat, `cloud-snapshot.sh` first clears what boat made for the build sandbox alone — its tokens in `.bashrc` and `~/.ascii/host-token`, `authorized_keys`, Sunshine's key — in the same ssh session as seal, since each `boat ssh` writes `authorized_keys` again. A create writes fresh ones of each (measured).
+- **Boat's sandbox already has a desktop on `:0`** (lightdm's Xorg, openbox, Sunshine), so `dray-desktop` finds X up and runs nothing of its own there; it loses one restart at first boot racing lightdm for `:0`.
 
 ## Archive and restore
 
