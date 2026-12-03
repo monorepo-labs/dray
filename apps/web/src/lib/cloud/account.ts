@@ -1,7 +1,8 @@
 import { pool } from "../db.ts";
+import { advanceBuild, type App, buildPlan, drop, type Step } from "./base-build.ts";
 import { appConfigured, installationView } from "./github-app.ts";
 import { isSlug } from "./github.ts";
-import { ProviderError } from "./provider.ts";
+import { type Provider, ProviderError } from "./provider.ts";
 import { open, seal } from "./vault.ts";
 
 /// Dray Cloud as a signed-in user's orgs see it (#1810): each org's plan,
@@ -9,9 +10,8 @@ import { open, seal } from "./vault.ts";
 /// setup and builds. Settings › Cloud reads and writes it through
 /// `/api/app/cloud`. Plain Node, so tests load it without Next.
 
-export type Status = "not_set_up" | "building" | "ready" | "failed";
-export type App = { name: string; path: string; enabled: boolean; build: string; test: string };
-export type Step = { name: string; detail: string | null; state: "done" | "running" | "failed" | "waiting"; ms: number | null };
+export type Status = "not_set_up" | "building" | "ready" | "out_of_date" | "failed";
+export type { App, Step };
 
 /// Where `pg` hands back `bigint` as text and `count`/`sum` as text too.
 const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
@@ -78,9 +78,11 @@ function buildSummary(build: BuildRow | null, status: Status) {
 }
 
 /// Everything Settings › Cloud's first page draws, for every org of the user.
-export async function cloudAccount(userId: string, origin: string) {
+export async function cloudAccount(userId: string, origin: string, provider?: Provider | null) {
   const orgs = await orgsOf(userId);
   const ids = orgs.map((o) => o.id);
+  const building = await pool.query<{ id: string }>(`select id from cloud_project where "organizationId" = any($1) and status = 'building'`, [ids]);
+  await advanceBuilding(provider, building.rows.map((r) => r.id));
   const [plans, credits, github, projects, user] = await Promise.all([
     pool.query(`select * from cloud_plan where "organizationId" = any($1)`, [ids]),
     pool.query(`select "organizationId", sum("amountCents") as cents from cloud_credit where "organizationId" = any($1) group by 1`, [ids]),
@@ -147,7 +149,6 @@ export async function cloudAccount(userId: string, origin: string) {
   }
   return {
     orgs: out,
-    // The Claude login a Cloud machine uses has nowhere to live yet.
     accounts: { github: user.rows[0]?.githubLogin ?? null, claude: null, manage: `${origin}/app/account` },
   };
 }
@@ -180,10 +181,14 @@ function view(slug: string, p: ProjectRow | null, build: BuildRow | null) {
 
 /// A project's setup and its newest build. A repo with no row yet answers
 /// as not set up, so the page can open on it.
-export async function project(userId: string, orgId: string, rawSlug: string) {
+export async function project(userId: string, orgId: string, rawSlug: string, provider?: Provider | null) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
-  const p = await projectRow(orgId, slug);
+  let p = await projectRow(orgId, slug);
+  if (p?.status === "building" && provider) {
+    await advanceBuilding(provider, [p.id]);
+    p = await projectRow(orgId, slug);
+  }
   return view(slug, p, p ? await latestBuild(p.id) : null);
 }
 
@@ -194,6 +199,13 @@ export async function revealEnv(userId: string, orgId: string, rawSlug: string):
   const p = await projectRow(orgId, slug);
   return { env: p?.env ? JSON.parse(open(p.env, bound(orgId, slug))) : {} };
 }
+
+/// JSON with every object's keys sorted, since Postgres hands `jsonb` back in
+/// its own key order.
+const canonical = (v: unknown): string =>
+  JSON.stringify(v, (_k, x) =>
+    x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x,
+  );
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const text = (v: unknown, max = 2000) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -231,68 +243,99 @@ export async function saveProject(userId: string, orgId: string, rawSlug: string
   }
   const names = Object.keys(env);
   const sealed = names.length ? seal(JSON.stringify(env), bound(orgId, slug)) : null;
-  const fields = [
-    text(b.branch, 200) || "main",
-    text(b.runtime, 200),
-    text(b.install),
-    text(b.workspace, 200) || null,
-    JSON.stringify(readApps(b.apps ?? [])),
-    sealed,
-    JSON.stringify(names),
-  ];
+  const setup = {
+    branch: text(b.branch, 200) || "main",
+    runtime: text(b.runtime, 200),
+    install: text(b.install),
+    workspace: text(b.workspace, 200) || null,
+    apps: readApps(b.apps ?? []),
+  };
+  // Only a real change moves `updatedAt`, since a base built before it is
+  // what that compares against; env by value, its seal differing every time.
+  const changed =
+    !p ||
+    canonical([p.branch, p.runtime, p.install, p.workspace, p.apps, before]) !==
+      canonical([setup.branch, setup.runtime, setup.install, setup.workspace, setup.apps, env]);
   await pool.query(
     `insert into cloud_project (id, "organizationId", slug, branch, status, runtime, install, workspace, apps, env, "envNames", "createdBy", "createdAt", "updatedAt")
      values ($1, $2, $3, $4, 'not_set_up', $5, $6, $7, $8, $9, $10, $11, now(), now())
      on conflict ("organizationId", slug) do update set
        branch = excluded.branch, runtime = excluded.runtime, install = excluded.install, workspace = excluded.workspace,
-       apps = excluded.apps, env = excluded.env, "envNames" = excluded."envNames", "updatedAt" = now()`,
-    [crypto.randomUUID(), orgId, slug, ...fields, userId],
+       apps = excluded.apps, env = excluded.env, "envNames" = excluded."envNames",
+       "updatedAt" = case when $12 then now() else cloud_project."updatedAt" end,
+       status = case when $12 and cloud_project.status = 'ready' then 'out_of_date' else cloud_project.status end`,
+    [
+      crypto.randomUUID(), orgId, slug, setup.branch, setup.runtime, setup.install, setup.workspace,
+      JSON.stringify(setup.apps), sealed, JSON.stringify(names), userId, changed,
+    ],
   );
   return project(userId, orgId, slug);
 }
-
-/// An app as a step names it: `@dray/web` reads as `web`.
-const short = (name: string) => name.split("/").pop() || name;
 
 /// The steps a build of `p` will take, all waiting: a machine, the clone,
-/// install, each app switched on with a build, the tests, and the snapshot.
-export function plannedSteps(slug: string, p: Pick<ProjectRow, "branch" | "install" | "apps">): Step[] {
-  const on = p.apps.filter((a) => a.enabled);
-  const tested = on.filter((a) => a.test).map((a) => short(a.name));
-  return [
-    { name: "Machine", detail: null, state: "waiting", ms: null },
-    { name: "Clone", detail: `${slug} @ ${p.branch || "main"}`, state: "waiting", ms: null },
-    ...(p.install ? [{ name: "Install", detail: p.install, state: "waiting" as const, ms: null }] : []),
-    ...on.filter((a) => a.build).map((a) => ({ name: `Build ${short(a.name)}`, detail: a.build, state: "waiting" as const, ms: null })),
-    ...(tested.length ? [{ name: "Test", detail: tested.join(" · "), state: "waiting" as const, ms: null }] : []),
-    { name: "Snapshot", detail: null, state: "waiting", ms: null },
-  ];
+/// the runtime, install, each app switched on with a build, the tests, and
+/// the snapshot.
+export function plannedSteps(slug: string, p: Pick<ProjectRow, "branch" | "runtime" | "install" | "apps">): Step[] {
+  return buildPlan(slug, p).map((s) => s.step);
 }
 
-/// Records a build of the project's base and marks it building. Nothing runs
-/// it yet: the runner is its own piece of work, and this is what it picks up.
-export async function startBuild(userId: string, orgId: string, rawSlug: string) {
+/// Records a build of the project's base and marks it building; the answer
+/// names the build, which the caller moves on with `advanceBuild`.
+export async function startBuild(userId: string, orgId: string, rawSlug: string, provider: Provider | null) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
+  if (!provider) throw refused(503, "no_provider", "Cloud has no machines to build on here.");
   const p = await projectRow(orgId, slug);
   if (!p) throw refused(409, "not_saved", "Save the setup first.");
-  if (p.status === "building") return project(userId, orgId, slug);
+  if (p.status === "building") return { project: await project(userId, orgId, slug), buildId: null };
+  const buildId = crypto.randomUUID();
   await pool.query(
     `insert into cloud_base_build (id, "projectId", status, steps, log, "startedBy", "startedAt") values ($1, $2, 'building', $3, '[]', $4, now())`,
-    [crypto.randomUUID(), p.id, JSON.stringify(plannedSteps(slug, p)), userId],
+    [buildId, p.id, JSON.stringify(plannedSteps(slug, p)), userId],
   );
-  await pool.query(`update cloud_project set status = 'building', "updatedAt" = now() where id = $1`, [p.id]);
-  return project(userId, orgId, slug);
+  // `updatedAt` stays: it says when the setup last changed, which a finished
+  // build compares with its own start.
+  await pool.query(`update cloud_project set status = 'building' where id = $1`, [p.id]);
+  await advanceBuild(provider, buildId);
+  return { project: await project(userId, orgId, slug), buildId };
 }
 
-/// Cancels a build in flight. The project goes back to what it was before:
-/// ready where an earlier base was built, not set up otherwise.
-export async function cancelBuild(userId: string, orgId: string, rawSlug: string) {
+/// Moves every build in flight among `projectIds` on, so a read shows where
+/// each one is. Throttled per build, since the pages poll.
+const lastAdvanced = new Map<string, number>();
+async function advanceBuilding(provider: Provider | null | undefined, projectIds: string[]) {
+  if (!provider || projectIds.length === 0) return;
+  const { rows } = await pool.query<{ id: string }>(
+    `select id from cloud_base_build where "projectId" = any($1) and status = 'building'`,
+    [projectIds],
+  );
+  await Promise.all(
+    rows.map(async ({ id }) => {
+      if (Date.now() - (lastAdvanced.get(id) ?? 0) < 1500) return;
+      lastAdvanced.set(id, Date.now());
+      // A provider out of reach costs this read's progress, never the page.
+      await advanceBuild(provider, id).catch((e) => console.error(`base build ${id}`, e));
+    }),
+  );
+}
+
+/// Cancels a build in flight and deletes its machine. The project goes back
+/// to what it was before: its earlier base where there is one, ready or out
+/// of date by whether the setup changed since, and not set up otherwise.
+export async function cancelBuild(userId: string, orgId: string, rawSlug: string, provider: Provider | null) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
   const p = await projectRow(orgId, slug);
   if (!p || p.status !== "building") return project(userId, orgId, slug);
-  await pool.query(`update cloud_base_build set status = 'canceled', "endedAt" = now() where "projectId" = $1 and status = 'building'`, [p.id]);
-  await pool.query(`update cloud_project set status = $2, "updatedAt" = now() where id = $1`, [p.id, p.builtAt ? "ready" : "not_set_up"]);
+  const { rows } = await pool.query<{ machineId: string | null }>(
+    `update cloud_base_build set status = 'canceled', "endedAt" = now() where "projectId" = $1 and status = 'building' returning "machineId"`,
+    [p.id],
+  );
+  await pool.query(
+    `update cloud_project set status = case when "builtAt" is null then 'not_set_up' when "updatedAt" > "builtAt" then 'out_of_date' else 'ready' end
+      where id = $1`,
+    [p.id],
+  );
+  if (provider) for (const r of rows) await drop(provider, r.machineId);
   return project(userId, orgId, slug);
 }

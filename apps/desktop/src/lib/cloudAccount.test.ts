@@ -87,6 +87,9 @@ describe("needsSetup", () => {
     expect(needsSetup([a], "x/app")).toBe(a);
     const ready = org("a", ["x"], { projects: [{ slug: "x/app", branch: "main", status: "ready", apps: 1, builtAt: null, build: null }] });
     expect(needsSetup([ready], "x/app")).toBeNull();
+    // An out-of-date base is still a base to start on.
+    const dated = org("a", ["x"], { projects: [{ slug: "x/app", branch: "main", status: "out_of_date", apps: 1, builtAt: null, build: null }] });
+    expect(needsSetup([dated], "x/app")).toBeNull();
     expect(needsSetup([org("a", ["x"], { plan: null })], "x/app")).toBeNull();
     expect(needsSetup(null, "x/app")).toBeNull();
   });

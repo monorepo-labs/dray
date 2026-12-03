@@ -243,6 +243,8 @@ function StatusMark({ status }: { status: BaseStatus }) {
     <span className="flex w-4 shrink-0 justify-center">
       {status === "ready" ? (
         <CheckIcon className="size-4 text-accent-add" />
+      ) : status === "out_of_date" ? (
+        <span className="size-2.5 rounded-full bg-accent-command" />
       ) : status === "failed" ? (
         <FailedIcon className="size-4 text-destructive" />
       ) : status === "building" ? (
@@ -273,6 +275,8 @@ function rowDetail(p: CloudProjectSummary): ReactNode {
       return [`${p.apps} ${p.apps === 1 ? "app" : "apps"}`, p.builtAt && `Base ${ago(p.builtAt)}`]
         .filter(Boolean)
         .join(" · ");
+    case "out_of_date":
+      return ["Out of date", p.builtAt && `Base ${ago(p.builtAt)}`].filter(Boolean).join(" · ");
     case "building":
       return ["Building base", p.build?.step, p.build && clock(Date.now() - Date.parse(p.build.startedAt))].filter(Boolean).join(" · ");
     case "failed":
@@ -282,7 +286,13 @@ function rowDetail(p: CloudProjectSummary): ReactNode {
   }
 }
 
-const ACTION: Record<BaseStatus, string> = { ready: "Edit", building: "View", failed: "Fix", not_set_up: "Set up" };
+const ACTION: Record<BaseStatus, string> = {
+  ready: "Edit",
+  out_of_date: "Rebuild",
+  building: "View",
+  failed: "Fix",
+  not_set_up: "Set up",
+};
 
 function ProjectsSection({ rows, onOpen }: { rows: CloudProjectSummary[]; onOpen: (slug: string) => void }) {
   // A running build's clock moves on its own.

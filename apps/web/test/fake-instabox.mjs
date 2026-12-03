@@ -163,7 +163,7 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
       });
     }
 
-    const r = path.match(/^\/v1\/machines\/([^/]+)(?:\/(start|suspend|fork|snapshots|ports|exec|activity-leases)(?:\/([^/]+))?)?$/);
+    const r = path.match(/^\/v1\/machines\/([^/]+)(?:\/(start|stop|suspend|fork|snapshots|ports|exec|activity-leases)(?:\/([^/]+))?)?$/);
     const m = r && [...machines.values()].find((m) => m.id === r[1] || m.name === r[1]);
     if (!m || m.state === "deleted") return fail(res, 404, "not_found");
     const action = r[2];
@@ -201,9 +201,14 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
       const bad = unknown(body, EXEC_KEYS);
       if (bad) return fail(res, 400, "unknown_field", bad);
       if (m.state !== "running") return fail(res, 409, "machine_not_running");
-      // Only the file writer this provider sends, read back as the shell would run it.
+      // The file writer this provider sends, read back as the shell would run
+      // it; anything else goes to a test's own `onExec`.
       const [, , script, , rel] = body.argv ?? [];
-      if (!script?.includes('cat > "$p.tmp"') || typeof rel !== "string") return fail(res, 400, "bad_request", "unexpected command");
+      if (!script?.includes('cat > "$p.tmp"') || typeof rel !== "string") {
+        const out = fake.onExec?.(m, body);
+        if (!out) return fail(res, 400, "bad_request", "unexpected command");
+        return ok(res, 200, { stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false, ...out });
+      }
       m.files.set(rel, body.stdin ?? "");
       return ok(res, 200, { stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false });
     }
@@ -223,6 +228,11 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
       if (m.state !== "running") return fail(res, 409, "operation_conflict");
       m.state = "suspending";
       return ok(res, 202, operation(m.id, "suspend"));
+    }
+    if (action === "stop") {
+      if (m.state !== "running") return fail(res, 409, "operation_conflict");
+      m.state = "stopping";
+      return ok(res, 202, operation(m.id, "stop"));
     }
     if (action === "start") {
       const bad = unknown(body, START_KEYS);
@@ -259,7 +269,10 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
   });
 
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return {
+  const fake = {
+    /// `(machine, body) => ({stdout, exitCode} | null)` for commands other
+    /// than a file write; null refuses the command.
+    onExec: null,
     url: `http://127.0.0.1:${server.address().port}`,
     machines,
     snapshots,
@@ -275,6 +288,7 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
     dropNext: () => drops++,
     close: () => new Promise((r) => server.close(r)),
   };
+  return fake;
 }
 
 const STATES = { starting: "starting", running: "running", stopped: "suspended" };

@@ -22,7 +22,7 @@ export type CloudPlan = {
 
 export type UsageDay = { day: string; seconds: number; cents: number };
 
-export type BaseStatus = "not_set_up" | "building" | "ready" | "failed";
+export type BaseStatus = "not_set_up" | "building" | "ready" | "out_of_date" | "failed";
 
 export type CloudProjectSummary = {
   /// `owner/name` on GitHub.
@@ -171,13 +171,13 @@ export function projectRows(org: CloudOrg, orgs: CloudOrg[], local: Project[]): 
 }
 
 /// A new task in this project would start on an unbuilt base: Cloud is open
-/// to its org and the project has no ready base.
+/// to its org and the project has no base. One out of date still starts it.
 export function needsSetup(orgs: CloudOrg[] | null, slug: string | null): CloudOrg | null {
   if (!orgs || !slug) return null;
   const pick = orgForRepo(orgs, slug, chosenOrg(slug));
   if (!cloudOpen(pick) || pick.kind !== "org") return null;
   const project = pick.org.projects.find((p) => p.slug.toLowerCase() === slug.toLowerCase());
-  return project?.status === "ready" ? null : pick.org;
+  return project?.status === "ready" || project?.status === "out_of_date" ? null : pick.org;
 }
 
 /// `KEY=value` lines out of a pasted `.env`: comments, `export ` and one

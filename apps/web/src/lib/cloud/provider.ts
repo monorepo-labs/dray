@@ -26,6 +26,9 @@ export type Plan = {
 
 export type Snapshot = { name: string; state: "saving" | "ready" | "failed"; error?: string };
 
+/// A command's end. Output may be cut; `exitCode` is 124 on a timeout.
+export type ExecResult = { exitCode: number; stdout: string; stderr: string };
+
 /// Billable machine time inside `[since, until]`, as the provider meters it.
 /// `running` says the meter is still moving, so the figure will grow.
 export type Usage = { since: string; until: string; seconds: number; costUsd: number; running: boolean };
@@ -70,4 +73,13 @@ export interface Provider {
   /// A new machine holding a copy of this one's disk.
   fork(m: Machine): Promise<Machine>;
   usage(m: Machine, window?: { since?: string; until?: string }): Promise<Usage>;
+  /// The snapshot saved under `name`, or null where there is none. Optional:
+  /// without it a snapshot still saving is taken as saved.
+  savedSnapshot?(name: string): Promise<Snapshot | null>;
+  /// Shuts the machine down, nothing kept in memory, which a snapshot of its
+  /// disk needs where `pause` keeps memory. Optional, like `exec`.
+  stop?(m: Machine): Promise<Machine>;
+  /// Runs `argv` with no shell as the machine's user, in its home, and waits
+  /// for it. Optional: a provider without it cannot build a project's base.
+  exec?(m: Machine, argv: string[], opts?: { stdin?: string; timeoutSeconds?: number }): Promise<ExecResult>;
 }
