@@ -1,7 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { KeyIcon, LockClosedIcon, ShieldCheckIcon } from "@heroicons/react/16/solid";
 import { ArrowLeft, ChevronDown, ExternalLink, X } from "lucide-react";
-import type { ComponentProps, ComponentType, ReactNode, SVGProps } from "react";
+import type { ComponentProps, ComponentType, SVGProps } from "react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
@@ -9,7 +9,7 @@ import type { Party } from "@/components/chat/PartyChip";
 import SecretPicker from "@/components/chat/SecretPicker";
 import { NewBotIcon } from "@/components/icons/SidebarIcons";
 import MachineMark from "@/components/MachineMark";
-import { CardRow, SettingsCard } from "@/components/settings/SettingsCard";
+import { CardRow, IconToggle, SettingsCard } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Input, inputClassName } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -655,33 +655,6 @@ export function SecretGroupRequest({
     </SettingsCard>
   );
 
-  /// Settings' ToggleChip with its icon alone: green while on, an outline
-  /// while off, the tooltip saying what it does.
-  const iconToggle = (on: boolean, tip: string, icon: ReactNode, onPress: () => void, disabled: boolean) => (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          type="button"
-          variant={on ? "ghost" : "outline"}
-          size="icon"
-          aria-pressed={on}
-          aria-label={tip}
-          disabled={disabled}
-          onClick={onPress}
-          className={cn(
-            "shrink-0 rounded-lg",
-            on
-              ? "bg-accent-add/15 text-accent-add hover:bg-accent-add/25 hover:text-accent-add dark:hover:bg-accent-add/25"
-              : "text-muted-foreground",
-          )}
-        >
-          {icon}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent side="top">{tip}</TooltipContent>
-    </Tooltip>
-  );
-
   const body = (() => {
     switch (layout) {
       case "I":
@@ -718,24 +691,24 @@ export function SecretGroupRequest({
                       <div className={cn("flex min-w-0 items-center gap-2 pb-1 text-sm text-foreground", !edge && "pr-1")}>
                         {control(ask, id)}
                         {field.pasting ? (
-                          iconToggle(
-                            field.keep || field.auto,
-                            "Save to Vault",
-                            <LockClosedIcon />,
-                            () => setField(ask, { keep: !field.keep }),
-                            busy || field.auto,
-                          )
+                          <IconToggle
+                            on={field.keep || field.auto}
+                            tip="Save to Vault"
+                            icon={<LockClosedIcon />}
+                            onPress={() => setField(ask, { keep: !field.keep })}
+                            disabled={busy || field.auto}
+                          />
                         ) : (
                           // Holds Auto in line with the rows above it.
                           <span className="size-8 shrink-0" />
                         )}
-                        {iconToggle(
-                          field.auto,
-                          "Let agents use it without asking you",
-                          <NewBotIcon />,
-                          () => setField(ask, { auto: !field.auto }),
-                          busy,
-                        )}
+                        <IconToggle
+                          on={field.auto}
+                          tip="Let agents use it without asking you"
+                          icon={<NewBotIcon />}
+                          onPress={() => setField(ask, { auto: !field.auto })}
+                          disabled={busy}
+                        />
                       </div>
                     }
                   />
