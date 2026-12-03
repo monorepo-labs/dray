@@ -1,32 +1,38 @@
 import type { Metadata } from "next";
 
-import { Avatar } from "@/components/account/AppNav";
-import { LABEL, LEAD, MUTED, ROWS, TITLE } from "@/components/account/styles";
+import { MemberRow } from "@/components/account/MemberRow";
+import { PageHeader } from "@/components/account/PageHeader";
 import { loadOrg } from "@/lib/session";
 
-export const metadata: Metadata = { title: "Members - Dray" };
+export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
+  return { title: `Members - ${(await params).slug} - Dray` };
+}
 
-/// Who is in the org and in what role. Read-only until invites exist.
+/// Who is in the org and in what role. Owners and admins change roles and
+/// remove people; Better Auth checks each change again.
 export default async function MembersPage({ params }: { params: Promise<{ slug: string }> }) {
-  const { org, session } = await loadOrg((await params).slug);
+  const { org, session, canManage, isOwner } = await loadOrg((await params).slug);
 
   return (
     <>
-      <h1 className={TITLE}>Members</h1>
-      <p className={LEAD}>People in {org.name}.</p>
-      <ul className={`mt-8 ${ROWS}`}>
+      <PageHeader title="Members" />
+      <ul className="flex flex-col gap-0.5">
         {org.members.map((m) => (
-          <li key={m.id} className="flex items-center gap-3 px-4 py-3">
-            <Avatar user={m.user} size={28} />
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[15px]">
-                {m.user.name}
-                {m.userId === session.user.id && <span className={MUTED}> (you)</span>}
-              </p>
-              <p className={`truncate text-[13px] ${MUTED}`}>{m.user.email}</p>
-            </div>
-            <span className={LABEL}>{m.role.split(",").join(", ")}</span>
-          </li>
+          <MemberRow
+            key={m.id}
+            orgId={org.id}
+            member={{
+              id: m.id,
+              name: m.user.name,
+              email: m.user.email,
+              image: m.user.image ?? null,
+              role: m.role.split(",")[0],
+            }}
+            you={m.userId === session.user.id}
+            // An admin can't touch an owner; only an owner makes another.
+            canEdit={canManage && m.userId !== session.user.id && (isOwner || m.role !== "owner")}
+            canMakeOwner={isOwner}
+          />
         ))}
       </ul>
     </>

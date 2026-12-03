@@ -65,6 +65,10 @@ export function SignInMethods({
   // Signing in here is the choice of account, so the app's flow is not
   // asked again ("Continue as…" is for a browser already signed in).
   const done = fromApp ? `${next}&confirmed=1` : next;
+  // A new account made here, with nowhere else to be, picks its org's plan
+  // first. The app's own sign-in and a deep link go straight on.
+  const fresh = !fromApp && next === "/app" ? "/plan" : done;
+  const [signedUp, setSignedUp] = useState(false);
 
   const social = async (provider: Provider) => {
     if (provider === "github" && !github) return setError("GitHub sign-in isn't set up here yet");
@@ -73,6 +77,7 @@ export function SignInMethods({
     const { error } = await authClient.signIn.social({
       provider,
       callbackURL: done,
+      newUserCallbackURL: fresh,
       ...(fromApp && { errorCallbackURL: next }),
     });
     // On success the browser is already leaving for the provider.
@@ -103,7 +108,7 @@ export function SignInMethods({
   const signedIn = () => {
     // Held busy: the next page is already loading.
     setBusy("form");
-    window.location.assign(done);
+    window.location.assign(signedUp ? fresh : done);
   };
 
   const signIn = async (e: FormEvent) => {
@@ -116,6 +121,7 @@ export function SignInMethods({
   const signUp = async (e: FormEvent) => {
     const error = await run(e, () => authClient.signUp.email({ email, password, name: name.trim() }));
     if (error) return setError(error.message ?? "Couldn't create the account");
+    setSignedUp(true);
     go("verify");
   };
   const verify = async (e: FormEvent) => {

@@ -1,9 +1,8 @@
-import { OrgTabs } from "@/components/account/AppNav";
 import { AppShell } from "@/components/account/AppShell";
 import { pool } from "@/lib/db";
 import { listOrgs, loadOrg } from "@/lib/session";
 
-/// Every `/app/<slug>` page: the bar, the org's tabs, and the page below.
+/// Every `/app/<slug>` page: the sidebar with the org's pages, and the page beside it.
 export default async function OrgLayout({
   children,
   params,
@@ -26,7 +25,6 @@ export default async function OrgLayout({
 
   return (
     <AppShell org={org} orgs={orgs} user={session.user}>
-      <OrgTabs slug={org.slug} />
       {children}
     </AppShell>
   );

@@ -28,15 +28,7 @@ export function SchemeToggle({ className }: { className?: string }) {
         easing: "cubic-bezier(0.2, 0, 0, 1)",
       });
     }
-    const root = document.documentElement;
-    const to = root.dataset.scheme === "light" ? "dark" : "light";
-    root.dataset.scheme = to;
-    // Holds the pick for this visit even where storage refuses it.
-    root.dataset.schemePicked = "1";
-    try {
-      localStorage.setItem(SCHEME_KEY, to);
-    } catch {}
-    posthog.capture("scheme_toggle", { to });
+    flipScheme();
   };
 
   return (
@@ -67,4 +59,17 @@ export function SchemeToggle({ className }: { className?: string }) {
       </svg>
     </button>
   );
+}
+
+/// Switches the site between light and dark and remembers the pick.
+export function flipScheme() {
+  const root = document.documentElement;
+  const to = root.dataset.scheme === "light" ? "dark" : "light";
+  root.dataset.scheme = to;
+  // Holds the pick for this visit even where storage refuses it.
+  root.dataset.schemePicked = "1";
+  try {
+    localStorage.setItem(SCHEME_KEY, to);
+  } catch {}
+  posthog.capture("scheme_toggle", { to });
 }

@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { AccountForm } from "@/components/account/AccountForm";
 import { AppShell } from "@/components/account/AppShell";
 import { type Device, DeviceList } from "@/components/account/DeviceList";
-import { TITLE } from "@/components/account/styles";
+import { PageHeader } from "@/components/account/PageHeader";
 import { pool } from "@/lib/db";
 import { APP_TOKEN_LIVE, type AppKind } from "@/lib/link";
 import { listOrgs, requireSession } from "@/lib/session";
@@ -23,7 +23,7 @@ export default async function AccountPage() {
 
   return (
     <AppShell org={org} orgs={orgs} user={user}>
-      <h1 className={TITLE}>Account</h1>
+      <PageHeader title="Account" />
       <AccountForm user={{ name: user.name, email: user.email, username: user.username ?? "" }} />
       <DeviceList devices={await devices(user.id)} />
     </AppShell>
