@@ -65,7 +65,16 @@ say "Sealing"
 # The control plane writes serve-token and cloud.json into every create. A
 # snapshot still holding a token keeps it over that one, and every machine
 # refuses the app (#1003).
-b ssh "$id" -- '"$HOME/.local/bin/dray-cloud" seal'
+#
+# First, what boat made for this sandbox alone: its tokens in .bashrc and
+# ~/.ascii/host-token, the key `boat ssh` puts in authorized_keys, and the key
+# Sunshine (its desktop stream) makes at first boot. Every create writes its own; kept, these would
+# be the build sandbox's on every machine. One session, since each `boat ssh`
+# writes authorized_keys again.
+b ssh "$id" -- 'sed -i "/^export ASCII_TOKEN=/d" ~/.bashrc
+  rm -f ~/.ascii/host-token ~/.ssh/authorized_keys ~/.config/sunshine/sunshine.key ~/.config/sunshine/sunshine.cert \
+    ~/.config/sunshine/sunshine_state.json
+  "$HOME/.local/bin/dray-cloud" seal'
 
 say "Saving the disk as $NAME"
 b snapshot "$id" "$NAME"

@@ -104,12 +104,19 @@ ln -sf "$SHARE/gh/bin/gh" "$BIN/gh"
 step "Agents: Claude Code, pi, fx, grok, OpenCode"
 # Each vendor's own installer, the one Dray's install_agent runs, so each
 # CLI's own updater knows how it was installed. Codex came with npm above.
-fetch https://claude.ai/install.sh | bash >/dev/null
-fetch https://pi.dev/install.sh | sh >/dev/null
-fetch https://fx.sh/setup.sh | bash >/dev/null
-# A deployment key would fetch an org's managed config onto every machine.
-fetch https://x.ai/cli/install.sh | env -u GROK_DEPLOYMENT_KEY bash >/dev/null
-fetch https://opencode.ai/v2/install | bash -s -- --no-modify-path >/dev/null
+# The installers see no /usr/local: boat's image carries its own copies there,
+# root-owned, and pi's installer failed trying to remove its one. Ours win on
+# PATH, dray-serve's included.
+own() { env -u GROK_DEPLOYMENT_KEY PATH="$BIN:/usr/bin:/bin" "$@"; }
+fetch https://claude.ai/install.sh | own bash >/dev/null
+fetch https://pi.dev/install.sh | own sh >/dev/null
+fetch https://fx.sh/setup.sh | own bash >/dev/null
+# GROK_DEPLOYMENT_KEY, unset above, would fetch an org's managed config.
+fetch https://x.ai/cli/install.sh | own bash >/dev/null
+# grok backs .bashrc up before adding its PATH line, whatever it held: on boat,
+# the sandbox's own token.
+rm -f "$HOME"/.bashrc.bak.[0-9]*
+fetch https://opencode.ai/v2/install | own bash -s -- --no-modify-path >/dev/null
 ln -sf "$HOME/.opencode/bin/opencode" "$BIN/opencode"
 for agent in claude codex pi fx grok opencode; do
   "$BIN/$agent" --version >/dev/null 2>&1 || die "$agent did not install into $BIN"
@@ -213,7 +220,9 @@ desktop() {
     for _ in $(seq 50); do x_up && break; sleep 0.2; done
     x_up || { echo "the X server did not start" >&2; exit 1; }
   fi
-  pgrep -u "$(id -u)" -x openbox >/dev/null || openbox &
+  # Braced: a bare `|| openbox &` backgrounds the pgrep too, which ends at once
+  # where a window manager already runs (boat's own desktop) and so ends this.
+  pgrep -u "$(id -u)" -x openbox >/dev/null || { openbox & }
   # Any of them dying ends this, so systemd or the boot loop starts them again.
   if [ -n "$(jobs -p)" ]; then wait -n; exit 1; fi
   exec sleep infinity
@@ -279,7 +288,7 @@ audit() {
     echo "found: a login in ~/.claude.json"; bad=1
   fi
   # Toolchains and packages are skipped: their test fixtures carry sample keys.
-  local skip=( \( -name node_modules -o -path "$HOME/.rustup" -o -path "$HOME/.cargo/registry"
+  local skip=( \( -name node_modules -o -path "$HOME/.rustup" -o -path "$HOME/.nvm" -o -path "$HOME/.cargo/registry"
     -o -path "$HOME/.local/share/node" -o -path "$HOME/.local/share/chrome" -o -path "$HOME/.cache" -o -path "$HOME/.npm" \) -prune -o )
   while IFS= read -r f; do echo "found: $f"; bad=1; done < <(
     find "$HOME" "${skip[@]}" -type f \( -name 'id_*' ! -name '*.pub' -o -name '*.pem' -o -name '*.key' -o -name '.env' \
@@ -288,7 +297,8 @@ audit() {
     find "$HOME" "${skip[@]}" -type f -size -2M ! -path "$HOME/.local/bin/dray-cloud" -print0 \
       | xargs -0 -r grep -IlE -e '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' \
         -e 'sk-ant-[A-Za-z0-9_-]{20,}|sk-(proj-)?[A-Za-z0-9_-]{32,}|xai-[A-Za-z0-9]{32,}|AKIA[0-9A-Z]{16}' \
-        -e 'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|_authToken=')
+        -e 'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|_authToken=' \
+        -e 'eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.')
   [ "$bad" = 0 ] && echo "Audit: no logins, keys, tokens, .env files or shell history in $HOME."
   [ "$bad" = 0 ]
 }
