@@ -30,6 +30,8 @@ Hosted machines Dray starts and stops itself (#857), **one per task**. The contr
 
 **Every cloud checkout reads as "Cloud"** (`serverName`). The composer's `MachineSelector`, the next-server chord and the last-used pick all pass over them, since each machine is one task's own. A new task whose path still lands on one (a session's project picked from the sidebar) starts a new machine rather than reuse it (`onCloud`).
 
+**A machine says itself whether it is idle** (#1800, [idle.rs](../src-tauri/src/idle.rs)), since a provider's own idle detection froze running turns in trials. `machine_idle` on the serve wire answers `idle`, `idleSeconds`, `lastActivityAt`, what is `busy` now and when each kind was `last` seen; the minute heartbeat carries the same report as `idle`, its `busy` now `!idle`. Busy is strict: a turn open or a send under way (a turn blocked on a card says `waiting`), any background task or subagent — a dev server included, named by `taskType` so a control plane can tell it apart —, a `dray browser` verb or recording, a login shell on `/dev/pts` with a command in its foreground (Linux, read off `/proc`; an idle prompt is not activity, and a pty under the server's own agents is theirs), and a client's `note_typing`, held 30s and renewed by the composer every 15s while the reader types. Wall clock throughout, so a paused day counts. Report only: nothing here pauses a machine.
+
 Tested against [demo/cloud.html](../demo/cloud.html): real `dray-serve`s, one for This Mac and the rest spare machines handed to tasks as they start, with the control plane faked in the page and a panel to stop a machine or fail the next start.
 
 ## The machine image

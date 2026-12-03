@@ -278,7 +278,8 @@ fn git_env(existing: Option<&str>, dray: &Path, author: Option<&Author>) -> Vec<
 }
 
 /// Tells the control plane, every minute, whether this machine is working, so
-/// a busy one keeps pushing its auto-stop out. Runs for the life of the
+/// a busy one keeps pushing its auto-stop out, with the idle report behind
+/// that answer (#1800). Runs for the life of the
 /// server; `cloud.json` is read per beat, so one written after start counts.
 pub async fn heartbeat(home: PathBuf, sandbox: String) {
     let mut every = tokio::time::interval(HEARTBEAT_EVERY);
@@ -287,8 +288,8 @@ pub async fn heartbeat(home: PathBuf, sandbox: String) {
     let mut last = String::new();
     loop {
         every.tick().await;
-        let busy = crate::session::manager().busy().await;
-        let said = match beat(&home, &sandbox, busy).await {
+        let report = crate::idle::report().await;
+        let said = match beat(&home, &sandbox, &report).await {
             Ok(true) => "ok".to_string(),
             Ok(false) => continue,
             Err(e) => format!("{e:#}"),
@@ -301,7 +302,8 @@ pub async fn heartbeat(home: PathBuf, sandbox: String) {
 }
 
 /// One `POST <url>/heartbeat`. `Ok(false)` where this home has no `cloud.json`.
-async fn beat(home: &Path, sandbox: &str, busy: bool) -> Result<bool> {
+/// `busy` stays beside the report for a control plane that reads only it.
+async fn beat(home: &Path, sandbox: &str, report: &crate::idle::IdleReport) -> Result<bool> {
     let Ok(text) = tokio::fs::read_to_string(home.join(CLOUD_FILE)).await else {
         return Ok(false);
     };
@@ -310,7 +312,7 @@ async fn beat(home: &Path, sandbox: &str, busy: bool) -> Result<bool> {
     let answer = crate::http()
         .post(&url)
         .bearer_auth(cloud.secret.trim())
-        .json(&serde_json::json!({ "sandbox": sandbox, "busy": busy }))
+        .json(&serde_json::json!({ "sandbox": sandbox, "busy": !report.idle, "idle": report }))
         .timeout(Duration::from_secs(15))
         .send()
         .await
@@ -352,12 +354,26 @@ mod tests {
         assert_eq!(id_from_files(&[&missing, &junk]).await, None);
     }
 
+    fn report(busy: bool) -> crate::idle::IdleReport {
+        crate::idle::IdleReport {
+            idle: !busy,
+            idle_seconds: if busy { 0 } else { 120 },
+            last_activity_at: "2026-12-03T10:00:00Z".into(),
+            busy: if busy {
+                vec![crate::idle::Busy::Turn { session_id: Some("s1".into()), waiting: false }]
+            } else {
+                Vec::new()
+            },
+            last: Default::default(),
+        }
+    }
+
     /// The heartbeat as a control plane receives it, off a local listener.
     #[tokio::test]
     async fn a_beat_posts_the_sandbox_and_whether_it_is_busy() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let home = temp_home();
-        assert!(!beat(&home, "bx_23456789", true).await.unwrap(), "no cloud.json, no beat");
+        assert!(!beat(&home, "bx_23456789", &report(true)).await.unwrap(), "no cloud.json, no beat");
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -370,8 +386,19 @@ mod tests {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
             let mut buf = [0; 4096];
-            // Head and body: the body is the JSON object, so read to its close.
-            while !request.ends_with(b"}") {
+            // Head, then as much body as it says: the report nests objects,
+            // so a chunk ending in `}` is not the end.
+            let whole = |r: &[u8]| {
+                let text = String::from_utf8_lossy(r);
+                let Some((head, body)) = text.split_once("\r\n\r\n") else { return false };
+                let len = head
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string()))
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0);
+                body.len() >= len
+            };
+            while !whole(&request) {
                 let n = socket.read(&mut buf).await.unwrap();
                 assert!(n > 0, "closed early");
                 request.extend_from_slice(&buf[..n]);
@@ -380,14 +407,24 @@ mod tests {
             String::from_utf8(request).unwrap()
         });
 
-        assert!(beat(&home, "bx_23456789", true).await.unwrap());
+        assert!(beat(&home, "bx_23456789", &report(true)).await.unwrap());
         let request = received.await.unwrap();
         let (head, body) = request.split_once("\r\n\r\n").unwrap();
         assert!(head.starts_with("POST /api/cloud/heartbeat HTTP/1.1\r\n"), "{head}");
         assert!(head.to_ascii_lowercase().contains("authorization: bearer machine-secret\r\n"), "{head}");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(body).unwrap(),
-            serde_json::json!({ "sandbox": "bx_23456789", "busy": true })
+            serde_json::json!({
+                "sandbox": "bx_23456789",
+                "busy": true,
+                "idle": {
+                    "idle": false,
+                    "idleSeconds": 0,
+                    "lastActivityAt": "2026-12-03T10:00:00Z",
+                    "busy": [{ "kind": "turn", "sessionId": "s1", "waiting": false }],
+                    "last": { "agent": null, "terminal": null, "browser": null, "typing": null },
+                },
+            })
         );
         std::fs::remove_dir_all(&home).unwrap();
     }
@@ -404,7 +441,7 @@ mod tests {
             let _ = socket.read(&mut [0; 4096]).await;
             socket.write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n").await.unwrap();
         });
-        let err = beat(&home, "bx_23456789", false).await.unwrap_err();
+        let err = beat(&home, "bx_23456789", &report(false)).await.unwrap_err();
         assert!(err.to_string().contains("401"), "{err:#}");
         std::fs::remove_dir_all(&home).unwrap();
     }

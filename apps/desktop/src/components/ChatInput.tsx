@@ -30,6 +30,7 @@ import {
   useAttachments,
 } from "@/hooks/useAttachments";
 import { useDraft } from "@/hooks/useDraft";
+import { noteTyping } from "@/lib/typing";
 import { useFileSearch } from "@/hooks/useFileSearch";
 import { useHotkey } from "@/hooks/useHotkey";
 import { chordFor } from "@/hooks/useShortcuts";
@@ -1109,6 +1110,7 @@ export default function ChatInput({
                   onChange={(next, at) => {
                     setMessage(next);
                     setCaret(at);
+                    noteTyping(sessionId);
                   }}
                   onCaretChange={setCaret}
                   onPasteFiles={() => pasteAttachments(attachKey)}
