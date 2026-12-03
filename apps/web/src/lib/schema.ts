@@ -177,7 +177,7 @@ export const drayTables = {
         centsPerHour: { type: "number", required: true },
         periodStart: { type: "date", required: true },
         periodEnd: { type: "date", required: true },
-        // `active`, `trialing`, `past_due` or `canceled`.
+        // `active`, `past_due` or `canceled`.
         status: { type: "string", required: true },
         createdAt: { type: "date", required: true, defaultValue: () => new Date() },
         updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
@@ -194,28 +194,11 @@ export const drayTables = {
           index: true,
           references: { model: "organization", field: "id", onDelete: "cascade" },
         },
-        // Positive for a top-up, negative for spend past the plan, whose
-        // reason is `usage <period start>`.
+        // Positive for a top-up, negative for spend past the plan.
         amountCents: { type: "number", required: true },
         reason: { type: "string", required: true },
         createdAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
-    },
-    // Machine time per org per UTC day (`YYYY-MM-DD`), for the plan's chart.
-    cloudUsageDay: {
-      modelName: "cloud_usage_day",
-      fields: {
-        organizationId: {
-          type: "string",
-          required: true,
-          index: true,
-          references: { model: "organization", field: "id", onDelete: "cascade" },
-        },
-        day: { type: "string", required: true },
-        seconds: { type: "number", required: true },
-        cents: { type: "number", required: true },
-      },
-      indexes: [{ fields: ["organizationId", "day"], unique: true }],
     },
     // The GitHub owners an org holds: a repo under one runs its Cloud tasks
     // there. One owner in two of a user's orgs is asked about.
@@ -280,28 +263,29 @@ export const drayTables = {
     cloudMachine: {
       modelName: "cloud_machine",
       fields: {
-        // The repo's org, which pays.
+        // The repo's org, which pays. Restrict: the row is the only record of
+        // a provider machine and its R2 archive, so it goes only after them.
         organizationId: {
           type: "string",
           required: true,
           index: true,
-          references: { model: "organization", field: "id", onDelete: "cascade" },
+          references: { model: "organization", field: "id", onDelete: "restrict" },
         },
-        // Who started it: only they list, wake and delete it.
+        // Who started it: they and the org's owners and admins act on it.
         userId: {
           type: "string",
-          required: true,
+          required: false,
           index: true,
-          references: { model: "user", field: "id", onDelete: "cascade" },
+          references: { model: "user", field: "id", onDelete: "set null" },
         },
         // `owner/name`.
         slug: { type: "string", required: true },
-        // `small`, `standard` or `large`.
+        // A `MACHINES` id in `lib/plans.ts`.
         size: { type: "string", required: true },
         // `awake`, `paused`, `archived` or `deleted`.
         state: { type: "string", required: true },
         // The provider's machine; null while archived or deleted.
-        providerId: { type: "string", required: false, index: true },
+        providerId: { type: "string", required: false, unique: true },
         // Session ids archived in R2 at `cloud-archives/<id>/<session>.tar.gz`;
         // null where the last archive failed, which keeps the machine.
         archived: { type: "json", required: false },
@@ -311,17 +295,20 @@ export const drayTables = {
         updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
     },
-    // One Cloud machine run, start to end: what usage is counted from.
+    // One Cloud machine run, start to end: the one record usage and billing
+    // read. An open run counts to `lastSeenAt`, never to now, so a machine
+    // that went quiet stops costing. One open run per machine (hand SQL).
     // `perHourCents` is the size's rate when it started (`lib/plans.ts`), so
     // a later price change never rewrites what a run cost.
     machineRun: {
       modelName: "machine_run",
       fields: {
+        // Restrict: what an org was billed outlives anything deleted.
         organizationId: {
           type: "string",
           required: true,
           index: true,
-          references: { model: "organization", field: "id", onDelete: "cascade" },
+          references: { model: "organization", field: "id", onDelete: "restrict" },
         },
         // Who started it.
         userId: {
@@ -331,15 +318,25 @@ export const drayTables = {
         },
         // The `cloud_machine` it woke, so one task's runs stay together
         // across a restore onto a new provider machine.
-        machineId: { type: "string", required: true, index: true },
+        machineId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "cloud_machine", field: "id", onDelete: "restrict" },
+        },
+        // A `MACHINES` id in `lib/plans.ts`.
         size: { type: "string", required: true },
         // The task it ran, by its title.
         task: { type: "string", required: false },
         startedAt: { type: "date", required: true, defaultValue: () => new Date() },
         // Null while it runs.
         endedAt: { type: "date", required: false },
+        // The machine's last heartbeat, or its start: where an open run is
+        // counted to, and where a reaper closes one that went quiet.
+        lastSeenAt: { type: "date", required: false },
         perHourCents: { type: "number", required: true },
       },
+      indexes: [{ fields: ["organizationId", "startedAt"] }],
     },
     // One build of a project's base.
     cloudBaseBuild: {
