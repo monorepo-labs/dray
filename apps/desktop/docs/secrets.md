@@ -63,7 +63,7 @@ A bot's task on another machine takes back its ask the same way, on its own serv
 
 **Android does not group yet**: a card asking for several names draws as a card per name there, each answered alone. To draw one, it decodes `group`, gathers a group's open asks into one card with a field each, and answers with `answer_secret_requests` (`sessionId`, `answers: [{requestId, value?, keep, useSaved, always, from?}]`), as iOS does.
 
-**iOS draws them too** (#1605, [Secrets.swift](../../ios/Dray/Secrets.swift), [PLAN.md](../../ios/PLAN.md)). Its cards sit in `Store.secretAsks`, apart from `asks`, since Dray Island shares that store and has no card for them; the rest follows Android. **It groups** (#1825): `Store.secretCard` is the desktop's `secretCard`, and `SecretGroupAsk` the desktop's grouped card, with one change: "Paste a new one" and "Use saved" sit in the name's line, since a phone row has no room for them beside the field.
+**iOS draws them too** (#1605, [Secrets.swift](../../ios/Dray/Secrets.swift), [PLAN.md](../../ios/PLAN.md)). Its cards sit in `Store.secretAsks`, apart from `asks`, since Dray Island shares that store and has no card for them; the rest follows Android. **It groups** (#1825): `Store.secretCard` is the desktop's `secretCard`, and `SecretGroupAsk` the desktop's grouped card, with two changes for a phone's width: "Paste a new one" and "Use saved" sit in the name's line, and a row on Use saved gives the lock's slot to its field, as Android does, rather than holding it empty.
 
 ## Not yet
 

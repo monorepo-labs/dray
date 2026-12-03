@@ -429,9 +429,6 @@ struct SecretGroupAsk: View {
                             Image(systemName: "lock.fill").font(.system(size: 14))
                         }
                         .disabled(f.wrappedValue.auto)
-                    } else {
-                        // Holds Auto in line with the rows above it.
-                        Color.clear.frame(width: 40, height: 40)
                     }
                     IconToggle(on: f.wrappedValue.auto, label: "Let agents use it without asking you") { f.wrappedValue.auto.toggle() } icon: {
                         NewBotGlyph().fill(style: FillStyle(eoFill: true)).frame(width: 16, height: 16)
