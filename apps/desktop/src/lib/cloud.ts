@@ -10,7 +10,7 @@ import type { CloudInfo, Project } from "@/types/events";
 /// Dray Cloud (#857): hosted machines, each a server marked `cloud`, one per
 /// task. A new task on Cloud starts its own and clones its repo there.
 
-let info: CloudInfo = { on: false, keyed: false, error: null };
+let info: CloudInfo = { on: false, error: null };
 let started = false;
 const changed = channel<void>();
 
@@ -48,8 +48,8 @@ export function useCloud(): CloudInfo {
   return useSyncExternalStore(subscribe, () => info);
 }
 
-/// On and keyed: the only state in which Cloud is offered as a place to run.
-export const cloudReady = (cloud: CloudInfo = info): boolean => cloud.on && cloud.keyed;
+/// Signed in: the only state in which Cloud is offered as a place to run.
+export const cloudReady = (cloud: CloudInfo = info): boolean => cloud.on;
 
 export { cloudServer as isCloud } from "@/lib/servers";
 
@@ -85,9 +85,29 @@ export function setCloudPick(key: string, on: boolean) {
 /// that org is on a plan. Set by `cloudAccount.ts`, which reads the account;
 /// a hook rather than an import, since that module imports this one.
 let accountAllows: (slug: string) => boolean = () => false;
+/// The org that pays for `slug`'s machines, where the account names one.
+let accountOrg: (slug: string) => string | null = () => null;
 
-export function setCloudAllowed(allows: (slug: string) => boolean) {
+export function setCloudAllowed(allows: (slug: string) => boolean, org: (slug: string) => string | null = () => null) {
   accountAllows = allows;
+  accountOrg = org;
+  changed.emit();
+}
+
+export type CloudSize = "small" | "standard" | "large";
+
+/// A new Cloud machine's size, kept for every project.
+const SIZE = "dray.cloudSize";
+let size: CloudSize = readLocalStorage<CloudSize>(SIZE, "standard");
+
+export function useCloudSize(): CloudSize {
+  return useSyncExternalStore(subscribe, () => size);
+}
+
+export function setCloudSize(next: CloudSize) {
+  if (size === next) return;
+  size = next;
+  writeLocalStorage(SIZE, size);
   changed.emit();
 }
 
@@ -159,7 +179,7 @@ export async function placeTask(
 }
 
 export const cloudIo: PlaceIo = {
-  start: (slug) => invoke<string>("start_cloud_machine", { repo: slug }, LOCAL),
+  start: (slug) => invoke<string>("start_cloud_machine", { repo: slug, org: accountOrg(slug), size }, LOCAL),
   clone: (server, slug) => invoke<Project[]>("clone_github_repo", { slug }, server),
   drop: (server) => invoke<void>("drop_cloud_machine", { id: server }, LOCAL),
 };

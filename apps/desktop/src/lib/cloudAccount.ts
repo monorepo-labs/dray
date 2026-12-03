@@ -288,7 +288,13 @@ export function refreshCloudAccount(): Promise<void> {
   return cloudApi.account().then(
     ({ orgs, accounts }) => {
       state = { orgs, accounts, error: null, loading: false };
-      setCloudAllowed((slug) => cloudOpen(orgForRepo(orgs, slug, chosenOrg(slug))));
+      setCloudAllowed(
+        (slug) => cloudOpen(orgForRepo(orgs, slug, chosenOrg(slug))),
+        (slug) => {
+          const pick = orgForRepo(orgs, slug, chosenOrg(slug));
+          return pick.kind === "org" ? pick.org.id : null;
+        },
+      );
       changed.emit();
     },
     (e) => {

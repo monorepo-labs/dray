@@ -839,14 +839,14 @@ export type ChromiumStatus = { "state": "absent" } | { "state": "downloading", r
 export type CloneProgress = { slug: string, line: string, };
 
 /**
- * The Dray Cloud row in Settings. The machines themselves ride
+ * Whether Dray Cloud can be used here. The machines themselves ride
  * `servers_changed`, each a server marked `cloud`.
  */
-export type CloudInfo = { on: boolean, 
+export type CloudInfo = { 
 /**
- * A key is saved. The key itself never leaves Rust.
+ * Signed in to a Dray account, whose machines these are (#1820).
  */
-keyed: boolean, 
+on: boolean, 
 /**
  * Why the last listing failed.
  */

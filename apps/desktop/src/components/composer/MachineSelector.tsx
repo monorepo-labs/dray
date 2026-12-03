@@ -5,12 +5,14 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { cloudPicked, githubSlug, setCloudPick, useCloudPicks } from "@/lib/cloud";
+import { cloudPicked, type CloudSize, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
 import { chosenOrg, cloudOpen, type CloudOrg, orgForRepo, useCloudAccount } from "@/lib/cloudAccount";
 import { basename } from "@/lib/format";
 import { checkoutsOf, nextCheckout, projectKey, soleServer } from "@/lib/projectGroups";
@@ -20,6 +22,13 @@ import type { Project } from "@/types/events";
 
 /// The Cloud entry's radio value, which no path can be.
 const CLOUD = "cloud:";
+
+/// A new Cloud machine's sizes, as the menu names them.
+const SIZES: { value: CloudSize; label: string }[] = [
+  { value: "small", label: "Small" },
+  { value: "standard", label: "Standard" },
+  { value: "large", label: "16 GB" },
+];
 
 /// This Mac's mark, from Paper's machine menu (v2 · 1).
 function LaptopIcon({ className }: { className?: string }) {
@@ -66,6 +75,7 @@ export default function MachineSelector({
 }) {
   useServers();
   useCloudPicks();
+  const size = useCloudSize();
   const all = value ? checkoutsOf(projects, value) : [];
   const current = all.find((p) => p.path === value);
   const slug = githubSlug(current?.remote);
@@ -151,6 +161,19 @@ export default function MachineSelector({
             );
           })}
         </DropdownMenuRadioGroup>
+        {picked && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Size</DropdownMenuLabel>
+            <DropdownMenuRadioGroup value={size} onValueChange={(v) => setCloudSize(v as CloudSize)}>
+              {SIZES.map((s) => (
+                <DropdownMenuRadioItem key={s.value} value={s.value} className="text-ui">
+                  {s.label}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

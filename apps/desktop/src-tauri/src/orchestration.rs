@@ -1540,15 +1540,12 @@ pub async fn answer_host(cmd: &str, args: serde_json::Value) -> Result<serde_jso
         "island_links" => serde_json::to_value(crate::servers::island_links()).map_err(|e| e.to_string()),
         // `dray session new --machine cloud`, which the server cannot start
         // itself: the cloud connections and their `servers.json` rows are the app's.
-        // Refused while off, since a machine started then is never listed and
-        // its start would only time out.
-        "start_cloud_machine" => match crate::servers::cloud_info().await.on {
-            true => {
-                let repo = args["repo"].as_str().map(str::to_string);
-                crate::servers::start_cloud_machine(repo).await.map(serde_json::Value::from)
-            }
-            false => Err("Dray Cloud is off. Turn it on in Settings, Servers.".into()),
-        },
+        "start_cloud_machine" => {
+            let repo = args["repo"].as_str().ok_or("start_cloud_machine wants a repo")?.to_string();
+            let org = args["org"].as_str().map(str::to_string);
+            let size = args["size"].as_str().map(str::to_string);
+            crate::servers::start_cloud_machine(repo, org, size).await.map(serde_json::Value::from)
+        }
         "drop_cloud_machine" => {
             let id = args["id"].as_str().ok_or("drop_cloud_machine wants an id")?.to_string();
             crate::servers::drop_cloud_machine(id).await.map(|()| serde_json::Value::Null)

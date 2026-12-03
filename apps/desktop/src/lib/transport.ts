@@ -219,8 +219,6 @@ export const APP_COMMANDS = new Set([
   "resume_boat",
   "extend_boat",
   "cloud_info",
-  "set_cloud_key",
-  "set_cloud_on",
   "start_cloud_machine",
   "drop_cloud_machine",
   "save_cloud_transcript",

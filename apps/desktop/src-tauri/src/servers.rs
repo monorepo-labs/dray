@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, LazyLock, Mutex, OnceLock,
     },
     time::Duration,
@@ -1410,10 +1410,7 @@ async fn wake_boat(id: String, sleeper: Sleeper) {
         }
         Sleeper::Cloud { started: true, .. } => {}
         Sleeper::Cloud { sandbox, started: false } => {
-            let resumed = match cloud_key().await {
-                Some(key) => cloud::resume(&key, sandbox).await,
-                None => Err(NO_CLOUD_KEY.into()),
-            };
+            let resumed = cloud::resume(sandbox).await.map_err(|e| cloud_sentence(&e));
             match resumed {
                 Ok(machine) => cloud_moved(&id, machine.url.as_deref()).await,
                 Err(why) => {
@@ -1475,18 +1472,20 @@ pub async fn extend_boat(id: String, minutes: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// The Dray Cloud row in Settings. The machines themselves ride
+/// Whether Dray Cloud can be used here. The machines themselves ride
 /// `servers_changed`, each a server marked `cloud`.
 #[derive(Debug, Clone, Serialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct CloudInfo {
+    /// Signed in to a Dray account, whose machines these are (#1820).
     pub on: bool,
-    /// A key is saved. The key itself never leaves Rust.
-    pub keyed: bool,
     /// Why the last listing failed.
     pub error: Option<String>,
 }
+
+/// The last listing found someone signed in.
+static CLOUD_SIGNED_IN: AtomicBool = AtomicBool::new(false);
 
 static CLOUD_ERROR: Mutex<Option<String>> = Mutex::new(None);
 /// When the control plane was last listed, which paces the listings a failed
@@ -1501,22 +1500,22 @@ static CLOUD_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// listed a while, and a listing must not bring its row back.
 static CLOUD_DROPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-const NO_CLOUD_KEY: &str = "Dray Cloud has no key. Add it in Settings, Servers.";
+const NO_SIGN_IN: &str = "Sign in to Dray to run tasks on Cloud.";
+
+/// A refusal as the reader reads it: signed out names the cure.
+fn cloud_sentence(e: &str) -> String {
+    if e == cloud::SIGNED_OUT { NO_SIGN_IN.into() } else { e.to_string() }
+}
 
 /// How often the machines are listed while Dray Cloud is on. A stopped one is
 /// noticed resuming from elsewhere within this, as a parked boat row is.
 const CLOUD_READ: Duration = Duration::from_secs(30);
 const CLOUD_RETRY_GAP: Duration = Duration::from_secs(10);
 
-async fn cloud_key() -> Option<String> {
-    crate::issues::credential(cloud::KEY).await
-}
-
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn cloud_info() -> CloudInfo {
     CloudInfo {
-        on: crate::settings::read().await.dray_cloud,
-        keyed: cloud_key().await.is_some(),
+        on: CLOUD_SIGNED_IN.load(Ordering::SeqCst),
         error: CLOUD_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone(),
     }
 }
@@ -1578,18 +1577,21 @@ async fn sync_cloud() -> Result<(), String> {
     // applied. Any of those moved the generation, and the list is read again.
     for _ in 0..3 {
         let generation = CLOUD_GENERATION.load(Ordering::SeqCst);
-        let (Some(key), true) = (cloud_key().await, crate::settings::read().await.dray_cloud) else {
-            return Ok(());
-        };
-        let listed = cloud::list(&key).await;
+        let listed = cloud::list().await;
         let _one = CLOUD_SYNC.lock().await;
         if CLOUD_GENERATION.load(Ordering::SeqCst) != generation {
             continue;
         }
-        let error = listed.as_ref().err().cloned();
+        // Signed out is no error, and keeps every row: signing back in finds them.
+        let signed_out = listed.as_ref().err().is_some_and(|e| e == cloud::SIGNED_OUT);
+        let error = listed.as_ref().err().filter(|_| !signed_out).cloned();
+        let was_in = CLOUD_SIGNED_IN.swap(!signed_out, Ordering::SeqCst);
         let changed = std::mem::replace(&mut *CLOUD_ERROR.lock().unwrap_or_else(|e| e.into_inner()), error.clone()) != error;
-        if changed {
+        if changed || was_in == signed_out {
             announce_cloud().await;
+        }
+        if signed_out {
+            return Err(NO_SIGN_IN.into());
         }
         apply_listing(listed?).await;
         return Ok(());
@@ -1611,26 +1613,33 @@ async fn apply_listing(listing: cloud::Listing) {
     CLOUD_GENERATION.fetch_add(1, Ordering::SeqCst);
     let known: HashMap<String, String> =
         conns().iter().filter_map(|c| Some((c.saved.cloud.clone()?, c.saved.id.clone()))).collect();
-    // Every machine listed keeps its row, but one boat has given no address
-    // yet gets none until it has one: a fork's first listings come before it.
+    // Every machine listed keeps its row, but a new one the provider has given
+    // no address yet gets none until it has one. A row already here keeps its
+    // last address while its task is archived with no machine under it.
     let dropped = CLOUD_DROPPED.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let listed: Vec<String> =
         listing.machines.iter().map(|m| m.id.clone()).filter(|id| !dropped.contains(id)).collect();
+    let urls: HashMap<String, String> = conns().iter().map(|c| (c.saved.id.clone(), c.saved.url.clone())).collect();
     let machines: Vec<(cloud::Machine, String, String)> = listing
         .machines
         .into_iter()
         .filter(|m| valid_sandbox(&m.id) && listed.contains(&m.id))
         .filter_map(|m| {
-            let url = normalize(m.url.as_deref()?).ok()?;
-            let id = known.get(&m.id).cloned().unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..8].to_string());
+            let id = known.get(&m.id).cloned();
+            let url = match m.url.as_deref().map(normalize) {
+                Some(Ok(url)) => url,
+                _ => urls.get(id.as_ref()?).filter(|u| !u.is_empty())?.clone(),
+            };
+            let id = id.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..8].to_string());
             Some((m, url, id))
         })
         .collect();
     // Before any row exists: `run` reads the token the moment one does.
     let mut rekeyed = Vec::new();
-    for (_, _, id) in &machines {
-        if crate::issues::credential(&credential_name(id)).await.as_deref() != Some(listing.token.as_str()) {
-            let _ = crate::issues::set_credential(&credential_name(id), Some(&listing.token)).await;
+    for (m, _, id) in &machines {
+        let Some(token) = m.token.as_deref() else { continue };
+        if crate::issues::credential(&credential_name(id)).await.as_deref() != Some(token) {
+            let _ = crate::issues::set_credential(&credential_name(id), Some(token)).await;
             rekeyed.push(id.clone());
         }
     }
@@ -1671,7 +1680,7 @@ async fn apply_listing(listing: cloud::Listing) {
                     }
                 }
                 None => {
-                    let name = format!("cloud-{}", machine.id.strip_prefix("bx_").unwrap_or(&machine.id));
+                    let name = format!("cloud-{}", machine.id.chars().take(8).collect::<String>());
                     let added = Saved {
                         id,
                         name,
@@ -1717,74 +1726,17 @@ async fn watch_cloud() {
     }
 }
 
-/// Saves the Dray Cloud key once the control plane takes it, and turns Dray
-/// Cloud on. An empty key forgets it and every cloud machine with it.
+/// A new machine for one task in `repo` (`owner/name`), billed to the repo's
+/// org (`org` where the reader picked one of two) at `size`. Answers its
+/// server id once it is connected, so the task can clone onto it straight away.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn set_cloud_key(key: String) -> Result<(), String> {
-    let key = key.trim();
-    let listing = match key.is_empty() {
-        true => cloud::Listing { token: String::new(), machines: Vec::new() },
-        false => cloud::list(key).await?,
-    };
-    let one = CLOUD_SYNC.lock().await;
-    crate::issues::set_credential(cloud::KEY, Some(key).filter(|k| !k.is_empty())).await?;
-    *CLOUD_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    if !key.is_empty() {
-        switch_cloud(true).await?;
-    }
-    apply_listing(listing).await;
-    drop(one);
-    announce_cloud().await;
-    Ok(())
-}
-
-/// Dray Cloud's switch. Off keeps every machine's row and stops connecting to
-/// them, the way a server's own switch does; the machines stop on their timer.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn set_cloud_on(on: bool) -> Result<(), String> {
-    let one = CLOUD_SYNC.lock().await;
-    switch_cloud(on).await?;
-    drop(one);
-    announce_cloud().await;
-    if on {
-        tokio::spawn(sync_cloud());
-    }
-    Ok(())
-}
-
-/// The switch itself, under [`CLOUD_SYNC`].
-async fn switch_cloud(on: bool) -> Result<(), String> {
-    CLOUD_GENERATION.fetch_add(1, Ordering::SeqCst);
-    crate::settings::update(|s| s.dray_cloud = on).await.map_err(|e| format!("{e:#}"))?;
-    let touched = {
-        let mut list = conns();
-        let mut touched = false;
-        for conn in list.iter_mut().filter(|c| c.saved.cloud.is_some() && c.saved.off == on) {
-            conn.saved.off = !on;
-            conn.restart();
-            touched = true;
-        }
-        touched
-    };
-    if touched {
-        save().await?;
-    }
-    announce();
-    Ok(())
-}
-
-/// A new machine for one task, bound to `repo` (`owner/name`) for GitHub
-/// tokens. Answers its server id once it is connected, so the task can clone
-/// onto it straight away.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn start_cloud_machine(repo: Option<String>) -> Result<String, String> {
-    let key = cloud_key().await.ok_or(NO_CLOUD_KEY)?;
-    let machine = cloud::start(&key, repo.as_deref()).await?;
+pub async fn start_cloud_machine(repo: String, org: Option<String>, size: Option<String>) -> Result<String, String> {
+    let machine = cloud::start(&repo, org.as_deref(), size.as_deref()).await.map_err(|e| cloud_sentence(&e))?;
     crate::analytics::track("feature_used", json!({ "feature": "cloud_machine_started" }));
     let reached = reach_new_machine(&machine.id).await;
     // Started but never reached: kept, it would run on unseen, and every
     // Retry would start another beside it.
-    if reached.is_err() && cloud::delete(&key, &machine.id).await.is_ok() {
+    if reached.is_err() && cloud::delete(&machine.id).await.is_ok() {
         let row = conns().iter().find(|c| c.saved.cloud.as_deref() == Some(machine.id.as_str())).map(|c| c.saved.id.clone());
         let _ = forget_cloud_machine(row, machine.id).await;
     }
@@ -1818,8 +1770,7 @@ pub async fn drop_cloud_machine(id: String) -> Result<(), String> {
         .find(|c| c.saved.id == id)
         .and_then(|c| c.saved.cloud.clone())
         .ok_or("That is not a Dray Cloud machine.")?;
-    let key = cloud_key().await.ok_or(NO_CLOUD_KEY)?;
-    cloud::delete(&key, &sandbox).await?;
+    cloud::delete(&sandbox).await.map_err(|e| cloud_sentence(&e))?;
     crate::analytics::track("feature_used", json!({ "feature": "cloud_machine_dropped" }));
     forget_cloud_machine(Some(id), sandbox).await
 }
