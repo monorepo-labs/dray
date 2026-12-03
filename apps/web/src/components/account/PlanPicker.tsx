@@ -95,17 +95,7 @@ export function PlanPicker({ slug, initial }: { slug: string; initial: PlanId })
                 className="sr-only"
               />
               <div className="flex flex-col gap-6">
-                <div className="flex items-start justify-between">
-                  <PlanIcon plan={plan.id} />
-                  <span
-                    aria-hidden
-                    className={`flex size-4.5 items-center justify-center rounded-full ${
-                      on ? "bg-white" : "shadow-[inset_0_0_0_1.5px_var(--site-label)]"
-                    }`}
-                  >
-                    {on && <span className="size-2 rounded-full bg-site-blue" />}
-                  </span>
-                </div>
+                <PlanIcon plan={plan.id} />
                 <div className="flex flex-col gap-2">
                   <span className={CARD_TITLE}>{plan.name}</span>
                   <span className="flex items-baseline gap-1.5">
