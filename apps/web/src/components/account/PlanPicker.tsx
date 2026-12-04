@@ -6,11 +6,10 @@ import { useState, useTransition } from "react";
 
 import { choosePlan } from "@/app/plan/actions";
 import { CheckList } from "@/components/site/CheckList";
-import { ContactCard } from "@/components/site/ContactCard";
 import { Dropdown, MENU_ITEM, MENU_RULE } from "@/components/site/Dropdown";
 import { PlanIcon } from "@/components/site/PlanIcon";
 import { CARD_TITLE, ERROR, LINK, PRIMARY, SMALL, TITLE } from "@/components/site/ui";
-import { dollars, PLANS, type PlanId, planItems } from "@/lib/plans";
+import { CONTACT, dollars, PLANS, type PlanId, planItems } from "@/lib/plans";
 
 import { OrgLine } from "./OrgLine";
 
@@ -74,7 +73,7 @@ export function PlanPicker({ slug, initial }: { slug: string; initial: PlanId })
         })
       }
     >
-      <fieldset className="grid gap-0.5 sm:grid-cols-2 lg:grid-cols-3">
+      <fieldset className="grid gap-0.5 sm:grid-cols-3">
         <legend className="sr-only">Plan</legend>
         {PLANS.map((plan) => {
           const on = plan.id === picked;
@@ -108,10 +107,12 @@ export function PlanPicker({ slug, initial }: { slug: string; initial: PlanId })
             </label>
           );
         })}
-        <ContactCard />
       </fieldset>
       <div className="flex flex-wrap items-center justify-end gap-6">
         {error && <p className={`mr-auto ${ERROR}`}>{error}</p>}
+        <a href={CONTACT.href} className={LINK}>
+          {CONTACT.title}
+        </a>
         <Link href="/pricing" className={LINK}>
           Compare plans
         </Link>

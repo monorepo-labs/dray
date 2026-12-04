@@ -4,11 +4,10 @@ import Link from "next/link";
 import { Closing } from "@/components/home/Closing";
 import { SiteNav } from "@/components/home/SiteNav";
 import { CheckList, Tick } from "@/components/site/CheckList";
-import { ContactCard } from "@/components/site/ContactCard";
 import { PixelField } from "@/components/site/PixelField";
 import { PlanIcon } from "@/components/site/PlanIcon";
-import { BODY_LARGE, CARD_TITLE, LABEL, PAGE, PRIMARY, SECONDARY, SMALL, SURFACE, TITLE } from "@/components/site/ui";
-import { allows, dollars, FEATURED, MACHINES, PAID_PLANS, type Plan, PLANS, planItems } from "@/lib/plans";
+import { BODY_LARGE, CARD_TITLE, LABEL, LINK, PAGE, PRIMARY, SECONDARY, SMALL, SURFACE, TITLE } from "@/components/site/ui";
+import { allows, CONTACT, dollars, FEATURED, MACHINES, PAID_PLANS, type Plan, PLANS, planItems } from "@/lib/plans";
 
 export const metadata: Metadata = {
   title: "Pricing - Dray",
@@ -26,11 +25,15 @@ export default function PricingPage() {
 
           <section className="relative flex flex-col gap-12 pt-20 lg:gap-20 lg:pt-30">
             <h1 className={`lg:pl-[102px] ${TITLE}`}>Pay for machine time.</h1>
-            <div className="grid gap-0.5 sm:grid-cols-2 lg:grid-cols-3">
-              {PLANS.map((plan) => (
-                <PlanCard key={plan.id} plan={plan} />
-              ))}
-              <ContactCard button />
+            <div className="flex flex-col gap-6">
+              <div className="grid gap-0.5 sm:grid-cols-3">
+                {PLANS.map((plan) => (
+                  <PlanCard key={plan.id} plan={plan} />
+                ))}
+              </div>
+              <a href={CONTACT.href} className={`self-end ${LINK}`}>
+                {CONTACT.title}
+              </a>
             </div>
           </section>
 
@@ -80,15 +83,14 @@ function PlanCard({ plan }: { plan: Plan }) {
 const COLS = "flex items-center gap-4 px-6";
 
 /// Every machine size, its price an hour, and which paid plans may start it.
-/// Scrolls sideways on a phone rather than squeezing seven columns.
+/// A size is named by its spec, so it needs no vCPU or memory columns.
+/// Scrolls sideways on a phone rather than squeezing the plan columns.
 function Rates() {
   return (
     <div className="-mx-5 overflow-x-auto px-5 sm:mx-0 sm:px-0">
-      <div role="table" className="flex min-w-[720px] flex-col gap-0.5">
+      <div role="table" className="flex min-w-[480px] flex-col gap-0.5">
         <div role="row" className={`${COLS} h-10 ${LABEL}`}>
           <span role="columnheader" className="flex-1">Machine</span>
-          <span role="columnheader" className="w-20">vCPU</span>
-          <span role="columnheader" className="w-24">Memory</span>
           <span role="columnheader" className="w-24 text-right">Per hour</span>
           {PAID_PLANS.map((p) => (
             <span role="columnheader" key={p.id} className="w-18 text-center">
@@ -97,13 +99,11 @@ function Rates() {
           ))}
         </div>
         {MACHINES.map((m) => (
-          <div role="row" key={m.name} className={`${COLS} h-14 ${SURFACE} ${SMALL}`}>
+          <div role="row" key={m.id} className={`${COLS} h-14 ${SURFACE} ${SMALL}`}>
             <span role="cell" className="flex flex-1 items-center gap-2">
               <span className={BODY_LARGE}>{m.name}</span>
               {m.isDefault && <span className={LABEL}>Default</span>}
             </span>
-            <span role="cell" className="w-20">{m.vcpu}</span>
-            <span role="cell" className="w-24">{m.memoryGb} GB</span>
             <span role="cell" className="w-24 text-right">{dollars(m.perHour)}</span>
             {PAID_PLANS.map((p) => (
               <span role="cell" key={p.id} className="flex w-18 justify-center">
