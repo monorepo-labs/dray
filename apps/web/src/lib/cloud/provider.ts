@@ -77,4 +77,7 @@ export interface Provider {
   /// A new machine holding a copy of this one's disk.
   fork(m: Machine): Promise<Machine>;
   usage(m: Machine, window?: { since?: string; until?: string }): Promise<Usage>;
+  /// The sizes this account may create, or null where the provider names none
+  /// and takes any.
+  sizes?(): Promise<Spec[] | null>;
 }

@@ -111,6 +111,30 @@ describe("instabox", () => {
     h.box.dropNext();
     await assert.rejects(h.provider.list(), { status: 502, code: "instabox_unreachable" });
   });
+  test("sizes are the workspace's allowedSpecs", async () => {
+    assert.deepEqual(await h.provider.sizes(), [
+      { vcpus: 2, memMiB: 4096 },
+      { vcpus: 4, memMiB: 8192 },
+      { vcpus: 8, memMiB: 16384 },
+    ]);
+  });
+
+  test("a size the image is locked to is named at create; another is made stopped, resized, then started", async () => {
+    const locked = h.box.addSnapshot("locked-image", { vcpus: 4, memMiB: 8192 });
+    const same = await h.provider.create(FILES, undefined, { image: "locked-image", spec: { vcpus: 4, memMiB: 8192 } });
+    const big = await h.provider.create(FILES, undefined, { image: "locked-image", spec: { vcpus: 8, memMiB: 16384 } });
+    const creates = callsTo("POST", "/v1/machines").slice(-2).map((c) => c.body);
+    assert.deepEqual(creates[0], { snapshotId: locked.id, vcpus: 4, memMiB: 8192, metadata: { dray: "cloud" }, failFast: true, autoSuspendAfterSeconds: 900 });
+    assert.deepEqual(creates[1], { snapshotId: locked.id, desiredState: "stopped", metadata: { dray: "cloud" }, failFast: true, autoSuspendAfterSeconds: 900 });
+    await h.settle();
+    assert.deepEqual(callsTo("PATCH", `/v1/machines/${big.id}`)[0].body, { vcpus: 8, memMiB: 16384 });
+    assert.equal(callsTo("POST", `/v1/machines/${big.id}/start`).length, 1);
+    assert.equal(callsTo("POST", `/v1/machines/${same.id}/start`).length, 0);
+    const box = h.box.machines.get(big.id);
+    assert.deepEqual(box.spec, { vcpus: 8, memMiB: 16384 });
+    assert.equal(box.state, "running");
+    assert.equal(box.files.size, FILES.length, "files written once it runs at its size");
+  });
 });
 
 describe("instabox on a free plan", () => {

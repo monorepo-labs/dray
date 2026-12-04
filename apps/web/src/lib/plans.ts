@@ -36,11 +36,15 @@ export type MachineId = "small" | "standard" | "large" | "xl";
 
 export type Machine = { id: MachineId; name: string; vcpu: number; memoryGb: number; perHour: number; isDefault?: boolean };
 
+/// Instabox's own sizes, which keep memory at twice the vCPUs: a size it does
+/// not offer is refused at create. Rates are Dray's; Instabox charges $0.004
+/// a vCPU-hour and $0.00225 a GiB-hour, so these cost it $0.017, $0.034,
+/// $0.068 and $0.136 an hour.
 export const MACHINES: Machine[] = [
   { id: "small", name: "Small", vcpu: 2, memoryGb: 4, perHour: 0.05 },
   { id: "standard", name: "Standard", vcpu: 4, memoryGb: 8, perHour: 0.1, isDefault: true },
-  { id: "large", name: "Large", vcpu: 4, memoryGb: 16, perHour: 0.15 },
-  { id: "xl", name: "XL", vcpu: 8, memoryGb: 32, perHour: 0.3 },
+  { id: "large", name: "Large", vcpu: 8, memoryGb: 16, perHour: 0.2 },
+  { id: "xl", name: "XL", vcpu: 16, memoryGb: 32, perHour: 0.4 },
 ];
 
 export function machineById(id: string | null | undefined): Machine | undefined {

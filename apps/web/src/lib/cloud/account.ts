@@ -1,7 +1,8 @@
 import { pool } from "../db.ts";
 import { appConfigured, installationView } from "./github-app.ts";
 import { isSlug } from "./github.ts";
-import { days, periodOf, runsIn } from "./meter.ts";
+import { days, periodOf, runsIn, sizesFor } from "./meter.ts";
+import type { Spec } from "./provider.ts";
 import { ProviderError } from "./provider.ts";
 import { open, seal } from "./vault.ts";
 
@@ -79,7 +80,8 @@ function buildSummary(build: BuildRow | null, status: Status) {
 }
 
 /// Everything Settings › Cloud's first page draws, for every org of the user.
-export async function cloudAccount(userId: string, origin: string) {
+/// `offered` is what the machine provider can make, null for any size.
+export async function cloudAccount(userId: string, origin: string, offered: Spec[] | null = null) {
   const orgs = await orgsOf(userId);
   const ids = orgs.map((o) => o.id);
   const [plans, credits, github, projects, user] = await Promise.all([
@@ -135,6 +137,8 @@ export async function cloudAccount(userId: string, origin: string) {
           }
         : null,
       creditsCents: num(credits.rows.find((c) => c.organizationId === org.id)?.cents),
+      // Every size, each allowed where both the plan and the provider take it.
+      sizes: sizesFor(plan ?? null, offered),
       usage: usage.map((u) => ({ day: u.day, seconds: num(u.seconds), cents: num(u.cents) })),
       projects: rows,
       integration,

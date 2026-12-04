@@ -3,6 +3,7 @@ import { type Cloud, deleteAfter, grantKey, machineSecret, PLAN, ROW, type Row, 
 import { appConfigured } from "./github-app.ts";
 import { bind, isSlug } from "./github.ts";
 import { admit, cancelRun, closeRun, isSize, type Size, specOf } from "./meter.ts";
+import { machineById } from "../plans.ts";
 import { type File, ProviderError } from "./provider.ts";
 import { archiveKey, presign, remove } from "./r2.ts";
 
@@ -94,12 +95,21 @@ async function filesFor(cloud: Cloud, row: { id: string; slug: string }, actor: 
   return { files, tag: github?.nonce };
 }
 
-/// A size the provider refuses here is the reader's to change, not a failure.
-function sizeRefused(e: unknown): never {
-  if (e instanceof ProviderError && e.code === "spec_not_allowed") {
-    throw refused(409, "size_unavailable", "That machine size isn't available on Dray Cloud yet. Pick Standard.");
-  }
-  throw e;
+const unavailable = (size: Size) =>
+  refused(409, "size_unavailable", `${machineById(size)?.name ?? size} machines aren't available on Dray Cloud yet.`);
+
+/// A size the provider can't make here is the reader's to change, not a failure.
+async function checkOffered(cloud: Cloud, size: Size) {
+  const offered = (await cloud.provider.sizes?.()) ?? null;
+  const spec = specOf(size);
+  if (offered && !offered.some((o) => o.vcpus === spec.vcpus && o.memMiB === spec.memMiB)) throw unavailable(size);
+}
+
+function sizeRefused(size: Size) {
+  return (e: unknown): never => {
+    if (e instanceof ProviderError && e.code === "spec_not_allowed") throw unavailable(size);
+    throw e;
+  };
 }
 
 /// A new machine for one task: `{repo, org?, size?, task?}`. Billed to the
@@ -113,6 +123,7 @@ export async function startMachine(cloud: Cloud, userId: string, origin: string,
   const size: Size = isSize(b.size) ? b.size : "standard";
   const task = typeof b.task === "string" ? b.task.slice(0, 200) : null;
   const orgId = await orgFor(userId, b.repo, b.org);
+  await checkOffered(cloud, size);
   const id = crypto.randomUUID();
   await pool.query(
     `insert into cloud_machine (id, "organizationId", "userId", slug, size, state, "createdAt", "updatedAt")
@@ -124,7 +135,7 @@ export async function startMachine(cloud: Cloud, userId: string, origin: string,
   try {
     run = await admit(orgId, { machineId: id, userId, size, task });
     const { files, tag } = await filesFor(cloud, { id, slug: b.repo }, userId, origin, []);
-    made = await cloud.provider.create(files, tag, { image: await baseImage(orgId, b.repo), spec: specOf(size) }).catch(sizeRefused);
+    made = await cloud.provider.create(files, tag, { image: await baseImage(orgId, b.repo), spec: specOf(size) }).catch(sizeRefused(size));
     await pool.query(`update cloud_machine set "providerId" = $2, "updatedAt" = now() where id = $1`, [id, made.id]);
     return { machine: { id, state: made.state, url: made.url, token: serveToken(cloud, id) } };
   } catch (e) {
@@ -173,7 +184,7 @@ export async function resumeMachine(cloud: Cloud, userId: string, id: string, or
       const size = isSize(row.size) ? row.size : "standard";
       m = await cloud.provider
         .create(files, tag, { image: await baseImage(row.organizationId, row.slug), spec: specOf(size) })
-        .catch(sizeRefused);
+        .catch(sizeRefused(size));
     }
     // The archive stays in R2 until the next pause writes over it.
     await pool.query(`update cloud_machine set state = 'awake', "providerId" = $2, "idleSince" = null, "updatedAt" = now() where id = $1`, [

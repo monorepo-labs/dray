@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { pool } from "../db.ts";
-import { allows, type MachineId, machineById, planById } from "../plans.ts";
+import { allows, MACHINES, type MachineId, machineById, planById } from "../plans.ts";
 import { ProviderError, type Spec } from "./provider.ts";
 
 /// Dray Cloud's meter. `machine_run` is the one record: a run per awake
@@ -88,7 +88,7 @@ export function periodOf(plan: PlanRow | null, now = Date.now()) {
   return { from: new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)), to: new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)) };
 }
 
-async function planOf(q: Pick<PoolClient, "query">, orgId: string): Promise<PlanRow | null> {
+export async function planOf(q: Pick<PoolClient, "query">, orgId: string): Promise<PlanRow | null> {
   const { rows } = await q.query<PlanRow>(`select * from cloud_plan where "organizationId" = $1`, [orgId]);
   return rows[0] ?? null;
 }
@@ -109,6 +109,18 @@ async function locked<T>(orgId: string, work: (q: PoolClient) => Promise<T>): Pr
   } finally {
     client.release();
   }
+}
+
+/// The sizes an org may start: its paid plan's, or up to Standard on credit
+/// alone. `offered` is what the provider can make, null for anything.
+export function sizesFor(plan: PlanRow | null, offered: Spec[] | null = null) {
+  const def = MACHINES.find((m) => m.isDefault)!;
+  return MACHINES.map((m) => {
+    const inPlan = paidPlan(plan) ? allows(planOfRow(plan)!, m) : m.vcpu <= def.vcpu && m.memoryGb <= def.memoryGb;
+    const spec = specOf(m.id);
+    const made = !offered || offered.some((o) => o.vcpus === spec.vcpus && o.memMiB === spec.memMiB);
+    return { id: m.id, name: m.name, vcpu: m.vcpu, memoryGb: m.memoryGb, allowed: inPlan && made };
+  });
 }
 
 /// What the org has left this period, in cents: the paid plan's included
@@ -153,8 +165,9 @@ export async function admit(orgId: string, run: RunStart): Promise<string> {
     const paid = paidPlan(plan);
     const left = await leftIn(q, orgId, plan);
     if (!paid && left <= 0) throw new ProviderError(402, "no_plan", "This organization has no Cloud plan or credit.");
-    if (paid && !allows(planOfRow(plan)!, machine(run.size))) {
-      throw new ProviderError(403, "size_not_in_plan", `${planOfRow(plan)!.name} doesn't include ${machine(run.size).name} machines.`);
+    if (!sizesFor(plan).find((s) => s.id === run.size)?.allowed) {
+      const which = paid ? planOfRow(plan)!.name : "Cloud on credit";
+      throw new ProviderError(403, "size_not_in_plan", `${which} doesn't include ${machine(run.size).name} machines.`);
     }
     if (left <= 0) throw new ProviderError(402, "no_usage_left", "This organization has used all its Cloud. Add credits on drayhq.com.");
     const cap = await capIn(q, orgId, plan);
