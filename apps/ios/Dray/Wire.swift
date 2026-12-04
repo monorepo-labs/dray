@@ -237,6 +237,8 @@ struct Bot: Codable, Hashable {
     var greeting: [String]? = nil
     /// Its place in the list, set by dragging in the desktop sidebar (#1670); absent while unplaced.
     var order: Int? = nil
+    /// Its Auto merge switch; absent where its agent takes no such permission, or from an older server.
+    var autoMerge: Bool? = nil
 }
 
 /// `bot_previews`' answer per chat: its row's line, worded by the server ("You: …", "Reacted 👍 to …", or the newest reply), and how many replies came since the reader last wrote.
@@ -795,4 +797,11 @@ struct Lesson: Decodable, Hashable {
     /// `added`, `changed` or `removed`.
     let change: String
     let summary: String
+}
+
+/// One file of a "Learned" row, before and after, as `bot_learned_diff` answers it.
+struct LearnedDiff: Decodable {
+    let path: String
+    let before: String
+    let after: String
 }
