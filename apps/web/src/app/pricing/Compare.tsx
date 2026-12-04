@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { Tick } from "@/components/site/CheckList";
 import { BODY_LARGE, CARD_TITLE, PRIMARY, SECONDARY, SMALL, SURFACE } from "@/components/site/ui";
 import {
   CREDIT_AMOUNTS,
@@ -12,7 +13,7 @@ import {
   TRIAL_TASKS,
 } from "@/lib/plans";
 
-/// A cell: `true` draws a dot, `false` a dash, a string itself.
+/// A cell: `true` draws a tick, `false` a dash, a string itself.
 type Cell = boolean | string;
 type Row = { label: string; href?: string; cell: (plan: Plan) => Cell };
 
@@ -112,7 +113,12 @@ export function Compare() {
 }
 
 function Value({ cell }: { cell: Cell }) {
-  if (cell === true) return <span aria-label="Included" className="size-2 rounded-sm bg-site-text" />;
+  if (cell === true)
+    return (
+      <span role="img" aria-label="Included">
+        <Tick />
+      </span>
+    );
   if (cell === false) return <span aria-label="Not included" className="text-site-text/30">—</span>;
   return <span>{cell}</span>;
 }
