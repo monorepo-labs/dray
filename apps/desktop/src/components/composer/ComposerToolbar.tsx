@@ -252,9 +252,9 @@ export default function ComposerToolbar({
       )}
 
       {/* Last of the pickers: it is the one control here most sessions set once
-          and never touch, so it sits furthest from where the eye lands. A bot
-          chat picks its stance here too, exactly as a thread does. */}
-      {offersPermissionModes(harness) && (
+          and never touch, so it sits furthest from where the eye lands. A bot's
+          stance is set in New bot and Edit bot alone, so its chat draws none. */}
+      {offersPermissionModes(harness) && !(bot || agentSwitch) && (
         <PermissionSelector
           harness={harness}
           value={permissionMode}

@@ -1306,6 +1306,14 @@ impl SessionManager {
             Some(i) => (i.harness, i.model, i.effort, i.permission_mode, i.fast),
             None => (harness, model, effort, permission_mode, fast),
         };
+        // A bot's composer draws no stance picker, so a chat it opens again (an
+        // agent switch, or the first after a settle) takes the bot's saved one
+        // rather than whatever the composer last held. A new bot has none yet
+        // and keeps the pick New bot sent.
+        let permission_mode = match is_new_session && crate::bots::opens_chat(session_id) {
+            true => crate::bots::saved_stance(cwd, harness).await.unwrap_or(permission_mode),
+            false => permission_mode,
+        };
         let model_spec = runnable_model_spec(harness, &model).await?;
 
         let effort = model_spec

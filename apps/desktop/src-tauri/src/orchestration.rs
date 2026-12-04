@@ -2127,7 +2127,7 @@ async fn set_model(set: dray_proto::SetModel, app: &Sink) -> Result<Response> {
 /// The stance `harness` runs when handed `mode`: `stanceFor` in the app's
 /// `permission.ts`, whose comments say why each falls where it does. `plan`
 /// always narrows, so a task moved by the CLI never comes out freer.
-fn stance_on(harness: Harness, mode: ApprovalPolicy) -> ApprovalPolicy {
+pub(crate) fn stance_on(harness: Harness, mode: ApprovalPolicy) -> ApprovalPolicy {
     use ApprovalPolicy as A;
     match (harness, mode) {
         // pi.rs still runs a `plan` session read-only.
