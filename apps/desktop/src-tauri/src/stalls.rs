@@ -243,12 +243,10 @@ fn fix_done(ask: &FixAsk, pr: &PrMark) -> bool {
 }
 
 /// The branch a task's work lands on, `sessionBranch` with nothing observed:
-/// the worktree's while it has one, else the recorded branch.
+/// the recorded branch, else the worktree's, as `pr.ts` rebuilds it.
 fn task_branch(item: &SessionIndexItem) -> Option<String> {
-    if item.worktree_removed {
-        return item.branch.clone();
-    }
-    item.worktree_name.as_ref().map(|n| format!("worktree-{n}")).or_else(|| item.branch.clone())
+    crate::store::session_branch(item, None)
+        .or_else(|| item.worktree_name.as_deref().filter(|_| !item.worktree_removed).map(crate::git::worktree_branch))
 }
 
 /// `pickPrMark`: open beats draft beats merged; ties go to the first.

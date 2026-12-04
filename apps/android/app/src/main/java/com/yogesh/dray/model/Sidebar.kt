@@ -138,8 +138,10 @@ fun pickMark(prs: List<PrMark>): PrMark? {
 /** The branch a session's PR is looked up on: the desktop's `sessionBranch`. */
 fun sessionBranch(branch: String?, worktreeName: String?, worktreeRemoved: Boolean, observed: String?): String? {
     if (worktreeRemoved) return branch
-    if (!observed.isNullOrEmpty()) return observed
-    return branch ?: worktreeName?.let { "worktree-$it" }
+    val own = worktreeName?.let { "worktree-$it" }
+    // A tree still on its own branch loses to a record naming the branch it pushed to (#1838).
+    if (!observed.isNullOrEmpty() && !(observed == own && branch != null)) return observed
+    return branch ?: own
 }
 
 /** For each depth level above a row, whether the line under that level runs on past it: the elbows' rails. */

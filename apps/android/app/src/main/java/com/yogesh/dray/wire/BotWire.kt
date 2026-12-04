@@ -70,6 +70,10 @@ data class Lesson(
     val summary: String = "",
 )
 
+/** `bot_learned_diff`'s answer: a lesson's file before and after its commit, empty where it did not exist. */
+@Serializable
+data class LessonDiff(val path: String = "", val before: String = "", val after: String = "")
+
 /**
  * One bot's "Waiting on you" card as its server judged it (#1259): `bot_stalls` answers every
  * bot's, `bot_stalls_changed` carries one, `live_state` all of them.

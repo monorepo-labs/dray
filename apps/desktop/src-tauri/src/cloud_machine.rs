@@ -237,6 +237,57 @@ async fn token_in(home: &Path, held: &tokio::sync::Mutex<Option<Held>>, now: u64
     Ok((token.to_string(), expires_at))
 }
 
+/// The Claude login of the user this machine runs for, as the control plane
+/// last answered it, and when.
+type ClaudeHeld = tokio::sync::Mutex<Option<(Option<String>, u64)>>;
+static CLAUDE: ClaudeHeld = tokio::sync::Mutex::const_new(None);
+/// How long one answer stands: a sign-in or sign-out in Settings reaches a
+/// machine's next agent within this.
+const CLAUDE_FRESH: u64 = 300;
+
+/// The Claude token this machine's agents run on, from the reader's sign-in in
+/// Settings › Cloud. Held in memory alone, like the GitHub token. None off
+/// Dray Cloud, on a machine started without a grant, or where the user has
+/// signed Cloud into no Claude: the agent then uses whatever login it finds.
+pub async fn claude_token() -> Option<String> {
+    let home = crate::store::get_home_app_dir().await.ok()?;
+    claude_token_in(&home, &CLAUDE, now_unix(), machine_id().await.as_deref()).await
+}
+
+/// [`claude_token`] against a given home and cache. A control plane out of
+/// reach or refusing keeps the last answer, so a blip never signs agents out.
+async fn claude_token_in(home: &Path, held: &ClaudeHeld, now: u64, sandbox: Option<&str>) -> Option<String> {
+    let text = tokio::fs::read_to_string(home.join(CLOUD_FILE)).await.ok()?;
+    let cloud = read_cloud_file(&text).ok()?;
+    let url = format!("{}/agents/claude", cloud.url.trim_end_matches('/'));
+    // A task asks with its grant; a bot's machine has none and asks as itself.
+    let request = if cloud.is_bot() {
+        crate::http().post(&url).bearer_auth(cloud.secret.trim()).json(&serde_json::json!({ "sandbox": sandbox? }))
+    } else {
+        let grant = cloud.github?.grant?;
+        crate::http().post(&url).bearer_auth(grant.trim())
+    };
+    let mut held = held.lock().await;
+    if let Some((token, _)) = held.as_ref().filter(|(_, at)| now < at + CLAUDE_FRESH) {
+        return token.clone();
+    }
+    let answer = request.timeout(Duration::from_secs(20)).send().await;
+    let token = match answer {
+        Ok(a) if a.status().is_success() => a.json::<serde_json::Value>().await.ok().and_then(|b| b["token"].as_str().map(str::to_string)),
+        Ok(a) if a.status() == reqwest::StatusCode::NOT_FOUND => None,
+        Ok(a) => {
+            eprintln!("[cloud] Claude token refused ({})", a.status());
+            return held.as_ref().and_then(|(t, _)| t.clone());
+        }
+        Err(e) => {
+            eprintln!("[cloud] could not reach {url}: {e}");
+            return held.as_ref().and_then(|(t, _)| t.clone());
+        }
+    };
+    *held = Some((token.clone(), now));
+    token
+}
+
 /// Points git and `gh` at this machine's GitHub token, for this process and
 /// every child: a git credential helper and a `gh` shim, both asking the
 /// server through `dray github`, and the user's name on commits. Nothing
@@ -865,6 +916,41 @@ mod tests {
         cloud_file(&home, 9, false);
         let err = token_in(&home, &held, 0).await.unwrap_err().to_string();
         assert!(err.contains("with no repo"), "{err}");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_claude_token_is_asked_with_the_grant_and_held_five_minutes() {
+        let home = temp_home();
+        let (port, seen) = fake_plane(vec![
+            (200, r#"{"token":"sk-ant-oat01-one"}"#),
+            (502, r#"{}"#),
+            (404, r#"{"error":"not_signed_in"}"#),
+        ])
+        .await;
+        cloud_file(&home, port, true);
+        let held = tokio::sync::Mutex::const_new(None);
+        assert_eq!(claude_token_in(&home, &held, 1000, None).await.as_deref(), Some("sk-ant-oat01-one"));
+        assert_eq!(claude_token_in(&home, &held, 1299, None).await.as_deref(), Some("sk-ant-oat01-one"));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // Asked again once stale; a failing plane keeps the last answer.
+        assert_eq!(claude_token_in(&home, &held, 1300, None).await.as_deref(), Some("sk-ant-oat01-one"));
+        // A sign-out in Settings reaches the next ask.
+        assert_eq!(claude_token_in(&home, &held, 1301, None).await, None);
+        for request in seen.lock().unwrap().iter() {
+            assert_eq!(request, "post /api/cloud/agents/claude http/1.1 | bearer dgg1.abc.def");
+        }
+        // No grant, no call.
+        cloud_file(&home, 9, false);
+        assert_eq!(claude_token_in(&home, &tokio::sync::Mutex::const_new(None), 0, None).await, None);
+
+        // A bot's machine has no grant: it asks as itself.
+        let (port, seen) = fake_plane(vec![(200, r#"{"token":"sk-ant-oat01-bot"}"#)]).await;
+        std::fs::write(home.join(CLOUD_FILE), format!(r#"{{"url":"http://127.0.0.1:{port}/api/cloud","secret":"machine-secret","kind":"bot"}}"#)).unwrap();
+        let held = tokio::sync::Mutex::const_new(None);
+        assert_eq!(claude_token_in(&home, &held, 0, None).await, None, "no machine id, no call");
+        assert_eq!(claude_token_in(&home, &held, 0, Some("m_x")).await.as_deref(), Some("sk-ant-oat01-bot"));
+        assert_eq!(seen.lock().unwrap().as_slice(), ["post /api/cloud/agents/claude http/1.1 | bearer machine-secret"]);
         std::fs::remove_dir_all(&home).unwrap();
     }
 

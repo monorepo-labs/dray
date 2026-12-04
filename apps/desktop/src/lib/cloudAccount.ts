@@ -14,6 +14,8 @@ export type CloudPlan = {
   priceCents: number;
   /// Cloud spend the plan includes each period.
   includedCents: number;
+  /// Tasks whose machines may be awake at once, from the site's plan table.
+  tasksAwake?: number | null;
   centsPerHour: number;
   periodStart: string;
   periodEnd: string;
@@ -22,7 +24,7 @@ export type CloudPlan = {
 
 export type UsageDay = { day: string; seconds: number; cents: number };
 
-export type BaseStatus = "not_set_up" | "building" | "ready" | "failed";
+export type BaseStatus = "not_set_up" | "building" | "ready" | "out_of_date" | "failed";
 
 export type CloudProjectSummary = {
   /// `owner/name` on GitHub.
@@ -59,8 +61,13 @@ export type CloudOrg = {
 };
 
 /// The accounts a Cloud machine works as: the reader's GitHub login, and the
-/// Claude login, which has nowhere to live yet.
-export type CloudAccounts = { github: string | null; claude: { plan: string; email: string } | null; manage: string };
+/// Claude login its agents run on. A setup-token reads no profile, so the
+/// Claude one names no email or plan.
+export type CloudAccounts = {
+  github: string | null;
+  claude: { hint: string | null; createdAt: string; expiresAt: string | null } | null;
+  manage: string;
+};
 
 export type CloudApp = { name: string; path: string; enabled: boolean; build: string; test: string };
 
@@ -114,6 +121,15 @@ const call = <T>(method: string, path: string, body?: unknown) =>
 
 const projectPath = (org: string, slug: string) => `orgs/${org}/projects/${slug}`;
 
+/// Signing Cloud in to Claude: the local server runs `claude setup-token`,
+/// answers its link, and takes the code back. The token stays on the server.
+export const claudeLogin = {
+  start: () => invoke<{ url: string }>("cloud_claude_login_start", {}, LOCAL),
+  finish: (code: string) => invoke<null>("cloud_claude_login_finish", { code }, LOCAL),
+  cancel: () => invoke<null>("cloud_claude_login_cancel", {}, LOCAL),
+  signOut: () => invoke<null>("cloud_claude_sign_out", {}, LOCAL),
+};
+
 export const cloudApi = {
   account: () => call<{ orgs: CloudOrg[]; accounts: CloudAccounts }>("GET", ""),
   project: (org: string, slug: string) => call<CloudProjectConfig>("GET", projectPath(org, slug)),
@@ -132,26 +148,68 @@ export type OrgPick =
   | { kind: "org"; org: CloudOrg }
   | { kind: "ask"; orgs: CloudOrg[] };
 
-export function orgForRepo(orgs: CloudOrg[], slug: string, chosen?: string | null): OrgPick {
+/// Every org of the reader's that claims `slug`: one linking its GitHub
+/// owner, or already holding the project.
+export function claimingOrgs(orgs: CloudOrg[], slug: string): CloudOrg[] {
   const owner = slug.split("/")[0]?.toLowerCase();
   const key = slug.toLowerCase();
-  const matches = orgs.filter(
+  return orgs.filter(
     (o) => o.github.some((login) => login.toLowerCase() === owner) || o.projects.some((p) => p.slug.toLowerCase() === key),
   );
+}
+
+export function orgForRepo(orgs: CloudOrg[], slug: string, chosen?: string | null): OrgPick {
+  const matches = claimingOrgs(orgs, slug);
   if (matches.length === 0) return { kind: "none" };
   if (matches.length === 1) return { kind: "org", org: matches[0] };
   const picked = matches.find((o) => o.id === chosen);
   return picked ? { kind: "org", org: picked } : { kind: "ask", orgs: matches };
 }
 
-/// Cloud can run there: one org, on a paid plan that is not canceled or
-/// holding credit, as the site's own start check reads it. Free runs on
-/// credit alone. A repo in two orgs waits on the reader's pick.
-export const cloudOpen = (pick: OrgPick): boolean => pick.kind === "org" && orgRunsCloud(pick.org);
+/// The org is on a paid plan that is not canceled. Free is a plan row too,
+/// once the org passed the card check or bought credits, and includes nothing.
+export const paidPlan = (org: CloudOrg): boolean =>
+  !!org.plan && org.plan.priceCents > 0 && org.plan.status !== "canceled";
 
-/// An org that can run Cloud at all: a paid plan not canceled, or credit.
-export const orgRunsCloud = ({ plan, creditsCents }: CloudOrg): boolean =>
-  (!!plan && plan.status !== "canceled" && plan.priceCents > 0) || creditsCents > 0;
+/// The org can run Cloud: a paid plan, or credit to spend, which a Free org
+/// has from its trial or a top-up.
+export const hasPlan = (org: CloudOrg): boolean => paidPlan(org) || org.creditsCents > 0;
+
+/// Cloud can run there: one org, and that org on a paid plan or holding
+/// credit. A repo in two orgs waits on the reader's pick.
+export const cloudOpen = (pick: OrgPick): boolean => pick.kind === "org" && hasPlan(pick.org);
+
+/// Hours left to run: the plan's this period, or on credit alone what the
+/// balance buys. Null with no rate to count by.
+export function hoursLeft(org: CloudOrg): number | null {
+  const plan = org.plan;
+  if (!plan?.centsPerHour || !hasPlan(org)) return null;
+  if (!paidPlan(org)) return Math.floor(org.creditsCents / plan.centsPerHour);
+  const used = org.usage.reduce((sum, d) => sum + d.seconds, 0) / 3600;
+  return Math.max(0, Math.round(plan.includedCents / plan.centsPerHour - used));
+}
+
+/// "Starter · 138 h", or "Free · 50 h" on credit, as the org lists say it.
+export function planLine(org: CloudOrg): string {
+  if (!hasPlan(org)) return "No plan";
+  const left = hoursLeft(org);
+  const name = org.plan?.name ?? dollars(org.creditsCents);
+  return [name, left !== null && `${left.toLocaleString("en-US")} h`].filter(Boolean).join(" · ");
+}
+
+const PAGE_ORG = "dray.cloudPageOrg";
+
+/// The org Settings › Cloud shows: the one last picked there, else the
+/// first on a plan, else the first.
+export function pageOrg(orgs: CloudOrg[], picked = localStorage.getItem(PAGE_ORG)): CloudOrg | null {
+  return orgs.find((o) => o.id === picked) ?? orgs.find(hasPlan) ?? orgs[0] ?? null;
+}
+
+export function pickPageOrg(id: string) {
+  localStorage.setItem(PAGE_ORG, id);
+  state = { ...state };
+  changed.emit();
+}
 
 const CHOSEN = "dray.cloudOrg.";
 
@@ -160,6 +218,8 @@ export const chosenOrg = (slug: string): string | null => localStorage.getItem(C
 
 export function chooseOrg(slug: string, org: string) {
   localStorage.setItem(CHOSEN + slug.toLowerCase(), org);
+  // A new snapshot, or subscribers keep the old one and draw the old pick.
+  state = { ...state };
   changed.emit();
 }
 
@@ -181,13 +241,13 @@ export function projectRows(org: CloudOrg, orgs: CloudOrg[], local: Project[]): 
 }
 
 /// A new task in this project would start on an unbuilt base: Cloud is open
-/// to its org and the project has no ready base.
+/// to its org and the project has no base. One out of date still starts it.
 export function needsSetup(orgs: CloudOrg[] | null, slug: string | null): CloudOrg | null {
   if (!orgs || !slug) return null;
   const pick = orgForRepo(orgs, slug, chosenOrg(slug));
   if (!cloudOpen(pick) || pick.kind !== "org") return null;
   const project = pick.org.projects.find((p) => p.slug.toLowerCase() === slug.toLowerCase());
-  return project?.status === "ready" ? null : pick.org;
+  return project?.status === "ready" || project?.status === "out_of_date" ? null : pick.org;
 }
 
 /// `KEY=value` lines out of a pasted `.env`: comments, `export ` and one

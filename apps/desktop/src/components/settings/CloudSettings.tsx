@@ -1,4 +1,4 @@
-import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ClipboardList, Eye, EyeOff, Plus, Trash2 } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ClipboardList, Eye, EyeOff, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -6,7 +6,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import AgentIcon from "@/components/AgentIcon";
 import { CheckIcon, CloudIcon, FolderIcon, IntegrationsIcon, ServersIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
-import { useOwnSettingsTitle } from "@/components/settings/headerAction";
+import SettingsHeaderAction, { useOwnSettingsTitle } from "@/components/settings/headerAction";
+import OrgBadge from "@/components/settings/OrgBadge";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -19,6 +20,7 @@ import {
   ago,
   type BaseStatus,
   type BuildStep,
+  claudeLogin,
   clock,
   cloudApi,
   type CloudApp,
@@ -30,6 +32,10 @@ import {
   type EnvEdit,
   parseDotenv,
   price,
+  pageOrg,
+  paidPlan,
+  pickPageOrg,
+  planLine,
   projectRows,
   type ProjectSave,
   refreshCloudAccount,
@@ -51,12 +57,14 @@ import type { Project } from "@/types/events";
 export default function CloudSettings({ projects }: { projects: Project[] }) {
   const { orgs, accounts, error, loading } = useCloudAccount();
   const [open, setOpen] = useState<string | null>(() => takeCloudRoute());
+  // Fresh on every open: a plan or project changed on the site since launch shows at once.
+  useEffect(() => void refreshCloudAccount(), []);
 
   if (error === "signed_out") return <SignedOut />;
   if (!orgs) {
     return error ? <Failed message={error} /> : null;
   }
-  const org = orgs.find((o) => o.plan) ?? orgs[0];
+  const org = pageOrg(orgs);
   if (!org) return <NoOrg />;
   if (open) {
     return (
@@ -74,6 +82,7 @@ export default function CloudSettings({ projects }: { projects: Project[] }) {
   }
   return (
     <>
+      <OrgPicker orgs={orgs} org={org} />
       {error && <Failed message={error} busy={loading} />}
       <PlanSection org={org} />
       <CreditsSection org={org} />
@@ -81,6 +90,33 @@ export default function CloudSettings({ projects }: { projects: Project[] }) {
       <BotsSection org={org} />
       {accounts && <AccountsSection org={org} accounts={accounts} />}
     </>
+  );
+}
+
+/// Which org the page shows, beside its title (Paper v2 · P1).
+function OrgPicker({ orgs, org }: { orgs: CloudOrg[]; org: CloudOrg }) {
+  return (
+    <SettingsHeaderAction>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" size="sm" className="ml-auto max-w-64 gap-1.5 pr-2 pl-1.5">
+            <OrgBadge org={org} />
+            <span className="truncate">{org.slug}</span>
+            <ChevronDown className="text-muted-foreground" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-66">
+          {orgs.map((o) => (
+            <DropdownMenuItem key={o.id} onSelect={() => pickPageOrg(o.id)} className="gap-2 text-ui">
+              <OrgBadge org={o} />
+              <span className="min-w-0 flex-1 truncate">{o.slug}</span>
+              <span className="shrink-0 pl-3 text-xs text-muted-foreground">{planLine(o)}</span>
+              {o.id === org.id && <Check className="size-3.5" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </SettingsHeaderAction>
   );
 }
 
@@ -136,11 +172,11 @@ const shortDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, {
 
 function PlanSection({ org }: { org: CloudOrg }) {
   const plan = org.plan;
-  if (!plan) {
+  if (!plan || !paidPlan(org)) {
     return (
       <SettingsSection title="Plan">
         <SettingsCard>
-          <CardRow icon={<IconTile dim><CloudIcon /></IconTile>} title="No plan" dim>
+          <CardRow icon={<IconTile dim><CloudIcon /></IconTile>} title={plan?.name ?? "No plan"} dim>
             <Outward primary onClick={() => void openUrl(org.links.manage)}>
               Choose a plan
             </Outward>
@@ -167,8 +203,8 @@ function PlanSection({ org }: { org: CloudOrg }) {
         </CardRow>
         <div className="flex flex-col gap-3 p-3">
           <div className="flex items-baseline gap-1 text-ui">
-            <span className="text-2xl font-semibold tracking-[-0.02em]">{hours} h</span>
-            <span className="text-muted-foreground">/ {allowance} h</span>
+            <span className="text-2xl font-semibold tracking-[-0.02em]">{hours.toLocaleString("en-US")} h</span>
+            <span className="text-muted-foreground">/ {allowance.toLocaleString("en-US")} h</span>
             <span className="flex-1" />
             <span className="font-medium">{dollars(spent)}</span>
             <span className="text-muted-foreground">/ {dollars(plan.includedCents)}</span>
@@ -244,6 +280,8 @@ function StatusMark({ status }: { status: BaseStatus }) {
     <span className="flex w-4 shrink-0 justify-center">
       {status === "ready" ? (
         <CheckIcon className="size-4 text-accent-add" />
+      ) : status === "out_of_date" ? (
+        <span className="size-2.5 rounded-full bg-accent-command" />
       ) : status === "failed" ? (
         <FailedIcon className="size-4 text-destructive" />
       ) : status === "building" ? (
@@ -274,6 +312,8 @@ function rowDetail(p: CloudProjectSummary): ReactNode {
       return [`${p.apps} ${p.apps === 1 ? "app" : "apps"}`, p.builtAt && `Base ${ago(p.builtAt)}`]
         .filter(Boolean)
         .join(" · ");
+    case "out_of_date":
+      return ["Out of date", p.builtAt && `Base ${ago(p.builtAt)}`].filter(Boolean).join(" · ");
     case "building":
       return ["Building base", p.build?.step, p.build && clock(Date.now() - Date.parse(p.build.startedAt))].filter(Boolean).join(" · ");
     case "failed":
@@ -283,7 +323,13 @@ function rowDetail(p: CloudProjectSummary): ReactNode {
   }
 }
 
-const ACTION: Record<BaseStatus, string> = { ready: "Edit", building: "View", failed: "Fix", not_set_up: "Set up" };
+const ACTION: Record<BaseStatus, string> = {
+  ready: "Edit",
+  out_of_date: "Rebuild",
+  building: "View",
+  failed: "Fix",
+  not_set_up: "Set up",
+};
 
 function ProjectsSection({ rows, onOpen }: { rows: CloudProjectSummary[]; onOpen: (slug: string) => void }) {
   // A running build's clock moves on its own.
@@ -378,14 +424,34 @@ function BotsSection({ org }: { org: CloudOrg }) {
 }
 
 function AccountsSection({ org, accounts }: { org: CloudOrg; accounts: CloudAccounts }) {
+  const [signingIn, setSigningIn] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const signOut = () => {
+    setSigningOut(true);
+    void claudeLogin
+      .signOut()
+      .then(() => refreshCloudAccount())
+      .finally(() => setSigningOut(false));
+  };
   return (
     <SettingsSection title="Accounts">
       <SettingsCard>
         <CardRow
           icon={<IconTile><AgentIcon harness="claude_code" brand className="size-4" /></IconTile>}
           title="Claude"
-          detail={accounts.claude ? `${accounts.claude.plan} · ${accounts.claude.email}` : "Not signed in"}
-        />
+          detail={accounts.claude ? "Signed in" : "Not signed in"}
+        >
+          {accounts.claude ? (
+            <Button variant="outline" size="sm" disabled={signingOut} onClick={signOut}>
+              Sign out
+            </Button>
+          ) : (
+            <Button variant="outline" size="sm" onClick={() => setSigningIn(true)}>
+              Sign in
+            </Button>
+          )}
+        </CardRow>
+        <ClaudeSignIn open={signingIn} onClose={() => setSigningIn(false)} />
         <CardRow
           icon={<IconTile><GitHubIcon className="size-4" /></IconTile>}
           title="GitHub"
@@ -932,6 +998,95 @@ function AppRow({
         </>
       )}
     </div>
+  );
+}
+
+/// Signs Cloud in to Claude: the local server starts `claude setup-token`,
+/// the reader opens its link, signs in, and pastes the code it shows here.
+function ClaudeSignIn({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const finished = useRef(false);
+
+  useEffect(() => {
+    if (!open) return;
+    finished.current = false;
+    setUrl(null);
+    setCode("");
+    setError(null);
+    let live = true;
+    claudeLogin.start().then(
+      (r) => live && setUrl(r.url),
+      (e) => live && setError(String(e)),
+    );
+    return () => {
+      live = false;
+      // A sign-in left open would keep claude waiting on this server.
+      if (!finished.current) void claudeLogin.cancel();
+    };
+  }, [open]);
+
+  const submit = () => {
+    if (!code.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    claudeLogin.finish(code.trim()).then(
+      () => {
+        finished.current = true;
+        void refreshCloudAccount();
+        onClose();
+      },
+      (e) => {
+        setError(String(e));
+        // setup-token takes one code; a fresh link for the next try.
+        setUrl(null);
+        setCode("");
+        void claudeLogin.start().then((r) => setUrl(r.url), (e2) => setError(`${e} · ${e2}`));
+      },
+    ).finally(() => setBusy(false));
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent showClose className="sm:max-w-100">
+        <DialogHeader>
+          <DialogTitle>Sign in to Claude</DialogTitle>
+        </DialogHeader>
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          <Button type="button" variant="outline" disabled={!url} onClick={() => url && void openUrl(url)}>
+            {url ? <ArrowUpRight /> : <Spinner className="size-3.5" />}
+            Open Claude
+          </Button>
+          <Input
+            aria-label="Code"
+            placeholder="Code"
+            autoComplete="off"
+            spellCheck={false}
+            value={code}
+            disabled={!url || busy}
+            onChange={(e) => setCode(e.target.value)}
+          />
+          {error && <p className="text-ui break-words text-destructive">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={!url || !code.trim() || busy}>
+              {busy && <Spinner className="size-3.5" />}
+              Sign in
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 

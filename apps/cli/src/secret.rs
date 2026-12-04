@@ -3,15 +3,16 @@
 //! crosses this wire; the agent only ever learns a file's path.
 
 use clap::{Args, Subcommand};
-use dray_proto::{CancelSecret, Request, RequestSecret, Response, SecretName};
+use dray_proto::{CancelSecret, Request, RequestSecret, Response, SecretAsked, SecretName};
 
 use crate::{parent_session_id, send, unexpected};
 
 #[derive(Subcommand)]
 pub enum SecretCommand {
     /// Ask the user for a secret through a masked card in this chat, never in
-    /// chat itself. Returns at once: end your turn, and the answer reaches you
-    /// as a message naming the file the value was saved to.
+    /// chat itself. Name several that belong together, like an account id and
+    /// its key, to ask in one card. Returns at once: end your turn, and the
+    /// answer reaches you as a message naming the file each value was saved to.
     Request(RequestArgs),
     /// Take back this chat's open card for NAME once you no longer need it, as
     /// when you found another way in. The card closes everywhere and no answer
@@ -26,8 +27,10 @@ pub enum SecretCommand {
 
 #[derive(Args)]
 pub struct RequestArgs {
-    /// What you call it, like GITHUB_TOKEN: letters, digits and _.
-    name: String,
+    /// What you call it, like GITHUB_TOKEN: letters, digits and _. Several
+    /// names share one card, a field each.
+    #[arg(required = true, num_args = 1..)]
+    names: Vec<String>,
     /// Why you need it, in one sentence the user reads before pasting.
     #[arg(long)]
     reason: String,
@@ -78,8 +81,14 @@ pub fn run(command: SecretCommand) -> Result<(), String> {
 fn request(args: RequestArgs) -> Result<(), String> {
     let session_id =
         parent_session_id().ok_or("run this from inside a Dray session: the card goes in its chat.")?;
-    let ask = RequestSecret { session_id, name: args.name, label: args.label, reason: args.reason, url: args.url };
+    let mut names = args.names.into_iter();
+    let name = names.next().unwrap_or_default();
+    let ask = RequestSecret { session_id, name, more: names.collect(), label: args.label, reason: args.reason, url: args.url };
     match send(Request::RequestSecret(ask))? {
+        Response::SecretsRequested { secrets, bot } => {
+            print!("{}", several_asked(&secrets, bot));
+            Ok(())
+        }
         Response::SecretRequested { name, path: Some(path), .. } => {
             println!(
                 "{name} is saved on this machine and the user lets agents use it without asking, so no card went up. Its value is in {path}. \
@@ -108,6 +117,43 @@ fn request(args: RequestArgs) -> Result<(), String> {
         Response::Error { message } => Err(message),
         other => Err(unexpected(other)),
     }
+}
+
+/// What the agent reads of a request naming several: the ones handed over at
+/// once by path, and the card the rest went to.
+fn several_asked(secrets: &[SecretAsked], bot: bool) -> String {
+    let mut out = String::new();
+    let used: Vec<&SecretAsked> = secrets.iter().filter(|s| s.path.is_some()).collect();
+    let carded: Vec<&str> = secrets.iter().filter(|s| s.path.is_none()).map(|s| s.name.as_str()).collect();
+    for secret in &used {
+        let (name, path) = (&secret.name, secret.path.as_deref().unwrap_or_default());
+        out += &format!("{name} is saved on this machine and the user lets agents use it without asking. Its value is in {path}.\n");
+    }
+    if !used.is_empty() {
+        out += "Use each inside the command that needs it, like <command> < <file>, or NAME=\"$(cat <file>)\" <command>. Never print, echo or copy a value.\n";
+    }
+    if carded.is_empty() {
+        return out;
+    }
+    let one = carded.len() == 1;
+    let names = match carded.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => carded.concat(),
+    };
+    let them = if one { "it" } else { "them" };
+    let again = if secrets.iter().any(|s| s.replaced) { format!(" It replaces any card you posted for {them} before.") } else { String::new() };
+    let card = if bot {
+        "a card in your bot's chat: your bot's machine keeps the secrets you use"
+    } else {
+        "a private card in this chat"
+    };
+    let paths = if one { "the path of a file holding the value" } else { "the paths of files holding the values" };
+    let here = if bot { " here" } else { "" };
+    out += &format!(
+        "Asked the user for {names} in {card}.{again} End your turn now and say you're waiting on it. Their answer \
+         reaches you as one message: {paths}{here}, or that they declined. Never ask for {them} in chat.\n"
+    );
+    out
 }
 
 fn cancel(name: String) -> Result<(), String> {

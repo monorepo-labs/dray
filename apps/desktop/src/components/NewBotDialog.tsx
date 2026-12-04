@@ -16,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import PermissionSelector, { offersPermissionModes } from "@/components/composer/PermissionSelector";
 import { DEFAULT_AVATAR, HUES, SHAPES, swatch } from "@/lib/botAvatar";
 import { refreshBots, serverOfBot } from "@/lib/bots";
-import { orgRunsCloud, useCloudAccount } from "@/lib/cloudAccount";
+import { hasPlan, useCloudAccount } from "@/lib/cloudAccount";
 import { stanceFor } from "@/lib/permission";
 import { serverName, useServers } from "@/lib/servers";
 import { CLOUD_BOT } from "@/lib/cloud";
@@ -87,7 +87,7 @@ export default function NewBotDialog({
   // create uses it rather than making another.
   const [placed, setPlaced] = useState<ServerId | null>(null);
   const { orgs } = useCloudAccount(open && !editing);
-  const cloudOrg = orgs?.find(orgRunsCloud) ?? null;
+  const cloudOrg = orgs?.find(hasPlan) ?? null;
 
   // The stance it opened on, so Save sends one only when the reader moved it:
   // a rename must not write back a stance it merely read.

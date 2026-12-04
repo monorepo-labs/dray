@@ -105,6 +105,13 @@ export async function answer(name: string, work: () => Promise<Response>): Promi
   }
 }
 
+/// The row of the provider machine `sandbox`, where the bearer is its own secret.
+async function machineRow(cloud: Cloud, req: Request, sandbox: string) {
+  const { rows } = await pool.query<Row>(`select ${ROW} from cloud_machine where "providerId" = $1 and state <> 'deleted'`, [sandbox]);
+  const row = rows[0];
+  return row && same(bearer(req), machineSecret(cloud, row.id)) ? row : null;
+}
+
 /// Wraps a route a machine calls: the body's `sandbox` names its provider
 /// machine, and the bearer must be that machine's own secret.
 export function machineRoute(pick: () => Cloud | null, handler: (cloud: Cloud, row: Row, body: Record<string, unknown>) => Promise<Response>) {
@@ -113,9 +120,8 @@ export function machineRoute(pick: () => Cloud | null, handler: (cloud: Cloud, r
     if (!cloud) return new Response(null, { status: 404 });
     const body = await req.json().catch(() => null);
     if (typeof body?.sandbox !== "string") return error(400, "invalid_body");
-    const { rows } = await pool.query<Row>(`select ${ROW} from cloud_machine where "providerId" = $1 and state <> 'deleted'`, [body.sandbox]);
-    const row = rows[0];
-    if (!row || !same(bearer(req), machineSecret(cloud, row.id))) return error(401, "unauthorized");
+    const row = await machineRow(cloud, req, body.sandbox);
+    if (!row) return error(401, "unauthorized");
     return answer(cloud.provider.name, () => handler(cloud, row, body));
   };
 }
@@ -249,6 +255,30 @@ export async function botGithubToken(cloud: Cloud, row: Row, body: Record<string
   const key = grantKey(cloud);
   const grant = readGrant((await bind(row.userId, repo, key)).grant, key)!;
   return Response.json(await mint(grant, async () => row.state === "awake"));
+}
+
+/// The Claude login of the user a machine's grant names, for that machine's
+/// agents to hold in memory. Same checks as a GitHub token: only a machine up
+/// under the grant's tag. 404 where the user has signed Cloud into no Claude.
+export async function claudeToken(cloud: Cloud, req: Request) {
+  const grant = readGrant(bearer(req), grantKey(cloud));
+  let userId: string | null;
+  if (grant) {
+    const m = await cloud.provider.tagged(grant.n);
+    if (m?.state !== "starting" && m?.state !== "running") return error(401, "unauthorized");
+    userId = grant.u;
+  } else {
+    // A bot's machine has no grant: it asks with its own secret, for the
+    // user who made the bot, while awake.
+    const body = await req.json().catch(() => null);
+    const row = typeof body?.sandbox === "string" ? await machineRow(cloud, req, body.sandbox) : null;
+    if (row?.kind !== "bot" || row.state !== "awake") return error(401, "unauthorized");
+    userId = row.userId;
+  }
+  // Loaded here, so the plane's tests run without Postgres.
+  const { claudeTokenFor } = await import("./agent-login.ts");
+  const token = userId ? await claudeTokenFor(userId) : null;
+  return token ? Response.json({ token }) : error(404, "not_signed_in", "Sign Cloud in to Claude in Settings › Cloud.");
 }
 
 /// A machine awake this long with no heartbeat is broken or lost: paused,

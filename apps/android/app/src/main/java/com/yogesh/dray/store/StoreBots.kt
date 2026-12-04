@@ -55,6 +55,8 @@ class BotState {
     val routinesRevision = mutableStateMapOf<String, Int>()
     /** Per server, moves on each `library_changed`: an open Library reads again. */
     val libraryRevision = mutableStateMapOf<String, Int>()
+    /** What the merge card poster remembers between passes: AutoMerge.kt. */
+    internal val mergeCards = MergeCardPoster()
 }
 
 /** A bot's routines; null where the read failed, which keeps what is on screen. */

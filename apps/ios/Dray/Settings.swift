@@ -50,6 +50,8 @@ struct SettingsView: View {
                     }
                     .buttonStyle(RowButtonStyle())
 
+                    autoMerge
+
                     RowGroup {
                         SettingsRow("Version", value: version, trailing: nil)
                         RowDivider()
@@ -86,6 +88,22 @@ struct SettingsView: View {
                 }
             }
             .task { await Releases.shared.refresh() }
+        }
+    }
+
+    /// Each bot's Auto merge switch, the same one its chat's merge cards carry. Only bots whose agent takes the permission.
+    @ViewBuilder private var autoMerge: some View {
+        let bots = store.allBots.filter { $0.bot.autoMerge != nil }
+        if !bots.isEmpty {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                GroupLabel("Auto merge").padding(.horizontal, Theme.Space.m)
+                RowGroup {
+                    ForEach(Array(bots.enumerated()), id: \.element.bot.id) { i, b in
+                        if i > 0 { RowDivider() }
+                        AutoMergeSwitch(server: b.server, bot: b.bot, machine: store.live.count > 1 ? store.name(of: b.server) : nil)
+                    }
+                }
+            }
         }
     }
 
@@ -924,6 +942,41 @@ private struct KindSwitch: View {
 
     var body: some View {
         switchRow(label, Binding(get: { on }, set: { on = $0; Push.shared.kindsChanged() }))
+    }
+}
+
+/// One bot's Auto merge switch: on the moment it moves, as the desktop's is.
+private struct AutoMergeSwitch: View {
+    @Environment(Store.self) private var store
+    let server: UUID
+    let bot: Bot
+    let machine: String?
+    @State private var failed = false
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { bot.autoMerge == true }, set: { on in Task { await set(on) } })) {
+            HStack(spacing: Theme.Space.m) {
+                BotFace(bot: bot, size: 24)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(machine.map { "\(bot.name) · \($0)" } ?? bot.name).lineLimit(1)
+                    if failed {
+                        Text("Couldn't change Auto merge").font(Theme.Font.footnote).foregroundStyle(Theme.destructive)
+                    }
+                }
+            }
+        }
+        .toggleStyle(SwitchStyle())
+        .font(Theme.Font.body)
+        .padding(.leading, Theme.Space.l).padding(.trailing, 14)
+        .frame(minHeight: 52)
+    }
+
+    private func set(_ on: Bool) async {
+        failed = false
+        do { try await store.setAutoMerge(server, bot, on) } catch {
+            failed = true
+            Haptic.error()
+        }
     }
 }
 

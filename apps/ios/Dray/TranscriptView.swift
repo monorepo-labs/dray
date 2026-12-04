@@ -67,8 +67,13 @@ struct TranscriptView: View {
                     }
                     if bot != nil { BotChatRows(key: key, items: chat, newFrom: newFrom ?? nil) }
                     ForEach(turns) { TurnView(key: key, turn: $0).heldRow($0.id) }
-                    ForEach(store.queued[key] ?? [], id: \.id) { q in
-                        UserBubble(text: q.text, from: nil, queued: true)
+                    // Cancel on the newest alone: `cancel_queued` takes back the newest, as the desktop's Esc does.
+                    let queued = store.queued[key] ?? []
+                    ForEach(queued, id: \.id) { q in
+                        UserBubble(text: q.text, from: nil, queued: true, cancel: q.id == queued.last?.id ? {
+                            Haptic.tap()
+                            Task { await store.cancelQueued(key) }
+                        } : nil)
                     }
                     // Turns held but the refresh failed: what is on screen may be missing newer messages.
                     if transcript != nil, let error = store.transcriptErrors[key] {
@@ -602,8 +607,29 @@ struct UserBubble: View {
     var queued = false
     /// A bot's emoji on this message, beside the bubble's top corner.
     var reaction: String? = nil
+    /// Takes a queued prompt back into the reply; set on the newest alone.
+    var cancel: (() -> Void)? = nil
 
     var body: some View {
+        VStack(alignment: .trailing, spacing: Theme.Space.xs) {
+            message.opacity(queued ? 0.55 : 1)
+            if queued {
+                HStack(spacing: Theme.Space.m) {
+                    Text("Queued").foregroundStyle(Theme.tertiary)
+                    if let cancel {
+                        Button("Cancel", action: cancel)
+                            .foregroundStyle(Theme.text)
+                            .accessibilityLabel("Cancel queued message")
+                    }
+                }
+                .font(Theme.Font.footnote)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 48)
+    }
+
+    private var message: some View {
         VStack(alignment: .trailing, spacing: Theme.Space.xs) {
             if let from {
                 Label("From \(from)", systemImage: "arrow.turn.down.right")
@@ -622,13 +648,7 @@ struct UserBubble: View {
             } else if images.isEmpty, let reaction {
                 ReactionBadge(emoji: reaction)
             }
-            if queued {
-                Text("Queued").font(Theme.Font.footnote).foregroundStyle(Theme.tertiary)
-            }
         }
-        .opacity(queued ? 0.55 : 1)
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 48)
     }
 }
 

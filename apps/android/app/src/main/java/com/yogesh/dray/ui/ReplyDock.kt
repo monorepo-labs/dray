@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,6 +54,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.yogesh.dray.model.Composer
 import com.yogesh.dray.model.Model
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
@@ -60,6 +62,8 @@ import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.store.AgentPick
 import com.yogesh.dray.store.botSend
 import com.yogesh.dray.store.rememberedModel
+import com.yogesh.dray.store.setAutoContinue
+import com.yogesh.dray.wire.parseDate
 import com.yogesh.dray.voice.Dictation
 import com.yogesh.dray.voice.Dictations
 import com.yogesh.dray.voice.dictationEngine
@@ -174,16 +178,21 @@ fun ReplyDock(key: SessionKey) {
         draft = key,
         words = DockWords.Reply,
         covers = false,
-        header = if (!moving) null else ({
-            Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AgentMark(harness, 13.dp)
-                Text(
-                    "Your next message goes to ${Picks.agentLabels[harness] ?: harness}",
-                    style = Dray.Font.footnote.copy(fontWeight = FontWeight.Medium),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }),
+        header = when {
+            moving -> ({
+                Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AgentMark(harness, 13.dp)
+                    Text(
+                        "Your next message goes to ${Picks.agentLabels[harness] ?: harness}",
+                        style = Dray.Font.footnote.copy(fontWeight = FontWeight.Medium),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            })
+            item.continueAt != null -> ({ AutoContinue(item.continueAt, item.continueOff == true) { store.setAutoContinue(key, it) } })
+            else -> null
+        },
+        menu = MenuSource(key.server, item.cwd, harness, files = store.bot(key) == null),
     )
 
     // The agents up on the machine, and always the session's own, so a pick can be taken back.
@@ -200,6 +209,33 @@ fun ReplyDock(key: SessionKey) {
         onModel = { picks = picks.copy(model = it, effort = null) },
         onEffort = { picks = picks.copy(effort = it) }, onStance = { picks = picks.copy(stance = it) },
         onFast = { picks = picks.copy(fast = it) }) { sheet = false }
+}
+
+/**
+ * The `continue` the server sends once the usage limit resets, and its switch: Cancel turns it
+ * off, and the line stays as the way back on until it goes out. Never holds a send back; any send
+ * drops the schedule. The desktop's `AutoContinueNotice`.
+ */
+@Composable
+private fun AutoContinue(at: String, off: Boolean, toggle: (Boolean) -> Unit) {
+    val time = parseDate(at)?.let { Composer.resetTime(it) } ?: return
+    Row(Modifier.fillMaxWidth().padding(bottom = 16.dp).heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (off) {
+            Row(
+                // No inset at the start, so Play sits where the orb did.
+                Modifier.clip(RoundedCornerShape(Dray.Radius.sm)).clickable { toggle(true) }.padding(end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Filled.PlayArrow, null, Modifier.size(16.dp), tint = Dray.text)
+                Text("Continue when limit resets", style = Dray.Font.footnoteStrong)
+            }
+        } else {
+            Orb(OrbKind.Waiting, 16.dp)
+            Text("Continues automatically at $time", Modifier.weight(1f), style = Dray.Font.footnote, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("Cancel", Modifier.clip(RoundedCornerShape(Dray.Radius.sm)).clickable { toggle(false) }.padding(horizontal = 8.dp, vertical = 6.dp),
+                style = Dray.Font.footnoteStrong.copy(color = Dray.secondary))
+        }
+    }
 }
 
 /**

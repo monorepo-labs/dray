@@ -63,6 +63,14 @@ phone reads and drives it over the same WebSocket the desktop uses
   Safari's in-app view, a Markdown doc in Read with Edit and Save
   (`read_doc`/`save_doc`), anything else in Quick Look through `read_file`,
   which hands over text and pictures alone, so a PDF says why it can't.
+- **A bot's own controls** (#1828), the desktop's: a long press on its row
+  offers Edit… and Delete bot… (`delete_bot`, with the desktop's confirm).
+  A Learned row opens on a tap to the change it made (`bot_learned_diff`),
+  with Undo under it (`bot_undo_learned`). Auto merge (#1771) is a switch
+  per bot in Settings and a strip under an open PR's merge card
+  (`set_bot_auto_merge`), gone once turned on or dismissed
+  (`dray.autoMergeHintHidden`). The phone posts no merge cards itself
+  (`auto_merge_card`): the desktop does.
 - **New task by voice**, from a dock under the list: hold the orb to talk,
   and the recording runs hands-free until Done or Cancel. The words land as
   the task's text; holding again adds to them, the keyboard edits them in a

@@ -58,7 +58,13 @@ reads and drives it over the same WebSocket the desktop and iOS use
 - **Reply dock**: a message field (text first, as Android chat is, with
   Dray's own dictation on the mic), the session's model and effort under it
   opening **This task** (model, effort, fast mode, stance, each locked mid-turn
-  per `Picks.lockedMidTurn`), and Stop while a turn runs.
+  per `Picks.lockedMidTurn`), and Stop while a turn runs. The field's `/`
+  lists the agent's commands (`list_slash_commands`) and `@` searches the
+  project's files (`search_files`), `slash.ts` and `mention.ts` restated in
+  `model/Composer.kt`; no `@` files in a bot's chat. The newest queued bubble
+  has Cancel (`cancel_queued`), its text back in the draft. A session waiting
+  out a usage limit shows when it continues, with Cancel and the way back on
+  (`continueAt`, `set_auto_continue`), the desktop's `AutoContinueNotice`.
 - **Permission and question cards**, answered in place, in the transcript and
   under the row in the list.
 - **Servers** in Settings: state, on/off, Fix, remove, add.
@@ -110,7 +116,9 @@ reads and drives it over the same WebSocket the desktop and iOS use
   system share sheet with the title and link; neither page opens a browser.
 - **Secrets** (#1604, the desktop's [secrets.md](../desktop/docs/secrets.md)):
   `dray secret request`'s card (`SecretCard.kt`) in the chat, a bot's chat and
-  under the row, answered through `answer_secret_request`; its closed lines in
+  under the row, answered through `answer_secret_request`; several names asked
+  together as one card (`SecretGroupCard`, answered through
+  `answer_secret_requests`); its closed lines in
   both chats; Settings › Vault (`SecretsSettings.kt`), one machine at a time.
   A value lives in plain `remember`, never saved state, and is cleared once sent.
 - **A bot's Library** (#1747, the desktop's #1741): a section of its Tasks
@@ -122,6 +130,25 @@ reads and drives it over the same WebSocket the desktop and iOS use
   image viewer, a video in place after `read_file` lets `/file` stream it, and
   anything else is shared out: its bytes where the server hands them over,
   else its path.
+- **Auto merge, Delete bot and Learned rows** (#1836, the desktop's #1771):
+  the phone posts a task's merge card itself (`auto_merge_card`, the
+  desktop's `useAutoMergeCards` gate in `model/AutoMergeCard.kt`, run with the
+  30s marks poll), and under an open PR's card in a bot's chat draws the Auto
+  merge strip until turned on or dismissed (`autoMergeHintHidden`); Settings →
+  Auto merge holds every bot's switch (`set_bot_auto_merge`). A bot row's long
+  press offers Edit and Delete bot (`delete_bot`, the desktop's confirm). A
+  Learned row opens its diff (`bot_learned_diff`) with Undo under it
+  (`bot_undo_learned`).
+- **A bot's attachments** (#1829, iOS's `BotAttachments`): under the Library
+  in the Tasks sheet (`BotAttachments.kt`), every picture and recording in the
+  bot's chat, newest first, read back ten at a time through `list_attachments`,
+  newest session first, and again on each new event. All, You and AI show only
+  where both sides sent some. A picture opens the viewer over the list's
+  pictures; a recording plays over the sheet, as a Library video does.
+- **Run with's Branch row** (#1829, iOS's `pickBranch`): with Worktree off,
+  picking a branch runs `checkout_branch` at once, so the task starts on it.
+  Uncommitted files ask Bring changes or Stash changes first, counted afresh;
+  git refusing is said under Where, naming the files.
 
 Left for the tasks building on this: New task (Run with), bots and bot chat,
 Changes, the rest of Settings, the PR sheet, the runs sheet behind "N

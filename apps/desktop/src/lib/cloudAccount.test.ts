@@ -10,8 +10,24 @@ vi.stubGlobal("localStorage", {
   removeItem: (k: string) => void store.delete(k),
 });
 
-const { orgForRepo, cloudOpen, chooseOrg, chosenOrg, needsSetup, projectRows, parseDotenv, withDetected, clock, usageBars, price } =
-  await import("./cloudAccount");
+const {
+  orgForRepo,
+  cloudOpen,
+  chooseOrg,
+  chosenOrg,
+  claimingOrgs,
+  hoursLeft,
+  planLine,
+  pageOrg,
+  pickPageOrg,
+  needsSetup,
+  projectRows,
+  parseDotenv,
+  withDetected,
+  clock,
+  usageBars,
+  price,
+} = await import("./cloudAccount");
 import type { CloudOrg, CloudPlan } from "./cloudAccount";
 import type { Project } from "@/types/events";
 
@@ -91,6 +107,9 @@ describe("needsSetup", () => {
     expect(needsSetup([a], "x/app")).toBe(a);
     const ready = org("a", ["x"], { projects: [{ slug: "x/app", branch: "main", status: "ready", apps: 1, builtAt: null, build: null }] });
     expect(needsSetup([ready], "x/app")).toBeNull();
+    // An out-of-date base is still a base to start on.
+    const dated = org("a", ["x"], { projects: [{ slug: "x/app", branch: "main", status: "out_of_date", apps: 1, builtAt: null, build: null }] });
+    expect(needsSetup([dated], "x/app")).toBeNull();
     expect(needsSetup([org("a", ["x"], { plan: null })], "x/app")).toBeNull();
     expect(needsSetup(null, "x/app")).toBeNull();
   });
@@ -172,5 +191,39 @@ describe("formatting", () => {
     const bars = usageBars(PLAN, [{ day: "2026-11-19", seconds: 3600, cents: 10 }], Date.parse("2026-11-20T12:00:00Z"));
     expect(bars.length).toBe(30);
     expect(bars.slice(0, 4)).toEqual([0, 3600, 0, null]);
+  });
+});
+
+describe("orgs on the page and in the machine menu", () => {
+  it("lists every org claiming a repo, and says each one's plan and hours left", () => {
+    const a = org("a", ["x"], { slug: "pennant-hq", usage: [{ day: "2026-11-19", seconds: 62 * 3600, cents: 620 }] });
+    const b = org("b", ["X"], { slug: "acme-labs", plan: null });
+    expect(claimingOrgs([a, b, org("c", ["y"])], "x/app")).toEqual([a, b]);
+    expect(hoursLeft(a)).toBe(138);
+    expect(planLine(a)).toBe("Starter · 138 h");
+    expect(hoursLeft(b)).toBeNull();
+    expect(planLine(b)).toBe("No plan");
+    expect(planLine(org("big", [], { plan: { ...PLAN, name: "Pro", includedCents: 12000 } }))).toBe("Pro · 1,200 h");
+  });
+
+  it("opens Cloud to a Free org holding credit, and only then", () => {
+    const free = { ...PLAN, name: "Free", priceCents: 0, includedCents: 0 };
+    const broke = org("f", ["x"], { plan: free, creditsCents: 0 });
+    const trial = org("f", ["x"], { plan: free, creditsCents: 500 });
+    expect(cloudOpen(orgForRepo([broke], "x/app"))).toBe(false);
+    expect(planLine(broke)).toBe("No plan");
+    expect(cloudOpen(orgForRepo([trial], "x/app"))).toBe(true);
+    expect(hoursLeft(trial)).toBe(50);
+    expect(planLine(trial)).toBe("Free · 50 h");
+  });
+
+  it("shows the org last picked on the page, else the first on a plan", () => {
+    const bare = org("bare", [], { plan: null });
+    const paid = org("paid", []);
+    expect(pageOrg([bare, paid])).toBe(paid);
+    pickPageOrg("bare");
+    expect(pageOrg([bare, paid])).toBe(bare);
+    expect(pageOrg([paid], "gone")).toBe(paid);
+    expect(pageOrg([])).toBeNull();
   });
 });
