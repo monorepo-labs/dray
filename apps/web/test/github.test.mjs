@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import { fakeBoat } from "./fake-boat.mjs";
@@ -8,12 +8,11 @@ import { fakeGitHub } from "./fake-github.mjs";
 import { nextDev } from "./next-dev.mjs";
 
 /// Dray Cloud's GitHub tokens (#1792) under a real `next dev`, against a
-/// faked boat and GitHub. The bound half reads Better Auth's `account` rows,
-/// so it needs a scratch Postgres it may migrate and write to:
-/// `TEST_DATABASE_URL=postgres://… pnpm test`.
+/// faked boat and GitHub. Machines start as a signed-in user for the repo's
+/// org (#1820), so both halves need a scratch Postgres they may migrate and
+/// write to: `TEST_DATABASE_URL=postgres://… pnpm test`.
 
 const DB = process.env.TEST_DATABASE_URL;
-const KEY = "client-key";
 const SECRET = "cloud-secret";
 const BOAT_KEY = "boat_test";
 const ORG = "dray-cloud-org";
@@ -36,7 +35,10 @@ const MACHINE_PERMISSIONS = {
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PEM = privateKey.export({ type: "pkcs8", format: "pem" });
 
-async function call(base, method, path, { key = KEY, body } = {}) {
+const TOKEN = `dra_${randomBytes(24).toString("base64url")}`;
+const AUTH_SECRET = "auth-secret-auth-secret-auth-secret";
+
+async function call(base, method, path, { key = TOKEN, body } = {}) {
   const res = await fetch(base + path, {
     method,
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
@@ -48,12 +50,70 @@ async function call(base, method, path, { key = KEY, body } = {}) {
 
 const cloudJson = (sandbox) => JSON.parse(sandbox.files.find((f) => f.path === ".dray/cloud.json").content);
 
-describe("without the GitHub App", () => {
-  let app, boat;
+/// A signed-in user in an org on Pro holding the `acme` and `other` owners.
+async function account(db, user) {
+  const org = `org-${user}`;
+  await db.query(`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values ($1, 'Test', $2, true, now(), now())`, [
+    user,
+    `${user}@example.com`,
+  ]);
+  await db.query(`insert into app_session (id, "userId", "tokenHash", name, app, "createdAt") values ($1, $2, $3, 'test', 'desktop', now())`, [
+    `${user}-app`,
+    user,
+    createHash("sha256").update(TOKEN).digest("hex"),
+  ]);
+  await db.query(`insert into organization (id, name, slug, "createdAt") values ($1, $1, $1, now())`, [org]);
+  await db.query(`insert into member (id, "organizationId", "userId", role, "createdAt") values ($1, $2, $3, 'owner', now())`, [`${org}-m`, org, user]);
+  for (const [n, login] of [[1, "acme"], [2, "other"]]) {
+    await db.query(`insert into org_github_account (id, "organizationId", "githubAccountId", login, "createdAt") values ($1, $2, $3, $4, now())`, [
+      `${org}-gh${n}`,
+      org,
+      n,
+      login,
+    ]);
+  }
+  await db.query(
+    `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "periodStart", "periodEnd", status, "createdAt", "updatedAt")
+     values ($1, $2, 'pro', 10000, 12000, now() - interval '1 day', now() + interval '29 days', 'active', now(), now())`,
+    [`${org}-plan`, org],
+  );
+  return async () => {
+    for (const t of ["machine_run", "cloud_machine", "cloud_plan", "org_github_account", "member"]) {
+      await db.query(`delete from ${t} where "organizationId" = $1`, [org]);
+    }
+    await db.query(`delete from organization where id = $1`, [org]);
+    await db.query(`delete from "account" where "userId" = $1`, [user]);
+    await db.query(`delete from "user" where id = $1`, [user]);
+  };
+}
+
+function migrate() {
+  const run = spawnSync("node_modules/.bin/auth", ["migrate", "--config", "src/lib/auth.ts", "-y"], {
+    cwd: new URL("..", import.meta.url),
+    env: { ...process.env, DATABASE_URL: DB, BETTER_AUTH_SECRET: AUTH_SECRET },
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+}
+
+/// The boat sandbox under a machine the site answered.
+async function sandboxOf(db, boat, json) {
+  const { rows } = await db.query(`select "providerId" from cloud_machine where id = $1`, [json.machine.id]);
+  return boat.sandboxes.get(rows[0].providerId);
+}
+
+describe("without the GitHub App", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres" }, () => {
+  const USER = `nogh-${randomBytes(4).toString("hex")}`;
+  let app, boat, db, drop;
   before(async () => {
+    migrate();
+    db = new pg.Client({ connectionString: DB });
+    await db.connect();
+    drop = await account(db, USER);
     boat = await fakeBoat({ key: BOAT_KEY, org: ORG });
-    app = await nextDev("/api/cloud/machines", {
-      DRAY_CLOUD_KEY: KEY,
+    app = await nextDev("/api/app/cloud/machines", {
+      DATABASE_URL: DB,
+      BETTER_AUTH_SECRET: AUTH_SECRET,
       DRAY_CLOUD_SECRET: SECRET,
       BOAT_API_KEY: BOAT_KEY,
       BOAT_ORG: ORG,
@@ -63,23 +123,29 @@ describe("without the GitHub App", () => {
     });
   });
   after(async () => {
+    await drop?.();
+    await db?.end();
     await app?.stop();
     await boat?.close();
   });
 
   test("a machine for a repo starts as before, with no grant", async () => {
-    const { status, json } = await call(app.base, "POST", "/api/cloud/machines", { body: { repo: "acme/app" } });
-    assert.equal(status, 200);
-    const s = boat.sandboxes.get(json.machine.id);
+    const { status, json } = await call(app.base, "POST", "/api/app/cloud/machines", { body: { repo: "acme/app" } });
+    assert.equal(status, 200, JSON.stringify(json));
+    const s = await sandboxOf(db, boat, json);
     assert.deepEqual(s.labels, { dray: "cloud" });
     assert.equal(cloudJson(s).github, undefined);
   });
 
   test("a repo that is no slug is refused", async () => {
     for (const repo of ["acme", "acme/app/x", "../etc", "acme/..", 7]) {
-      const { status } = await call(app.base, "POST", "/api/cloud/machines", { body: { repo } });
+      const { status } = await call(app.base, "POST", "/api/app/cloud/machines", { body: { repo } });
       assert.equal(status, 400, String(repo));
     }
+  });
+
+  test("signed out is a 401", async () => {
+    assert.equal((await call(app.base, "POST", "/api/app/cloud/machines", { key: "dra_nobody", body: { repo: "acme/app" } })).status, 401);
   });
 
   test("the token route is not there", async () => {
@@ -89,22 +155,13 @@ describe("without the GitHub App", () => {
 
 describe("with the GitHub App", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres" }, () => {
   const USER = `test-${randomBytes(4).toString("hex")}`;
-  let app, boat, gh, db;
+  let app, boat, gh, db, drop;
 
   before(async () => {
-    const migrate = spawnSync("node_modules/.bin/auth", ["migrate", "--config", "src/lib/auth.ts", "-y"], {
-      cwd: new URL("..", import.meta.url),
-      env: { ...process.env, DATABASE_URL: DB, BETTER_AUTH_SECRET: "auth-secret-auth-secret-auth-secret" },
-      encoding: "utf8",
-    });
-    assert.equal(migrate.status, 0, migrate.stdout + migrate.stderr);
+    migrate();
     db = new pg.Client({ connectionString: DB });
     await db.connect();
-    await db.query(
-      `insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
-       values ($1, 'Test', $2, true, now(), now())`,
-      [USER, `${USER}@example.com`],
-    );
+    drop = await account(db, USER);
     await linkGitHub();
 
     gh = await fakeGitHub({ appId: APP_ID, publicKey: publicKey.export({ type: "spki", format: "pem" }) });
@@ -115,11 +172,10 @@ describe("with the GitHub App", { skip: !DB && "set TEST_DATABASE_URL to a scrat
     gh.users.set(OCTO, { login: "octo", push: new Set([APP, ELSEWHERE]) });
 
     boat = await fakeBoat({ key: BOAT_KEY, org: ORG });
-    app = await nextDev("/api/cloud/machines", {
+    app = await nextDev("/api/app/cloud/machines", {
       DATABASE_URL: DB,
-      DRAY_CLOUD_KEY: KEY,
+      BETTER_AUTH_SECRET: AUTH_SECRET,
       DRAY_CLOUD_SECRET: SECRET,
-      DRAY_CLOUD_OWNER: USER,
       BOAT_API_KEY: BOAT_KEY,
       BOAT_ORG: ORG,
       BOAT_API_URL: boat.url,
@@ -130,8 +186,7 @@ describe("with the GitHub App", { skip: !DB && "set TEST_DATABASE_URL to a scrat
     });
   });
   after(async () => {
-    await db?.query(`delete from "account" where "userId" = $1`, [USER]);
-    await db?.query(`delete from "user" where id = $1`, [USER]);
+    await drop?.();
     await db?.end();
     await app?.stop();
     await boat?.close();
@@ -147,15 +202,16 @@ describe("with the GitHub App", { skip: !DB && "set TEST_DATABASE_URL to a scrat
   }
   const unlinkGitHub = () => db.query(`delete from "account" where "userId" = $1`, [USER]);
 
-  const start = (repo) => call(app.base, "POST", "/api/cloud/machines", { body: { repo } });
+  const start = (repo) => call(app.base, "POST", "/api/app/cloud/machines", { body: { repo } });
   const token = (grant) => call(app.base, "POST", "/api/cloud/github/token", { key: grant });
   const mints = () => gh.calls.filter((c) => c.path.endsWith("/access_tokens"));
 
-  let machine, grant;
+  let machine, grant, rowId;
   test("a machine for a repo the user can push to is bound to it", async () => {
     const { status, json } = await start("acme/app");
     assert.equal(status, 200, JSON.stringify(json));
-    machine = boat.sandboxes.get(json.machine.id);
+    machine = await sandboxOf(db, boat, json);
+    rowId = json.machine.id;
     const file = cloudJson(machine);
     grant = file.github.grant;
     assert.match(grant, /^dgg1\.[\w-]+\.[\w-]+$/);
@@ -189,7 +245,7 @@ describe("with the GitHub App", { skip: !DB && "set TEST_DATABASE_URL to a scrat
     const [p, body, mac] = grant.split(".");
     const claims = JSON.parse(Buffer.from(body, "base64url").toString());
     const forged = Buffer.from(JSON.stringify({ ...claims, r: READONLY })).toString("base64url");
-    for (const key of [`${p}.${forged}.${mac}`, KEY, "dgg1.x.y", ""]) {
+    for (const key of [`${p}.${forged}.${mac}`, TOKEN, "dgg1.x.y", ""]) {
       assert.equal((await token(key)).status, 401, key);
     }
   });
@@ -254,12 +310,33 @@ describe("with the GitHub App", { skip: !DB && "set TEST_DATABASE_URL to a scrat
     assert.equal((await token(grant)).status, 200);
   });
 
+  test("a bot's machine asks a token per repo, for its org's GitHub accounts alone", async () => {
+    const started = await call(app.base, "POST", "/api/app/cloud/machines", { body: { kind: "bot", task: "Ops" } });
+    assert.equal(started.status, 200, JSON.stringify(started.json));
+    const botId = started.json.machine.id;
+    const { rows } = await db.query(`select "providerId" from cloud_machine where id = $1`, [botId]);
+    const sandbox = rows[0].providerId;
+    assert.equal(cloudJson(boat.sandboxes.get(sandbox)).github?.grant, undefined, "no grant at create");
+    const ask = (id, box, repo) =>
+      call(app.base, "POST", "/api/cloud/github/repo-token", { key: createHmac("sha256", SECRET).update(`machine:${id}`).digest("hex"), body: { sandbox: box, repo } });
+
+    const minted = await ask(botId, sandbox, "acme/app");
+    assert.equal(minted.status, 200, JSON.stringify(minted.json));
+    assert.equal(minted.json.repo, "acme/app");
+    assert.deepEqual([...gh.tokens.get(minted.json.token).ids], [APP]);
+    const elsewhere = await ask(botId, sandbox, "stranger/app");
+    assert.equal(elsewhere.status, 409);
+    assert.match(elsewhere.json.message, /isn't one of this organization's GitHub accounts/);
+    assert.equal((await ask(botId, sandbox, "acme/readonly")).status, 409, "push access still checked");
+    assert.equal((await ask(rowId, machine.id, "acme/app")).json?.error, "not_a_bot");
+  });
+
   test("a stopped or deleted machine's grant is dead", async () => {
     machine.state = "archived";
     assert.equal((await token(grant)).status, 409);
     machine.state = "ready";
     assert.equal((await token(grant)).status, 200);
-    assert.equal((await call(app.base, "DELETE", `/api/cloud/machines/${machine.id}`)).status, 204);
+    assert.equal((await call(app.base, "DELETE", `/api/app/cloud/machines/${rowId}`)).status, 200);
     const { status, json } = await token(grant);
     assert.equal(status, 409);
     assert.equal(json.message, "This machine is no longer part of Dray Cloud.");
@@ -267,10 +344,21 @@ describe("with the GitHub App", { skip: !DB && "set TEST_DATABASE_URL to a scrat
 
   test("GitHub out of reach is a 502, not a refusal", async () => {
     const { json } = await start("acme/app");
-    const live = cloudJson(boat.sandboxes.get(json.machine.id)).github.grant;
+    const live = cloudJson(await sandboxOf(db, boat, json)).github.grant;
     await gh.close();
     const { status, json: body } = await token(live);
     assert.equal(status, 502);
     assert.equal(body.error, "github_unavailable");
   });
+});
+
+test("a PEM flattened to one line, by spaces or by \\n, still signs", async () => {
+  const { readPem } = await import("../src/lib/cloud/github-app.ts");
+  const { createSign } = await import("node:crypto");
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = privateKey.export({ type: "pkcs1", format: "pem" });
+  for (const flat of [pem, pem.replace(/\n/g, " "), pem.replace(/\n/g, "\\n")]) {
+    assert.equal(readPem(flat), pem);
+    assert.ok(createSign("RSA-SHA256").update("x").sign(readPem(flat)).length > 0);
+  }
 });

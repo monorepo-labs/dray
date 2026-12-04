@@ -106,10 +106,70 @@ describe("instabox", () => {
   });
 
   test("a refused call is a ProviderError carrying Instabox's code", async () => {
+    h.setState(made.id, "running");
     const m = await h.provider.get(made.id);
     await assert.rejects(h.provider.snapshot(m, "sn_taken"), { status: 400, code: "bad_request" });
     h.box.dropNext();
     await assert.rejects(h.provider.list(), { status: 502, code: "instabox_unreachable" });
+  });
+  test("sizes are the workspace's allowedSpecs", async () => {
+    assert.deepEqual(await h.provider.sizes(), [
+      { vcpus: 2, memMiB: 4096 },
+      { vcpus: 4, memMiB: 8192 },
+      { vcpus: 8, memMiB: 16384 },
+    ]);
+  });
+
+  test("a size the image is locked to is named at create; another is made stopped, resized, then started", async () => {
+    const locked = h.box.addSnapshot("locked-image", { vcpus: 4, memMiB: 8192 });
+    const same = await h.provider.create(FILES, undefined, { image: "locked-image", spec: { vcpus: 4, memMiB: 8192 } });
+    const big = await h.provider.create(FILES, undefined, { image: "locked-image", spec: { vcpus: 8, memMiB: 16384 } });
+    const creates = callsTo("POST", "/v1/machines").slice(-2).map((c) => c.body);
+    assert.deepEqual(creates[0], { snapshotId: locked.id, vcpus: 4, memMiB: 8192, metadata: { dray: "cloud" }, failFast: true, autoSuspendAfterSeconds: 900 });
+    assert.deepEqual(creates[1], { snapshotId: locked.id, desiredState: "stopped", metadata: { dray: "cloud" }, failFast: true, autoSuspendAfterSeconds: 900 });
+    await h.settle();
+    assert.deepEqual(callsTo("PATCH", `/v1/machines/${big.id}`)[0].body, { vcpus: 8, memMiB: 16384 });
+    assert.equal(callsTo("POST", `/v1/machines/${big.id}/start`).length, 1);
+    assert.equal(callsTo("POST", `/v1/machines/${same.id}/start`).length, 0);
+    const box = h.box.machines.get(big.id);
+    assert.deepEqual(box.spec, { vcpus: 8, memMiB: 16384 });
+    assert.equal(box.state, "running");
+    assert.equal(box.files.size, FILES.length, "files written once it runs at its size");
+  });
+
+  test("a disk asked for at create is set before the first start, with the size", async () => {
+    const m = await h.provider.create(FILES, undefined, { diskGiB: 10 });
+    assert.equal(callsTo("POST", "/v1/machines").at(-1).body.desiredState, "stopped");
+    await h.settle();
+    assert.deepEqual(callsTo("PATCH", `/v1/machines/${m.id}`)[0].body, { persistentDiskGiB: 10 });
+    assert.equal(h.box.machines.get(m.id).diskGiB, 10);
+    assert.equal(h.box.machines.get(m.id).state, "running");
+  });
+
+  test("a disk grows in place, and a snapshot is looked at and deleted by name", async () => {
+    const m = await h.provider.create(FILES);
+    await h.settle();
+    await h.provider.resizeDisk(await h.provider.get(m.id), 15);
+    assert.equal(h.box.machines.get(m.id).diskGiB, 15);
+    assert.equal(await h.provider.snapshotState("dray-task-x"), null);
+    h.setState(m.id, "off");
+    await h.provider.snapshot(await h.provider.get(m.id), "dray-task-x");
+    assert.equal(await h.provider.snapshotState("dray-task-x"), "ready");
+    await h.provider.deleteSnapshot("dray-task-x");
+    assert.equal(await h.provider.snapshotState("dray-task-x"), null);
+    assert.ok(callsTo("DELETE", [...h.box.calls].map((c) => c.path).find((p) => p.startsWith("/v1/snapshots/"))).length);
+  });
+
+  test("a suspended machine is woken first, and saved once it runs", async () => {
+    const m = made;
+    h.setState(m.id, "suspended");
+    assert.equal((await h.provider.snapshot(await h.provider.get(m.id), "dray-task-y")).state, "saving");
+    assert.equal(h.box.machines.get(m.id).state, "resuming");
+    assert.equal(await h.provider.snapshotState("dray-task-y"), null, "nothing saved yet");
+    assert.equal((await h.provider.snapshot(await h.provider.get(m.id), "dray-task-y")).state, "saving", "still waking");
+    h.setState(m.id, "running");
+    await h.provider.snapshot(await h.provider.get(m.id), "dray-task-y");
+    assert.equal(await h.provider.snapshotState("dray-task-y"), "saving", "saved live");
   });
 });
 
@@ -128,5 +188,14 @@ describe("instabox on a free plan", () => {
     assert.equal(h.box.machines.size, 1);
     await h.settle();
     assert.equal(h.box.machines.get(m.id).files.size, 2);
+  });
+
+  test("a disk the free plan won't size is left as it came, and the machine still starts", async () => {
+    const m = await h.provider.create(FILES, undefined, { diskGiB: 10 });
+    await h.settle();
+    const box = h.box.machines.get(m.id);
+    assert.equal(box.state, "running");
+    assert.equal(box.files.size, FILES.length);
+    assert.notEqual(box.diskGiB, 10);
   });
 });

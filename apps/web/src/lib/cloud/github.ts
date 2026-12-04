@@ -51,7 +51,7 @@ export function readGrant(text: string, key: string): Grant | null {
 
 /// The GitHub accounts `userId` has linked to Dray, oldest first. Better
 /// Auth's own `account` rows, from GitHub sign-in or a linked account.
-async function linkedGitHub(userId: string): Promise<number[]> {
+export async function linkedGitHub(userId: string): Promise<number[]> {
   // Loaded here, so the plane's tests run without Postgres until a repo binds.
   const { pool } = await import("../db.ts");
   const { rows } = await pool.query<{ accountId: string }>(
@@ -64,7 +64,22 @@ async function linkedGitHub(userId: string): Promise<number[]> {
 /// Checks `userId` may run `slug` on Cloud and makes the machine's grant.
 /// The answer's `nonce` must be put on the machine where `alive` can find it.
 export async function bind(userId: string, slug: string, key: string) {
-  if (!appConfigured()) throw new Error("bind called with no GitHub App configured");
+  const { githubId, installation, repo, login } = await pushAccess(userId, slug);
+  const nonce = randomBytes(12).toString("hex");
+  const grant: Grant = { v: 1, u: userId, g: githubId, i: installation, r: repo.id, s: repo.full_name, n: nonce };
+  return {
+    nonce,
+    grant: signGrant(grant, key),
+    // Commits on the machine are the user's; pushes and PRs are the app's.
+    author: { name: login, email: `${githubId}+${login}@users.noreply.github.com` },
+  };
+}
+
+/// The Dray GitHub App's installation on `slug` and the repo, where the
+/// GitHub account `userId` linked can push to it. Throws `RepoRefused`, worded
+/// for the reader, otherwise.
+export async function pushAccess(userId: string, slug: string) {
+  if (!appConfigured()) throw new Error("pushAccess called with no GitHub App configured");
   const [githubId] = await linkedGitHub(userId);
   if (!githubId) throw new RepoRefused("Link GitHub to your Dray account on drayhq.com to run tasks on Cloud.");
   const notInstalled = new RepoRefused(`The Dray GitHub App isn't installed on ${slug}. Install it on drayhq.com.`);
@@ -79,14 +94,7 @@ export async function bind(userId: string, slug: string, key: string) {
     const repo = await repoInfo(look.token, slug);
     const { login, push } = await canPush(look.token, repo.full_name, githubId);
     if (!push) throw new RepoRefused(`${login} can't push to ${repo.full_name}.`);
-    const nonce = randomBytes(12).toString("hex");
-    const grant: Grant = { v: 1, u: userId, g: githubId, i: installation, r: repo.id, s: repo.full_name, n: nonce };
-    return {
-      nonce,
-      grant: signGrant(grant, key),
-      // Commits on the machine are the user's; pushes and PRs are the app's.
-      author: { name: login, email: `${githubId}+${login}@users.noreply.github.com` },
-    };
+    return { githubId, installation, repo, login };
   } finally {
     await revoke(look.token);
   }

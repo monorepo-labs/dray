@@ -107,6 +107,9 @@ pub mod mcp;
 pub mod org_link;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod dray_account;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod cloud_login;
+pub mod cloud_setup;
 // Every server reaches other machines on its own (#760).
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod machines;
@@ -1269,8 +1272,8 @@ pub fn run() {
             servers::resume_boat,
             servers::extend_boat,
             servers::cloud_info,
-            servers::set_cloud_key,
-            servers::set_cloud_on,
+            servers::cloud_bot_size,
+            servers::set_cloud_bot_size,
             servers::start_cloud_machine,
             servers::drop_cloud_machine,
             servers::save_cloud_transcript,

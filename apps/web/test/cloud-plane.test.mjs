@@ -1,164 +1,492 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
-import { beforeEach, describe, test } from "node:test";
-import {
-  cloudRoute,
-  deleteMachine,
-  githubToken,
-  heartbeat,
-  machines,
-  PLAN,
-  resumeMachine,
-  startMachine,
-  stopMachine,
-} from "../src/lib/cloud/cloud.ts";
-import { fakeProvider } from "../src/lib/cloud/fake.ts";
-import { ProviderError } from "../src/lib/cloud/provider.ts";
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { createHmac, randomBytes } from "node:crypto";
+import { after, before, beforeEach, describe, test } from "node:test";
+import pg from "pg";
 
-/// Dray Cloud's control plane against the fake provider: what it decides on
-/// its own, whatever provider is behind it. Run with `pnpm test` from apps/web.
+/// Dray Cloud's control plane against the fake provider and a real Postgres
+/// (#1820): a task's machine through start, idle, archive, pause, wake, delete
+/// a day later and restore, metered all the way. Needs a scratch Postgres it
+/// may migrate and write to: `TEST_DATABASE_URL=postgres://… pnpm test`.
 
-const KEY = "client-key";
+const DB = process.env.TEST_DATABASE_URL;
 const SECRET = "cloud-secret";
 const hmac = (what) => createHmac("sha256", SECRET).update(what).digest("hex");
-const MACHINE_SECRET = hmac("machine");
+const R2 = { accountId: "acct", accessKeyId: "AKIA", secretAccessKey: "s", bucket: "archives", endpoint: "http://127.0.0.1:9" };
 
-let fake;
-let route;
-beforeEach(() => {
-  fake = fakeProvider(PLAN);
-  route = cloudRoute(() => fake.provider);
-  process.env.DRAY_CLOUD_KEY = KEY;
-  process.env.DRAY_CLOUD_SECRET = SECRET;
-});
+describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres" }, () => {
+  const tag = randomBytes(4).toString("hex");
+  const USER = `cp-${tag}`;
+  const OTHER_USER = `cq-${tag}`;
+  const ORG = `cporg-${tag}`;
+  const OWNER = `owner-${tag}`;
+  const REPO = `${OWNER}/app`;
+  let db, plane, meter, cloudMod, fake, cloud, fakeProvider, PLAN;
 
-const ops = () => fake.calls.map((c) => c.op);
-const req = (key = KEY, body) =>
-  new Request("http://x/api/cloud", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${key}` },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-
-/// Runs `handler` the way a route file does, with the cloud the route built.
-const through = (who, handler, key) => route(who, async (r, cloud) => handler(cloud, r))(req(key), {});
-const json = async (res) => ({ status: res.status, json: res.status === 204 ? null : await res.json() });
-
-describe("route", () => {
-  test("404 without a key, 500 without a secret or a provider, 401 for the wrong bearer", async () => {
-    const ok = async () => Response.json({});
-    process.env.DRAY_CLOUD_KEY = "";
-    assert.equal((await route("client", ok)(req(), {})).status, 404);
-    process.env.DRAY_CLOUD_KEY = KEY;
-    assert.equal((await cloudRoute(() => null)("client", ok)(req(), {})).status, 500);
-    process.env.DRAY_CLOUD_SECRET = "";
-    assert.equal((await route("client", ok)(req(), {})).status, 500);
-    process.env.DRAY_CLOUD_SECRET = SECRET;
-    assert.equal((await route("client", ok)(req("nope"), {})).status, 401);
-    assert.equal((await route("client", ok)(req(MACHINE_SECRET), {})).status, 401);
-    assert.equal((await route("machine", ok)(req(KEY), {})).status, 401);
-    assert.equal((await route("machine", ok)(req(MACHINE_SECRET), {})).status, 200);
-  });
-
-  test("a provider's refusal keeps 404, 409 and 429, and anything else is a 502", async () => {
-    for (const [status, answered] of [[404, 404], [409, 409], [429, 429], [400, 502], [500, 502], [401, 502]]) {
-      fake.failNext(new ProviderError(status, `c${status}`, "m"));
-      const res = await json(await through("client", (cloud) => machines(cloud).then((b) => Response.json(b))));
-      assert.deepEqual(res, { status: answered, json: { error: `c${status}`, message: "m" } });
-    }
-  });
-
-  test("any other throw is not swallowed", async () => {
-    const boom = route("client", async () => {
-      throw new TypeError("bug");
+  before(async () => {
+    process.env.DATABASE_URL = DB;
+    process.env.DRAY_CLOUD_PAUSE_AFTER = "600";
+    process.env.DRAY_CLOUD_DELETE_AFTER = "86400";
+    const migrate = spawnSync("node_modules/.bin/auth", ["migrate", "--config", "src/lib/auth.ts", "-y"], {
+      cwd: new URL("..", import.meta.url),
+      env: { ...process.env, DATABASE_URL: DB, BETTER_AUTH_SECRET: "auth-secret-auth-secret-auth-secret" },
+      encoding: "utf8",
     });
-    await assert.rejects(boom(req(), {}), TypeError);
-  });
-});
-
-describe("control plane", () => {
-  test("lists the provider's machines with the derived serve token", async () => {
-    const m = await fake.provider.create([]);
-    const listed = await machines({ provider: fake.provider, serveToken: "tok", machineSecret: "s" });
-    assert.deepEqual(listed, { token: "tok", machines: [m] });
-  });
-
-  test("a new machine carries the serve token and where to heartbeat", async () => {
-    const res = await json(await through("client", (cloud) => startMachine(cloud, "https://drayhq.com")));
-    assert.equal(res.status, 200);
-    assert.deepEqual(fake.held(res.json.machine.id).files, [
-      { path: ".dray/serve-token", content: hmac("serve-token") },
-      { path: ".dray/cloud.json", content: JSON.stringify({ url: "https://drayhq.com/api/cloud", secret: MACHINE_SECRET }) },
+    assert.equal(migrate.status, 0, migrate.stdout + migrate.stderr);
+    plane = await import("../src/lib/cloud/machines.ts");
+    meter = await import("../src/lib/cloud/meter.ts");
+    cloudMod = await import("../src/lib/cloud/cloud.ts");
+    ({ fakeProvider } = await import("../src/lib/cloud/fake.ts"));
+    PLAN = cloudMod.PLAN;
+    db = new pg.Client({ connectionString: DB });
+    await db.connect();
+    // What db:migrate can't make (the open-run unique index) and the
+    // defaults it leaves off live in the hand migrations, run as production's are.
+    const migrations = new URL("../migrations/", import.meta.url);
+    for (const f of readdirSync(migrations).filter((f) => f.includes("cloud-machine")).sort()) {
+      await db.query(readFileSync(new URL(f, migrations), "utf8"));
+    }
+    for (const id of [USER, OTHER_USER]) {
+      await db.query(`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values ($1, 'T', $2, true, now(), now())`, [
+        id,
+        `${id}@example.com`,
+      ]);
+    }
+    await db.query(`insert into organization (id, name, slug, "createdAt") values ($1, $1, $1, now())`, [ORG]);
+    await db.query(`insert into member (id, "organizationId", "userId", role, "createdAt") values ($1, $2, $3, 'owner', now())`, [`${ORG}-m`, ORG, USER]);
+    await db.query(`insert into org_github_account (id, "organizationId", "githubAccountId", login, "createdAt") values ($1, $2, 99, $3, now())`, [
+      `${ORG}-gh`,
+      ORG,
+      OWNER,
     ]);
-    assert.equal(fake.held(res.json.machine.id).image, "dray-cloud");
   });
 
-  test("without the GitHub App a repo binds nothing, and no token is minted", async () => {
-    delete process.env.GITHUB_APP_ID;
-    const res = await json(await through("client", (cloud) => startMachine(cloud, "https://drayhq.com", { repo: "acme/app" })));
-    assert.equal(res.status, 200);
-    const held = fake.held(res.json.machine.id);
-    assert.equal(held.tag, undefined);
-    assert.equal(JSON.parse(held.files[1].content).github, undefined);
-    const bad = await json(await through("client", (cloud) => startMachine(cloud, "https://drayhq.com", { repo: "../x" })));
-    assert.equal(bad.status, 400);
-    const token = await route("grant", async (r, cloud) => githubToken(cloud, r))(req("dgg1.x.y"), {});
-    assert.equal(token.status, 404);
+  after(async () => {
+    for (const t of ["machine_run", "cloud_machine", "cloud_credit", "cloud_plan"]) await db?.query(`delete from ${t} where "organizationId" = $1`, [ORG]);
+    await db?.query(`delete from organization where id = $1`, [ORG]);
+    for (const id of [USER, OTHER_USER]) await db?.query(`delete from "user" where id = $1`, [id]);
+    await db?.end();
+    const { pool } = await import("../src/lib/db.ts");
+    await pool.end();
   });
 
-  test("resume wakes a stopped machine and leaves a running or starting one", async () => {
-    const m = await fake.provider.create([]);
-    for (const state of ["running", "starting"]) {
-      fake.set(m.id, state);
-      fake.calls.length = 0;
-      const res = await json(await through("client", (cloud) => resumeMachine(cloud, m.id)));
-      assert.equal(res.json.machine.state, state);
-      assert.deepEqual(ops(), ["get"]);
+  async function setPlan({ plan = "starter", status = "active", included = 2000, credit = 0, kind = "topup" } = {}) {
+    await db.query(`delete from cloud_plan where "organizationId" = $1`, [ORG]);
+    await db.query(`delete from cloud_credit where "organizationId" = $1`, [ORG]);
+    await db.query(`delete from machine_run where "organizationId" = $1`, [ORG]);
+    await db.query(`delete from cloud_machine where "organizationId" = $1`, [ORG]);
+    await db.query(
+      `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "periodStart", "periodEnd", status, "createdAt", "updatedAt")
+       values ($1, $2, $5, $6, $3, now() - interval '3 days', now() + interval '27 days', $4, now(), now())`,
+      [`${ORG}-plan`, ORG, plan === "free" ? 0 : included, status, plan, plan === "free" ? 0 : 2000],
+    );
+    if (credit) {
+      await db.query(`insert into cloud_credit (id, "organizationId", "amountCents", kind, "createdAt") values ($1, $2, $3, $4, now())`, [`${ORG}-c`, ORG, credit, kind]);
     }
-    fake.set(m.id, "stopped");
-    const res = await json(await through("client", (cloud) => resumeMachine(cloud, m.id)));
-    assert.equal(res.json.machine.state, "starting");
-    assert.ok(ops().includes("resume"));
+  }
+
+  beforeEach(async () => {
+    fake = fakeProvider(PLAN);
+    cloud = { provider: fake.provider, secret: SECRET, r2: R2 };
+    await setPlan();
   });
 
-  test("stop pauses a machine", async () => {
-    const m = await fake.provider.create([]);
-    fake.set(m.id, "running");
-    const res = await json(await through("client", (cloud) => stopMachine(cloud, m.id)));
-    assert.deepEqual(res, { status: 200, json: { machine: { ...m, state: "stopping" } } });
+  const row = async (id) => (await db.query(`select * from cloud_machine where id = $1`, [id])).rows[0];
+  const runs = async (id) => (await db.query(`select * from machine_run where "machineId" = $1 order by "startedAt"`, [id])).rows;
+  const beat = (providerId, id, body) =>
+    cloudMod.machineRoute(() => cloud, cloudMod.heartbeat)(
+      new Request("http://x/api/cloud/heartbeat", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${hmac(`machine:${id}`)}` },
+        body: JSON.stringify({ sandbox: providerId, ...body }),
+      }),
+    );
+  const archivedCall = (providerId, id, body) =>
+    cloudMod.machineRoute(() => cloud, cloudMod.archived)(
+      new Request("http://x/api/cloud/archived", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${hmac(`machine:${id}`)}` },
+        body: JSON.stringify({ sandbox: providerId, ...body }),
+      }),
+    );
+  const fileOf = (providerId, path) => fake.held(providerId).files.find((f) => f.path === path)?.content;
+
+  test("a start writes the machine's own token and secret, opens a run at the size's rate, and lists it", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "2cpu-4gb", task: "Fix it" });
+    assert.equal(machine.token, hmac(`serve-token:${machine.id}`));
+    const r = await row(machine.id);
+    assert.equal(r.state, "awake");
+    assert.equal(r.size, "2cpu-4gb");
+    assert.deepEqual(fake.held(r.providerId).spec, { vcpus: 2, memMiB: 4096 });
+    const { cloudAccount } = await import("../src/lib/cloud/account.ts");
+    const org = (await cloudAccount(USER, "http://site", null, [{ vcpus: 2, memMiB: 4096 }, { vcpus: 4, memMiB: 8192 }])).orgs.find((o) => o.id === ORG);
+    // Starter takes up to 8 vCPU · 16 GB, but the provider here makes no 8 vCPU · 16 GB.
+    assert.deepEqual(org.sizes.map((z) => [z.id, z.allowed]), [["2cpu-4gb", true], ["4cpu-8gb", true], ["8cpu-16gb", false], ["16cpu-32gb", false]]);
+    assert.equal(fileOf(r.providerId, ".dray/serve-token"), machine.token);
+    assert.deepEqual(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")), { url: "http://site/api/cloud", secret: hmac(`machine:${machine.id}`), kind: "task" });
+    const [run] = await runs(machine.id);
+    assert.equal(run.perHourCents, 5);
+    assert.equal(run.endedAt, null);
+    assert.equal(run.task, "Fix it");
+    const listed = await plane.listMachines(cloud, USER);
+    assert.deepEqual(listed.machines.map((m) => m.id), [machine.id]);
+    assert.deepEqual((await plane.listMachines(cloud, OTHER_USER)).machines, []);
   });
 
-  test("an id the provider does not hold is not found, and its delete is still a 204", async () => {
-    for (const handler of [resumeMachine, stopMachine]) {
-      const res = await json(await through("client", (cloud) => handler(cloud, "m_404")));
-      assert.deepEqual(res, { status: 404, json: { error: "not_found" } });
+  test("a repo no org of the user holds, a Free org with no credit, and a size past the plan are refused, leaving no row", async () => {
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: "stranger/app" }), { code: "no_org" });
+    await assert.rejects(plane.startMachine(cloud, OTHER_USER, "http://site", { repo: REPO }), { code: "no_org" });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "16cpu-32gb" }), { code: "size_not_in_plan" });
+    // A size the provider can't make is refused before anything is made.
+    fake.provider.sizes = async () => [{ vcpus: 4, memMiB: 8192 }];
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "2cpu-4gb" }), { code: "size_unavailable" });
+    delete fake.provider.sizes;
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "huge" }), { code: "invalid_size" });
+    await db.query(`update cloud_plan set status = 'canceled' where "organizationId" = $1`, [ORG]);
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "no_plan" });
+    await setPlan({ plan: "free" });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "no_plan" });
+
+    assert.equal((await db.query(`select count(*) from cloud_machine where "organizationId" = $1`, [ORG])).rows[0].count, "0");
+    await setPlan({ plan: "free", credit: 500, kind: "trial" });
+    await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+  });
+
+  test("the project's built base is the image", async () => {
+    await db.query(
+      `insert into cloud_project (id, "organizationId", slug, branch, status, runtime, install, apps, "envNames", snapshot, "createdAt", "updatedAt")
+       values ($1, $2, $3, 'main', 'ready', '', '', '[]', '[]', 'sn_base', now(), now())`,
+      [`${ORG}-p`, ORG, REPO.toLowerCase()],
+    );
+    try {
+      const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+      assert.equal(fake.held((await row(machine.id)).providerId).image, "sn_base");
+    } finally {
+      await db.query(`delete from cloud_project where id = $1`, [`${ORG}-p`]);
     }
-    assert.equal((await through("client", (cloud) => deleteMachine(cloud, "m_404"))).status, 204);
-    assert.ok(!ops().some((op) => ["resume", "pause", "delete"].includes(op)));
   });
 
-  test("delete deletes once, and asking again is no error", async () => {
-    const m = await fake.provider.create([]);
-    assert.equal((await through("client", (cloud) => deleteMachine(cloud, m.id))).status, 204);
-    assert.equal((await through("client", (cloud) => deleteMachine(cloud, m.id))).status, 204);
-    assert.equal(ops().filter((op) => op === "delete").length, 1);
+  test("busy or briefly idle keeps it awake; ten idle minutes pauses it and ends the run", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    assert.equal((await beat(p, machine.id, { busy: true, idle: { idleSeconds: 0 }, sessions: ["s1"] })).status, 204);
+    assert.equal((await beat(p, machine.id, { busy: false, idle: { idleSeconds: 120 }, sessions: ["s1"] })).status, 204);
+    assert.equal(fake.held(p).awake, 2);
+    assert.equal((await beat(p, "wrong", { busy: true })).status, 401);
+
+    // No archive is asked for any more: the pause is the whole step.
+    const res = await beat(p, machine.id, { busy: false, idle: { idleSeconds: 600 }, sessions: ["s1"] });
+    assert.equal(res.status, 204);
+    const r = await row(machine.id);
+    assert.equal(r.state, "paused");
+    assert.equal(r.archived, null);
+    assert.equal(fake.held(p).state, "stopping");
+    assert.notEqual((await runs(machine.id))[0].endedAt, null);
+    assert.equal((await plane.listMachines(cloud, USER)).machines[0].state, "stopped");
   });
 
-  test("a busy heartbeat keeps a live machine awake; idle, stopped or unknown does nothing", async () => {
-    const m = await fake.provider.create([]);
-    const beat = (body) =>
-      route("machine", async (r, cloud) => heartbeat(cloud, r))(req(MACHINE_SECRET, body), {});
-    for (const state of ["starting", "running"]) {
-      fake.set(m.id, state);
-      assert.equal((await beat({ sandbox: m.id, busy: true })).status, 204);
+  test("a day idle snapshots a task's machine, deletes it once the snapshot is ready, and the next wake makes it from the snapshot", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    const first = (await row(machine.id)).providerId;
+    fake.set(first, "running");
+    await beat(first, machine.id, { busy: false, idle: { idleSeconds: 600 } });
+    fake.set(first, "stopped");
+    await db.query(`update cloud_machine set "idleSince" = now() - interval '25 hours' where id = $1`, [machine.id]);
+    const name = cloudMod.snapshotName(machine.id);
+
+    // Two sweeps at once (the cron's and a listing's) ask for one snapshot.
+    // It stays saving through both: which one reads the row first is the
+    // pool's, and a second reading it claimed would rightly find it ready.
+    fake.saving.add(name);
+    await Promise.all([cloudMod.sweep(cloud), cloudMod.sweep(cloud)]);
+    let r = await row(machine.id);
+    assert.equal(r.archived.snapshot, name, "saved, and looked at again next sweep");
+    assert.equal(fake.calls.filter((c) => c.op === "snapshot" && c.arg === name).length, 1);
+    await cloudMod.sweep(cloud);
+    assert.ok(fake.held(first), "kept until the snapshot is ready");
+
+    fake.saving.delete(name);
+    await cloudMod.sweep(cloud);
+    r = await row(machine.id);
+    assert.equal(r.state, "archived");
+    assert.deepEqual(r.archived, { snapshot: name, ready: true });
+    assert.equal(fake.held(first), undefined);
+    assert.equal((await plane.listMachines(cloud, USER)).machines[0].state, "stopped");
+
+    await plane.resumeMachine(cloud, USER, machine.id, "http://site");
+    r = await row(machine.id);
+    assert.equal(r.state, "awake");
+    assert.notEqual(r.providerId, first);
+    assert.equal(fake.held(r.providerId).image, name);
+    assert.deepEqual(fake.held(r.providerId).files.map((f) => f.path), [".dray/serve-token", ".dray/cloud.json"]);
+    assert.equal(fileOf(r.providerId, ".dray/serve-token"), machine.token);
+    assert.ok(fake.images.has(name), "kept until the new machine is up");
+
+    fake.set(r.providerId, "running");
+    await beat(r.providerId, machine.id, { busy: true, idle: { idleSeconds: 0 } });
+    assert.equal(fake.images.has(name), false);
+    assert.equal((await row(machine.id)).archived, null);
+    assert.equal((await runs(machine.id)).length, 2);
+  });
+
+  test("a wake while the snapshot saves keeps the machine and drops the snapshot", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 600 } });
+    fake.set(p, "stopped");
+    await db.query(`update cloud_machine set "idleSince" = now() - interval '25 hours' where id = $1`, [machine.id]);
+    await cloudMod.sweep(cloud);
+    await plane.resumeMachine(cloud, USER, machine.id, "http://site");
+    const r = await row(machine.id);
+    assert.equal(r.providerId, p);
+    assert.equal(r.archived, null);
+    assert.equal(fake.images.has(cloudMod.snapshotName(machine.id)), false);
+  });
+
+  test("a task archived to R2 before snapshots is still restored from it", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    const p = (await row(machine.id)).providerId;
+    await fake.provider.delete({ id: p });
+    await db.query(`update cloud_machine set state = 'archived', "providerId" = null, archived = '["s1"]' where id = $1`, [machine.id]);
+    await meter.closeRun(machine.id);
+    await plane.resumeMachine(cloud, USER, machine.id, "http://site");
+    const r = await row(machine.id);
+    const files = fake.held(r.providerId).files.map((f) => f.path);
+    assert.deepEqual(files, [".dray/cloud-restore.json", ".dray/serve-token", ".dray/cloud.json"]);
+    const restore = JSON.parse(fileOf(r.providerId, ".dray/cloud-restore.json"));
+    assert.equal(restore.sessions[0].id, "s1");
+    assert.match(restore.sessions[0].url, /cloud-archives\/.+\/s1\.tar\.gz\?X-Amz-/);
+  });
+
+  test("a bot's machine starts on a 10 GB disk, is listed by its bot, and only ever pauses", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Ops" });
+    const r = await row(machine.id);
+    assert.equal(r.kind, "bot");
+    assert.equal(r.slug, "");
+    assert.equal(fake.held(r.providerId).diskGiB, 10);
+    assert.equal(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")).kind, "bot");
+    const listed = (await plane.listMachines(cloud, USER)).machines.find((m) => m.id === machine.id);
+    assert.deepEqual([listed.kind, listed.name], ["bot", "Ops"]);
+
+    fake.set(r.providerId, "running");
+    await beat(r.providerId, machine.id, { busy: false, idle: { idleSeconds: 600 } });
+    assert.equal((await row(machine.id)).state, "paused");
+    fake.set(r.providerId, "stopped");
+    await db.query(`update cloud_machine set "idleSince" = now() - interval '30 days' where id = $1`, [machine.id]);
+    await cloudMod.sweep(cloud);
+    await cloudMod.sweep(cloud);
+    assert.equal((await row(machine.id)).state, "paused");
+    assert.ok(fake.held(r.providerId), "never deleted for idleness");
+    assert.equal(fake.calls.filter((c) => c.op === "snapshot").length, 0);
+  });
+
+  test("a bot's routine keeps it awake when near, and wakes it from pause just before it is due", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Clock" });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    const at = (seconds) => new Date(Date.now() + seconds * 1000).toISOString();
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 600 }, nextRoutineAt: at(60) });
+    assert.equal((await row(machine.id)).state, "awake", "a routine a minute off keeps it up");
+
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 600 }, nextRoutineAt: at(600) });
+    const paused = await row(machine.id);
+    assert.equal(paused.state, "paused");
+    assert.ok(Math.abs(paused.wakeAt.getTime() - Date.now() - 600_000) < 5000, "the routine's time is kept");
+    fake.set(p, "stopped");
+
+    await plane.wakeDue(cloud, "http://site");
+    assert.equal((await row(machine.id)).state, "paused", "ten minutes off is too early");
+    await db.query(`update cloud_machine set "wakeAt" = now() + interval '90 seconds' where id = $1`, [machine.id]);
+    await plane.wakeDue(cloud, "http://site");
+    const woke = await row(machine.id);
+    assert.deepEqual([woke.state, woke.wakeAt], ["awake", null]);
+    assert.equal(fake.held(p).state, "starting");
+    assert.equal((await runs(machine.id)).filter((r) => r.endedAt === null).length, 1, "a wake is a run");
+
+    // A task's heartbeat keeps no routine time: tasks have no routines.
+    const task = (await plane.startMachine(cloud, USER, "http://site", { repo: REPO })).machine;
+    const tp = (await row(task.id)).providerId;
+    fake.set(tp, "running");
+    await beat(tp, task.id, { busy: true, nextRoutineAt: at(60) });
+    assert.equal((await row(task.id)).wakeAt, null);
+  });
+
+  test("a bot the org can no longer pay for is not woken again and again", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Broke" });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 600 }, nextRoutineAt: new Date(Date.now() + 600_000).toISOString() });
+    await db.query(`update cloud_plan set status = 'canceled' where "organizationId" = $1`, [ORG]);
+    await db.query(`update cloud_machine set "wakeAt" = now() where id = $1`, [machine.id]);
+    await plane.wakeDue(cloud, "http://site");
+    const r = await row(machine.id);
+    assert.deepEqual([r.state, r.wakeAt], ["paused", null]);
+  });
+
+  test("a disk past 90% grows: a bot's 10 to 15 to 20 GB, a task's by half up to the cap", async () => {
+    assert.deepEqual([10, 15, 20].map((gb) => cloudMod.grownDisk("bot", gb)), [15, 20, null]);
+    assert.deepEqual([20, 30, 190, 200].map((gb) => cloudMod.grownDisk("task", gb)), [30, 45, 200, null]);
+
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Disk" });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    const GiB = 2 ** 30;
+    await beat(p, machine.id, { busy: true, disk: { usedBytes: 8 * GiB, totalBytes: 10 * GiB } });
+    assert.equal(fake.held(p).diskGiB, 10, "80% is left alone");
+    await beat(p, machine.id, { busy: true, disk: { usedBytes: 9.5 * GiB, totalBytes: 10 * GiB } });
+    assert.equal(fake.held(p).diskGiB, 15);
+  });
+
+  test("a machine the provider stopped on its own ends its run; one gone ends its task", async () => {
+    const a = (await plane.startMachine(cloud, USER, "http://site", { repo: REPO })).machine;
+    const b = (await plane.startMachine(cloud, USER, "http://site", { repo: REPO })).machine;
+    fake.set((await row(a.id)).providerId, "stopped");
+    // Just woken, a provider's "paused" is lag: left awake.
+    await cloudMod.sweep(cloud, USER);
+    assert.equal((await row(a.id)).state, "awake");
+    await db.query(`update machine_run set "startedAt" = now() - interval '3 minutes' where "machineId" = $1`, [a.id]);
+    await fake.provider.delete({ id: (await row(b.id)).providerId });
+    await cloudMod.sweep(cloud, USER);
+    assert.equal((await row(a.id)).state, "paused");
+    assert.notEqual((await runs(a.id))[0].endedAt, null);
+    assert.equal((await row(b.id)).state, "deleted");
+    await assert.rejects(plane.resumeMachine(cloud, USER, b.id, "http://site"), { code: "not_found" });
+  });
+
+  test("delete ends the run and forgets the machine; asking again is no error", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    const p = (await row(machine.id)).providerId;
+    await plane.deleteMachine(cloud, USER, machine.id);
+    assert.equal((await row(machine.id)).state, "deleted");
+    assert.equal(fake.held(p), undefined);
+    assert.notEqual((await runs(machine.id))[0].endedAt, null);
+    await plane.deleteMachine(cloud, USER, machine.id);
+    assert.deepEqual((await plane.listMachines(cloud, USER)).machines, []);
+  });
+
+  test("usage is read off runs: the plan's included amount, then credit, and no new machines at zero", async () => {
+    await setPlan({ plan: "pro", included: 150, credit: 50 });
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "8cpu-16gb" });
+    // 10 hours at 20c/h is 200c: 150 included, then 50 of credit.
+    await db.query(`update machine_run set "startedAt" = now() - interval '10 hours', "lastSeenAt" = now() where "machineId" = $1`, [machine.id]);
+    const p = (await row(machine.id)).providerId;
+    await archivedCall(p, machine.id, { archived: ["s1"], failed: [], idle: { idle: true } });
+    fake.set(p, "stopped");
+    const { cloudAccount } = await import("../src/lib/cloud/account.ts");
+    const org = (await cloudAccount(USER, "http://site")).orgs.find((o) => o.id === ORG);
+    assert.equal(Math.round(org.usage.reduce((s, d) => s + d.seconds, 0) / 60), 600);
+    assert.equal(org.usage.reduce((s, d) => s + d.cents, 0), 200);
+    // Plus and up take every size.
+    assert.deepEqual(org.sizes.map((z) => [z.id, z.allowed]), [["2cpu-4gb", true], ["4cpu-8gb", true], ["8cpu-16gb", true], ["16cpu-32gb", true]]);
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "no_usage_left" });
+    await assert.rejects(plane.resumeMachine(cloud, USER, machine.id, "http://site"), { code: "no_usage_left" });
+  });
+
+  test("an open run counts to its last heartbeat, and a silent machine is paused and closed there", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    await db.query(`update machine_run set "startedAt" = now() - interval '2 hours', "lastSeenAt" = now() - interval '1 hour' where "machineId" = $1`, [machine.id]);
+    const [open] = await runs(machine.id);
+    // An hour of beats, then five minutes' grace.
+    assert.equal(Math.round(meter.spent([open], 0, Date.now() + 1, Date.now()).seconds / 60), 65);
+    await cloudMod.sweep(cloud);
+    const [closed] = await runs(machine.id);
+    assert.equal(closed.endedAt.getTime(), closed.lastSeenAt.getTime());
+    assert.equal((await row(machine.id)).state, "paused");
+    assert.equal(fake.held(p).state, "stopping");
+    await assert.rejects(
+      db.query(`insert into machine_run (id, "organizationId", "machineId", size, "startedAt", "perHourCents") values ($1, $2, $3, '2cpu-4gb', now(), 5), ($4, $2, $3, '2cpu-4gb', now(), 5)`, [
+        `${machine.id}-a`,
+        ORG,
+        machine.id,
+        `${machine.id}-b`,
+      ]),
+      /machine_run_machineId_open_uidx/,
+    );
+  });
+
+  test("an org admin can delete a member's machine; a plain member can't wake it", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    await db.query(`insert into member (id, "organizationId", "userId", role, "createdAt") values ($1, $2, $3, 'member', now())`, [`${ORG}-m2`, ORG, OTHER_USER]);
+    try {
+      await assert.rejects(plane.resumeMachine(cloud, OTHER_USER, machine.id, "http://site"), { code: "not_found" });
+      await db.query(`update member set role = 'admin' where id = $1`, [`${ORG}-m2`]);
+      await plane.deleteMachine(cloud, OTHER_USER, machine.id);
+      assert.equal((await row(machine.id)).state, "deleted");
+    } finally {
+      await db.query(`delete from member where id = $1`, [`${ORG}-m2`]);
     }
-    assert.equal(fake.held(m.id).awake, 2);
-    assert.equal((await beat({ sandbox: m.id, busy: false })).status, 204);
-    fake.set(m.id, "stopped");
-    assert.equal((await beat({ sandbox: m.id, busy: true })).status, 204);
-    assert.equal((await beat({ sandbox: "m_404", busy: true })).status, 204);
-    assert.equal(fake.held(m.id).awake, 2);
-    assert.equal((await beat({ sandbox: m.id })).status, 400);
-    assert.equal((await beat({ busy: true })).status, 400);
+  });
+
+  test("an org with machine history can't be deleted out from under it", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    await assert.rejects(db.query(`delete from organization where id = $1`, [ORG]), /violates foreign key/);
+    assert.ok(await row(machine.id));
+  });
+
+  test("max concurrent cloud tasks: 3 on the trial, the plan's own on Starter, one more per $2 of credit bought, and Free on bought credit alone", async () => {
+    // Free with $5 bought: Cloud opens, and $5 buys two.
+    await setPlan({ plan: "free", credit: 500 });
+    for (let i = 0; i < 2; i++) await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "machine_cap" });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "8cpu-16gb" }), { code: "size_not_in_plan" });
+
+    await setPlan({ plan: "free", credit: 500, kind: "trial" });
+    for (let i = 0; i < 3; i++) await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "machine_cap" });
+
+    await setPlan({ credit: 2400 });
+    // Starter's 25, and $24 of credit buys 12 more.
+    for (let i = 0; i < 37; i++) await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), {
+      code: "machine_cap",
+      message: "This organization is at its max concurrent cloud tasks (37).",
+    });
+  });
+
+  test("a failed create takes its run and row back", async () => {
+    const { ProviderError } = await import("../src/lib/cloud/provider.ts");
+    fake.failNext(new ProviderError(502, "down", "down"));
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }));
+    assert.equal((await db.query(`select count(*) from machine_run where "organizationId" = $1`, [ORG])).rows[0].count, "0");
+    assert.equal((await db.query(`select count(*) from cloud_machine where "organizationId" = $1`, [ORG])).rows[0].count, "0");
+  });
+
+  test("a failed wake leaves a run it didn't open alone", async () => {
+    // Awake with its run open, the machine stopping before a sweep saw it:
+    // the wake finds the run already open, and its failure must not take it.
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "stopping");
+    const [before] = await runs(machine.id);
+    await assert.rejects(plane.resumeMachine(cloud, USER, machine.id, "http://site"), { code: "not_stopped" });
+    const after = await runs(machine.id);
+    assert.equal(after.length, 1);
+    assert.equal(after[0].id, before.id);
+    assert.equal(after[0].endedAt, null);
+    await db.query(`delete from machine_run where "machineId" = $1`, [machine.id]);
+    await db.query(`delete from cloud_machine where id = $1`, [machine.id]);
+  });
+
+  test("Starter takes sizes up to 8 vCPU · 16 GB, Pro every one, the trial up to 4 vCPU · 8 GB", () => {
+    const row = (plan) => ({ plan, status: "active", priceCents: 0, includedCents: 0, periodStart: new Date(), periodEnd: new Date() });
+    const allowed = (plan) => meter.sizesFor(row(plan)).filter((z) => z.allowed).map((z) => z.id);
+    assert.deepEqual(allowed("starter"), ["2cpu-4gb", "4cpu-8gb", "8cpu-16gb"]);
+    assert.deepEqual(allowed("pro"), ["2cpu-4gb", "4cpu-8gb", "8cpu-16gb", "16cpu-32gb"]);
+    assert.deepEqual(allowed("free"), ["2cpu-4gb", "4cpu-8gb"]);
+    assert.deepEqual(meter.sizesFor(row("pro")).map((z) => z.name), ["2 vCPU · 4 GB", "4 vCPU · 8 GB", "8 vCPU · 16 GB", "16 vCPU · 32 GB"]);
+  });
+
+  test("days split at UTC midnight", () => {
+    const run = { startedAt: new Date("2026-12-01T23:00:00Z"), endedAt: new Date("2026-12-02T01:30:00Z"), lastSeenAt: null, perHourCents: 10 };
+    const from = Date.parse("2026-12-01T00:00:00Z");
+    assert.deepEqual(meter.days([run], from, from + 3 * 86_400_000, Date.parse("2026-12-03T12:00:00Z")), [
+      { day: "2026-12-01", seconds: 3600, cents: 10 },
+      { day: "2026-12-02", seconds: 5400, cents: 15 },
+    ]);
   });
 });

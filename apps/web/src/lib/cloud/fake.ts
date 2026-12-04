@@ -1,16 +1,17 @@
-import type { File, Machine, Plan, Provider, State, Usage } from "./provider.ts";
+import type { File, Machine, Plan, Provider, Spec, State, Usage } from "./provider.ts";
 import { ProviderError } from "./provider.ts";
 
 /// An in-memory provider for tests. Machines start `starting` and stay there
 /// until a test moves them with `set`; `tick` runs a fake clock that meters
 /// every running machine. Every call lands in `calls`.
 
-type Held = Machine & { files: File[]; image: string; seconds: number; awake: number; forkOf?: string; tag?: string };
+type Held = Machine & { spec?: Spec; diskGiB?: number; files: File[]; image: string; seconds: number; awake: number; forkOf?: string; tag?: string };
 export type Call = { op: string; id?: string; arg?: unknown };
 
 export function fakeProvider(plan: Plan) {
   const held = new Map<string, Held>();
   const images = new Set([plan.image]);
+  const saving = new Set<string>();
   const calls: Call[] = [];
   let n = 0;
   let clock = Date.parse("2026-11-01T00:00:00Z");
@@ -53,9 +54,11 @@ export function fakeProvider(plan: Plan) {
       return m ? view(m) : null;
     },
 
-    async create(files, tag) {
+    async create(files, tag, options = {}) {
       enter("create", undefined, files);
-      const m = add(plan.image, files);
+      const m = add(options.image ?? plan.image, files);
+      m.spec = options.spec;
+      m.diskGiB = options.diskGiB ?? 20;
       m.tag = tag;
       return view(m);
     },
@@ -91,7 +94,21 @@ export function fakeProvider(plan: Plan) {
     async snapshot(m, name) {
       enter("snapshot", m.id, name);
       images.add(name);
-      return { name, state: "ready" };
+      return { name, state: saving.has(name) ? "saving" : "ready" };
+    },
+
+    async snapshotState(name) {
+      enter("snapshotState", undefined, name);
+      return saving.has(name) ? "saving" : images.has(name) ? "ready" : null;
+    },
+
+    async deleteSnapshot(name) {
+      enter("deleteSnapshot", undefined, name);
+      images.delete(name);
+    },
+
+    async resizeDisk(m, gib) {
+      enter("resizeDisk", m.id, gib)!.diskGiB = gib;
     },
 
     async fork(m) {
@@ -129,5 +146,7 @@ export function fakeProvider(plan: Plan) {
       failure = e;
     },
     images,
+    /// Snapshots under these names read `saving` until taken out; the rest are ready at once.
+    saving,
   };
 }

@@ -1,26 +1,74 @@
+import { CloudIcon } from "@/components/DrayIcons";
 import ServerFilledIcon from "@/components/icons/ServerFilledIcon";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Check, Cpu, MemoryStick } from "lucide-react";
+import { useState } from "react";
+
+import { cloudPicked, cloudSizeFor, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
+import {
+  chooseOrg,
+  chosenOrg,
+  claimingOrgs,
+  cloudOpen,
+  hasPlan,
+  hoursLeft,
+  orgForRepo,
+  planLine,
+  refreshCloudAccount,
+  useCloudAccount,
+} from "@/lib/cloudAccount";
+import OrgBadge from "@/components/settings/OrgBadge";
 import { basename } from "@/lib/format";
-import { checkoutsOf, nextCheckout, soleServer } from "@/lib/projectGroups";
+import { checkoutsOf, nextCheckout, projectKey, soleServer } from "@/lib/projectGroups";
 import { cloudServer, serverConnected, serverName, useServers } from "@/lib/servers";
 import { displayPath, LOCAL, serverOfPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
+
+/// The Cloud entry's radio value, which no path can be.
+const CLOUD = "cloud:";
+
+
+/// This Mac's mark, from Paper's machine menu (v2 · 1).
+function LaptopIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden className={className}>
+      <mask id="laptop-dot">
+        <rect width="24" height="24" fill="#fff" />
+        <circle cx="6" cy="12.5" r="1" fill="#000" />
+      </mask>
+      <rect x="2" y="8" width="20" height="9" rx="3" mask="url(#laptop-dot)" />
+      <rect x="6" y="18.5" width="12" height="1.5" rx="0.75" />
+    </svg>
+  );
+}
+
+const machineIcon = (server: string, className = "size-3.5 shrink-0") =>
+  server === LOCAL ? <LaptopIcon className={className} /> : <ServerFilledIcon className={className} />;
 
 /// Where a new task runs, among the picked project's checkouts. A project only
 /// on This Mac draws nothing, since no name is what says local. One checkout on
 /// a server is named and disabled: worth saying, with nothing to choose.
 ///
-/// A Dray Cloud machine is never offered: each is one task's own, and
-/// `dray session new --machine cloud` is the only way to start one now.
+/// Dray Cloud leads the list on a GitHub project one of the reader's orgs
+/// holds, with This Mac named beside it: a task there gets a machine of its
+/// own on send, so no checkout is picked. An org with no paid plan and no
+/// credit greys it out (Paper v2 · P7); a repo two orgs claim opens a list of
+/// both, the pick kept per repo (v2 · P6); a sole org's sizes open from the
+/// row. A machine of a task already on Cloud is never listed: each is one task's.
 export default function MachineSelector({
   projects,
   value,
@@ -31,19 +79,52 @@ export default function MachineSelector({
   onSelect: (path: string) => void;
 }) {
   useServers();
+  useCloudPicks();
+  useCloudSize();
+  const [menuOpen, setMenuOpen] = useState(false);
   const all = value ? checkoutsOf(projects, value) : [];
   const current = all.find((p) => p.path === value);
+  const slug = githubSlug(current?.remote);
+  const { orgs } = useCloudAccount(!!slug);
   if (!current) return null;
   const checkouts = all.filter((p) => !cloudServer(serverOfPath(p.path)));
   // A draft or a session's project can still point at a cloud task's checkout.
   // It is named but not listed, so the reader can move off it and never onto one.
   const stranded = !checkouts.includes(current);
   if (stranded && !checkouts.length) return null;
-  const only = !stranded && checkouts.length === 1;
+
+  const claimants = slug && orgs ? claimingOrgs(orgs, slug) : [];
+  const offersCloud = claimants.length > 0;
+  const pick = slug && orgs ? orgForRepo(orgs, slug, chosenOrg(slug)) : { kind: "none" as const };
+  const open = cloudOpen(pick);
+  const picked = open && cloudPicked(projectKey(current));
+  const only = !stranded && checkouts.length === 1 && !offersCloud;
   if (only && serverOfPath(current.path) === LOCAL) return null;
+  const org = pick.kind === "org" ? pick.org : null;
+  const sole = claimants.length === 1 ? claimants[0] : null;
+  const left = sole && hoursLeft(sole);
+  const sizes = org?.sizes ?? [];
+  const size = slug ? cloudSizeFor(slug) : null;
+  const pickedSize = sizes.find((z) => z.id === size);
+
+  const choose = (next: string) => {
+    setCloudPick(projectKey(current), next === CLOUD);
+    if (next !== CLOUD) onSelect(next);
+  };
+  const chooseCloudOrg = (id: string) => {
+    if (!slug) return;
+    chooseOrg(slug, id);
+    choose(CLOUD);
+  };
 
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      open={menuOpen}
+      onOpenChange={(opened) => {
+        setMenuOpen(opened);
+        if (opened && offersCloud) void refreshCloudAccount();
+      }}
+    >
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
@@ -54,8 +135,24 @@ export default function MachineSelector({
               disabled={only}
               className="max-w-40 gap-1.5 px-1.5 text-ui text-muted-foreground disabled:opacity-100"
             >
-              <ServerFilledIcon className="size-3.5 shrink-0" />
-              <span className="truncate">{checkoutLabel(current, stranded ? all : checkouts, basename)}</span>
+              {picked ? <CloudIcon className="size-3.5 shrink-0" /> : machineIcon(serverOfPath(current.path))}
+              {picked ? (
+                // The size, short: its vCPUs and GB beside their icons. The
+                // menu names it in full.
+                <span className="flex items-center gap-1 truncate">
+                  Cloud
+                  {pickedSize && (
+                    <>
+                      <Cpu className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
+                      {pickedSize.vcpu}
+                      <MemoryStick className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
+                      {pickedSize.memoryGb}
+                    </>
+                  )}
+                </span>
+              ) : (
+                <span className="truncate">{checkoutLabel(current, stranded ? all : checkouts, offersCloud, basename)}</span>
+              )}
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
@@ -69,19 +166,96 @@ export default function MachineSelector({
         )}
       </Tooltip>
 
-      <DropdownMenuContent align="start" className="w-auto max-w-96 min-w-40">
-        <DropdownMenuRadioGroup value={current.path} onValueChange={onSelect}>
+      <DropdownMenuContent align="start" className="w-auto max-w-96 min-w-60">
+        <DropdownMenuRadioGroup value={picked ? CLOUD : current.path} onValueChange={choose}>
+          {sole && (!hasPlan(sole) || !sizes.length) && (
+            <DropdownMenuRadioItem value={CLOUD} disabled={!hasPlan(sole)} className="gap-2 text-ui">
+              <CloudIcon className="size-3.5 text-foreground" />
+              <span className="flex-1">Cloud</span>
+              <span className="shrink-0 pl-3 text-xs text-muted-foreground">
+                {hasPlan(sole) ? [sole.slug, left !== null && `${left} h`].filter(Boolean).join(" · ") : `No plan on ${sole.slug}`}
+              </span>
+            </DropdownMenuRadioItem>
+          )}
+          {/* One row: hover opens the sizes, click picks Cloud at the last size,
+              as the model row opens its efforts. A size picked becomes the
+              next task's default. */}
+          {sole && hasPlan(sole) && sizes.length > 0 && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger
+                className="cursor-pointer gap-2 text-ui"
+                trailingIcon={picked ? <Check className="ml-auto size-3.5" /> : undefined}
+                onClick={() => {
+                  choose(CLOUD);
+                  setMenuOpen(false);
+                }}
+              >
+                <CloudIcon className="size-3.5 text-foreground" />
+                <span className="flex-1">Cloud</span>
+                <span className="shrink-0 pl-3 text-xs text-muted-foreground">
+                  {[sole.slug, left !== null && `${left} h`].filter(Boolean).join(" · ")}
+                </span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="min-w-52">
+                {sizes.map((z) => (
+                  <DropdownMenuItem
+                    key={z.id}
+                    disabled={!z.allowed}
+                    className="gap-3 text-ui"
+                    onSelect={() => {
+                      setCloudSize(z.id);
+                      choose(CLOUD);
+                      setMenuOpen(false);
+                    }}
+                  >
+                    <span className="flex-1">{z.name}</span>
+                    <Check className={`size-3.5 ${picked && z.id === size ? "" : "invisible"}`} />
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
+          {/* A repo two orgs claim: the org first, then Cloud at the last size. */}
+          {claimants.length > 1 && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="gap-2 text-ui">
+                <CloudIcon className="size-3.5 text-foreground" />
+                <span className="flex-1">Cloud</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-66">
+                <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">Organization</DropdownMenuLabel>
+                {claimants.map((o) => (
+                  <DropdownMenuItem
+                    key={o.id}
+                    disabled={!hasPlan(o)}
+                    onSelect={() => {
+                      chooseCloudOrg(o.id);
+                      setMenuOpen(false);
+                    }}
+                    className="gap-2 text-ui"
+                  >
+                    <OrgBadge org={o} />
+                    <span className="min-w-0 flex-1 truncate">{o.slug}</span>
+                    <span className="shrink-0 pl-3 text-xs text-muted-foreground">{planLine(o)}</span>
+                    {picked && org?.id === o.id && <Check className="size-3.5" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
           {checkouts.map((checkout) => {
-            const reachable = serverConnected(serverOfPath(checkout.path));
+            const server = serverOfPath(checkout.path);
+            const reachable = serverConnected(server);
             return (
               <DropdownMenuRadioItem
                 key={checkout.path}
                 value={checkout.path}
                 title={displayPath(checkout.path)}
                 disabled={!reachable}
-                className="text-ui"
+                className="gap-2 text-ui"
               >
-                <span className="truncate">{checkoutLabel(checkout, checkouts, (path) => path)}</span>
+                <span className="text-muted-foreground">{machineIcon(server)}</span>
+                <span className="truncate">{checkoutLabel(checkout, checkouts, offersCloud, (path) => path)}</span>
                 {!reachable && <span className="ml-auto shrink-0 pl-3 opacity-70">disconnected</span>}
               </DropdownMenuRadioItem>
             );
@@ -93,11 +267,17 @@ export default function MachineSelector({
 }
 
 /// A checkout among its project's others: its machine, its folder where that
-/// machine holds two, and the folder alone where every one is on This Mac.
-function checkoutLabel(checkout: Project, checkouts: Project[], folder: (path: string) => string): string {
+/// machine holds two, and the folder alone where every one is on This Mac —
+/// unless Cloud sits beside them, which makes This Mac a choice to name.
+function checkoutLabel(
+  checkout: Project,
+  checkouts: Project[],
+  besideCloud: boolean,
+  folder: (path: string) => string,
+): string {
   const server = serverOfPath(checkout.path);
   const path = folder(displayPath(checkout.path));
-  if (soleServer(checkouts) === LOCAL) return path;
+  if (soleServer(checkouts) === LOCAL && !besideCloud) return path;
   const twoHere = checkouts.filter((p) => serverOfPath(p.path) === server).length > 1;
   return twoHere ? `${serverName(server)} · ${path}` : serverName(server);
 }

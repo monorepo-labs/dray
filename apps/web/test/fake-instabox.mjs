@@ -31,7 +31,12 @@ const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
 /// Starts the fake. `key` is the API key it accepts; `freePlan` refuses any
 /// idle pause but the default, as Instabox's free plan does. Every call lands
 /// in `calls`; `files` holds what exec wrote, keyed by sandbox.
-export async function fakeInstabox({ key, freePlan = false, templates = ["agent-browser"] }) {
+export async function fakeInstabox({
+  key,
+  freePlan = false,
+  templates = ["agent-browser"],
+  allowedSpecs = [{ vcpus: 2, memMiB: 4096 }, { vcpus: 4, memMiB: 8192 }, { vcpus: 8, memMiB: 16384 }],
+}) {
   const machines = new Map();
   const snapshots = new Map();
   const operations = new Map();
@@ -125,8 +130,24 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
       if (body.templateId && !templates.includes(body.templateId)) return fail(res, 404, "not_found");
       const idle = body.autoSuspendAfterSeconds;
       if (idle !== undefined && freePlan && idle !== 1800) return fail(res, 403, "spec_not_allowed");
+      const locked = body.snapshotId && snapshots.get(body.snapshotId).sizeLocked ? snapshots.get(body.snapshotId).defaultSpec : null;
+      const named = body.vcpus !== undefined || body.memMiB !== undefined;
+      if (locked && named && (body.vcpus !== locked.vcpus || body.memMiB !== locked.memMiB)) return fail(res, 400, "spec_not_allowed");
       const m = add({ metadata: body.metadata ?? {}, autoSuspendAfterSeconds: idle ?? 1800, snapshot: body.snapshotId, template: body.templateId });
+      m.spec = named ? { vcpus: body.vcpus, memMiB: body.memMiB } : (locked ?? { vcpus: 4, memMiB: 8192 });
+      m.desiredState = body.desiredState ?? "running";
       return ok(res, 202, operation(m.id, "create"));
+    }
+
+    if (path === "/v1/orgs" && req.method === "GET") {
+      return ok(res, 200, { orgs: [{ id: "org_fake", name: "fake", tier: "pro", kind: "workspace", allowedSpecs }] });
+    }
+
+    const sd = path.match(/^\/v1\/snapshots\/(sn_[a-z2-7]+)$/);
+    if (sd && req.method === "DELETE") {
+      if (req.headers["x-confirm-delete"] !== sd[1]) return fail(res, 409, "delete_confirmation_required");
+      if (!snapshots.delete(sd[1])) return fail(res, 404, "not_found");
+      return ok(res, 200, { deleted: true });
     }
 
     if (path === "/v1/snapshots" && req.method === "GET") {
@@ -141,7 +162,8 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
       if (op.state !== "succeeded" && op.state !== "failed") {
         op.state = "succeeded";
         const m = machines.get(op.machineId);
-        if (m && op.type === "create") m.state = "running";
+        if (m && op.type === "create") m.state = m.desiredState === "stopped" ? "stopped" : "running";
+        if (m && (op.type === "start" || op.type === "resume")) m.state = "running";
       }
       return ok(res, 200, { ...op, machine: machines.has(op.machineId) ? view(machines.get(op.machineId)) : undefined });
     }
@@ -163,7 +185,7 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
       });
     }
 
-    const r = path.match(/^\/v1\/machines\/([^/]+)(?:\/(start|suspend|fork|snapshots|ports|exec|activity-leases)(?:\/([^/]+))?)?$/);
+    const r = path.match(/^\/v1\/machines\/([^/]+)(?:\/(start|stop|suspend|fork|snapshots|ports|exec|activity-leases)(?:\/([^/]+))?)?$/);
     const m = r && [...machines.values()].find((m) => m.id === r[1] || m.name === r[1]);
     if (!m || m.state === "deleted") return fail(res, 404, "not_found");
     const action = r[2];
@@ -174,6 +196,14 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
       const bad = unknown(body, PATCH_KEYS);
       if (bad) return fail(res, 400, "unknown_field", bad);
       if (body.metadata) m.metadata = { ...body.metadata };
+      if (body.persistentDiskGiB !== undefined) {
+        if (freePlan) return fail(res, 403, "spec_not_allowed", "a free machine's disk is fixed");
+        m.diskGiB = body.persistentDiskGiB;
+      }
+      if (body.vcpus !== undefined || body.memMiB !== undefined) {
+        if (m.state !== "stopped") return fail(res, 409, "machine_not_stopped");
+        m.spec = { vcpus: body.vcpus, memMiB: body.memMiB };
+      }
       return ok(res, 200, view(m));
     }
     if (!action && req.method === "DELETE") {
@@ -201,9 +231,14 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
       const bad = unknown(body, EXEC_KEYS);
       if (bad) return fail(res, 400, "unknown_field", bad);
       if (m.state !== "running") return fail(res, 409, "machine_not_running");
-      // Only the file writer this provider sends, read back as the shell would run it.
+      // The file writer this provider sends, read back as the shell would run
+      // it; anything else goes to a test's own `onExec`.
       const [, , script, , rel] = body.argv ?? [];
-      if (!script?.includes('cat > "$p.tmp"') || typeof rel !== "string") return fail(res, 400, "bad_request", "unexpected command");
+      if (!script?.includes('cat > "$p.tmp"') || typeof rel !== "string") {
+        const out = fake.onExec?.(m, body);
+        if (!out) return fail(res, 400, "bad_request", "unexpected command");
+        return ok(res, 200, { stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false, ...out });
+      }
       m.files.set(rel, body.stdin ?? "");
       return ok(res, 200, { stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false });
     }
@@ -223,6 +258,11 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
       if (m.state !== "running") return fail(res, 409, "operation_conflict");
       m.state = "suspending";
       return ok(res, 202, operation(m.id, "suspend"));
+    }
+    if (action === "stop") {
+      if (m.state !== "running") return fail(res, 409, "operation_conflict");
+      m.state = "stopping";
+      return ok(res, 202, operation(m.id, "stop"));
     }
     if (action === "start") {
       const bad = unknown(body, START_KEYS);
@@ -247,6 +287,7 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
       const bad = unknown(body, SNAPSHOT_KEYS);
       if (bad) return fail(res, 400, "unknown_field", bad);
       if (!SNAPSHOT_NAME.test(body?.name ?? "")) return fail(res, 400, "bad_request", "invalid name");
+      if (m.state === "suspended") return fail(res, 409, "operation_conflict", "machine is suspended; resume it, then save the snapshot");
       const s = {
         id: mint("sn_", 26), name: body.name, orgId: "org_fake", sourceMachineId: m.id, sourceSnapshotSeq: 1,
         template: { id: "agent-browser" }, rootSizeBytes: 0, createdAt: now(),
@@ -259,14 +300,19 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
   });
 
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return {
+  const fake = {
+    /// `(machine, body) => ({stdout, exitCode} | null)` for commands other
+    /// than a file write; null refuses the command.
+    onExec: null,
     url: `http://127.0.0.1:${server.address().port}`,
     machines,
     snapshots,
     calls,
-    /// A ready snapshot of this org, as one saved earlier.
-    addSnapshot(name) {
+    /// A ready snapshot of this org, as one saved earlier; `locked` makes it
+    /// size-locked to that spec, as every snapshot saved today is.
+    addSnapshot(name, locked) {
       const s = { id: mint("sn_", 26), name, orgId: "org_fake", status: "ready", createdAt: now() };
+      if (locked) Object.assign(s, { sizeLocked: true, defaultSpec: { ...locked, persistentDiskGiB: 20 } });
       snapshots.set(s.id, s);
       return s;
     },
@@ -275,9 +321,11 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
     dropNext: () => drops++,
     close: () => new Promise((r) => server.close(r)),
   };
+  return fake;
 }
 
-const STATES = { starting: "starting", running: "running", stopped: "suspended" };
+// `stopped` is a pause, as the plane says it; `off` is Instabox's own stopped.
+const STATES = { starting: "starting", running: "running", stopped: "suspended", suspended: "suspended", off: "stopped" };
 
 /// The contract's harness: Instabox's provider behind this fake, the saved
 /// image already there, background work run on `settle`.

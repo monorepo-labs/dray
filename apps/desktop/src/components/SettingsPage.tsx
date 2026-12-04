@@ -19,6 +19,7 @@ import {
   ChartIcon,
   ChatIcon,
   ClockIcon,
+  CloudIcon,
   DocumentIcon,
   FlaskIcon,
   GlobeIcon,
@@ -76,9 +77,10 @@ import {
 } from "@/lib/openWith";
 import AccountCard from "@/components/settings/AccountCard";
 import AccountsSettings from "@/components/settings/AccountsSettings";
+import CloudSettings from "@/components/settings/CloudSettings";
 import AppShell from "@/components/layout/AppShell";
 import WindowControls from "@/components/layout/WindowControls";
-import { SettingsHeaderSlot } from "@/components/settings/headerAction";
+import { SettingsHeaderSlot, SettingsOwnTitle } from "@/components/settings/headerAction";
 import ServersSettings from "@/components/settings/ServersSettings";
 import SecretsSettings from "@/components/settings/SecretsSettings";
 import HandoffSettings from "@/components/settings/HandoffSettings";
@@ -252,6 +254,7 @@ export default function SettingsPage({
         ),
         servers: <ServersSettings />,
         accounts: <AccountsSettings cwd={cwd} />,
+        cloud: <CloudSettings projects={projects} />,
         secrets: <SecretsSettings />,
         transcription: (
           <TranscriptionSettings t={transcription} />
@@ -1482,6 +1485,7 @@ const TAB_LOOKS: Record<SettingsTab, { label: string; Icon: typeof PaletteIcon }
   spaces: { label: "Spaces", Icon: SpacesIcon },
   servers: { label: "Servers", Icon: ServersIcon },
   accounts: { label: "Agents", Icon: AgentsIcon },
+  cloud: { label: "Cloud", Icon: CloudIcon },
   secrets: { label: "Vault", Icon: VaultIcon },
   transcription: { label: "Transcription", Icon: MicrophoneIcon },
   integrations: { label: "Integrations", Icon: IntegrationsIcon },
@@ -1527,6 +1531,7 @@ function SettingsTabs({
   // State rather than a ref, since a portal needs the node during render and a
   // ref holds nothing on the first one.
   const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const [ownTitle, setOwnTitle] = useState(false);
 
   const index = SETTINGS_TABS.findIndex((t) => t.id === tab);
   const { refs, onKeyDown } = useRovingGroup(SETTINGS_TABS.length, index, (next) =>
@@ -1633,7 +1638,7 @@ function SettingsTabs({
               the title. */}
           {/* No line under the title: what a tab is for is said in its notes,
               under its cards. */}
-          <div className="flex h-8 items-center gap-2">
+          <div className={cn("flex h-8 items-center gap-2", ownTitle && "hidden")}>
             <h1 className="text-lg font-medium tracking-[-0.01em]">{SETTINGS_TABS[index].label}</h1>
             <div ref={setSlot} className="contents" />
           </div>
@@ -1643,7 +1648,9 @@ function SettingsTabs({
             aria-labelledby={`${id}-${tab}`}
             className="flex flex-col gap-4 [&>*]:shrink-0"
           >
-            <SettingsHeaderSlot.Provider value={slot}>{children(setTab)[tab]}</SettingsHeaderSlot.Provider>
+            <SettingsHeaderSlot.Provider value={slot}>
+              <SettingsOwnTitle.Provider value={setOwnTitle}>{children(setTab)[tab]}</SettingsOwnTitle.Provider>
+            </SettingsHeaderSlot.Provider>
           </div>
         </div>
       </div>

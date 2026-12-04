@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useEffect, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 /// The node a tab hangs a control on when that control belongs beside the
@@ -17,4 +17,17 @@ export const SettingsHeaderSlot = createContext<HTMLElement | null>(null);
 export default function SettingsHeaderAction({ children }: { children: ReactNode }) {
   const slot = useContext(SettingsHeaderSlot);
   return slot ? createPortal(children, slot) : null;
+}
+
+/// Set by a tab that draws its own heading in place of the page's: Cloud's
+/// project pages lead with a way back and the project's name.
+export const SettingsOwnTitle = createContext<(own: boolean) => void>(() => {});
+
+/// Hides the page's own title while `own` holds and this stays mounted.
+export function useOwnSettingsTitle(own: boolean) {
+  const set = useContext(SettingsOwnTitle);
+  useEffect(() => {
+    set(own);
+    return () => set(false);
+  }, [own, set]);
 }

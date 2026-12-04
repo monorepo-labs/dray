@@ -1,0 +1,18 @@
+# Migrations
+
+`pnpm db:migrate` adds tables and columns from `src/lib/schema.ts` but never renames, drops, backfills, changes a foreign key or makes a partial index. These files record what it runs and hold the hand SQL it can't. Apply with `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f <file>`.
+
+## Dray Cloud (#1810, #1814, #1819, #1820), in this order
+
+On a database at `main`'s schema before Cloud (production), run each file, then `pnpm db:migrate`, which then finds nothing left to do:
+
+1. `2026-12-03-cloud-base.sql`: Cloud account tables, env audit, `machine_run`, `server.os`/`taskCount`. Its two hand steps at the end do nothing on a fresh database.
+2. `2026-12-03-agent-login.sql`: `agent_login`.
+3. `2026-12-03-cloud-billing.sql`: Dodo columns and `billing_event`.
+4. `2026-12-03-cloud-billing-review.sql`: `cloud_period`, money FKs to restrict, `cloud_credit.kind`/`note` in place of `reason`, no `cloud_plan.centsPerHour`. One transaction.
+5. `2026-12-03-cloud-base-build.sql`: `providerMachineId`, `snapshot`, one build in flight per project.
+6. `2026-12-03-cloud-machines.sql`: `cloud_machine`, `machine_run`'s FKs and open-run index, drops `cloud_usage_day`. One transaction.
+7. `2026-12-04-cloud-machine-kind.sql`: `cloud_machine.kind`, `task` or `bot`, defaulting to `task`.
+8. `2026-12-04-cloud-machine-wake-at.sql`: `cloud_machine."wakeAt"`, when a paused bot's routine wakes its machine.
+
+`2026-12-03-sandbox-connection.sql` came before all of these and is already applied where `main` is.

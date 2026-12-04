@@ -1,4 +1,4 @@
-import { type File, type Machine, type Plan, type Provider, ProviderError, type State } from "./provider.ts";
+import { type CreateOptions, type File, type Machine, type Plan, type Provider, ProviderError, type State } from "./provider.ts";
 
 /// Dray Cloud on boat: one sandbox per machine, each labelled `dray=cloud` and
 /// listed by label, so nothing here keeps state. Calls checked against
@@ -147,13 +147,15 @@ export function boatProvider({ apiKey, apiUrl, org, plan, background }: BoatConf
       return s ? machine(s) : null;
     },
 
-    async create(files: File[], tag?: string) {
-      if (!plan.image) throw new ProviderError(500, "no_image", "No machine image is set for this boat account.");
+    /// Boat names no sizes here, so `spec` is not read.
+    async create(files: File[], tag?: string, options: CreateOptions = {}) {
+      const image = options.image ?? plan.image;
+      if (!image) throw new ProviderError(500, "no_image", "No machine image is set for this boat account.");
       const res = await boat<{ sandbox: Sandbox; hostedPorts?: { url?: string }[] }>(
         "POST",
         "/sandboxes",
         {
-          from: plan.image,
+          from: image,
           noEnv: true,
           labels: tag ? { ...LABEL, [TAG_LABEL]: tag } : LABEL,
           ttlSeconds: plan.idleSeconds,

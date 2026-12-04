@@ -652,11 +652,12 @@ fn this_machine_only(request: &Request) -> bool {
             | Request::SecretPath(_)
             | Request::ListSecrets
             | Request::GithubToken
+            | Request::GithubRepoToken(_)
     )
 }
 
 #[cfg(any(feature = "serve", feature = "desktop"))]
-async fn on_machine(machine: &str, request: Request, app: &Sink) -> Result<Response> {
+async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<Response> {
     if this_machine_only(&request) {
         bail!("`dray machine` and `dray server` act on this machine alone — drop --machine");
     }
@@ -688,9 +689,24 @@ async fn on_machine(machine: &str, request: Request, app: &Sink) -> Result<Respo
         other => other,
     };
     let creates = matches!(request, Request::CreateSession(_));
+    // Taken off the create: the size is the machine's, and the machine's own
+    // server would refuse a create naming one.
+    let size = match &mut request {
+        Request::CreateSession(create) => create.size.take(),
+        _ => None,
+    };
+    if size.is_some() && machine != elsewhere::CLOUD {
+        bail!("--size names a Cloud machine's size — pass --machine cloud with it");
+    }
     let starts = creates || matches!(request, Request::StartDraft(_));
-    if machine == elsewhere::CLOUD && !creates {
-        bail!("only `dray session new` takes --machine cloud — a cloud task's own machine is named on its row");
+    // A bot made on Cloud gets a machine of its own, which it keeps: the
+    // name is its machine's too.
+    let bot_named = match &request {
+        Request::CreateBot(bot) => Some(bot.name.clone()),
+        _ => None,
+    };
+    if machine == elsewhere::CLOUD && !creates && bot_named.is_none() {
+        bail!("only `dray session new` and `dray bot new` take --machine cloud — a cloud task's own machine is named on its row");
     }
     let asks_bot = match &request {
         Request::SendToBot(send) if send.ask => Some(send.bot.clone()),
@@ -702,9 +718,10 @@ async fn on_machine(machine: &str, request: Request, app: &Sink) -> Result<Respo
     if asks_bot.is_some() && forward.sender.is_some() {
         forward.ask = Some(crate::remote_asks::mint());
     }
-    let placed = match machine == elsewhere::CLOUD {
-        true => Some(elsewhere::start_cloud(forward.origin.as_deref()).await?),
-        false => None,
+    let placed = match (machine == elsewhere::CLOUD, &bot_named) {
+        (true, Some(name)) => Some(elsewhere::start_cloud_bot(name).await?),
+        (true, None) => Some(elsewhere::start_cloud(forward.origin.as_deref(), size.as_deref()).await?),
+        (false, _) => None,
     };
     let machine = placed.as_deref().unwrap_or(machine);
     let response = elsewhere::forward(machine, &forward).await;
@@ -713,6 +730,7 @@ async fn on_machine(machine: &str, request: Request, app: &Sink) -> Result<Respo
     if let Some(id) = &placed {
         let unused = match &response {
             Ok(Response::Created { .. }) => false,
+            Ok(Response::Bot { .. }) if bot_named.is_some() => false,
             Ok(_) => true,
             Err(_) => elsewhere::holds_nothing(id).await,
         };
@@ -913,12 +931,12 @@ pub(crate) mod elsewhere {
     /// Starts a cloud machine and clones the project there, answering the
     /// machine's id. The app starts it, since it holds Dray Cloud's key and
     /// connections and writes the machine into `servers.json` once connected.
-    pub async fn start_cloud(origin: Option<&str>) -> Result<String> {
+    pub async fn start_cloud(origin: Option<&str>, size: Option<&str>) -> Result<String> {
         let slug = origin
             .and_then(|o| o.strip_prefix("github.com/"))
             .filter(|slug| slug.split('/').count() == 2)
             .ok_or_else(|| anyhow!("Cloud runs projects with a GitHub remote — pass --project <repo path> for one"))?;
-        let id = match crate::serve::host_call("start_cloud_machine", json!({ "repo": slug })).await {
+        let id = match crate::serve::host_call("start_cloud_machine", json!({ "repo": slug, "size": size })).await {
             Some(Ok(id)) => id.as_str().unwrap_or_default().to_string(),
             Some(Err(e)) => bail!("couldn't start a cloud machine: {}", e.as_str().unwrap_or(&e.to_string())),
             None => bail!("Dray Cloud starts machines through the Dray app — open it and try again"),
@@ -932,6 +950,16 @@ pub(crate) mod elsewhere {
             bail!("couldn't clone {slug} onto its cloud machine: {e}");
         }
         Ok(id)
+    }
+
+    /// A machine of its own for a bot named `name`, made on Cloud by the app
+    /// as a task's is, at the size Settings keeps for bots.
+    pub async fn start_cloud_bot(name: &str) -> Result<String> {
+        match crate::serve::host_call("start_cloud_machine", json!({ "kind": "bot", "task": name })).await {
+            Some(Ok(id)) => Ok(id.as_str().unwrap_or_default().to_string()),
+            Some(Err(e)) => bail!("couldn't start a cloud machine: {}", e.as_str().unwrap_or(&e.to_string())),
+            None => bail!("Dray Cloud starts machines through the Dray app — open it and try again"),
+        }
     }
 
     /// Whether machine `id` answers with no sessions at all. One that does not
@@ -1283,7 +1311,10 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
         Request::RequestSecret(ask) => crate::secrets::request(ask, app).await,
         Request::SecretPath(secret) => crate::secrets::path_of(&secret.name).await,
         Request::ListSecrets => crate::secrets::list().await,
-        Request::GithubToken => crate::cloud_machine::github_token()
+        Request::GithubToken => crate::cloud_machine::github_token(None)
+            .await
+            .map(|(token, expires_at)| Response::GithubToken { token, expires_at }),
+        Request::GithubRepoToken(ask) => crate::cloud_machine::github_token(Some(ask.repo))
             .await
             .map(|(token, expires_at)| Response::GithubToken { token, expires_at }),
         Request::CancelSecret(cancel) => crate::secrets::cancel(cancel, app).await,
@@ -1540,15 +1571,21 @@ pub async fn answer_host(cmd: &str, args: serde_json::Value) -> Result<serde_jso
         "island_links" => serde_json::to_value(crate::servers::island_links()).map_err(|e| e.to_string()),
         // `dray session new --machine cloud`, which the server cannot start
         // itself: the cloud connections and their `servers.json` rows are the app's.
-        // Refused while off, since a machine started then is never listed and
-        // its start would only time out.
-        "start_cloud_machine" => match crate::servers::cloud_info().await.on {
-            true => {
-                let repo = args["repo"].as_str().map(str::to_string);
-                crate::servers::start_cloud_machine(repo).await.map(serde_json::Value::from)
+        "start_cloud_machine" => {
+            let kind = args["kind"].as_str().map(str::to_string);
+            let task = args["task"].as_str().map(str::to_string);
+            let repo = args["repo"].as_str().map(str::to_string);
+            if repo.is_none() && kind.as_deref() != Some("bot") {
+                return Err("start_cloud_machine wants a repo".into());
             }
-            false => Err("Dray Cloud is off. Turn it on in Settings, Servers.".into()),
-        },
+            let org = args["org"].as_str().map(str::to_string);
+            // A start naming no size, a bot's say, gets the one Settings › Cloud keeps for them.
+            let size = match args["size"].as_str() {
+                Some(size) => Some(size.to_string()),
+                None => crate::servers::cloud_bot_size().await,
+            };
+            crate::servers::start_cloud_machine(repo, org, size, kind, task).await.map(serde_json::Value::from)
+        }
         "drop_cloud_machine" => {
             let id = args["id"].as_str().ok_or("drop_cloud_machine wants an id")?.to_string();
             crate::servers::drop_cloud_machine(id).await.map(|()| serde_json::Value::Null)
@@ -2522,6 +2559,9 @@ async fn apply_issue(link: &LinkIssues, input: &IssueInput) -> Result<Vec<IssueR
 async fn create_session(create: CreateSession, caller: Option<&Caller>, app: &Sink) -> Result<Response> {
     if create.prompt.trim().is_empty() {
         bail!("a session needs a prompt");
+    }
+    if create.size.is_some() {
+        bail!("--size names a Cloud machine's size — pass --machine cloud with it");
     }
 
     let calling = calling(create.parent_session_id.as_deref(), caller).await?;

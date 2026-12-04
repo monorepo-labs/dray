@@ -35,6 +35,10 @@ export const drayTables = {
         // a default so the migration starts every existing server's 90 days
         // at deploy rather than lapsing old ones at once.
         lastUsedAt: { type: "date", required: true, defaultValue: () => new Date() },
+        // What the server says of itself on check-in: its OS (`macos`,
+        // `linux`, `windows`) and its tasks not settled.
+        os: { type: "string", required: false },
+        taskCount: { type: "number", required: false },
       },
     },
     // A device-code link in flight: made by a server asking to be linked,
@@ -154,6 +158,370 @@ export const drayTables = {
         updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
       indexes: [{ fields: ["userId", "provider"], unique: true }],
+    },
+    // An agent login a user's Cloud machines work as (#1810): for Claude, the
+    // long-lived token `claude setup-token` prints. `secret` is sealed by
+    // `cloud/vault.ts`, bound to the user and agent, and leaves the server
+    // only for one of that user's machines, which holds it in memory.
+    agentLogin: {
+      modelName: "agent_login",
+      fields: {
+        userId: {
+          type: "string",
+          required: true,
+          references: { model: "user", field: "id", onDelete: "cascade" },
+        },
+        // `claude` for now.
+        agent: { type: "string", required: true },
+        secret: { type: "string", required: true },
+        // The token's last four characters, so the reader can tell logins apart.
+        hint: { type: "string", required: false },
+        expiresAt: { type: "date", required: false },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+        updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+      indexes: [{ fields: ["userId", "agent"], unique: true }],
+    },
+    // Dray Cloud (#1810). An org's plan, kept in step with Dodo by
+    // `billing/webhook.ts`. A Free org that has paid for anything has a row
+    // too, holding its Dodo customer. Money records restrict an org's delete
+    // (#1814): the hook in `auth.ts` refuses it with a sentence first.
+    // Cloud is open on a paid plan or a credit balance, never on a row existing.
+    cloudPlan: {
+      modelName: "cloud_plan",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          unique: true,
+          references: { model: "organization", field: "id", onDelete: "restrict" },
+        },
+        plan: { type: "string", required: true },
+        priceCents: { type: "number", required: true },
+        // Cloud spend the plan includes each period. Rates are per machine
+        // size, kept on each `machine_run` as it starts.
+        includedCents: { type: "number", required: true },
+        periodStart: { type: "date", required: true },
+        periodEnd: { type: "date", required: true },
+        // `active`, `past_due` or `canceled`.
+        status: { type: "string", required: true },
+        // Dodo's customer and subscription, once the org has paid for anything.
+        // A Free org has a customer and no subscription.
+        dodoCustomerId: { type: "string", required: false, unique: true },
+        dodoSubscriptionId: { type: "string", required: false, unique: true },
+        // Ends at `periodEnd` rather than renewing. Null reads as false: a
+        // table created fresh gets no default, and older inserts name no value.
+        cancelAtPeriodEnd: { type: "boolean", required: false, defaultValue: false },
+        // A downgrade waiting for `periodEnd`.
+        nextPlan: { type: "string", required: false },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+        updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+    },
+    // One billing period of an org, open until it ends: what it included and,
+    // once closed, what it used. A renewal moves `cloud_plan`'s period on, so
+    // this is where a past period's overage is worked out, and closing it is
+    // what writes the period's one `usage` debit.
+    cloudPeriod: {
+      modelName: "cloud_period",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          references: { model: "organization", field: "id", onDelete: "restrict" },
+        },
+        periodStart: { type: "date", required: true },
+        periodEnd: { type: "date", required: true },
+        plan: { type: "string", required: true },
+        includedCents: { type: "number", required: true },
+        usedCents: { type: "number", required: false },
+        closedAt: { type: "date", required: false },
+      },
+      indexes: [{ fields: ["organizationId", "periodStart"], unique: true }],
+    },
+    // An org's credits as a ledger: the balance is the sum, and every change
+    // keeps its kind.
+    cloudCredit: {
+      modelName: "cloud_credit",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "restrict" },
+        },
+        // Positive for a top-up, negative for spend past the plan.
+        amountCents: { type: "number", required: true },
+        // `topup`, `trial`, `usage`, `refund`, `grant` or `adjustment`,
+        // checked by the database. A trial is one per org and one per user,
+        // by partial unique indexes the migration adds.
+        kind: { type: "string", required: true },
+        note: { type: "string", required: false },
+        // The Dodo payment, refund or dispute behind it, so a webhook
+        // delivered twice credits once.
+        paymentId: { type: "string", required: false, unique: true },
+        // A refund's or dispute's top-up, by its payment, so refunds of one
+        // payment never take back more than it bought.
+        refundOf: { type: "string", required: false, index: true },
+        // Who took a trial.
+        userId: {
+          type: "string",
+          required: false,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        // The period a `usage` debit closes, one debit each.
+        periodId: {
+          type: "string",
+          required: false,
+          references: { model: "cloud_period", field: "id", onDelete: "restrict" },
+        },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+    },
+    // Every Dodo webhook applied, by its `webhook-id`, written in the same
+    // transaction as what it changed: a redelivery finds its row and stops.
+    billingEvent: {
+      modelName: "billing_event",
+      fields: {
+        type: { type: "string", required: true },
+        // The org and the Dodo object (subscription, payment, refund or
+        // dispute) it was about, to audit by.
+        organizationId: {
+          type: "string",
+          required: false,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "set null" },
+        },
+        objectId: { type: "string", required: false, index: true },
+        receivedAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+    },
+    // The Dray GitHub App's install on a GitHub owner: one per owner, however
+    // many orgs hold that owner, so an org never keeps a copy of its own.
+    githubInstallation: {
+      modelName: "github_installation",
+      fields: {
+        // GitHub's numeric id for the user or org, which outlives a rename.
+        githubAccountId: { type: "number", bigint: true, required: true, unique: true },
+        login: { type: "string", required: true },
+        installationId: { type: "number", bigint: true, required: true, unique: true },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+        updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+    },
+    // The GitHub owners an org holds: a repo under one runs its Cloud tasks
+    // there. One owner in two of a user's orgs is asked about. Written only by
+    // `cloud/github-owners.ts`, which proves per org that the user linking
+    // it owns that GitHub account or administers that GitHub org.
+    orgGithubAccount: {
+      modelName: "org_github_account",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "cascade" },
+        },
+        githubAccountId: { type: "number", bigint: true, required: true, index: true },
+        login: { type: "string", required: true },
+        // Who proved ownership for this org, and when.
+        verifiedBy: {
+          type: "string",
+          required: false,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        verifiedAt: { type: "date", required: true, defaultValue: () => new Date() },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+      indexes: [{ fields: ["organizationId", "githubAccountId"], unique: true }],
+    },
+    // A repo's base on Cloud: what its machines start from. `env` is sealed
+    // by `cloud/vault.ts`, bound to the org and the repo; `envNames` lets a
+    // list count and name the variables without opening it.
+    cloudProject: {
+      modelName: "cloud_project",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "cascade" },
+        },
+        repoId: { type: "number", bigint: true, required: false },
+        slug: { type: "string", required: true },
+        branch: { type: "string", required: true },
+        // `not_set_up`, `building`, `ready` or `failed`.
+        status: { type: "string", required: true },
+        runtime: { type: "string", required: true },
+        install: { type: "string", required: true },
+        workspace: { type: "string", required: false },
+        // [{ name, path, enabled, build, test }]
+        apps: { type: "json", required: true },
+        env: { type: "string", required: false },
+        envNames: { type: "json", required: true },
+        // The provider's image once a base is built.
+        snapshot: { type: "string", required: false },
+        builtAt: { type: "date", required: false },
+        createdBy: {
+          type: "string",
+          required: false,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+        updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+      indexes: [{ fields: ["organizationId", "slug"], unique: true }],
+    },
+    // One Cloud task's machine. Its id outlives the provider's machine: a task
+    // idle a day is archived to R2, its machine deleted, and restored on a new
+    // one at the next message. Serve token and heartbeat secret derive from it.
+    cloudMachine: {
+      modelName: "cloud_machine",
+      fields: {
+        // The repo's org, which pays. Restrict: the row is the only record of
+        // a provider machine and its R2 archive, so it goes only after them.
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "restrict" },
+        },
+        // Who started it: they and the org's owners and admins act on it.
+        userId: {
+          type: "string",
+          required: false,
+          index: true,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        // `task`, one task's machine, or `bot`, a bot's own, which only ever
+        // pauses and is never snapshotted or deleted for idleness.
+        kind: { type: "string", required: true, defaultValue: "task" },
+        // `owner/name`; empty for a bot's machine, which no one repo owns.
+        slug: { type: "string", required: true },
+        // A `MACHINES` id in `lib/plans.ts`.
+        size: { type: "string", required: true },
+        // `awake`, `paused`, `archived` or `deleted`.
+        state: { type: "string", required: true },
+        // The provider's machine; null while archived or deleted.
+        providerId: { type: "string", required: false, unique: true },
+        // What a task keeps once its machine goes after a day idle:
+        // `{snapshot, ready}`, the provider's snapshot of its disk by name; or,
+        // from before snapshots, the session ids archived in R2 at
+        // `cloud-archives/<id>/<session>.tar.gz`. Null keeps the machine.
+        archived: { type: "json", required: false },
+        // Since when its idle report says idle: starts the pause and delete clocks.
+        idleSince: { type: "date", required: false },
+        // A bot's next routine, off its heartbeat: a paused bot's machine is
+        // woken for it, since a paused one runs nothing. Null for a task.
+        wakeAt: { type: "date", required: false },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+        updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+    },
+    // One Cloud machine run, start to end: the one record usage and billing
+    // read. An open run counts to `lastSeenAt`, never to now, so a machine
+    // that went quiet stops costing. One open run per machine (hand SQL).
+    // `perHourCents` is the size's rate when it started (`lib/plans.ts`), so
+    // a later price change never rewrites what a run cost.
+    machineRun: {
+      modelName: "machine_run",
+      fields: {
+        // Restrict: what an org was billed outlives anything deleted.
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "restrict" },
+        },
+        // Who started it.
+        userId: {
+          type: "string",
+          required: false,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        // The `cloud_machine` it woke, so one task's runs stay together
+        // across a restore onto a new provider machine.
+        machineId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "cloud_machine", field: "id", onDelete: "restrict" },
+        },
+        // A `MACHINES` id in `lib/plans.ts`.
+        size: { type: "string", required: true },
+        // The task it ran, by its title.
+        task: { type: "string", required: false },
+        startedAt: { type: "date", required: true, defaultValue: () => new Date() },
+        // Null while it runs.
+        endedAt: { type: "date", required: false },
+        // The machine's last heartbeat, or its start: where an open run is
+        // counted to, and where a reaper closes one that went quiet.
+        lastSeenAt: { type: "date", required: false },
+        perHourCents: { type: "number", required: true },
+      },
+      indexes: [{ fields: ["organizationId", "startedAt"] }],
+    },
+    // Every reveal, save and remove of a project's env vars: who, when, which
+    // project and which names, never a value (Yogesh, review finding 12: any
+    // member may edit, so it is logged). Outlives the project and the user,
+    // whose email at the time is kept beside the id.
+    cloudEnvAudit: {
+      modelName: "cloud_env_audit",
+      fields: {
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "cascade" },
+        },
+        projectId: {
+          type: "string",
+          required: false,
+          references: { model: "cloud_project", field: "id", onDelete: "set null" },
+        },
+        slug: { type: "string", required: true },
+        userId: {
+          type: "string",
+          required: false,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        actor: { type: "string", required: true },
+        // `reveal`, `set` or `remove`.
+        action: { type: "string", required: true },
+        names: { type: "json", required: true },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+    },
+    // One build of a project's base.
+    cloudBaseBuild: {
+      modelName: "cloud_base_build",
+      fields: {
+        projectId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "cloud_project", field: "id", onDelete: "cascade" },
+        },
+        // `building`, `ready`, `failed` or `canceled`.
+        status: { type: "string", required: true },
+        // [{ name, detail, state, ms }]
+        steps: { type: "json", required: true },
+        // The newest lines of output, env values masked.
+        log: { type: "json", required: true },
+        // The provider's id for the machine the build ran on, never a
+        // cloud_machine id: a build machine is no task's.
+        providerMachineId: { type: "string", required: false },
+        // The provider's image this build saved, so an old base can be found
+        // and cleaned up once a newer one replaces it on the project.
+        snapshot: { type: "string", required: false },
+        startedBy: {
+          type: "string",
+          required: false,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        startedAt: { type: "date", required: true, defaultValue: () => new Date() },
+        endedAt: { type: "date", required: false },
+      },
     },
   },
 } satisfies BetterAuthPlugin;

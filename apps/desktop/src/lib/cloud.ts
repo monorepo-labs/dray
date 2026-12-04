@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 
+import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { channel } from "@/lib/channel";
+import { projectKey } from "@/lib/projectGroups";
 import { cloudServer, subscribeServers } from "@/lib/servers";
 import { invoke, listen, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import type { CloudInfo, Project } from "@/types/events";
@@ -8,7 +10,7 @@ import type { CloudInfo, Project } from "@/types/events";
 /// Dray Cloud (#857): hosted machines, each a server marked `cloud`, one per
 /// task. A new task on Cloud starts its own and clones its repo there.
 
-let info: CloudInfo = { on: false, keyed: false, error: null };
+let info: CloudInfo = { on: false, error: null };
 let started = false;
 const changed = channel<void>();
 
@@ -46,8 +48,8 @@ export function useCloud(): CloudInfo {
   return useSyncExternalStore(subscribe, () => info);
 }
 
-/// On and keyed: the only state in which Cloud is offered as a place to run.
-export const cloudReady = (cloud: CloudInfo = info): boolean => cloud.on && cloud.keyed;
+/// Signed in: the only state in which Cloud is offered as a place to run.
+export const cloudReady = (cloud: CloudInfo = info): boolean => cloud.on;
 
 export { cloudServer as isCloud } from "@/lib/servers";
 
@@ -57,13 +59,92 @@ export function githubSlug(remote: string | null | undefined): string | null {
   return remote?.match(/^github\.com\/([^/]+\/[^/]+)$/)?.[1] ?? null;
 }
 
-/// Whether a new task in `path` goes to a fresh cloud machine. The composer no
-/// longer offers Cloud, so this holds only where `path` is itself a checkout on
+/// Which projects send new tasks to Cloud, by project key: the composer's
+/// machine picker, kept apart from the checkout pick since Cloud is no one
+/// checkout until a task is placed.
+const PICKS = "dray.cloudPicks";
+let picks: string[] = readLocalStorage<string[]>(PICKS, []);
+
+export function cloudPicked(key: string): boolean {
+  return picks.includes(key);
+}
+
+/// Its own hook: a pick changes nothing `useCloud` returns.
+export function useCloudPicks(): string[] {
+  return useSyncExternalStore(subscribe, () => picks);
+}
+
+export function setCloudPick(key: string, on: boolean) {
+  if (cloudPicked(key) === on) return;
+  picks = on ? [...picks, key] : picks.filter((k) => k !== key);
+  writeLocalStorage(PICKS, picks);
+  changed.emit();
+}
+
+/// Whether the reader's account may run `slug` on Cloud: one org claims it and
+/// that org is on a plan. Set by `cloudAccount.ts`, which reads the account;
+/// a hook rather than an import, since that module imports this one.
+let accountAllows: (slug: string) => boolean = () => false;
+/// The org that pays for `slug`'s machines, where the account names one.
+let accountOrg: (slug: string) => string | null = () => null;
+/// The size ids that org may start, or null before the account is read.
+let accountSizes: (slug: string) => string[] | null = () => null;
+
+export function setCloudAllowed(
+  allows: (slug: string) => boolean,
+  org: (slug: string) => string | null = () => null,
+  sizes: (slug: string) => string[] | null = () => null,
+) {
+  accountAllows = allows;
+  accountOrg = org;
+  accountSizes = sizes;
+  changed.emit();
+}
+
+/// A machine size's id, read off its spec (`4cpu-8gb`) as the site's
+/// `lib/plans.ts` mints them.
+export type CloudSize = string;
+export const DEFAULT_SIZE: CloudSize = "4cpu-8gb";
+
+/// New bot's Cloud pick: no server yet, since the bot's machine is made on Create.
+export const CLOUD_BOT = "cloud:";
+const SIZE_ID = /^\d+cpu-\d+gb$/;
+
+/// The size the last new task was given on Cloud, which the next one starts on.
+const SIZE = "dray.cloudSize";
+const saved = readLocalStorage<CloudSize>(SIZE, DEFAULT_SIZE);
+// A pick from before sizes were named by spec reads as the default.
+let size: CloudSize = SIZE_ID.test(saved) ? saved : DEFAULT_SIZE;
+
+export function useCloudSize(): CloudSize {
+  return useSyncExternalStore(subscribe, () => size);
+}
+
+export function setCloudSize(next: CloudSize) {
+  if (size === next) return;
+  size = next;
+  writeLocalStorage(SIZE, size);
+  changed.emit();
+}
+
+/// The size a task in `slug` starts on: the last pick where its org may start
+/// it, else the default.
+export function cloudSizeFor(slug: string, picked: CloudSize = size): CloudSize {
+  const allowed = accountSizes(slug);
+  return !allowed || allowed.includes(picked) ? picked : DEFAULT_SIZE;
+}
+
+export const cloudAllowed = (slug: string) => accountAllows(slug);
+
+/// Whether a new task in `path` goes to a fresh cloud machine: Cloud picked
+/// for its project and open to the repo's org, or `path` itself a checkout on
 /// one, which reusing would hand one task's machine to another.
 export function onCloud(projects: Project[], path: string | null): boolean {
   const project = path ? projects.find((p) => p.path === path) : undefined;
-  if (!project || !cloudReady() || !githubSlug(project.remote)) return false;
-  return cloudServer(serverOfPath(project.path));
+  const slug = githubSlug(project?.remote);
+  if (!project || !slug) return false;
+  if (cloudPicked(projectKey(project)) && accountAllows(slug)) return true;
+  return cloudReady() && cloudServer(serverOfPath(project.path));
 }
 
 export type PlaceStep = "starting" | "cloning";
@@ -121,7 +202,7 @@ export async function placeTask(
 }
 
 export const cloudIo: PlaceIo = {
-  start: (slug) => invoke<string>("start_cloud_machine", { repo: slug }, LOCAL),
+  start: (slug) => invoke<string>("start_cloud_machine", { repo: slug, org: accountOrg(slug), size: cloudSizeFor(slug) }, LOCAL),
   clone: (server, slug) => invoke<Project[]>("clone_github_repo", { slug }, server),
   drop: (server) => invoke<void>("drop_cloud_machine", { id: server }, LOCAL),
 };

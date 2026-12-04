@@ -147,6 +147,25 @@ async fn save(list: &[Routine]) -> Result<()> {
     store::write_atomic(&path().await?, serde_json::to_string_pretty(list)?).await
 }
 
+/// When this machine's next routine is due, for a Cloud machine's heartbeat:
+/// a paused bot's machine is woken for it, since a paused one runs nothing.
+pub async fn next_due() -> Option<DateTime<Utc>> {
+    next_due_of(&load().await.ok()?, Utc::now())
+}
+
+/// A routine owed a retry is due now; a paused one never.
+fn next_due_of(list: &[Routine], now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    list.iter()
+        .filter(|r| !r.paused)
+        .filter_map(|r| {
+            if r.retry_due {
+                return Some(now);
+            }
+            DateTime::parse_from_rfc3339(r.next_run.as_deref()?).ok().map(|t| t.with_timezone(&Utc))
+        })
+        .min()
+}
+
 /// Reads, edits and writes the list under [`LOCK`].
 async fn edit<T>(f: impl FnOnce(&mut Vec<Routine>) -> Result<T>) -> Result<T> {
     let _guard = LOCK.lock().await;
@@ -930,6 +949,25 @@ mod tests {
 
     fn local(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Local> {
         Local.with_ymd_and_hms(y, mo, d, h, mi, 0).single().unwrap()
+    }
+
+    #[test]
+    fn the_next_due_is_the_soonest_unpaused() {
+        let routine = |next: Option<&str>, paused: bool, retry: bool| -> Routine {
+            serde_json::from_value(serde_json::json!({
+                "id": "r", "botId": "b", "name": "n", "prompt": "p", "schedule": { "everyMinutes": 5 },
+                "created": "2026-12-04T00:00:00Z", "nextRun": next, "paused": paused, "retryDue": retry,
+            }))
+            .unwrap()
+        };
+        let now = "2026-12-04T09:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let later = routine(Some("2026-12-04T09:30:00Z"), false, false);
+        let sooner = routine(Some("2026-12-04T09:05:00+00:00"), false, false);
+        let paused = routine(Some("2026-12-04T09:01:00Z"), true, false);
+        assert_eq!(next_due_of(&[later.clone(), sooner, paused.clone()], now), Some("2026-12-04T09:05:00Z".parse().unwrap()));
+        assert_eq!(next_due_of(&[later.clone(), routine(None, false, true)], now), Some(now), "a retry is due now");
+        assert_eq!(next_due_of(&[paused], now), None);
+        assert_eq!(next_due_of(&[], now), None);
     }
 
     #[test]

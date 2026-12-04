@@ -8,7 +8,9 @@ import { createServer } from "node:http";
 /// so a call that would fail on GitHub fails here too.
 ///
 /// State the test sets: `repos` (id → {name, installation, unpicked?}), `users`
-/// (id → {login, push: Set of repo ids}), `installations` (id → true).
+/// (id → {login, push: Set of repo ids}), `installations` (id → true),
+/// `owners` (login → {id, type, installation}) and `admins` (org login → Set
+/// of user ids). A token asked for with no repos covers the installation.
 
 const APP_PERMISSIONS = {
   contents: "write",
@@ -18,6 +20,7 @@ const APP_PERMISSIONS = {
   statuses: "read",
   actions: "read",
   metadata: "read",
+  members: "read",
 };
 const LEVEL = { read: 1, write: 2 };
 const TOKEN_KEYS = new Set(["repositories", "repository_ids", "permissions"]);
@@ -26,6 +29,8 @@ export async function fakeGitHub({ appId, publicKey }) {
   const repos = new Map();
   const users = new Map();
   const installations = new Map();
+  const owners = new Map();
+  const admins = new Map();
   const tokens = new Map();
   const calls = [];
 
@@ -65,17 +70,26 @@ export async function fakeGitHub({ appId, publicKey }) {
       return ok(res, 200, { id: found[1].installation });
     }
 
+    if ((m = path.match(/^\/(orgs|users)\/([^/]+)\/installation$/)) && req.method === "GET") {
+      if (!appAuth(req.headers.authorization)) return fail(res, 401, "A JSON web token could not be decoded");
+      const owner = owners.get(decodeURIComponent(m[2]).toLowerCase());
+      const kind = owner?.type === "Organization" ? "orgs" : "users";
+      if (!owner || kind !== m[1] || !installations.has(owner.installation)) return fail(res, 404, "Not Found");
+      return ok(res, 200, { id: owner.installation, account: { id: owner.id, login: owner.login, type: owner.type } });
+    }
+
     if ((m = path.match(/^\/app\/installations\/(\d+)\/access_tokens$/)) && req.method === "POST") {
       if (!appAuth(req.headers.authorization)) return fail(res, 401, "A JSON web token could not be decoded");
       const installation = Number(m[1]);
       if (!installations.has(installation)) return fail(res, 404, "Not Found");
       if (Object.keys(body ?? {}).some((k) => !TOKEN_KEYS.has(k))) return fail(res, 422, "unknown key");
+      const named = body.repository_ids !== undefined || body.repositories !== undefined;
       const ids = body.repository_ids ?? (body.repositories ?? []).map((n) => {
         const found = [...repos.entries()].find(([, r]) => r.installation === installation && r.name.split("/")[1] === n);
         return found?.[0];
       });
       // `unpicked`: on the installation's account, left out of its repo list.
-      if (!ids.length || ids.some((id) => repos.get(id)?.installation !== installation || repos.get(id)?.unpicked)) {
+      if (named && (!ids.length || ids.some((id) => repos.get(id)?.installation !== installation || repos.get(id)?.unpicked))) {
         return fail(res, 422, "There is at least one repository that does not exist or is not accessible");
       }
       const permissions = body.permissions ?? APP_PERMISSIONS;
@@ -101,6 +115,14 @@ export async function fakeGitHub({ appId, publicKey }) {
     if ((m = path.match(/^\/user\/(\d+)$/)) && req.method === "GET") {
       const user = users.get(Number(m[1]));
       return user ? ok(res, 200, { id: Number(m[1]), login: user.login }) : fail(res, 404, "Not Found");
+    }
+    if ((m = path.match(/^\/orgs\/([^/]+)\/memberships\/([^/]+)$/)) && req.method === "GET") {
+      if (held.permissions.members !== "read") return fail(res, 403, "Resource not accessible by integration");
+      const org = decodeURIComponent(m[1]).toLowerCase();
+      if (owners.get(org)?.installation !== held.installation) return fail(res, 404, "Not Found");
+      const user = [...users.entries()].find(([, u]) => u.login === decodeURIComponent(m[2]));
+      if (!user) return fail(res, 404, "Not Found");
+      return ok(res, 200, { state: "active", role: admins.get(org)?.has(user[0]) ? "admin" : "member" });
     }
     const repoOf = (found) => (found && held.ids.has(found[0]) ? found : null);
     if ((m = path.match(/^\/repositories\/(\d+)$/)) && req.method === "GET") {
@@ -132,6 +154,8 @@ export async function fakeGitHub({ appId, publicKey }) {
     repos,
     users,
     installations,
+    owners,
+    admins,
     tokens,
     calls,
     // Keep-alive sockets from the app would hold a plain close open.
