@@ -324,8 +324,10 @@ fn git_env(existing: Option<&str>, dray: &Path, author: Option<&Author>) -> Vec<
 
 /// Tells the control plane, every minute, whether this machine is working, so
 /// a busy one keeps pushing its auto-stop out, with the idle report behind
-/// that answer (#1800). Runs for the life of the
-/// server; `cloud.json` is read per beat, so one written after start counts.
+/// that answer (#1800). An answer naming sessions to archive is the control
+/// plane about to pause the machine: each goes to R2, then [`ARCHIVED`] says
+/// which made it. Runs for the life of the server; `cloud.json` is read per
+/// beat, so one written after start counts.
 pub async fn heartbeat(home: PathBuf, sandbox: String) {
     let mut every = tokio::time::interval(HEARTBEAT_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -334,9 +336,13 @@ pub async fn heartbeat(home: PathBuf, sandbox: String) {
     loop {
         every.tick().await;
         let report = crate::idle::report().await;
-        let said = match beat(&home, &sandbox, &report).await {
-            Ok(true) => "ok".to_string(),
-            Ok(false) => continue,
+        let said = match beat(&home, &sandbox, &report, &live_sessions().await).await {
+            Ok(None) => continue,
+            Ok(Some(Answer { archive })) if archive.is_empty() => "ok".to_string(),
+            Ok(Some(Answer { archive })) => match archive_all(&home, &sandbox, archive).await {
+                Ok(()) => "archived".to_string(),
+                Err(e) => format!("archive: {e:#}"),
+            },
             Err(e) => format!("{e:#}"),
         };
         if said != last {
@@ -346,18 +352,37 @@ pub async fn heartbeat(home: PathBuf, sandbox: String) {
     }
 }
 
-/// One `POST <url>/heartbeat`. `Ok(false)` where this home has no `cloud.json`.
+/// What a beat can be answered with besides 204.
+#[derive(Deserialize, Default, Debug, PartialEq)]
+struct Answer {
+    /// Session id to a presigned PUT URL for its archive.
+    #[serde(default)]
+    archive: std::collections::BTreeMap<String, String>,
+}
+
+/// Where a machine reports the archives it uploaded, under `cloud.json`'s url.
+const ARCHIVED: &str = "archived";
+
+/// The sessions this machine would have to hand on: every one not settled.
+async fn live_sessions() -> Vec<String> {
+    crate::store::read_index()
+        .await
+        .map(|items| items.into_iter().filter(|i| !i.archived).map(|i| i.session_id).collect())
+        .unwrap_or_default()
+}
+
+/// One `POST <url>/heartbeat`. `Ok(None)` where this home has no `cloud.json`.
 /// `busy` stays beside the report for a control plane that reads only it.
-async fn beat(home: &Path, sandbox: &str, report: &crate::idle::IdleReport) -> Result<bool> {
+async fn beat(home: &Path, sandbox: &str, report: &crate::idle::IdleReport, sessions: &[String]) -> Result<Option<Answer>> {
     let Ok(text) = tokio::fs::read_to_string(home.join(CLOUD_FILE)).await else {
-        return Ok(false);
+        return Ok(None);
     };
     let cloud = read_cloud_file(&text)?;
     let url = format!("{}/heartbeat", cloud.url.trim_end_matches('/'));
     let answer = crate::http()
         .post(&url)
         .bearer_auth(cloud.secret.trim())
-        .json(&serde_json::json!({ "sandbox": sandbox, "busy": !report.idle, "idle": report }))
+        .json(&serde_json::json!({ "sandbox": sandbox, "busy": !report.idle, "idle": report, "sessions": sessions }))
         .timeout(Duration::from_secs(15))
         .send()
         .await
@@ -365,7 +390,152 @@ async fn beat(home: &Path, sandbox: &str, report: &crate::idle::IdleReport) -> R
     if !answer.status().is_success() {
         anyhow::bail!("{url} answered {}", answer.status());
     }
-    Ok(true)
+    // A 204, or a body this build can't read, is a plain "carry on".
+    Ok(Some(answer.json::<Answer>().await.unwrap_or_default()))
+}
+
+/// Session ids land in file names and URLs.
+fn session_shaped(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Archives each session to a file under the home, uploads it to its URL and
+/// deletes the file, then tells the control plane which made it and whether the
+/// machine is still idle: a message sent meanwhile keeps it awake.
+async fn archive_all(home: &Path, sandbox: &str, urls: std::collections::BTreeMap<String, String>) -> Result<()> {
+    let dir = home.join("cloud-archive");
+    tokio::fs::create_dir_all(&dir).await?;
+    let mut archived = Vec::new();
+    let mut failed = Vec::new();
+    for (session, url) in urls {
+        if !session_shaped(&session) {
+            continue;
+        }
+        let path = dir.join(format!("{session}.tar.gz"));
+        let done = async {
+            crate::archive::archive_session(session.clone(), path.to_string_lossy().into_owned())
+                .await
+                .map_err(anyhow::Error::from)?;
+            upload(&path, &url).await
+        }
+        .await;
+        let _ = tokio::fs::remove_file(&path).await;
+        match done {
+            Ok(()) => archived.push(session),
+            Err(e) => failed.push(serde_json::json!({ "session": session, "error": format!("{e:#}") })),
+        }
+    }
+    let text = tokio::fs::read_to_string(home.join(CLOUD_FILE)).await?;
+    let cloud = read_cloud_file(&text)?;
+    let url = format!("{}/{ARCHIVED}", cloud.url.trim_end_matches('/'));
+    let report = crate::idle::report().await;
+    let answer = crate::http()
+        .post(&url)
+        .bearer_auth(cloud.secret.trim())
+        .json(&serde_json::json!({ "sandbox": sandbox, "archived": archived, "failed": failed, "idle": report }))
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .with_context(|| format!("could not reach {url}"))?;
+    if !answer.status().is_success() {
+        bail!("{url} answered {}", answer.status());
+    }
+    if let Some(first) = failed.first() {
+        bail!("{} of the sessions did not archive: {}", failed.len(), first["error"]);
+    }
+    Ok(())
+}
+
+/// PUTs a file to a presigned URL. S3 wants the length up front, so the file
+/// streams with it rather than chunked.
+async fn upload(path: &Path, url: &str) -> Result<()> {
+    let file = tokio::fs::File::open(path).await?;
+    let len = file.metadata().await?.len();
+    let answer = crate::http()
+        .put(url)
+        .header(reqwest::header::CONTENT_LENGTH, len)
+        .body(reqwest::Body::from(file))
+        .timeout(Duration::from_secs(30 * 60))
+        .send()
+        .await
+        .context("could not reach the archive store")?;
+    if !answer.status().is_success() {
+        bail!("the archive store answered {}", answer.status());
+    }
+    Ok(())
+}
+
+/// Where the control plane leaves a restore at create: the sessions a new
+/// machine takes back from R2 before its server answers anyone.
+const RESTORE_FILE: &str = "cloud-restore.json";
+
+#[derive(Deserialize)]
+struct RestoreFile {
+    sessions: Vec<RestoreOne>,
+}
+
+#[derive(Deserialize)]
+struct RestoreOne {
+    id: String,
+    /// A presigned GET for the session's archive.
+    url: String,
+}
+
+/// Restores what [`RESTORE_FILE`] names, before the server binds, so a client
+/// that connects finds the sessions already there. Done or failed, the file
+/// goes: a restore that fails at every start would keep the machine from ever
+/// answering. A session already here was restored by an earlier start.
+pub async fn restore_pending(home: &Path, sink: crate::sink::Sink) {
+    let path = home.join(RESTORE_FILE);
+    let Ok(text) = tokio::fs::read_to_string(&path).await else { return };
+    let restore = match serde_json::from_str::<RestoreFile>(&text) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("[cloud] {RESTORE_FILE} is unreadable: {e}");
+            let _ = tokio::fs::remove_file(&path).await;
+            return;
+        }
+    };
+    let dir = home.join("cloud-archive");
+    let _ = tokio::fs::create_dir_all(&dir).await;
+    for one in restore.sessions {
+        if !session_shaped(&one.id) {
+            continue;
+        }
+        if crate::store::get_session_index_item(&one.id).await.ok().flatten().is_some() {
+            continue;
+        }
+        let file = dir.join(format!("{}.tar.gz", one.id));
+        let done = async {
+            download(&one.url, &file).await?;
+            crate::archive::restore_session(file.to_string_lossy().into_owned(), None, sink.clone())
+                .await
+                .map_err(anyhow::Error::from)
+        };
+        match tokio::time::timeout(Duration::from_secs(10 * 60), done).await {
+            Ok(Ok(item)) => eprintln!("[cloud] restored {} into {}", item.session_id, item.cwd),
+            Ok(Err(e)) => eprintln!("[cloud] could not restore {}: {e:#}", one.id),
+            Err(_) => eprintln!("[cloud] restoring {} took over ten minutes", one.id),
+        }
+        let _ = tokio::fs::remove_file(&file).await;
+    }
+    let _ = tokio::fs::remove_file(&path).await;
+}
+
+async fn download(url: &str, to: &Path) -> Result<()> {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    let answer = crate::http().get(url).send().await.context("could not reach the archive store")?;
+    if !answer.status().is_success() {
+        bail!("the archive store answered {}", answer.status());
+    }
+    let mut out = tokio::fs::File::create(to).await?;
+    let mut body = answer.bytes_stream();
+    while let Some(chunk) = body.next().await {
+        out.write_all(&chunk.context("the archive download broke off")?).await?;
+    }
+    out.flush().await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -418,7 +588,7 @@ mod tests {
     async fn a_beat_posts_the_sandbox_and_whether_it_is_busy() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let home = temp_home();
-        assert!(!beat(&home, "bx_23456789", &report(true)).await.unwrap(), "no cloud.json, no beat");
+        assert!(beat(&home, "bx_23456789", &report(true), &[]).await.unwrap().is_none(), "no cloud.json, no beat");
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -452,7 +622,8 @@ mod tests {
             String::from_utf8(request).unwrap()
         });
 
-        assert!(beat(&home, "bx_23456789", &report(true)).await.unwrap());
+        let sessions = vec!["s1".to_string()];
+        assert_eq!(beat(&home, "bx_23456789", &report(true), &sessions).await.unwrap(), Some(Answer::default()));
         let request = received.await.unwrap();
         let (head, body) = request.split_once("\r\n\r\n").unwrap();
         assert!(head.starts_with("POST /api/cloud/heartbeat HTTP/1.1\r\n"), "{head}");
@@ -469,6 +640,7 @@ mod tests {
                     "busy": [{ "kind": "turn", "sessionId": "s1", "waiting": false }],
                     "last": { "agent": null, "terminal": null, "browser": null, "typing": null },
                 },
+                "sessions": ["s1"],
             })
         );
         std::fs::remove_dir_all(&home).unwrap();
@@ -486,7 +658,7 @@ mod tests {
             let _ = socket.read(&mut [0; 4096]).await;
             socket.write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n").await.unwrap();
         });
-        let err = beat(&home, "bx_23456789", &report(false)).await.unwrap_err();
+        let err = beat(&home, "bx_23456789", &report(false), &[]).await.unwrap_err();
         assert!(err.to_string().contains("401"), "{err:#}");
         std::fs::remove_dir_all(&home).unwrap();
     }

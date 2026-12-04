@@ -5,7 +5,8 @@ import { claudeLogin } from "./agent-login.ts";
 import { advanceBuild, type App, buildPlan, drop, type Step } from "./base-build.ts";
 import { appConfigured, installationView } from "./github-app.ts";
 import { isSlug } from "./github.ts";
-import { type Provider, ProviderError } from "./provider.ts";
+import { days, periodOf, runsIn, sizesFor } from "./meter.ts";
+import { type Provider, ProviderError, type Spec } from "./provider.ts";
 import { open, seal } from "./vault.ts";
 
 /// Dray Cloud as a signed-in user's orgs see it (#1810): each org's plan,
@@ -83,7 +84,9 @@ function buildSummary(build: BuildRow | null, status: Status) {
 }
 
 /// Everything Settings › Cloud's first page draws, for every org of the user.
-export async function cloudAccount(userId: string, origin: string, provider?: Provider | null) {
+/// `provider` moves builds in flight along; `offered` is what it can make,
+/// null for any size.
+export async function cloudAccount(userId: string, origin: string, provider?: Provider | null, offered: Spec[] | null = null) {
   const orgs = await orgsOf(userId);
   const ids = orgs.map((o) => o.id);
   // A Free month that has ended moves on before its usage is read by it.
@@ -106,14 +109,9 @@ export async function cloudAccount(userId: string, origin: string, provider?: Pr
   const out = [];
   for (const org of orgs) {
     const plan = plans.rows.find((p) => p.organizationId === org.id);
-    const usage = plan
-      ? (
-          await pool.query<{ day: string; seconds: number; cents: number }>(
-            `select day, seconds, cents from cloud_usage_day where "organizationId" = $1 and day >= $2 and day < $3 order by day`,
-            [org.id, plan.periodStart.toISOString().slice(0, 10), plan.periodEnd.toISOString().slice(0, 10)],
-          )
-        ).rows
-      : [];
+    // Per UTC day this period, off `machine_run`, the one record of usage.
+    const period = periodOf(plan ?? null);
+    const usage = days(await runsIn(pool, org.id, period.from, period.to), period.from.getTime(), period.to.getTime(), Date.now());
     const owners = github.rows.filter((g) => g.organizationId === org.id);
     const integration = [];
     for (const owner of owners) {
@@ -157,6 +155,8 @@ export async function cloudAccount(userId: string, origin: string, provider?: Pr
           }
         : null,
       creditsCents: num(credits.rows.find((c) => c.organizationId === org.id)?.cents),
+      // Every size, each allowed where both the plan and the provider take it.
+      sizes: sizesFor(plan ?? null, offered),
       usage: usage.map((u) => ({ day: u.day, seconds: num(u.seconds), cents: num(u.cents) })),
       projects: rows,
       integration,

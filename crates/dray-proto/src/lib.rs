@@ -61,8 +61,10 @@ pub mod login;
 /// v33 added `tailscale` on `set_remote_access`: an older app ignores it
 /// and turns the relay on, a public address where a tailnet-only one was
 /// asked for. v34 added `github_token`, a Dray Cloud machine's GitHub token
-/// for git and `gh`, which an older server reads as a broken CLI.
-pub const PROTOCOL_VERSION: u32 = 34;
+/// for git and `gh`, which an older server reads as a broken CLI. v35 added
+/// `size` on a create: an older app ignores it and starts the default size,
+/// which answers like success.
+pub const PROTOCOL_VERSION: u32 = 35;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -113,6 +115,7 @@ impl Request {
     pub fn version(&self) -> u32 {
         match self {
             Request::SendToBot(send) if send.ask => 24,
+            Request::CreateSession(create) if create.size.is_some() => 35,
             Request::CreateSession(create) if create.permission_mode.is_some() => 29,
             Request::CreateDraft(draft) if draft.permission_mode.is_some() => 29,
             Request::CreateSession(create) if create.base.is_some() => 10,
@@ -1154,6 +1157,11 @@ pub struct CreateSession {
     /// its chat runs on. A string, since the CLI has no use for the enum.
     #[serde(default)]
     pub permission_mode: Option<String>,
+    /// A Dray Cloud machine's size by its spec (`4cpu-8gb`), with `--machine
+    /// cloud` alone. `None` takes the size Settings › Cloud keeps for bots,
+    /// else the site's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
 }
 
 /// Tagging a session that already exists — or untagging it.
@@ -1811,6 +1819,8 @@ mod tests {
         for request in &library {
             assert_eq!(Envelope::new(request.clone()).v, 32, "{request:?}");
         }
+        let sized = Request::CreateSession(CreateSession { size: Some("8cpu-16gb".into()), ..Default::default() });
+        assert_eq!(Envelope::new(sized.clone()).v, 35);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -1829,7 +1839,7 @@ mod tests {
             .chain([&cancel])
             .chain(&transcription)
             .chain(&library)
-            .chain([&tailnet, &github])
+            .chain([&tailnet, &github, &sized])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

@@ -90,10 +90,14 @@ describe("orgForRepo", () => {
     expect(orgForRepo([a, b], "x/app", "gone").kind).toBe("ask");
   });
 
-  it("keeps Cloud off for an org with no plan or a canceled one", () => {
+  it("keeps Cloud off only with no paid plan and no credit", () => {
     expect(cloudOpen(orgForRepo([org("a", ["x"], { plan: null })], "x/app"))).toBe(false);
     expect(cloudOpen(orgForRepo([org("a", ["x"], { plan: { ...PLAN, status: "canceled" } })], "x/app"))).toBe(false);
     expect(cloudOpen(orgForRepo([org("a", ["x"], { plan: { ...PLAN, status: "past_due" } })], "x/app"))).toBe(true);
+    const free = { ...PLAN, name: "free", priceCents: 0, includedCents: 0 };
+    expect(cloudOpen(orgForRepo([org("a", ["x"], { plan: free })], "x/app"))).toBe(false);
+    expect(cloudOpen(orgForRepo([org("a", ["x"], { plan: free, creditsCents: 500 })], "x/app"))).toBe(true);
+    expect(cloudOpen(orgForRepo([org("a", ["x"], { plan: null, creditsCents: 500 })], "x/app"))).toBe(true);
   });
 });
 

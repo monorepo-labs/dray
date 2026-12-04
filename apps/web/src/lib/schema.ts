@@ -296,22 +296,6 @@ export const drayTables = {
         receivedAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
     },
-    // Machine time per org per UTC day (`YYYY-MM-DD`), for the plan's chart.
-    cloudUsageDay: {
-      modelName: "cloud_usage_day",
-      fields: {
-        organizationId: {
-          type: "string",
-          required: true,
-          index: true,
-          references: { model: "organization", field: "id", onDelete: "cascade" },
-        },
-        day: { type: "string", required: true },
-        seconds: { type: "number", required: true },
-        cents: { type: "number", required: true },
-      },
-      indexes: [{ fields: ["organizationId", "day"], unique: true }],
-    },
     // The Dray GitHub App's install on a GitHub owner: one per owner, however
     // many orgs hold that owner, so an org never keeps a copy of its own.
     githubInstallation: {
@@ -388,17 +372,58 @@ export const drayTables = {
       },
       indexes: [{ fields: ["organizationId", "slug"], unique: true }],
     },
-    // One Cloud machine run, start to end: what usage is counted from.
+    // One Cloud task's machine. Its id outlives the provider's machine: a task
+    // idle a day is archived to R2, its machine deleted, and restored on a new
+    // one at the next message. Serve token and heartbeat secret derive from it.
+    cloudMachine: {
+      modelName: "cloud_machine",
+      fields: {
+        // The repo's org, which pays. Restrict: the row is the only record of
+        // a provider machine and its R2 archive, so it goes only after them.
+        organizationId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "organization", field: "id", onDelete: "restrict" },
+        },
+        // Who started it: they and the org's owners and admins act on it.
+        userId: {
+          type: "string",
+          required: false,
+          index: true,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
+        // `owner/name`.
+        slug: { type: "string", required: true },
+        // A `MACHINES` id in `lib/plans.ts`.
+        size: { type: "string", required: true },
+        // `awake`, `paused`, `archived` or `deleted`.
+        state: { type: "string", required: true },
+        // The provider's machine; null while archived or deleted.
+        providerId: { type: "string", required: false, unique: true },
+        // Session ids archived in R2 at `cloud-archives/<id>/<session>.tar.gz`;
+        // null where the last archive failed, which keeps the machine.
+        archived: { type: "json", required: false },
+        // Since when its idle report says idle: starts the pause and delete clocks.
+        idleSince: { type: "date", required: false },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+        updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+    },
+    // One Cloud machine run, start to end: the one record usage and billing
+    // read. An open run counts to `lastSeenAt`, never to now, so a machine
+    // that went quiet stops costing. One open run per machine (hand SQL).
     // `perHourCents` is the size's rate when it started (`lib/plans.ts`), so
     // a later price change never rewrites what a run cost.
     machineRun: {
       modelName: "machine_run",
       fields: {
+        // Restrict: what an org was billed outlives anything deleted.
         organizationId: {
           type: "string",
           required: true,
           index: true,
-          references: { model: "organization", field: "id", onDelete: "cascade" },
+          references: { model: "organization", field: "id", onDelete: "restrict" },
         },
         // Who started it.
         userId: {
@@ -406,16 +431,27 @@ export const drayTables = {
           required: false,
           references: { model: "user", field: "id", onDelete: "set null" },
         },
-        // The provider's id for the machine.
-        machineId: { type: "string", required: true, index: true },
+        // The `cloud_machine` it woke, so one task's runs stay together
+        // across a restore onto a new provider machine.
+        machineId: {
+          type: "string",
+          required: true,
+          index: true,
+          references: { model: "cloud_machine", field: "id", onDelete: "restrict" },
+        },
+        // A `MACHINES` id in `lib/plans.ts`.
         size: { type: "string", required: true },
         // The task it ran, by its title.
         task: { type: "string", required: false },
         startedAt: { type: "date", required: true, defaultValue: () => new Date() },
         // Null while it runs.
         endedAt: { type: "date", required: false },
+        // The machine's last heartbeat, or its start: where an open run is
+        // counted to, and where a reaper closes one that went quiet.
+        lastSeenAt: { type: "date", required: false },
         perHourCents: { type: "number", required: true },
       },
+      indexes: [{ fields: ["organizationId", "startedAt"] }],
     },
     // Every reveal, save and remove of a project's env vars: who, when, which
     // project and which names, never a value (Yogesh, review finding 12: any

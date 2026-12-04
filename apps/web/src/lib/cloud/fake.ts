@@ -1,11 +1,11 @@
-import type { File, Machine, Plan, Provider, State, Usage } from "./provider.ts";
+import type { File, Machine, Plan, Provider, Spec, State, Usage } from "./provider.ts";
 import { ProviderError } from "./provider.ts";
 
 /// An in-memory provider for tests. Machines start `starting` and stay there
 /// until a test moves them with `set`; `tick` runs a fake clock that meters
 /// every running machine. Every call lands in `calls`.
 
-type Held = Machine & { files: File[]; image: string; seconds: number; awake: number; forkOf?: string; tag?: string };
+type Held = Machine & { spec?: Spec; files: File[]; image: string; seconds: number; awake: number; forkOf?: string; tag?: string };
 export type Call = { op: string; id?: string; arg?: unknown };
 
 export function fakeProvider(plan: Plan) {
@@ -53,9 +53,10 @@ export function fakeProvider(plan: Plan) {
       return m ? view(m) : null;
     },
 
-    async create(files, tag) {
+    async create(files, tag, options = {}) {
       enter("create", undefined, files);
-      const m = add(plan.image, files);
+      const m = add(options.image ?? plan.image, files);
+      m.spec = options.spec;
       m.tag = tag;
       return view(m);
     },

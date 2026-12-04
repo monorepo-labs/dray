@@ -1,8 +1,8 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
-import { githubSlug, setCloudAllowed } from "@/lib/cloud";
-import { invoke, LOCAL } from "@/lib/transport";
+import { type CloudSize, githubSlug, setCloudAllowed } from "@/lib/cloud";
+import { invoke, listen, LOCAL } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
 /// Dray Cloud as the reader's account sees it (Settings › Cloud): each org's
@@ -38,6 +38,10 @@ export type CloudProjectSummary = {
   build: { step: string | null; detail: string | null; startedAt: string } | null;
 };
 
+/// A machine size as the org sees it: `allowed` where its plan and Dray
+/// Cloud's provider both take it.
+export type CloudMachineSize = { id: CloudSize; name: string; vcpu: number; memoryGb: number; allowed: boolean };
+
 export type CloudOrg = {
   id: string;
   name: string;
@@ -46,6 +50,8 @@ export type CloudOrg = {
   github: string[];
   plan: CloudPlan | null;
   creditsCents: number;
+  /// Absent from a site older than sizes.
+  sizes?: CloudMachineSize[];
   usage: UsageDay[];
   projects: CloudProjectSummary[];
   /// The site's own pages for the plan and for credits.
@@ -352,7 +358,17 @@ export function refreshCloudAccount(): Promise<void> {
   return cloudApi.account().then(
     ({ orgs, accounts }) => {
       state = { orgs, accounts, error: null, loading: false };
-      setCloudAllowed((slug) => cloudOpen(orgForRepo(orgs, slug, chosenOrg(slug))));
+      setCloudAllowed(
+        (slug) => cloudOpen(orgForRepo(orgs, slug, chosenOrg(slug))),
+        (slug) => {
+          const pick = orgForRepo(orgs, slug, chosenOrg(slug));
+          return pick.kind === "org" ? pick.org.id : null;
+        },
+        (slug) => {
+          const pick = orgForRepo(orgs, slug, chosenOrg(slug));
+          return pick.kind === "org" && pick.org.sizes ? pick.org.sizes.filter((z) => z.allowed).map((z) => z.id) : null;
+        },
+      );
       changed.emit();
     },
     (e) => {
@@ -365,12 +381,16 @@ export function refreshCloudAccount(): Promise<void> {
 let started = false;
 
 /// Reads the account on the first subscriber that wants it, so a launch that
-/// never looks at Cloud never asks the site.
+/// never looks at Cloud never asks the site. A sign-in or sign-out reads it
+/// again, or the page would keep the answer from before.
 export function useCloudAccount(wanted = true): State {
   useEffect(() => {
     if (wanted && !started) {
       started = true;
       void refreshCloudAccount();
+      void listen("account_changed", ({ server }) => {
+        if (server === LOCAL) void refreshCloudAccount();
+      });
     }
   }, [wanted]);
   return useSyncExternalStore(changed.subscribe, () => state);

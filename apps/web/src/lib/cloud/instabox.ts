@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type ExecResult, type File, type Machine, type Plan, type Provider, ProviderError, type State } from "./provider.ts";
+import { type ExecResult, type File, type Machine, type Plan, type Provider, ProviderError, type Spec, type State } from "./provider.ts";
 
 /// Dray Cloud on Instabox: one sandbox per machine, each carrying the metadata
 /// `dray=cloud` and listed by it, so nothing here keeps state. Calls checked
@@ -50,6 +50,7 @@ export type InstaboxConfig = {
 
 export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds = 180 }: InstaboxConfig): Provider {
   const base = apiUrl || "https://api.instabox.sh";
+  let sizesRead: { at: number; specs: Spec[] } | null = null;
 
   /// One Instabox call. A change takes a fresh `Idempotency-Key`, which
   /// Instabox requires on every lifecycle call; a retry here is a new request.
@@ -98,11 +99,19 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
 
   /// The saved image, by id or by name, or else a template of that id: on
   /// Instabox both are what a new sandbox starts from.
-  async function source(): Promise<{ snapshotId: string } | { templateId: string }> {
-    if (SNAPSHOT_ID.test(plan.image)) return { snapshotId: plan.image };
-    const { snapshots } = await api<{ snapshots: { id: string; name: string; status: string }[] }>("GET", "/v1/snapshots");
-    const saved = snapshots.filter((s) => s.name === plan.image && s.status === "ready").at(-1);
-    return saved ? { snapshotId: saved.id } : { templateId: plan.image };
+  /// `locked` is the one size a create from a size-locked snapshot may name
+  /// (every snapshot saved since Instabox's rule is); any other size is made
+  /// by creating it stopped and resizing before the first start.
+  async function source(image: string): Promise<{ from: { snapshotId: string } | { templateId: string }; locked: Spec | null }> {
+    type Saved = { id: string; name: string; status: string; sizeLocked?: boolean; defaultSpec?: Spec };
+    const { snapshots } = await api<{ snapshots: Saved[] }>("GET", "/v1/snapshots");
+    const saved = SNAPSHOT_ID.test(image)
+      ? snapshots.find((s) => s.id === image)
+      : snapshots.filter((s) => s.name === image && s.status === "ready").at(-1);
+    if (!saved) return { from: SNAPSHOT_ID.test(image) ? { snapshotId: image } : { templateId: image }, locked: null };
+    const spec = saved.defaultSpec;
+    const locked = saved.sizeLocked && spec ? { vcpus: spec.vcpus, memMiB: spec.memMiB } : null;
+    return { from: { snapshotId: saved.id }, locked };
   }
 
   /// Waits for an operation to finish, by Instabox's long poll.
@@ -153,13 +162,21 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
   /// After the answer has gone: waits for the sandbox, then writes `files`
   /// and publishes the port. Instabox takes no files at create, and a port
   /// published before the sandbox runs has no guest behind it to check.
-  function finish(op: Operation, meta: Record<string, string>, files: File[]) {
+  function finish(op: Operation, meta: Record<string, string>, files: File[], resize: Spec | null = null) {
     background(async () => {
       try {
-        const done = await settled(op);
+        let done = await settled(op);
         if (done.state === "failed") {
           console.error(`instabox ${op.machineId}: ${done.error?.code} ${done.error?.message}`);
           return;
+        }
+        if (resize) {
+          await api("PATCH", `/v1/machines/${op.machineId}`, resize);
+          done = await settled(await api<Operation>("POST", `/v1/machines/${op.machineId}/start`, {}));
+          if (done.state === "failed") {
+            console.error(`instabox ${op.machineId}: start after resize: ${done.error?.code} ${done.error?.message}`);
+            return;
+          }
         }
         for (const f of files) await write(op.machineId, f);
         await publish(op.machineId, meta);
@@ -192,9 +209,13 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
       return s ? machine(s) : null;
     },
 
-    async create(files, tag) {
+    async create(files, tag, options = {}) {
       const meta = tag ? { [CLOUD.key]: CLOUD.value, [TAG]: tag } : { [CLOUD.key]: CLOUD.value };
-      const body = { ...(await source()), metadata: meta, failFast: true };
+      const { from, locked } = await source(options.image ?? plan.image);
+      const spec = options.spec;
+      const resize = spec && locked && (spec.vcpus !== locked.vcpus || spec.memMiB !== locked.memMiB) ? spec : null;
+      const sized = resize ? { desiredState: "stopped" } : spec;
+      const body = { ...from, ...sized, metadata: meta, failFast: true };
       let op: Operation;
       try {
         op = await api<Operation>("POST", "/v1/machines", { ...body, autoSuspendAfterSeconds: plan.idleSeconds });
@@ -204,8 +225,17 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
         if (!(e instanceof ProviderError && e.code === "spec_not_allowed")) throw e;
         op = await api<Operation>("POST", "/v1/machines", body);
       }
-      finish(op, meta, files);
+      finish(op, meta, files, resize);
       return { id: op.machineId, state: "starting", url: null };
+    },
+
+    /// The workspace's `allowedSpecs`, read at most every ten minutes.
+    async sizes() {
+      if (sizesRead && Date.now() - sizesRead.at < 600_000) return sizesRead.specs;
+      const { orgs } = await api<{ orgs: { allowedSpecs?: Spec[] }[] }>("GET", "/v1/orgs");
+      const specs = (orgs[0]?.allowedSpecs ?? []).map(({ vcpus, memMiB }) => ({ vcpus, memMiB }));
+      sizesRead = { at: Date.now(), specs };
+      return specs;
     },
 
     async pause(m) {

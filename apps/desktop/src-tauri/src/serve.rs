@@ -189,6 +189,9 @@ pub async fn run(port: u16) -> Result<()> {
         }
     });
 
+    // Before the bind: a client that connects must find the restored sessions.
+    crate::cloud_machine::restore_pending(&home, sink.clone()).await;
+
     let (token, token_path) = mint_token().await?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = TcpListener::bind(addr)

@@ -55,6 +55,7 @@ Options:
 | `--fast` | Run at the agent's faster tier, which spends more usage. Inherits this session's when the harness is the same — see *Fast mode*. |
 | `--permission-mode <mode>` | `auto`, `manual` (ask every time), `plan` or `bypassPermissions`. Defaults to the current session's; a bot's tasks start on `auto`. Never looser than your own stance: a looser ask is lowered, and the output says so. Pass it only when the user asked for a stance. |
 | `--hidden` | Keep the session out of the sidebar — see *Hidden sessions*. |
+| `--size <size>` | With `--machine cloud`: the Cloud machine's size by its spec, `2cpu-4gb`, `4cpu-8gb`, `8cpu-16gb` or `16cpu-32gb`. Defaults to the size the user set for bots in Settings › Cloud, else `4cpu-8gb`. Pass it when the user named one or the work needs it. |
 
 ### Fast mode
 

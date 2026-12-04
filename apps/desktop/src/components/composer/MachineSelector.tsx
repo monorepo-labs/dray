@@ -5,20 +5,33 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuRadioGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import OrgBadge from "@/components/settings/OrgBadge";
-import { Check } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { cloudPicked, githubSlug, setCloudPick, useCloudPicks } from "@/lib/cloud";
-import { chooseOrg, chosenOrg, claimingOrgs, cloudOpen, hasPlan, hoursLeft, orgForRepo, planLine, refreshCloudAccount, useCloudAccount } from "@/lib/cloudAccount";
+import { Check, Cpu, MemoryStick } from "lucide-react";
+import { useState } from "react";
+
+import { cloudPicked, cloudSizeFor, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
+import {
+  chooseOrg,
+  chosenOrg,
+  claimingOrgs,
+  cloudOpen,
+  hasPlan,
+  hoursLeft,
+  orgForRepo,
+  planLine,
+  refreshCloudAccount,
+  useCloudAccount,
+} from "@/lib/cloudAccount";
+import OrgBadge from "@/components/settings/OrgBadge";
 import { basename } from "@/lib/format";
 import { checkoutsOf, nextCheckout, projectKey, soleServer } from "@/lib/projectGroups";
 import { cloudServer, serverConnected, serverName, useServers } from "@/lib/servers";
@@ -27,6 +40,7 @@ import type { Project } from "@/types/events";
 
 /// The Cloud entry's radio value, which no path can be.
 const CLOUD = "cloud:";
+
 
 /// This Mac's mark, from Paper's machine menu (v2 · 1).
 function LaptopIcon({ className }: { className?: string }) {
@@ -51,10 +65,10 @@ const machineIcon = (server: string, className = "size-3.5 shrink-0") =>
 ///
 /// Dray Cloud leads the list on a GitHub project one of the reader's orgs
 /// holds, with This Mac named beside it: a task there gets a machine of its
-/// own on send, so no checkout is picked. An org with no plan greys it out
-/// (Paper v2 · P7); a repo two orgs claim opens a list of both, and the
-/// pick is kept per repo (v2 · P6). A machine of a task already on Cloud is
-/// never listed: each is one task's.
+/// own on send, so no checkout is picked. An org with no paid plan and no
+/// credit greys it out (Paper v2 · P7); a repo two orgs claim opens a list of
+/// both, the pick kept per repo (v2 · P6); a sole org's sizes open from the
+/// row. A machine of a task already on Cloud is never listed: each is one task's.
 export default function MachineSelector({
   projects,
   value,
@@ -66,6 +80,8 @@ export default function MachineSelector({
 }) {
   useServers();
   useCloudPicks();
+  useCloudSize();
+  const [menuOpen, setMenuOpen] = useState(false);
   const all = value ? checkoutsOf(projects, value) : [];
   const current = all.find((p) => p.path === value);
   const slug = githubSlug(current?.remote);
@@ -80,11 +96,16 @@ export default function MachineSelector({
   const claimants = slug && orgs ? claimingOrgs(orgs, slug) : [];
   const offersCloud = claimants.length > 0;
   const pick = slug && orgs ? orgForRepo(orgs, slug, chosenOrg(slug)) : { kind: "none" as const };
-  const picked = cloudOpen(pick) && cloudPicked(projectKey(current));
+  const open = cloudOpen(pick);
+  const picked = open && cloudPicked(projectKey(current));
   const only = !stranded && checkouts.length === 1 && !offersCloud;
   if (only && serverOfPath(current.path) === LOCAL) return null;
+  const org = pick.kind === "org" ? pick.org : null;
   const sole = claimants.length === 1 ? claimants[0] : null;
   const left = sole && hoursLeft(sole);
+  const sizes = org?.sizes ?? [];
+  const size = slug ? cloudSizeFor(slug) : null;
+  const pickedSize = sizes.find((z) => z.id === size);
 
   const choose = (next: string) => {
     setCloudPick(projectKey(current), next === CLOUD);
@@ -93,11 +114,17 @@ export default function MachineSelector({
   const chooseCloudOrg = (id: string) => {
     if (!slug) return;
     chooseOrg(slug, id);
-    setCloudPick(projectKey(current), true);
+    choose(CLOUD);
   };
 
   return (
-    <DropdownMenu onOpenChange={(opened) => opened && offersCloud && void refreshCloudAccount()}>
+    <DropdownMenu
+      open={menuOpen}
+      onOpenChange={(opened) => {
+        setMenuOpen(opened);
+        if (opened && offersCloud) void refreshCloudAccount();
+      }}
+    >
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
@@ -109,9 +136,23 @@ export default function MachineSelector({
               className="max-w-40 gap-1.5 px-1.5 text-ui text-muted-foreground disabled:opacity-100"
             >
               {picked ? <CloudIcon className="size-3.5 shrink-0" /> : machineIcon(serverOfPath(current.path))}
-              <span className="truncate">
-                {picked ? "Cloud" : checkoutLabel(current, stranded ? all : checkouts, offersCloud, basename)}
-              </span>
+              {picked ? (
+                // The size, short: its vCPUs and GB beside their icons. The
+                // menu names it in full.
+                <span className="flex items-center gap-1 truncate">
+                  Cloud
+                  {pickedSize && (
+                    <>
+                      <Cpu className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
+                      {pickedSize.vcpu}
+                      <MemoryStick className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
+                      {pickedSize.memoryGb}
+                    </>
+                  )}
+                </span>
+              ) : (
+                <span className="truncate">{checkoutLabel(current, stranded ? all : checkouts, offersCloud, basename)}</span>
+              )}
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
@@ -127,7 +168,7 @@ export default function MachineSelector({
 
       <DropdownMenuContent align="start" className="w-auto max-w-96 min-w-60">
         <DropdownMenuRadioGroup value={picked ? CLOUD : current.path} onValueChange={choose}>
-          {sole && (
+          {sole && (!hasPlan(sole) || !sizes.length) && (
             <DropdownMenuRadioItem value={CLOUD} disabled={!hasPlan(sole)} className="gap-2 text-ui">
               <CloudIcon className="size-3.5 text-foreground" />
               <span className="flex-1">Cloud</span>
@@ -136,6 +177,45 @@ export default function MachineSelector({
               </span>
             </DropdownMenuRadioItem>
           )}
+          {/* One row: hover opens the sizes, click picks Cloud at the last size,
+              as the model row opens its efforts. A size picked becomes the
+              next task's default. */}
+          {sole && hasPlan(sole) && sizes.length > 0 && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger
+                className="cursor-pointer gap-2 text-ui"
+                trailingIcon={picked ? <Check className="ml-auto size-3.5" /> : undefined}
+                onClick={() => {
+                  choose(CLOUD);
+                  setMenuOpen(false);
+                }}
+              >
+                <CloudIcon className="size-3.5 text-foreground" />
+                <span className="flex-1">Cloud</span>
+                <span className="shrink-0 pl-3 text-xs text-muted-foreground">
+                  {[sole.slug, left !== null && `${left} h`].filter(Boolean).join(" · ")}
+                </span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="min-w-52">
+                {sizes.map((z) => (
+                  <DropdownMenuItem
+                    key={z.id}
+                    disabled={!z.allowed}
+                    className="gap-3 text-ui"
+                    onSelect={() => {
+                      setCloudSize(z.id);
+                      choose(CLOUD);
+                      setMenuOpen(false);
+                    }}
+                  >
+                    <span className="flex-1">{z.name}</span>
+                    <Check className={`size-3.5 ${picked && z.id === size ? "" : "invisible"}`} />
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
+          {/* A repo two orgs claim: the org first, then Cloud at the last size. */}
           {claimants.length > 1 && (
             <DropdownMenuSub>
               <DropdownMenuSubTrigger className="gap-2 text-ui">
@@ -144,17 +224,20 @@ export default function MachineSelector({
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="w-66">
                 <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">Organization</DropdownMenuLabel>
-                {claimants.map((org) => (
+                {claimants.map((o) => (
                   <DropdownMenuItem
-                    key={org.id}
-                    disabled={!hasPlan(org)}
-                    onSelect={() => chooseCloudOrg(org.id)}
+                    key={o.id}
+                    disabled={!hasPlan(o)}
+                    onSelect={() => {
+                      chooseCloudOrg(o.id);
+                      setMenuOpen(false);
+                    }}
                     className="gap-2 text-ui"
                   >
-                    <OrgBadge org={org} />
-                    <span className="min-w-0 flex-1 truncate">{org.slug}</span>
-                    <span className="shrink-0 pl-3 text-xs text-muted-foreground">{planLine(org)}</span>
-                    {picked && pick.kind === "org" && pick.org.id === org.id && <Check className="size-3.5" />}
+                    <OrgBadge org={o} />
+                    <span className="min-w-0 flex-1 truncate">{o.slug}</span>
+                    <span className="shrink-0 pl-3 text-xs text-muted-foreground">{planLine(o)}</span>
+                    {picked && org?.id === o.id && <Check className="size-3.5" />}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuSubContent>

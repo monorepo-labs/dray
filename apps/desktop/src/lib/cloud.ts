@@ -10,7 +10,7 @@ import type { CloudInfo, Project } from "@/types/events";
 /// Dray Cloud (#857): hosted machines, each a server marked `cloud`, one per
 /// task. A new task on Cloud starts its own and clones its repo there.
 
-let info: CloudInfo = { on: false, keyed: false, error: null };
+let info: CloudInfo = { on: false, error: null };
 let started = false;
 const changed = channel<void>();
 
@@ -48,8 +48,8 @@ export function useCloud(): CloudInfo {
   return useSyncExternalStore(subscribe, () => info);
 }
 
-/// On and keyed: the only state in which Cloud is offered as a place to run.
-export const cloudReady = (cloud: CloudInfo = info): boolean => cloud.on && cloud.keyed;
+/// Signed in: the only state in which Cloud is offered as a place to run.
+export const cloudReady = (cloud: CloudInfo = info): boolean => cloud.on;
 
 export { cloudServer as isCloud } from "@/lib/servers";
 
@@ -85,10 +85,50 @@ export function setCloudPick(key: string, on: boolean) {
 /// that org is on a plan. Set by `cloudAccount.ts`, which reads the account;
 /// a hook rather than an import, since that module imports this one.
 let accountAllows: (slug: string) => boolean = () => false;
+/// The org that pays for `slug`'s machines, where the account names one.
+let accountOrg: (slug: string) => string | null = () => null;
+/// The size ids that org may start, or null before the account is read.
+let accountSizes: (slug: string) => string[] | null = () => null;
 
-export function setCloudAllowed(allows: (slug: string) => boolean) {
+export function setCloudAllowed(
+  allows: (slug: string) => boolean,
+  org: (slug: string) => string | null = () => null,
+  sizes: (slug: string) => string[] | null = () => null,
+) {
   accountAllows = allows;
+  accountOrg = org;
+  accountSizes = sizes;
   changed.emit();
+}
+
+/// A machine size's id, read off its spec (`4cpu-8gb`) as the site's
+/// `lib/plans.ts` mints them.
+export type CloudSize = string;
+export const DEFAULT_SIZE: CloudSize = "4cpu-8gb";
+const SIZE_ID = /^\d+cpu-\d+gb$/;
+
+/// The size the last new task was given on Cloud, which the next one starts on.
+const SIZE = "dray.cloudSize";
+const saved = readLocalStorage<CloudSize>(SIZE, DEFAULT_SIZE);
+// A pick from before sizes were named by spec reads as the default.
+let size: CloudSize = SIZE_ID.test(saved) ? saved : DEFAULT_SIZE;
+
+export function useCloudSize(): CloudSize {
+  return useSyncExternalStore(subscribe, () => size);
+}
+
+export function setCloudSize(next: CloudSize) {
+  if (size === next) return;
+  size = next;
+  writeLocalStorage(SIZE, size);
+  changed.emit();
+}
+
+/// The size a task in `slug` starts on: the last pick where its org may start
+/// it, else the default.
+export function cloudSizeFor(slug: string, picked: CloudSize = size): CloudSize {
+  const allowed = accountSizes(slug);
+  return !allowed || allowed.includes(picked) ? picked : DEFAULT_SIZE;
 }
 
 export const cloudAllowed = (slug: string) => accountAllows(slug);
@@ -159,7 +199,7 @@ export async function placeTask(
 }
 
 export const cloudIo: PlaceIo = {
-  start: (slug) => invoke<string>("start_cloud_machine", { repo: slug }, LOCAL),
+  start: (slug) => invoke<string>("start_cloud_machine", { repo: slug, org: accountOrg(slug), size: cloudSizeFor(slug) }, LOCAL),
   clone: (server, slug) => invoke<Project[]>("clone_github_repo", { slug }, server),
   drop: (server) => invoke<void>("drop_cloud_machine", { id: server }, LOCAL),
 };

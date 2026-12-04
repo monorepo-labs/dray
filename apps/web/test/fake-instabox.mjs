@@ -31,7 +31,12 @@ const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
 /// Starts the fake. `key` is the API key it accepts; `freePlan` refuses any
 /// idle pause but the default, as Instabox's free plan does. Every call lands
 /// in `calls`; `files` holds what exec wrote, keyed by sandbox.
-export async function fakeInstabox({ key, freePlan = false, templates = ["agent-browser"] }) {
+export async function fakeInstabox({
+  key,
+  freePlan = false,
+  templates = ["agent-browser"],
+  allowedSpecs = [{ vcpus: 2, memMiB: 4096 }, { vcpus: 4, memMiB: 8192 }, { vcpus: 8, memMiB: 16384 }],
+}) {
   const machines = new Map();
   const snapshots = new Map();
   const operations = new Map();
@@ -125,8 +130,17 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
       if (body.templateId && !templates.includes(body.templateId)) return fail(res, 404, "not_found");
       const idle = body.autoSuspendAfterSeconds;
       if (idle !== undefined && freePlan && idle !== 1800) return fail(res, 403, "spec_not_allowed");
+      const locked = body.snapshotId && snapshots.get(body.snapshotId).sizeLocked ? snapshots.get(body.snapshotId).defaultSpec : null;
+      const named = body.vcpus !== undefined || body.memMiB !== undefined;
+      if (locked && named && (body.vcpus !== locked.vcpus || body.memMiB !== locked.memMiB)) return fail(res, 400, "spec_not_allowed");
       const m = add({ metadata: body.metadata ?? {}, autoSuspendAfterSeconds: idle ?? 1800, snapshot: body.snapshotId, template: body.templateId });
+      m.spec = named ? { vcpus: body.vcpus, memMiB: body.memMiB } : (locked ?? { vcpus: 4, memMiB: 8192 });
+      m.desiredState = body.desiredState ?? "running";
       return ok(res, 202, operation(m.id, "create"));
+    }
+
+    if (path === "/v1/orgs" && req.method === "GET") {
+      return ok(res, 200, { orgs: [{ id: "org_fake", name: "fake", tier: "pro", kind: "workspace", allowedSpecs }] });
     }
 
     if (path === "/v1/snapshots" && req.method === "GET") {
@@ -141,7 +155,8 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
       if (op.state !== "succeeded" && op.state !== "failed") {
         op.state = "succeeded";
         const m = machines.get(op.machineId);
-        if (m && op.type === "create") m.state = "running";
+        if (m && op.type === "create") m.state = m.desiredState === "stopped" ? "stopped" : "running";
+        if (m && (op.type === "start" || op.type === "resume")) m.state = "running";
       }
       return ok(res, 200, { ...op, machine: machines.has(op.machineId) ? view(machines.get(op.machineId)) : undefined });
     }
@@ -174,6 +189,10 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
       const bad = unknown(body, PATCH_KEYS);
       if (bad) return fail(res, 400, "unknown_field", bad);
       if (body.metadata) m.metadata = { ...body.metadata };
+      if (body.vcpus !== undefined || body.memMiB !== undefined) {
+        if (m.state !== "stopped") return fail(res, 409, "machine_not_stopped");
+        m.spec = { vcpus: body.vcpus, memMiB: body.memMiB };
+      }
       return ok(res, 200, view(m));
     }
     if (!action && req.method === "DELETE") {
@@ -277,9 +296,11 @@ export async function fakeInstabox({ key, freePlan = false, templates = ["agent-
     machines,
     snapshots,
     calls,
-    /// A ready snapshot of this org, as one saved earlier.
-    addSnapshot(name) {
+    /// A ready snapshot of this org, as one saved earlier; `locked` makes it
+    /// size-locked to that spec, as every snapshot saved today is.
+    addSnapshot(name, locked) {
       const s = { id: mint("sn_", 26), name, orgId: "org_fake", status: "ready", createdAt: now() };
+      if (locked) Object.assign(s, { sizeLocked: true, defaultSpec: { ...locked, persistentDiskGiB: 20 } });
       snapshots.set(s.id, s);
       return s;
     },

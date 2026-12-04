@@ -1,10 +1,12 @@
 import { after } from "next/server";
 import { boatProvider } from "./boat.ts";
-import { cloudRoute, PLAN } from "./cloud.ts";
+import { answer, archived, bearer, claudeToken, type Cloud, githubToken, heartbeat, machineRoute, PLAN, sweep } from "./cloud.ts";
+import { signedInUser } from "./connection-routes";
 import { instaboxProvider } from "./instabox.ts";
 import type { Provider } from "./provider.ts";
+import { r2FromEnv } from "./r2.ts";
 
-export { claudeToken, deleteMachine, githubToken, heartbeat, machines, resumeMachine, startMachine, stopMachine } from "./cloud.ts";
+export { deleteMachine, listMachines, resumeMachine, startMachine } from "./machines.ts";
 
 /// The provider this deployment names in `DRAY_CLOUD_PROVIDER` (boat when
 /// unset), or null when it is unknown or its key is missing. `background`
@@ -33,11 +35,61 @@ function providerFromEnv(background: (task: () => Promise<void>) => void = after
   }
 }
 
-export const route = cloudRoute(() => providerFromEnv());
-
 /// The provider for base builds, which run inside an `after` of their own:
 /// one nested in it is not allowed, so its background work just runs.
 export const buildProvider = () =>
   providerFromEnv((task) => {
     void task();
   });
+
+/// Dray Cloud as this deployment has it, or null without a provider or
+/// `DRAY_CLOUD_SECRET`. Env is read per request, so nothing is cached from build.
+export function cloudFromEnv(): Cloud | null {
+  const provider = providerFromEnv();
+  const secret = process.env.DRAY_CLOUD_SECRET;
+  return provider && secret ? { provider, secret, r2: r2FromEnv() } : null;
+}
+
+const error = (status: number, error: string, message?: string) =>
+  Response.json(message ? { error, message } : { error }, { status });
+
+/// Wraps a route the signed-in user calls: 404 where Cloud isn't set up, 401
+/// signed out, and a refusal turned into its answer.
+export function userRoute<P>(handler: (req: Request, cloud: Cloud, userId: string, params: P) => Promise<unknown>) {
+  return async (req: Request, ctx: { params: Promise<P> }) => {
+    const cloud = cloudFromEnv();
+    if (!cloud) return new Response(null, { status: 404 });
+    const userId = await signedInUser(req);
+    if (!userId) return error(401, "unauthorized");
+    const params = (await ctx?.params) ?? ({} as P);
+    return answer(cloud.provider.name, async () => Response.json(await handler(req, cloud, userId, params)));
+  };
+}
+
+export const heartbeatRoute = machineRoute(cloudFromEnv, heartbeat);
+export const archivedRoute = machineRoute(cloudFromEnv, archived);
+
+export async function githubTokenRoute(req: Request) {
+  const cloud = cloudFromEnv();
+  if (!cloud) return new Response(null, { status: 404 });
+  return answer(cloud.provider.name, () => githubToken(cloud, req));
+}
+
+/// Vercel's cron, with its `CRON_SECRET`: every user's machines.
+export async function sweepRoute(req: Request) {
+  const cloud = cloudFromEnv();
+  const secret = process.env.CRON_SECRET;
+  if (!cloud || !secret) return new Response(null, { status: 404 });
+  if (bearer(req) !== secret) return error(401, "unauthorized");
+  return answer(cloud.provider.name, async () => {
+    await sweep(cloud);
+    return new Response(null, { status: 204 });
+  });
+}
+
+/// A machine trades its grant for its user's Claude token.
+export async function claudeTokenRoute(req: Request) {
+  const cloud = cloudFromEnv();
+  if (!cloud) return new Response(null, { status: 404 });
+  return answer(cloud.provider.name, () => claudeToken(cloud, req));
+}

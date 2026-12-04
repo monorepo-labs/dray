@@ -1,4 +1,4 @@
-import { SUPPORT_EMAIL } from "./links";
+import { SUPPORT_EMAIL } from "./links.ts";
 
 /// Dray Cloud's plans and machine rates: every name, price and included amount
 /// the site shows, in one place. The numbers are placeholders and will move;
@@ -13,7 +13,9 @@ export type Plan = {
   price: number;
   /// Dollars of Cloud machine time included each month.
   cloud: number;
-  /// How many Cloud tasks may have a machine awake at once.
+  /// Max concurrent cloud tasks: how many may have a machine awake at once.
+  /// Credit bought in the last 30 days adds one per $2 (`TRIAL_TASKS` for a
+  /// Free org on the trial).
   tasksAwake: number;
   /// The largest machine the plan may start, as `MACHINES` sizes it.
   maxVcpu: number;
@@ -32,11 +34,16 @@ const paid = (id: PlanId, name: string, price: number, cloud: number, tasksAwake
   unlimitedMembers: true,
 });
 
+/// Per org, no seats. Free runs Cloud on credit alone, the trial's or bought;
+/// Starter takes sizes up to 8 vCPU · 16 GB, Pro every one.
 export const PLANS: Plan[] = [
   { id: "free", name: "Free", price: 0, cloud: 0, tasksAwake: 0, maxVcpu: 0, maxMemoryGb: 0, unlimitedMembers: false },
-  paid("starter", "Starter", 20, 20, 10, 4, 16),
-  paid("pro", "Pro", 100, 120, 50, 8, 32),
+  paid("starter", "Starter", 20, 20, 25, 8, 16),
+  paid("pro", "Pro", 100, 120, 100, 16, 32),
 ];
+
+/// Max concurrent cloud tasks on the trial's credit alone.
+export const TRIAL_TASKS = 3;
 
 /// What the free plan is, since it includes no Cloud to count.
 export const FREE_ITEMS = ["Dray on your computer", "Servers and sandboxes", "Your own subscriptions and keys"];
@@ -44,11 +51,9 @@ export const FREE_ITEMS = ["Dray on your computer", "Servers and sandboxes", "Yo
 /// The plan the pricing page draws in blue.
 export const FEATURED: PlanId = "pro";
 
-/// After the largest plan: a card that writes to us instead.
+/// A link under the plans, for more than Pro holds.
 export const CONTACT = {
-  name: "More",
   title: "Contact us",
-  items: ["More Cloud each month", "More tasks awake", "Invoices"],
   href: `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("Dray Cloud")}`,
 };
 
@@ -56,14 +61,35 @@ export const CONTACT = {
 /// included Cloud runs out, at the same rates.
 export const CREDIT_AMOUNTS = [10, 25, 50, 100];
 
-export type Machine = { name: string; vcpu: number; memoryGb: number; perHour: number; isDefault?: boolean };
+/// A machine size's id, read off its spec (`4cpu-8gb`), as `machine_run.size`
+/// and `cloud_machine.size` store it and `dray session new --size` takes it.
+export type MachineId = `${number}cpu-${number}gb`;
 
-export const MACHINES: Machine[] = [
-  { name: "Small", vcpu: 2, memoryGb: 4, perHour: 0.05 },
-  { name: "Standard", vcpu: 4, memoryGb: 8, perHour: 0.1, isDefault: true },
-  { name: "Large", vcpu: 4, memoryGb: 16, perHour: 0.15 },
-  { name: "XL", vcpu: 8, memoryGb: 32, perHour: 0.3 },
-];
+/// `name` is the spec too, "4 vCPU · 8 GB": a size is named by what it is, so
+/// one added between two others needs no new word.
+export type Machine = { id: MachineId; name: string; vcpu: number; memoryGb: number; perHour: number; isDefault?: boolean };
+
+const size = (vcpu: number, memoryGb: number, perHour: number, isDefault?: true): Machine => ({
+  id: `${vcpu}cpu-${memoryGb}gb`,
+  name: `${vcpu} vCPU · ${memoryGb} GB`,
+  vcpu,
+  memoryGb,
+  perHour,
+  ...(isDefault && { isDefault }),
+});
+
+/// Instabox's own sizes, which keep memory at twice the vCPUs: a size it does
+/// not offer is refused at create. Rates are Dray's; Instabox charges $0.004
+/// a vCPU-hour and $0.00225 a GiB-hour, so these cost it $0.017, $0.034,
+/// $0.068 and $0.136 an hour.
+export const MACHINES: Machine[] = [size(2, 4, 0.05), size(4, 8, 0.1, true), size(8, 16, 0.2), size(16, 32, 0.4)];
+
+/// The size a start naming none gets.
+export const DEFAULT_MACHINE = MACHINES.find((m) => m.isDefault)!;
+
+export function machineById(id: string | null | undefined): Machine | undefined {
+  return MACHINES.find((m) => m.id === id);
+}
 
 export const PAID_PLANS = PLANS.filter((p) => p.price > 0);
 
@@ -91,7 +117,7 @@ export function planItems(plan: Plan): string[] {
   const items = [
     `Everything in ${below.name}`,
     `${dollars(plan.cloud)} of Cloud each month`,
-    `${plan.tasksAwake} tasks awake at once`,
+    `Max concurrent cloud tasks: ${plan.tasksAwake}`,
   ];
   if (plan.maxVcpu !== below.maxVcpu || plan.maxMemoryGb !== below.maxMemoryGb)
     items.push(`Machines up to ${machineLimit(plan)}`);

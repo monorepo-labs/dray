@@ -491,12 +491,36 @@ fn repo_name(slug: &str) -> Option<&str> {
 /// `gh repo clone`, on gh's own protocol and login. `Err` is the tail of what
 /// gh and git said, the sentence the reader would have seen in a terminal.
 async fn clone(slug: &str, dir: &Path, sink: &Sink) -> Result<(), String> {
-    let bin = binpath::gh().await.ok_or(github::NO_CLI)?;
-    let mut child = Command::new(bin)
-        .args(["repo", "clone", slug])
-        .arg(dir)
-        // git writes progress to a terminal alone unless asked.
-        .args(["--", "--progress"])
+    let gh = binpath::gh().await;
+    // A GitHub login reaches private repos; with none, `gh` refuses even a
+    // public one, which plain git over https clones. A Cloud machine without
+    // the GitHub App is exactly that (#1820).
+    let signed_in = match &gh {
+        Some(bin) => Command::new(bin)
+            .args(["auth", "token"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .is_ok_and(|s| s.success()),
+        None => false,
+    };
+    let mut command = match (&gh, signed_in) {
+        (Some(bin), true) => {
+            let mut c = Command::new(bin);
+            // git writes progress to a terminal alone unless asked.
+            c.args(["repo", "clone", slug]).arg(dir).args(["--", "--progress"]);
+            c
+        }
+        (_, false) => {
+            let mut c = Command::new("git");
+            c.args(["clone", "--progress", &format!("https://github.com/{slug}.git")]).arg(dir);
+            c
+        }
+        (None, true) => return Err(github::NO_CLI.into()),
+    };
+    let mut child = command
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         // A credential prompt nobody can answer is a clone that never returns.
@@ -506,9 +530,9 @@ async fn clone(slug: &str, dir: &Path, sink: &Sink) -> Result<(), String> {
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|e| format!("could not run gh: {e}"))?;
+        .map_err(|e| format!("could not run the clone: {e}"))?;
 
-    let mut stderr = child.stderr.take().ok_or("gh gave no stderr")?;
+    let mut stderr = child.stderr.take().ok_or("the clone gave no stderr")?;
     let mut buf = [0u8; 4096];
     let mut pending = String::new();
     // Lines ended by `\n` are messages; `\r` ends a progress redraw, which is
