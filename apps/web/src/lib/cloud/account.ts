@@ -1,10 +1,11 @@
+import { rollFree, withOrg } from "../billing/ledger.ts";
+import { MACHINES, planById } from "../plans.ts";
 import { pool } from "../db.ts";
 import { claudeLogin } from "./agent-login.ts";
 import { advanceBuild, type App, buildPlan, drop, type Step } from "./base-build.ts";
 import { appConfigured, installationView } from "./github-app.ts";
 import { isSlug } from "./github.ts";
 import { type Provider, ProviderError } from "./provider.ts";
-import { planById } from "../plans.ts";
 import { open, seal } from "./vault.ts";
 
 /// Dray Cloud as a signed-in user's orgs see it (#1810): each org's plan,
@@ -14,6 +15,8 @@ import { open, seal } from "./vault.ts";
 
 export type Status = "not_set_up" | "building" | "ready" | "out_of_date" | "failed";
 export type { App, Step };
+
+const DEFAULT_CENTS_PER_HOUR = (MACHINES.find((m) => m.isDefault) ?? MACHINES[0]).perHour * 100;
 
 /// Where `pg` hands back `bigint` as text and `count`/`sum` as text too.
 const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
@@ -83,6 +86,8 @@ function buildSummary(build: BuildRow | null, status: Status) {
 export async function cloudAccount(userId: string, origin: string, provider?: Provider | null) {
   const orgs = await orgsOf(userId);
   const ids = orgs.map((o) => o.id);
+  // A Free month that has ended moves on before its usage is read by it.
+  for (const id of ids) await withOrg(id, (db) => rollFree(db, id));
   const building = await pool.query<{ id: string }>(`select id from cloud_project where "organizationId" = any($1) and status = 'building'`, [ids]);
   await advanceBuilding(provider, building.rows.map((r) => r.id));
   const [plans, credits, github, projects, user] = await Promise.all([
@@ -144,7 +149,8 @@ export async function cloudAccount(userId: string, origin: string, provider?: Pr
             priceCents: known ? known.price * 100 : num(plan.priceCents),
             includedCents: known ? known.cloud * 100 : num(plan.includedCents),
             tasksAwake: known?.tasksAwake ?? null,
-            centsPerHour: num(plan.centsPerHour),
+            // Rates are per machine size; the app reckons hours by the default one.
+            centsPerHour: DEFAULT_CENTS_PER_HOUR,
             periodStart: plan.periodStart.toISOString(),
             periodEnd: plan.periodEnd.toISOString(),
             status: plan.status,
