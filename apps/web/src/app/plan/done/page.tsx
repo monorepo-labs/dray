@@ -5,25 +5,36 @@ import { redirect } from "next/navigation";
 import { AccountBar } from "@/components/site/AccountBar";
 import { PixelField } from "@/components/site/PixelField";
 import { CARD_TITLE, PAGE, PRIMARY, SECONDARY, SURFACE, TITLE } from "@/components/site/ui";
-import { OPEN_APP_URL } from "@/lib/billing";
-import { planById } from "@/lib/plans";
-import { loadOrg } from "@/lib/session";
+import { OPEN_APP_URL, orgPlans } from "@/lib/billing";
+import { planById, PLANS } from "@/lib/plans";
+import { loadOrg, requireSession } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Cloud - Dray" };
 
-/// Where Dodo's checkout returns once a plan is paid for, and where an upgrade
-/// lands: back to Dray, or on to the org's billing. The plan comes from the
-/// address `checkoutUrl` built; the webhook writes it to `cloud_plan`.
+/// Where Dodo's checkout returns, and where an upgrade lands: back to Dray, or
+/// on to the org's billing. Thanks the reader only once `cloud_plan` holds the
+/// plan. A checkout Dodo returns as failed says so; anything else not in
+/// `cloud_plan` yet, a webhook still on its way or an upgrade Dodo held back,
+/// reads as on its way rather than as paid.
 export default async function PlanDonePage({
   searchParams,
 }: {
-  searchParams: Promise<{ org?: string; plan?: string }>;
+  searchParams: Promise<{ org?: string; plan?: string; status?: string }>;
 }) {
   const params = await searchParams;
   const plan = planById(params.plan);
-  const bought = plan && plan.price > 0 ? `is on ${plan.name}` : null;
-  if (typeof params.org !== "string" || !bought) redirect("/plan");
+  if (typeof params.org !== "string" || !plan || plan.price === 0) redirect("/plan");
+  // Signed out on the way back from Dodo: sign in and come back here, not to the org.
+  await requireSession(`/plan/done?${new URLSearchParams({ org: params.org, plan: plan.id })}`);
   const { org, session } = await loadOrg(params.org);
+  const current = planById((await orgPlans([org.id]))[org.id]) ?? PLANS[0];
+  const failed = params.status === "failed" || params.status === "cancelled";
+  const [lead, line] =
+    current.id === plan.id
+      ? ["Thank you, payment received.", `${org.slug} is on ${plan.name}.`]
+      : failed
+        ? ["Payment didn't go through.", `${org.slug} is on ${current.name}.`]
+        : ["Payment is on its way.", `${org.slug} moves to ${plan.name} once it lands.`];
 
   return (
     <div data-home className={PAGE}>
@@ -33,9 +44,9 @@ export default async function PlanDonePage({
           <AccountBar user={session.user} />
           <div className="relative flex flex-col gap-12 pt-20 lg:gap-20 lg:pt-30">
             <h1 className={`lg:pl-[102px] ${TITLE}`}>
-              Thank you, payment received.
+              {lead}
               <br />
-              {org.slug} {bought}.
+              {line}
             </h1>
             <div className="grid gap-0.5 sm:grid-cols-2">
               <div data-scheme="dark" className="flex h-60 flex-col justify-between bg-site-blue p-6 text-white">

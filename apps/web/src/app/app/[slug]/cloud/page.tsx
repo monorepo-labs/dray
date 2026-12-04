@@ -7,7 +7,8 @@ import { PageHeader, SectionTitle } from "@/components/account/PageHeader";
 import { Avatar } from "@/components/site/Avatar";
 import { PlanIcon } from "@/components/site/PlanIcon";
 import { CARD_TITLE, ERROR, LABEL, SECONDARY, SMALL, SURFACE, TITLE } from "@/components/site/ui";
-import { cloudUsage } from "@/lib/billing";
+import { cloudUsage, paymentsOn } from "@/lib/billing";
+import { cardCheckProduct } from "@/lib/billing/dodo";
 import { dollars, machineById, PLANS, planById } from "@/lib/plans";
 import { loadOrg } from "@/lib/session";
 
@@ -33,11 +34,17 @@ export default async function CloudPage({ params }: { params: Promise<{ slug: st
     : next
       ? `${next.name} from ${short(usage.period.to)}`
       : usage.renewsAt && `Renews ${short(usage.renewsAt)}`;
+  // As the meter counts it: past the period's included Cloud, use is billed
+  // against credit, so that much of the balance is already spoken for.
+  const overage = Math.max(0, usage.used - usage.included);
+  const creditLeft = Math.max(0, usage.credits - overage);
+  // Buttons that leave for Dodo show only where Dodo is set up to take them.
+  const pay = canManage && paymentsOn();
 
   return (
     <>
       <PageHeader title="Cloud">
-        {canManage && usage.hasBilling && (
+        {pay && usage.hasBilling && (
           <BillingButton slug={org.slug} action="billing">
             Billing
           </BillingButton>
@@ -61,29 +68,32 @@ export default async function CloudPage({ params }: { params: Promise<{ slug: st
                 {usage.status === "past_due" && <span className={ERROR}> · Payment failed</span>}
               </p>
             </div>
-            {canManage && plan.price === 0 && usage.trialOpen && (
+            {pay && cardCheckProduct() && plan.price === 0 && usage.trialOpen && (
               <BillingButton slug={org.slug} action="trial" primary>
                 Start free trial
               </BillingButton>
             )}
           </div>
-          {plan.cloud > 0 && (
+          {usage.included > 0 && (
             <div className="flex flex-col gap-2.5">
               <div className={`flex justify-between ${SMALL}`}>
-                <span>{cents(usage.used)} used</span>
-                <span className="text-site-muted">{cents(plan.cloud)}</span>
+                <span>{cents(Math.min(usage.used, usage.included))} used</span>
+                <span className="text-site-muted">{cents(usage.included)}</span>
               </div>
               <div className="h-1 bg-site-surface">
-                <div className="h-1 bg-site-text" style={{ width: `${Math.min(100, (usage.used / plan.cloud) * 100)}%` }} />
+                <div className="h-1 bg-site-text" style={{ width: `${Math.min(100, (usage.used / usage.included) * 100)}%` }} />
               </div>
             </div>
           )}
         </div>
         <div className={`flex flex-col justify-between gap-8 p-6 sm:w-80 ${SURFACE}`}>
-          <p className={CARD_TITLE}>Credits</p>
+          <div className="flex flex-col gap-1">
+            <p className={CARD_TITLE}>Credits</p>
+            {overage > 0 && <p className={`text-site-muted ${SMALL}`}>{cents(overage)} used</p>}
+          </div>
           <div className="flex items-end justify-between">
-            <p className={TITLE}>{cents(usage.credits)}</p>
-            {canManage && <AddCredits slug={org.slug} />}
+            <p className={TITLE}>{cents(creditLeft)}</p>
+            {pay && <AddCredits slug={org.slug} />}
           </div>
         </div>
       </div>
@@ -119,7 +129,7 @@ function Runs({ usage }: { usage: Awaited<ReturnType<typeof cloudUsage>> }) {
           <div className={`flex h-12 items-center px-6 ${SURFACE} ${LABEL}`}>No machines</div>
         ) : (
           usage.runs.map((r) => (
-            <div role="row" key={`${r.machine}-${r.startedAt.getTime()}`} className={`${COLS} h-12 ${SURFACE} ${SMALL}`}>
+            <div role="row" key={r.id} className={`${COLS} h-12 ${SURFACE} ${SMALL}`}>
               <span role="cell" className="flex w-34 shrink-0 items-center gap-2">
                 <Avatar user={r.startedBy} size={20} />
                 <span className="truncate">{r.startedBy.name}</span>
