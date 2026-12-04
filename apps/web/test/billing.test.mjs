@@ -100,7 +100,7 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
     await app?.stop();
     await dodo?.close();
     // Money rows restrict an org's delete, so they go first.
-    for (const table of ["cloud_credit", "cloud_period", "cloud_plan", "machine_run"]) {
+    for (const table of ["cloud_credit", "cloud_period", "cloud_plan", "machine_run", "cloud_machine"]) {
       await db?.query(`delete from ${table} where "organizationId" = any($1)`, [ORGS]);
     }
     await db?.query(`delete from billing_event where id like $1`, [`msg_${tag}_%`]);
@@ -246,10 +246,16 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
   test("a renewal closes the period once and debits what went past the plan", async () => {
     const sub = `sub_b_${tag}`;
     // Fifteen hours at $10 an hour in the period ending at the renewal: $150 used of $120 included.
+    // A run names its machine (`machine_run.machineId` = `cloud_machine.id`).
+    await db.query(
+      `insert into cloud_machine (id, "organizationId", slug, size, state, "createdAt", "updatedAt")
+       values ($1, $2, 'acme/app', 'standard', 'deleted', now(), now())`,
+      [`machine-${tag}`, PERIOD_ORG],
+    );
     await db.query(
       `insert into machine_run (id, "organizationId", "machineId", size, "startedAt", "endedAt", "perHourCents")
-       values ($1, $2, 'm1', 'standard', '2026-12-10T00:00:00Z', '2026-12-10T15:00:00Z', 1000)`,
-      [`run-${tag}`, PERIOD_ORG],
+       values ($1, $2, $3, 'standard', '2026-12-10T00:00:00Z', '2026-12-10T15:00:00Z', 1000)`,
+      [`run-${tag}`, PERIOD_ORG, `machine-${tag}`],
     );
     subscription(sub, PERIOD_ORG, { customer: { customer_id: `cus_b_${tag}` }, previous_billing_date: "2027-01-03T00:00:00Z", next_billing_date: "2027-02-03T00:00:00Z" });
     await post({ type: "subscription.renewed", data: dodo.subscriptions.get(sub) });

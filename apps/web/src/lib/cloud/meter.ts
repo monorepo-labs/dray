@@ -141,13 +141,13 @@ async function capIn(q: PoolClient, orgId: string, plan: PlanRow | null, now = D
   const bought = num(
     (
       await q.query(
-        `select sum("amountCents") as c from cloud_credit where "organizationId" = $1 and "amountCents" > 0 and reason <> 'trial' and "createdAt" >= $2`,
+        `select sum("amountCents") as c from cloud_credit where "organizationId" = $1 and "amountCents" > 0 and kind <> 'trial' and "createdAt" >= $2`,
         [orgId, since],
       )
     ).rows[0].c,
   );
   const trial = async () =>
-    !!(await q.query(`select 1 from cloud_credit where "organizationId" = $1 and reason = 'trial'`, [orgId])).rowCount;
+    !!(await q.query(`select 1 from cloud_credit where "organizationId" = $1 and kind = 'trial'`, [orgId])).rowCount;
   const base = paidPlan(plan) ? planOfRow(plan)!.tasksAwake : (await trial()) ? TRIAL_TASKS : 0;
   return base + Math.floor(bought / 200);
 }

@@ -146,7 +146,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
       name: "Starter",
       priceCents: 2000,
       includedCents: 2000,
-      tasksAwake: 10,
+      tasksAwake: 25,
       centsPerHour: 10,
       periodStart: "2026-11-18T00:00:00.000Z",
       periodEnd: "2026-12-18T00:00:00.000Z",

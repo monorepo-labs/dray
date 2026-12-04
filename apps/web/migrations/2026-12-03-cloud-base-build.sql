@@ -3,7 +3,15 @@
 -- which would otherwise add an empty "providerMachineId" beside the old one.
 
 -- The provider's id for the build machine, named apart from cloud_machine ids.
-alter table "cloud_base_build" rename column "machineId" to "providerMachineId";
+-- Only where the old name stands alone: a database made from the combined
+-- cloud-base file already has the new one.
+do $$
+begin
+  if exists (select 1 from information_schema.columns where table_name = 'cloud_base_build' and column_name = 'machineId')
+     and not exists (select 1 from information_schema.columns where table_name = 'cloud_base_build' and column_name = 'providerMachineId') then
+    alter table "cloud_base_build" rename column "machineId" to "providerMachineId";
+  end if;
+end $$;
 
 -- The image each build saved, so an old base can be found and cleaned up.
 alter table "cloud_base_build" add column if not exists "snapshot" text;

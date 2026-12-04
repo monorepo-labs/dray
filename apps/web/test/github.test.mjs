@@ -73,8 +73,8 @@ async function account(db, user) {
     ]);
   }
   await db.query(
-    `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "centsPerHour", "periodStart", "periodEnd", status, "createdAt", "updatedAt")
-     values ($1, $2, 'pro', 10000, 12000, 10, now() - interval '1 day', now() + interval '29 days', 'active', now(), now())`,
+    `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "periodStart", "periodEnd", status, "createdAt", "updatedAt")
+     values ($1, $2, 'pro', 10000, 12000, now() - interval '1 day', now() + interval '29 days', 'active', now(), now())`,
     [`${org}-plan`, org],
   );
   return async () => {

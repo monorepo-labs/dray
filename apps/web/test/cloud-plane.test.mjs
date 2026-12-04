@@ -64,18 +64,18 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     await pool.end();
   });
 
-  async function setPlan({ plan = "starter", status = "active", included = 2000, credit = 0, reason = "credits" } = {}) {
+  async function setPlan({ plan = "starter", status = "active", included = 2000, credit = 0, kind = "topup" } = {}) {
     await db.query(`delete from cloud_plan where "organizationId" = $1`, [ORG]);
     await db.query(`delete from cloud_credit where "organizationId" = $1`, [ORG]);
     await db.query(`delete from machine_run where "organizationId" = $1`, [ORG]);
     await db.query(`delete from cloud_machine where "organizationId" = $1`, [ORG]);
     await db.query(
-      `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "centsPerHour", "periodStart", "periodEnd", status, "createdAt", "updatedAt")
-       values ($1, $2, $5, $6, $3, 10, now() - interval '3 days', now() + interval '27 days', $4, now(), now())`,
+      `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "periodStart", "periodEnd", status, "createdAt", "updatedAt")
+       values ($1, $2, $5, $6, $3, now() - interval '3 days', now() + interval '27 days', $4, now(), now())`,
       [`${ORG}-plan`, ORG, plan === "free" ? 0 : included, status, plan, plan === "free" ? 0 : 2000],
     );
     if (credit) {
-      await db.query(`insert into cloud_credit (id, "organizationId", "amountCents", reason, "createdAt") values ($1, $2, $3, $4, now())`, [`${ORG}-c`, ORG, credit, reason]);
+      await db.query(`insert into cloud_credit (id, "organizationId", "amountCents", kind, "createdAt") values ($1, $2, $3, $4, now())`, [`${ORG}-c`, ORG, credit, kind]);
     }
   }
 
@@ -113,7 +113,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.equal(r.size, "2cpu-4gb");
     assert.deepEqual(fake.held(r.providerId).spec, { vcpus: 2, memMiB: 4096 });
     const { cloudAccount } = await import("../src/lib/cloud/account.ts");
-    const org = (await cloudAccount(USER, "http://site", [{ vcpus: 2, memMiB: 4096 }, { vcpus: 4, memMiB: 8192 }])).orgs.find((o) => o.id === ORG);
+    const org = (await cloudAccount(USER, "http://site", null, [{ vcpus: 2, memMiB: 4096 }, { vcpus: 4, memMiB: 8192 }])).orgs.find((o) => o.id === ORG);
     // Starter takes up to 8 vCPU · 16 GB, but the provider here makes no 8 vCPU · 16 GB.
     assert.deepEqual(org.sizes.map((z) => [z.id, z.allowed]), [["2cpu-4gb", true], ["4cpu-8gb", true], ["8cpu-16gb", false], ["16cpu-32gb", false]]);
     assert.equal(fileOf(r.providerId, ".dray/serve-token"), machine.token);
@@ -142,7 +142,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "no_plan" });
 
     assert.equal((await db.query(`select count(*) from cloud_machine where "organizationId" = $1`, [ORG])).rows[0].count, "0");
-    await setPlan({ plan: "free", credit: 500, reason: "trial" });
+    await setPlan({ plan: "free", credit: 500, kind: "trial" });
     await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
   });
 
@@ -326,7 +326,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "machine_cap" });
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "8cpu-16gb" }), { code: "size_not_in_plan" });
 
-    await setPlan({ plan: "free", credit: 500, reason: "trial" });
+    await setPlan({ plan: "free", credit: 500, kind: "trial" });
     for (let i = 0; i < 3; i++) await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "machine_cap" });
 
