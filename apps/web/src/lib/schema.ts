@@ -174,11 +174,9 @@ export const drayTables = {
         },
         plan: { type: "string", required: true },
         priceCents: { type: "number", required: true },
-        // Cloud spend the plan includes each period, and what an hour of the
-        // default size costs, in millionths of a dollar: rates like $0.075 an
-        // hour don't fit whole cents.
+        // Cloud spend the plan includes each period. Rates are per machine
+        // size, kept on each `machine_run` as it starts.
         includedCents: { type: "number", required: true },
-        microsPerHour: { type: "number", required: true },
         periodStart: { type: "date", required: true },
         periodEnd: { type: "date", required: true },
         // `active`, `past_due` or `canceled`.

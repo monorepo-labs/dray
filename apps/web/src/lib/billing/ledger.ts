@@ -4,7 +4,7 @@ import type { Subscription } from "dodopayments/resources/subscriptions";
 import type { PoolClient } from "pg";
 
 import { pool } from "../db.ts";
-import { MACHINES, planById, type PlanId } from "../plans.ts";
+import { planById, type PlanId } from "../plans.ts";
 import { dodo, productPlan } from "./dodo.ts";
 
 /// An org's billing rows: its plan, its periods and its credit ledger. Every
@@ -18,8 +18,6 @@ export const TRIAL_CENTS = 500;
 
 /// A credit row's kind, as the database's check constraint holds it.
 export type CreditKind = "topup" | "trial" | "usage" | "refund" | "grant" | "adjustment";
-
-const DEFAULT_MICROS = Math.round((MACHINES.find((m) => m.isDefault) ?? MACHINES[0]).perHour * 1_000_000);
 
 /// The UTC month holding `now`: a Free org's period, having no billing date.
 export function month(now = new Date()) {
@@ -124,10 +122,10 @@ export async function rollFree(db: Db, orgId: string, now = new Date()) {
 export async function ensureFree(db: Db, orgId: string, customerId: string | null) {
   const { from, to } = month();
   const { rowCount } = await db.query(
-    `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "microsPerHour", "periodStart", "periodEnd", status, "dodoCustomerId", "cancelAtPeriodEnd")
-     values ($1, $2, 'free', 0, 0, $3, $4, $5, 'active', $6, false)
+    `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "periodStart", "periodEnd", status, "dodoCustomerId", "cancelAtPeriodEnd")
+     values ($1, $2, 'free', 0, 0, $3, $4, 'active', $5, false)
      on conflict ("organizationId") do nothing`,
-    [randomUUID(), orgId, DEFAULT_MICROS, from, to, customerId],
+    [randomUUID(), orgId, from, to, customerId],
   );
   if (rowCount) await openPeriod(db, orgId, from, to, "free", 0);
   else if (customerId) {
@@ -181,9 +179,9 @@ export async function syncSubscription(db: Db, subscriptionId: string, orgId: st
   if (row && row.periodStart.getTime() !== start.getTime()) await closePeriod(db, orgId, row, start < row.periodEnd ? start : row.periodEnd);
   const next = sub.scheduled_change ? productPlan(sub.scheduled_change.product_id) : null;
   await db.query(
-    `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "microsPerHour", "periodStart", "periodEnd", status,
+    `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "periodStart", "periodEnd", status,
        "dodoCustomerId", "dodoSubscriptionId", "cancelAtPeriodEnd", "nextPlan")
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      on conflict ("organizationId") do update set plan = excluded.plan, "priceCents" = excluded."priceCents",
        "includedCents" = excluded."includedCents", "periodStart" = excluded."periodStart", "periodEnd" = excluded."periodEnd",
        status = excluded.status, "dodoCustomerId" = excluded."dodoCustomerId",
@@ -196,7 +194,6 @@ export async function syncSubscription(db: Db, subscriptionId: string, orgId: st
       // The plan's own dollars: Dodo's amount is in whatever currency it billed.
       plan.price * 100,
       plan.cloud * 100,
-      DEFAULT_MICROS,
       start,
       end,
       status,

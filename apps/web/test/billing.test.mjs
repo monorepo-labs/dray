@@ -15,7 +15,7 @@ const DB = process.env.TEST_DATABASE_URL;
 const AUTH_SECRET = "auth-secret-auth-secret-auth-secret";
 const KEY = randomBytes(24);
 const SECRET = `whsec_${KEY.toString("base64")}`;
-const PRODUCTS = { starter: "pdt_starter", plus: "pdt_plus", pro: "pdt_pro" };
+const PRODUCTS = { starter: "pdt_starter", pro: "pdt_pro" };
 
 describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres" }, () => {
   const tag = randomBytes(4).toString("hex");
@@ -52,8 +52,8 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
     const sub = {
       subscription_id: id,
       status: "active",
-      product_id: PRODUCTS.plus,
-      recurring_pre_tax_amount: 5000,
+      product_id: PRODUCTS.pro,
+      recurring_pre_tax_amount: 10000,
       previous_billing_date: "2026-12-03T00:00:00Z",
       next_billing_date: "2027-01-03T00:00:00Z",
       cancel_at_next_billing_date: false,
@@ -90,7 +90,6 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
       DODO_PAYMENTS_BASE_URL: dodo.url,
       DODO_WEBHOOK_SECRET: SECRET,
       DODO_PRODUCT_STARTER: PRODUCTS.starter,
-      DODO_PRODUCT_PLUS: PRODUCTS.plus,
       DODO_PRODUCT_PRO: PRODUCTS.pro,
       DODO_PRODUCT_CREDITS: "pdt_credits",
       DODO_PRODUCT_CARD_CHECK: "pdt_check",
@@ -200,8 +199,8 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
     // The event's copy is stale; the webhook reads the subscription as it is now.
     assert.equal((await post({ type: "subscription.active", data: { ...sub, status: "pending" } })).json.applied, "applied");
     let row = await plan(ORG);
-    assert.equal(row.plan, "plus");
-    assert.equal(row.includedCents, 5500);
+    assert.equal(row.plan, "pro");
+    assert.equal(row.includedCents, 12000);
     assert.equal(row.dodoSubscriptionId, sub.subscription_id);
     assert.equal(row.periodEnd.toISOString(), "2027-01-03T00:00:00.000Z");
 
@@ -246,10 +245,10 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
 
   test("a renewal closes the period once and debits what went past the plan", async () => {
     const sub = `sub_b_${tag}`;
-    // Ten hours at $10 an hour in the period ending at the renewal: $100 used of $55 included.
+    // Fifteen hours at $10 an hour in the period ending at the renewal: $150 used of $120 included.
     await db.query(
       `insert into machine_run (id, "organizationId", "machineId", size, "startedAt", "endedAt", "perHourCents")
-       values ($1, $2, 'm1', 'standard', '2026-12-10T00:00:00Z', '2026-12-10T10:00:00Z', 1000)`,
+       values ($1, $2, 'm1', 'standard', '2026-12-10T00:00:00Z', '2026-12-10T15:00:00Z', 1000)`,
       [`run-${tag}`, PERIOD_ORG],
     );
     subscription(sub, PERIOD_ORG, { customer: { customer_id: `cus_b_${tag}` }, previous_billing_date: "2027-01-03T00:00:00Z", next_billing_date: "2027-02-03T00:00:00Z" });
@@ -257,11 +256,11 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
     await post({ type: "subscription.renewed", data: dodo.subscriptions.get(sub) });
     const { rows } = await db.query(`select "periodStart", "usedCents", "closedAt" from cloud_period where "organizationId" = $1 order by "periodStart"`, [PERIOD_ORG]);
     assert.equal(rows.length, 2);
-    assert.equal(rows[0].usedCents, 10000);
+    assert.equal(rows[0].usedCents, 15000);
     assert.ok(rows[0].closedAt);
     assert.equal(rows[1].closedAt, null, "the new period is open");
     const debits = await db.query(`select "amountCents" from cloud_credit where "organizationId" = $1 and kind = 'usage'`, [PERIOD_ORG]);
-    assert.deepEqual(debits.rows.map((r) => r.amountCents), [-4500]);
+    assert.deepEqual(debits.rows.map((r) => r.amountCents), [-3000]);
     assert.equal((await plan(PERIOD_ORG)).periodStart.toISOString(), "2027-01-03T00:00:00.000Z");
   });
 

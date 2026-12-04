@@ -1,4 +1,5 @@
 import { rollFree, withOrg } from "../billing/ledger.ts";
+import { MACHINES } from "../plans.ts";
 import { pool } from "../db.ts";
 import { appConfigured, installationView } from "./github-app.ts";
 import { isSlug } from "./github.ts";
@@ -13,6 +14,8 @@ import { open, seal } from "./vault.ts";
 export type Status = "not_set_up" | "building" | "ready" | "failed";
 export type App = { name: string; path: string; enabled: boolean; build: string; test: string };
 export type Step = { name: string; detail: string | null; state: "done" | "running" | "failed" | "waiting"; ms: number | null };
+
+const DEFAULT_CENTS_PER_HOUR = (MACHINES.find((m) => m.isDefault) ?? MACHINES[0]).perHour * 100;
 
 /// Where `pg` hands back `bigint` as text and `count`/`sum` as text too.
 const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
@@ -135,8 +138,8 @@ export async function cloudAccount(userId: string, origin: string) {
             name: plan.plan,
             priceCents: num(plan.priceCents),
             includedCents: num(plan.includedCents),
-            // Stored in millionths of a dollar; the app's wire keeps cents.
-            centsPerHour: num(plan.microsPerHour) / 10_000,
+            // Rates are per machine size; the app reckons hours by the default one.
+            centsPerHour: DEFAULT_CENTS_PER_HOUR,
             periodStart: plan.periodStart.toISOString(),
             periodEnd: plan.periodEnd.toISOString(),
             status: plan.status,

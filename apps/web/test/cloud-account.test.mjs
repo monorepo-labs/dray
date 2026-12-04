@@ -68,8 +68,8 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
       ]);
     }
     await db.query(
-      `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "microsPerHour", "periodStart", "periodEnd", status, "createdAt", "updatedAt")
-       values ($1, $2, 'Starter', 2000, 2000, 100000, '2026-11-18', '2026-12-18', 'active', now(), now())`,
+      `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "periodStart", "periodEnd", status, "createdAt", "updatedAt")
+       values ($1, $2, 'Starter', 2000, 2000, '2026-11-18', '2026-12-18', 'active', now(), now())`,
       [`${ORG}-plan`, ORG],
     );
     await db.query(`insert into cloud_credit (id, "organizationId", "amountCents", kind, "createdAt") values ($1, $2, 1500, 'topup', now()), ($3, $2, -300, 'usage', now())`, [

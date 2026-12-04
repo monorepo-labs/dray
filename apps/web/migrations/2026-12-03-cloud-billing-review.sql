@@ -18,10 +18,8 @@ alter table "cloud_plan" drop constraint "cloud_plan_organizationId_fkey",
 alter table "cloud_credit" drop constraint "cloud_credit_organizationId_fkey",
   add constraint "cloud_credit_organizationId_fkey" foreign key ("organizationId") references "organization" ("id") on delete restrict;
 
--- 15. The plan's rate in millionths of a dollar an hour.
-alter table "cloud_plan" rename column "centsPerHour" to "microsPerHour";
-
-update "cloud_plan" set "microsPerHour" = "microsPerHour" * 10000;
+-- 15. The plan carries no rate: rates are per machine size, on machine_run.
+alter table "cloud_plan" drop column "centsPerHour";
 
 -- 13. A credit's kind from a fixed set, with the old free text kept as a note.
 alter table "cloud_credit" add column "kind" text, add column "note" text;

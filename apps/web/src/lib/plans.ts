@@ -4,7 +4,7 @@ import { SUPPORT_EMAIL } from "./links";
 /// the site shows, in one place. The numbers are placeholders and will move;
 /// a change here moves the pricing page, the plan pick and the web app together.
 
-export type PlanId = "free" | "starter" | "plus" | "pro" | "max";
+export type PlanId = "free" | "starter" | "pro";
 
 export type Plan = {
   id: PlanId;
@@ -35,9 +35,7 @@ const paid = (id: PlanId, name: string, price: number, cloud: number, tasksAwake
 export const PLANS: Plan[] = [
   { id: "free", name: "Free", price: 0, cloud: 0, tasksAwake: 0, maxVcpu: 0, maxMemoryGb: 0, unlimitedMembers: false },
   paid("starter", "Starter", 20, 20, 10, 4, 16),
-  paid("plus", "Plus", 50, 55, 25, 8, 32),
   paid("pro", "Pro", 100, 120, 50, 8, 32),
-  paid("max", "Max", 200, 260, 100, 8, 32),
 ];
 
 /// What the free plan is, since it includes no Cloud to count.
