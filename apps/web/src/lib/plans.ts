@@ -4,7 +4,7 @@ import { SUPPORT_EMAIL } from "./links.ts";
 /// the site shows, in one place. The numbers are placeholders and will move;
 /// a change here moves the pricing page, the plan pick and the web app together.
 
-export type PlanId = "free" | "starter" | "plus" | "pro" | "max";
+export type PlanId = "free" | "starter" | "pro";
 
 export type Plan = {
   id: PlanId;
@@ -14,6 +14,8 @@ export type Plan = {
   /// Dollars of Cloud machine time included each month.
   cloud: number;
   /// Max concurrent cloud tasks: how many may have a machine awake at once.
+  /// Credit bought in the last 30 days adds one per $2 (`TRIAL_TASKS` for a
+  /// Free org on the trial).
   tasksAwake: number;
   /// The largest machine the plan may start, as `MACHINES` sizes it.
   maxVcpu: number;
@@ -32,14 +34,16 @@ const paid = (id: PlanId, name: string, price: number, cloud: number, tasksAwake
   unlimitedMembers: true,
 });
 
+/// Per org, no seats. Free has no Cloud but the trial; Starter takes sizes up
+/// to 8 vCPU · 16 GB, Pro every one.
 export const PLANS: Plan[] = [
   { id: "free", name: "Free", price: 0, cloud: 0, tasksAwake: 0, maxVcpu: 0, maxMemoryGb: 0, unlimitedMembers: false },
-  // Starter takes the two smallest sizes; Plus and up, every size there is.
-  paid("starter", "Starter", 20, 20, 10, 4, 8),
-  paid("plus", "Plus", 50, 55, 25, 16, 32),
-  paid("pro", "Pro", 100, 120, 50, 16, 32),
-  paid("max", "Max", 200, 260, 100, 16, 32),
+  paid("starter", "Starter", 20, 20, 25, 8, 16),
+  paid("pro", "Pro", 100, 120, 100, 16, 32),
 ];
+
+/// Max concurrent cloud tasks on the trial's credit alone.
+export const TRIAL_TASKS = 3;
 
 /// What the free plan is, since it includes no Cloud to count.
 export const FREE_ITEMS = ["Dray on your computer", "Servers and sandboxes", "Your own subscriptions and keys"];
@@ -47,11 +51,9 @@ export const FREE_ITEMS = ["Dray on your computer", "Servers and sandboxes", "Yo
 /// The plan the pricing page draws in blue.
 export const FEATURED: PlanId = "pro";
 
-/// After the largest plan: a card that writes to us instead.
+/// A link under the plans, for more than Pro holds.
 export const CONTACT = {
-  name: "More",
   title: "Contact us",
-  items: ["More Cloud each month", "More concurrent cloud tasks", "Invoices"],
   href: `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("Dray Cloud")}`,
 };
 

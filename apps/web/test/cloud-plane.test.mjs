@@ -114,7 +114,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.deepEqual(fake.held(r.providerId).spec, { vcpus: 2, memMiB: 4096 });
     const { cloudAccount } = await import("../src/lib/cloud/account.ts");
     const org = (await cloudAccount(USER, "http://site", [{ vcpus: 2, memMiB: 4096 }, { vcpus: 4, memMiB: 8192 }])).orgs.find((o) => o.id === ORG);
-    // Starter takes the two smallest; the provider here makes no 8 vCPU · 16 GB either.
+    // Starter takes up to 8 vCPU · 16 GB, but the provider here makes no 8 vCPU · 16 GB.
     assert.deepEqual(org.sizes.map((z) => [z.id, z.allowed]), [["2cpu-4gb", true], ["4cpu-8gb", true], ["8cpu-16gb", false], ["16cpu-32gb", false]]);
     assert.equal(fileOf(r.providerId, ".dray/serve-token"), machine.token);
     assert.deepEqual(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")), { url: "http://site/api/cloud", secret: hmac(`machine:${machine.id}`) });
@@ -127,10 +127,10 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.deepEqual((await plane.listMachines(cloud, OTHER_USER)).machines, []);
   });
 
-  test("a repo no org of the user holds, a Free org with no credit, and a size past the plan are refused, leaving no row", async () => {
+  test("a repo no org of the user holds, a Free org off the trial, and a size past the plan are refused, leaving no row", async () => {
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: "stranger/app" }), { code: "no_org" });
     await assert.rejects(plane.startMachine(cloud, OTHER_USER, "http://site", { repo: REPO }), { code: "no_org" });
-    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "8cpu-16gb" }), { code: "size_not_in_plan" });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "16cpu-32gb" }), { code: "size_not_in_plan" });
     // A size the provider can't make is refused before anything is made.
     fake.provider.sizes = async () => [{ vcpus: 4, memMiB: 8192 }];
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "2cpu-4gb" }), { code: "size_unavailable" });
@@ -139,6 +139,9 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     await db.query(`update cloud_plan set status = 'canceled' where "organizationId" = $1`, [ORG]);
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "no_plan" });
     await setPlan({ plan: "free" });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "no_plan" });
+    // Credit alone is no Cloud on Free: only the trial is.
+    await setPlan({ plan: "free", credit: 500 });
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "no_plan" });
     assert.equal((await db.query(`select count(*) from cloud_machine where "organizationId" = $1`, [ORG])).rows[0].count, "0");
     await setPlan({ plan: "free", credit: 500, reason: "trial" });
@@ -318,15 +321,18 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.ok(await row(machine.id));
   });
 
-  test("a trial's credit holds three awake machines, a paid plan ten, and $2 paid buys one more past that", async () => {
+  test("max concurrent cloud tasks: 3 on the trial, the plan's own on Starter, and one more per $2 of credit bought", async () => {
     await setPlan({ plan: "free", credit: 500, reason: "trial" });
     for (let i = 0; i < 3; i++) await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "machine_cap" });
 
     await setPlan({ credit: 2400 });
-    // $20 plan + $24 credit = $44 paid: 22 machines.
-    for (let i = 0; i < 22; i++) await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
-    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "machine_cap" });
+    // Starter's 25, and $24 of credit buys 12 more.
+    for (let i = 0; i < 37; i++) await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), {
+      code: "machine_cap",
+      message: "This organization is at its max concurrent cloud tasks (37).",
+    });
   });
 
   test("a failed create takes its run and row back", async () => {
@@ -337,12 +343,13 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.equal((await db.query(`select count(*) from cloud_machine where "organizationId" = $1`, [ORG])).rows[0].count, "0");
   });
 
-  test("Starter takes the two smallest sizes; Plus, Pro and Max every one", () => {
+  test("Starter takes sizes up to 8 vCPU · 16 GB, Pro every one, the trial up to 4 vCPU · 8 GB", () => {
     const row = (plan) => ({ plan, status: "active", priceCents: 0, includedCents: 0, periodStart: new Date(), periodEnd: new Date() });
     const allowed = (plan) => meter.sizesFor(row(plan)).filter((z) => z.allowed).map((z) => z.id);
-    assert.deepEqual(allowed("starter"), ["2cpu-4gb", "4cpu-8gb"]);
-    for (const plan of ["plus", "pro", "max"]) assert.deepEqual(allowed(plan), ["2cpu-4gb", "4cpu-8gb", "8cpu-16gb", "16cpu-32gb"]);
-    assert.deepEqual(meter.sizesFor(row("plus")).map((z) => z.name), ["2 vCPU · 4 GB", "4 vCPU · 8 GB", "8 vCPU · 16 GB", "16 vCPU · 32 GB"]);
+    assert.deepEqual(allowed("starter"), ["2cpu-4gb", "4cpu-8gb", "8cpu-16gb"]);
+    assert.deepEqual(allowed("pro"), ["2cpu-4gb", "4cpu-8gb", "8cpu-16gb", "16cpu-32gb"]);
+    assert.deepEqual(allowed("free"), ["2cpu-4gb", "4cpu-8gb"]);
+    assert.deepEqual(meter.sizesFor(row("pro")).map((z) => z.name), ["2 vCPU · 4 GB", "4 vCPU · 8 GB", "8 vCPU · 16 GB", "16 vCPU · 32 GB"]);
   });
 
   test("days split at UTC midnight", () => {
