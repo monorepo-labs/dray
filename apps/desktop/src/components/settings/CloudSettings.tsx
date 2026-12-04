@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import AgentIcon from "@/components/AgentIcon";
-import { CheckIcon, CloudIcon, FolderIcon, IntegrationsIcon } from "@/components/DrayIcons";
+import { CheckIcon, CloudIcon, FolderIcon, IntegrationsIcon, ServersIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import { useOwnSettingsTitle } from "@/components/settings/headerAction";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
@@ -39,7 +39,7 @@ import {
   withDetected,
 } from "@/lib/cloudAccount";
 import { askSignIn } from "@/lib/signInNudge";
-import { LOCAL, serverOfPath } from "@/lib/transport";
+import { invoke, LOCAL, serverOfPath } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { Project } from "@/types/events";
 
@@ -78,6 +78,7 @@ export default function CloudSettings({ projects }: { projects: Project[] }) {
       <PlanSection org={org} />
       <CreditsSection org={org} />
       <ProjectsSection rows={projectRows(org, orgs, projects)} onOpen={setOpen} />
+      <BotsSection org={org} />
       {accounts && <AccountsSection org={org} accounts={accounts} />}
     </>
   );
@@ -336,6 +337,53 @@ function ProjectsSection({ rows, onOpen }: { rows: CloudProjectSummary[]; onOpen
 
 /// Who a Cloud machine works as: the Claude login its agents use, the
 /// reader's GitHub account, and the Dray GitHub App on the org's owners.
+/// The size a bot's Cloud task gets when its `dray session new --machine
+/// cloud` names none. Kept by This Mac's app, which starts those machines.
+function BotsSection({ org }: { org: CloudOrg }) {
+  const sizes = org.sizes ?? [];
+  const [size, setSize] = useState<string | null>(null);
+  useEffect(() => {
+    void invoke<string | null>("cloud_bot_size", {}, LOCAL).then(setSize, () => {});
+  }, []);
+  if (!sizes.length) return null;
+  const current = sizes.find((z) => z.id === (size ?? "standard"));
+  const pick = (id: string) => {
+    setSize(id);
+    void invoke("set_cloud_bot_size", { size: id }, LOCAL).catch(() => {});
+  };
+  return (
+    <SettingsSection title="Bots">
+      <SettingsCard>
+        <CardRow
+          icon={<IconTile><ServersIcon /></IconTile>}
+          title="Machine size"
+          detail={current && `${current.vcpu} vCPU · ${current.memoryGb} GB`}
+        >
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" className="gap-1">
+                {current?.name ?? "Standard"}
+                <ChevronDown className="size-3.5" strokeWidth={2.4} />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-52">
+              {sizes.map((z) => (
+                <DropdownMenuItem key={z.id} disabled={!z.allowed} className="gap-3 text-ui" onSelect={() => pick(z.id)}>
+                  <span className="flex-1">{z.name}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {z.vcpu} vCPU · {z.memoryGb} GB
+                  </span>
+                  <CheckIcon className={cn("size-3.5", z.id !== current?.id && "invisible")} />
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </CardRow>
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
 function AccountsSection({ org, accounts }: { org: CloudOrg; accounts: CloudAccounts }) {
   return (
     <SettingsSection title="Accounts">

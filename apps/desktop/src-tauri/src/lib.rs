@@ -1266,6 +1266,8 @@ pub fn run() {
             servers::resume_boat,
             servers::extend_boat,
             servers::cloud_info,
+            servers::cloud_bot_size,
+            servers::set_cloud_bot_size,
             servers::start_cloud_machine,
             servers::drop_cloud_machine,
             servers::save_cloud_transcript,

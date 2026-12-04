@@ -69,10 +69,11 @@ pub struct AppSettings {
     /// machine's reach, SSH logins included.
     #[serde(default)]
     pub share_machines: bool,
-    /// Dray Cloud's switch (#857). Here because Rust lists the machines at
-    /// launch; the key itself sits in `credentials.json`.
+    /// The size a Cloud task gets when its start names none: a bot's
+    /// `dray session new --machine cloud`, say (#1820). A `lib/plans.ts`
+    /// machine id; `None` is Standard.
     #[serde(default)]
-    pub dray_cloud: bool,
+    pub cloud_bot_size: Option<String>,
 }
 
 /// The transcription picks. Model and device mean "not chosen" when absent.
@@ -127,7 +128,7 @@ impl Default for AppSettings {
             remote_access: false,
             remote_tailscale: false,
             share_machines: false,
-            dray_cloud: false,
+            cloud_bot_size: None,
         }
     }
 }
@@ -295,7 +296,7 @@ mod tests {
             remote_access: true,
             remote_tailscale: true,
             share_machines: true,
-            dray_cloud: true,
+            cloud_bot_size: Some("large".into()),
         };
 
         write_to(&dir, &off).await.unwrap();

@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
-import { githubSlug, setCloudAllowed } from "@/lib/cloud";
+import { type CloudSize, githubSlug, setCloudAllowed } from "@/lib/cloud";
 import { invoke, listen, LOCAL } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
@@ -36,6 +36,10 @@ export type CloudProjectSummary = {
   build: { step: string | null; detail: string | null; startedAt: string } | null;
 };
 
+/// A machine size as the org sees it: `allowed` where its plan and Dray
+/// Cloud's provider both take it.
+export type CloudMachineSize = { id: CloudSize; name: string; vcpu: number; memoryGb: number; allowed: boolean };
+
 export type CloudOrg = {
   id: string;
   name: string;
@@ -44,6 +48,8 @@ export type CloudOrg = {
   github: string[];
   plan: CloudPlan | null;
   creditsCents: number;
+  /// Absent from a site older than sizes.
+  sizes?: CloudMachineSize[];
   usage: UsageDay[];
   projects: CloudProjectSummary[];
   /// The site's own pages for the plan and for credits.
@@ -293,6 +299,10 @@ export function refreshCloudAccount(): Promise<void> {
         (slug) => {
           const pick = orgForRepo(orgs, slug, chosenOrg(slug));
           return pick.kind === "org" ? pick.org.id : null;
+        },
+        (slug) => {
+          const pick = orgForRepo(orgs, slug, chosenOrg(slug));
+          return pick.kind === "org" && pick.org.sizes ? pick.org.sizes.filter((z) => z.allowed).map((z) => z.id) : null;
         },
       );
       changed.emit();

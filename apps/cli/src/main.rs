@@ -325,6 +325,12 @@ struct New {
     #[arg(long, value_name = "MODE")]
     permission_mode: Option<String>,
 
+    /// The Cloud machine's size, with --machine cloud: small (2 vCPU, 4 GB),
+    /// standard (4 vCPU, 8 GB), large (8 vCPU, 16 GB) or xl (16 vCPU, 32 GB).
+    /// Defaults to the size Settings › Cloud keeps for bots, else standard.
+    #[arg(long, value_parser = ["small", "standard", "large", "xl"])]
+    size: Option<String>,
+
     /// Keep the session out of the sidebar. It shows only in the calling
     /// session's crew, where the user can still open it or show it in the
     /// sidebar. Needs a calling session.
@@ -673,6 +679,9 @@ fn session(command: SessionCommand) -> Result<(), String> {
 }
 
 fn new(args: New) -> Result<(), String> {
+    if args.size.is_some() && MACHINE.get().map(String::as_str) != Some("cloud") {
+        return Err("--size names a Cloud machine's size — pass --machine cloud with it".into());
+    }
     let request = Request::CreateSession(CreateSession {
         prompt: args.prompt,
         project_path: resolve_project(args.project),
@@ -691,6 +700,7 @@ fn new(args: New) -> Result<(), String> {
         hidden: args.hidden,
         no_worktree: args.no_worktree,
         permission_mode: args.permission_mode,
+        size: args.size,
     });
 
     match send(request)? {

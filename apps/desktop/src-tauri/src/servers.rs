@@ -1726,6 +1726,25 @@ async fn watch_cloud() {
     }
 }
 
+/// The size ids a Cloud task may be given, as `lib/plans.ts` names them. The
+/// site says which of them an org may start.
+pub const CLOUD_SIZES: &[&str] = &["small", "standard", "large", "xl"];
+
+/// The size a Cloud task gets when its start names none, set in Settings ›
+/// Cloud. `None` is the site's default, Standard.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn cloud_bot_size() -> Option<String> {
+    crate::settings::read().await.cloud_bot_size
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn set_cloud_bot_size(size: Option<String>) -> Result<(), String> {
+    if let Some(size) = size.as_deref().filter(|s| !CLOUD_SIZES.contains(s)) {
+        return Err(format!("{size} isn't a Cloud machine size"));
+    }
+    crate::settings::update(|s| s.cloud_bot_size = size).await.map(drop).map_err(|e| format!("{e:#}"))
+}
+
 /// A new machine for one task in `repo` (`owner/name`), billed to the repo's
 /// org (`org` where the reader picked one of two) at `size`. Answers its
 /// server id once it is connected, so the task can clone onto it straight away.

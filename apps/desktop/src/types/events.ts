@@ -535,10 +535,11 @@ remoteTailscale: boolean,
  */
 shareMachines: boolean, 
 /**
- * Dray Cloud's switch (#857). Here because Rust lists the machines at
- * launch; the key itself sits in `credentials.json`.
+ * The size a Cloud task gets when its start names none: a bot's
+ * `dray session new --machine cloud`, say (#1820). A `lib/plans.ts`
+ * machine id; `None` is Standard.
  */
-drayCloud: boolean, };
+cloudBotSize: string | null, };
 
 /**
  * Permission stance a session *runs under*, in roughly increasing order of

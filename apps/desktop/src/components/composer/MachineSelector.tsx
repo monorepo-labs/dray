@@ -5,14 +5,19 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuLabel,
+  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { cloudPicked, type CloudSize, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
+import { Check } from "lucide-react";
+import { useState } from "react";
+
+import { cloudPicked, cloudSizeFor, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
 import { chosenOrg, cloudOpen, type CloudOrg, orgForRepo, useCloudAccount } from "@/lib/cloudAccount";
 import { basename } from "@/lib/format";
 import { checkoutsOf, nextCheckout, projectKey, soleServer } from "@/lib/projectGroups";
@@ -23,12 +28,6 @@ import type { Project } from "@/types/events";
 /// The Cloud entry's radio value, which no path can be.
 const CLOUD = "cloud:";
 
-/// A new Cloud machine's sizes, as the menu names them.
-const SIZES: { value: CloudSize; label: string }[] = [
-  { value: "small", label: "Small" },
-  { value: "standard", label: "Standard" },
-  { value: "large", label: "16 GB" },
-];
 
 /// This Mac's mark, from Paper's machine menu (v2 · 1).
 function LaptopIcon({ className }: { className?: string }) {
@@ -75,7 +74,8 @@ export default function MachineSelector({
 }) {
   useServers();
   useCloudPicks();
-  const size = useCloudSize();
+  useCloudSize();
+  const [menuOpen, setMenuOpen] = useState(false);
   const all = value ? checkoutsOf(projects, value) : [];
   const current = all.find((p) => p.path === value);
   const slug = githubSlug(current?.remote);
@@ -95,6 +95,9 @@ export default function MachineSelector({
   if (only && serverOfPath(current.path) === LOCAL) return null;
   const org = pick.kind === "org" ? pick.org : null;
   const left = org && hoursLeft(org);
+  const sizes = org?.sizes ?? [];
+  const size = slug ? cloudSizeFor(slug) : null;
+  const sizeName = sizes.find((z) => z.id === size)?.name;
 
   const choose = (next: string) => {
     setCloudPick(projectKey(current), next === CLOUD);
@@ -102,7 +105,7 @@ export default function MachineSelector({
   };
 
   return (
-    <DropdownMenu>
+    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
@@ -115,7 +118,9 @@ export default function MachineSelector({
             >
               {picked ? <CloudIcon className="size-3.5 shrink-0" /> : machineIcon(serverOfPath(current.path))}
               <span className="truncate">
-                {picked ? "Cloud" : checkoutLabel(current, stranded ? all : checkouts, offersCloud, basename)}
+                {picked
+                  ? ["Cloud", sizeName].filter(Boolean).join(" · ")
+                  : checkoutLabel(current, stranded ? all : checkouts, offersCloud, basename)}
               </span>
             </Button>
           </DropdownMenuTrigger>
@@ -132,7 +137,7 @@ export default function MachineSelector({
 
       <DropdownMenuContent align="start" className="w-auto max-w-96 min-w-60">
         <DropdownMenuRadioGroup value={picked ? CLOUD : current.path} onValueChange={choose}>
-          {offersCloud && (
+          {offersCloud && !sizes.length && (
             <DropdownMenuRadioItem value={CLOUD} disabled={!open} className="gap-2 text-ui">
               <CloudIcon className="size-3.5 text-foreground" />
               <span className="flex-1">Cloud</span>
@@ -142,6 +147,50 @@ export default function MachineSelector({
                 </span>
               )}
             </DropdownMenuRadioItem>
+          )}
+          {/* One row: hover opens the sizes, click picks Cloud at the last size,
+              as the model row opens its efforts. A size picked becomes the
+              next task's default. */}
+          {offersCloud && sizes.length > 0 && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger
+                disabled={!open}
+                className="cursor-pointer gap-2 text-ui"
+                trailingIcon={picked ? <Check className="ml-auto size-3.5" /> : undefined}
+                onClick={() => {
+                  choose(CLOUD);
+                  setMenuOpen(false);
+                }}
+              >
+                <CloudIcon className="size-3.5 text-foreground" />
+                <span className="flex-1">Cloud</span>
+                {org && (
+                  <span className="shrink-0 pl-3 text-xs text-muted-foreground">
+                    {[org.slug, left !== null && `${left} h`].filter(Boolean).join(" · ")}
+                  </span>
+                )}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="min-w-52">
+                {sizes.map((z) => (
+                  <DropdownMenuItem
+                    key={z.id}
+                    disabled={!z.allowed}
+                    className="gap-3 text-ui"
+                    onSelect={() => {
+                      setCloudSize(z.id);
+                      choose(CLOUD);
+                      setMenuOpen(false);
+                    }}
+                  >
+                    <span className="flex-1">{z.name}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {z.vcpu} vCPU · {z.memoryGb} GB
+                    </span>
+                    <Check className={`size-3.5 ${picked && z.id === size ? "" : "invisible"}`} />
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
           )}
           {checkouts.map((checkout) => {
             const server = serverOfPath(checkout.path);
@@ -161,19 +210,6 @@ export default function MachineSelector({
             );
           })}
         </DropdownMenuRadioGroup>
-        {picked && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Size</DropdownMenuLabel>
-            <DropdownMenuRadioGroup value={size} onValueChange={(v) => setCloudSize(v as CloudSize)}>
-              {SIZES.map((s) => (
-                <DropdownMenuRadioItem key={s.value} value={s.value} className="text-ui">
-                  {s.label}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </>
-        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
