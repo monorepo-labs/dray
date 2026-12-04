@@ -3,7 +3,7 @@
 import { Plus } from "lucide-react";
 import { useState, useTransition } from "react";
 
-import { buyCredits } from "@/app/plan/actions";
+import { addCredits } from "@/app/app/[slug]/cloud/actions";
 import { Dropdown } from "@/components/site/Dropdown";
 import { ERROR, LABEL, PRIMARY, SECONDARY, SMALL } from "@/components/site/ui";
 import { CREDIT_AMOUNTS, dollars } from "@/lib/plans";
@@ -31,7 +31,7 @@ export function AddCredits({ slug }: { slug: string }) {
     >
       <form
         className="flex flex-col gap-3"
-        action={() => start(async () => setError(await buyCredits(slug, amount)))}
+        action={() => start(async () => setError((await addCredits(slug, amount)) || null))}
       >
         <fieldset className="flex flex-col gap-2">
           <legend className={`mb-2 ${LABEL}`}>Amount</legend>

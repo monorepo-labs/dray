@@ -21,7 +21,8 @@ enum BotItem: Identifiable {
     case botMessage(id: String, botId: String, title: String, text: String, ts: String?)
     /// "Messaged" another bot, by the id `dray bot send` printed where it did.
     case botSent(id: String, name: String, botId: String?, ts: String?)
-    case learned(id: String, lesson: Lesson, commit: String, undone: Bool, ts: String?)
+    /// `sessionId`: the session it was logged in, which `bot_learned_diff` and `bot_undo_learned` name.
+    case learned(id: String, lesson: Lesson, commit: String, sessionId: String, undone: Bool, ts: String?)
     /// A closed secret card: "Saved GH_TOKEN for 24 hours", "Sent GH_TOKEN to <task>".
     case secret(AgentEvent)
 
@@ -29,7 +30,7 @@ enum BotItem: Identifiable {
         switch self {
         case .user(let id, _, _, _, _), .assistant(let id, _, _, _, _), .notice(let id, _, _), .card(let id, _, _),
              .issues(let id, _, _, _, _), .task(let id, _, _, _), .sent(let id, _, _), .botMessage(let id, _, _, _, _), .botSent(let id, _, _, _),
-             .learned(let id, _, _, _, _): id
+             .learned(let id, _, _, _, _, _): id
         case .secret(let e): e.id
         }
     }
@@ -38,7 +39,7 @@ enum BotItem: Identifiable {
         switch self {
         case .user(_, _, _, _, let ts), .assistant(_, _, _, _, let ts), .notice(_, _, let ts), .card(_, _, let ts),
              .issues(_, _, _, _, let ts), .task(_, _, _, let ts), .sent(_, _, let ts), .botMessage(_, _, _, _, let ts), .botSent(_, _, _, let ts),
-             .learned(_, _, _, _, let ts): ts
+             .learned(_, _, _, _, _, let ts): ts
         case .secret(let e): e.ts
         }
     }
@@ -116,7 +117,7 @@ func botItems(_ events: [AgentEvent]) -> [BotItem] {
             items.append(.task(id: e.id, sessionId: taskId.lowercased(), title: title, ts: e.ts))
         case .learned(let commit, let files):
             for f in files {
-                items.append(.learned(id: "\(e.id):\(f.path)", lesson: f, commit: commit,
+                items.append(.learned(id: "\(e.id):\(f.path)", lesson: f, commit: commit, sessionId: e.sessionId,
                                       undone: undone.contains("\(commit)\0\(f.path)"), ts: e.ts))
             }
         case .turnCompleted(true, let finalText):

@@ -189,6 +189,9 @@ pub async fn run(port: u16) -> Result<()> {
         }
     });
 
+    // Before the bind: a client that connects must find the restored sessions.
+    crate::cloud_machine::restore_pending(&home, sink.clone()).await;
+
     let (token, token_path) = mint_token().await?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = TcpListener::bind(addr)
@@ -2251,6 +2254,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
             session_id: String, request_id: String, value: Option<String>, keep: bool,
             use_saved: Option<bool>, always: Option<bool>, from: Option<String>,
         ) => crate::secrets::answer_secret_request(session_id, request_id, value, keep, use_saved, always, from, sink).await;
+        // A card asking for several names, answered whole.
+        answer_secret_requests(session_id: String, answers: Vec<crate::secrets::SecretReply>) =>
+            crate::secrets::answer_secret_requests(session_id, answers, sink).await;
         set_secret_always(name: String, on: bool) => crate::secrets::set_secret_always(name, on, sink).await;
         list_secrets() => crate::secrets::list_secrets().await;
         save_secret(name: String, value: String) => crate::secrets::save_secret(name, value, sink).await;
@@ -2307,6 +2313,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // rides this call alone and goes straight to a one-time file.
         secret_deliver(session_id: String, request_id: String, value: Option<String>) =>
             crate::secrets::deliver(session_id, request_id, value, sink).await;
+        secret_deliver_many(session_id: String, answers: Vec<crate::secrets::Delivery>) =>
+            crate::secrets::deliver_many(session_id, answers, sink).await;
         // An asking server collecting its questions' answers here (#1463).
         bot_answers(asks: Vec<String>, ack: Vec<String>, undelivered: Vec<String>) =>
             crate::remote_asks::take(asks, ack, undelivered, &sink).await;
@@ -2439,6 +2447,14 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         account_sign_in_cancel() => ok(crate::dray_account::cancel(sink).await);
         account_reachable() => ok(crate::dray_account::reachable().await);
         account_sign_out() => crate::dray_account::sign_out(sink).await;
+        // Settings › Cloud: the site's Dray Cloud API, and a project's setup read off its files.
+        cloud_api(method: String, path: String, body: Option<serde_json::Value>) => crate::dray_account::cloud_api(method, path, body).await;
+        detect_cloud_setup(path: String) => crate::cloud_setup::detect_cloud_setup(path).await;
+        // Settings › Cloud's Claude row: `claude setup-token` run here, its token sent to the site.
+        cloud_claude_login_start() => crate::cloud_login::start().await;
+        cloud_claude_login_finish(code: String) => crate::cloud_login::finish(code).await;
+        cloud_claude_login_cancel() => ok(crate::cloud_login::cancel().await);
+        cloud_claude_sign_out() => crate::cloud_login::sign_out().await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
         save_doc(path: String, text: String, expect: Option<String>) => crate::docs::save_doc(path, text, expect).await;
         watch_docs(scope: String, paths: Vec<String>) => {

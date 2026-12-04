@@ -34,14 +34,20 @@ export const appConfigured = () => Boolean(process.env.GITHUB_APP_ID && process.
 
 const b64url = (s: string | Buffer) => Buffer.from(s).toString("base64url");
 
+/// The PEM as written, or rebuilt where an env store flattened its newlines
+/// to `\n` or to spaces, either of which OpenSSL refuses to decode.
+export function readPem(text: string): string {
+  const m = text.replace(/\\n/g, "\n").match(/(-----BEGIN [A-Z ]+-----)([\s\S]*?)(-----END [A-Z ]+-----)/);
+  return m ? [m[1], ...m[2].split(/\s+/).filter(Boolean), m[3], ""].join("\n") : text;
+}
+
 /// The app's own JWT: ten minutes at most by GitHub's rule, backdated a minute
 /// for clock drift as GitHub's docs advise.
 function appJwt(): string {
   const now = Math.floor(Date.now() / 1000);
   const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const body = b64url(JSON.stringify({ iat: now - 60, exp: now + 540, iss: process.env.GITHUB_APP_ID }));
-  // Env stores often flatten the PEM's newlines to `\n`.
-  const pem = (process.env.GITHUB_APP_PRIVATE_KEY ?? "").replace(/\\n/g, "\n");
+  const pem = readPem(process.env.GITHUB_APP_PRIVATE_KEY ?? "");
   const sig = createSign("RSA-SHA256").update(`${head}.${body}`).sign(pem);
   return `${head}.${body}.${b64url(sig)}`;
 }
@@ -121,5 +127,65 @@ export async function canPush(token: string, slug: string, githubId: number): Pr
   } catch (e) {
     if (missing(e)) return { login, push: false };
     throw e;
+  }
+}
+
+/// An installation as Settings › Cloud shows it: the repos it covers, by
+/// `owner/name` and at most a hundred, and GitHub's own page for picking them.
+export async function installationView(installation: number): Promise<{ repos: string[]; url: string }> {
+  const info = await call<{ html_url: string }>("GET", `/app/installations/${installation}`, appJwt());
+  const { token } = await call<{ token: string }>("POST", `/app/installations/${installation}/access_tokens`, appJwt(), {
+    permissions: { metadata: "read" },
+  });
+  try {
+    const res = await call<{ repositories: { full_name: string }[] }>("GET", "/installation/repositories?per_page=100", token);
+    return { repos: res.repositories.map((r) => r.full_name), url: info.html_url };
+  } finally {
+    void revoke(token);
+  }
+}
+
+export type OwnerInstall = { installation: number; account: { id: number; login: string; type: "User" | "Organization" } };
+
+/// The Dray GitHub App's install on a GitHub user or org by login, or null
+/// where it isn't installed there.
+export async function ownerInstallation(login: string): Promise<OwnerInstall | null> {
+  for (const kind of ["orgs", "users"]) {
+    try {
+      const found = await call<{ id: number; account: { id: number; login: string; type: string } }>(
+        "GET",
+        `/${kind}/${encodeURIComponent(login)}/installation`,
+        appJwt(),
+      );
+      const type = found.account.type === "Organization" ? "Organization" : "User";
+      return { installation: found.id, account: { id: found.account.id, login: found.account.login, type } };
+    } catch (e) {
+      if (!missing(e)) throw e;
+    }
+  }
+  return null;
+}
+
+/// Whether GitHub user `githubId` is an active admin of GitHub org `org`,
+/// asked through the app's install there. By id, since a login can be
+/// renamed. Needs the app's Members (read) permission; GitHub refuses the
+/// token without it, which is thrown.
+export async function isOrgAdmin(installation: number, org: string, githubId: number): Promise<boolean> {
+  const { token } = await call<{ token: string }>("POST", `/app/installations/${installation}/access_tokens`, appJwt(), {
+    permissions: { members: "read" },
+  });
+  try {
+    const { login: username } = await call<{ login: string }>("GET", `/user/${githubId}`, token);
+    const m = await call<{ state: string; role: string }>(
+      "GET",
+      `/orgs/${encodeURIComponent(org)}/memberships/${encodeURIComponent(username)}`,
+      token,
+    );
+    return m.state === "active" && m.role === "admin";
+  } catch (e) {
+    if (missing(e)) return false;
+    throw e;
+  } finally {
+    void revoke(token);
   }
 }

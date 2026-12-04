@@ -30,7 +30,7 @@ export function OrgSettings({
   isOwner: boolean;
   canManage: boolean;
   onlyOrg: boolean;
-  github: GitHub;
+  github: GitHubOwner[];
 }) {
   const leave = !isOwner;
   const remove = isOwner && !onlyOrg;
@@ -106,32 +106,40 @@ function Details({ org, canManage }: { org: Org; canManage: boolean }) {
   );
 }
 
-/// The GitHub account the org's Cloud machines clone and push as: its login
-/// and Manage once connected, Connect before.
-type GitHub = { login: string; manageUrl: string } | { connectUrl: string | null };
+/// A GitHub user or org the org holds, as Settings › Cloud linked it, with
+/// GitHub's page for its install of the Dray app where there is one.
+type GitHubOwner = { login: string; installed: boolean; manageUrl: string | null };
 
-function GitHubRow({ github, canManage }: { github: GitHub; canManage: boolean }) {
-  const connected = "login" in github;
-  const href = connected ? github.manageUrl : github.connectUrl;
+/// The org's GitHub owners, one row each, or one row saying there are none.
+/// Linking happens in Dray, where the owner is proved.
+function GitHubRow({ github, canManage }: { github: GitHubOwner[]; canManage: boolean }) {
   return (
     <section className="flex flex-col gap-4">
       <SectionTitle>GitHub</SectionTitle>
-      <div className={`flex min-h-18 items-center gap-3 px-6 ${SURFACE}`}>
-        <GitHubGlyph className="size-5 shrink-0" />
-        <p className={`min-w-0 flex-1 truncate ${BODY}`}>{connected ? github.login : "GitHub"}</p>
-        <span className={`size-2 shrink-0 rounded-full ${connected ? "bg-site-online" : "bg-site-text/30"}`} />
-        <span className={`mr-3 text-site-muted ${SMALL}`}>{connected ? "Connected" : "Not connected"}</span>
-        {canManage &&
-          (href ? (
-            <a href={href} className={SECONDARY}>
-              {connected ? "Manage" : "Connect"}
-            </a>
-          ) : (
-            <button type="button" disabled className={SECONDARY}>
-              Connect
-            </button>
-          ))}
-      </div>
+      <ul className="flex flex-col gap-0.5">
+        {github.length === 0 ? (
+          <li className={`flex min-h-18 items-center gap-3 px-6 ${SURFACE}`}>
+            <GitHubGlyph className="size-5 shrink-0" />
+            <p className={`min-w-0 flex-1 truncate ${BODY}`}>GitHub</p>
+            <span className="size-2 shrink-0 rounded-full bg-site-text/30" />
+            <span className={`text-site-muted ${SMALL}`}>Not connected</span>
+          </li>
+        ) : (
+          github.map((g) => (
+            <li key={g.login} className={`flex min-h-18 items-center gap-3 px-6 ${SURFACE}`}>
+              <GitHubGlyph className="size-5 shrink-0" />
+              <p className={`min-w-0 flex-1 truncate ${BODY}`}>{g.login}</p>
+              <span className={`size-2 shrink-0 rounded-full ${g.installed ? "bg-site-online" : "bg-site-text/30"}`} />
+              <span className={`text-site-muted ${SMALL}`}>{g.installed ? "Connected" : "App not installed"}</span>
+              {canManage && g.manageUrl && (
+                <a href={g.manageUrl} target="_blank" rel="noopener noreferrer" className={`ml-3 ${SECONDARY}`}>
+                  Manage
+                </a>
+              )}
+            </li>
+          ))
+        )}
+      </ul>
     </section>
   );
 }

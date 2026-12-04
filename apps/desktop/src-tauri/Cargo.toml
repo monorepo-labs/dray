@@ -46,6 +46,8 @@ ts-rs = { version = "12", features = ["serde-json-impl"] }
 # `kill(pid, 0)`: whether the process named in a worktree lock is still alive,
 # which is what separates a lock Dray may clear from one it must not.
 libc = "0.2"
+# `claude setup-token` draws nothing without a terminal (cloud_login.rs).
+portable-pty = "0.9"
 dray-proto = { path = "../../../crates/dray-proto" }
 # The portal backend, not the default `gtk3`: that one links rfd 0.17's gtk 0.18
 # beside tauri 2.13's gtk 0.19, and only one gtk-3 may link. Its rfd 0.18 bump
@@ -138,6 +140,10 @@ flate2 = { version = "1", optional = true }
 tar = { version = "0.4", optional = true }
 # The This Mac row's pairing QR for the phone. SVG alone: no `image` tree.
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
+# `dray://` links from drayhq.com, and a second launch handing its link to the
+# running app instead of opening a copy (deep_link.rs).
+tauri-plugin-deep-link = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"], optional = true }
 
 # Metal on macOS, compiled in. Split across tables rather than one entry, since
 # the `metal` feature does not compile elsewhere.
@@ -233,6 +239,8 @@ desktop = [
   "dep:tauri-plugin-updater",
   "dep:tauri-plugin-macos-permissions",
   "dep:tauri-plugin-window-state",
+  "dep:tauri-plugin-deep-link",
+  "dep:tauri-plugin-single-instance",
   "dep:notify-rust",
   "dep:cpal",
   "dep:rubato",

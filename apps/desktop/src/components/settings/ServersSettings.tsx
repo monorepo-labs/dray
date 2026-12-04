@@ -9,6 +9,7 @@ import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import SettingsHeaderAction from "@/components/settings/headerAction";
 import { KindIcon, LaptopIcon, QrIcon, RemoteIcon, ShareIcon, TailnetIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, Note, Notes, SettingsCard, SettingsSection, ToggleChip } from "@/components/settings/SettingsCard";
+import OrgBadge from "@/components/settings/OrgBadge";
 import ServerSetupDialog from "@/components/settings/ServerSetupDialog";
 import TailscaleSetup, { TailscaleChoice, TailscaleGuideNote } from "@/components/settings/TailscaleSetup";
 import { SpaceNameField } from "@/components/settings/SpacesSettings";
@@ -49,7 +50,7 @@ import { useRemoteAccess, useServerOrgs, useSharing } from "@/hooks/useServerOrg
 import { boatAsleep, resumeBoat } from "@/lib/boat";
 import { relativeTime } from "@/lib/format";
 import { MACHINE } from "@/lib/platform";
-import { badgeOf, connectsVia, groupByOrg, maskAddress, orgsOf, reasonOf, sameHost, shows, type OrgFilter } from "@/lib/serverOrgs";
+import { connectsVia, groupByOrg, maskAddress, orgsOf, reasonOf, sameHost, shows, type OrgFilter } from "@/lib/serverOrgs";
 import { serverName, useLocalServer, useServers } from "@/lib/servers";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 import { unfinishedWarning } from "@/lib/serverCache";
@@ -131,7 +132,8 @@ export default function ServersSettings() {
   const all = useServers();
   const local = useLocalServer();
   // A relayed machine is its own server's to add and remove.
-  const servers = all.filter((s) => !s.cloud && !s.via);
+  // A task's Cloud machine is no row of its own; a bot's is a server it lives on.
+  const servers = all.filter((s) => (!s.cloud || s.cloudBot) && !s.via);
   const links = useServerOrgs([
     { id: LOCAL, connected: local?.status === "connected" },
     ...servers.map((s) => ({ id: s.id, connected: s.status === "connected" })),
@@ -381,20 +383,6 @@ function PageNotes() {
 
 /// An org's initial on its own colour, or N on the page's ink for the
 /// servers linked to none.
-function OrgBadge({ org }: { org: LinkedOrg | null }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "flex size-4 shrink-0 items-center justify-center rounded-sm text-[10px] leading-3 font-semibold",
-        org ? cn(badgeOf(org), "text-white") : "bg-foreground/80 text-background",
-      )}
-    >
-      {(org?.name.trim()[0] ?? "N").toUpperCase()}
-    </span>
-  );
-}
-
 function OrgFilterMenu({
   orgs,
   value,
@@ -498,6 +486,17 @@ function RemoteControls({
   // Turning on is held in the row until the way in is picked: a relay
   // address made first is already public by the time Tailscale is chosen.
   const [picking, setPicking] = useState(false);
+  // Set by the reader's own turn-on alone, so the QR opens once the address
+  // lands; Remote already on, or back on after a restart, leaves it shut.
+  const [showQr, setShowQr] = useState(false);
+  const on = remote?.on ?? false;
+  useEffect(() => {
+    if (!on) setShowQr(false);
+  }, [on]);
+  const turnOn = (tailscale: boolean) => {
+    setShowQr(true);
+    setRemote(true, tailscale);
+  };
   if (!connected || !remote) return null;
   // While off, the way last served on: the server keeps it for the next on.
   const way: Way = remote.tailscale ? "tailscale" : "relay";
@@ -530,7 +529,7 @@ function RemoteControls({
         {WAYS.filter((w) => w.value === "relay" || speaksTailscale).map(({ value, label, Icon }) => {
           const pick = () => {
             setPicking(false);
-            if (value === way || !used) setRemote(true, value === "tailscale");
+            if (value === way || !used) turnOn(value === "tailscale");
             else setSwitching(value);
           };
           return value === "tailscale" ? (
@@ -562,13 +561,15 @@ function RemoteControls({
         tip={remote.on ? wayLabel(way) : undefined}
         onPress={() => (remote.on ? setConfirmingOff(true) : setPicking(true))}
       />
-      {remote.on && remote.address && <ConnectDevice server={server} address={remote.address} />}
+      {remote.on && remote.address && (
+        <ConnectDevice server={server} address={remote.address} autoOpen={showQr} onAutoOpened={() => setShowQr(false)} />
+      )}
       <SwitchConfirm
         to={switching}
         from={way}
         onClose={() => setSwitching(null)}
         onSwitch={() => {
-          if (switching) setRemote(true, switching === "tailscale");
+          if (switching) turnOn(switching === "tailscale");
           setSwitching(null);
         }}
       />
@@ -700,7 +701,19 @@ function CopyIcon({ label, done, onClick }: { label: string; done: boolean; onCl
 /// and both halves to copy. It carries the token, so the QR is fetched on
 /// open and dropped on close, and the token itself only on Copy; neither is
 /// ever drawn in full.
-function ConnectDevice({ server, address }: { server: ServerId; address: string }) {
+function ConnectDevice({
+  server,
+  address,
+  autoOpen,
+  onAutoOpened,
+}: {
+  server: ServerId;
+  address: string;
+  /// Opens it without a press, as Remote coming on at the reader's word does.
+  autoOpen: boolean;
+  onAutoOpened: () => void;
+}) {
+  const [open, setOpen] = useState(false);
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, copy] = useCopied<"address" | "token">();
@@ -714,18 +727,26 @@ function ConnectDevice({ server, address }: { server: ServerId; address: string 
   // rather than putting the token back in state.
   const asked = useRef(0);
 
-  const onOpen = (open: boolean) => {
+  const onOpen = (next: boolean) => {
+    setOpen(next);
     const ask = ++asked.current;
     setSvg(null);
     setError(null);
-    if (!open) return;
+    if (!next) return;
     void invoke<string>("remote_access_qr", {}, server)
       .then((qr) => ask === asked.current && setSvg(qr))
       .catch((e) => ask === asked.current && setError(String(e)));
   };
 
+  useEffect(() => {
+    if (!autoOpen) return;
+    onOpen(true);
+    onAutoOpened();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fires on the ask alone
+  }, [autoOpen]);
+
   return (
-    <PopoverPrimitive.Root onOpenChange={onOpen}>
+    <PopoverPrimitive.Root open={open} onOpenChange={onOpen}>
       <Tooltip>
         <TooltipTrigger asChild>
           <PopoverPrimitive.Trigger asChild>

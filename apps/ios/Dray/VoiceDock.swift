@@ -368,10 +368,23 @@ struct ChatInput: View {
     var sending = false
     let sendable: Bool
     let send: () -> Void
+    /// A session's `/` and `@` pickers, over the field.
+    var assist: AssistScope? = nil
     @FocusState private var focused: Bool
     @State private var closer = KeyboardCloser()
 
     var body: some View {
+        VStack(spacing: Theme.Space.s) {
+            if let assist { Assist(scope: assist, text: $text) }
+            field
+        }
+        // The pickers count as the field, so picking a row keeps typing going.
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { closer.field = $0 }
+        .onChange(of: focused) { focused ? closer.install { focused = false } : closer.remove() }
+        .onDisappear { closer.remove() }
+    }
+
+    private var field: some View {
         HStack(alignment: .bottom, spacing: Theme.Space.s) {
             TextField(placeholder, text: $text, prompt: Text(placeholder).foregroundStyle(Theme.tertiary), axis: .vertical)
                 .font(Theme.Font.body)
@@ -401,9 +414,6 @@ struct ChatInput: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous).stroke(Theme.border, lineWidth: 1))
         .contentShape(.rect)
         .onTapGesture { focused = true }
-        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { closer.field = $0 }
-        .onChange(of: focused) { focused ? closer.install { focused = false } : closer.remove() }
-        .onDisappear { closer.remove() }
     }
 }
 
@@ -484,6 +494,8 @@ struct TextSheet: View {
     var send: (() -> Void)?
     /// False while dictation is still adding words: sending then would leave them behind.
     var sendable = true
+    /// A session's `/` and `@` pickers, over the keyboard.
+    var assist: AssistScope? = nil
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
     /// Dragged up to the whole screen, for a long text.
@@ -519,6 +531,7 @@ struct TextSheet: View {
                 .padding(.horizontal, -5)
                 .padding(.top, Theme.Space.xs)
                 .accessibilityLabel(title)
+            if let assist { Assist(scope: assist, text: $text).padding(.bottom, Theme.Space.s) }
         }
         .padding(.horizontal, 20)
         .padding(.top, 14)

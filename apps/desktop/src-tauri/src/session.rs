@@ -328,6 +328,18 @@ fn respawn_needed(
     auth_failed || (!busy && settings_changed)
 }
 
+/// Whether a child of `harness` spawned on `launched` can be moved onto `mode`
+/// without a respawn. Claude Code refuses Bypass to a child not launched on it
+/// (`bypass_not_launched`, v2.1.332) in a `control_response` nothing reads, so
+/// sending it anyway left a bot asking for approval with Bypass saved. Not
+/// fixed by `--allow-dangerously-skip-permissions` on every spawn, which may
+/// stop the CLI starting at all as root, where Bypass itself does.
+fn stance_in_place(harness: Harness, launched: ApprovalPolicy, mode: ApprovalPolicy) -> bool {
+    use ApprovalPolicy::BypassPermissions as Bypass;
+    harness.caps().applies_permission_in_place
+        && !(harness == Harness::ClaudeCode && mode == Bypass && launched != Bypass)
+}
+
 /// Moves a task to another agent (#1414): stops the old child, records the
 /// move on the index and logs an `agent_switched` event. The conversation goes
 /// across at the next spawn, which reads that line back
@@ -1306,6 +1318,14 @@ impl SessionManager {
             Some(i) => (i.harness, i.model, i.effort, i.permission_mode, i.fast),
             None => (harness, model, effort, permission_mode, fast),
         };
+        // A bot's composer draws no stance picker, so a chat it opens again (an
+        // agent switch, or the first after a settle) takes the bot's saved one
+        // rather than whatever the composer last held. A new bot has none yet
+        // and keeps the pick New bot sent.
+        let permission_mode = match is_new_session && crate::bots::opens_chat(session_id) {
+            true => crate::bots::saved_stance(cwd, harness).await.unwrap_or(permission_mode),
+            false => permission_mode,
+        };
         let model_spec = runnable_model_spec(harness, &model).await?;
 
         let effort = model_spec
@@ -1746,7 +1766,8 @@ impl SessionManager {
 
             (s.effort != effort && !caps.applies_effort_in_place)
                 || (s.model != model && !caps.applies_model_in_place)
-                || (s.permission_mode != permission_mode && !caps.applies_permission_in_place)
+                || (s.permission_mode != permission_mode
+                    && !stance_in_place(s.harness, s.launch_stance, permission_mode))
             // No fast-mode arm: every harness that has one moves a running
             // child, so a pick never replaces anything.
         });
@@ -2827,6 +2848,9 @@ pub struct Session {
     pub model: ModelId,
     pub effort: Option<Effort>,
     pub permission_mode: ApprovalPolicy,
+    /// The stance the child was spawned on, which decides whether Claude Code
+    /// can move it onto Bypass in place ([`stance_in_place`]).
+    pub launch_stance: ApprovalPolicy,
     /// What the child was last told about fast mode: the pick it was spawned
     /// on, then whatever [`Session::set_fast`] last landed. Compared against
     /// the composer's pick to decide whether anything has to happen at all.
@@ -4436,11 +4460,14 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
     let mut bot_turn = None;
     let mut ask_name: Option<String> = None;
     if agent_event.subagent.is_none() {
+        crate::task_pr::note_tool(ctx.session_id, &agent_event.payload);
         match &agent_event.payload {
             AgentEventPayload::AssistantText { text, .. } if crate::events::has_text(text) => {
                 LAST_REPLY.lock().unwrap().insert(ctx.session_id.to_string(), text.clone());
             }
             AgentEventPayload::TurnCompleted { status, stop_reason, final_text, .. } => {
+                let (id, sink) = (ctx.session_id.to_string(), app.clone());
+                tokio::spawn(async move { crate::task_pr::learn(&id, &sink).await });
                 let last = LAST_REPLY.lock().unwrap().remove(ctx.session_id);
                 let said = final_text.as_deref().filter(|t| crate::events::has_text(t)).or(last.as_deref());
                 // A bot answering a report that needs nothing from the reader
@@ -4782,7 +4809,10 @@ async fn apply_live_controls(
             .await?;
         }
     }
-    if caps.applies_permission_in_place && s.permission_mode != permission_mode {
+    // A stance the child cannot take is left for the respawn at the next idle
+    // send, which `settings_changed` sees only while `s.permission_mode` still
+    // names the old one.
+    if s.permission_mode != permission_mode && stance_in_place(s.harness, s.launch_stance, permission_mode) {
         s.set_permission_mode(permission_mode).await?;
     }
     if caps.fast_mode == FastMode::InPlace && s.fast != fast {
@@ -5467,6 +5497,7 @@ mod tests {
             model: ModelId::new("m"),
             effort: None,
             permission_mode: ApprovalPolicy::default(),
+            launch_stance: ApprovalPolicy::default(),
             fast: false,
             seq: Default::default(),
             status: Arc::new(Mutex::new(tracker)),
@@ -5934,6 +5965,23 @@ mod tests {
             !respawn_needed(true, true, true, true),
             "nothing replaces a child mid-turn"
         );
+    }
+
+    /// Claude Code answers `bypass_not_launched` to Bypass on a child spawned
+    /// on anything else, and that reply is never read, so only a respawn moves it.
+    #[test]
+    fn bypass_on_claude_code_respawns_unless_launched_on_it() {
+        use ApprovalPolicy::{Auto, BypassPermissions as Bypass, Manual, Plan};
+        let cc = Harness::ClaudeCode;
+        for launched in [Manual, Auto, Plan] {
+            assert!(!stance_in_place(cc, launched, Bypass), "{launched:?} → Bypass respawns");
+            assert!(stance_in_place(cc, launched, Plan), "{launched:?} → Plan is in place");
+        }
+        assert!(stance_in_place(cc, Bypass, Manual), "off Bypass is in place");
+        assert!(stance_in_place(cc, Bypass, Bypass), "back onto Bypass is in place");
+        assert!(stance_in_place(cc, Manual, Auto));
+        assert!(stance_in_place(Harness::Fx, Manual, Bypass), "only Claude Code refuses");
+        assert!(!stance_in_place(Harness::Pi, Manual, Auto), "follows the caps table");
     }
 
     /// What makes a logged-out session curable without restarting the app. The

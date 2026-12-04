@@ -37,6 +37,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.SessionKey
+import com.yogesh.dray.model.secretCard
 import com.yogesh.dray.model.toolArgument
 import com.yogesh.dray.wire.AgentEvent
 import com.yogesh.dray.wire.Payload
@@ -54,12 +55,16 @@ private fun itemFill(picked: Boolean) = Color.White.copy(alpha = if (picked) 0.2
 @Composable
 fun AskCard(key: SessionKey, event: AgentEvent, modifier: Modifier = Modifier, asker: SecretParty? = null) {
     val store = LocalStore.current
+    val secret = event.payload as? Payload.SecretRequested
     // Keyed by the event, so a card's picks never carry over to the next one.
     key(event.id) {
-        val secret = event.payload as? Payload.SecretRequested
         if (secret != null) {
             val party = asker ?: secret.request.task?.let { store.secretTaskParty(key.server, it) }
-            SecretCard(key, secret.request, party, modifier)
+            val card = secretCard(store.asks[key].orEmpty(), secret.request)
+            when {
+                card.size > 1 -> SecretGroupCard(key, card, party, modifier)
+                card.isNotEmpty() -> SecretCard(key, card.first(), party, modifier)
+            }
         } else Box(modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.lg)).background(Dray.well).padding(12.dp)) {
             when (val p = event.payload) {
                 is Payload.PermissionRequested -> PermissionCard(key, p.request)

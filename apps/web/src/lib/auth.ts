@@ -154,13 +154,14 @@ export const auth = betterAuth({
         beforeUpdateOrganization: async ({ organization }) => checkSlug(organization.slug),
         // Every account keeps at least one org, so linking a server never
         // has to ask the reader to make one first.
-        beforeDeleteOrganization: async ({ user }) => {
+        beforeDeleteOrganization: async ({ organization, user }) => {
           const { rows } = await pool.query<{ n: number }>(
             `select count(*)::int as n from member where "userId" = $1`,
             [user.id],
           );
           if (rows[0].n <= 1)
             throw new APIError("BAD_REQUEST", { message: "You can't delete your only org." });
+          await guardBilling(organization.id);
         },
       },
     }),
@@ -171,6 +172,25 @@ export const auth = betterAuth({
     nextCookies(),
   ],
 });
+
+/// Refuses to delete an org Dodo still bills, or one holding money records
+/// (#1814): its plan, credit and period rows restrict the delete, and a
+/// sentence here beats the foreign key's error. An org whose plan row only
+/// holds a Dodo customer, with nothing paid, loses that row and goes.
+async function guardBilling(orgId: string) {
+  const { rows } = await pool.query<{ sub: string | null; credits: number }>(
+    `select p."dodoSubscriptionId" as sub,
+            (select count(*)::int from cloud_credit c where c."organizationId" = $1) as credits
+       from (select 1) one left join cloud_plan p on p."organizationId" = $1`,
+    [orgId],
+  );
+  if (rows[0]?.sub)
+    throw new APIError("BAD_REQUEST", { message: "Cancel this organization's Cloud plan and let it end first." });
+  if (rows[0]?.credits)
+    throw new APIError("BAD_REQUEST", { message: "This organization has Cloud billing history, so it can't be deleted." });
+  await pool.query(`delete from cloud_period where "organizationId" = $1`, [orgId]);
+  await pool.query(`delete from cloud_plan where "organizationId" = $1`, [orgId]);
+}
 
 /// Makes the org every account starts with: named after the reader's first
 /// name, slugged from their email, a number appended where that slug is taken.

@@ -417,7 +417,13 @@ bot?: boolean,
  * Set on the bot's side: the card answers this task on another
  * machine, which gets the value as a one-time file there.
  */
-task?: SecretTask, } | { "type": "secret_answered", requestId: string, name: string, outcome: SecretOutcome, 
+task?: SecretTask, 
+/**
+ * Shared by the names one `dray secret request` asked together, which
+ * draw as one card with a field each. Each is still its own ask, so a
+ * client that knows no groups draws one card per name and answers it.
+ */
+group?: string, } | { "type": "secret_answered", requestId: string, name: string, outcome: SecretOutcome, 
 /**
  * Kept on this machine under `name` rather than deleted after a day.
  */
@@ -535,10 +541,11 @@ remoteTailscale: boolean,
  */
 shareMachines: boolean, 
 /**
- * Dray Cloud's switch (#857). Here because Rust lists the machines at
- * launch; the key itself sits in `credentials.json`.
+ * The size a Cloud task gets when its start names none: a bot's
+ * `dray session new --machine cloud`, say (#1820). A `lib/plans.ts`
+ * machine id (`4cpu-8gb`); `None` is the site's default.
  */
-drayCloud: boolean, };
+cloudBotSize: string | null, };
 
 /**
  * Permission stance a session *runs under*, in roughly increasing order of
@@ -839,14 +846,14 @@ export type ChromiumStatus = { "state": "absent" } | { "state": "downloading", r
 export type CloneProgress = { slug: string, line: string, };
 
 /**
- * The Dray Cloud row in Settings. The machines themselves ride
+ * Whether Dray Cloud can be used here. The machines themselves ride
  * `servers_changed`, each a server marked `cloud`.
  */
-export type CloudInfo = { on: boolean, 
+export type CloudInfo = { 
 /**
- * A key is saved. The key itself never leaves Rust.
+ * Signed in to a Dray account, whose machines these are (#1820).
  */
-keyed: boolean, 
+on: boolean, 
 /**
  * Why the last listing failed.
  */
@@ -2342,6 +2349,11 @@ boat: BoatStatus | null,
  * "Cloud" wherever a machine is named.
  */
 cloud: boolean, 
+/**
+ * A Dray Cloud machine that is a bot's own (#1820), which Settings lists
+ * as a server.
+ */
+cloudBot: boolean, 
 /**
  * The server this machine is reached through (#1660), which lists it:
  * no row in Settings, since it is that server's to add and remove.

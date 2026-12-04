@@ -87,6 +87,10 @@ data class SessionItem(
     val forkFrom: String? = null,
     /** Issues the task was started on or tagged with. */
     val issues: List<IssueLink> = emptyList(),
+    /** When the server sends `continue` after a usage limit resets (#477); stays set while cancelled. */
+    val continueAt: String? = null,
+    /** The reader cancelled that continue, and may turn it back on until it is due. */
+    val continueOff: Boolean? = null,
 ) {
     val busy: Boolean get() = status == "in_progress"
     val project: String get() = projectPath.trimEnd('/').substringAfterLast('/')
@@ -107,6 +111,8 @@ data class Bot(
     val greeting: List<String>? = null,
     /** Its place in the bot list, set by dragging on the desktop. None on a new bot or an older server. */
     val order: Long? = null,
+    /** Whether it may merge PRs itself (`set_bot_auto_merge`); absent where its agent takes no such permission, or the server is older. */
+    val autoMerge: Boolean? = null,
 )
 
 /** One branch's pull request, as `pr_marks` answers it. `checksState` is `RUNNING`, `FAILING` or `CLEAR`. */
@@ -121,6 +127,10 @@ data class PrMark(
     val mergeable: String? = null,
     val mergeStateStatus: String? = null,
     val reviewDecision: String? = null,
+    /** The tip's commit; a new one restarts the merge card's wait for checks. None from an older server. */
+    val headOid: String? = null,
+    /** How many checks the tip carries: zero is both "no CI" and "not started yet". */
+    val checkCount: Int? = null,
     /** What a row on the pull requests page draws; only where the read asked for it. */
     val listing: PrListing? = null,
 )
@@ -168,6 +178,14 @@ data class DeletedEvent(val sessionId: String)
 
 @Serializable
 data class Queued(val id: String, val text: String, val attachmentPaths: List<String> = emptyList())
+
+/** A command `list_slash_commands` answers: the harness's own, the reader's and every plugin's. */
+@Serializable
+data class SlashCommand(val name: String, val description: String = "", val argumentHint: String = "", val aliases: List<String> = emptyList())
+
+/** One `search_files` match: the path from the project root, split so the row weights the name. */
+@Serializable
+data class FileMatch(val path: String, val name: String = "", val dir: String = "")
 
 @Serializable
 data class QueueChanged(val sessionId: String, val queued: List<Queued> = emptyList())
@@ -238,6 +256,8 @@ data class SecretRequest(
     val closest: String? = null,
     val bot: Boolean = false,
     val task: SecretTask? = null,
+    /** Shared by the names one `dray secret request` asked together, which draw as one card. */
+    val group: String? = null,
 )
 
 /** How a secret card closed, never the value. `replaced` and `withdrawn` draw nothing: the newer card is the row, or the agent took it back. */

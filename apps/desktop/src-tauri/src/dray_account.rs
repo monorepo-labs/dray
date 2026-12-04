@@ -529,6 +529,51 @@ pub async fn sign_out(sink: Sink) -> Result<(), String> {
     Ok(())
 }
 
+/// A Dray Cloud call on the reader's behalf (Settings › Cloud): `path` under
+/// the site's `/api/app/cloud`, sent with this machine's own sign-in so the
+/// credential never leaves the server. Answers the site's JSON, or its
+/// `message` as the error. Signed out answers `signed_out`.
+pub async fn cloud_api(method: String, path: String, body: Option<Value>) -> Result<Value, String> {
+    let ok_path = path.split('/').all(|seg| {
+        !seg.is_empty() && seg != "." && seg != ".." && seg.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c))
+    });
+    if !path.is_empty() && !ok_path {
+        return Err(format!("not a cloud path: {path}"));
+    }
+    let held = {
+        let _file = FILE.lock().await;
+        read().await
+    };
+    let Some(held) = held else { return Err("signed_out".into()) };
+    let url = format!("{}/api/app/cloud{}{path}", held.site, if path.is_empty() { "" } else { "/" });
+    let request = match method.as_str() {
+        "GET" => crate::http().get(&url),
+        "PUT" => crate::http().put(&url),
+        "POST" => crate::http().post(&url),
+        "DELETE" => crate::http().delete(&url),
+        _ => return Err(format!("not a cloud method: {method}")),
+    };
+    let request = match body {
+        Some(body) => request.json(&body),
+        None => request,
+    };
+    let answer = request.bearer_auth(&held.token).timeout(Duration::from_secs(20)).send().await.map_err(|e| {
+        if e.is_timeout() { "drayhq.com didn't answer in time".to_string() } else { "Couldn't reach drayhq.com".to_string() }
+    })?;
+    let status = answer.status();
+    if status == reqwest::StatusCode::NO_CONTENT {
+        return Ok(Value::Null);
+    }
+    let body: Value = answer.json().await.unwrap_or(Value::Null);
+    if status.is_success() {
+        return Ok(body);
+    }
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err("signed_out".into());
+    }
+    Err(body["message"].as_str().or(body["error"].as_str()).map(str::to_string).unwrap_or_else(|| format!("drayhq.com answered {status}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -550,6 +595,15 @@ mod tests {
     #[test]
     fn the_landing_page_escapes_what_it_shows() {
         assert!(page("a", "<script>", true).contains("&lt;script&gt;"));
+    }
+
+    #[tokio::test]
+    async fn a_cloud_call_stays_under_the_cloud_api() {
+        for path in ["../me", "projects/../../me", "a//b", "x?y=1", "a b"] {
+            let err = cloud_api("GET".into(), path.into(), None).await.unwrap_err();
+            assert!(err.starts_with("not a cloud path"), "{path}: {err}");
+        }
+        assert!(cloud_api("PATCH".into(), "projects".into(), None).await.is_err());
     }
 
     #[tokio::test]

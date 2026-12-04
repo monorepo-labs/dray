@@ -55,7 +55,7 @@ type Machine = {
 };
 
 const machines: Machine[] = [];
-let cloud: CloudInfo = { on: !!query.get("key"), keyed: !!query.get("key"), error: null };
+let cloud: CloudInfo = { on: !!query.get("key"), error: null };
 const changed = channel<void>();
 
 const announce = () => {
@@ -105,7 +105,7 @@ const kept = new Map<string, unknown>();
 
 /// `POST /machines`: a spare `dray-serve` becomes this task's machine.
 async function start(): Promise<string> {
-  if (!cloud.keyed) throw "Dray Cloud has no key. Add it in Settings, Servers.";
+  if (!cloud.on) throw "Sign in to Dray to run tasks on Cloud.";
   if (failNext) {
     failNext = false;
     changed.emit();
@@ -128,14 +128,14 @@ mockIPC(
     const byId = (id: unknown) => machines.find((m) => m.info.id === id);
     switch (cmd) {
       case "list_servers":
-        return cloud.keyed ? listed().map((m) => m.info) : [];
+        return cloud.on ? listed().map((m) => m.info) : [];
       case "local_server":
         return null;
       case "cloud_info":
         return cloud;
       case "set_cloud_key":
         if (a.key === "bad") throw "Dray Cloud didn't accept this key.";
-        cloud = { on: !!a.key, keyed: !!a.key, error: null };
+        cloud = { on: !!a.key, error: null };
         announceCloud();
         for (const m of machines) setState(m, m.state);
         return null;
@@ -210,6 +210,7 @@ ports.forEach((port, i) => {
       restarting: false,
       boat: { phase: "running", stopsAt: null, warning: false, note: null },
       cloud: true,
+      cloudBot: false,
       via: null,
       kind: "cloud",
     },

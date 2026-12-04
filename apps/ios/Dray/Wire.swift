@@ -208,6 +208,10 @@ struct SessionItem: Codable, Hashable {
     let routineRun: String?
     /// A lazy fork the CLI has not carried out yet: it has run no turn, so there is nothing to mark unread.
     let forkFrom: String?
+    /// When the server sends `continue` after a usage limit resets, RFC3339; cleared by any send.
+    let continueAt: String?
+    /// The reader cancelled that continue, kept so it can be turned back on.
+    let continueOff: Bool?
 
     var busy: Bool { status == "in_progress" }
     var project: String { (projectPath as NSString).lastPathComponent }
@@ -233,6 +237,8 @@ struct Bot: Codable, Hashable {
     var greeting: [String]? = nil
     /// Its place in the list, set by dragging in the desktop sidebar (#1670); absent while unplaced.
     var order: Int? = nil
+    /// Its Auto merge switch; absent where its agent takes no such permission, or from an older server.
+    var autoMerge: Bool? = nil
 }
 
 /// `bot_previews`' answer per chat: its row's line, worded by the server ("You: …", "Reacted 👍 to …", or the newest reply), and how many replies came since the reader last wrote.
@@ -444,6 +450,22 @@ struct Queued: Decodable, Hashable {
     }
 }
 
+/// One of `list_slash_commands`' answer: what `/` offers in a session.
+struct SlashCommand: Decodable, Hashable {
+    let name: String
+    let description: String
+    /// What the command takes after its name, `<model>`; empty for most.
+    let argumentHint: String?
+    let aliases: [String]?
+}
+
+/// One of `search_files`' answer: a path in the project, its name split from its folder.
+struct FileMatch: Decodable, Hashable {
+    let path: String
+    let name: String
+    let dir: String
+}
+
 // MARK: Events
 
 struct AgentEvent: Decodable, Identifiable {
@@ -510,6 +532,8 @@ struct SecretRequest: Decodable, Hashable {
     let bot: Bool?
     /// Set in a bot's chat: the task on another machine the card answers.
     let task: SecretTask?
+    /// Shared by the names one `dray secret request` asked together, which draw as one card.
+    let group: String?
 }
 
 /// The task on another machine a bot's secret card answers.
@@ -773,4 +797,11 @@ struct Lesson: Decodable, Hashable {
     /// `added`, `changed` or `removed`.
     let change: String
     let summary: String
+}
+
+/// One file of a "Learned" row, before and after, as `bot_learned_diff` answers it.
+struct LearnedDiff: Decodable {
+    let path: String
+    let before: String
+    let after: String
 }

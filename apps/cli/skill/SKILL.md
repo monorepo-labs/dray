@@ -55,6 +55,7 @@ Options:
 | `--fast` | Run at the agent's faster tier, which spends more usage. Inherits this session's when the harness is the same — see *Fast mode*. |
 | `--permission-mode <mode>` | `auto`, `manual` (ask every time), `plan` or `bypassPermissions`. Defaults to the current session's; a bot's tasks start on `auto`. Never looser than your own stance: a looser ask is lowered, and the output says so. Pass it only when the user asked for a stance. |
 | `--hidden` | Keep the session out of the sidebar — see *Hidden sessions*. |
+| `--size <size>` | With `--machine cloud`: the Cloud machine's size by its spec, `2cpu-4gb`, `4cpu-8gb`, `8cpu-16gb` or `16cpu-32gb`. Defaults to the size the user set for bots in Settings › Cloud, else `4cpu-8gb`. Pass it when the user named one or the work needs it. |
 
 ### Fast mode
 
@@ -405,6 +406,7 @@ your turn without writing anything after it.
 ```bash
 dray secret ls                    # names saved on this machine, and which agents use without asking
 dray secret request GITHUB_TOKEN --reason "Sign gh in" --url https://github.com/settings/tokens
+dray secret request R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY --label "Cloudflare R2" --reason "Upload builds"
 dray secret cancel GITHUB_TOKEN   # take that card back: you no longer need it
 ```
 
@@ -428,6 +430,12 @@ after 24 hours. A saved one stays on that machine, but you still ask for it with
 user lets agents use a saved name without asking, the request posts no card and
 prints the file's path at once: use it and carry on. Asking again for a name
 whose card is still open replaces that card.
+
+**Secrets that go together go in one card**: name them all in one `dray secret
+request`, and `--label` heads the card. The user fills a field each and shares
+them at once, or declines the card whole, and one message names every file. A
+name agents may use without asking is printed at once and left off the card.
+`cancel` still takes names back one at a time.
 
 **Take back a card you no longer need** with `dray secret cancel NAME`: you
 found another way in, the user switched login method, the work moved on. The

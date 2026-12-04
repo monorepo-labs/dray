@@ -107,6 +107,13 @@ describe("sessionBranch", () => {
     );
   });
 
+  // `git push origin HEAD:my-fix` leaves the tree on its own branch, and the
+  // server records `my-fix` for its PR (#1838).
+  it("lets the recorded push branch outrank a tree still on its own branch", () => {
+    expect(sessionBranch({ branch: "my-fix", worktreeName: "calm-owl" }, "worktree-calm-owl")).toBe("my-fix");
+    expect(sessionBranch({ branch: "my-fix", worktreeName: "calm-owl" }, "fix/thing")).toBe("fix/thing");
+  });
+
   // The relocated session runs in the project root, so HEAD there is whatever
   // that shared checkout happens to be on — `main`, most of the time. Reading
   // it took the PR tab away the moment a tree was settled.

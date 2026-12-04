@@ -6,24 +6,22 @@ import { AccountBar } from "@/components/site/AccountBar";
 import { PixelField } from "@/components/site/PixelField";
 import { CARD_TITLE, PAGE, PRIMARY, SECONDARY, SURFACE, TITLE } from "@/components/site/ui";
 import { OPEN_APP_URL } from "@/lib/billing";
-import { CREDIT_AMOUNTS, dollars, planById } from "@/lib/plans";
+import { planById } from "@/lib/plans";
 import { loadOrg } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Cloud - Dray" };
 
-/// Where checkout returns once paid, for a plan or for credits: back to Dray,
-/// or on to the org's billing. Checkout is a stub for now (`lib/billing.ts`),
-/// so this page takes what was bought from the address rather than from a payment.
+/// Where Dodo's checkout returns once a plan is paid for, and where an upgrade
+/// lands: back to Dray, or on to the org's billing. The plan comes from the
+/// address `checkoutUrl` built; the webhook writes it to `cloud_plan`.
 export default async function PlanDonePage({
   searchParams,
 }: {
-  searchParams: Promise<{ org?: string; plan?: string; credits?: string }>;
+  searchParams: Promise<{ org?: string; plan?: string }>;
 }) {
   const params = await searchParams;
   const plan = planById(params.plan);
-  const credits = Number(params.credits);
-  const bought =
-    plan && plan.price > 0 ? `is on ${plan.name}` : CREDIT_AMOUNTS.includes(credits) ? `has ${dollars(credits)} more credit` : null;
+  const bought = plan && plan.price > 0 ? `is on ${plan.name}` : null;
   if (typeof params.org !== "string" || !bought) redirect("/plan");
   const { org, session } = await loadOrg(params.org);
 

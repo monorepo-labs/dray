@@ -178,7 +178,7 @@ const SANDBOX_INFO: ServerInfo = {
   transcription: false,
   restarting: false,
   boat: null,
-  cloud: false,
+  cloud: false, cloudBot: false,
   via: null,
   kind: "linux",
 };

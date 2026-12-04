@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
+import { CloudIcon } from "@/components/DrayIcons";
 import ServerFilledIcon from "@/components/icons/ServerFilledIcon";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -15,8 +16,10 @@ import { Input } from "@/components/ui/input";
 import PermissionSelector, { offersPermissionModes } from "@/components/composer/PermissionSelector";
 import { DEFAULT_AVATAR, HUES, SHAPES, swatch } from "@/lib/botAvatar";
 import { refreshBots, serverOfBot } from "@/lib/bots";
+import { hasPlan, useCloudAccount } from "@/lib/cloudAccount";
 import { stanceFor } from "@/lib/permission";
 import { serverName, useServers } from "@/lib/servers";
+import { CLOUD_BOT } from "@/lib/cloud";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type {
@@ -80,6 +83,11 @@ export default function NewBotDialog({
   // A bot already made whose first chat failed to start: a retry starts it
   // again rather than making a second bot beside it.
   const [made, setMade] = useState<Bot | null>(null);
+  // The Cloud machine made for this bot, kept so a retry after a failed
+  // create uses it rather than making another.
+  const [placed, setPlaced] = useState<ServerId | null>(null);
+  const { orgs } = useCloudAccount(open && !editing);
+  const cloudOrg = orgs?.find(hasPlan) ?? null;
 
   // The stance it opened on, so Save sends one only when the reader moved it:
   // a rename must not write back a stance it merely read.
@@ -109,6 +117,7 @@ export default function NewBotDialog({
     setAvatar(DEFAULT_AVATAR);
     setError(null);
     setMade(null);
+    setPlaced(null);
   };
 
   // Held open while a save or create is in flight: closed and reopened
@@ -129,15 +138,27 @@ export default function NewBotDialog({
   const create = async () => {
     let bot = made;
     if (!bot) {
-      bot = await invoke<Bot>("create_bot", { name: name.trim(), avatar }, server);
+      let on = server;
+      if (server === CLOUD_BOT) {
+        // A bot on Cloud gets a machine of its own, which only ever pauses.
+        on = placed ?? (await startBotMachine());
+        setPlaced(on);
+      }
+      bot = await invoke<Bot>("create_bot", { name: name.trim(), avatar }, on);
       setMade(bot);
-      await refreshBots(server);
+      await refreshBots(on);
     }
     return invoke<SessionIndexItem>(
       "start_bot",
       { id: bot.id, ...pick, permissionMode: stanceFor(pick.harness, permissionMode) },
       serverOfBot(bot),
     );
+  };
+
+  const startBotMachine = async (): Promise<ServerId> => {
+    if (!cloudOrg) throw new Error("None of your organizations runs Cloud.");
+    const size = await invoke<string | null>("cloud_bot_size", {}, LOCAL).catch(() => null);
+    return invoke<ServerId>("start_cloud_machine", { repo: null, org: cloudOrg.id, size, kind: "bot", task: name.trim() }, LOCAL);
   };
 
   const submit = async () => {
@@ -225,7 +246,7 @@ export default function NewBotDialog({
               <>
                 {/* Locked from Create on: the bot lives on the server it was
                     made on, and a retry starts that one. */}
-                <ServerPicker value={server} onChange={onServerChange} disabled={busy || !!made} />
+                <ServerPicker value={server} onChange={onServerChange} disabled={busy || !!made} cloud={!!cloudOrg} />
                 {picker}
               </>
             )}
@@ -235,6 +256,7 @@ export default function NewBotDialog({
           </div>
         )}
 
+        {busy && server === CLOUD_BOT && !made && <p className="text-ui text-muted-foreground">Starting a cloud machine</p>}
         {error && <p className="text-ui text-destructive">{error}</p>}
 
         <div className="flex justify-end gap-2">
@@ -256,13 +278,17 @@ function ServerPicker({
   value,
   onChange,
   disabled,
+  cloud,
 }: {
   value: ServerId;
   onChange: (server: ServerId) => void;
   disabled: boolean;
+  /// Cloud is offered: the reader is signed in to an org that runs it.
+  cloud: boolean;
 }) {
-  const remotes = useServers().filter((s) => s.on);
-  if (remotes.length === 0) return null;
+  // A task's Cloud machine is no place for a bot; a bot's own is taken.
+  const remotes = useServers().filter((s) => s.on && !s.cloud);
+  if (remotes.length === 0 && !cloud) return null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -274,12 +300,18 @@ function ServerPicker({
           aria-label="Server"
           className="max-w-40 gap-1.5 px-1.5 text-ui text-muted-foreground"
         >
-          <ServerFilledIcon className="size-3.5 shrink-0" />
-          <span className="truncate">{serverName(value)}</span>
+          {value === CLOUD_BOT ? <CloudIcon className="size-3.5 shrink-0" /> : <ServerFilledIcon className="size-3.5 shrink-0" />}
+          <span className="truncate">{value === CLOUD_BOT ? "Cloud" : serverName(value)}</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-auto max-w-96 min-w-40">
         <DropdownMenuRadioGroup value={value} onValueChange={onChange}>
+          {cloud && (
+            <DropdownMenuRadioItem value={CLOUD_BOT} className="gap-2 text-ui">
+              <CloudIcon className="size-3.5" />
+              Cloud
+            </DropdownMenuRadioItem>
+          )}
           <DropdownMenuRadioItem value={LOCAL} className="text-ui">
             {serverName(LOCAL)}
           </DropdownMenuRadioItem>

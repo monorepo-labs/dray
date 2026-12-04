@@ -186,13 +186,14 @@ import { useAgentAvailability, useMissingAgent } from "@/hooks/useAgentAvailabil
 import AgentMissingNotice from "@/components/composer/AgentMissingNotice";
 import ServerOfflineNotice from "@/components/composer/ServerOfflineNotice";
 import BoatNotice from "@/components/composer/BoatNotice";
-import { CloudFailedNotice, CloudNotice } from "@/components/composer/CloudNotice";
+import { CloudFailedNotice, CloudNotice, CloudSetupNotice } from "@/components/composer/CloudNotice";
+import { needsSetup, openCloudProject, useCloudAccount } from "@/lib/cloudAccount";
 import BoatWarnings from "@/components/BoatWarnings";
 import { boatAsleep, restoreHeld } from "@/lib/boat";
-import { onCloud, setCloudFailure, useCloud, useCloudFailure, usePlacing } from "@/lib/cloud";
+import { githubSlug, onCloud, setCloudFailure, useCloud, useCloudFailure, useCloudPicks, usePlacing } from "@/lib/cloud";
 import TranscriptSkeleton from "@/components/chat/TranscriptSkeleton";
 import { checkoutsOf, groupProjects, keyOfPath, lastUsedCheckout, nextCheckout } from "@/lib/projectGroups";
-import { cloudServer, serverConnected, serverName, shownOffline, useServers } from "@/lib/servers";
+import { cloudBotServer, cloudServer, serverConnected, serverName, shownOffline, useServers } from "@/lib/servers";
 import { notePrMerged, prMergedNoted } from "@/lib/signInNudge";
 import { canTagFrom } from "@/lib/sessionTag";
 import { useReachableSessions } from "@/hooks/useReachableSessions";
@@ -595,9 +596,17 @@ function App() {
   const placing = usePlacing();
   const cloudFailure = useCloudFailure();
   useCloud();
+  useCloudPicks();
   // A new task bound for Cloud runs wherever placement puts it, so an agent
   // missing from the picked checkout's machine says nothing about it.
   const cloudTask = !selectedSessionId && onCloud(projects, projectPath);
+  // A Cloud task in a project whose base isn't built says so first, until the
+  // reader starts it anyway.
+  const cloudAccount = useCloudAccount(cloudTask);
+  const [bareCloudOk, setBareCloudOk] = useState<string | null>(null);
+  const cloudSlug = cloudTask ? githubSlug(projects.find((p) => p.path === projectPath)?.remote) : null;
+  const unbuiltOrg = cloudSlug && cloudSlug !== bareCloudOk ? needsSetup(cloudAccount.orgs, cloudSlug) : null;
+  const cloudUnbuilt = unbuiltOrg ? cloudSlug : null;
   useEffect(restoreHeld, []);
   // A turn or a background task on that server, which auto-extend keeps alive.
   // Read off the live maps, which hold every session whatever the sidebar
@@ -4930,6 +4939,19 @@ function App() {
               />
             ) : placing && !selectedSessionId ? (
               <CloudNotice step={placing} />
+            ) : cloudUnbuilt ? (
+              <CloudSetupNotice
+                project={cloudUnbuilt.split("/")[1]}
+                onStartAnyway={() => {
+                  setBareCloudOk(cloudUnbuilt);
+                  retryCloud();
+                }}
+                onSetUp={() => {
+                  openCloudProject(cloudUnbuilt, unbuiltOrg?.id);
+                  setSettingsTab("cloud");
+                  setSettingsOpen(true);
+                }}
+              />
             ) : sleepingBoat ? (
               <BoatNotice server={sleepingBoat} />
             ) : selectedSession && harness !== selectedSession.harness ? (
@@ -5344,7 +5366,9 @@ function App() {
         <AlertDialogHeader>
           <AlertDialogTitle>Delete {botToDelete?.name}?</AlertDialogTitle>
           <AlertDialogDescription>
-            Its instructions and memory go with it, and its chat is settled.
+            {botToDelete && cloudBotServer(serverOfBot(botToDelete))
+              ? "Its instructions, memory and Cloud machine go with it, and its chat is settled."
+              : "Its instructions and memory go with it, and its chat is settled."}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -5358,8 +5382,16 @@ function App() {
                 // `delete_bot` settles the bot's open chat itself: with the
                 // settled list up, the open one is not held here to settle.
                 const server = serverOfBot(bot);
-                await invoke("delete_bot", { id: bot.id }, server).catch((e) => setError(String(e)));
-                await refreshBots(server);
+                const deleted = await invoke("delete_bot", { id: bot.id }, server).then(
+                  () => true,
+                  (e) => (setError(String(e)), false),
+                );
+                // Idleness never deletes a bot's machine, so nothing else would.
+                if (deleted && cloudBotServer(server)) {
+                  await invoke("drop_cloud_machine", { id: server }, LOCAL).catch((e) => setError(String(e)));
+                } else {
+                  await refreshBots(server);
+                }
                 setBotDeleted(bot.id);
               })();
             }}

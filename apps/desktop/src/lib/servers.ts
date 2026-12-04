@@ -87,7 +87,9 @@ export function useLocalServer(): ServerInfo | null {
 export function serverName(id: ServerId): string {
   if (id === LOCAL) return `This ${MACHINE}`;
   const server = servers.find((s) => s.id === id);
-  return server?.cloud ? "Cloud" : (server?.name ?? id);
+  // A task's machine is one of many and reads as Cloud; a bot's is its own,
+  // named for its bot.
+  return server?.cloud && !server.cloudBot ? "Cloud" : (server?.name ?? id);
 }
 
 /// A project's name where only text fits, with its machine after it where that
@@ -105,6 +107,8 @@ export function serverConnected(id: ServerId): boolean {
 /// A Dray Cloud machine. Dray's own service rather than a server the reader
 /// added, so it never reads as stopped or offline: a send wakes it.
 export const cloudServer = (id: ServerId): boolean => servers.some((s) => s.id === id && s.cloud);
+/// A bot's own Cloud machine, which goes when the bot does.
+export const cloudBotServer = (id: ServerId): boolean => servers.some((s) => s.id === id && s.cloudBot);
 
 /// Whether `id` should read as unreachable: not connected, and no cloud machine.
 export const shownOffline = (id: ServerId): boolean => !serverConnected(id) && !cloudServer(id);

@@ -60,6 +60,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -114,6 +115,8 @@ fun VoiceDock(
     header: (@Composable () -> Unit)? = null,
     /** The words were discarded, not sent: what they came from lets go of them. */
     discarded: () -> Unit = {},
+    /** Where the field's `/` and `@` pickers read from; none on a dock with no folder yet. */
+    menu: MenuSource? = null,
 ) {
     val store = LocalStore.current
     val haptics = LocalHapticFeedback.current
@@ -199,7 +202,7 @@ fun VoiceDock(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (typing) {
-                ChatField(words.field, text, { store.drafts[draft] = it }, sending, sendable = ready && !sending, send = start)
+                ChatField(words.field, text, { store.drafts[draft] = it }, sending, sendable = ready && !sending, send = start, menu = menu)
             } else {
                 DockOrb(draft, if (open && phase != DockPhase.Ready) 120.dp else 76.dp, ::tapped, Modifier.animateContentSize())
             }
@@ -221,7 +224,7 @@ fun VoiceDock(
             Box(Modifier.padding(top = if (open) 18.dp else 14.dp)) { picks(if (typing || busy) null else ::edit) }
         }
     }
-    if (editing) TextSheet(sheetTitle, text, { store.drafts[draft] = it }) { editing = false }
+    if (editing) TextSheet(sheetTitle, text, { store.drafts[draft] = it }, menu) { editing = false }
 }
 
 /** What the open dock's buttons say: Cancel and Done while recording, Cancel and Start once words are in, and the discard question. */
@@ -336,22 +339,27 @@ internal fun KeptNote(line: String, draft: SessionKey, modifier: Modifier = Modi
 
 /** The orb's place where nothing can transcribe: a field growing to five lines, with its send beside it. */
 @Composable
-private fun ChatField(placeholder: String, text: String, change: (String) -> Unit, sending: Boolean, sendable: Boolean, send: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.card).imePadding(),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        Box(Modifier.weight(1f).heightIn(min = 44.dp).padding(start = 16.dp, top = 11.dp, bottom = 11.dp)) {
-            if (text.isEmpty()) Text(placeholder, style = Dray.Font.body.copy(color = Dray.tertiary))
-            BasicTextField(text, change, Modifier.fillMaxWidth().heightIn(max = 120.dp), textStyle = Dray.Font.body, cursorBrush = SolidColor(Dray.text))
-        }
-        Box(
-            Modifier.padding(6.dp).size(32.dp).clip(RoundedCornerShape(16.dp)).background(Dray.text).alpha(if (sendable) 1f else 0.3f)
-                .clickable(enabled = sendable, onClickLabel = "Send", onClick = send),
-            contentAlignment = Alignment.Center,
+private fun ChatField(placeholder: String, text: String, change: (String) -> Unit, sending: Boolean, sendable: Boolean, send: () -> Unit, menu: MenuSource?) {
+    val (value, setValue) = rememberCaretValue(text)
+    val edit = { v: TextFieldValue -> setValue(v); if (v.text != text) change(v.text) }
+    Column(Modifier.fillMaxWidth().imePadding()) {
+        ComposerMenu(menu, value, pick = edit)
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.card),
+            verticalAlignment = Alignment.Bottom,
         ) {
-            if (sending) CircularProgressIndicator(Modifier.size(14.dp), color = Dray.page, strokeWidth = 2.dp)
-            else Icon(Icons.Filled.ArrowUpward, null, Modifier.size(18.dp), tint = Dray.page)
+            Box(Modifier.weight(1f).heightIn(min = 44.dp).padding(start = 16.dp, top = 11.dp, bottom = 11.dp)) {
+                if (text.isEmpty()) Text(placeholder, style = Dray.Font.body.copy(color = Dray.tertiary))
+                BasicTextField(value, edit, Modifier.fillMaxWidth().heightIn(max = 120.dp), textStyle = Dray.Font.body, cursorBrush = SolidColor(Dray.text))
+            }
+            Box(
+                Modifier.padding(6.dp).size(32.dp).clip(RoundedCornerShape(16.dp)).background(Dray.text).alpha(if (sendable) 1f else 0.3f)
+                    .clickable(enabled = sendable, onClickLabel = "Send", onClick = send),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (sending) CircularProgressIndicator(Modifier.size(14.dp), color = Dray.page, strokeWidth = 2.dp)
+                else Icon(Icons.Filled.ArrowUpward, null, Modifier.size(18.dp), tint = Dray.page)
+            }
         }
     }
 }
@@ -359,17 +367,20 @@ private fun ChatField(placeholder: String, text: String, change: (String) -> Uni
 /** The keyboard's way into the same text: a sheet holding it whole. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TextSheet(title: String, text: String, change: (String) -> Unit, dismiss: () -> Unit) {
+internal fun TextSheet(title: String, text: String, change: (String) -> Unit, menu: MenuSource? = null, dismiss: () -> Unit) {
     val focus = remember { FocusRequester() }
+    val (value, setValue) = rememberCaretValue(text)
+    val edit = { v: TextFieldValue -> setValue(v); if (v.text != text) change(v.text) }
     ModalBottomSheet(dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Dray.card) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 16.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f), style = Dray.Font.headline)
                 Text("Done", Modifier.clickable(onClick = dismiss).padding(8.dp), style = Dray.Font.pill)
             }
+            ComposerMenu(menu, value, Dray.raised, pick = edit)
             Box(Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 360.dp)) {
                 if (text.isEmpty()) Text("What should it do?", style = Dray.Font.body.copy(color = Dray.tertiary))
-                BasicTextField(text, change, Modifier.fillMaxWidth().focusRequester(focus), textStyle = Dray.Font.body, cursorBrush = SolidColor(Dray.text))
+                BasicTextField(value, edit, Modifier.fillMaxWidth().focusRequester(focus), textStyle = Dray.Font.body, cursorBrush = SolidColor(Dray.text))
             }
         }
     }

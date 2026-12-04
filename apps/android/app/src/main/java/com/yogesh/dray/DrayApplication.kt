@@ -8,6 +8,7 @@ import com.yogesh.dray.push.Presence
 import com.yogesh.dray.push.Push
 import com.yogesh.dray.store.OpenIntoBot
 import com.yogesh.dray.store.Store
+import com.yogesh.dray.store.postMergeCards
 import com.yogesh.dray.voice.Dictations
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -33,6 +34,7 @@ class DrayApplication : Application() {
                 poll = store.scope.launch {
                     while (true) {
                         store.pollMarks()
+                        store.postMergeCards()
                         delay(30_000)
                     }
                 }

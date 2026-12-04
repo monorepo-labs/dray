@@ -45,6 +45,8 @@ import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +74,7 @@ import com.yogesh.dray.store.NewTask
 import com.yogesh.dray.wire.decodeOrNull
 import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.wireJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -87,17 +91,70 @@ fun RunWithSheet(task: NewTask, dismiss: () -> Unit) {
     val store = LocalStore.current
     val scope = rememberCoroutineScope()
     var page by remember { mutableStateOf(RunWithPage.Main) }
+    val haptics = LocalHapticFeedback.current
     var branches by remember { mutableStateOf<BranchList?>(null) }
+    var branchError by remember { mutableStateOf<String?>(null) }
+    /** A branch picked while the checkout has uncommitted files: Bring or Stash decides. */
+    var switching by remember { mutableStateOf<String?>(null) }
     // Read off the save that failed, never `task.failure` on open: that may be an older start's.
     var saveError by remember { mutableStateOf<String?>(null) }
     val server = task.server
     val cwd = task.cwd
+    // The checkout the branch row speaks for; a reply for any other is dropped on landing.
+    val place by rememberUpdatedState(Triple(server, cwd, task.bot == null))
+
+    suspend fun readBranches(): BranchList? {
+        val at = place
+        val (s, c, repo) = at
+        if (s == null || c == null || !repo) return null
+        return try {
+            val read = decodeOrNull<BranchList>(store.call(s, "list_branches", jsonOf("cwd" to c))) ?: return null
+            if (at != place) return null
+            branches = read
+            branchError = null
+            read
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The last list stays, so the row is still there to try again from.
+            if (at == place) branchError = e.message
+            null
+        }
+    }
+
+    suspend fun checkout(branch: String, stash: Boolean) {
+        val at = place
+        val (s, c) = at
+        if (s == null || c == null) return
+        branchError = null
+        try {
+            val list = decodeOrNull<BranchList>(store.call(s, "checkout_branch", jsonOf("cwd" to c, "branch" to branch, "stash" to stash)))
+            if (at != place) return
+            list?.let { branches = it }
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (at != place) return
+            // Git refusing names the files in the way, which is the part to act on.
+            branchError = e.message
+            haptics.performHapticFeedback(HapticFeedbackType.Reject)
+        }
+    }
+
+    /** A clean checkout switches at once; uncommitted files ask first. Counted afresh: the agent or an editor may have written since the sheet opened. */
+    fun pickBranch(branch: String) {
+        if (branch == branches?.current) return
+        scope.launch {
+            val fresh = readBranches() ?: return@launch
+            if (fresh.dirty > 0) switching = branch else checkout(branch, stash = false)
+        }
+    }
 
     LaunchedEffect(server, cwd) {
         branches = null
-        if (server != null && cwd != null && task.bot == null) {
-            branches = runCatching { decodeOrNull<BranchList>(store.call(server, "list_branches", jsonOf("cwd" to cwd))) }.getOrNull()
-        }
+        branchError = null
+        readBranches()
     }
     LaunchedEffect(server, task.harness) { task.load() }
 
@@ -112,7 +169,8 @@ fun RunWithSheet(task: NewTask, dismiss: () -> Unit) {
         BackHandler(page != RunWithPage.Main) { page = RunWithPage.Main }
         when (page) {
             RunWithPage.Main -> PickSheet("Run with", done = dismiss) {
-                PickSection("Where") { WhereCard(task, branches) { page = RunWithPage.Attach } }
+                PickSection("Where") { WhereCard(task, branches, ::pickBranch) { page = RunWithPage.Attach } }
+                branchError?.let { PickNote(sentence(it), Dray.destructive) }
                 val agents = task.available.filter { it.available }
                 if (agents.isNotEmpty()) {
                     PickSection("Agent") {
@@ -154,11 +212,29 @@ fun RunWithSheet(task: NewTask, dismiss: () -> Unit) {
             RunWithPage.Models -> ModelLibrary(task.list, task.harness) { page = RunWithPage.Main }
         }
     }
+    switching?.let { branch ->
+        val n = branches?.dirty ?: 0
+        AlertDialog(
+            { switching = null },
+            confirmButton = {
+                Row {
+                    TextButton({ switching = null; scope.launch { checkout(branch, stash = true) } }) { Text("Stash changes", style = Dray.Font.pill) }
+                    TextButton({ switching = null; scope.launch { checkout(branch, stash = false) } }) { Text("Bring changes", style = Dray.Font.pill) }
+                }
+            },
+            dismissButton = { TextButton({ switching = null }) { Text("Cancel", style = Dray.Font.pill.copy(color = Dray.secondary)) } },
+            title = { Text(if (n == 1) "1 uncommitted file" else "$n uncommitted files", style = Dray.Font.headline) },
+            text = {
+                Text("Switching to $branch. Bring moves them with you; Stash keeps them here, saved for later.", style = Dray.Font.body.copy(color = Dray.secondary))
+            },
+            containerColor = Dray.raised,
+        )
+    }
 }
 
 /** Server first: the project menu lists what the picked server holds. */
 @Composable
-private fun WhereCard(task: NewTask, branches: BranchList?, attach: () -> Unit) {
+private fun WhereCard(task: NewTask, branches: BranchList?, pickBranch: (String) -> Unit, attach: () -> Unit) {
     val store = LocalStore.current
     PickCard {
         val connected = task.connected
@@ -188,6 +264,12 @@ private fun WhereCard(task: NewTask, branches: BranchList?, attach: () -> Unit) 
                 PickDivider()
                 PickRow("Worktree", detail = if (task.worktree) branches?.defaultBase?.let { "from $it" } else null) {
                     PickSwitch(task.worktree, set = task::pickWorktree)
+                }
+                // In the checkout itself the task runs on whatever is checked out, so the branch is switched for real, here.
+                val current = branches?.current
+                if (!task.worktree && current != null) {
+                    PickDivider()
+                    PickMenu("Branch", current, branches.branches.map { it to it }, current, pick = pickBranch)
                 }
             }
         }
