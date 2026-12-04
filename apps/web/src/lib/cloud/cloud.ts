@@ -61,9 +61,10 @@ export const ROW = `id, "organizationId", "userId", slug, size, state, "provider
 /// A session id as dray-serve mints them: it lands in an R2 key.
 export const sessionShaped = (s: unknown): s is string => typeof s === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(s);
 
-/// Turns a failure into its answer: a provider's or the meter's refusal keeps
-/// 402, 404, 409 and 429, GitHub's refusal is a 409 with its sentence, and
-/// anything else from a provider is a 502.
+/// Turns a failure into its answer: a refusal keeps 400, 402, 403, 404, 409
+/// and 429, which say what the reader can change (a bad repo or size, no
+/// plan, no org, a size past the plan, a gone machine, the cap); GitHub's
+/// refusal is a 409 with its sentence; anything else is a 502.
 export async function answer(name: string, work: () => Promise<Response>): Promise<Response> {
   try {
     return await work();
@@ -75,7 +76,7 @@ export async function answer(name: string, work: () => Promise<Response>): Promi
     }
     if (!(e instanceof ProviderError)) throw e;
     console.error(`${name} ${e.status} ${e.code}: ${e.message}`);
-    const status = [402, 404, 409, 429].includes(e.status) ? e.status : 502;
+    const status = [400, 402, 403, 404, 409, 429].includes(e.status) ? e.status : 502;
     return error(status, e.code, e.message);
   }
 }
