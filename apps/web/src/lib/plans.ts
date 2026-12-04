@@ -13,7 +13,7 @@ export type Plan = {
   price: number;
   /// Dollars of Cloud machine time included each month.
   cloud: number;
-  /// How many Cloud tasks may have a machine awake at once.
+  /// Max concurrent cloud tasks: how many may have a machine awake at once.
   tasksAwake: number;
   /// The largest machine the plan may start, as `MACHINES` sizes it.
   maxVcpu: number;
@@ -51,7 +51,7 @@ export const FEATURED: PlanId = "pro";
 export const CONTACT = {
   name: "More",
   title: "Contact us",
-  items: ["More Cloud each month", "More tasks awake", "Invoices"],
+  items: ["More Cloud each month", "More concurrent cloud tasks", "Invoices"],
   href: `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent("Dray Cloud")}`,
 };
 
@@ -115,7 +115,7 @@ export function planItems(plan: Plan): string[] {
   const items = [
     `Everything in ${below.name}`,
     `${dollars(plan.cloud)} of Cloud each month`,
-    `${plan.tasksAwake} tasks awake at once`,
+    `Max concurrent cloud tasks: ${plan.tasksAwake}`,
   ];
   if (plan.maxVcpu !== below.maxVcpu || plan.maxMemoryGb !== below.maxMemoryGb)
     items.push(`Machines up to ${machineLimit(plan)}`);

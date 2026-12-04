@@ -173,7 +173,7 @@ export async function admit(orgId: string, run: RunStart): Promise<string> {
     const cap = await capIn(q, orgId, plan);
     const awake = num((await q.query(`select count(*) as n from machine_run where "organizationId" = $1 and "endedAt" is null`, [orgId])).rows[0].n);
     if (awake >= cap) {
-      throw new ProviderError(429, "machine_cap", `This organization already has ${awake} Cloud machines running, its most at once.`);
+      throw new ProviderError(429, "machine_cap", `This organization is at its max concurrent cloud tasks (${cap}).`);
     }
     const id = crypto.randomUUID();
     await q.query(
