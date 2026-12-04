@@ -1441,7 +1441,7 @@ pub async fn edit_bot(
 /// Records `mode` on `bot`'s chat, and nothing else: the composer's touch
 /// would also clear a scheduled continue and bring a set-aside chat back.
 async fn set_chat_stance(bot: &Bot, mode: ApprovalPolicy, sink: &Sink) -> anyhow::Result<()> {
-    let Some(chat) = chat_of(bot).await else { return Ok(()) };
+    let Some(chat) = stance_holder(bot).await else { return Ok(()) };
     if chat.permission_mode == mode {
         return Ok(());
     }
@@ -1533,12 +1533,22 @@ pub async fn chat_of(bot: &Bot) -> Option<SessionIndexItem> {
 }
 
 /// The stance the bot at `cwd` was given in New bot or Edit bot, as `harness`
-/// runs it. Kept on its chat alone, so read off the newest one, settled or not;
-/// `None` outside a bot's folder and before its first chat.
+/// runs it, read off [`stance_holder`]; `None` outside a bot's folder and
+/// before its first chat.
 pub async fn saved_stance(cwd: &str, harness: Harness) -> Option<ApprovalPolicy> {
     let bot = bot_at(cwd).await?;
-    let last = last_session_of(&bot).await?;
-    Some(crate::orchestration::stance_on(harness, last.permission_mode))
+    let holder = stance_holder(&bot).await?;
+    Some(crate::orchestration::stance_on(harness, holder.permission_mode))
+}
+
+/// Where a bot's stance is kept, having no field of its own: its open chat,
+/// else its newest settled one, so an Edit bot made between chats is what the
+/// next chat starts on rather than dropped.
+async fn stance_holder(bot: &Bot) -> Option<SessionIndexItem> {
+    match chat_of(bot).await {
+        Some(chat) => Some(chat),
+        None => last_session_of(bot).await,
+    }
 }
 
 /// The newest session ever run in `bot`'s folder, settled ones included: the

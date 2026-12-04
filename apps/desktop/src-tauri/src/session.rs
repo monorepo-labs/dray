@@ -328,6 +328,18 @@ fn respawn_needed(
     auth_failed || (!busy && settings_changed)
 }
 
+/// Whether a child of `harness` spawned on `launched` can be moved onto `mode`
+/// without a respawn. Claude Code refuses Bypass to a child not launched on it
+/// (`bypass_not_launched`, v2.1.332) in a `control_response` nothing reads, so
+/// sending it anyway left a bot asking for approval with Bypass saved. Not
+/// fixed by `--allow-dangerously-skip-permissions` on every spawn, which may
+/// stop the CLI starting at all as root, where Bypass itself does.
+fn stance_in_place(harness: Harness, launched: ApprovalPolicy, mode: ApprovalPolicy) -> bool {
+    use ApprovalPolicy::BypassPermissions as Bypass;
+    harness.caps().applies_permission_in_place
+        && !(harness == Harness::ClaudeCode && mode == Bypass && launched != Bypass)
+}
+
 /// Moves a task to another agent (#1414): stops the old child, records the
 /// move on the index and logs an `agent_switched` event. The conversation goes
 /// across at the next spawn, which reads that line back
@@ -1754,7 +1766,8 @@ impl SessionManager {
 
             (s.effort != effort && !caps.applies_effort_in_place)
                 || (s.model != model && !caps.applies_model_in_place)
-                || (s.permission_mode != permission_mode && !caps.applies_permission_in_place)
+                || (s.permission_mode != permission_mode
+                    && !stance_in_place(s.harness, s.launch_stance, permission_mode))
             // No fast-mode arm: every harness that has one moves a running
             // child, so a pick never replaces anything.
         });
@@ -2835,6 +2848,9 @@ pub struct Session {
     pub model: ModelId,
     pub effort: Option<Effort>,
     pub permission_mode: ApprovalPolicy,
+    /// The stance the child was spawned on, which decides whether Claude Code
+    /// can move it onto Bypass in place ([`stance_in_place`]).
+    pub launch_stance: ApprovalPolicy,
     /// What the child was last told about fast mode: the pick it was spawned
     /// on, then whatever [`Session::set_fast`] last landed. Compared against
     /// the composer's pick to decide whether anything has to happen at all.
@@ -4793,7 +4809,10 @@ async fn apply_live_controls(
             .await?;
         }
     }
-    if caps.applies_permission_in_place && s.permission_mode != permission_mode {
+    // A stance the child cannot take is left for the respawn at the next idle
+    // send, which `settings_changed` sees only while `s.permission_mode` still
+    // names the old one.
+    if s.permission_mode != permission_mode && stance_in_place(s.harness, s.launch_stance, permission_mode) {
         s.set_permission_mode(permission_mode).await?;
     }
     if caps.fast_mode == FastMode::InPlace && s.fast != fast {
@@ -5478,6 +5497,7 @@ mod tests {
             model: ModelId::new("m"),
             effort: None,
             permission_mode: ApprovalPolicy::default(),
+            launch_stance: ApprovalPolicy::default(),
             fast: false,
             seq: Default::default(),
             status: Arc::new(Mutex::new(tracker)),
@@ -5945,6 +5965,23 @@ mod tests {
             !respawn_needed(true, true, true, true),
             "nothing replaces a child mid-turn"
         );
+    }
+
+    /// Claude Code answers `bypass_not_launched` to Bypass on a child spawned
+    /// on anything else, and that reply is never read, so only a respawn moves it.
+    #[test]
+    fn bypass_on_claude_code_respawns_unless_launched_on_it() {
+        use ApprovalPolicy::{Auto, BypassPermissions as Bypass, Manual, Plan};
+        let cc = Harness::ClaudeCode;
+        for launched in [Manual, Auto, Plan] {
+            assert!(!stance_in_place(cc, launched, Bypass), "{launched:?} → Bypass respawns");
+            assert!(stance_in_place(cc, launched, Plan), "{launched:?} → Plan is in place");
+        }
+        assert!(stance_in_place(cc, Bypass, Manual), "off Bypass is in place");
+        assert!(stance_in_place(cc, Bypass, Bypass), "back onto Bypass is in place");
+        assert!(stance_in_place(cc, Manual, Auto));
+        assert!(stance_in_place(Harness::Fx, Manual, Bypass), "only Claude Code refuses");
+        assert!(!stance_in_place(Harness::Pi, Manual, Auto), "follows the caps table");
     }
 
     /// What makes a logged-out session curable without restarting the app. The

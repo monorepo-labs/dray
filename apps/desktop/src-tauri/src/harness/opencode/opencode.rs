@@ -203,6 +203,7 @@ pub async fn init(
         // left with OpenCode and recorded as none.
         effort,
         permission_mode,
+        launch_stance: permission_mode,
         fast: false,
         seq,
         status,

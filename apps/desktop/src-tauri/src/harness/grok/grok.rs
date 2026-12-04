@@ -261,6 +261,7 @@ pub async fn init(
         model: model.map(|m| m.id.clone()).unwrap_or_default(),
         effort,
         permission_mode,
+        launch_stance: permission_mode,
         // What the spawn actually resolved, never a flat `false`: `set_fast`
         // compares against this before it writes, so a session spawned on the
         // fast twin and recorded as standard ignores the switch being turned

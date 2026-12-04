@@ -367,6 +367,7 @@ pub async fn init(
         model: model.id.clone(),
         effort,
         permission_mode,
+        launch_stance: permission_mode,
         fast,
         seq,
         status,
