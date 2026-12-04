@@ -155,13 +155,15 @@ async function capIn(q: PoolClient, orgId: string, plan: PlanRow | null, now = D
 export type RunStart = { machineId: string; userId: string; size: Size; task: string | null };
 
 /// Opens a run for a machine about to wake, once the org's plan, spend and
-/// cap allow it, and answers the run's id. Refused with a sentence for the
-/// reader: no paid plan and no credit, a size past the plan, nothing left to
-/// spend, or its max concurrent cloud tasks reached.
-export async function admit(orgId: string, run: RunStart): Promise<string> {
+/// cap allow it. Answers the run's id, and `opened` false where the machine
+/// already had one open: only the caller that opened a run may cancel it, or
+/// a failed wake would delete time another wake is billing. Refused with a
+/// sentence for the reader: no paid plan and no credit, a size past the plan,
+/// nothing left to spend, or its max concurrent cloud tasks reached.
+export async function admit(orgId: string, run: RunStart): Promise<{ id: string; opened: boolean }> {
   return locked(orgId, async (q) => {
     const open = await q.query<{ id: string }>(`select id from machine_run where "machineId" = $1 and "endedAt" is null`, [run.machineId]);
-    if (open.rows[0]) return open.rows[0].id;
+    if (open.rows[0]) return { id: open.rows[0].id, opened: false };
     const plan = await planOf(q, orgId);
     const paid = paidPlan(plan);
     const left = await leftIn(q, orgId, plan);
@@ -183,7 +185,7 @@ export async function admit(orgId: string, run: RunStart): Promise<string> {
        values ($1, $2, $3, $4, $5, $6, now(), now(), $7)`,
       [id, orgId, run.userId, run.machineId, run.size, run.task, centsPerHour(run.size)],
     );
-    return id;
+    return { id, opened: true };
   });
 }
 

@@ -195,7 +195,7 @@ export async function startMachine(cloud: Cloud, userId: string, origin: string,
      values ($1, $2, $3, $4, $5, $6, 'awake', now(), now())`,
     [id, orgId, userId, kind, slug, size],
   );
-  let run: string | null = null;
+  let run: Awaited<ReturnType<typeof admit>> | null = null;
   let made: Awaited<ReturnType<typeof cloud.provider.create>> | null = null;
   try {
     run = await admit(orgId, { machineId: id, userId, size, task });
@@ -210,7 +210,7 @@ export async function startMachine(cloud: Cloud, userId: string, origin: string,
       const m = made;
       await cloud.provider.delete(m).catch((err) => console.error(`cloud ${id}: could not delete ${m.id} after a failed start`, err));
     }
-    if (run) await cancelRun(run);
+    if (run?.opened) await cancelRun(run.id);
     await pool.query(`delete from cloud_machine where id = $1`, [id]);
     throw e;
   }
@@ -277,7 +277,7 @@ async function resumeRow(cloud: Cloud, row: Row, userId: string, origin: string)
     );
     return view(m);
   } catch (e) {
-    await cancelRun(run);
+    if (run.opened) await cancelRun(run.id);
     throw e;
   }
 }

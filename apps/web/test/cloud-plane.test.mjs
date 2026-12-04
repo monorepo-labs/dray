@@ -456,6 +456,22 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.equal((await db.query(`select count(*) from cloud_machine where "organizationId" = $1`, [ORG])).rows[0].count, "0");
   });
 
+  test("a failed wake leaves a run it didn't open alone", async () => {
+    // Awake with its run open, the machine stopping before a sweep saw it:
+    // the wake finds the run already open, and its failure must not take it.
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "stopping");
+    const [before] = await runs(machine.id);
+    await assert.rejects(plane.resumeMachine(cloud, USER, machine.id, "http://site"), { code: "not_stopped" });
+    const after = await runs(machine.id);
+    assert.equal(after.length, 1);
+    assert.equal(after[0].id, before.id);
+    assert.equal(after[0].endedAt, null);
+    await db.query(`delete from machine_run where "machineId" = $1`, [machine.id]);
+    await db.query(`delete from cloud_machine where id = $1`, [machine.id]);
+  });
+
   test("Starter takes sizes up to 8 vCPU · 16 GB, Pro every one, the trial up to 4 vCPU · 8 GB", () => {
     const row = (plan) => ({ plan, status: "active", priceCents: 0, includedCents: 0, periodStart: new Date(), periodEnd: new Date() });
     const allowed = (plan) => meter.sizesFor(row(plan)).filter((z) => z.allowed).map((z) => z.id);
