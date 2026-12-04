@@ -125,7 +125,7 @@ export function sizesFor(plan: PlanRow | null, offered: Spec[] | null = null) {
 
 /// What the org has left this period, in cents: the paid plan's included
 /// amount and the credit balance, less what its runs have cost so far.
-async function leftIn(q: PoolClient, orgId: string, plan: PlanRow | null, now = Date.now()) {
+async function leftIn(q: Pick<PoolClient, "query">, orgId: string, plan: PlanRow | null, now = Date.now()) {
   const { from, to } = periodOf(plan, now);
   const used = spent(await runsIn(q, orgId, from, to), from.getTime(), to.getTime(), now).cents;
   const balance = num((await q.query(`select sum("amountCents") as c from cloud_credit where "organizationId" = $1`, [orgId])).rows[0].c);
@@ -152,7 +152,13 @@ async function capIn(q: PoolClient, orgId: string, plan: PlanRow | null, now = D
   return base + Math.floor(bought / 200);
 }
 
-export type RunStart = { machineId: string; userId: string; size: Size; task: string | null };
+/// What a run is of: a task's or bot's machine, or one build of a project's
+/// base, whose machine is no `cloud_machine`.
+export type RunStart = { userId: string; size: Size; task: string | null } & ({ machineId: string } | { buildId: string });
+
+/// The column a run is found by, and its id there.
+const runOf = (run: { machineId: string } | { buildId: string }) =>
+  "buildId" in run ? (['"buildId"', run.buildId] as const) : (['"machineId"', run.machineId] as const);
 
 /// Opens a run for a machine about to wake, once the org's plan, spend and
 /// cap allow it. Answers the run's id, and `opened` false where the machine
@@ -162,7 +168,8 @@ export type RunStart = { machineId: string; userId: string; size: Size; task: st
 /// nothing left to spend, or its max concurrent cloud tasks reached.
 export async function admit(orgId: string, run: RunStart): Promise<{ id: string; opened: boolean }> {
   return locked(orgId, async (q) => {
-    const open = await q.query<{ id: string }>(`select id from machine_run where "machineId" = $1 and "endedAt" is null`, [run.machineId]);
+    const [column, of] = runOf(run);
+    const open = await q.query<{ id: string }>(`select id from machine_run where ${column} = $1 and "endedAt" is null`, [of]);
     if (open.rows[0]) return { id: open.rows[0].id, opened: false };
     const plan = await planOf(q, orgId);
     const paid = paidPlan(plan);
@@ -181,12 +188,30 @@ export async function admit(orgId: string, run: RunStart): Promise<{ id: string;
     }
     const id = crypto.randomUUID();
     await q.query(
-      `insert into machine_run (id, "organizationId", "userId", "machineId", size, task, "startedAt", "lastSeenAt", "perHourCents")
+      `insert into machine_run (id, "organizationId", "userId", ${column}, size, task, "startedAt", "lastSeenAt", "perHourCents")
        values ($1, $2, $3, $4, $5, $6, now(), now(), $7)`,
-      [id, orgId, run.userId, run.machineId, run.size, run.task, centsPerHour(run.size)],
+      [id, orgId, run.userId, of, run.size, run.task, centsPerHour(run.size)],
     );
     return { id, opened: true };
   });
+}
+
+/// Whether the org has nothing left to spend this period. Its awake machines
+/// are paused on it, and `admit` refuses to wake them until it has again.
+export async function spentOut(orgId: string): Promise<boolean> {
+  return (await leftIn(pool, orgId, await planOf(pool, orgId))) <= 0;
+}
+
+/// A base build moved on: its open run counts on to now, as a heartbeat does
+/// for a machine's. Takes the caller's connection, the one holding the
+/// build's lock.
+export async function seenBuild(q: Pick<PoolClient, "query">, buildId: string) {
+  await q.query(`update machine_run set "lastSeenAt" = now() where "buildId" = $1 and "endedAt" is null`, [buildId]);
+}
+
+/// Ends a base build's run, however the build ended.
+export async function closeBuildRun(q: Pick<PoolClient, "query">, buildId: string) {
+  await q.query(`update machine_run set "endedAt" = greatest("startedAt", now()) where "buildId" = $1 and "endedAt" is null`, [buildId]);
 }
 
 /// Takes back a run whose machine never started, so it costs nothing.

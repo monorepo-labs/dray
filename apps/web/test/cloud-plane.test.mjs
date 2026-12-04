@@ -385,6 +385,61 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     await assert.rejects(plane.resumeMachine(cloud, USER, machine.id, "http://site"), { code: "no_usage_left" });
   });
 
+  test("an org with nothing left has its busy machines paused at their next beat, kept, and woken once it has credit", async () => {
+    await setPlan({ plan: "pro", included: 150, credit: 50 });
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "8cpu-16gb" });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    // Something left: a busy beat keeps it awake.
+    await beat(p, machine.id, { busy: true });
+    assert.equal((await row(machine.id)).state, "awake");
+    // 10 hours at 20c/h is the 150 included and the 50 of credit, all of it.
+    await db.query(`update machine_run set "startedAt" = now() - interval '10 hours' where "machineId" = $1`, [machine.id]);
+    assert.equal(await meter.spentOut(ORG), true);
+    assert.equal((await beat(p, machine.id, { busy: true })).status, 204);
+    let r = await row(machine.id);
+    assert.deepEqual([r.state, r.providerId], ["paused", p], "paused, its machine kept");
+    assert.equal(fake.held(p).state, "stopping");
+    assert.ok((await runs(machine.id))[0].endedAt, "its run ended, so it stops costing");
+    // Paused is where it stays: no sweep archives or deletes it, however long.
+    fake.set(p, "stopped");
+    await db.query(`update cloud_machine set "updatedAt" = now() - interval '30 days' where id = $1`, [machine.id]);
+    await cloudMod.sweep(cloud);
+    r = await row(machine.id);
+    assert.deepEqual([r.state, r.providerId], ["paused", p]);
+    assert.ok(fake.held(p), "the provider still has it");
+    await assert.rejects(plane.resumeMachine(cloud, USER, machine.id, "http://site"), { code: "no_usage_left" });
+    // Credit again: the same machine wakes, on a new run.
+    await db.query(`insert into cloud_credit (id, "organizationId", "amountCents", kind, "createdAt") values ($1, $2, 1000, 'topup', now())`, [`${ORG}-more`, ORG]);
+    const woken = await plane.resumeMachine(cloud, USER, machine.id, "http://site");
+    assert.equal(woken.machine.id, machine.id);
+    r = await row(machine.id);
+    assert.deepEqual([r.state, r.providerId], ["awake", p]);
+    assert.equal((await runs(machine.id)).length, 2);
+    fake.set(p, "running");
+    await beat(p, machine.id, { busy: true });
+    assert.equal((await row(machine.id)).state, "awake");
+  });
+
+  test("a bot's machine pauses the same way when its org runs out, and one org's zero pauses no other's", async () => {
+    await setPlan({ plan: "free", credit: 100, kind: "trial" });
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Dray" });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    // Another org at zero changes nothing here.
+    const other = `${ORG}-zero`;
+    await db.query(`insert into organization (id, name, slug, "createdAt") values ($1, $1, $1, now())`, [other]);
+    assert.equal(await meter.spentOut(other), true);
+    await beat(p, machine.id, { busy: true });
+    assert.equal((await row(machine.id)).state, "awake");
+    await db.query(`delete from organization where id = $1`, [other]);
+    // 20 hours at the default size's 10c/h is the trial's $1 twice over.
+    await db.query(`update machine_run set "startedAt" = now() - interval '20 hours' where "machineId" = $1`, [machine.id]);
+    await beat(p, machine.id, { busy: true });
+    const r = await row(machine.id);
+    assert.deepEqual([r.state, r.kind, r.providerId], ["paused", "bot", p]);
+  });
+
   test("an open run counts to its last heartbeat, and a silent machine is paused and closed there", async () => {
     const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
     const p = (await row(machine.id)).providerId;

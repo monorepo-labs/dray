@@ -2,12 +2,15 @@ import type { PoolClient } from "pg";
 import { pool } from "../db.ts";
 import { pushAccess, RepoRefused } from "./github.ts";
 import { appConfigured, mintToken } from "./github-app.ts";
+import { closeBuildRun, seenBuild } from "./meter.ts";
 import { type Machine, type Provider, ProviderError } from "./provider.ts";
 import { open } from "./vault.ts";
 
 /// Builds a project's Cloud base (#1810): a machine from the Cloud image runs
 /// the setup as one script in the background, and every `advanceBuild` reads
-/// its progress back into `cloud_base_build`. Nothing waits on the machine in
+/// its progress back into `cloud_base_build`. The machine is metered like a
+/// task's: `startBuild` admits it as a `machine_run`, every advance counts it
+/// on, and it ends when the build does. Nothing waits on the machine in
 /// a request, so a build outlives any one function's time limit: the route's
 /// `after` loop and every read of a building project move it on. Plain Node.
 
@@ -263,6 +266,7 @@ async function fail(db: Db, provider: Provider, build: BuildRow, project: Projec
     [build.id, JSON.stringify(marked), JSON.stringify(lines)],
   );
   if (rowCount) await db.query(`update cloud_project set status = 'failed' where id = $1 and status = 'building'`, [project.id]);
+  await closeBuildRun(db, build.id);
   await drop(provider, build.providerMachineId);
 }
 
@@ -343,7 +347,8 @@ async function step(db: Db, provider: Provider, buildId: string): Promise<boolea
   const found = await load(db, buildId);
   if (!found || found.build.status !== "building") return false;
   const { build, project } = found;
-  const failWith = (reason: string | null, steps?: Step[], log?: string[]) =>
+  await seenBuild(db, build.id);
+  const failWith =(reason: string | null, steps?: Step[], log?: string[]) =>
     fail(db, provider, build, project, reason, steps, log).then(() => false);
 
   if (!provider.exec || !provider.stop) return failWith(`${provider.name} can't run a base build.`);
@@ -410,6 +415,8 @@ async function step(db: Db, provider: Provider, buildId: string): Promise<boolea
   await provider.exec(m, ["rm", "-rf", DIR]);
   steps[snapshotAt] = { ...steps[snapshotAt], state: "running" };
   await save(db, build.id, { steps, log: [...log, SAVING].slice(-LOG_LINES) });
+  // The machine's work is done: saving its disk is the provider's, and unbilled.
+  await closeBuildRun(db, build.id);
   await provider.stop(m);
   return true;
 }
