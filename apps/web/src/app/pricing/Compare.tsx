@@ -1,7 +1,7 @@
-import Link from "next/link";
 
 import { Tick } from "@/components/site/CheckList";
-import { BODY_LARGE, CARD_TITLE, PRIMARY, SECONDARY, SMALL, SURFACE } from "@/components/site/ui";
+import { PlanIcon } from "@/components/site/PlanIcon";
+import { BODY_LARGE, CARD_TITLE, SMALL, SURFACE } from "@/components/site/ui";
 import {
   CREDIT_AMOUNTS,
   DEFAULT_MACHINE,
@@ -51,32 +51,22 @@ const GROUPS: { title: string; rows: Row[] }[] = [
   },
 ];
 
-const LABEL_COL = "w-60 shrink-0 pl-6 lg:w-72";
+const LABEL_COL = "w-60 shrink-0 pl-6 lg:w-96";
 const PLAN_COL = "flex flex-1 shrink-0 items-center justify-center px-2 text-center";
 
-/// Every plan side by side, row by row. The plan heads stay pinned while the
-/// rows scroll under them on a wide screen; a phone scrolls the table sideways.
+/// Every plan side by side, row by row, under a slim bar of plan heads that
+/// stays pinned on a wide screen. A phone scrolls the table sideways.
 export function Compare() {
   return (
     <div className="-mx-5 max-lg:overflow-x-auto max-lg:px-5 sm:mx-0 sm:max-lg:px-0">
       <div role="table" className="flex min-w-[640px] flex-col">
-        <div role="row" className="flex items-end border-b border-site-line bg-site-page py-6 lg:sticky lg:top-0 lg:z-10">
-          <span className={LABEL_COL} />
+        <div role="row" className="flex min-h-18 items-center border-b border-site-line bg-site-page py-3 lg:sticky lg:top-0 lg:z-10">
+          <h2 className={`${LABEL_COL} ${CARD_TITLE}`}>Compare every plan.</h2>
           {PLANS.map((p) => (
-            <div role="columnheader" key={p.id} className={`${PLAN_COL} flex-col gap-4`}>
-              <div className="flex flex-col items-center gap-0.5">
-                <span className={BODY_LARGE}>{p.name}</span>
-                <span className={`text-site-muted ${SMALL}`}>{free(p) ? "$0" : `${dollars(p.price)} / month`}</span>
-              </div>
-              {free(p) ? (
-                <a href="/download" className={`${SECONDARY} w-32`}>
-                  Start for free
-                </a>
-              ) : (
-                <Link href={`/plan?plan=${p.id}`} className={`${PRIMARY} w-32`}>
-                  Get {p.name}
-                </Link>
-              )}
+            <div role="columnheader" key={p.id} className={`${PLAN_COL} flex-wrap gap-x-2`}>
+              <PlanIcon plan={p.id} size={16} />
+              <span className={BODY_LARGE}>{p.name}</span>
+              <span className={`text-site-muted ${SMALL}`}>{free(p) ? "$0" : `${dollars(p.price)} / month`}</span>
             </div>
           ))}
         </div>

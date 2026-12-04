@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 
 import { Closing } from "@/components/home/Closing";
@@ -6,7 +7,7 @@ import { SiteNav } from "@/components/home/SiteNav";
 import { CheckList, Tick } from "@/components/site/CheckList";
 import { PixelField } from "@/components/site/PixelField";
 import { PlanIcon } from "@/components/site/PlanIcon";
-import { BODY_LARGE, CARD_TITLE, LABEL, LINK, PAGE, PRIMARY, SECONDARY, SMALL, SURFACE, TITLE } from "@/components/site/ui";
+import { BODY_LARGE, CARD_TITLE, LABEL, PAGE, PRIMARY, SECONDARY, SMALL, SURFACE, TITLE } from "@/components/site/ui";
 import { allows, CONTACT, dollars, FEATURED, MACHINES, PAID_PLANS, type Plan, PLANS, planItems } from "@/lib/plans";
 
 import { Compare } from "./Compare";
@@ -27,21 +28,29 @@ export default function PricingPage() {
           <SiteNav bare current="pricing" />
 
           <section className="relative flex flex-col gap-12 pt-20 lg:gap-20 lg:pt-30">
-            <h1 className={`lg:pl-[102px] ${TITLE}`}>Ship 10x more by running agents in the cloud</h1>
+            {/* Broken by hand on wide screens so the line stops short of the
+                pixel field in the top right. */}
+            <h1 className={`text-balance lg:pl-[102px] ${TITLE}`}>
+              Ship 10x more by running <br className="max-lg:hidden" />
+              agents in the cloud
+            </h1>
             <div className="flex flex-col gap-6">
               <div className="grid gap-0.5 sm:grid-cols-3">
                 {PLANS.map((plan) => (
                   <PlanCard key={plan.id} plan={plan} />
                 ))}
               </div>
-              <a href={CONTACT.href} className={`self-end ${LINK}`}>
+              <a
+                href={CONTACT.href}
+                className="inline-flex items-center gap-1.5 self-start pl-6 text-sm leading-5 font-medium transition-opacity hover:opacity-80"
+              >
                 {CONTACT.title}
+                <ArrowRight aria-hidden size={16} strokeWidth={2} />
               </a>
             </div>
           </section>
 
-          <section className="flex flex-col gap-12 pt-30 lg:gap-20 lg:pt-40">
-            <h2 className={`lg:pl-[102px] ${TITLE}`}>Compare every plan.</h2>
+          <section className="pt-30 lg:pt-40">
             <Compare />
           </section>
 
