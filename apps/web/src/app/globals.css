@@ -122,6 +122,51 @@
   --font-inter: var(--font-inter-sans);
 }
 
+/* The site's own palette, Paper's "Website · Design system": page, surface,
+   line, text, muted, plus the label grey and the check list's softer white.
+   Variables rather than fixed colours so the light scheme is one block below,
+   and a dark band inside a light page (`data-scheme="dark"`) takes the dark
+   values back. `site-*` utilities read them. */
+@theme inline {
+  --color-site-page: var(--site-page);
+  --color-site-surface: var(--site-surface);
+  --color-site-raised: var(--site-raised);
+  --color-site-menu: var(--site-menu);
+  --color-site-line: var(--site-line);
+  --color-site-text: var(--site-text);
+  --color-site-soft: var(--site-soft);
+  --color-site-muted: var(--site-muted);
+  --color-site-label: var(--site-label);
+  --color-site-blue: #1612f8;
+  --color-site-yellow: #ffe14d;
+  --color-site-online: #3dd68c;
+}
+
+:root,
+:root[data-scheme="light"] [data-home] [data-scheme="dark"] {
+  --site-page: #000000;
+  --site-surface: #ffffff1a;
+  --site-raised: #ffffff33;
+  --site-menu: #161616;
+  --site-line: #ffffff33;
+  --site-text: #ffffff;
+  --site-soft: #d4d4d4;
+  --site-muted: #a1a1a1;
+  --site-label: #ffffff99;
+}
+
+:root[data-scheme="light"] [data-home] {
+  --site-page: #ffffff;
+  --site-surface: #0000000d;
+  --site-raised: #0000001a;
+  --site-menu: #ffffff;
+  --site-line: #00000026;
+  --site-text: #0a0a0a;
+  --site-soft: #3a3a3a;
+  --site-muted: #6b6b6b;
+  --site-label: #00000099;
+}
+
 html {
   color-scheme: dark;
   scroll-behavior: smooth;
