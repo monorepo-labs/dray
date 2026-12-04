@@ -323,13 +323,13 @@ mod flush {
         if item.archived || item.status == crate::store::SessionStatus::InProgress {
             return Some(false);
         }
-        let branch = if item.worktree_removed {
-            item.branch.clone()
+        let observed = if item.worktree_removed {
+            None
         } else {
             let status = ask("work_status", json!({ "cwd": item.cwd })).await?;
             status.get("branch").and_then(Value::as_str).map(str::to_string)
         };
-        Some(branch.as_deref() == Some(head))
+        Some(crate::store::session_branch(&item, observed.as_deref()).as_deref() == Some(head))
     }
 
     /// Writes each held flag to its server, `only` that machine's where given.

@@ -190,7 +190,8 @@ class Store(private val context: Context) {
 
     private val connections = mutableMapOf<String, Connection>()
     private val statuses = mutableMapOf<SessionKey, StatusEvent>()
-    private val marksAt = mutableMapOf<ProjectKey, Long>()
+    /** When each repo's held marks were asked for: the merge card's settle wait is measured from it. */
+    internal val marksAt = mutableMapOf<ProjectKey, Long>()
     private val marking = mutableSetOf<ProjectKey>()
     private val downSince = mutableMapOf<String, Long>()
     private val reading = mutableSetOf<String>()
@@ -631,9 +632,10 @@ class Store(private val context: Context) {
             if (!force && (marksAt[key]?.let { System.currentTimeMillis() - it < 120_000 } == true)) continue
             marking += key
             try {
+                val asked = System.currentTimeMillis()
                 val list = runCatching { decodeList<PrMark>(call(server, "pr_marks", jsonOf("cwd" to path))) }.getOrNull() ?: continue
+                marksAt[key] = asked
                 marks[key] = list.groupBy { it.headRefName }.mapNotNull { (b, prs) -> pickMark(prs)?.let { b to it } }.toMap()
-                marksAt[key] = System.currentTimeMillis()
             } finally {
                 marking -= key
             }
@@ -1024,6 +1026,12 @@ class Store(private val context: Context) {
             ),
         )
         retire(key, requestId)
+    }
+
+    /** Answers a grouped secret card whole, one `secretReply` per field, so the agent gets one prompt. */
+    suspend fun answerSecrets(key: SessionKey, answers: List<Map<String, Any>>) {
+        call(key.server, "answer_secret_requests", jsonOf("sessionId" to key.id, "answers" to answers))
+        answers.forEach { retire(key, it["requestId"] as String) }
     }
 
     private fun retire(key: SessionKey, requestId: String) {

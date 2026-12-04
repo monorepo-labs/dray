@@ -161,6 +161,53 @@ final class SecretCardTests: XCTestCase {
         XCTAssertTrue(waitFor("label CONTAINS %@", "Used saved", timeout: 15), "no Used saved line")
     }
 
+    /// 5. One card for four names (#1825): "Secret Group" asks for R2_ACCOUNT_ID, R2_ACCESS_KEY_ID,
+    /// R2_SECRET_ACCESS_KEY and R2_BUCKET, with R2_BUCKET saved. Decline one, paste two (one to the
+    /// Vault), use the saved one, Share; the agent reads the three files. `TEST_RUNNER_DRAY_SECRET2`
+    /// is the second value, `TEST_RUNNER_DRAY_DIGEST` the first 8 of the first one's sha256.
+    func testGroupCard() throws {
+        try pair()
+        guard let one = env["DRAY_SECRET"], let two = env["DRAY_SECRET2"] else { throw XCTSkip("no values") }
+        open(env["DRAY_TITLE"] ?? "Secret Group")
+        let account = app.secureTextFields["R2_ACCOUNT_ID"]
+        XCTAssertTrue(account.waitForExistence(timeout: 15), "no group card")
+        // A run before this one may have left R2_SECRET_ACCESS_KEY in the Vault, which the card then
+        // offers for it and for R2_ACCESS_KEY_ID: paste over each, top down, R2_BUCKET staying saved.
+        sleep(1)
+        for _ in 0..<2 where !app.secureTextFields["R2_SECRET_ACCESS_KEY"].exists {
+            app.buttons.matching(NSPredicate(format: "label == %@", "Paste a new one")).element(boundBy: 0).tap()
+            sleep(1)
+        }
+        XCTAssertEqual(app.secureTextFields.count, 3, "one field per pasted name, in one card")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Use saved R2_BUCKET")).firstMatch.exists, "R2_BUCKET not on Use saved")
+        sleep(1)
+        attach("group-card")
+
+        app.buttons["Decline R2_ACCESS_KEY_ID"].tap()
+        XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 5), "declined row has no Undo")
+        XCTAssertFalse(app.secureTextFields["R2_ACCESS_KEY_ID"].exists, "declined row kept its field")
+        account.tap()
+        account.typeText(one)
+        let secret = app.secureTextFields["R2_SECRET_ACCESS_KEY"]
+        secret.tap()
+        secret.typeText(two)
+        // The keyboard down, so Share and the second row's Vault toggle are in reach.
+        app.staticTexts["Cloudflare R2"].tap()
+        app.switches.matching(NSPredicate(format: "label == %@", "Save to Vault")).element(boundBy: 1).tap()
+        sleep(1)
+        attach("group-filled")
+
+        app.buttons["Share"].tap()
+        XCTAssertTrue(waitFor("label CONTAINS %@", "Declined", timeout: 15), "card did not close")
+        XCTAssertTrue(waitFor("label CONTAINS %@", "on this machine", timeout: 5), "no Vault line")
+        XCTAssertTrue(waitFor("label CONTAINS %@", "Used saved", timeout: 5), "no Used saved line")
+        sleep(1)
+        attach("group-shared")
+        XCTAssertTrue(waitFor("label CONTAINS[c] %@", env["DRAY_DIGEST"] ?? "-", timeout: 120), "agent never read R2_ACCOUNT_ID")
+        sleep(2)
+        attach("group-answered")
+    }
+
     private func attach(_ name: String) {
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = name

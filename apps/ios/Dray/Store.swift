@@ -737,6 +737,29 @@ final class Store {
         await loadPreviews(server)
     }
 
+    /// Set once the strip under merge cards should stop asking: turned on once, or dismissed.
+    static let autoMergeHintKey = "dray.autoMergeHintHidden"
+
+    /// Lets a bot merge pull requests itself, or takes that back: a permission its server writes into its agent's settings.
+    func setAutoMerge(_ server: UUID, _ bot: Bot, _ on: Bool) async throws {
+        _ = try await call(server, "set_bot_auto_merge", ["id": .string(bot.id), "on": .bool(on)], as: JSON.self)
+        // Turned on once, the strip under merge cards has said its piece.
+        if on { UserDefaults.standard.set(true, forKey: Self.autoMergeHintKey) }
+        await loadBots(server)
+    }
+
+    /// `delete_bot`, which settles the bot's open chat itself.
+    func deleteBot(_ server: UUID, _ bot: Bot) async -> Bool {
+        do {
+            _ = try await call(server, "delete_bot", ["id": .string(bot.id)], as: JSON.self)
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+        await loadBots(server)
+        return true
+    }
+
     /// The bot whose chat this session is: one running in its folder.
     func bot(_ key: SessionKey) -> Bot? {
         guard let cwd = items[key]?.cwd else { return nil }
@@ -1399,6 +1422,29 @@ final class Store {
         }
     }
 
+    /// Takes back the newest queued prompt and puts its words back in the reply, as the desktop's Esc does.
+    func cancelQueued(_ key: SessionKey) async {
+        do {
+            let cancelled = try await call(key.server, "cancel_queued", ["sessionId": .string(key.id)], as: Queued?.self)
+            // Nothing to take back: the flush won, or the row outlived its queue. Either way it is drawn for nothing.
+            guard let cancelled else { queued[key] = nil; return }
+            queued[key]?.removeAll { $0.id == cancelled.id }
+            let before = drafts[key] ?? ""
+            drafts[key] = before.isEmpty ? cancelled.text : before + "\n" + cancelled.text
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// The auto-continue after a usage limit, off or back on. `session_changed` brings the row back.
+    func setAutoContinue(_ key: SessionKey, on: Bool) async {
+        do {
+            _ = try await call(key.server, "set_auto_continue", ["sessionId": .string(key.id), "on": .bool(on)], as: JSON.self)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     func respond(_ key: SessionKey, requestId: String, optionId: String) async {
         do {
             _ = try await connections[key.server]?.call("respond_permission", [
@@ -1433,6 +1479,24 @@ final class Store {
             "value": value.map(JSON.string) ?? .null, "keep": .bool(keep),
             "useSaved": .bool(useSaved), "always": .bool(always), "from": from.map(JSON.string) ?? .null,
         ], as: JSON.self)
+    }
+
+    /// Answers a grouped card whole: the server checks every field before writing any
+    /// file, then tells the agent of them all in one prompt. A declined field is `{requestId}` alone.
+    func answerSecrets(_ key: SessionKey, _ answers: [[String: JSON]]) async throws {
+        _ = try await call(key.server, "answer_secret_requests", [
+            "sessionId": .string(key.id), "answers": .array(answers.map(JSON.object)),
+        ], as: JSON.self)
+    }
+
+    /// The open asks the card led by `request` draws: its whole group where it is the
+    /// group's first, none where another leads, and itself where it was asked alone.
+    func secretCard(_ key: SessionKey, _ request: SecretRequest) -> [SecretRequest] {
+        guard let group = request.group else { return [request] }
+        let asks = (secretAsks[key] ?? []).compactMap { e -> SecretRequest? in
+            if case .secretRequested(let r) = e.payload, r.group == group { r } else { nil }
+        }
+        return asks.first?.requestId == request.requestId ? asks : []
     }
 
     private func retire(_ key: SessionKey, _ requestId: String) {

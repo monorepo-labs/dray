@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.BotItem
 import com.yogesh.dray.model.SessionKey
+import com.yogesh.dray.model.cardAsks
 import com.yogesh.dray.model.Shot
 import com.yogesh.dray.model.botItems
 import com.yogesh.dray.model.botShots
@@ -190,7 +191,7 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
                                     }
                                 }
                             }
-                            asks.reversed().forEach { ask -> item("ask-${ask.id}") { MaxWidth { AskCard(key, ask) } } }
+                            cardAsks(asks).reversed().forEach { ask -> item("ask-${ask.id}") { MaxWidth { AskCard(key, ask) } } }
                             item("status") {
                                 MaxWidth {
                                     val events = transcript?.events.orEmpty()
@@ -254,6 +255,6 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
         }
     }
 
-    if (showingTasks) BotTasksSheet(key.server, bot, tasks, openTask, openImage = { gallery = listOf(it) to 0 }) { showingTasks = false }
+    if (showingTasks) BotTasksSheet(key.server, bot, tasks, chat.asReversed(), openTask, openImages = { shots, at -> gallery = shots to at }) { showingTasks = false }
     if (editing) BotSheet(editing = key.server to bot, close = { editing = false })
 }

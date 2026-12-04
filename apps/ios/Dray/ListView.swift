@@ -51,8 +51,17 @@ struct SessionList: View {
     @Environment(\.scenePhase) private var phase
     /// The row whose Delete is waiting on its confirm.
     @State private var deleting: ListRow?
+    @State private var editingBot: BotStart?
+    /// The bot whose Delete is waiting on its confirm.
+    @State private var deletingBot: BotStart?
 
     private static let pageSize = 40
+
+    /// A bot row's long press: the desktop sidebar's Edit… and Delete bot….
+    @ViewBuilder private func botMenu(_ server: UUID, _ bot: Bot) -> some View {
+        Button("Edit…") { editingBot = BotStart(server: server, bot: bot) }
+        Button("Delete bot…", role: .destructive) { deletingBot = BotStart(server: server, bot: bot) }
+    }
 
     /// The runs cut to their first `limit` rows, a nest never split across the cut.
     private func page(_ runs: [(stage: Stage, rows: [ListRow])], _ limit: Int) -> [(stage: Stage, rows: [ListRow])] {
@@ -105,6 +114,7 @@ struct SessionList: View {
                         BotListRow(server: b.server, bot: b.bot, chat: chat)
                             .tag(chat)
                             .sessionRow(selected: selection == chat)
+                            .contextMenu { botMenu(b.server, b.bot) }
                     } else {
                         // No chat yet: the dock aims at its folder, and the first message starts one.
                         Button {
@@ -116,6 +126,7 @@ struct SessionList: View {
                         }
                         .buttonStyle(RowButtonStyle())
                         .sessionRow(selected: selection == nil && task.bot?.bot.id == b.bot.id)
+                        .contextMenu { botMenu(b.server, b.bot) }
                     }
                 }
                 // Under the bots, since no filter narrows them; its top padding is the gap after them.
@@ -248,6 +259,22 @@ struct SessionList: View {
             Text("Its conversation goes for good.")
         }
         .sheet(isPresented: $newBot) { BotSheet(editing: nil) { selection = $0 } }
+        .sheet(item: $editingBot) { BotSheet(editing: ($0.server, $0.bot)) }
+        .confirmationDialog("Delete \(deletingBot?.bot.name ?? "")?", isPresented: Binding(
+            get: { deletingBot != nil }, set: { if !$0 { deletingBot = nil } }
+        ), titleVisibility: .visible, presenting: deletingBot) { b in
+            Button("Delete", role: .destructive) {
+                Task {
+                    let chat = Set(store.botChat(b.server, b.bot))
+                    guard await store.deleteBot(b.server, b.bot) else { return Haptic.error() }
+                    // Its chat open falls back to the list, as a deleted session does.
+                    if let open = selection, chat.contains(open) { selection = nil }
+                    if task.bot?.bot.id == b.bot.id { task.bot = nil }
+                }
+            }
+        } message: { _ in
+            Text("Its instructions and memory go with it, and its chat is settled.")
+        }
         .onChange(of: lone, initial: true) { open(lone) }
         // Every server and shared machine has answered and the list is more than one bot: the chance is gone.
         .onChange(of: read) { if read && lone == nil { autoOpen = false } }

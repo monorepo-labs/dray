@@ -43,6 +43,8 @@ mod trackpad;
 mod island;
 #[cfg(feature = "desktop")]
 mod cli;
+#[cfg(feature = "desktop")]
+mod deep_link;
 // `dray browser` on a server: a headless Chromium under the same verbs the
 // Mac's CEF answers. In the desktop build too, since that binary is also the
 // Mac's background server. See HEADLESS-PLAN.md.
@@ -138,6 +140,7 @@ pub mod sink;
 #[cfg(feature = "desktop")]
 pub mod star;
 pub mod store;
+pub mod task_pr;
 pub mod thin;
 pub mod title;
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -1057,7 +1060,7 @@ pub fn run() {
     // window nobody could report from — is covered like any other.
     analytics::install_panic_hook();
 
-    tauri::Builder::default()
+    deep_link::plugins(tauri::Builder::default())
         .plugin(tauri_plugin_macos_permissions::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -1093,6 +1096,7 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            deep_link::setup(app.handle());
             // The configured scope names every home but one `DRAY_HOME` moved.
             // Both things the webview loads from disk: recordings alone left
             // every sent and tool-returned image broken under a moved home.

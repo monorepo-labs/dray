@@ -42,7 +42,7 @@ Tested against [demo/cloud.html](../demo/cloud.html): real `dray-serve`s, one fo
 
 **A size-locked image still makes every size**: every snapshot Instabox saves today is locked to the size it was taken at, so a create naming another is refused. The provider creates the machine stopped, resizes it, then starts it before writing its files.
 
-**A start naming no size takes the bot default**, kept in `settings.json` (`cloudBotSize`) and set in Settings › Cloud's Bots section: a bot's `dray session new --machine cloud`, which names one with `--size 8cpu-16gb` (v35 on the socket; an older app would start the default and say nothing). `--size` without `--machine cloud` is refused, and the size is taken off the create before it is forwarded to the machine.
+**A start naming no size takes the bot default**, kept in `settings.json` (`cloudBotSize`) and set in Settings › Cloud's Bots section: a bot's `dray session new --machine cloud`, which names one with `--size 8cpu-16gb` (v36 on the socket; an older app would start the default and say nothing). `--size` without `--machine cloud` is refused, and the size is taken off the create before it is forwarded to the machine.
 
 ## Pausing, archiving and metering
 

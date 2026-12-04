@@ -45,7 +45,8 @@ sealed interface BotItem {
     data class BotMessage(override val id: String, val botId: String, val title: String, val text: String, override val ts: String?) : BotItem
     /** "Messaged" another bot, by the id `dray bot send` printed where it did. */
     data class BotSent(override val id: String, val name: String, val botId: String?, override val ts: String?) : BotItem
-    data class Learned(override val id: String, val lesson: Lesson, val commit: String, val undone: Boolean, override val ts: String?) : BotItem
+    /** `sessionId`: the session whose log holds it, where its undo is logged. */
+    data class Learned(override val id: String, val sessionId: String, val lesson: Lesson, val commit: String, val undone: Boolean, override val ts: String?) : BotItem
     /** A closed secret card: "Sent GH_TOKEN to <task>", "Saved…", "Declined…". Never the value. */
     data class Secret(override val id: String, val answer: SecretAnswer, override val ts: String?) : BotItem
 }
@@ -119,7 +120,7 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
             is Payload.TaskStarted -> items += BotItem.Task(e.id, p.taskId.lowercase(), p.title, e.ts)
             is Payload.SecretAnswered -> if (p.answer.draws) items += BotItem.Secret(e.id, p.answer, e.ts)
             is Payload.Learned -> for (f in p.files) {
-                items += BotItem.Learned("${e.id}:${f.path}", f, p.commit, "${p.commit}\u0000${f.path}" in undone, e.ts)
+                items += BotItem.Learned("${e.id}:${f.path}", e.sessionId, f, p.commit, "${p.commit}\u0000${f.path}" in undone, e.ts)
             }
             is Payload.TurnCompleted -> if (p.failed) {
                 val said = p.finalText?.trim().orEmpty()

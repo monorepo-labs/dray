@@ -134,9 +134,10 @@ struct BotTitle: View {
 }
 
 /// A bot with no chat yet, picked from a list showing bots alone.
-struct BotStart: Hashable {
+struct BotStart: Hashable, Identifiable {
     let server: UUID
     let bot: Bot
+    var id: String { "\(server)/\(bot.id)" }
 }
 
 /// That bot's page before its first message: its greeting, and the dock aimed
@@ -305,7 +306,11 @@ private struct BotRowView: View {
             case .notice(_, let text, _):
                 FailureRow(text: text)
             case .card(_, let card, _):
-                MergeCardView(server: key.server, card: card, compact: late)
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
+                    MergeCardView(server: key.server, card: card, compact: late)
+                    let pr = store.marks[ProjectKey(server: key.server, path: card.prPath)]?.values.first { $0.number == card.number }
+                    if pr?.state == "OPEN", let bot = store.bot(key) { AutoMergeHint(server: key.server, bot: bot) }
+                }
             case .issues(let id, let card, let sessionId, let started, _):
                 IssueCardView(session: SessionKey(server: key.server, id: sessionId), cardId: id, card: card, started: started)
             case .task(_, let id, let title, _):
@@ -320,13 +325,8 @@ private struct BotRowView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             case .botSent(_, let name, let botId, _):
                 line("Messaged") { botChip(id: botId, name: name) }
-            case .learned(_, let lesson, _, let undone, _):
-                HStack(spacing: 6) {
-                    Text(lessonKind(lesson)).foregroundStyle(Theme.tertiary)
-                    Text(lesson.summary).foregroundStyle(Theme.text.opacity(undone ? 0.5 : 0.8))
-                        .strikethrough(undone).lineLimit(1)
-                }
-                .font(Theme.Font.subhead)
+            case .learned(_, let lesson, let commit, let sessionId, let undone, _):
+                LearnedLine(session: SessionKey(server: key.server, id: sessionId), commit: commit, lesson: lesson, undone: undone)
             case .secret(let e):
                 SecretLine(key: key, event: e)
             }
@@ -431,7 +431,140 @@ func lessonKind(_ l: Lesson) -> String {
     }
 }
 
+/// What a turn taught the bot, one file a line: the kind in grey, then the summary. A tap opens
+/// the change beneath, and Undo lives only there, under it. The desktop's `LearnedLine`.
+private struct LearnedLine: View {
+    @Environment(Store.self) private var store
+    let session: SessionKey
+    let commit: String
+    let lesson: Lesson
+    let undone: Bool
+    @State private var rows: [DiffRow]?
+    @State private var open = false
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            Button { Task { await toggle() } } label: {
+                HStack(spacing: 6) {
+                    Text(lessonKind(lesson)).foregroundStyle(Theme.tertiary)
+                    Text(lesson.summary).foregroundStyle(Theme.text.opacity(undone ? 0.5 : 0.8))
+                        .strikethrough(undone).lineLimit(open ? nil : 1)
+                        .multilineTextAlignment(.leading)
+                    Chevron(open: open)
+                }
+                .font(Theme.Font.subhead)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(open ? .isSelected : [])
+            if let error { Text(sentence(error)).font(Theme.Font.footnote).foregroundStyle(Theme.destructive) }
+            if open, let rows {
+                let digits = String(rows.reduce(0) { if case .line(_, let n, _) = $1 { max($0, n) } else { $0 } }).count
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(rows.indices, id: \.self) { DiffLine(row: rows[$0], digits: digits) }
+                }
+                .padding(.vertical, Theme.Space.xs)
+                .well()
+                .clipShape(.rect(cornerRadius: Theme.Radius.md, style: .continuous))
+                if undone {
+                    Text("Undone").font(Theme.Font.footnote).foregroundStyle(Theme.tertiary)
+                } else {
+                    Button { Task { await undo() } } label: {
+                        Text("Undo").font(Theme.Font.subhead).foregroundStyle(Theme.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func toggle() async {
+        if open { return withAnimation(Theme.motion) { open = false } }
+        error = nil
+        do {
+            if rows == nil {
+                let d: LearnedDiff = try await store.call(session.server, "bot_learned_diff", args)
+                rows = unifiedDiff(old: d.before, new: d.after)
+            }
+            withAnimation(Theme.motion) { open = true }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// The server logs `learned_undone` in this session, which strikes the row through.
+    private func undo() async {
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            _ = try await store.call(session.server, "bot_undo_learned", args, as: JSON.self)
+            Haptic.success()
+        } catch {
+            self.error = error.localizedDescription
+            Haptic.error()
+        }
+    }
+
+    private var args: [String: JSON] {
+        ["sessionId": .string(session.id), "commit": .string(commit), "path": .string(lesson.path)]
+    }
+}
+
 // MARK: Merge card
+
+/// Under an open PR's merge card in a bot's chat: the bot's Auto merge switch and what it is for,
+/// until the reader turns it on once or picks Don't show again. Read at first draw, so the card it
+/// was turned on under keeps it and later cards do not. The desktop's `AutoMergeHint`.
+struct AutoMergeHint: View {
+    @Environment(Store.self) private var store
+    let server: UUID
+    let bot: Bot
+    @State private var hidden = UserDefaults.standard.bool(forKey: Store.autoMergeHintKey)
+    /// Turned on here, so this strip stays to show it took.
+    @State private var here = false
+    @State private var failed = false
+
+    var body: some View {
+        let on = bot.autoMerge == true
+        if bot.autoMerge != nil && !hidden && (!on || here) {
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle(isOn: Binding(get: { on }, set: { next in Task { await toggle(next) } })) {
+                    Text(failed ? "Couldn't change Auto merge"
+                         : on ? "Next time, 👍 finished work and your bot takes it from there"
+                         : "Let your bot merge work you've approved")
+                        .font(Theme.Font.subhead)
+                        .foregroundStyle(failed ? Theme.destructive : Theme.secondary)
+                }
+                .toggleStyle(SwitchStyle())
+                .accessibilityIdentifier("autoMergeHint")
+                if !here {
+                    Button("Don't show again") {
+                        UserDefaults.standard.set(true, forKey: Store.autoMergeHintKey)
+                        withAnimation(Theme.motion) { hidden = true }
+                    }
+                    .font(Theme.Font.footnote)
+                    .foregroundStyle(Theme.tertiary)
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, Theme.Space.xs)
+        }
+    }
+
+    private func toggle(_ next: Bool) async {
+        failed = false
+        if next { here = true }
+        do { try await store.setAutoMerge(server, bot, next) } catch {
+            failed = true
+            Haptic.error()
+        }
+    }
+}
 
 /// The chat's merge card: the task and its PR's state, with Merge once GitHub
 /// says it can land, or Fix conflicts. One line once merged or long past.

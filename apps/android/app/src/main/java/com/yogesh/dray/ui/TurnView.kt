@@ -153,27 +153,38 @@ fun FailureRow(text: String) {
 
 /** The reader's own words: right-aligned in the sent blue. A relayed one names its sender above. */
 @Composable
-fun UserBubble(prompt: TurnPrompt, queued: Boolean = false) {
+fun UserBubble(prompt: TurnPrompt, queued: Boolean = false, cancel: (() -> Unit)? = null) {
     Column(
-        Modifier.fillMaxWidth().padding(start = 48.dp).alpha(if (queued) 0.55f else 1f),
+        Modifier.fillMaxWidth().padding(start = 48.dp),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        prompt.from?.let {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Icon(Icons.Filled.SubdirectoryArrowRight, null, Modifier.width(13.dp), tint = Dray.tertiary)
-                Text("From $it", style = Dray.Font.footnote.copy(color = Dray.tertiary))
+        // The message dims, the app's line under it doesn't: Cancel there is a control.
+        Column(Modifier.alpha(if (queued) 0.55f else 1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            prompt.from?.let {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Filled.SubdirectoryArrowRight, null, Modifier.width(13.dp), tint = Dray.tertiary)
+                    Text("From $it", style = Dray.Font.footnote.copy(color = Dray.tertiary))
+                }
+            }
+            Thumbnails(prompt.images, end = true, sent = true)
+            if (prompt.text.isNotBlank()) {
+                ClampedText(
+                    prompt.text,
+                    Dray.Font.body.copy(color = Dray.onSent),
+                    Modifier.clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.sent).padding(horizontal = 14.dp, vertical = 10.dp),
+                )
             }
         }
-        Thumbnails(prompt.images, end = true, sent = true)
-        if (prompt.text.isNotBlank()) {
-            ClampedText(
-                prompt.text,
-                Dray.Font.body.copy(color = Dray.onSent),
-                Modifier.clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.sent).padding(horizontal = 14.dp, vertical = 10.dp),
-            )
+        if (queued) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Queued", style = Dray.Font.footnote.copy(color = Dray.tertiary))
+            // Only on the newest: `cancel_queued` takes that one back, so Cancel on each would promise more.
+            cancel?.let {
+                Text("·", style = Dray.Font.footnote.copy(color = Dray.tertiary))
+                Text("Cancel", Modifier.clip(RoundedCornerShape(Dray.Radius.sm)).clickable(onClickLabel = "Cancel queued message", onClick = it).padding(horizontal = 4.dp, vertical = 2.dp),
+                    style = Dray.Font.footnoteStrong.copy(color = Dray.secondary))
+            }
         }
-        if (queued) Text("Queued", style = Dray.Font.footnote.copy(color = Dray.tertiary))
     }
 }
 

@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { KeyIcon, ShieldCheckIcon } from "@heroicons/react/16/solid";
+import { KeyIcon, LockClosedIcon, ShieldCheckIcon } from "@heroicons/react/16/solid";
 import { ArrowLeft, ChevronDown, ExternalLink, X } from "lucide-react";
 import type { ComponentProps, ComponentType, SVGProps } from "react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
@@ -7,9 +7,11 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import BotAvatar from "@/components/BotAvatar";
 import type { Party } from "@/components/chat/PartyChip";
 import SecretPicker from "@/components/chat/SecretPicker";
+import { NewBotIcon } from "@/components/icons/SidebarIcons";
 import MachineMark from "@/components/MachineMark";
+import { IconToggle } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { Input, inputClassName } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSecretParties } from "@/hooks/useSecretParties";
@@ -18,6 +20,7 @@ import { isModClick } from "@/lib/platform";
 import { serverName } from "@/lib/servers";
 import { invoke, LOCAL, serverOfSession } from "@/lib/transport";
 import { cn } from "@/lib/utils";
+import type { SecretRequestedPayload } from "@/lib/transcript";
 import type { SecretTask } from "@/types/events";
 
 type Answer = "paste" | "saved" | "decline";
@@ -301,9 +304,10 @@ function machineOf(sessionId: string): string {
 /// a day unless saved, and a relayed task always gets that day-long copy on its
 /// own machine, whatever this one keeps. "Out of chat and logs" and no more:
 /// the agent can read the file, so it could still print it.
-function lifeLine(keeps: boolean, task?: SecretTask): string {
+function lifeLine(keeps: boolean | "some", task?: SecretTask): string {
   const out = "Kept out of chat and logs.";
   if (task) return `${out} On ${task.machine} for 24 hours.`;
+  if (keeps === "some") return `${out} Unsaved ones deleted in 24 hours.`;
   return keeps ? `${out} Saved on this machine.` : `${out} Deleted in 24 hours.`;
 }
 
@@ -331,4 +335,404 @@ function hostOf(url: string): string {
   } catch {
     return url;
   }
+}
+
+/// An open secret card, whichever kind: several names asked together draw as
+/// one card with a field each, a name asked alone as it always has.
+export function SecretCard({
+  sessionId,
+  asks,
+  autoFocus = true,
+}: {
+  sessionId: string;
+  /// The card's asks, from `secretCard`: one, or a group in the order asked.
+  asks: SecretRequestedPayload[];
+  autoFocus?: boolean;
+}) {
+  if (asks.length > 1) return <SecretGroupRequest sessionId={sessionId} asks={asks} autoFocus={autoFocus} />;
+  const [ask] = asks;
+  return (
+    <SecretRequest
+      sessionId={sessionId}
+      requestId={ask.requestId}
+      name={ask.name}
+      label={ask.label}
+      reason={ask.reason}
+      url={ask.url}
+      savedNames={ask.savedNames}
+      closest={ask.closest}
+      task={ask.task}
+      autoFocus={autoFocus}
+    />
+  );
+}
+
+type Field = { pasting: boolean; pick: string; filled: boolean; keep: boolean; auto: boolean; declined: boolean };
+
+function freshField(ask: SecretRequestedPayload): Field {
+  return {
+    pasting: !ask.closest,
+    pick: ask.closest ?? ask.savedNames?.[0] ?? ask.name,
+    filled: false,
+    keep: false,
+    auto: false,
+    declined: false,
+  };
+}
+
+/// Several names `dray secret request` asked at once, like an account id
+/// beside its key: a field each with its own Save to Vault and Auto, one Share
+/// and one Decline for the card. Each field still answers its own ask.
+export function SecretGroupRequest({
+  sessionId,
+  asks,
+  autoFocus = true,
+}: {
+  sessionId: string;
+  asks: SecretRequestedPayload[];
+  autoFocus?: boolean;
+}) {
+  const [first] = asks;
+  const task = first.task;
+  const parties = useSecretParties();
+  const asker: Party | null = task ? { id: task.sessionId, title: task.title, machine: task.machine } : null;
+  // Keyed by request id: a field answered elsewhere leaves, a late relayed one arrives.
+  const [fields, setFields] = useState<Record<string, Field>>({});
+  const fieldOf = (ask: SecretRequestedPayload) => fields[ask.requestId] ?? freshField(ask);
+  const setField = (ask: SecretRequestedPayload, patch: Partial<Field>) =>
+    setFields((prev) => ({ ...prev, [ask.requestId]: { ...(prev[ask.requestId] ?? freshField(ask)), ...patch } }));
+  const inputs = useRef(new Map<string, HTMLInputElement>());
+  const [picking, setPicking] = useState<SecretRequestedPayload | null>(null);
+  const [sending, setSending] = useState<"share" | "decline" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const baseId = useId();
+  const inFlight = useRef(false);
+
+  // Once, on arrival: a field the reader is already in keeps the caret.
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!autoFocus || focused.current) return;
+    focused.current = true;
+    const ask = asks.find((a) => freshField(a).pasting);
+    if (ask) inputs.current.get(ask.requestId)?.focus({ preventScroll: true });
+  }, [autoFocus, asks]);
+
+  const open = asks.filter((a) => !fieldOf(a).declined);
+  const pasted = open.filter((a) => fieldOf(a).pasting);
+  // A declined row goes out with Share, so every row declined leaves nothing to share.
+  const ready = open.length > 0 && pasted.every((a) => fieldOf(a).filled);
+  const kept = pasted.filter((a) => fieldOf(a).keep || fieldOf(a).auto).length;
+
+  const send = async (decline: boolean) => {
+    if (inFlight.current) return;
+    const valueOf = (ask: SecretRequestedPayload) => inputs.current.get(ask.requestId)?.value.trim() ?? "";
+    if (!decline) {
+      // Enter in a field with another still empty goes on to that one.
+      const empty = open.find((a) => fieldOf(a).pasting && !valueOf(a));
+      if (empty) {
+        inputs.current.get(empty.requestId)?.focus();
+        return;
+      }
+    }
+    inFlight.current = true;
+    setSending(decline ? "decline" : "share");
+    setError(null);
+    const answers = asks.map((ask) => {
+      const field = fieldOf(ask);
+      if (decline || field.declined) return { requestId: ask.requestId };
+      if (!field.pasting) return { requestId: ask.requestId, useSaved: true, always: field.auto, from: field.pick };
+      return { requestId: ask.requestId, value: valueOf(ask), keep: field.keep || field.auto, always: field.auto };
+    });
+    try {
+      await invoke("answer_secret_requests", { sessionId, answers });
+      for (const input of inputs.current.values()) input.value = "";
+    } catch (e) {
+      setError(String(e));
+      setSending(null);
+    } finally {
+      inFlight.current = false;
+    }
+  };
+
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void send(false);
+  };
+
+  const busy = sending !== null;
+  const decline = (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Decline"
+          className="-my-0.5 shrink-0 rounded-lg text-muted-foreground"
+          disabled={busy}
+          onClick={() => void send(true)}
+        >
+          <X className="size-3.5" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="top">Decline</TooltipContent>
+    </Tooltip>
+  );
+  const share = (className?: string) => (
+    <ShareButton type="submit" className={className} disabled={busy || !ready}>
+      {sending === "share" ? "Sharing…" : "Share"}
+    </ShareButton>
+  );
+
+  /// The field itself: the masked input, or the saved one it would send.
+  const control = (ask: SecretRequestedPayload, id: string) => {
+    const field = fieldOf(ask);
+    const saved = ask.savedNames ?? [];
+    if (field.pasting) {
+      return (
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {ask.closest && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Use saved"
+              className="-ml-2 shrink-0 text-muted-foreground"
+              disabled={busy}
+              onClick={() => setField(ask, { pasting: false })}
+            >
+              <ArrowLeft />
+            </Button>
+          )}
+          <Input
+            id={id}
+            ref={(el) => {
+              if (el) inputs.current.set(ask.requestId, el);
+              else inputs.current.delete(ask.requestId);
+            }}
+            // Masked text rather than a password field, so no password
+            // manager offers to save it or fill it in.
+            type="text"
+            name={`dray-secret-${ask.requestId}`}
+            placeholder="Paste the value"
+            className="h-8 rounded-lg px-2.5 font-mono text-sm leading-[18px] [-webkit-text-security:disc] placeholder:font-sans md:text-sm"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            data-1p-ignore
+            data-lpignore="true"
+            data-bwignore
+            data-form-type="other"
+            disabled={busy}
+            onChange={(e) => {
+              const filled = e.currentTarget.value.trim() !== "";
+              if (filled !== field.filled) setField(ask, { filled });
+            }}
+          />
+        </div>
+      );
+    }
+    return (
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        {/* Shaped like the field it stands in for: what this one sends. */}
+        <button
+          type="button"
+          id={id}
+          disabled={busy || saved.length < 2}
+          aria-label={saved.length > 1 ? `Use saved ${field.pick}, or pick another` : undefined}
+          onClick={() => setPicking(ask)}
+          className={cn(
+            inputClassName,
+            "flex flex-1 items-center gap-1.5 text-left text-sm disabled:pointer-events-auto disabled:cursor-default disabled:bg-transparent disabled:opacity-100 dark:disabled:bg-input/30",
+            saved.length > 1 && "cursor-pointer",
+          )}
+        >
+          <KeyIcon className="size-4 shrink-0" aria-hidden />
+          <span className="min-w-0 flex-1 truncate">
+            Use saved <span className="font-mono">{field.pick}</span>
+          </span>
+          {saved.length > 1 && <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+        </button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-8 shrink-0 text-muted-foreground"
+          disabled={busy}
+          onClick={() => {
+            setField(ask, { pasting: true });
+            requestAnimationFrame(() => inputs.current.get(ask.requestId)?.focus());
+          }}
+        >
+          Paste a new one
+        </Button>
+      </div>
+    );
+  };
+
+  const name = (ask: SecretRequestedPayload, id: string, declined: boolean) => (
+    <label
+      htmlFor={declined ? undefined : id}
+      className={cn("min-w-0 flex-1 truncate font-mono text-code font-medium", declined && "text-muted-foreground line-through")}
+    >
+      {ask.name}
+    </label>
+  );
+  /// Declines one secret, or takes that back. Either way nothing is sent until
+  /// Share, so the agent hears about the whole card in one message.
+  const rowDecline = (ask: SecretRequestedPayload, declined: boolean) =>
+    declined ? (
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        className="-my-0.5 shrink-0 text-muted-foreground"
+        disabled={busy}
+        onClick={() => setField(ask, { declined: false })}
+      >
+        Undo
+      </Button>
+    ) : (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={`Decline ${ask.name}`}
+            className="-my-0.5 shrink-0 rounded-lg text-muted-foreground"
+            disabled={busy}
+            // Its field unmounts, taking the pasted text with it.
+            onClick={() => setField(ask, { declined: true, filled: false })}
+          >
+            <X className="size-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="top">Decline {ask.name}</TooltipContent>
+      </Tooltip>
+    );
+  /// Each secret a row on a tile 4px in from the card's edge, as the issue
+  /// card's are, its content still on the card's 16px line: the name and its
+  /// own decline, then the field with Save to Vault and Auto as icon toggles
+  /// beside it. A declined row folds to its name.
+  const body = (
+    <div className="flex flex-col gap-3">
+      {/* Rows split on the card's own fill, as Settings' rows do on the page's. */}
+      <div className="-mx-3 flex flex-col divide-y divide-[var(--permission-card,var(--card))] rounded-[16px] bg-(--veil-raised)">
+        {asks.map((ask) => {
+          const field = fieldOf(ask);
+          const id = `${baseId}-${ask.requestId}`;
+          return (
+            <div key={ask.requestId} className="flex flex-col gap-2 px-3 py-2">
+              <div className="flex min-w-0 items-center gap-2">
+                {name(ask, id, field.declined)}
+                {asks.length > 1 && rowDecline(ask, field.declined)}
+              </div>
+              {!field.declined && (
+                <div className="flex min-w-0 items-center gap-2 pb-1 text-sm text-foreground">
+                  {control(ask, id)}
+                  {field.pasting ? (
+                    <IconToggle
+                      on={field.keep || field.auto}
+                      tip="Save to Vault"
+                      icon={<LockClosedIcon />}
+                      onPress={() => setField(ask, { keep: !field.keep })}
+                      disabled={busy || field.auto}
+                    />
+                  ) : (
+                    // Holds Auto in line with the rows above it.
+                    <span className="size-8 shrink-0" />
+                  )}
+                  <IconToggle
+                    on={field.auto}
+                    tip="Let agents use it without asking you"
+                    icon={<NewBotIcon />}
+                    onPress={() => setField(ask, { auto: !field.auto })}
+                    disabled={busy}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex">{share()}</div>
+    </div>
+  );
+
+  const { label: heading, reason, url } = first;
+  return (
+    <div className="flex w-full max-w-lg flex-col gap-2 self-start">
+      <form
+        onSubmit={onSubmit}
+        autoComplete="off"
+        data-secret-card
+        className="flex w-full flex-col gap-3 rounded-[16px] border border-[var(--card-edge,var(--border))] bg-[var(--permission-card,var(--card))] px-[15px] pt-[11px] pb-[15px] shadow-[var(--shadow-raised-card,var(--shadow-card))]"
+      >
+        <div className="flex flex-col gap-3">
+          {asker && (
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={(e) => parties.open(asker, isModClick(e))}
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-sm leading-5 text-muted-foreground hover:text-foreground"
+              >
+                <BotAvatar still seed={asker.id} avatar={asker.avatar ?? seededAvatar(asker.id)} className="block size-4 shrink-0 scale-[1.18]" />
+                <span className="truncate">{asker.title}</span>
+                {asker.machine && <MachineMark machine={asker.machine} />}
+              </button>
+              {decline}
+            </div>
+          )}
+          <div className="flex min-w-0 flex-col gap-1">
+            <div className="flex items-start gap-3">
+              <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                <KeyIcon className="my-0.5 size-4 shrink-0" aria-hidden />
+                <p className="min-w-0 text-sm leading-5 font-medium wrap-anywhere">{heading ?? `${asks.length} secrets`}</p>
+              </div>
+              {!asker && decline}
+            </div>
+            <p className="flex min-w-0 flex-wrap items-center gap-x-1 text-sm leading-5">
+              <span className="text-muted-foreground">{reason}</span>
+              {url && (
+                <button
+                  type="button"
+                  onClick={() => void openUrl(url).catch(console.error)}
+                  className="flex min-w-0 cursor-pointer items-center gap-1 underline-offset-4 hover:underline"
+                >
+                  <ExternalLink className="size-3 shrink-0" aria-hidden />
+                  <span className="truncate">{hostOf(url)}</span>
+                </button>
+              )}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-3">
+          {body}
+          {error && (
+            <p role="alert" className="text-ui text-destructive wrap-anywhere">
+              {error}
+            </p>
+          )}
+        </div>
+      </form>
+      {pasted.length > 0 && (
+        <p className="px-[15px] text-ui text-muted-foreground">
+          {lifeLine(kept === 0 ? false : kept === pasted.length ? true : "some", task)}
+        </p>
+      )}
+      {picking && (
+        <SecretPicker
+          names={picking.savedNames ?? []}
+          pick={fieldOf(picking).pick}
+          asked={picking.name}
+          machine={machineOf(sessionId)}
+          onPick={(pick) => setField(picking, { pick })}
+          onClose={() => setPicking(null)}
+        />
+      )}
+    </div>
+  );
 }
