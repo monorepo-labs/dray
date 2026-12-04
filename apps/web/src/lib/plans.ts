@@ -63,20 +63,20 @@ export const CREDIT_AMOUNTS = [10, 25, 50, 100];
 /// and `cloud_machine.size` store it and `dray session new --size` takes it.
 export type MachineId = `${number}cpu-${number}gb`;
 
-/// `name` is the spec too, "4 CPU · 8 GB": a size is named by what it is, so
+/// `name` is the spec too, "4 vCPU · 8 GB": a size is named by what it is, so
 /// one added between two others needs no new word.
 export type Machine = { id: MachineId; name: string; vcpu: number; memoryGb: number; perHour: number; isDefault?: boolean };
 
 const size = (vcpu: number, memoryGb: number, perHour: number, isDefault?: true): Machine => ({
   id: `${vcpu}cpu-${memoryGb}gb`,
-  name: `${vcpu} CPU · ${memoryGb} GB`,
+  name: `${vcpu} vCPU · ${memoryGb} GB`,
   vcpu,
   memoryGb,
   perHour,
   ...(isDefault && { isDefault }),
 });
 
-/// Instabox's own sizes, which keep memory at twice the CPUs: a size it does
+/// Instabox's own sizes, which keep memory at twice the vCPUs: a size it does
 /// not offer is refused at create. Rates are Dray's; Instabox charges $0.004
 /// a vCPU-hour and $0.00225 a GiB-hour, so these cost it $0.017, $0.034,
 /// $0.068 and $0.136 an hour.
@@ -105,7 +105,7 @@ export function dollars(n: number): string {
   return Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`;
 }
 
-export const machineLimit = (p: Plan) => `${p.maxVcpu} CPU · ${p.maxMemoryGb} GB`;
+export const machineLimit = (p: Plan) => `${p.maxVcpu} vCPU · ${p.maxMemoryGb} GB`;
 
 /// A plan's card: what it adds over the plan below. A line repeating the
 /// plan below's (the same machines, members) is left out.

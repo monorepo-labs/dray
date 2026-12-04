@@ -114,7 +114,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.deepEqual(fake.held(r.providerId).spec, { vcpus: 2, memMiB: 4096 });
     const { cloudAccount } = await import("../src/lib/cloud/account.ts");
     const org = (await cloudAccount(USER, "http://site", [{ vcpus: 2, memMiB: 4096 }, { vcpus: 4, memMiB: 8192 }])).orgs.find((o) => o.id === ORG);
-    // Starter takes the two smallest; the provider here makes no 8 CPU · 16 GB either.
+    // Starter takes the two smallest; the provider here makes no 8 vCPU · 16 GB either.
     assert.deepEqual(org.sizes.map((z) => [z.id, z.allowed]), [["2cpu-4gb", true], ["4cpu-8gb", true], ["8cpu-16gb", false], ["16cpu-32gb", false]]);
     assert.equal(fileOf(r.providerId, ".dray/serve-token"), machine.token);
     assert.deepEqual(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")), { url: "http://site/api/cloud", secret: hmac(`machine:${machine.id}`) });
@@ -342,7 +342,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     const allowed = (plan) => meter.sizesFor(row(plan)).filter((z) => z.allowed).map((z) => z.id);
     assert.deepEqual(allowed("starter"), ["2cpu-4gb", "4cpu-8gb"]);
     for (const plan of ["plus", "pro", "max"]) assert.deepEqual(allowed(plan), ["2cpu-4gb", "4cpu-8gb", "8cpu-16gb", "16cpu-32gb"]);
-    assert.deepEqual(meter.sizesFor(row("plus")).map((z) => z.name), ["2 CPU · 4 GB", "4 CPU · 8 GB", "8 CPU · 16 GB", "16 CPU · 32 GB"]);
+    assert.deepEqual(meter.sizesFor(row("plus")).map((z) => z.name), ["2 vCPU · 4 GB", "4 vCPU · 8 GB", "8 vCPU · 16 GB", "16 vCPU · 32 GB"]);
   });
 
   test("days split at UTC midnight", () => {

@@ -14,7 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { Check } from "lucide-react";
+import { Check, Cpu, MemoryStick } from "lucide-react";
 import { useState } from "react";
 
 import { cloudPicked, cloudSizeFor, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
@@ -97,7 +97,7 @@ export default function MachineSelector({
   const left = org && hoursLeft(org);
   const sizes = org?.sizes ?? [];
   const size = slug ? cloudSizeFor(slug) : null;
-  const sizeName = sizes.find((z) => z.id === size)?.name;
+  const pickedSize = sizes.find((z) => z.id === size);
 
   const choose = (next: string) => {
     setCloudPick(projectKey(current), next === CLOUD);
@@ -117,11 +117,23 @@ export default function MachineSelector({
               className="max-w-40 gap-1.5 px-1.5 text-ui text-muted-foreground disabled:opacity-100"
             >
               {picked ? <CloudIcon className="size-3.5 shrink-0" /> : machineIcon(serverOfPath(current.path))}
-              <span className="truncate">
-                {picked
-                  ? ["Cloud", sizeName].filter(Boolean).join(" · ")
-                  : checkoutLabel(current, stranded ? all : checkouts, offersCloud, basename)}
-              </span>
+              {picked ? (
+                // The size, short: its vCPUs and GB beside their icons. The
+                // menu names it in full.
+                <span className="flex items-center gap-1 truncate">
+                  Cloud
+                  {pickedSize && (
+                    <>
+                      <Cpu className="ml-1 size-3.5 shrink-0" />
+                      {pickedSize.vcpu}
+                      <MemoryStick className="ml-1 size-3.5 shrink-0" />
+                      {pickedSize.memoryGb}
+                    </>
+                  )}
+                </span>
+              ) : (
+                <span className="truncate">{checkoutLabel(current, stranded ? all : checkouts, offersCloud, basename)}</span>
+              )}
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>

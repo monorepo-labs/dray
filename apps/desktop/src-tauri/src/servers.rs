@@ -1731,7 +1731,7 @@ async fn watch_cloud() {
 pub const CLOUD_SIZES: &[&str] = &["2cpu-4gb", "4cpu-8gb", "8cpu-16gb", "16cpu-32gb"];
 
 /// The size a Cloud task gets when its start names none, set in Settings ›
-/// Cloud. `None` is the site's default, 4 CPU and 8 GB.
+/// Cloud. `None` is the site's default, 4 vCPU and 8 GB.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn cloud_bot_size() -> Option<String> {
     crate::settings::read().await.cloud_bot_size
