@@ -71,7 +71,7 @@ pub struct AppSettings {
     pub share_machines: bool,
     /// The size a Cloud task gets when its start names none: a bot's
     /// `dray session new --machine cloud`, say (#1820). A `lib/plans.ts`
-    /// machine id; `None` is Standard.
+    /// machine id (`4cpu-8gb`); `None` is the site's default.
     #[serde(default)]
     pub cloud_bot_size: Option<String>,
 }
@@ -296,7 +296,7 @@ mod tests {
             remote_access: true,
             remote_tailscale: true,
             share_machines: true,
-            cloud_bot_size: Some("large".into()),
+            cloud_bot_size: Some("8cpu-16gb".into()),
         };
 
         write_to(&dir, &off).await.unwrap();

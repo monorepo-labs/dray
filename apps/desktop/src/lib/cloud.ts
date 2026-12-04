@@ -101,13 +101,17 @@ export function setCloudAllowed(
   changed.emit();
 }
 
-/// A machine size's id, as the site's `lib/plans.ts` names them.
-export type CloudSize = "small" | "standard" | "large" | "xl";
-export const DEFAULT_SIZE: CloudSize = "standard";
+/// A machine size's id, read off its spec (`4cpu-8gb`) as the site's
+/// `lib/plans.ts` mints them.
+export type CloudSize = string;
+export const DEFAULT_SIZE: CloudSize = "4cpu-8gb";
+const SIZE_ID = /^\d+cpu-\d+gb$/;
 
 /// The size the last new task was given on Cloud, which the next one starts on.
 const SIZE = "dray.cloudSize";
-let size: CloudSize = readLocalStorage<CloudSize>(SIZE, DEFAULT_SIZE);
+const saved = readLocalStorage<CloudSize>(SIZE, DEFAULT_SIZE);
+// A pick from before sizes were named by spec reads as the default.
+let size: CloudSize = SIZE_ID.test(saved) ? saved : DEFAULT_SIZE;
 
 export function useCloudSize(): CloudSize {
   return useSyncExternalStore(subscribe, () => size);
@@ -121,7 +125,7 @@ export function setCloudSize(next: CloudSize) {
 }
 
 /// The size a task in `slug` starts on: the last pick where its org may start
-/// it, else Standard.
+/// it, else the default.
 export function cloudSizeFor(slug: string, picked: CloudSize = size): CloudSize {
   const allowed = accountSizes(slug);
   return !allowed || allowed.includes(picked) ? picked : DEFAULT_SIZE;

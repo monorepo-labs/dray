@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { pool } from "../db.ts";
-import { allows, MACHINES, type MachineId, machineById, planById } from "../plans.ts";
+import { allows, DEFAULT_MACHINE, MACHINES, type MachineId, machineById, planById } from "../plans.ts";
 import { ProviderError, type Spec } from "./provider.ts";
 
 /// Dray Cloud's meter. `machine_run` is the one record: a run per awake
@@ -111,10 +111,10 @@ async function locked<T>(orgId: string, work: (q: PoolClient) => Promise<T>): Pr
   }
 }
 
-/// The sizes an org may start: its paid plan's, or up to Standard on credit
-/// alone. `offered` is what the provider can make, null for anything.
+/// The sizes an org may start: its paid plan's, or up to the default size on
+/// credit alone. `offered` is what the provider can make, null for anything.
 export function sizesFor(plan: PlanRow | null, offered: Spec[] | null = null) {
-  const def = MACHINES.find((m) => m.isDefault)!;
+  const def = DEFAULT_MACHINE;
   return MACHINES.map((m) => {
     const inPlan = paidPlan(plan) ? allows(planOfRow(plan)!, m) : m.vcpu <= def.vcpu && m.memoryGb <= def.memoryGb;
     const spec = specOf(m.id);

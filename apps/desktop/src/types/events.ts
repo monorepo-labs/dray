@@ -537,7 +537,7 @@ shareMachines: boolean,
 /**
  * The size a Cloud task gets when its start names none: a bot's
  * `dray session new --machine cloud`, say (#1820). A `lib/plans.ts`
- * machine id; `None` is Standard.
+ * machine id (`4cpu-8gb`); `None` is the site's default.
  */
 cloudBotSize: string | null, };
 

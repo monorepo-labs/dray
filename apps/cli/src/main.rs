@@ -325,10 +325,10 @@ struct New {
     #[arg(long, value_name = "MODE")]
     permission_mode: Option<String>,
 
-    /// The Cloud machine's size, with --machine cloud: small (2 vCPU, 4 GB),
-    /// standard (4 vCPU, 8 GB), large (8 vCPU, 16 GB) or xl (16 vCPU, 32 GB).
-    /// Defaults to the size Settings › Cloud keeps for bots, else standard.
-    #[arg(long, value_parser = ["small", "standard", "large", "xl"])]
+    /// The Cloud machine's size by its spec, with --machine cloud: 2cpu-4gb,
+    /// 4cpu-8gb, 8cpu-16gb or 16cpu-32gb. Defaults to the size Settings ›
+    /// Cloud keeps for bots, else 4cpu-8gb.
+    #[arg(long, value_parser = ["2cpu-4gb", "4cpu-8gb", "8cpu-16gb", "16cpu-32gb"])]
     size: Option<String>,
 
     /// Keep the session out of the sidebar. It shows only in the calling

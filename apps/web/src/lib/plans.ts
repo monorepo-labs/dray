@@ -31,21 +31,31 @@ export const FREE_SUMMARY = "Your own machines, subscriptions and keys";
 /// The plan the pricing page draws in blue.
 export const FEATURED: PlanId = "pro";
 
-/// A machine size's id, as `machine_run.size` and `cloud_machine.size` store it.
-export type MachineId = "small" | "standard" | "large" | "xl";
+/// A machine size's id, read off its spec (`4cpu-8gb`), as `machine_run.size`
+/// and `cloud_machine.size` store it and `dray session new --size` takes it.
+export type MachineId = `${number}cpu-${number}gb`;
 
+/// `name` is the spec too, "4 CPU · 8 GB": a size is named by what it is, so
+/// one added between two others needs no new word.
 export type Machine = { id: MachineId; name: string; vcpu: number; memoryGb: number; perHour: number; isDefault?: boolean };
+
+const size = (vcpu: number, memoryGb: number, perHour: number, isDefault?: true): Machine => ({
+  id: `${vcpu}cpu-${memoryGb}gb`,
+  name: `${vcpu} CPU · ${memoryGb} GB`,
+  vcpu,
+  memoryGb,
+  perHour,
+  ...(isDefault && { isDefault }),
+});
 
 /// Instabox's own sizes, which keep memory at twice the vCPUs: a size it does
 /// not offer is refused at create. Rates are Dray's; Instabox charges $0.004
 /// a vCPU-hour and $0.00225 a GiB-hour, so these cost it $0.017, $0.034,
 /// $0.068 and $0.136 an hour.
-export const MACHINES: Machine[] = [
-  { id: "small", name: "Small", vcpu: 2, memoryGb: 4, perHour: 0.05 },
-  { id: "standard", name: "Standard", vcpu: 4, memoryGb: 8, perHour: 0.1, isDefault: true },
-  { id: "large", name: "Large", vcpu: 8, memoryGb: 16, perHour: 0.2 },
-  { id: "xl", name: "XL", vcpu: 16, memoryGb: 32, perHour: 0.4 },
-];
+export const MACHINES: Machine[] = [size(2, 4, 0.05), size(4, 8, 0.1, true), size(8, 16, 0.2), size(16, 32, 0.4)];
+
+/// The size a start naming none gets.
+export const DEFAULT_MACHINE = MACHINES.find((m) => m.isDefault)!;
 
 export function machineById(id: string | null | undefined): Machine | undefined {
   return MACHINES.find((m) => m.id === id);

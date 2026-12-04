@@ -3,7 +3,7 @@ import { type Cloud, deleteAfter, grantKey, machineSecret, PLAN, ROW, type Row, 
 import { appConfigured } from "./github-app.ts";
 import { bind, isSlug } from "./github.ts";
 import { admit, cancelRun, closeRun, isSize, type Size, specOf } from "./meter.ts";
-import { machineById } from "../plans.ts";
+import { DEFAULT_MACHINE, machineById } from "../plans.ts";
 import { type File, ProviderError } from "./provider.ts";
 import { archiveKey, presign, remove } from "./r2.ts";
 
@@ -120,7 +120,7 @@ export async function startMachine(cloud: Cloud, userId: string, origin: string,
   const b = (body ?? {}) as Record<string, unknown>;
   if (!isSlug(b.repo)) throw refused(400, "invalid_repo", "That isn't a GitHub repo.");
   if (b.size !== undefined && b.size !== null && !isSize(b.size)) throw refused(400, "invalid_size", "That isn't a machine size.");
-  const size: Size = isSize(b.size) ? b.size : "standard";
+  const size: Size = isSize(b.size) ? b.size : DEFAULT_MACHINE.id;
   const task = typeof b.task === "string" ? b.task.slice(0, 200) : null;
   const orgId = await orgFor(userId, b.repo, b.org);
   await checkOffered(cloud, size);
@@ -175,13 +175,13 @@ export async function resumeMachine(cloud: Cloud, userId: string, id: string, or
     await closeRun(id, true);
     throw gone();
   }
-  const run = await admit(row.organizationId, { machineId: id, userId: row.userId ?? userId, size: isSize(row.size) ? row.size : "standard", task: null });
+  const run = await admit(row.organizationId, { machineId: id, userId: row.userId ?? userId, size: isSize(row.size) ? row.size : DEFAULT_MACHINE.id, task: null });
   try {
     if (m) {
       if (m.state !== "running" && m.state !== "starting") m = await cloud.provider.resume(m);
     } else {
       const { files, tag } = await filesFor(cloud, row, row.userId ?? userId, origin, row.archived ?? []);
-      const size = isSize(row.size) ? row.size : "standard";
+      const size = isSize(row.size) ? row.size : DEFAULT_MACHINE.id;
       m = await cloud.provider
         .create(files, tag, { image: await baseImage(row.organizationId, row.slug), spec: specOf(size) })
         .catch(sizeRefused(size));

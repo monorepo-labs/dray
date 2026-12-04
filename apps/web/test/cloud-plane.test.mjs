@@ -106,16 +106,16 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
   const fileOf = (providerId, path) => fake.held(providerId).files.find((f) => f.path === path)?.content;
 
   test("a start writes the machine's own token and secret, opens a run at the size's rate, and lists it", async () => {
-    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "small", task: "Fix it" });
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "2cpu-4gb", task: "Fix it" });
     assert.equal(machine.token, hmac(`serve-token:${machine.id}`));
     const r = await row(machine.id);
     assert.equal(r.state, "awake");
-    assert.equal(r.size, "small");
+    assert.equal(r.size, "2cpu-4gb");
     assert.deepEqual(fake.held(r.providerId).spec, { vcpus: 2, memMiB: 4096 });
     const { cloudAccount } = await import("../src/lib/cloud/account.ts");
     const org = (await cloudAccount(USER, "http://site", [{ vcpus: 2, memMiB: 4096 }, { vcpus: 4, memMiB: 8192 }])).orgs.find((o) => o.id === ORG);
-    // Starter takes up to 4 vCPU; the provider here makes no Large.
-    assert.deepEqual(org.sizes.map((z) => [z.id, z.allowed]), [["small", true], ["standard", true], ["large", false], ["xl", false]]);
+    // Starter takes up to 4 vCPU; the provider here makes no 8 CPU · 16 GB.
+    assert.deepEqual(org.sizes.map((z) => [z.id, z.allowed]), [["2cpu-4gb", true], ["4cpu-8gb", true], ["8cpu-16gb", false], ["16cpu-32gb", false]]);
     assert.equal(fileOf(r.providerId, ".dray/serve-token"), machine.token);
     assert.deepEqual(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")), { url: "http://site/api/cloud", secret: hmac(`machine:${machine.id}`) });
     const [run] = await runs(machine.id);
@@ -130,10 +130,10 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
   test("a repo no org of the user holds, a Free org with no credit, and a size past the plan are refused, leaving no row", async () => {
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: "stranger/app" }), { code: "no_org" });
     await assert.rejects(plane.startMachine(cloud, OTHER_USER, "http://site", { repo: REPO }), { code: "no_org" });
-    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "large" }), { code: "size_not_in_plan" });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "8cpu-16gb" }), { code: "size_not_in_plan" });
     // A size the provider can't make is refused before anything is made.
     fake.provider.sizes = async () => [{ vcpus: 4, memMiB: 8192 }];
-    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "small" }), { code: "size_unavailable" });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "2cpu-4gb" }), { code: "size_unavailable" });
     delete fake.provider.sizes;
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "huge" }), { code: "invalid_size" });
     await db.query(`update cloud_plan set status = 'canceled' where "organizationId" = $1`, [ORG]);
@@ -259,7 +259,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
 
   test("usage is read off runs: the plan's included amount, then credit, and no new machines at zero", async () => {
     await setPlan({ plan: "pro", included: 150, credit: 50 });
-    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "large" });
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "8cpu-16gb" });
     // 10 hours at 20c/h is 200c: 150 included, then 50 of credit.
     await db.query(`update machine_run set "startedAt" = now() - interval '10 hours', "lastSeenAt" = now() where "machineId" = $1`, [machine.id]);
     const p = (await row(machine.id)).providerId;
@@ -269,7 +269,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     const org = (await cloudAccount(USER, "http://site")).orgs.find((o) => o.id === ORG);
     assert.equal(Math.round(org.usage.reduce((s, d) => s + d.seconds, 0) / 60), 600);
     assert.equal(org.usage.reduce((s, d) => s + d.cents, 0), 200);
-    assert.deepEqual(org.sizes.map((z) => [z.id, z.allowed]), [["small", true], ["standard", true], ["large", true], ["xl", false]]);
+    assert.deepEqual(org.sizes.map((z) => [z.id, z.allowed]), [["2cpu-4gb", true], ["4cpu-8gb", true], ["8cpu-16gb", true], ["16cpu-32gb", false]]);
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "no_usage_left" });
     await assert.rejects(plane.resumeMachine(cloud, USER, machine.id, "http://site"), { code: "no_usage_left" });
   });
@@ -288,7 +288,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.equal((await row(machine.id)).state, "paused");
     assert.equal(fake.held(p).state, "stopping");
     await assert.rejects(
-      db.query(`insert into machine_run (id, "organizationId", "machineId", size, "startedAt", "perHourCents") values ($1, $2, $3, 'small', now(), 5), ($4, $2, $3, 'small', now(), 5)`, [
+      db.query(`insert into machine_run (id, "organizationId", "machineId", size, "startedAt", "perHourCents") values ($1, $2, $3, '2cpu-4gb', now(), 5), ($4, $2, $3, '2cpu-4gb', now(), 5)`, [
         `${machine.id}-a`,
         ORG,
         machine.id,

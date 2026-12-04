@@ -14,7 +14,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { githubSlug } from "@/lib/cloud";
+import { DEFAULT_SIZE, githubSlug } from "@/lib/cloud";
 import {
   ago,
   type BaseStatus,
@@ -346,7 +346,7 @@ function BotsSection({ org }: { org: CloudOrg }) {
     void invoke<string | null>("cloud_bot_size", {}, LOCAL).then(setSize, () => {});
   }, []);
   if (!sizes.length) return null;
-  const current = sizes.find((z) => z.id === (size ?? "standard"));
+  const current = sizes.find((z) => z.id === (size ?? DEFAULT_SIZE)) ?? sizes.find((z) => z.id === DEFAULT_SIZE);
   const pick = (id: string) => {
     setSize(id);
     void invoke("set_cloud_bot_size", { size: id }, LOCAL).catch(() => {});
@@ -354,15 +354,11 @@ function BotsSection({ org }: { org: CloudOrg }) {
   return (
     <SettingsSection title="Bots">
       <SettingsCard>
-        <CardRow
-          icon={<IconTile><ServersIcon /></IconTile>}
-          title="Machine size"
-          detail={current && `${current.vcpu} vCPU · ${current.memoryGb} GB`}
-        >
+        <CardRow icon={<IconTile><ServersIcon /></IconTile>} title="Machine size">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="outline" size="sm" className="gap-1">
-                {current?.name ?? "Standard"}
+                {current?.name}
                 <ChevronDown className="size-3.5" strokeWidth={2.4} />
               </Button>
             </DropdownMenuTrigger>
@@ -370,9 +366,6 @@ function BotsSection({ org }: { org: CloudOrg }) {
               {sizes.map((z) => (
                 <DropdownMenuItem key={z.id} disabled={!z.allowed} className="gap-3 text-ui" onSelect={() => pick(z.id)}>
                   <span className="flex-1">{z.name}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {z.vcpu} vCPU · {z.memoryGb} GB
-                  </span>
                   <CheckIcon className={cn("size-3.5", z.id !== current?.id && "invisible")} />
                 </DropdownMenuItem>
               ))}

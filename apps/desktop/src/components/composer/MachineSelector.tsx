@@ -183,9 +183,6 @@ export default function MachineSelector({
                     }}
                   >
                     <span className="flex-1">{z.name}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {z.vcpu} vCPU · {z.memoryGb} GB
-                    </span>
                     <Check className={`size-3.5 ${picked && z.id === size ? "" : "invisible"}`} />
                   </DropdownMenuItem>
                 ))}

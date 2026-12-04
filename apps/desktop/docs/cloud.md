@@ -38,11 +38,11 @@ Tested against [demo/cloud.html](../demo/cloud.html): real `dray-serve`s, one fo
 
 ## Machine sizes
 
-**One list, `MACHINES` in [plans.ts](../../web/src/lib/plans.ts), ids `small`, `standard`, `large`, `xl`**: 2, 4, 8 and 16 vCPU with twice that in GB, Instabox's own sizes, since it refuses any other. The site sends each org every size with `allowed` where both its plan and the provider take it (`sizesFor`, the provider's `sizes()` off Instabox's `allowedSpecs`), and the composer and Settings draw that list, disabled where not allowed; a start checks both again. Instabox's free plan makes Standard alone.
+**One list, `MACHINES` in [plans.ts](../../web/src/lib/plans.ts), each named by its spec**: id `4cpu-8gb`, label "4 CPU · 8 GB", for 2, 4, 8 and 16 CPU with twice that in GB, Instabox's own sizes, since it refuses any other. No words like Small or Large: a size added between two others, or past the biggest, needs no new one, and the name says what it is. The site sends each org every size with `allowed` where both its plan and the provider take it (`sizesFor`, the provider's `sizes()` off Instabox's `allowedSpecs`), and the composer and Settings draw that list, disabled where not allowed; a start checks both again. Instabox's free plan makes Standard alone.
 
 **A size-locked image still makes every size**: every snapshot Instabox saves today is locked to the size it was taken at, so a create naming another is refused. The provider creates the machine stopped, resizes it, then starts it before writing its files.
 
-**A start naming no size takes the bot default**, kept in `settings.json` (`cloudBotSize`) and set in Settings › Cloud's Bots section: a bot's `dray session new --machine cloud`, which names one with `--size` (v35 on the socket; an older app would start Standard and say nothing). `--size` without `--machine cloud` is refused, and the size is taken off the create before it is forwarded to the machine.
+**A start naming no size takes the bot default**, kept in `settings.json` (`cloudBotSize`) and set in Settings › Cloud's Bots section: a bot's `dray session new --machine cloud`, which names one with `--size 8cpu-16gb` (v35 on the socket; an older app would start the default and say nothing). `--size` without `--machine cloud` is refused, and the size is taken off the create before it is forwarded to the machine.
 
 ## Pausing, archiving and metering
 

@@ -78,14 +78,14 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
       `${ORG}-c2`,
     ]);
     // Usage is read off runs: one inside the period, one long before it.
-    await db.query(`insert into cloud_machine (id, "organizationId", "userId", slug, size, state) values ($1, $2, $3, 'pennant-hq/pennant', 'standard', 'deleted')`, [
+    await db.query(`insert into cloud_machine (id, "organizationId", "userId", slug, size, state) values ($1, $2, $3, 'pennant-hq/pennant', '4cpu-8gb', 'deleted')`, [
       `${ORG}-m`,
       ORG,
       USER,
     ]);
     await db.query(
       `insert into machine_run (id, "organizationId", "machineId", size, "startedAt", "endedAt", "perHourCents")
-       values ($1, $2, $3, 'standard', '2026-11-20T01:00:00Z', '2026-11-20T03:00:00Z', 10), ($4, $2, $3, 'standard', '2025-01-01T01:00:00Z', '2025-01-01T02:00:00Z', 10)`,
+       values ($1, $2, $3, '4cpu-8gb', '2026-11-20T01:00:00Z', '2026-11-20T03:00:00Z', 10), ($4, $2, $3, '4cpu-8gb', '2025-01-01T01:00:00Z', '2025-01-01T02:00:00Z', 10)`,
       [`${ORG}-u1`, ORG, `${ORG}-m`, `${ORG}-u2`],
     );
     await db.query(
