@@ -605,7 +605,8 @@ function App() {
   const cloudAccount = useCloudAccount(cloudTask);
   const [bareCloudOk, setBareCloudOk] = useState<string | null>(null);
   const cloudSlug = cloudTask ? githubSlug(projects.find((p) => p.path === projectPath)?.remote) : null;
-  const cloudUnbuilt = cloudSlug && cloudSlug !== bareCloudOk && needsSetup(cloudAccount.orgs, cloudSlug) ? cloudSlug : null;
+  const unbuiltOrg = cloudSlug && cloudSlug !== bareCloudOk ? needsSetup(cloudAccount.orgs, cloudSlug) : null;
+  const cloudUnbuilt = unbuiltOrg ? cloudSlug : null;
   useEffect(restoreHeld, []);
   // A turn or a background task on that server, which auto-extend keeps alive.
   // Read off the live maps, which hold every session whatever the sidebar
@@ -4946,7 +4947,7 @@ function App() {
                   retryCloud();
                 }}
                 onSetUp={() => {
-                  openCloudProject(cloudUnbuilt);
+                  openCloudProject(cloudUnbuilt, unbuiltOrg?.id);
                   setSettingsTab("cloud");
                   setSettingsOpen(true);
                 }}

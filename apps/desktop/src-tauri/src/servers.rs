@@ -1750,6 +1750,8 @@ pub async fn cloud_bot_size() -> Option<String> {
     crate::settings::read().await.cloud_bot_size
 }
 
+/// Saves [`cloud_bot_size`]: a size Cloud doesn't offer is refused, `None`
+/// goes back to the site's default.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn set_cloud_bot_size(size: Option<String>) -> Result<(), String> {
     if let Some(size) = size.as_deref().filter(|s| !CLOUD_SIZES.contains(s)) {

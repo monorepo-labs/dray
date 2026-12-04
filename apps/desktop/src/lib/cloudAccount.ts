@@ -399,7 +399,11 @@ export function useCloudAccount(wanted = true): State {
 /// A project Settings › Cloud should open on, set by the composer's Set up.
 let route: string | null = null;
 
-export function openCloudProject(slug: string) {
+/// Opens `slug` under `orgId`, the org that runs it: the page's org follows,
+/// or a reader in several orgs would set the repo up under whichever the page
+/// last showed while the composer keeps asking for it under this one.
+export function openCloudProject(slug: string, orgId?: string) {
+  if (orgId) pickPageOrg(orgId);
   route = slug;
 }
 

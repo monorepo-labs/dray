@@ -21,6 +21,8 @@ const {
   pageOrg,
   pickPageOrg,
   needsSetup,
+  openCloudProject,
+  takeCloudRoute,
   projectRows,
   parseDotenv,
   withDetected,
@@ -225,5 +227,17 @@ describe("orgs on the page and in the machine menu", () => {
     expect(pageOrg([bare, paid])).toBe(bare);
     expect(pageOrg([paid], "gone")).toBe(paid);
     expect(pageOrg([])).toBeNull();
+  });
+
+  it("Set up opens the project under the org that runs it, whatever the page showed", () => {
+    const a = org("a", ["acme"]);
+    const b = org("b", ["octo"]);
+    pickPageOrg("a");
+    const setUp = needsSetup([a, b], "octo/app")!;
+    expect(setUp).toBe(b);
+    openCloudProject("octo/app", setUp.id);
+    expect(pageOrg([a, b])).toBe(b);
+    expect(takeCloudRoute()).toBe("octo/app");
+    expect(takeCloudRoute()).toBeNull();
   });
 });
