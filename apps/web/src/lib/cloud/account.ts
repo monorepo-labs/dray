@@ -1,11 +1,11 @@
 import { rollFree, withOrg } from "../billing/ledger.ts";
-import { MACHINES, planById } from "../plans.ts";
+import { DEFAULT_MACHINE, MACHINES, planById } from "../plans.ts";
 import { pool } from "../db.ts";
 import { claudeLogin } from "./agent-login.ts";
 import { advanceBuild, type App, buildPlan, drop, type Step } from "./base-build.ts";
 import { appConfigured, installationView } from "./github-app.ts";
 import { isSlug } from "./github.ts";
-import { days, periodOf, runsIn, sizesFor } from "./meter.ts";
+import { admit, cancelRun, closeBuildRun, days, periodOf, runsIn, sizesFor } from "./meter.ts";
 import { type Provider, ProviderError, type Spec } from "./provider.ts";
 import { open, seal } from "./vault.ts";
 
@@ -348,18 +348,32 @@ export async function startBuild(userId: string, orgId: string, rawSlug: string,
   if (!provider) throw refused(503, "no_provider", "Cloud has no machines to build on here.");
   const p = await projectRow(orgId, slug);
   if (!p) throw refused(409, "not_saved", "Save the setup first.");
+  if (p.status === "building") return { project: await project(userId, orgId, slug), buildId: null };
   const buildId = crypto.randomUUID();
+  // A build's machine costs what a task's does, so it passes the same door:
+  // a plan or credit, something left to spend, and one of the org's
+  // concurrent slots. It is the image's own size, billed as the default one.
+  const run = await admit(orgId, { buildId, userId, size: DEFAULT_MACHINE.id, task: `Base build: ${slug}` });
   // One statement, so two Build presses at once make one build: the project
   // moves to building only where it was not, and the build row rides that.
   // `updatedAt` stays: it says when the setup last changed, which a finished
   // build compares with its own start.
-  const { rowCount } = await pool.query(
-    `with claimed as (update cloud_project set status = 'building' where id = $2 and status <> 'building' returning id)
-     insert into cloud_base_build (id, "projectId", status, steps, log, "startedBy", "startedAt")
-     select $1, id, 'building', $3, '[]', $4, now() from claimed`,
-    [buildId, p.id, JSON.stringify(plannedSteps(slug, p)), userId],
-  );
-  if (!rowCount) return { project: await project(userId, orgId, slug), buildId: null };
+  const { rowCount } = await pool
+    .query(
+      `with claimed as (update cloud_project set status = 'building' where id = $2 and status <> 'building' returning id)
+       insert into cloud_base_build (id, "projectId", status, steps, log, "startedBy", "startedAt")
+       select $1, id, 'building', $3, '[]', $4, now() from claimed`,
+      [buildId, p.id, JSON.stringify(plannedSteps(slug, p)), userId],
+    )
+    .catch(async (e) => {
+      await cancelRun(run.id);
+      throw e;
+    });
+  if (!rowCount) {
+    // Another press claimed the project first: its build has its own run.
+    await cancelRun(run.id);
+    return { project: await project(userId, orgId, slug), buildId: null };
+  }
   await advanceBuild(provider, buildId);
   return { project: await project(userId, orgId, slug), buildId };
 }
@@ -383,6 +397,15 @@ async function advanceBuilding(provider: Provider | null | undefined, projectIds
   );
 }
 
+/// Moves every build in flight on, whoever's: the sweep cron's, so a build
+/// nobody is watching still times out, gives its machine back and stops
+/// holding a run open against its org.
+export async function advanceBuilds(provider: Provider | null) {
+  if (!provider) return;
+  const { rows } = await pool.query<{ id: string }>(`select id from cloud_base_build where status = 'building'`);
+  for (const { id } of rows) await advanceBuild(provider, id).catch((e) => console.error(`base build ${id}`, e));
+}
+
 /// Cancels a build in flight and deletes its machine. The project goes back
 /// to what it was before: its earlier base where there is one, ready or out
 /// of date by whether the setup changed since, and not set up otherwise.
@@ -391,11 +414,12 @@ export async function cancelBuild(userId: string, orgId: string, rawSlug: string
   const slug = readSlug(rawSlug);
   const p = await projectRow(orgId, slug);
   if (!p || p.status !== "building") return project(userId, orgId, slug);
-  const { rows } = await pool.query<{ providerMachineId: string | null }>(
+  const { rows } = await pool.query<{ id: string; providerMachineId: string | null }>(
     `update cloud_base_build set status = 'canceled', "endedAt" = now() where "projectId" = $1 and status = 'building'
-     returning "providerMachineId"`,
+     returning id, "providerMachineId"`,
     [p.id],
   );
+  for (const r of rows) await closeBuildRun(pool, r.id);
   await pool.query(
     `update cloud_project set status = case when "builtAt" is null then 'not_set_up' when "updatedAt" > "builtAt" then 'out_of_date' else 'ready' end
       where id = $1`,

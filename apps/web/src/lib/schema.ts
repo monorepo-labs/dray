@@ -418,8 +418,8 @@ export const drayTables = {
         updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
     },
-    // One Cloud machine run, start to end: the one record usage and billing
-    // read. An open run counts to `lastSeenAt`, never to now, so a machine
+    // One Cloud machine run, start to end, a task's, a bot's or a base
+    // build's: the one record usage and billing read. An open run counts to `lastSeenAt`, never to now, so a machine
     // that went quiet stops costing. One open run per machine (hand SQL).
     // `perHourCents` is the size's rate when it started (`lib/plans.ts`), so
     // a later price change never rewrites what a run cost.
@@ -440,13 +440,17 @@ export const drayTables = {
           references: { model: "user", field: "id", onDelete: "set null" },
         },
         // The `cloud_machine` it woke, so one task's runs stay together
-        // across a restore onto a new provider machine.
+        // across a restore onto a new provider machine. Null for a base
+        // build's run, whose machine is no `cloud_machine`.
         machineId: {
           type: "string",
-          required: true,
+          required: false,
           index: true,
           references: { model: "cloud_machine", field: "id", onDelete: "restrict" },
         },
+        // The `cloud_base_build` it ran, for a build's run. No foreign key:
+        // a project deleted takes its builds, and what it was billed stays.
+        buildId: { type: "string", required: false, index: true },
         // A `MACHINES` id in `lib/plans.ts`.
         size: { type: "string", required: true },
         // The task it ran, by its title.

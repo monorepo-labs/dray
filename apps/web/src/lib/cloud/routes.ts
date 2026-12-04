@@ -1,4 +1,5 @@
 import { after } from "next/server";
+import { advanceBuilds } from "./account.ts";
 import { boatProvider } from "./boat.ts";
 import { answer, archived, bearer, botGithubToken, claudeToken, type Cloud, githubToken, heartbeat, machineRoute, PLAN, sweep } from "./cloud.ts";
 import { signedInUser } from "./connection-routes";
@@ -78,7 +79,8 @@ export async function githubTokenRoute(req: Request) {
   return answer(cloud.provider.name, () => githubToken(cloud, req));
 }
 
-/// Vercel's cron, with its `CRON_SECRET`: every user's machines.
+/// Vercel's cron, with its `CRON_SECRET`: every user's machines, and every
+/// base build in flight.
 export async function sweepRoute(req: Request) {
   const cloud = cloudFromEnv();
   const secret = process.env.CRON_SECRET;
@@ -86,6 +88,7 @@ export async function sweepRoute(req: Request) {
   if (bearer(req) !== secret) return error(401, "unauthorized");
   return answer(cloud.provider.name, async () => {
     await sweep(cloud);
+    await advanceBuilds(buildProvider());
     return new Response(null, { status: 204 });
   });
 }

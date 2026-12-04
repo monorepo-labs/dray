@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { pool } from "../db.ts";
 import { appConfigured, GitHubError } from "./github-app.ts";
 import { bind, isSlug, mint, readGrant, RepoRefused } from "./github.ts";
-import { closeRun, seen } from "./meter.ts";
+import { closeRun, seen, spentOut } from "./meter.ts";
 import { type Machine, type Plan, type Provider, ProviderError } from "./provider.ts";
 import { archiveKey, type R2, remove } from "./r2.ts";
 
@@ -181,7 +181,8 @@ async function growDisk(cloud: Cloud, row: Row, m: Machine, disk: unknown) {
 
 /// Every minute from a machine: its idle report, its disk and the sessions it
 /// holds. Busy, or idle under `pauseAfter`, keeps it awake; past that it is
-/// paused, a task's and a bot's alike. A disk past 90% is grown. The first
+/// paused, a task's and a bot's alike, and so is any machine of an org with
+/// nothing left to spend. A disk past 90% is grown. The first
 /// beat from a machine made from a task's snapshot deletes the snapshot.
 export async function heartbeat(cloud: Cloud, row: Row, body: Record<string, unknown>) {
   if (typeof body.busy !== "boolean") return error(400, "invalid_body");
@@ -192,6 +193,13 @@ export async function heartbeat(cloud: Cloud, row: Row, body: Record<string, unk
   const wakeAt = row.kind === "bot" ? dateOf(body.nextRoutineAt) : null;
   await pool.query(`update cloud_machine set "idleSince" = $2, "wakeAt" = $3, "updatedAt" = now() where id = $1`, [row.id, since, wakeAt]);
   await seen(row.id);
+  // Nothing left to spend: paused whatever it is doing and never deleted, so
+  // the next message wakes it once the org has a plan or credit to cover it.
+  // Here, since `admit` only ever looks at a start or a wake.
+  if (await spentOut(row.organizationId)) {
+    await pauseRow(cloud, row);
+    return new Response(null, { status: 204 });
+  }
   const m = row.providerId ? await cloud.provider.get(row.providerId) : null;
   if (!m) return new Response(null, { status: 204 });
   const kept = snapshotOf(row.archived);

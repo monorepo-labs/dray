@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import { fakeGitHub } from "./fake-github.mjs";
@@ -15,6 +16,9 @@ import { nextDev } from "./next-dev.mjs";
 const DB = process.env.TEST_DATABASE_URL;
 const AUTH_SECRET = "auth-secret-auth-secret-auth-secret";
 const VAULT_KEY = randomBytes(32).toString("base64");
+/// What `db:migrate` can't do for a build's run: a nullable `machineId` and
+/// the one-open-run-per-build index. Run as production's is.
+const BUILD_RUNS = readFileSync(new URL("../migrations/2026-12-04-machine-run-build.sql", import.meta.url), "utf8");
 
 describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres" }, () => {
   const tag = randomBytes(4).toString("hex");
@@ -25,7 +29,9 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
   const APP_TOKEN = `dra_${randomBytes(24).toString("base64url")}`;
   const STRANGER_TOKEN = `dra_${randomBytes(24).toString("base64url")}`;
   const PROJECT = `/api/app/cloud/orgs/${ORG}/projects/pennant-hq/pennant`;
+  const CRON_SECRET = `cron-${tag}`;
   let app, db, box;
+  const buildRun = async (buildId) => (await db.query(`select * from machine_run where "buildId" = $1`, [buildId])).rows[0];
   /// What the fake build machine holds: files the runner wrote, whether the
   /// script started, and the progress and log a test scripts for it.
   const machine = { files: {}, launched: 0, progress: "", log: "", removed: 0 };
@@ -53,6 +59,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.equal(migrate.status, 0, migrate.stdout + migrate.stderr);
     db = new pg.Client({ connectionString: DB });
     await db.connect();
+    await db.query(BUILD_RUNS);
     for (const [id, token] of [[USER, APP_TOKEN], [STRANGER, STRANGER_TOKEN]]) {
       await db.query(
         `insert into "user" (id, name, email, "emailVerified", "githubLogin", "createdAt", "updatedAt") values ($1, 'Test', $2, true, 'alex-rivera', now(), now())`,
@@ -116,6 +123,8 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
       INSTABOX_API_KEY: "ibk_test",
       INSTABOX_API_URL: box.url,
       GITHUB_APP_ID: "",
+      DRAY_CLOUD_SECRET: "cloud-secret",
+      CRON_SECRET,
     });
   });
 
@@ -123,7 +132,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     await app?.stop();
     await box?.close();
     // Runs, machines and money rows restrict an org's delete, so they go first.
-    for (const t of ["machine_run", "cloud_machine"]) await db?.query(`delete from ${t} where "organizationId" = $1`, [ORG]);
+    for (const t of ["machine_run", "cloud_machine"]) await db?.query(`delete from ${t} where "organizationId" = any($1)`, [[ORG, OTHER]]);
     for (const table of ["cloud_credit", "cloud_period", "cloud_plan"]) {
       await db?.query(`delete from ${table} where "organizationId" = any($1)`, [[ORG, OTHER]]);
     }
@@ -246,10 +255,19 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.equal(building[0].n, 1);
     const list = await call("GET", "/api/app/cloud");
     assert.equal(list.json.orgs[0].projects[0].status, "building");
+    // The build's machine is a run billed to the org, at the default size's
+    // rate, and the second press opened no other.
+    const open = await db.query(`select * from machine_run where "organizationId" = $1 and "endedAt" is null`, [ORG]);
+    assert.equal(open.rowCount, 1);
+    assert.deepEqual(
+      [open.rows[0].buildId, open.rows[0].machineId, open.rows[0].userId, open.rows[0].size, open.rows[0].perHourCents, open.rows[0].task],
+      [built.json.build.id, null, USER, "4cpu-8gb", 10, "Base build: pennant-hq/pennant"],
+    );
 
     const canceled = await call("DELETE", `${PROJECT}/build`);
     assert.equal(canceled.json.status, "not_set_up");
     assert.equal(canceled.json.build.status, "canceled");
+    assert.ok((await buildRun(built.json.build.id)).endedAt, "Cancel ends the run");
     // Cancel deletes the build's machine.
     const { rows } = await db.query(`select "providerMachineId" from cloud_base_build where id = $1`, [built.json.build.id]);
     assert.ok(rows[0].providerMachineId);
@@ -306,6 +324,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.ok(!stored.rows[0].log.includes("secret-db"));
     const list = await call("GET", "/api/app/cloud");
     assert.deepEqual(list.json.orgs[0].projects[0].build.step, "Install");
+    assert.ok((await buildRun(p.build.id)).endedAt, "a failed build's run ends with it");
     const { rows } = await db.query(`select "providerMachineId" from cloud_base_build where id = $1`, [p.build.id]);
     await until(async () => box.machines.get(rows[0].providerMachineId)?.state === "deleted" || null);
   });
@@ -318,6 +337,9 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     let p = await read((p) => p.build.log.at(-1) === "Saving the snapshot");
     assert.equal(states(p).Snapshot, "running");
     assert.ok(machine.removed > 0);
+    // Sealed is where the machine's work ends, and its run with it: saving
+    // the disk is the provider's time.
+    assert.ok((await buildRun(p.build.id)).endedAt);
     const { rows } = await db.query(`select "providerMachineId" from cloud_base_build where id = $1`, [p.build.id]);
     const id = rows[0].providerMachineId;
     // Stopped, not suspended: Instabox saves no suspended disk.
@@ -342,6 +364,74 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     // Cancel puts an out-of-date project back as it was.
     await call("POST", `${PROJECT}/build`);
     assert.equal((await call("DELETE", `${PROJECT}/build`)).json.status, "out_of_date");
+  });
+
+  test("a build needs a plan or credit, something left to spend, and one of the org's concurrent slots", async () => {
+    // The other org is on Free with no credit: nothing to build on.
+    await db.query(
+      `insert into org_github_account (id, "organizationId", "githubAccountId", login, "createdAt") values ($1, $2, 4343, 'side-hq', now())`,
+      [`${OTHER}-gh`, OTHER],
+    );
+    const [app1, app2] = ["app", "api"].map((name) => `/api/app/cloud/orgs/${OTHER}/projects/side-hq/${name}`);
+    const setup = { runtime: "", install: "true", apps: [], env: [] };
+    for (const p of [app1, app2]) assert.equal((await call("PUT", p, { body: setup })).status, 200);
+    const made = () => [...box.machines.values()].length;
+    const before = made();
+    const refused = await call("POST", `${app1}/build`);
+    assert.deepEqual([refused.status, refused.json.error], [402, "no_plan"]);
+    assert.equal((await call("GET", app1)).json.status, "not_set_up");
+    const builds = () =>
+      db.query(`select b.id from cloud_base_build b join cloud_project p on p.id = b."projectId" where p."organizationId" = $1`, [OTHER]);
+    assert.equal((await builds()).rowCount, 0);
+    assert.equal((await db.query(`select 1 from machine_run where "organizationId" = $1`, [OTHER])).rowCount, 0);
+    assert.equal(made(), before, "no machine was made");
+
+    // $2 of bought credit is one concurrent slot: one build, not two.
+    await db.query(`insert into cloud_credit (id, "organizationId", "amountCents", kind, "createdAt") values ($1, $2, 200, 'topup', now())`, [`${OTHER}-c`, OTHER]);
+    const built = await call("POST", `${app1}/build`);
+    assert.deepEqual([built.status, built.json.status], [200, "building"]);
+    const capped = await call("POST", `${app2}/build`);
+    assert.deepEqual([capped.status, capped.json.error], [429, "machine_cap"]);
+    assert.equal((await builds()).rowCount, 1);
+    // Canceled, the slot is free again.
+    await call("DELETE", `${app1}/build`);
+    assert.equal((await call("POST", `${app2}/build`)).status, 200);
+    await call("DELETE", `${app2}/build`);
+
+    // What builds cost comes off the org like any run: spent out, no more builds.
+    await db.query(
+      `insert into machine_run (id, "organizationId", "buildId", size, "startedAt", "endedAt", "perHourCents") values ($1, $2, 'earlier', '4cpu-8gb', now() - interval '1 minute', now(), 100000)`,
+      [`${OTHER}-spent`, OTHER],
+    );
+    const out = await call("POST", `${app1}/build`);
+    // On Free, credit used up reads as no credit.
+    assert.deepEqual([out.status, out.json.error], [402, "no_plan"]);
+    assert.equal((await builds()).rowCount, 2);
+  });
+
+  test("a build nobody is watching is timed out by the sweep, and its run ends there", async () => {
+    // Made straight in the database, so no request's loop is moving it on.
+    const stale = `/api/app/cloud/orgs/${ORG}/projects/pennant-hq/stale`;
+    assert.equal((await call("PUT", stale, { body: { runtime: "", install: "true", apps: [], env: [] } })).status, 200);
+    const project = (await db.query(`update cloud_project set status = 'building' where "organizationId" = $1 and slug = 'pennant-hq/stale' returning id`, [ORG])).rows[0].id;
+    const id = `stale-${tag}`;
+    const steps = ["Machine", "Clone", "Snapshot"].map((name) => ({ name, detail: null, state: "waiting", ms: null }));
+    await db.query(
+      `insert into cloud_base_build (id, "projectId", status, steps, log, "startedBy", "startedAt") values ($1, $2, 'building', $3, '[]', $4, now() - interval '2 hours')`,
+      [id, project, JSON.stringify(steps), USER],
+    );
+    await db.query(
+      `insert into machine_run (id, "organizationId", "userId", "buildId", size, "startedAt", "lastSeenAt", "perHourCents")
+       values ($1, $2, $3, $4, '4cpu-8gb', now() - interval '2 hours', now() - interval '2 hours', 10)`,
+      [`${id}-run`, ORG, USER, id],
+    );
+    assert.equal((await call("GET", "/api/cloud/sweep", { token: "not-the-cron" })).status, 401);
+    assert.equal((await buildRun(id)).endedAt, null);
+    assert.equal((await call("GET", "/api/cloud/sweep", { token: CRON_SECRET })).status, 204);
+    const build = (await db.query(`select status, log from cloud_base_build where id = $1`, [id])).rows[0];
+    assert.deepEqual([build.status, build.log.at(-1)], ["failed", "Timed out after 90 minutes."]);
+    assert.ok((await buildRun(id)).endedAt);
+    assert.equal((await call("GET", stale)).json.status, "failed");
   });
 
   test("Cloud's Claude token is saved sealed, never answered back, and signed out", async () => {
@@ -438,6 +528,7 @@ describe("a base build with the GitHub App", { skip: !DB && "set TEST_DATABASE_U
     assert.equal(migrate.status, 0, migrate.stdout + migrate.stderr);
     db = new pg.Client({ connectionString: DB });
     await db.connect();
+    await db.query(BUILD_RUNS);
     await db.query(`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values ($1, 'T', $2, true, now(), now())`, [
       USER,
       `${USER}@example.com`,
@@ -460,6 +551,8 @@ describe("a base build with the GitHub App", { skip: !DB && "set TEST_DATABASE_U
       OCTO + 1,
       OWNER,
     ]);
+    // A build is admitted like any machine, so the org needs credit to build on.
+    await db.query(`insert into cloud_credit (id, "organizationId", "amountCents", kind, "createdAt") values ($1, $2, 2000, 'topup', now())`, [`${ORG}-c`, ORG]);
 
     gh = await fakeGitHub({ appId: "4242", publicKey: publicKey.export({ type: "spki", format: "pem" }) });
     for (const id of [7, 8]) gh.installations.set(id, true);
@@ -495,6 +588,8 @@ describe("a base build with the GitHub App", { skip: !DB && "set TEST_DATABASE_U
     await app?.stop();
     await box?.close();
     await gh?.close();
+    // Runs and credit restrict an org's delete, so they go first.
+    for (const t of ["machine_run", "cloud_credit"]) await db?.query(`delete from ${t} where "organizationId" = $1`, [ORG]);
     await db?.query(`delete from organization where id = $1`, [ORG]);
     await db?.query(`delete from "user" where id = $1`, [USER]);
     await db?.end();
