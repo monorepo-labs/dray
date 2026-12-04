@@ -11,6 +11,7 @@ import {
   serveToken,
   snapshotOf,
   sweep,
+  WAKE_LEAD,
 } from "./cloud.ts";
 import { appConfigured } from "./github-app.ts";
 import { bind, isSlug } from "./github.ts";
@@ -235,6 +236,13 @@ async function ownRow(userId: string, id: string, deleted = false): Promise<Row 
 export async function resumeMachine(cloud: Cloud, userId: string, id: string, origin: string) {
   const row = await ownRow(userId, id);
   if (!row) throw gone();
+  return resumeRow(cloud, row, userId, origin);
+}
+
+/// [`resumeMachine`] for a row already read; `userId` is who woke it, billed
+/// where its starter has left.
+async function resumeRow(cloud: Cloud, row: Row, userId: string, origin: string) {
+  const id = row.id;
   const view = (m: { state: string; url: string | null }) => ({ machine: { id, state: m.state, url: m.url, token: serveToken(cloud, id) } });
   let m = row.providerId ? await cloud.provider.get(row.providerId) : null;
   if (row.state === "awake" && m && (m.state === "running" || m.state === "starting")) return view(m);
@@ -264,13 +272,39 @@ export async function resumeMachine(cloud: Cloud, userId: string, id: string, or
       m = await cloud.provider.create(files, tag, { image, spec: specOf(size) }).catch(sizeRefused(size));
     }
     await pool.query(
-      `update cloud_machine set state = 'awake', "providerId" = $2, archived = $3, "idleSince" = null, "updatedAt" = now() where id = $1`,
+      `update cloud_machine set state = 'awake', "providerId" = $2, archived = $3, "idleSince" = null, "wakeAt" = null, "updatedAt" = now() where id = $1`,
       [id, m.id, keep === null ? null : JSON.stringify(keep)],
     );
     return view(m);
   } catch (e) {
     await cancelRun(run);
     throw e;
+  }
+}
+
+/// Wakes every paused bot whose next routine is under [`WAKE_LEAD`] away, so
+/// it runs on time; run each minute by Vercel's cron. A wake the org can't
+/// pay for, or no longer allows, is given up until the bot's next heartbeat
+/// names a routine again; anything else is tried at the next minute.
+export async function wakeDue(cloud: Cloud, origin: string) {
+  const { rows } = await pool.query<Row>(
+    `select ${ROW} from cloud_machine
+      where kind = 'bot' and state = 'paused' and "wakeAt" <= now() + make_interval(secs => $1)`,
+    [WAKE_LEAD],
+  );
+  const giveUp = (id: string) => pool.query(`update cloud_machine set "wakeAt" = null where id = $1 and state = 'paused'`, [id]);
+  for (const row of rows) {
+    // Its maker left the org: the next message wakes it, as whoever sends it.
+    if (!row.userId) {
+      await giveUp(row.id);
+      continue;
+    }
+    try {
+      await resumeRow(cloud, row, row.userId, origin);
+    } catch (e) {
+      console.error(`cloud ${row.id}: not woken for its routine:`, e);
+      if (e instanceof ProviderError && [402, 403, 404].includes(e.status)) await giveUp(row.id);
+    }
   }
 }
 

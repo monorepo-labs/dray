@@ -378,7 +378,7 @@ pub async fn heartbeat(home: PathBuf, sandbox: String) {
     loop {
         every.tick().await;
         let report = crate::idle::report().await;
-        let said = match beat(&home, &sandbox, &report, &live_sessions().await).await {
+        let said = match beat(&home, &sandbox, &report, &live_sessions().await, crate::routines::next_due().await).await {
             Ok(None) => continue,
             Ok(Some(Answer { archive })) if archive.is_empty() => "ok".to_string(),
             Ok(Some(Answer { archive })) => match archive_all(&home, &sandbox, archive).await {
@@ -415,7 +415,13 @@ async fn live_sessions() -> Vec<String> {
 
 /// One `POST <url>/heartbeat`. `Ok(None)` where this home has no `cloud.json`.
 /// `busy` stays beside the report for a control plane that reads only it.
-async fn beat(home: &Path, sandbox: &str, report: &crate::idle::IdleReport, sessions: &[String]) -> Result<Option<Answer>> {
+async fn beat(
+    home: &Path,
+    sandbox: &str,
+    report: &crate::idle::IdleReport,
+    sessions: &[String],
+    next_routine: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<Option<Answer>> {
     let Ok(text) = tokio::fs::read_to_string(home.join(CLOUD_FILE)).await else {
         return Ok(None);
     };
@@ -424,7 +430,14 @@ async fn beat(home: &Path, sandbox: &str, report: &crate::idle::IdleReport, sess
     let answer = crate::http()
         .post(&url)
         .bearer_auth(cloud.secret.trim())
-        .json(&serde_json::json!({ "sandbox": sandbox, "busy": !report.idle, "idle": report, "sessions": sessions, "disk": disk(home) }))
+        .json(&serde_json::json!({
+            "sandbox": sandbox,
+            "busy": !report.idle,
+            "idle": report,
+            "sessions": sessions,
+            "disk": disk(home),
+            "nextRoutineAt": next_routine.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        }))
         .timeout(Duration::from_secs(15))
         .send()
         .await
@@ -654,7 +667,7 @@ mod tests {
     async fn a_beat_posts_the_sandbox_and_whether_it_is_busy() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let home = temp_home();
-        assert!(beat(&home, "bx_23456789", &report(true), &[]).await.unwrap().is_none(), "no cloud.json, no beat");
+        assert!(beat(&home, "bx_23456789", &report(true), &[], None).await.unwrap().is_none(), "no cloud.json, no beat");
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -689,7 +702,8 @@ mod tests {
         });
 
         let sessions = vec!["s1".to_string()];
-        assert_eq!(beat(&home, "bx_23456789", &report(true), &sessions).await.unwrap(), Some(Answer::default()));
+        let next = "2026-12-03T10:05:00Z".parse().unwrap();
+        assert_eq!(beat(&home, "bx_23456789", &report(true), &sessions, Some(next)).await.unwrap(), Some(Answer::default()));
         let request = received.await.unwrap();
         let (head, body) = request.split_once("\r\n\r\n").unwrap();
         assert!(head.starts_with("POST /api/cloud/heartbeat HTTP/1.1\r\n"), "{head}");
@@ -711,6 +725,7 @@ mod tests {
                     "last": { "agent": null, "terminal": null, "browser": null, "typing": null },
                 },
                 "sessions": ["s1"],
+                "nextRoutineAt": "2026-12-03T10:05:00Z",
             })
         );
         std::fs::remove_dir_all(&home).unwrap();
@@ -728,7 +743,7 @@ mod tests {
             let _ = socket.read(&mut [0; 4096]).await;
             socket.write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n").await.unwrap();
         });
-        let err = beat(&home, "bx_23456789", &report(false), &[]).await.unwrap_err();
+        let err = beat(&home, "bx_23456789", &report(false), &[], None).await.unwrap_err();
         assert!(err.to_string().contains("401"), "{err:#}");
         std::fs::remove_dir_all(&home).unwrap();
     }

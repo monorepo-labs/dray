@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { createHmac, randomBytes } from "node:crypto";
 import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
@@ -40,6 +41,12 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     PLAN = cloudMod.PLAN;
     db = new pg.Client({ connectionString: DB });
     await db.connect();
+    // What db:migrate can't make (the open-run unique index) and the
+    // defaults it leaves off live in the hand migrations, run as production's are.
+    const migrations = new URL("../migrations/", import.meta.url);
+    for (const f of readdirSync(migrations).filter((f) => f.includes("cloud-machine")).sort()) {
+      await db.query(readFileSync(new URL(f, migrations), "utf8"));
+    }
     for (const id of [USER, OTHER_USER]) {
       await db.query(`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values ($1, 'T', $2, true, now(), now())`, [
         id,
@@ -268,6 +275,49 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.equal((await row(machine.id)).state, "paused");
     assert.ok(fake.held(r.providerId), "never deleted for idleness");
     assert.equal(fake.calls.filter((c) => c.op === "snapshot").length, 0);
+  });
+
+  test("a bot's routine keeps it awake when near, and wakes it from pause just before it is due", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Clock" });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    const at = (seconds) => new Date(Date.now() + seconds * 1000).toISOString();
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 600 }, nextRoutineAt: at(60) });
+    assert.equal((await row(machine.id)).state, "awake", "a routine a minute off keeps it up");
+
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 600 }, nextRoutineAt: at(600) });
+    const paused = await row(machine.id);
+    assert.equal(paused.state, "paused");
+    assert.ok(Math.abs(paused.wakeAt.getTime() - Date.now() - 600_000) < 5000, "the routine's time is kept");
+    fake.set(p, "stopped");
+
+    await plane.wakeDue(cloud, "http://site");
+    assert.equal((await row(machine.id)).state, "paused", "ten minutes off is too early");
+    await db.query(`update cloud_machine set "wakeAt" = now() + interval '90 seconds' where id = $1`, [machine.id]);
+    await plane.wakeDue(cloud, "http://site");
+    const woke = await row(machine.id);
+    assert.deepEqual([woke.state, woke.wakeAt], ["awake", null]);
+    assert.equal(fake.held(p).state, "starting");
+    assert.equal((await runs(machine.id)).filter((r) => r.endedAt === null).length, 1, "a wake is a run");
+
+    // A task's heartbeat keeps no routine time: tasks have no routines.
+    const task = (await plane.startMachine(cloud, USER, "http://site", { repo: REPO })).machine;
+    const tp = (await row(task.id)).providerId;
+    fake.set(tp, "running");
+    await beat(tp, task.id, { busy: true, nextRoutineAt: at(60) });
+    assert.equal((await row(task.id)).wakeAt, null);
+  });
+
+  test("a bot the org can no longer pay for is not woken again and again", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Broke" });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 600 }, nextRoutineAt: new Date(Date.now() + 600_000).toISOString() });
+    await db.query(`update cloud_plan set status = 'canceled' where "organizationId" = $1`, [ORG]);
+    await db.query(`update cloud_machine set "wakeAt" = now() where id = $1`, [machine.id]);
+    await plane.wakeDue(cloud, "http://site");
+    const r = await row(machine.id);
+    assert.deepEqual([r.state, r.wakeAt], ["paused", null]);
   });
 
   test("a disk past 90% grows: a bot's 10 to 15 to 20 GB, a task's by half up to the cap", async () => {

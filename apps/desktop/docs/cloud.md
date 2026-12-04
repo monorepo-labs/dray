@@ -64,7 +64,9 @@ Tested against [demo/cloud.html](../demo/cloud.html): real `dray-serve`s, one fo
 
 **A bot can live on a Cloud machine of its own** (`cloud_machine.kind` = `bot`). New bot's server picker offers Cloud where the org runs Cloud; Create starts the machine (`start_cloud_machine` with `kind: "bot"`, no repo, the bot default size) and makes the bot there. `dray --machine cloud bot new` does the same through `host_call`. The machine lists as a server, "<bot> on Cloud", in Settings › Servers and the titlebar, since a bot's machine holds every task it starts there.
 
-**A bot's machine only ever pauses.** The sweep skips it: no snapshot, no delete for idleness. Its disk starts at 10 GB and grows as above to 20. A paused bot runs no routine until a message wakes it.
+**A bot's machine only ever pauses.** The sweep skips it: no snapshot, no delete for idleness. Its disk starts at 10 GB and grows as above to 20.
+
+**A paused bot still runs its routines on time.** Each heartbeat carries `nextRoutineAt`, the soonest unpaused routine on the machine (`routines::next_due`; one owed a retry is due now), which the plane keeps as `cloud_machine."wakeAt"`. A bot whose routine is under `WAKE_LEAD` (2 minutes) away is not paused, and `/api/cloud/wake`, Vercel's minute cron, resumes every paused bot within that lead (`wakeDue`), so the routine scheduler's wall-clock tick fires it on time. A wake is a run like any other; one the org can't pay for clears `wakeAt` until the next heartbeat names a routine again. `--at` reads the machine's clock, which is UTC.
 
 **A bot asks a GitHub token per repo** (v36, `GithubRepoToken`). It has no one repo to be granted, so `cloud.json` names the bot's author and no grant, and `POST /api/cloud/github/repo-token` mints a token for the repo asked, only where the repo's owner is a GitHub account the org's App installation covers and the machine is awake. The `gh` shim reads the repo off `-R`/`--repo` or the checkout's origin and runs `dray github token --repo`; git's helper gets it from the path (`credential.useHttpPath`). Each token is held in memory per repo.
 

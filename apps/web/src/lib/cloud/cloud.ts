@@ -65,6 +65,15 @@ export type Row = {
 
 export const ROW = `id, "organizationId", "userId", kind, slug, size, state, "providerId", archived, "idleSince"`;
 
+/// How early a paused bot is woken for its routine: the wake cron's minute
+/// and a resume's few seconds. A bot whose routine is nearer stays awake.
+export const WAKE_LEAD = 120;
+
+const dateOf = (v: unknown) => {
+  const t = typeof v === "string" ? Date.parse(v) : NaN;
+  return Number.isNaN(t) ? null : new Date(t);
+};
+
 export const snapshotOf = (kept: Kept) => (kept && !Array.isArray(kept) ? kept : null);
 /// A task whose machine can go: its disk is in a ready snapshot, or its
 /// sessions in R2.
@@ -174,7 +183,8 @@ export async function heartbeat(cloud: Cloud, row: Row, body: Record<string, unk
   const idle = body.idle as { idleSeconds?: unknown } | undefined;
   const idleSeconds = body.busy ? 0 : Math.max(0, Number(idle?.idleSeconds) || 0);
   const since = body.busy ? null : new Date(Date.now() - idleSeconds * 1000);
-  await pool.query(`update cloud_machine set "idleSince" = $2, "updatedAt" = now() where id = $1`, [row.id, since]);
+  const wakeAt = row.kind === "bot" ? dateOf(body.nextRoutineAt) : null;
+  await pool.query(`update cloud_machine set "idleSince" = $2, "wakeAt" = $3, "updatedAt" = now() where id = $1`, [row.id, since, wakeAt]);
   await seen(row.id);
   const m = row.providerId ? await cloud.provider.get(row.providerId) : null;
   if (!m) return new Response(null, { status: 204 });
@@ -184,7 +194,8 @@ export async function heartbeat(cloud: Cloud, row: Row, body: Record<string, unk
     await pool.query(`update cloud_machine set archived = null where id = $1`, [row.id]);
   }
   await growDisk(cloud, row, m, body.disk);
-  if (body.busy || idleSeconds < pauseAfter()) {
+  const routineSoon = !!wakeAt && wakeAt.getTime() - Date.now() < WAKE_LEAD * 1000;
+  if (body.busy || idleSeconds < pauseAfter() || routineSoon) {
     if (m.state === "running" || m.state === "starting") await cloud.provider.keepAwake(m);
     return new Response(null, { status: 204 });
   }

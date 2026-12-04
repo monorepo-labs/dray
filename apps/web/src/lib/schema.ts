@@ -296,6 +296,9 @@ export const drayTables = {
         archived: { type: "json", required: false },
         // Since when its idle report says idle: starts the pause and delete clocks.
         idleSince: { type: "date", required: false },
+        // A bot's next routine, off its heartbeat: a paused bot's machine is
+        // woken for it, since a paused one runs nothing. Null for a task.
+        wakeAt: { type: "date", required: false },
         createdAt: { type: "date", required: true, defaultValue: () => new Date() },
         updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
