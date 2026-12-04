@@ -198,7 +198,7 @@ fun ReplyDock(key: SessionKey) {
     // The agents up on the machine, and always the session's own, so a pick can be taken back.
     val choices = agents.filter { it.available }.map { it.harness }.let { up -> if (item.harness in up) up else listOf(item.harness) + up }
     val context = LocalContext.current
-    if (sheet) ThisTaskSheet(harness, item.harness, item.busy, choices, models, modelId, effort,
+    if (sheet) ThisTaskSheet(harness, item.harness, item.busy, store.bot(key) != null, choices, models, modelId, effort,
         picks.stance ?: item.permissionMode, picks.fast ?: item.fast ?: false,
         onAgent = { to ->
             // Back on its own agent is no move; another starts on the model last started a task on here.
@@ -243,12 +243,13 @@ private fun AutoContinue(at: String, off: Boolean, toggle: (Boolean) -> Unit) {
  * locked mid-turn where the harness can't carry it onto a queued prompt. Nothing reaches the
  * session until a reply goes out, since `send_msg` (and `switch_agent`) is what carries it.
  * Another agent is held mid-turn, since a move stops the agent running it; the session's own
- * stays open, so a pick made before the turn can be taken back. ReplyDock.swift's `thisTask`.
+ * stays open, so a pick made before the turn can be taken back. A bot's chat has no stance here:
+ * New bot and Edit bot set it, and the server reads it off the bot's chat. ReplyDock.swift's `thisTask`.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ThisTaskSheet(
-    harness: String, own: String, busy: Boolean, agents: List<String>, models: List<Model>, model: String,
+    harness: String, own: String, busy: Boolean, bot: Boolean, agents: List<String>, models: List<Model>, model: String,
     effort: String?, stance: String, fast: Boolean, onAgent: (String) -> Unit,
     onModel: (String) -> Unit, onEffort: (String) -> Unit, onStance: (String) -> Unit, onFast: (Boolean) -> Unit, dismiss: () -> Unit,
 ) {
@@ -293,7 +294,8 @@ private fun ThisTaskSheet(
                         uncheckedThumbColor = Dray.secondary, uncheckedBorderColor = Dray.off))
                 }
             }
-            if (Picks.offersStances(harness)) {
+            val offersStance = Picks.offersStances(harness) && !bot
+            if (offersStance) {
                 Section("Permissions", locked("stance")) {
                     Column(Modifier.clip(RoundedCornerShape(Dray.Radius.lg)).background(Dray.raised)) {
                         for ((mode, label) in Picks.stances.filter { Picks.honours(harness, it.first) }) {
@@ -306,7 +308,8 @@ private fun ThisTaskSheet(
                 }
             }
             val controls = (if (offersAgents) listOf("agent" to "Agent") else emptyList()) +
-                listOf("model" to "Model", "effort" to "Effort", "fast" to "Fast mode", "stance" to "Permissions")
+                listOf("model" to "Model", "effort" to "Effort", "fast" to "Fast mode") +
+                (if (offersStance) listOf("stance" to "Permissions") else emptyList())
             val lockedNames = controls.filter { locked(it.first) }
             if (busy && lockedNames.isNotEmpty()) {
                 Text(
