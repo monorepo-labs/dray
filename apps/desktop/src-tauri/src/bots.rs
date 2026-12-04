@@ -1532,6 +1532,15 @@ pub async fn chat_of(bot: &Bot) -> Option<SessionIndexItem> {
     chat_sessions(&bot.path).await.ok()?.pop()
 }
 
+/// The stance the bot at `cwd` was given in New bot or Edit bot, as `harness`
+/// runs it. Kept on its chat alone, so read off the newest one, settled or not;
+/// `None` outside a bot's folder and before its first chat.
+pub async fn saved_stance(cwd: &str, harness: Harness) -> Option<ApprovalPolicy> {
+    let bot = bot_at(cwd).await?;
+    let last = last_session_of(&bot).await?;
+    Some(crate::orchestration::stance_on(harness, last.permission_mode))
+}
+
 /// The newest session ever run in `bot`'s folder, settled ones included: the
 /// agent and model a new chat for it starts on.
 pub async fn last_session_of(bot: &Bot) -> Option<SessionIndexItem> {
