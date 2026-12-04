@@ -196,11 +196,12 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     await db.query(`update cloud_machine set "idleSince" = now() - interval '25 hours' where id = $1`, [machine.id]);
     const name = cloudMod.snapshotName(machine.id);
 
-    await cloudMod.sweep(cloud);
+    // Two sweeps at once (the cron's and a listing's) ask for one snapshot.
+    await Promise.all([cloudMod.sweep(cloud), cloudMod.sweep(cloud)]);
     let r = await row(machine.id);
-    assert.deepEqual(r.archived, { snapshot: name }, "saved, and looked at again next sweep");
+    assert.equal(r.archived.snapshot, name, "saved, and looked at again next sweep");
     assert.ok(fake.held(first), "kept until the snapshot is ready");
-    assert.ok(fake.calls.some((c) => c.op === "snapshot" && c.arg === name));
+    assert.equal(fake.calls.filter((c) => c.op === "snapshot" && c.arg === name).length, 1);
 
     await cloudMod.sweep(cloud);
     r = await row(machine.id);
@@ -338,6 +339,10 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     const a = (await plane.startMachine(cloud, USER, "http://site", { repo: REPO })).machine;
     const b = (await plane.startMachine(cloud, USER, "http://site", { repo: REPO })).machine;
     fake.set((await row(a.id)).providerId, "stopped");
+    // Just woken, a provider's "paused" is lag: left awake.
+    await cloudMod.sweep(cloud, USER);
+    assert.equal((await row(a.id)).state, "awake");
+    await db.query(`update machine_run set "startedAt" = now() - interval '3 minutes' where "machineId" = $1`, [a.id]);
     await fake.provider.delete({ id: (await row(b.id)).providerId });
     await cloudMod.sweep(cloud, USER);
     assert.equal((await row(a.id)).state, "paused");

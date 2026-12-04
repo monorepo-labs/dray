@@ -48,7 +48,7 @@ const error = (status: number, error: string, message?: string) =>
 /// What a task keeps once its machine goes: the provider's snapshot of its
 /// disk, by name, `ready` once it can be made from; or, from before
 /// snapshots, the session ids archived in R2.
-export type Kept = { snapshot: string; ready?: boolean } | string[] | null;
+export type Kept = { snapshot: string; ready?: boolean; asked?: number } | string[] | null;
 
 export type Row = {
   id: string;
@@ -284,6 +284,8 @@ export async function claudeToken(cloud: Cloud, req: Request) {
 /// A machine awake this long with no heartbeat is broken or lost: paused,
 /// its run closed at the last beat.
 const SILENT = 15 * 60;
+/// How long after a wake a provider's "paused" is taken for lag, not a stop.
+const WAKING = 120;
 
 /// Brings rows in line with the provider, for one user's machines or all:
 /// a machine the provider stopped on its own, or one silent past `SILENT`,
@@ -291,8 +293,8 @@ const SILENT = 15 * 60;
 /// machine paused past `deleteAfter` is snapshotted, and deleted once the
 /// snapshot is ready. A bot's is never snapshotted or deleted.
 export async function sweep(cloud: Cloud, userId?: string) {
-  const { rows } = await pool.query<Row & { lastSeenAt: Date | null }>(
-    `select ${ROW.split(", ").map((c) => `c.${c}`).join(", ")}, r."lastSeenAt"
+  const { rows } = await pool.query<Row & { lastSeenAt: Date | null; wokeAt: Date | null }>(
+    `select ${ROW.split(", ").map((c) => `c.${c}`).join(", ")}, r."lastSeenAt", r."startedAt" as "wokeAt"
        from cloud_machine c left join machine_run r on r."machineId" = c.id and r."endedAt" is null
       where c.state in ('awake', 'paused') and c."providerId" is not null ${userId ? `and c."userId" = $1` : ""}`,
     userId ? [userId] : [],
@@ -313,7 +315,9 @@ export async function sweep(cloud: Cloud, userId?: string) {
       continue;
     }
     if (row.state === "awake") {
-      const stopped = m.state === "stopped" || m.state === "stopping" || m.state === "error";
+      // Just woken, the provider's list can still say paused for a moment.
+      const waking = !!row.wokeAt && now - row.wokeAt.getTime() < WAKING * 1000;
+      const stopped = !waking && (m.state === "stopped" || m.state === "stopping" || m.state === "error");
       const silent = row.lastSeenAt && (now - row.lastSeenAt.getTime()) / 1000 > SILENT;
       if (stopped || silent) {
         // Written first and only over the awake row this read: a delete or a
@@ -340,9 +344,14 @@ export async function sweep(cloud: Cloud, userId?: string) {
       if (state === "saving") continue;
       if (state !== "ready") {
         // None yet, or the last failed: save one, and look again next sweep.
+        // Claimed over what this sweep read, so two sweeps at once save one.
+        const { rowCount } = await pool.query(
+          `update cloud_machine set archived = $2 where id = $1 and state = 'paused' and archived is not distinct from $3::jsonb`,
+          [row.id, JSON.stringify({ snapshot: name, asked: now }), row.archived === null ? null : JSON.stringify(row.archived)],
+        );
+        if (!rowCount) continue;
         if (state === "failed") console.error(`cloud ${row.id}: snapshot ${name} failed; saving again`);
         await snapshot.call(cloud.provider, m, name).catch((e) => console.error(`cloud ${row.id}: snapshot ${name} not saved:`, e));
-        await pool.query(`update cloud_machine set archived = $2 where id = $1 and state = 'paused'`, [row.id, JSON.stringify({ snapshot: name })]);
         continue;
       }
       await pool.query(`update cloud_machine set archived = $2 where id = $1 and state = 'paused'`, [row.id, JSON.stringify({ snapshot: name, ready: true })]);

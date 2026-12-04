@@ -106,6 +106,7 @@ describe("instabox", () => {
   });
 
   test("a refused call is a ProviderError carrying Instabox's code", async () => {
+    h.setState(made.id, "running");
     const m = await h.provider.get(made.id);
     await assert.rejects(h.provider.snapshot(m, "sn_taken"), { status: 400, code: "bad_request" });
     h.box.dropNext();
@@ -151,12 +152,24 @@ describe("instabox", () => {
     await h.provider.resizeDisk(await h.provider.get(m.id), 15);
     assert.equal(h.box.machines.get(m.id).diskGiB, 15);
     assert.equal(await h.provider.snapshotState("dray-task-x"), null);
-    h.setState(m.id, "stopped");
+    h.setState(m.id, "off");
     await h.provider.snapshot(await h.provider.get(m.id), "dray-task-x");
     assert.equal(await h.provider.snapshotState("dray-task-x"), "ready");
     await h.provider.deleteSnapshot("dray-task-x");
     assert.equal(await h.provider.snapshotState("dray-task-x"), null);
     assert.ok(callsTo("DELETE", [...h.box.calls].map((c) => c.path).find((p) => p.startsWith("/v1/snapshots/"))).length);
+  });
+
+  test("a suspended machine is woken first, and saved once it runs", async () => {
+    const m = made;
+    h.setState(m.id, "suspended");
+    assert.equal((await h.provider.snapshot(await h.provider.get(m.id), "dray-task-y")).state, "saving");
+    assert.equal(h.box.machines.get(m.id).state, "resuming");
+    assert.equal(await h.provider.snapshotState("dray-task-y"), null, "nothing saved yet");
+    assert.equal((await h.provider.snapshot(await h.provider.get(m.id), "dray-task-y")).state, "saving", "still waking");
+    h.setState(m.id, "running");
+    await h.provider.snapshot(await h.provider.get(m.id), "dray-task-y");
+    assert.equal(await h.provider.snapshotState("dray-task-y"), "saving", "saved live");
   });
 });
 

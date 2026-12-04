@@ -287,6 +287,7 @@ export async function fakeInstabox({
       const bad = unknown(body, SNAPSHOT_KEYS);
       if (bad) return fail(res, 400, "unknown_field", bad);
       if (!SNAPSHOT_NAME.test(body?.name ?? "")) return fail(res, 400, "bad_request", "invalid name");
+      if (m.state === "suspended") return fail(res, 409, "operation_conflict", "machine is suspended; resume it, then save the snapshot");
       const s = {
         id: mint("sn_", 26), name: body.name, orgId: "org_fake", sourceMachineId: m.id, sourceSnapshotSeq: 1,
         template: { id: "agent-browser" }, rootSizeBytes: 0, createdAt: now(),
@@ -323,7 +324,8 @@ export async function fakeInstabox({
   return fake;
 }
 
-const STATES = { starting: "starting", running: "running", stopped: "suspended" };
+// `stopped` is a pause, as the plane says it; `off` is Instabox's own stopped.
+const STATES = { starting: "starting", running: "running", stopped: "suspended", suspended: "suspended", off: "stopped" };
 
 /// The contract's harness: Instabox's provider behind this fake, the saved
 /// image already there, background work run on `settle`.

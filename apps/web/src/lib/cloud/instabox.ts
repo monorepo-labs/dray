@@ -295,6 +295,11 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
     },
 
     async snapshot(m, name) {
+      // A suspended machine can't be saved (409): it is woken, and saved live
+      // when asked again, which the sweep does while no snapshot exists.
+      const now = (await api<{ state: string }>("GET", `/v1/machines/${m.id}`)).state;
+      if (now === "suspended") await api("POST", `/v1/machines/${m.id}/start`, {});
+      if (now !== "running" && now !== "stopped") return { name, state: "saving" as const };
       const s = await api<{ name: string; status: "pending" | "ready" | "failed"; error?: string | { message?: string } }>(
         "POST",
         `/v1/machines/${m.id}/snapshots`,
