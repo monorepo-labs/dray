@@ -12,5 +12,7 @@ On a database at `main`'s schema before Cloud (production), run each file, then 
 4. `2026-12-03-cloud-billing-review.sql`: `cloud_period`, money FKs to restrict, `cloud_credit.kind`/`note` in place of `reason`, no `cloud_plan.centsPerHour`. One transaction.
 5. `2026-12-03-cloud-base-build.sql`: `providerMachineId`, `snapshot`, one build in flight per project.
 6. `2026-12-03-cloud-machines.sql`: `cloud_machine`, `machine_run`'s FKs and open-run index, drops `cloud_usage_day`. One transaction.
+7. `2026-12-04-cloud-machine-kind.sql`: `cloud_machine.kind`, `task` or `bot`, defaulting to `task`.
+8. `2026-12-04-cloud-machine-wake-at.sql`: `cloud_machine."wakeAt"`, when a paused bot's routine wakes its machine.
 
 `2026-12-03-sandbox-connection.sql` came before all of these and is already applied where `main` is.
