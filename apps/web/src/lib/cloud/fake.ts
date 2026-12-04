@@ -11,6 +11,7 @@ export type Call = { op: string; id?: string; arg?: unknown };
 export function fakeProvider(plan: Plan) {
   const held = new Map<string, Held>();
   const images = new Set([plan.image]);
+  const saving = new Set<string>();
   const calls: Call[] = [];
   let n = 0;
   let clock = Date.parse("2026-11-01T00:00:00Z");
@@ -93,12 +94,12 @@ export function fakeProvider(plan: Plan) {
     async snapshot(m, name) {
       enter("snapshot", m.id, name);
       images.add(name);
-      return { name, state: "ready" };
+      return { name, state: saving.has(name) ? "saving" : "ready" };
     },
 
     async snapshotState(name) {
       enter("snapshotState", undefined, name);
-      return images.has(name) ? "ready" : null;
+      return saving.has(name) ? "saving" : images.has(name) ? "ready" : null;
     },
 
     async deleteSnapshot(name) {
@@ -145,5 +146,7 @@ export function fakeProvider(plan: Plan) {
       failure = e;
     },
     images,
+    /// Snapshots under these names read `saving` until taken out; the rest are ready at once.
+    saving,
   };
 }

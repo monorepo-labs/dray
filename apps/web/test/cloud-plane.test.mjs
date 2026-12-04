@@ -197,12 +197,17 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     const name = cloudMod.snapshotName(machine.id);
 
     // Two sweeps at once (the cron's and a listing's) ask for one snapshot.
+    // It stays saving through both: which one reads the row first is the
+    // pool's, and a second reading it claimed would rightly find it ready.
+    fake.saving.add(name);
     await Promise.all([cloudMod.sweep(cloud), cloudMod.sweep(cloud)]);
     let r = await row(machine.id);
     assert.equal(r.archived.snapshot, name, "saved, and looked at again next sweep");
-    assert.ok(fake.held(first), "kept until the snapshot is ready");
     assert.equal(fake.calls.filter((c) => c.op === "snapshot" && c.arg === name).length, 1);
+    await cloudMod.sweep(cloud);
+    assert.ok(fake.held(first), "kept until the snapshot is ready");
 
+    fake.saving.delete(name);
     await cloudMod.sweep(cloud);
     r = await row(machine.id);
     assert.equal(r.state, "archived");
