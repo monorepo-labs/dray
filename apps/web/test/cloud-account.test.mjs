@@ -83,7 +83,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
       `${ORG}-c2`,
     ]);
     // Usage is read off runs: one inside the period, one long before it.
-    await db.query(`insert into cloud_machine (id, "organizationId", "userId", slug, size, state) values ($1, $2, $3, 'pennant-hq/pennant', '4cpu-8gb', 'deleted')`, [
+    await db.query(`insert into cloud_machine (id, "organizationId", "userId", kind, slug, size, state) values ($1, $2, $3, 'task', 'pennant-hq/pennant', '4cpu-8gb', 'deleted')`, [
       `${ORG}-m`,
       ORG,
       USER,

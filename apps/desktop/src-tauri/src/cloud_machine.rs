@@ -86,15 +86,28 @@ fn id_shaped(id: &str) -> bool {
 struct CloudFile {
     url: String,
     secret: String,
-    /// Present where the control plane bound this machine to a repo.
+    /// `task`, one task's machine bound to its repo, or `bot`, a bot's own,
+    /// which asks a token per repo. Absent from a control plane before bots.
+    #[serde(default)]
+    kind: Option<String>,
+    /// Present where the control plane bound this machine to a repo, or knows
+    /// whom a bot's commits name.
     #[serde(default)]
     github: Option<GithubGrant>,
+}
+
+impl CloudFile {
+    fn is_bot(&self) -> bool {
+        self.kind.as_deref() == Some("bot")
+    }
 }
 
 #[derive(Deserialize)]
 struct GithubGrant {
     /// Signed by the control plane; traded for a token, never sent to GitHub.
-    grant: String,
+    /// None on a bot's machine, whose tokens are asked per repo.
+    #[serde(default)]
+    grant: Option<String>,
     #[serde(default)]
     author: Option<Author>,
 }
@@ -126,10 +139,64 @@ fn now_unix() -> u64 {
 }
 
 /// This machine's GitHub token and its expiry in unix seconds, minted by the
-/// control plane where the one held has under ten minutes left.
-pub async fn github_token() -> Result<(String, u64)> {
+/// control plane where the one held has under ten minutes left. A task's
+/// machine has one, for its repo, and `repo` is not read; a bot's asks one
+/// per repo, so `repo` names it.
+pub async fn github_token(repo: Option<String>) -> Result<(String, u64)> {
     let home = crate::store::get_home_app_dir().await?;
-    token_in(&home, &HELD, now_unix()).await
+    let bot = tokio::fs::read_to_string(home.join(CLOUD_FILE)).await.ok().and_then(|t| read_cloud_file(&t).ok()).is_some_and(|c| c.is_bot());
+    if !bot {
+        return token_in(&home, &HELD, now_unix()).await;
+    }
+    let Some(repo) = repo else {
+        bail!("a bot's machine has a GitHub token per repo: run this inside the repo's checkout, or name it with --repo");
+    };
+    let sandbox = machine_id().await.context("this machine doesn't know its own id")?;
+    repo_token_in(&home, &REPO_HELD, now_unix(), &sandbox, &repo).await
+}
+
+/// A bot machine's tokens, one per repo, in memory alone as a task's is.
+static REPO_HELD: tokio::sync::Mutex<std::collections::BTreeMap<String, Held>> =
+    tokio::sync::Mutex::const_new(std::collections::BTreeMap::new());
+
+/// A bot machine's token for `repo`, asked of the control plane with the
+/// machine's own secret where the one held has under ten minutes left.
+async fn repo_token_in(
+    home: &Path,
+    held: &tokio::sync::Mutex<std::collections::BTreeMap<String, Held>>,
+    now: u64,
+    sandbox: &str,
+    repo: &str,
+) -> Result<(String, u64)> {
+    let key = repo.to_ascii_lowercase();
+    let mut held = held.lock().await;
+    if let Some(h) = held.get(&key).filter(|h| h.expires_at > now + REFRESH_BEFORE) {
+        return Ok((h.token.clone(), h.expires_at));
+    }
+    let text = tokio::fs::read_to_string(home.join(CLOUD_FILE)).await.context("this machine is not on Dray Cloud")?;
+    let cloud = read_cloud_file(&text)?;
+    let url = format!("{}/github/repo-token", cloud.url.trim_end_matches('/'));
+    let answer = crate::http()
+        .post(&url)
+        .bearer_auth(cloud.secret.trim())
+        .json(&serde_json::json!({ "sandbox": sandbox, "repo": repo }))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .with_context(|| format!("could not reach {url}"))?;
+    let status = answer.status();
+    let body: serde_json::Value = answer.json().await.unwrap_or_default();
+    if !status.is_success() {
+        match body["message"].as_str() {
+            Some(message) => bail!("Dray Cloud refused a GitHub token: {message}"),
+            None => bail!("Dray Cloud refused a GitHub token ({status})"),
+        }
+    }
+    let (Some(token), Some(expires_at)) = (body["token"].as_str(), body["expiresAt"].as_u64()) else {
+        bail!("Dray Cloud answered a GitHub token in a shape this build can't read");
+    };
+    held.insert(key, Held { token: token.to_string(), expires_at });
+    Ok((token.to_string(), expires_at))
 }
 
 /// [`github_token`] against a given home and cache. The lock is held across
@@ -143,13 +210,13 @@ async fn token_in(home: &Path, held: &tokio::sync::Mutex<Option<Held>>, now: u64
         .await
         .map_err(|_| anyhow::anyhow!("this machine is not on Dray Cloud, so it has no GitHub token"))?;
     let cloud = read_cloud_file(&text)?;
-    let Some(github) = cloud.github else {
+    let Some(grant) = cloud.github.and_then(|g| g.grant) else {
         bail!("Dray Cloud started this machine with no repo, so it has no GitHub token");
     };
     let url = format!("{}/github/token", cloud.url.trim_end_matches('/'));
     let answer = crate::http()
         .post(&url)
-        .bearer_auth(github.grant.trim())
+        .bearer_auth(grant.trim())
         .timeout(Duration::from_secs(20))
         .send()
         .await
@@ -184,21 +251,27 @@ const CLAUDE_FRESH: u64 = 300;
 /// signed Cloud into no Claude: the agent then uses whatever login it finds.
 pub async fn claude_token() -> Option<String> {
     let home = crate::store::get_home_app_dir().await.ok()?;
-    claude_token_in(&home, &CLAUDE, now_unix()).await
+    claude_token_in(&home, &CLAUDE, now_unix(), machine_id().await.as_deref()).await
 }
 
 /// [`claude_token`] against a given home and cache. A control plane out of
 /// reach or refusing keeps the last answer, so a blip never signs agents out.
-async fn claude_token_in(home: &Path, held: &ClaudeHeld, now: u64) -> Option<String> {
+async fn claude_token_in(home: &Path, held: &ClaudeHeld, now: u64, sandbox: Option<&str>) -> Option<String> {
     let text = tokio::fs::read_to_string(home.join(CLOUD_FILE)).await.ok()?;
     let cloud = read_cloud_file(&text).ok()?;
     let url = format!("{}/agents/claude", cloud.url.trim_end_matches('/'));
-    let github = cloud.github?;
+    // A task asks with its grant; a bot's machine has none and asks as itself.
+    let request = if cloud.is_bot() {
+        crate::http().post(&url).bearer_auth(cloud.secret.trim()).json(&serde_json::json!({ "sandbox": sandbox? }))
+    } else {
+        let grant = cloud.github?.grant?;
+        crate::http().post(&url).bearer_auth(grant.trim())
+    };
     let mut held = held.lock().await;
     if let Some((token, _)) = held.as_ref().filter(|(_, at)| now < at + CLAUDE_FRESH) {
         return token.clone();
     }
-    let answer = crate::http().post(&url).bearer_auth(github.grant.trim()).timeout(Duration::from_secs(20)).send().await;
+    let answer = request.timeout(Duration::from_secs(20)).send().await;
     let token = match answer {
         Ok(a) if a.status().is_success() => a.json::<serde_json::Value>().await.ok().and_then(|b| b["token"].as_str().map(str::to_string)),
         Ok(a) if a.status() == reqwest::StatusCode::NOT_FOUND => None,
@@ -225,11 +298,15 @@ pub fn prepare_github() {
     let Some(home) = crate::store::home_override().or_else(|| std::env::home_dir().map(|h| h.join(".dray"))) else {
         return;
     };
-    // A machine whose create wrote no grant: git and `gh` keep their own ways.
-    let Some(github) = std::fs::read_to_string(home.join(CLOUD_FILE)).ok().and_then(|t| read_cloud_file(&t).ok()?.github)
-    else {
+    // A task's machine whose create wrote no grant: git and `gh` keep their
+    // own ways. A bot's machine asks per repo, grant or none.
+    let Some(cloud) = std::fs::read_to_string(home.join(CLOUD_FILE)).ok().and_then(|t| read_cloud_file(&t).ok()) else {
         return;
     };
+    let author = cloud.github.as_ref().and_then(|g| g.author.as_ref());
+    if !cloud.is_bot() && cloud.github.as_ref().is_none_or(|g| g.grant.is_none()) {
+        return;
+    }
     // The CLI installs beside `dray-serve`; a bare name leans on a PATH a
     // systemd unit may not have.
     let dray = std::env::current_exe()
@@ -249,7 +326,7 @@ pub fn prepare_github() {
         }
     }
     let existing = std::env::var("GIT_CONFIG_COUNT").ok();
-    for (key, value) in git_env(existing.as_deref(), &dray, github.author.as_ref()) {
+    for (key, value) in git_env(existing.as_deref(), &dray, author) {
         std::env::set_var(key, value);
     }
 }
@@ -281,7 +358,20 @@ fn gh_shim(dray: &Path) -> String {
 # Dray Cloud's gh (#1792): the real gh with this machine's GitHub token for
 # this run alone. Written by dray-serve; the token is never on disk.
 here=$(cd "$(dirname "$0")" && pwd -P)
-if [ -z "$GH_TOKEN" ] && token=$({dray} github token); then
+# The repo, for a bot's machine, whose tokens are per repo: -R/--repo where
+# given, else this checkout's origin. A task's machine has one token and
+# ignores it.
+repo=""
+prev=""
+for arg in "$@"; do
+  case "$prev" in -R|--repo) repo="$arg" ;; esac
+  case "$arg" in --repo=*) repo="${{arg#--repo=}}" ;; esac
+  prev="$arg"
+done
+if [ -z "$repo" ]; then
+  repo=$(git remote get-url origin 2>/dev/null | sed -n 's#^.*github\.com[:/]\([^/]*/[^/]*\)$#\1#p' | sed 's/\.git$//')
+fi
+if [ -z "$GH_TOKEN" ] && token=$({dray} github token ${{repo:+--repo "$repo"}}); then
   export GH_TOKEN="$token"
 fi
 IFS=:
@@ -308,6 +398,9 @@ fn git_env(existing: Option<&str>, dray: &Path, author: Option<&Author>) -> Vec<
     let mut entries = vec![
         (helper.clone(), String::new()),
         (helper, format!("!{} github credential", sh_quote(&dray.to_string_lossy()))),
+        // The repo's path reaches the helper too: a bot's machine has a token
+        // per repo.
+        (format!("credential.{GITHUB}.useHttpPath"), "true".into()),
     ];
     if let Some(author) = author {
         entries.push(("user.name".into(), author.name.clone()));
@@ -336,7 +429,7 @@ pub async fn heartbeat(home: PathBuf, sandbox: String) {
     loop {
         every.tick().await;
         let report = crate::idle::report().await;
-        let said = match beat(&home, &sandbox, &report, &live_sessions().await).await {
+        let said = match beat(&home, &sandbox, &report, &live_sessions().await, crate::routines::next_due().await).await {
             Ok(None) => continue,
             Ok(Some(Answer { archive })) if archive.is_empty() => "ok".to_string(),
             Ok(Some(Answer { archive })) => match archive_all(&home, &sandbox, archive).await {
@@ -373,7 +466,13 @@ async fn live_sessions() -> Vec<String> {
 
 /// One `POST <url>/heartbeat`. `Ok(None)` where this home has no `cloud.json`.
 /// `busy` stays beside the report for a control plane that reads only it.
-async fn beat(home: &Path, sandbox: &str, report: &crate::idle::IdleReport, sessions: &[String]) -> Result<Option<Answer>> {
+async fn beat(
+    home: &Path,
+    sandbox: &str,
+    report: &crate::idle::IdleReport,
+    sessions: &[String],
+    next_routine: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<Option<Answer>> {
     let Ok(text) = tokio::fs::read_to_string(home.join(CLOUD_FILE)).await else {
         return Ok(None);
     };
@@ -382,7 +481,14 @@ async fn beat(home: &Path, sandbox: &str, report: &crate::idle::IdleReport, sess
     let answer = crate::http()
         .post(&url)
         .bearer_auth(cloud.secret.trim())
-        .json(&serde_json::json!({ "sandbox": sandbox, "busy": !report.idle, "idle": report, "sessions": sessions }))
+        .json(&serde_json::json!({
+            "sandbox": sandbox,
+            "busy": !report.idle,
+            "idle": report,
+            "sessions": sessions,
+            "disk": disk(home),
+            "nextRoutineAt": next_routine.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        }))
         .timeout(Duration::from_secs(15))
         .send()
         .await
@@ -392,6 +498,30 @@ async fn beat(home: &Path, sandbox: &str, report: &crate::idle::IdleReport, sess
     }
     // A 204, or a body this build can't read, is a plain "carry on".
     Ok(Some(answer.json::<Answer>().await.unwrap_or_default()))
+}
+
+/// How full the disk holding `home` is, which the control plane grows past
+/// 90%: `{usedBytes, totalBytes}`, or null where it can't be read.
+fn disk(home: &Path) -> serde_json::Value {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(path) = std::ffi::CString::new(home.as_os_str().as_bytes()) else { return serde_json::Value::Null };
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `path` is a valid C string and `st` a zeroed statvfs to fill.
+        if unsafe { libc::statvfs(path.as_ptr(), &mut st) } != 0 {
+            return serde_json::Value::Null;
+        }
+        let block = st.f_frsize as u64;
+        let total = st.f_blocks as u64 * block;
+        let free = st.f_bfree as u64 * block;
+        serde_json::json!({ "usedBytes": total.saturating_sub(free), "totalBytes": total })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = home;
+        serde_json::Value::Null
+    }
 }
 
 /// Session ids land in file names and URLs.
@@ -588,7 +718,7 @@ mod tests {
     async fn a_beat_posts_the_sandbox_and_whether_it_is_busy() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let home = temp_home();
-        assert!(beat(&home, "bx_23456789", &report(true), &[]).await.unwrap().is_none(), "no cloud.json, no beat");
+        assert!(beat(&home, "bx_23456789", &report(true), &[], None).await.unwrap().is_none(), "no cloud.json, no beat");
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -623,13 +753,18 @@ mod tests {
         });
 
         let sessions = vec!["s1".to_string()];
-        assert_eq!(beat(&home, "bx_23456789", &report(true), &sessions).await.unwrap(), Some(Answer::default()));
+        let next = "2026-12-03T10:05:00Z".parse().unwrap();
+        assert_eq!(beat(&home, "bx_23456789", &report(true), &sessions, Some(next)).await.unwrap(), Some(Answer::default()));
         let request = received.await.unwrap();
         let (head, body) = request.split_once("\r\n\r\n").unwrap();
         assert!(head.starts_with("POST /api/cloud/heartbeat HTTP/1.1\r\n"), "{head}");
         assert!(head.to_ascii_lowercase().contains("authorization: bearer machine-secret\r\n"), "{head}");
+        let mut body = serde_json::from_str::<serde_json::Value>(body).unwrap();
+        // The home's own disk, whatever it holds: read, never null on unix.
+        let disk = body.as_object_mut().unwrap().remove("disk").unwrap();
+        assert!(disk["totalBytes"].as_u64().unwrap() > 0 && disk["usedBytes"].as_u64().unwrap() <= disk["totalBytes"].as_u64().unwrap(), "{disk}");
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+            body,
             serde_json::json!({
                 "sandbox": "bx_23456789",
                 "busy": true,
@@ -641,6 +776,7 @@ mod tests {
                     "last": { "agent": null, "terminal": null, "browser": null, "typing": null },
                 },
                 "sessions": ["s1"],
+                "nextRoutineAt": "2026-12-03T10:05:00Z",
             })
         );
         std::fs::remove_dir_all(&home).unwrap();
@@ -658,7 +794,7 @@ mod tests {
             let _ = socket.read(&mut [0; 4096]).await;
             socket.write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n").await.unwrap();
         });
-        let err = beat(&home, "bx_23456789", &report(false), &[]).await.unwrap_err();
+        let err = beat(&home, "bx_23456789", &report(false), &[], None).await.unwrap_err();
         assert!(err.to_string().contains("401"), "{err:#}");
         std::fs::remove_dir_all(&home).unwrap();
     }
@@ -701,6 +837,31 @@ mod tests {
             format!(r#"{{"url":"http://127.0.0.1:{port}/api/cloud","secret":"machine-secret"{grant}}}"#),
         )
         .unwrap();
+    }
+
+    /// A bot's machine: no grant, a token asked per repo with the machine's
+    /// own secret, and one held per repo.
+    #[tokio::test]
+    async fn a_bot_machine_asks_a_token_per_repo() {
+        let home = temp_home();
+        let (port, seen) = fake_plane(vec![
+            (200, r#"{"token":"ghs_app","expiresAt":10000,"repo":"acme/app"}"#),
+            (200, r#"{"token":"ghs_web","expiresAt":10000,"repo":"acme/web"}"#),
+        ])
+        .await;
+        std::fs::write(
+            home.join(CLOUD_FILE),
+            format!(r#"{{"url":"http://127.0.0.1:{port}/api/cloud","secret":"machine-secret","kind":"bot"}}"#),
+        )
+        .unwrap();
+        let held = tokio::sync::Mutex::const_new(std::collections::BTreeMap::new());
+        assert_eq!(repo_token_in(&home, &held, 1000, "m_x", "acme/app").await.unwrap().0, "ghs_app");
+        assert_eq!(repo_token_in(&home, &held, 1000, "m_x", "Acme/App").await.unwrap().0, "ghs_app", "held, by repo");
+        assert_eq!(repo_token_in(&home, &held, 1000, "m_x", "acme/web").await.unwrap().0, "ghs_web");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].starts_with("post /api/cloud/github/repo-token http/1.1 | bearer machine-secret"), "{}", seen[0]);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[tokio::test]
@@ -769,19 +930,27 @@ mod tests {
         .await;
         cloud_file(&home, port, true);
         let held = tokio::sync::Mutex::const_new(None);
-        assert_eq!(claude_token_in(&home, &held, 1000).await.as_deref(), Some("sk-ant-oat01-one"));
-        assert_eq!(claude_token_in(&home, &held, 1299).await.as_deref(), Some("sk-ant-oat01-one"));
+        assert_eq!(claude_token_in(&home, &held, 1000, None).await.as_deref(), Some("sk-ant-oat01-one"));
+        assert_eq!(claude_token_in(&home, &held, 1299, None).await.as_deref(), Some("sk-ant-oat01-one"));
         assert_eq!(seen.lock().unwrap().len(), 1);
         // Asked again once stale; a failing plane keeps the last answer.
-        assert_eq!(claude_token_in(&home, &held, 1300).await.as_deref(), Some("sk-ant-oat01-one"));
+        assert_eq!(claude_token_in(&home, &held, 1300, None).await.as_deref(), Some("sk-ant-oat01-one"));
         // A sign-out in Settings reaches the next ask.
-        assert_eq!(claude_token_in(&home, &held, 1301).await, None);
+        assert_eq!(claude_token_in(&home, &held, 1301, None).await, None);
         for request in seen.lock().unwrap().iter() {
             assert_eq!(request, "post /api/cloud/agents/claude http/1.1 | bearer dgg1.abc.def");
         }
         // No grant, no call.
         cloud_file(&home, 9, false);
-        assert_eq!(claude_token_in(&home, &tokio::sync::Mutex::const_new(None), 0).await, None);
+        assert_eq!(claude_token_in(&home, &tokio::sync::Mutex::const_new(None), 0, None).await, None);
+
+        // A bot's machine has no grant: it asks as itself.
+        let (port, seen) = fake_plane(vec![(200, r#"{"token":"sk-ant-oat01-bot"}"#)]).await;
+        std::fs::write(home.join(CLOUD_FILE), format!(r#"{{"url":"http://127.0.0.1:{port}/api/cloud","secret":"machine-secret","kind":"bot"}}"#)).unwrap();
+        let held = tokio::sync::Mutex::const_new(None);
+        assert_eq!(claude_token_in(&home, &held, 0, None).await, None, "no machine id, no call");
+        assert_eq!(claude_token_in(&home, &held, 0, Some("m_x")).await.as_deref(), Some("sk-ant-oat01-bot"));
+        assert_eq!(seen.lock().unwrap().as_slice(), ["post /api/cloud/agents/claude http/1.1 | bearer machine-secret"]);
         std::fs::remove_dir_all(&home).unwrap();
     }
 
@@ -791,12 +960,13 @@ mod tests {
         let author = Author { name: "octo".into(), email: "42+octo@users.noreply.github.com".into() };
         let env = git_env(Some("2"), Path::new("/home/u/.local/bin/dray"), Some(&author));
         let get = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
-        assert_eq!(get("GIT_CONFIG_COUNT"), Some("6"));
+        assert_eq!(get("GIT_CONFIG_COUNT"), Some("7"));
         assert_eq!(get("GIT_CONFIG_KEY_2"), Some("credential.https://github.com.helper"));
         assert_eq!(get("GIT_CONFIG_VALUE_2"), Some(""));
         assert_eq!(get("GIT_CONFIG_VALUE_3"), Some("!'/home/u/.local/bin/dray' github credential"));
-        assert_eq!(get("GIT_CONFIG_KEY_5"), Some("user.email"));
-        assert_eq!(git_env(None, Path::new("dray"), None).last().unwrap().1, "2");
+        assert_eq!(get("GIT_CONFIG_KEY_4"), Some("credential.https://github.com.useHttpPath"));
+        assert_eq!(get("GIT_CONFIG_KEY_6"), Some("user.email"));
+        assert_eq!(git_env(None, Path::new("dray"), None).last().unwrap().1, "3");
     }
 
     /// A `dray` standing in for the CLI: prints a token, or answers git's

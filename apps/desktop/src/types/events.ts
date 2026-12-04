@@ -2350,6 +2350,11 @@ boat: BoatStatus | null,
  */
 cloud: boolean, 
 /**
+ * A Dray Cloud machine that is a bot's own (#1820), which Settings lists
+ * as a server.
+ */
+cloudBot: boolean, 
+/**
  * The server this machine is reached through (#1660), which lists it:
  * no row in Settings, since it is that server's to add and remove.
  */

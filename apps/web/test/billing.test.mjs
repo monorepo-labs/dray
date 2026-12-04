@@ -248,8 +248,8 @@ describe("billing webhooks", { skip: !DB && "set TEST_DATABASE_URL to a scratch 
     // Fifteen hours at $10 an hour in the period ending at the renewal: $150 used of $120 included.
     // A run names its machine (`machine_run.machineId` = `cloud_machine.id`).
     await db.query(
-      `insert into cloud_machine (id, "organizationId", slug, size, state, "createdAt", "updatedAt")
-       values ($1, $2, 'acme/app', 'standard', 'deleted', now(), now())`,
+      `insert into cloud_machine (id, "organizationId", kind, slug, size, state, "createdAt", "updatedAt")
+       values ($1, $2, 'task', 'acme/app', '4cpu-8gb', 'deleted', now(), now())`,
       [`machine-${tag}`, PERIOD_ORG],
     );
     await db.query(

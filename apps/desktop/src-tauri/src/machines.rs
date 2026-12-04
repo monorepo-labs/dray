@@ -62,6 +62,10 @@ pub struct Saved {
     /// control plane, never added by hand, and drawn as no row of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<String>,
+    /// A Dray Cloud machine that is a bot's own, not one task's (#1820): it
+    /// gets a row in Settings like any server, and only ever pauses.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cloud_bot: bool,
     /// The `os` its last welcome said, so Settings draws the right machine
     /// while it is off or unreachable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -649,6 +653,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
                 ignored: None,
                 boat: None,
                 cloud: None,
+                cloud_bot: false,
                 os: None,
                 unknown: Default::default(),
             };
@@ -676,6 +681,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
                 ignored: None,
                 boat: None,
                 cloud: None,
+                cloud_bot: false,
                 os: None,
                 unknown: Default::default(),
             };
@@ -835,6 +841,7 @@ mod tests {
             ignored: None,
             boat: None,
             cloud: None,
+            cloud_bot: false,
             os: None,
             unknown: Default::default(),
         };
@@ -874,6 +881,7 @@ mod tests {
             ignored: None,
             boat: None,
             cloud: None,
+            cloud_bot: false,
             os: None,
             unknown: Default::default(),
         };
@@ -923,6 +931,7 @@ mod tests {
             ignored: None,
             boat: None,
             cloud: None,
+            cloud_bot: false,
             os: None,
             unknown: Default::default(),
         };

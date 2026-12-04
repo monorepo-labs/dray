@@ -1,10 +1,12 @@
 import { after } from "next/server";
 import { boatProvider } from "./boat.ts";
-import { answer, archived, bearer, claudeToken, type Cloud, githubToken, heartbeat, machineRoute, PLAN, sweep } from "./cloud.ts";
+import { answer, archived, bearer, botGithubToken, claudeToken, type Cloud, githubToken, heartbeat, machineRoute, PLAN, sweep } from "./cloud.ts";
 import { signedInUser } from "./connection-routes";
 import { instaboxProvider } from "./instabox.ts";
 import type { Provider } from "./provider.ts";
 import { r2FromEnv } from "./r2.ts";
+
+import { wakeDue } from "./machines.ts";
 
 export { deleteMachine, listMachines, resumeMachine, startMachine } from "./machines.ts";
 
@@ -68,6 +70,7 @@ export function userRoute<P>(handler: (req: Request, cloud: Cloud, userId: strin
 
 export const heartbeatRoute = machineRoute(cloudFromEnv, heartbeat);
 export const archivedRoute = machineRoute(cloudFromEnv, archived);
+export const botGithubTokenRoute = machineRoute(cloudFromEnv, botGithubToken);
 
 export async function githubTokenRoute(req: Request) {
   const cloud = cloudFromEnv();
@@ -83,6 +86,20 @@ export async function sweepRoute(req: Request) {
   if (bearer(req) !== secret) return error(401, "unauthorized");
   return answer(cloud.provider.name, async () => {
     await sweep(cloud);
+    return new Response(null, { status: 204 });
+  });
+}
+
+/// Vercel's minute cron, with its `CRON_SECRET`: wakes paused bots for their
+/// routines. Apart from the sweep, since it reads one table and the sweep
+/// lists every provider machine.
+export async function wakeRoute(req: Request) {
+  const cloud = cloudFromEnv();
+  const secret = process.env.CRON_SECRET;
+  if (!cloud || !secret) return new Response(null, { status: 404 });
+  if (bearer(req) !== secret) return error(401, "unauthorized");
+  return answer(cloud.provider.name, async () => {
+    await wakeDue(cloud, new URL(req.url).origin);
     return new Response(null, { status: 204 });
   });
 }

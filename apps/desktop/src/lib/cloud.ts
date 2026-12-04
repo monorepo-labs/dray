@@ -105,6 +105,9 @@ export function setCloudAllowed(
 /// `lib/plans.ts` mints them.
 export type CloudSize = string;
 export const DEFAULT_SIZE: CloudSize = "4cpu-8gb";
+
+/// New bot's Cloud pick: no server yet, since the bot's machine is made on Create.
+export const CLOUD_BOT = "cloud:";
 const SIZE_ID = /^\d+cpu-\d+gb$/;
 
 /// The size the last new task was given on Cloud, which the next one starts on.

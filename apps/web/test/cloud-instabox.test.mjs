@@ -106,6 +106,7 @@ describe("instabox", () => {
   });
 
   test("a refused call is a ProviderError carrying Instabox's code", async () => {
+    h.setState(made.id, "running");
     const m = await h.provider.get(made.id);
     await assert.rejects(h.provider.snapshot(m, "sn_taken"), { status: 400, code: "bad_request" });
     h.box.dropNext();
@@ -135,6 +136,41 @@ describe("instabox", () => {
     assert.equal(box.state, "running");
     assert.equal(box.files.size, FILES.length, "files written once it runs at its size");
   });
+
+  test("a disk asked for at create is set before the first start, with the size", async () => {
+    const m = await h.provider.create(FILES, undefined, { diskGiB: 10 });
+    assert.equal(callsTo("POST", "/v1/machines").at(-1).body.desiredState, "stopped");
+    await h.settle();
+    assert.deepEqual(callsTo("PATCH", `/v1/machines/${m.id}`)[0].body, { persistentDiskGiB: 10 });
+    assert.equal(h.box.machines.get(m.id).diskGiB, 10);
+    assert.equal(h.box.machines.get(m.id).state, "running");
+  });
+
+  test("a disk grows in place, and a snapshot is looked at and deleted by name", async () => {
+    const m = await h.provider.create(FILES);
+    await h.settle();
+    await h.provider.resizeDisk(await h.provider.get(m.id), 15);
+    assert.equal(h.box.machines.get(m.id).diskGiB, 15);
+    assert.equal(await h.provider.snapshotState("dray-task-x"), null);
+    h.setState(m.id, "off");
+    await h.provider.snapshot(await h.provider.get(m.id), "dray-task-x");
+    assert.equal(await h.provider.snapshotState("dray-task-x"), "ready");
+    await h.provider.deleteSnapshot("dray-task-x");
+    assert.equal(await h.provider.snapshotState("dray-task-x"), null);
+    assert.ok(callsTo("DELETE", [...h.box.calls].map((c) => c.path).find((p) => p.startsWith("/v1/snapshots/"))).length);
+  });
+
+  test("a suspended machine is woken first, and saved once it runs", async () => {
+    const m = made;
+    h.setState(m.id, "suspended");
+    assert.equal((await h.provider.snapshot(await h.provider.get(m.id), "dray-task-y")).state, "saving");
+    assert.equal(h.box.machines.get(m.id).state, "resuming");
+    assert.equal(await h.provider.snapshotState("dray-task-y"), null, "nothing saved yet");
+    assert.equal((await h.provider.snapshot(await h.provider.get(m.id), "dray-task-y")).state, "saving", "still waking");
+    h.setState(m.id, "running");
+    await h.provider.snapshot(await h.provider.get(m.id), "dray-task-y");
+    assert.equal(await h.provider.snapshotState("dray-task-y"), "saving", "saved live");
+  });
 });
 
 describe("instabox on a free plan", () => {
@@ -152,5 +188,14 @@ describe("instabox on a free plan", () => {
     assert.equal(h.box.machines.size, 1);
     await h.settle();
     assert.equal(h.box.machines.get(m.id).files.size, 2);
+  });
+
+  test("a disk the free plan won't size is left as it came, and the machine still starts", async () => {
+    const m = await h.provider.create(FILES, undefined, { diskGiB: 10 });
+    await h.settle();
+    const box = h.box.machines.get(m.id);
+    assert.equal(box.state, "running");
+    assert.equal(box.files.size, FILES.length);
+    assert.notEqual(box.diskGiB, 10);
   });
 });

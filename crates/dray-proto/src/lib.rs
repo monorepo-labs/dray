@@ -65,8 +65,9 @@ pub mod login;
 /// `more` on a secret request: an older app ignores it and posts a card for
 /// the first name alone, which answers like success. v36 added `size` on a
 /// create: an older app ignores it and starts the default size, which answers
-/// like success.
-pub const PROTOCOL_VERSION: u32 = 36;
+/// like success. v37 added `github_repo_token`, a bot's Cloud machine's token
+/// for one repo, which an older server reads as a broken CLI.
+pub const PROTOCOL_VERSION: u32 = 37;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -177,6 +178,7 @@ impl Request {
             | Request::SelectTranscription(_) => 31,
             Request::AddLibraryItem(_) | Request::ListLibrary(_) | Request::RemoveLibraryItem(_) => 32,
             Request::GithubToken => 34,
+            Request::GithubRepoToken(_) => 37,
         }
     }
 }
@@ -256,6 +258,17 @@ pub enum Request {
     /// `dray github token`: a Dray Cloud machine's token for its one repo,
     /// held in the server's memory alone (#1792). This machine only.
     GithubToken,
+    /// `dray github token --repo`: a bot's Cloud machine's token for one repo
+    /// of its org's, asked per repo (#1820). A task's machine answers its own
+    /// repo's whatever is named. This machine only.
+    GithubRepoToken(GithubRepoToken),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubRepoToken {
+    /// `owner/name`.
+    pub repo: String,
 }
 
 /// A catalog model by id, like `parakeet-unified-en-0.6b`.
@@ -1851,6 +1864,8 @@ mod tests {
             assert_eq!(Envelope::new(request.clone()).v, 32, "{request:?}");
         }
         let sized = Request::CreateSession(CreateSession { size: Some("8cpu-16gb".into()), ..Default::default() });
+        let repo_token = Request::GithubRepoToken(GithubRepoToken { repo: "acme/app".into() });
+        assert_eq!(Envelope::new(repo_token.clone()).v, 37);
         assert_eq!(Envelope::new(sized.clone()).v, 36);
         let newest = old
             .iter()
@@ -1870,7 +1885,7 @@ mod tests {
             .chain([&cancel])
             .chain(&transcription)
             .chain(&library)
-            .chain([&tailnet, &github, &several, &sized])
+            .chain([&tailnet, &github, &several, &sized, &repo_token])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

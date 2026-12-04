@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import { fakeBoat } from "./fake-boat.mjs";
@@ -308,6 +308,27 @@ describe("with the GitHub App", { skip: !DB && "set TEST_DATABASE_URL to a scrat
     assert.match(started.json.message, /^Link GitHub/);
     await linkGitHub();
     assert.equal((await token(grant)).status, 200);
+  });
+
+  test("a bot's machine asks a token per repo, for its org's GitHub accounts alone", async () => {
+    const started = await call(app.base, "POST", "/api/app/cloud/machines", { body: { kind: "bot", task: "Ops" } });
+    assert.equal(started.status, 200, JSON.stringify(started.json));
+    const botId = started.json.machine.id;
+    const { rows } = await db.query(`select "providerId" from cloud_machine where id = $1`, [botId]);
+    const sandbox = rows[0].providerId;
+    assert.equal(cloudJson(boat.sandboxes.get(sandbox)).github?.grant, undefined, "no grant at create");
+    const ask = (id, box, repo) =>
+      call(app.base, "POST", "/api/cloud/github/repo-token", { key: createHmac("sha256", SECRET).update(`machine:${id}`).digest("hex"), body: { sandbox: box, repo } });
+
+    const minted = await ask(botId, sandbox, "acme/app");
+    assert.equal(minted.status, 200, JSON.stringify(minted.json));
+    assert.equal(minted.json.repo, "acme/app");
+    assert.deepEqual([...gh.tokens.get(minted.json.token).ids], [APP]);
+    const elsewhere = await ask(botId, sandbox, "stranger/app");
+    assert.equal(elsewhere.status, 409);
+    assert.match(elsewhere.json.message, /isn't one of this organization's GitHub accounts/);
+    assert.equal((await ask(botId, sandbox, "acme/readonly")).status, 409, "push access still checked");
+    assert.equal((await ask(rowId, machine.id, "acme/app")).json?.error, "not_a_bot");
   });
 
   test("a stopped or deleted machine's grant is dead", async () => {

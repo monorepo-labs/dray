@@ -96,7 +96,12 @@ pub fn run(command: BotCommand) -> Result<(), String> {
             let request = Request::CreateBot(CreateBot { name: args.name, shape: args.shape, hue });
             let bot = answered(send(request)?)?;
             println!("{}", bot.id);
-            let machine = MACHINE.get().map(|m| format!("--machine {m} ")).unwrap_or_default();
+            // A bot made on Cloud lives on a machine of its own, named for it.
+            let machine = match MACHINE.get().map(String::as_str) {
+                Some("cloud") => format!("--machine \"{} on Cloud\" ", bot.name),
+                Some(m) => format!("--machine {m} "),
+                None => String::new(),
+            };
             eprintln!(
                 "Made \"{}\". Its chat starts with the first message: `dray {machine}bot send \"{}\" \"<message>\"`.",
                 bot.name, bot.name

@@ -143,6 +143,13 @@ export async function fakeInstabox({
       return ok(res, 200, { orgs: [{ id: "org_fake", name: "fake", tier: "pro", kind: "workspace", allowedSpecs }] });
     }
 
+    const sd = path.match(/^\/v1\/snapshots\/(sn_[a-z2-7]+)$/);
+    if (sd && req.method === "DELETE") {
+      if (req.headers["x-confirm-delete"] !== sd[1]) return fail(res, 409, "delete_confirmation_required");
+      if (!snapshots.delete(sd[1])) return fail(res, 404, "not_found");
+      return ok(res, 200, { deleted: true });
+    }
+
     if (path === "/v1/snapshots" && req.method === "GET") {
       return ok(res, 200, { snapshots: [...snapshots.values()] });
     }
@@ -189,6 +196,10 @@ export async function fakeInstabox({
       const bad = unknown(body, PATCH_KEYS);
       if (bad) return fail(res, 400, "unknown_field", bad);
       if (body.metadata) m.metadata = { ...body.metadata };
+      if (body.persistentDiskGiB !== undefined) {
+        if (freePlan) return fail(res, 403, "spec_not_allowed", "a free machine's disk is fixed");
+        m.diskGiB = body.persistentDiskGiB;
+      }
       if (body.vcpus !== undefined || body.memMiB !== undefined) {
         if (m.state !== "stopped") return fail(res, 409, "machine_not_stopped");
         m.spec = { vcpus: body.vcpus, memMiB: body.memMiB };
@@ -276,6 +287,7 @@ export async function fakeInstabox({
       const bad = unknown(body, SNAPSHOT_KEYS);
       if (bad) return fail(res, 400, "unknown_field", bad);
       if (!SNAPSHOT_NAME.test(body?.name ?? "")) return fail(res, 400, "bad_request", "invalid name");
+      if (m.state === "suspended") return fail(res, 409, "operation_conflict", "machine is suspended; resume it, then save the snapshot");
       const s = {
         id: mint("sn_", 26), name: body.name, orgId: "org_fake", sourceMachineId: m.id, sourceSnapshotSeq: 1,
         template: { id: "agent-browser" }, rootSizeBytes: 0, createdAt: now(),
@@ -312,7 +324,8 @@ export async function fakeInstabox({
   return fake;
 }
 
-const STATES = { starting: "starting", running: "running", stopped: "suspended" };
+// `stopped` is a pause, as the plane says it; `off` is Instabox's own stopped.
+const STATES = { starting: "starting", running: "running", stopped: "suspended", suspended: "suspended", off: "stopped" };
 
 /// The contract's harness: Instabox's provider behind this fake, the saved
 /// image already there, background work run on `settle`.

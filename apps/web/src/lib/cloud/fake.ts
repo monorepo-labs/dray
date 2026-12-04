@@ -5,7 +5,7 @@ import { ProviderError } from "./provider.ts";
 /// until a test moves them with `set`; `tick` runs a fake clock that meters
 /// every running machine. Every call lands in `calls`.
 
-type Held = Machine & { spec?: Spec; files: File[]; image: string; seconds: number; awake: number; forkOf?: string; tag?: string };
+type Held = Machine & { spec?: Spec; diskGiB?: number; files: File[]; image: string; seconds: number; awake: number; forkOf?: string; tag?: string };
 export type Call = { op: string; id?: string; arg?: unknown };
 
 export function fakeProvider(plan: Plan) {
@@ -57,6 +57,7 @@ export function fakeProvider(plan: Plan) {
       enter("create", undefined, files);
       const m = add(options.image ?? plan.image, files);
       m.spec = options.spec;
+      m.diskGiB = options.diskGiB ?? 20;
       m.tag = tag;
       return view(m);
     },
@@ -93,6 +94,20 @@ export function fakeProvider(plan: Plan) {
       enter("snapshot", m.id, name);
       images.add(name);
       return { name, state: "ready" };
+    },
+
+    async snapshotState(name) {
+      enter("snapshotState", undefined, name);
+      return images.has(name) ? "ready" : null;
+    },
+
+    async deleteSnapshot(name) {
+      enter("deleteSnapshot", undefined, name);
+      images.delete(name);
+    },
+
+    async resizeDisk(m, gib) {
+      enter("resizeDisk", m.id, gib)!.diskGiB = gib;
     },
 
     async fork(m) {
