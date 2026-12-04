@@ -34,8 +34,8 @@ const paid = (id: PlanId, name: string, price: number, cloud: number, tasksAwake
   unlimitedMembers: true,
 });
 
-/// Per org, no seats. Free has no Cloud but the trial; Starter takes sizes up
-/// to 8 vCPU · 16 GB, Pro every one.
+/// Per org, no seats. Free runs Cloud on credit alone, the trial's or bought;
+/// Starter takes sizes up to 8 vCPU · 16 GB, Pro every one.
 export const PLANS: Plan[] = [
   { id: "free", name: "Free", price: 0, cloud: 0, tasksAwake: 0, maxVcpu: 0, maxMemoryGb: 0, unlimitedMembers: false },
   paid("starter", "Starter", 20, 20, 25, 8, 16),

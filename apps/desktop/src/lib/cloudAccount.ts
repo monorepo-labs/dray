@@ -144,10 +144,14 @@ export function orgForRepo(orgs: CloudOrg[], slug: string, chosen?: string | nul
   return picked ? { kind: "org", org: picked } : { kind: "ask", orgs: matches };
 }
 
-/// Cloud can run there: one org, and that org on a plan that is not
-/// canceled. A repo in two orgs waits on the reader's pick.
-export const cloudOpen = (pick: OrgPick): boolean =>
-  pick.kind === "org" && !!pick.org.plan && pick.org.plan.status !== "canceled";
+/// Cloud can run there: one org, on a paid plan that is not canceled or
+/// holding credit, as the site's own start check reads it. Free runs on
+/// credit alone. A repo in two orgs waits on the reader's pick.
+export const cloudOpen = (pick: OrgPick): boolean => {
+  if (pick.kind !== "org") return false;
+  const { plan, creditsCents } = pick.org;
+  return (!!plan && plan.status !== "canceled" && plan.priceCents > 0) || creditsCents > 0;
+};
 
 const CHOSEN = "dray.cloudOrg.";
 

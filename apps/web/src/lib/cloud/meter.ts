@@ -133,8 +133,9 @@ async function leftIn(q: PoolClient, orgId: string, plan: PlanRow | null, now = 
 }
 
 /// Max concurrent cloud tasks: the paid plan's own (`tasksAwake`), or
-/// `TRIAL_TASKS` on the trial, plus one per $2 of credit bought in the last
-/// 30 days. The trial's credit is not bought.
+/// `TRIAL_TASKS` on Free with the trial, plus one per $2 of credit bought in
+/// the last 30 days. The trial's credit is not bought, so Free on bought
+/// credit alone gets the $2 rule and nothing under it.
 async function capIn(q: PoolClient, orgId: string, plan: PlanRow | null, now = Date.now()) {
   const since = new Date(now - 30 * DAY);
   const bought = num(
@@ -145,7 +146,9 @@ async function capIn(q: PoolClient, orgId: string, plan: PlanRow | null, now = D
       )
     ).rows[0].c,
   );
-  const base = paidPlan(plan) ? planOfRow(plan)!.tasksAwake : TRIAL_TASKS;
+  const trial = async () =>
+    !!(await q.query(`select 1 from cloud_credit where "organizationId" = $1 and reason = 'trial'`, [orgId])).rowCount;
+  const base = paidPlan(plan) ? planOfRow(plan)!.tasksAwake : (await trial()) ? TRIAL_TASKS : 0;
   return base + Math.floor(bought / 200);
 }
 
@@ -153,7 +156,7 @@ export type RunStart = { machineId: string; userId: string; size: Size; task: st
 
 /// Opens a run for a machine about to wake, once the org's plan, spend and
 /// cap allow it, and answers the run's id. Refused with a sentence for the
-/// reader: no paid plan and no trial, a size past the plan, nothing left to
+/// reader: no paid plan and no credit, a size past the plan, nothing left to
 /// spend, or its max concurrent cloud tasks reached.
 export async function admit(orgId: string, run: RunStart): Promise<string> {
   return locked(orgId, async (q) => {
@@ -162,9 +165,8 @@ export async function admit(orgId: string, run: RunStart): Promise<string> {
     const plan = await planOf(q, orgId);
     const paid = paidPlan(plan);
     const left = await leftIn(q, orgId, plan);
-    // Free has no Cloud but the trial, which its credit row marks.
-    const trial = !paid && !!(await q.query(`select 1 from cloud_credit where "organizationId" = $1 and reason = 'trial'`, [orgId])).rowCount;
-    if (!paid && !trial) throw new ProviderError(402, "no_plan", "This organization has no Cloud plan.");
+    // With no paid plan, credit is what opens Cloud: the trial's or bought.
+    if (!paid && left <= 0) throw new ProviderError(402, "no_plan", "This organization has no Cloud plan or credit.");
     if (!sizesFor(plan).find((s) => s.id === run.size)?.allowed) {
       const which = paid ? planOfRow(plan)!.name : "Cloud on credit";
       throw new ProviderError(403, "size_not_in_plan", `${which} doesn't include ${machine(run.size).name} machines.`);

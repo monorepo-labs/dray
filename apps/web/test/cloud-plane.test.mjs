@@ -127,7 +127,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.deepEqual((await plane.listMachines(cloud, OTHER_USER)).machines, []);
   });
 
-  test("a repo no org of the user holds, a Free org off the trial, and a size past the plan are refused, leaving no row", async () => {
+  test("a repo no org of the user holds, a Free org with no credit, and a size past the plan are refused, leaving no row", async () => {
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: "stranger/app" }), { code: "no_org" });
     await assert.rejects(plane.startMachine(cloud, OTHER_USER, "http://site", { repo: REPO }), { code: "no_org" });
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "16cpu-32gb" }), { code: "size_not_in_plan" });
@@ -140,9 +140,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "no_plan" });
     await setPlan({ plan: "free" });
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "no_plan" });
-    // Credit alone is no Cloud on Free: only the trial is.
-    await setPlan({ plan: "free", credit: 500 });
-    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "no_plan" });
+
     assert.equal((await db.query(`select count(*) from cloud_machine where "organizationId" = $1`, [ORG])).rows[0].count, "0");
     await setPlan({ plan: "free", credit: 500, reason: "trial" });
     await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
@@ -321,7 +319,13 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.ok(await row(machine.id));
   });
 
-  test("max concurrent cloud tasks: 3 on the trial, the plan's own on Starter, and one more per $2 of credit bought", async () => {
+  test("max concurrent cloud tasks: 3 on the trial, the plan's own on Starter, one more per $2 of credit bought, and Free on bought credit alone", async () => {
+    // Free with $5 bought: Cloud opens, and $5 buys two.
+    await setPlan({ plan: "free", credit: 500 });
+    for (let i = 0; i < 2; i++) await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "machine_cap" });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO, size: "8cpu-16gb" }), { code: "size_not_in_plan" });
+
     await setPlan({ plan: "free", credit: 500, reason: "trial" });
     for (let i = 0; i < 3; i++) await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { repo: REPO }), { code: "machine_cap" });
