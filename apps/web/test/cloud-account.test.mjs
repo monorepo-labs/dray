@@ -3,11 +3,12 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
+import { fakeInstabox } from "./fake-instabox.mjs";
 import { nextDev } from "./next-dev.mjs";
 
 /// Settings › Cloud's site half (#1810) under a real `next dev`: the account
-/// read, a project's setup with sealed env, the eye, and recording and
-/// canceling a base build. Needs a scratch Postgres it may migrate and write
+/// read, a project's setup with sealed env, the eye, and building a base on
+/// a fake Instabox: its steps and log, a failure, a snapshot, and Cancel. Needs a scratch Postgres it may migrate and write
 /// to: `TEST_DATABASE_URL=postgres://… pnpm test`.
 
 const DB = process.env.TEST_DATABASE_URL;
@@ -23,7 +24,10 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
   const APP_TOKEN = `dra_${randomBytes(24).toString("base64url")}`;
   const STRANGER_TOKEN = `dra_${randomBytes(24).toString("base64url")}`;
   const PROJECT = `/api/app/cloud/orgs/${ORG}/projects/pennant-hq/pennant`;
-  let app, db;
+  let app, db, box;
+  /// What the fake build machine holds: files the runner wrote, whether the
+  /// script started, and the progress and log a test scripts for it.
+  const machine = { files: {}, launched: 0, progress: "", log: "", removed: 0 };
 
   async function call(method, path, { token = APP_TOKEN, body } = {}) {
     const res = await fetch(app.base + path, {
@@ -87,11 +91,30 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
       `insert into org_github_account (id, "organizationId", "githubAccountId", login, "createdAt") values ($1, $2, 4242, 'pennant-hq', now())`,
       [`${ORG}-gh`, ORG],
     );
-    app = await nextDev("/api/app/cloud", { DATABASE_URL: DB, BETTER_AUTH_SECRET: AUTH_SECRET, DRAY_VAULT_KEY: VAULT_KEY });
+    box = await fakeInstabox({ key: "ibk_test" });
+    box.addSnapshot("dray-cloud");
+    box.onExec = (_m, { argv, stdin }) => {
+      const [cmd, , script, , name] = argv;
+      if (cmd === "rm") return (machine.removed++, {});
+      if (script.includes("cat > /tmp/dray-base/")) return ((machine.files[name] = stdin), {});
+      if (script.startsWith("nohup bash /tmp/dray-base/run.sh")) return (machine.launched++, {});
+      if (script.startsWith("cat /tmp/dray-base/progress")) return { stdout: `${machine.progress}\n--dray-base--\n${machine.log}` };
+      return null;
+    };
+    app = await nextDev("/api/app/cloud", {
+      DATABASE_URL: DB,
+      BETTER_AUTH_SECRET: AUTH_SECRET,
+      DRAY_VAULT_KEY: VAULT_KEY,
+      DRAY_CLOUD_PROVIDER: "instabox",
+      INSTABOX_API_KEY: "ibk_test",
+      INSTABOX_API_URL: box.url,
+      GITHUB_APP_ID: "",
+    });
   });
 
   after(async () => {
     await app?.stop();
+    await box?.close();
     for (const id of [ORG, OTHER]) await db?.query(`delete from organization where id = $1`, [id]);
     for (const id of [USER, STRANGER]) await db?.query(`delete from "user" where id = $1`, [id]);
     await db?.end();
@@ -153,7 +176,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.deepEqual(saved.json.env, ["DATABASE_URL", "POSTHOG_KEY"]);
     assert.ok(!saved.text.includes("secret-db"));
     const { rows } = await db.query(`select env from cloud_project where "organizationId" = $1`, [ORG]);
-    assert.ok(rows[0].env.startsWith("v1.") && !rows[0].env.includes("secret-db"));
+    assert.ok(rows[0].env.startsWith("v2.") && !rows[0].env.includes("secret-db"));
 
     // A null value keeps the saved one; a name left out is dropped.
     await call("PUT", PROJECT, { body: { ...body, env: [{ name: "DATABASE_URL", value: null }, { name: "NEW", value: "n" }] } });
@@ -191,10 +214,11 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.equal(built.status, 200, built.text);
     assert.equal(built.json.status, "building");
     assert.deepEqual(
-      built.json.build.steps.map((s) => [s.name, s.detail, s.state]),
+      built.json.build.steps.map((s) => [s.name, s.detail, s.state === "running" ? "waiting" : s.state]),
       [
         ["Machine", null, "waiting"],
         ["Clone", "pennant-hq/pennant @ main", "waiting"],
+        ["Runtime", "Node 22.19 · pnpm 10.4", "waiting"],
         ["Install", "pnpm install --frozen-lockfile", "waiting"],
         ["Build web", "pnpm --filter web build", "waiting"],
         ["Test", "web", "waiting"],
@@ -203,12 +227,125 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     );
     const again = await call("POST", `${PROJECT}/build`);
     assert.equal(again.json.build.id, built.json.build.id);
+    const { rows: building } = await db.query(
+      `select count(*)::int as n from cloud_base_build b join cloud_project p on p.id = b."projectId" where p."organizationId" = $1 and b.status = 'building'`,
+      [ORG],
+    );
+    assert.equal(building[0].n, 1);
     const list = await call("GET", "/api/app/cloud");
     assert.equal(list.json.orgs[0].projects[0].status, "building");
 
     const canceled = await call("DELETE", `${PROJECT}/build`);
     assert.equal(canceled.json.status, "not_set_up");
     assert.equal(canceled.json.build.status, "canceled");
+    // Cancel deletes the build's machine.
+    const { rows } = await db.query(`select "providerMachineId" from cloud_base_build where id = $1`, [built.json.build.id]);
+    assert.ok(rows[0].providerMachineId);
+    await until(async () => box.machines.get(rows[0].providerMachineId)?.state === "deleted" || null);
+  });
+
+  /// Polls `fn` until it answers something truthy.
+  async function until(fn, ms = 20_000) {
+    const end = Date.now() + ms;
+    for (;;) {
+      const got = await fn();
+      if (got) return got;
+      if (Date.now() > end) throw new Error("timed out waiting");
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
+  const read = async (want) =>
+    until(async () => {
+      const res = await call("GET", PROJECT);
+      return want(res.json) ? res.json : null;
+    });
+  const states = (p) => Object.fromEntries(p.build.steps.map((s) => [s.name, s.state]));
+
+  test("a build runs its script on the machine and fails with the log", async () => {
+    Object.assign(machine, { files: {}, launched: 0, progress: "", log: "" });
+    const built = await call("POST", `${PROJECT}/build`);
+    assert.equal(built.status, 200, built.text);
+    let p = await read((p) => p.build.steps[0].state === "done");
+    assert.equal(machine.launched > 0, true);
+    // The script clones to where a task machine looks, and the env and no
+    // token (no GitHub App here) ride the secrets file it deletes.
+    assert.match(machine.files["run.sh"], /git clone --branch 'main' https:\/\/github.com\/pennant-hq\/pennant.git "\$DEST"/);
+    assert.match(machine.files["run.sh"], /DEST="\$HOME\/dray\/pennant"/);
+    assert.match(machine.files["secrets"], /export DATABASE_URL='postgres:\/\/secret-db'/);
+    assert.ok(!machine.files["secrets"].includes("DRAY_GIT_TOKEN"));
+    assert.ok(!JSON.stringify(p).includes("secret-db"));
+
+    machine.progress = "1 start 1000\n1 done 3500\n2 start 3500";
+    machine.log = "\x1b[36mClone\x1b[0m\nCloning into 'pennant'...\n";
+    p = await read((p) => states(p).Runtime === "running");
+    assert.equal(p.build.steps[1].ms, 2500);
+    assert.deepEqual(p.build.log, ["Clone", "Cloning into 'pennant'..."]);
+
+    machine.progress += "\n2 done 4000\n3 start 4000\n3 fail 9000 1\nend fail";
+    machine.log += "connecting to postgres://secret-db\nERR_PNPM_OUTDATED_LOCKFILE  Cannot install with frozen-lockfile\n";
+    p = await read((p) => p.status === "failed");
+    assert.equal(p.build.status, "failed");
+    assert.equal(states(p).Install, "failed");
+    assert.equal(states(p)["Build web"], "waiting");
+    assert.equal(p.build.log.at(-1), "ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with frozen-lockfile");
+    // An env value a step printed is masked before the log is stored.
+    assert.equal(p.build.log.at(-2), "connecting to ••••");
+    const stored = await db.query(`select log::text as log from cloud_base_build where id = $1`, [p.build.id]);
+    assert.ok(!stored.rows[0].log.includes("secret-db"));
+    const list = await call("GET", "/api/app/cloud");
+    assert.deepEqual(list.json.orgs[0].projects[0].build.step, "Install");
+    const { rows } = await db.query(`select "providerMachineId" from cloud_base_build where id = $1`, [p.build.id]);
+    await until(async () => box.machines.get(rows[0].providerMachineId)?.state === "deleted" || null);
+  });
+
+  test("a sealed build is stopped, saved as the project's base, and goes out of date with its setup", async () => {
+    Object.assign(machine, { files: {}, launched: 0, progress: "", log: "", removed: 0 });
+    await call("POST", `${PROJECT}/build`);
+    await read((p) => p.build.status === "building" && p.build.steps[0].state === "done");
+    machine.progress = ["1", "2", "3", "4", "5"].map((i) => `${i} start 1000\n${i} done 2000`).join("\n") + "\n6 start 2000\nsealed";
+    let p = await read((p) => p.build.log.at(-1) === "Saving the snapshot");
+    assert.equal(states(p).Snapshot, "running");
+    assert.ok(machine.removed > 0);
+    const { rows } = await db.query(`select "providerMachineId" from cloud_base_build where id = $1`, [p.build.id]);
+    const id = rows[0].providerMachineId;
+    // Stopped, not suspended: Instabox saves no suspended disk.
+    await until(async () => box.machines.get(id).state === "stopping" || null);
+    box.machines.get(id).state = "stopped";
+    p = await read((p) => p.status === "ready");
+    assert.equal(p.build.status, "ready");
+    assert.equal(states(p).Snapshot, "done");
+    const saved = (await db.query(`select snapshot, "builtAt" from cloud_project where "organizationId" = $1`, [ORG])).rows[0];
+    assert.match(saved.snapshot, /^base-/);
+    const ran = await db.query(`select snapshot from cloud_base_build where id = $1`, [p.build.id]);
+    assert.equal(ran.rows[0].snapshot, saved.snapshot);
+    assert.ok([...box.snapshots.values()].some((s) => s.name === saved.snapshot && s.status === "ready"));
+    await until(async () => box.machines.get(id).state === "deleted" || null);
+
+    // Saving the same setup again keeps the base; changing it dates it.
+    const setup = await call("GET", PROJECT);
+    const body = { ...setup.json, env: setup.json.env.map((name) => ({ name, value: null })) };
+    assert.equal((await call("PUT", PROJECT, { body })).json.status, "ready");
+    assert.equal((await call("PUT", PROJECT, { body: { ...body, install: "pnpm install" } })).json.status, "out_of_date");
+
+    // Cancel puts an out-of-date project back as it was.
+    await call("POST", `${PROJECT}/build`);
+    assert.equal((await call("DELETE", `${PROJECT}/build`)).json.status, "out_of_date");
+  });
+
+  test("Cloud's Claude token is saved sealed, never answered back, and signed out", async () => {
+    const token = `sk-ant-oat01-${randomBytes(30).toString("base64url")}`;
+    const saved = await call("PUT", "/api/app/cloud/accounts/claude", { body: { token } });
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal(saved.json.hint, token.slice(-4));
+    assert.ok(!saved.text.includes(token));
+    const { rows } = await db.query(`select secret from agent_login where "userId" = $1`, [USER]);
+    assert.ok(rows[0].secret.startsWith("v2.") && !rows[0].secret.includes(token.slice(13)));
+    const list = await call("GET", "/api/app/cloud");
+    assert.equal(list.json.accounts.claude.hint, token.slice(-4));
+    assert.ok(!list.text.includes(token));
+    assert.equal((await call("PUT", "/api/app/cloud/accounts/claude", { body: { token: "sk-live-nope" } })).status, 400);
+    assert.equal((await call("DELETE", "/api/app/cloud/accounts/claude")).status, 200);
+    assert.equal((await call("GET", "/api/app/cloud")).json.accounts.claude, null);
   });
 
   test("a server's check-in keeps its OS and task count, and ignores junk", async () => {

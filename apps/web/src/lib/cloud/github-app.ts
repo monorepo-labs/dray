@@ -34,14 +34,20 @@ export const appConfigured = () => Boolean(process.env.GITHUB_APP_ID && process.
 
 const b64url = (s: string | Buffer) => Buffer.from(s).toString("base64url");
 
+/// The PEM as written, or rebuilt where an env store flattened its newlines
+/// to `\n` or to spaces, either of which OpenSSL refuses to decode.
+export function readPem(text: string): string {
+  const m = text.replace(/\\n/g, "\n").match(/(-----BEGIN [A-Z ]+-----)([\s\S]*?)(-----END [A-Z ]+-----)/);
+  return m ? [m[1], ...m[2].split(/\s+/).filter(Boolean), m[3], ""].join("\n") : text;
+}
+
 /// The app's own JWT: ten minutes at most by GitHub's rule, backdated a minute
 /// for clock drift as GitHub's docs advise.
 function appJwt(): string {
   const now = Math.floor(Date.now() / 1000);
   const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const body = b64url(JSON.stringify({ iat: now - 60, exp: now + 540, iss: process.env.GITHUB_APP_ID }));
-  // Env stores often flatten the PEM's newlines to `\n`.
-  const pem = (process.env.GITHUB_APP_PRIVATE_KEY ?? "").replace(/\\n/g, "\n");
+  const pem = readPem(process.env.GITHUB_APP_PRIVATE_KEY ?? "");
   const sig = createSign("RSA-SHA256").update(`${head}.${body}`).sign(pem);
   return `${head}.${body}.${b64url(sig)}`;
 }

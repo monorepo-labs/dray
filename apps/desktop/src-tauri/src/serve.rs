@@ -2442,6 +2442,11 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Settings › Cloud: the site's Dray Cloud API, and a project's setup read off its files.
         cloud_api(method: String, path: String, body: Option<serde_json::Value>) => crate::dray_account::cloud_api(method, path, body).await;
         detect_cloud_setup(path: String) => crate::cloud_setup::detect_cloud_setup(path).await;
+        // Settings › Cloud's Claude row: `claude setup-token` run here, its token sent to the site.
+        cloud_claude_login_start() => crate::cloud_login::start().await;
+        cloud_claude_login_finish(code: String) => crate::cloud_login::finish(code).await;
+        cloud_claude_login_cancel() => ok(crate::cloud_login::cancel().await);
+        cloud_claude_sign_out() => crate::cloud_login::sign_out().await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
         save_doc(path: String, text: String, expect: Option<String>) => crate::docs::save_doc(path, text, expect).await;
         watch_docs(scope: String, paths: Vec<String>) => {

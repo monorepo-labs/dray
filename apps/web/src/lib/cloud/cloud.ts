@@ -122,6 +122,20 @@ export async function githubToken({ provider, grantKey }: Cloud, req: Request) {
   return Response.json(await mint(grant, alive));
 }
 
+/// The Claude login of the user a machine's grant names, for that machine's
+/// agents to hold in memory. Same checks as a GitHub token: only a machine up
+/// under the grant's tag. 404 where the user has signed Cloud into no Claude.
+export async function claudeToken({ provider, grantKey }: Cloud, req: Request) {
+  const grant = readGrant(bearer(req), grantKey);
+  if (!grant) return error(401, "unauthorized");
+  const m = await provider.tagged(grant.n);
+  if (m?.state !== "starting" && m?.state !== "running") return error(401, "unauthorized");
+  // Loaded here, so the plane's tests run without Postgres.
+  const { claudeTokenFor } = await import("./agent-login.ts");
+  const token = await claudeTokenFor(grant.u);
+  return token ? Response.json({ token }) : error(404, "not_signed_in", "Sign Cloud in to Claude in Settings › Cloud.");
+}
+
 export async function resumeMachine({ provider }: Cloud, id: string) {
   const m = await provider.get(id);
   if (!m) return error(404, "not_found");

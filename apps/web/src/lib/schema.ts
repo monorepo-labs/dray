@@ -159,6 +159,29 @@ export const drayTables = {
       },
       indexes: [{ fields: ["userId", "provider"], unique: true }],
     },
+    // An agent login a user's Cloud machines work as (#1810): for Claude, the
+    // long-lived token `claude setup-token` prints. `secret` is sealed by
+    // `cloud/vault.ts`, bound to the user and agent, and leaves the server
+    // only for one of that user's machines, which holds it in memory.
+    agentLogin: {
+      modelName: "agent_login",
+      fields: {
+        userId: {
+          type: "string",
+          required: true,
+          references: { model: "user", field: "id", onDelete: "cascade" },
+        },
+        // `claude` for now.
+        agent: { type: "string", required: true },
+        secret: { type: "string", required: true },
+        // The token's last four characters, so the reader can tell logins apart.
+        hint: { type: "string", required: false },
+        expiresAt: { type: "date", required: false },
+        createdAt: { type: "date", required: true, defaultValue: () => new Date() },
+        updatedAt: { type: "date", required: true, defaultValue: () => new Date() },
+      },
+      indexes: [{ fields: ["userId", "agent"], unique: true }],
+    },
     // Dray Cloud (#1810). An org's plan, Free included. A row says nothing about
     // Cloud on its own: Cloud is open on a paid plan or a credit balance.
     // Written by hand until payments land.
@@ -367,11 +390,14 @@ export const drayTables = {
         status: { type: "string", required: true },
         // [{ name, detail, state, ms }]
         steps: { type: "json", required: true },
-        // The newest lines of output.
+        // The newest lines of output, env values masked.
         log: { type: "json", required: true },
-        // The provider's id for the build's machine; `machine_run.machineId`
-        // names a Dray machine instead.
+        // The provider's id for the machine the build ran on, never a
+        // cloud_machine id: a build machine is no task's.
         providerMachineId: { type: "string", required: false },
+        // The provider's image this build saved, so an old base can be found
+        // and cleaned up once a newer one replaces it on the project.
+        snapshot: { type: "string", required: false },
         startedBy: {
           type: "string",
           required: false,

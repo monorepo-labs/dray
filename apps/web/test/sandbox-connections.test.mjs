@@ -58,7 +58,7 @@ describe("sandbox connections", { skip: !DB && "set TEST_DATABASE_URL to a scrat
         `insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values ($1, 'Test', $2, true, now(), now())`,
         [id, `${id}@example.com`],
       );
-      await db.query(`insert into app_session (id, "userId", "tokenHash", name, "createdAt") values ($1, $2, $3, 'test', now())`, [
+      await db.query(`insert into app_session (id, "userId", "tokenHash", name, app, "createdAt") values ($1, $2, $3, 'test', 'desktop', now())`, [
         `${id}-app`,
         id,
         createHash("sha256").update(token).digest("hex"),
@@ -120,7 +120,7 @@ describe("sandbox connections", { skip: !DB && "set TEST_DATABASE_URL to a scrat
     assert.ok(!put.text.includes(BOAT_KEY));
 
     const saved = await row();
-    assert.ok(saved.secret.startsWith("v1."));
+    assert.ok(saved.secret.startsWith("v2."));
     assert.ok(!saved.secret.includes(BOAT_KEY));
 
     const list = await call("GET", "/api/sandbox-connections");

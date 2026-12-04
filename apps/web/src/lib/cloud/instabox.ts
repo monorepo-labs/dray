@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type File, type Machine, type Plan, type Provider, ProviderError, type State } from "./provider.ts";
+import { type ExecResult, type File, type Machine, type Plan, type Provider, ProviderError, type State } from "./provider.ts";
 
 /// Dray Cloud on Instabox: one sandbox per machine, each carrying the metadata
 /// `dray=cloud` and listed by it, so nothing here keeps state. Calls checked
@@ -115,14 +115,25 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
     return op;
   }
 
+  /// `noHistory` keeps the command, and so any value in its stdin, out of
+  /// the sandbox's exec history.
+  async function exec(id: string, argv: string[], opts: { stdin?: string; timeoutSeconds?: number } = {}): Promise<ExecResult> {
+    const res = await api<{ exitCode: number; stdout?: string; stderr?: string }>(
+      "POST",
+      `/v1/machines/${id}/exec`,
+      { argv, ...(opts.stdin !== undefined && { stdin: opts.stdin }), ...(opts.timeoutSeconds && { timeoutSeconds: opts.timeoutSeconds }), noHistory: true },
+    );
+    return { exitCode: res.exitCode, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+  }
+
   /// Writes one file under the home of the sandbox's user, whole or not at all:
   /// the image starts dray-serve as soon as both files exist.
   async function write(id: string, f: File) {
-    const res = await api<{ exitCode: number; stderr: string }>("POST", `/v1/machines/${id}/exec`, {
-      argv: ["sh", "-c", 'p="$HOME/$1"; mkdir -p "$(dirname "$p")" && umask 077 && cat > "$p.tmp" && mv "$p.tmp" "$p"', "sh", f.path],
-      stdin: f.content,
-      noHistory: true,
-    });
+    const res = await exec(
+      id,
+      ["sh", "-c", 'p="$HOME/$1"; mkdir -p "$(dirname "$p")" && umask 077 && cat > "$p.tmp" && mv "$p.tmp" "$p"', "sh", f.path],
+      { stdin: f.content },
+    );
     if (res.exitCode !== 0) throw new Error(`writing ${f.path}: ${res.stderr.trim()}`);
   }
 
@@ -257,5 +268,21 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
         running: m.state === "running",
       };
     },
+
+    async savedSnapshot(name) {
+      const { snapshots } = await api<{ snapshots: { name: string; status: string; error?: string | null }[] }>("GET", "/v1/snapshots");
+      const s = snapshots.filter((s) => s.name === name).at(-1);
+      if (!s) return null;
+      const state = s.status === "ready" ? "ready" : s.status === "failed" ? "failed" : "saving";
+      return s.error ? { name, state, error: s.error } : { name, state };
+    },
+
+    async stop(m) {
+      if (m.state === "stopped" || m.state === "stopping") return m;
+      await api("POST", `/v1/machines/${m.id}/stop`, {});
+      return { ...m, state: "stopping" };
+    },
+
+    exec: (m, argv, opts) => exec(m.id, argv, opts),
   };
 }
