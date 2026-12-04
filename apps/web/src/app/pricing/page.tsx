@@ -9,12 +9,15 @@ import { PlanIcon } from "@/components/site/PlanIcon";
 import { BODY_LARGE, CARD_TITLE, LABEL, LINK, PAGE, PRIMARY, SECONDARY, SMALL, SURFACE, TITLE } from "@/components/site/ui";
 import { allows, CONTACT, dollars, FEATURED, MACHINES, PAID_PLANS, type Plan, PLANS, planItems } from "@/lib/plans";
 
+import { Compare } from "./Compare";
+
 export const metadata: Metadata = {
   title: "Pricing - Dray",
   description: "Dray is free on your own machines. Dray Cloud plans add machine time for your tasks.",
 };
 
-/// The plans side by side, then what each machine costs an hour.
+/// The plans side by side, every plan compared row by row, then what each
+/// machine costs an hour.
 export default function PricingPage() {
   return (
     <div data-home className={PAGE}>
@@ -38,6 +41,11 @@ export default function PricingPage() {
           </section>
 
           <section className="flex flex-col gap-12 pt-30 lg:gap-20 lg:pt-40">
+            <h2 className={`lg:pl-[102px] ${TITLE}`}>Compare every plan.</h2>
+            <Compare />
+          </section>
+
+          <section id="rates" className="flex scroll-mt-10 flex-col gap-12 pt-30 lg:gap-20 lg:pt-40">
             <h2 className={`lg:pl-[102px] ${TITLE}`}>Same rates on every plan.</h2>
             <Rates />
           </section>
