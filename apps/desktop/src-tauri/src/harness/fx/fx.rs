@@ -465,6 +465,7 @@ pub async fn init(
         // whole of DRA-221's second half.
         effort: applied,
         permission_mode,
+        launch_stance: permission_mode,
         fast,
         seq,
         status,
