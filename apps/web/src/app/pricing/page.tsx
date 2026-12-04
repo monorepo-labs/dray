@@ -27,7 +27,7 @@ export default function PricingPage() {
           <SiteNav bare current="pricing" />
 
           <section className="relative flex flex-col gap-12 pt-20 lg:gap-20 lg:pt-30">
-            <h1 className={`lg:pl-[102px] ${TITLE}`}>Pay for machine time.</h1>
+            <h1 className={`lg:pl-[102px] ${TITLE}`}>Ship 10x more by running agents in the cloud</h1>
             <div className="flex flex-col gap-6">
               <div className="grid gap-0.5 sm:grid-cols-3">
                 {PLANS.map((plan) => (
