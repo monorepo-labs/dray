@@ -131,7 +131,8 @@ export default function ServersSettings() {
   const all = useServers();
   const local = useLocalServer();
   // A relayed machine is its own server's to add and remove.
-  const servers = all.filter((s) => !s.cloud && !s.via);
+  // A task's Cloud machine is no row of its own; a bot's is a server it lives on.
+  const servers = all.filter((s) => (!s.cloud || s.cloudBot) && !s.via);
   const links = useServerOrgs([
     { id: LOCAL, connected: local?.status === "connected" },
     ...servers.map((s) => ({ id: s.id, connected: s.status === "connected" })),

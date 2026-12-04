@@ -1,6 +1,6 @@
 import { after } from "next/server";
 import { boatProvider } from "./boat.ts";
-import { answer, archived, bearer, type Cloud, githubToken, heartbeat, machineRoute, PLAN, sweep } from "./cloud.ts";
+import { answer, archived, bearer, botGithubToken, type Cloud, githubToken, heartbeat, machineRoute, PLAN, sweep } from "./cloud.ts";
 import { signedInUser } from "./connection-routes";
 import { instaboxProvider } from "./instabox.ts";
 import type { Provider } from "./provider.ts";
@@ -60,6 +60,7 @@ export function userRoute<P>(handler: (req: Request, cloud: Cloud, userId: strin
 
 export const heartbeatRoute = machineRoute(cloudFromEnv, heartbeat);
 export const archivedRoute = machineRoute(cloudFromEnv, archived);
+export const botGithubTokenRoute = machineRoute(cloudFromEnv, botGithubToken);
 
 export async function githubTokenRoute(req: Request) {
   const cloud = cloudFromEnv();

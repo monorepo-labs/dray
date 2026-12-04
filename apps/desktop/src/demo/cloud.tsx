@@ -210,6 +210,7 @@ ports.forEach((port, i) => {
       restarting: false,
       boat: { phase: "running", stopsAt: null, warning: false, note: null },
       cloud: true,
+      cloudBot: false,
       via: null,
       kind: "cloud",
     },

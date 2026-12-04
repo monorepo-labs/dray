@@ -28,8 +28,8 @@ export type Plan = {
 export type Spec = { vcpus: number; memMiB: number };
 
 /// What one create may set apart from the plan: the image a project's base was
-/// saved as, and a size.
-export type CreateOptions = { image?: string; spec?: Spec };
+/// saved as, a size, and the `/data` disk in GiB, where the provider sizes it.
+export type CreateOptions = { image?: string; spec?: Spec; diskGiB?: number };
 
 export type Snapshot = { name: string; state: "saving" | "ready" | "failed"; error?: string };
 
@@ -80,4 +80,10 @@ export interface Provider {
   /// The sizes this account may create, or null where the provider names none
   /// and takes any.
   sizes?(): Promise<Spec[] | null>;
+  /// Where the newest snapshot saved under `name` stands, null where none is.
+  snapshotState?(name: string): Promise<Snapshot["state"] | null>;
+  /// Deletes every snapshot saved under `name`. None there answers the same.
+  deleteSnapshot?(name: string): Promise<void>;
+  /// Grows the machine's `/data` disk to `gib`, while it runs where it can.
+  resizeDisk?(m: Machine, gib: number): Promise<void>;
 }

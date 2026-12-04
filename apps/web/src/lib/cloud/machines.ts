@@ -1,5 +1,17 @@
 import { pool } from "../db.ts";
-import { type Cloud, deleteAfter, grantKey, machineSecret, PLAN, ROW, type Row, serveToken, sweep } from "./cloud.ts";
+import {
+  BOT_DISK_GB,
+  type Cloud,
+  deleteAfter,
+  grantKey,
+  machineSecret,
+  PLAN,
+  ROW,
+  type Row,
+  serveToken,
+  snapshotOf,
+  sweep,
+} from "./cloud.ts";
 import { appConfigured } from "./github-app.ts";
 import { bind, isSlug } from "./github.ts";
 import { admit, cancelRun, closeRun, isSize, type Size, specOf } from "./meter.ts";
@@ -8,15 +20,16 @@ import { type File, ProviderError } from "./provider.ts";
 import { archiveKey, presign, remove } from "./r2.ts";
 
 /// Dray Cloud as a signed-in user drives it: their machines, a new one for a
-/// task, waking one, deleting a settled task's. Every call acts for one user
-/// and the org their repo belongs to.
+/// task or a bot, waking one, deleting a settled task's. Every call acts for
+/// one user and the org their repo belongs to, or a bot's org.
 
 const refused = (status: number, code: string, message: string) => new ProviderError(status, code, message);
 const gone = () => refused(404, "not_found", "Dray Cloud no longer has that machine.");
 
 /// How the app reads a machine. Anything not awake reads as stopped, whether
 /// paused or archived: the app wakes both the same way and draws neither.
-export type MachineView = { id: string; state: string; url: string | null; token: string };
+/// `name` is a bot machine's bot, which the app names its server after.
+export type MachineView = { id: string; kind: Row["kind"]; name: string | null; state: string; url: string | null; token: string };
 
 /// A sweep per user at most this often, riding the app's 30s listing; the
 /// cron sweeps everyone.
@@ -28,13 +41,19 @@ export async function listMachines(cloud: Cloud, userId: string): Promise<{ mach
     swept.set(userId, Date.now());
     await sweep(cloud, userId).catch((e) => console.error(`cloud sweep for ${userId}:`, e));
   }
-  const { rows } = await pool.query<Row>(`select ${ROW} from cloud_machine where "userId" = $1 and state <> 'deleted' order by "createdAt"`, [userId]);
+  const { rows } = await pool.query<Row & { name: string | null }>(
+    `select ${ROW.split(", ").map((c) => `c.${c}`).join(", ")},
+            (select r.task from machine_run r where r."machineId" = c.id order by r."startedAt" limit 1) as name
+       from cloud_machine c where c."userId" = $1 and c.state <> 'deleted' order by c."createdAt"`,
+    [userId],
+  );
   const listed = rows.some((r) => r.providerId) ? new Map((await cloud.provider.list()).map((m) => [m.id, m])) : new Map();
   return {
     machines: rows.map((r) => {
       const m = r.providerId ? listed.get(r.providerId) : undefined;
       const state = r.state === "awake" ? (m?.state ?? "starting") : "stopped";
-      return { id: r.id, state, url: m?.url ?? null, token: serveToken(cloud, r.id) };
+      const name = r.kind === "bot" ? r.name : null;
+      return { id: r.id, kind: r.kind, name, state, url: m?.url ?? null, token: serveToken(cloud, r.id) };
     }),
   };
 }
@@ -58,6 +77,37 @@ async function orgFor(userId: string, slug: string, org: unknown): Promise<strin
   throw refused(409, "choose_org", `${slug} belongs to more than one of your organizations. Pick one in Settings › Cloud.`);
 }
 
+/// The org a bot's machine bills: `org` where it is one of the user's orgs
+/// that can run Cloud (a paid plan or credit), else their only such org.
+async function orgForBot(userId: string, org: unknown): Promise<string> {
+  const { rows } = await pool.query<{ id: string }>(
+    `select o.id from member m join organization o on o.id = m."organizationId"
+      where m."userId" = $1 and (
+        exists (select 1 from cloud_plan p where p."organizationId" = o.id and p.status <> 'canceled' and p."priceCents" > 0)
+        or (select coalesce(sum(c."amountCents"), 0) from cloud_credit c where c."organizationId" = o.id) > 0)
+      order by m."createdAt"`,
+    [userId],
+  );
+  const ids = rows.map((r) => r.id);
+  if (typeof org === "string" && ids.includes(org)) return org;
+  if (ids.length === 1) return ids[0];
+  if (!ids.length) throw refused(402, "no_plan", "None of your organizations has a Cloud plan or credit.");
+  throw refused(409, "choose_org", "You're in more than one organization with Cloud. Pick one for this bot.");
+}
+
+/// Whom a bot machine's commits name: the user, by GitHub's noreply address,
+/// where they have GitHub linked. Its tokens are asked per repo, so none is
+/// bound at create.
+async function botAuthor(userId: string) {
+  const { rows } = await pool.query<{ accountId: string; githubLogin: string | null }>(
+    `select a."accountId", u."githubLogin" from "account" a join "user" u on u.id = a."userId"
+      where a."userId" = $1 and a."providerId" = 'github' order by a."createdAt" limit 1`,
+    [userId],
+  );
+  const r = rows[0];
+  return r?.githubLogin ? { name: r.githubLogin, email: `${r.accountId}+${r.githubLogin}@users.noreply.github.com` } : null;
+}
+
 /// The project's built base, where its org has one.
 async function baseImage(orgId: string, slug: string): Promise<string | undefined> {
   const { rows } = await pool.query<{ snapshot: string | null }>(
@@ -73,8 +123,16 @@ const callback = (origin: string) => `${(process.env.DRAY_CLOUD_PUBLIC_URL || or
 
 /// The files a new provider machine starts with, in the order written: the
 /// restore first, since dray-serve starts once the other two exist.
-async function filesFor(cloud: Cloud, row: { id: string; slug: string }, actor: string, origin: string, restore: string[]) {
-  const github = appConfigured() ? await bind(actor, row.slug, grantKey(cloud)) : undefined;
+async function filesFor(
+  cloud: Cloud,
+  row: { id: string; slug: string; kind: Row["kind"] },
+  actor: string,
+  origin: string,
+  restore: string[],
+) {
+  const task = row.kind === "task";
+  const github = task && appConfigured() ? await bind(actor, row.slug, grantKey(cloud)) : undefined;
+  const author = !task && appConfigured() ? await botAuthor(actor) : null;
   const files: File[] = [];
   if (restore.length && cloud.r2) {
     const r2 = cloud.r2;
@@ -88,7 +146,10 @@ async function filesFor(cloud: Cloud, row: { id: string; slug: string }, actor: 
       content: JSON.stringify({
         url: callback(origin),
         secret: machineSecret(cloud, row.id),
+        kind: row.kind,
         ...(github && { github: { grant: github.grant, author: github.author } }),
+        // A bot's machine asks a token per repo, so carries no grant.
+        ...(author && { github: { author } }),
       }),
     },
   );
@@ -112,30 +173,35 @@ function sizeRefused(size: Size) {
   };
 }
 
-/// A new machine for one task: `{repo, org?, size?, task?}`. Billed to the
-/// repo's org from the moment it is asked for, and refused where that org has
-/// nothing left or as many machines awake as it may. The row comes first and
+/// A new machine: `{repo, org?, size?, task?}` for one task, billed to the
+/// repo's org, or `{kind: "bot", org?, size?, task?}` for a bot, `task` its
+/// name, on a 10 GB disk that grows to 20. Refused where the org has nothing
+/// left or its max concurrent cloud tasks reached. The row comes first and
 /// goes last: it is the only record of a provider machine.
 export async function startMachine(cloud: Cloud, userId: string, origin: string, body: unknown) {
   const b = (body ?? {}) as Record<string, unknown>;
-  if (!isSlug(b.repo)) throw refused(400, "invalid_repo", "That isn't a GitHub repo.");
+  const kind: Row["kind"] = b.kind === "bot" ? "bot" : "task";
+  if (kind === "task" && !isSlug(b.repo)) throw refused(400, "invalid_repo", "That isn't a GitHub repo.");
   if (b.size !== undefined && b.size !== null && !isSize(b.size)) throw refused(400, "invalid_size", "That isn't a machine size.");
   const size: Size = isSize(b.size) ? b.size : DEFAULT_MACHINE.id;
   const task = typeof b.task === "string" ? b.task.slice(0, 200) : null;
-  const orgId = await orgFor(userId, b.repo, b.org);
+  const slug = kind === "task" ? (b.repo as string) : "";
+  const orgId = kind === "task" ? await orgFor(userId, slug, b.org) : await orgForBot(userId, b.org);
   await checkOffered(cloud, size);
   const id = crypto.randomUUID();
   await pool.query(
-    `insert into cloud_machine (id, "organizationId", "userId", slug, size, state, "createdAt", "updatedAt")
-     values ($1, $2, $3, $4, $5, 'awake', now(), now())`,
-    [id, orgId, userId, b.repo, size],
+    `insert into cloud_machine (id, "organizationId", "userId", kind, slug, size, state, "createdAt", "updatedAt")
+     values ($1, $2, $3, $4, $5, $6, 'awake', now(), now())`,
+    [id, orgId, userId, kind, slug, size],
   );
   let run: string | null = null;
   let made: Awaited<ReturnType<typeof cloud.provider.create>> | null = null;
   try {
     run = await admit(orgId, { machineId: id, userId, size, task });
-    const { files, tag } = await filesFor(cloud, { id, slug: b.repo }, userId, origin, []);
-    made = await cloud.provider.create(files, tag, { image: await baseImage(orgId, b.repo), spec: specOf(size) }).catch(sizeRefused(size));
+    const { files, tag } = await filesFor(cloud, { id, slug, kind }, userId, origin, []);
+    const image = kind === "task" ? await baseImage(orgId, slug) : undefined;
+    const diskGiB = kind === "bot" ? BOT_DISK_GB[0] : undefined;
+    made = await cloud.provider.create(files, tag, { image, spec: specOf(size), diskGiB }).catch(sizeRefused(size));
     await pool.query(`update cloud_machine set "providerId" = $2, "updatedAt" = now() where id = $1`, [id, made.id]);
     return { machine: { id, state: made.state, url: made.url, token: serveToken(cloud, id) } };
   } catch (e) {
@@ -161,36 +227,46 @@ async function ownRow(userId: string, id: string, deleted = false): Promise<Row 
   return rows[0] ?? null;
 }
 
-/// Wakes a task's machine for its next message: resumes a paused one, or
-/// restores an archived task onto a new machine. A wake is a new run, so it
-/// passes the same checks a start does.
+/// Wakes a machine for its next message: resumes a paused one, or makes an
+/// archived task's again, from its snapshot (or, from before snapshots, its
+/// R2 archive). A wake is a new run, so it passes the same checks a start
+/// does. A snapshot still saving when the machine wakes is dropped: the
+/// machine itself carries on.
 export async function resumeMachine(cloud: Cloud, userId: string, id: string, origin: string) {
   const row = await ownRow(userId, id);
   if (!row) throw gone();
   const view = (m: { state: string; url: string | null }) => ({ machine: { id, state: m.state, url: m.url, token: serveToken(cloud, id) } });
   let m = row.providerId ? await cloud.provider.get(row.providerId) : null;
   if (row.state === "awake" && m && (m.state === "running" || m.state === "starting")) return view(m);
-  if (!m && !row.archived?.length) {
+  const kept = snapshotOf(row.archived);
+  const legacy = Array.isArray(row.archived) ? row.archived : [];
+  if (!m && !kept?.ready && !legacy.length) {
     await pool.query(`update cloud_machine set state = 'deleted', "providerId" = null, "updatedAt" = now() where id = $1`, [id]);
     await closeRun(id, true);
     throw gone();
   }
   const run = await admit(row.organizationId, { machineId: id, userId: row.userId ?? userId, size: isSize(row.size) ? row.size : DEFAULT_MACHINE.id, task: null });
   try {
+    let keep = row.archived;
     if (m) {
       if (m.state !== "running" && m.state !== "starting") m = await cloud.provider.resume(m);
+      if (kept && cloud.provider.deleteSnapshot) {
+        await cloud.provider.deleteSnapshot(kept.snapshot).catch((e) => console.error(`cloud ${id}: snapshot not dropped:`, e));
+        keep = null;
+      }
     } else {
-      const { files, tag } = await filesFor(cloud, row, row.userId ?? userId, origin, row.archived ?? []);
+      // From its snapshot, the disk is the task's as it was; the snapshot goes
+      // once the new machine beats. Else its R2 archive is restored onto the
+      // image, as before snapshots.
+      const { files, tag } = await filesFor(cloud, row, row.userId ?? userId, origin, kept ? [] : legacy);
       const size = isSize(row.size) ? row.size : DEFAULT_MACHINE.id;
-      m = await cloud.provider
-        .create(files, tag, { image: await baseImage(row.organizationId, row.slug), spec: specOf(size) })
-        .catch(sizeRefused(size));
+      const image = kept ? kept.snapshot : await baseImage(row.organizationId, row.slug);
+      m = await cloud.provider.create(files, tag, { image, spec: specOf(size) }).catch(sizeRefused(size));
     }
-    // The archive stays in R2 until the next pause writes over it.
-    await pool.query(`update cloud_machine set state = 'awake', "providerId" = $2, "idleSince" = null, "updatedAt" = now() where id = $1`, [
-      id,
-      m.id,
-    ]);
+    await pool.query(
+      `update cloud_machine set state = 'awake', "providerId" = $2, archived = $3, "idleSince" = null, "updatedAt" = now() where id = $1`,
+      [id, m.id, keep === null ? null : JSON.stringify(keep)],
+    );
     return view(m);
   } catch (e) {
     await cancelRun(run);
@@ -198,9 +274,9 @@ export async function resumeMachine(cloud: Cloud, userId: string, id: string, or
   }
 }
 
-/// Deletes a settled task's machine and its archives for good. The row stays,
-/// marked deleted, as its runs' record. One already gone answers the same, so
-/// the app can ask again after a failure.
+/// Deletes a settled task's machine, its snapshot and any R2 archive for good.
+/// The row stays, marked deleted, as its runs' record. One already gone
+/// answers the same, so the app can ask again after a failure.
 export async function deleteMachine(cloud: Cloud, userId: string, id: string) {
   const row = await ownRow(userId, id, true);
   if (!row || row.state === "deleted") return {};
@@ -208,7 +284,9 @@ export async function deleteMachine(cloud: Cloud, userId: string, id: string) {
   if (m) await cloud.provider.delete(m);
   await pool.query(`update cloud_machine set state = 'deleted', "providerId" = null, archived = null, "updatedAt" = now() where id = $1`, [id]);
   await closeRun(id);
-  if (cloud.r2) for (const s of row.archived ?? []) await remove(cloud.r2, archiveKey(id, s)).catch(() => {});
+  const kept = snapshotOf(row.archived);
+  if (kept && cloud.provider.deleteSnapshot) await cloud.provider.deleteSnapshot(kept.snapshot).catch(() => {});
+  if (cloud.r2 && Array.isArray(row.archived)) for (const s of row.archived) await remove(cloud.r2, archiveKey(id, s)).catch(() => {});
   return {};
 }
 

@@ -37,6 +37,9 @@ const stateOf = (state: string | undefined): State => STATES[state ?? ""] ?? "st
 /// Gone, or going: a delete is final, so the machine is off the list at once.
 const gone = (s: Sandbox) => s.state === "deleting" || s.state === "deleted";
 
+/// A resize before a first start: a size, a disk, or both.
+type Resize = Partial<Spec> & { persistentDiskGiB?: number };
+
 export type InstaboxConfig = {
   apiKey: string;
   apiUrl?: string;
@@ -151,7 +154,7 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
   /// After the answer has gone: waits for the sandbox, then writes `files`
   /// and publishes the port. Instabox takes no files at create, and a port
   /// published before the sandbox runs has no guest behind it to check.
-  function finish(op: Operation, meta: Record<string, string>, files: File[], resize: Spec | null = null) {
+  function finish(op: Operation, meta: Record<string, string>, files: File[], resize: Resize | null = null) {
     background(async () => {
       try {
         let done = await settled(op);
@@ -160,7 +163,14 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
           return;
         }
         if (resize) {
-          await api("PATCH", `/v1/machines/${op.machineId}`, resize);
+          // A plan that sizes no disk (Free's is fixed) refuses it; the size
+          // alone still lands, and the disk stays as it came.
+          await api("PATCH", `/v1/machines/${op.machineId}`, resize).catch(async (e) => {
+            if (!(e instanceof ProviderError && resize.persistentDiskGiB && (e.status === 403 || e.status === 400))) throw e;
+            console.error(`instabox ${op.machineId}: disk left as it came: ${e.code}`);
+            const { persistentDiskGiB: _, ...spec } = resize;
+            if (spec.vcpus) await api("PATCH", `/v1/machines/${op.machineId}`, spec);
+          });
           done = await settled(await api<Operation>("POST", `/v1/machines/${op.machineId}/start`, {}));
           if (done.state === "failed") {
             console.error(`instabox ${op.machineId}: start after resize: ${done.error?.code} ${done.error?.message}`);
@@ -202,7 +212,11 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
       const meta = tag ? { [CLOUD.key]: CLOUD.value, [TAG]: tag } : { [CLOUD.key]: CLOUD.value };
       const { from, locked } = await source(options.image ?? plan.image);
       const spec = options.spec;
-      const resize = spec && locked && (spec.vcpus !== locked.vcpus || spec.memMiB !== locked.memMiB) ? spec : null;
+      const respec = spec && locked && (spec.vcpus !== locked.vcpus || spec.memMiB !== locked.memMiB) ? spec : null;
+      // Instabox gives a create the disk its size comes with, so another disk
+      // is set the way another size is: stopped, resized, then started.
+      const disk = options.diskGiB ? { persistentDiskGiB: options.diskGiB } : null;
+      const resize: Resize | null = respec || disk ? { ...respec, ...disk } : null;
       const sized = resize ? { desiredState: "stopped" } : spec;
       const body = { ...from, ...sized, metadata: meta, failFast: true };
       let op: Operation;
@@ -216,6 +230,25 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
       }
       finish(op, meta, files, resize);
       return { id: op.machineId, state: "starting", url: null };
+    },
+
+    async snapshotState(name) {
+      type Saved = { id: string; name: string; status: string };
+      const { snapshots } = await api<{ snapshots: Saved[] }>("GET", "/v1/snapshots");
+      const s = snapshots.filter((s) => s.name === name).at(-1);
+      if (!s) return null;
+      return s.status === "ready" ? "ready" : s.status === "failed" ? "failed" : "saving";
+    },
+
+    async deleteSnapshot(name) {
+      const { snapshots } = await api<{ snapshots: { id: string; name: string }[] }>("GET", "/v1/snapshots");
+      for (const s of snapshots.filter((s) => s.name === name)) {
+        await api("DELETE", `/v1/snapshots/${s.id}`, undefined, { "X-Confirm-Delete": s.id });
+      }
+    },
+
+    async resizeDisk(m, gib) {
+      await api("PATCH", `/v1/machines/${m.id}`, { persistentDiskGiB: gib });
     },
 
     /// The workspace's `allowedSpecs`, read at most every ten minutes.

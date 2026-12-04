@@ -117,7 +117,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     // Starter takes up to 8 vCPU · 16 GB, but the provider here makes no 8 vCPU · 16 GB.
     assert.deepEqual(org.sizes.map((z) => [z.id, z.allowed]), [["2cpu-4gb", true], ["4cpu-8gb", true], ["8cpu-16gb", false], ["16cpu-32gb", false]]);
     assert.equal(fileOf(r.providerId, ".dray/serve-token"), machine.token);
-    assert.deepEqual(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")), { url: "http://site/api/cloud", secret: hmac(`machine:${machine.id}`) });
+    assert.deepEqual(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")), { url: "http://site/api/cloud", secret: hmac(`machine:${machine.id}`), kind: "task" });
     const [run] = await runs(machine.id);
     assert.equal(run.perHourCents, 5);
     assert.equal(run.endedAt, null);
@@ -160,7 +160,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     }
   });
 
-  test("busy or briefly idle keeps it awake; ten idle minutes asks for archives, then pauses and ends the run", async () => {
+  test("busy or briefly idle keeps it awake; ten idle minutes pauses it and ends the run", async () => {
     const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
     const p = (await row(machine.id)).providerId;
     fake.set(p, "running");
@@ -169,56 +169,36 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.equal(fake.held(p).awake, 2);
     assert.equal((await beat(p, "wrong", { busy: true })).status, 401);
 
-    const res = await beat(p, machine.id, { busy: false, idle: { idleSeconds: 600 }, sessions: ["s1", "../x"] });
-    assert.equal(res.status, 200);
-    const { archive } = await res.json();
-    assert.deepEqual(Object.keys(archive), ["s1"]);
-    assert.match(archive.s1, new RegExp(`/archives/cloud-archives/${machine.id}/s1\\.tar\\.gz\\?X-Amz-`));
-
-    // A message landed while it archived: it stays awake.
-    assert.equal((await archivedCall(p, machine.id, { archived: ["s1"], failed: [], idle: { idle: false } })).status, 204);
-    assert.equal((await row(machine.id)).state, "awake");
-
-    assert.equal((await archivedCall(p, machine.id, { archived: ["s1"], failed: [], idle: { idle: true } })).status, 204);
+    // No archive is asked for any more: the pause is the whole step.
+    const res = await beat(p, machine.id, { busy: false, idle: { idleSeconds: 600 }, sessions: ["s1"] });
+    assert.equal(res.status, 204);
     const r = await row(machine.id);
     assert.equal(r.state, "paused");
-    assert.deepEqual(r.archived, ["s1"]);
+    assert.equal(r.archived, null);
     assert.equal(fake.held(p).state, "stopping");
     assert.notEqual((await runs(machine.id))[0].endedAt, null);
-    const listed = await plane.listMachines(cloud, USER);
-    assert.equal(listed.machines[0].state, "stopped");
+    assert.equal((await plane.listMachines(cloud, USER)).machines[0].state, "stopped");
   });
 
-  test("a failed archive keeps the machine past a day", async () => {
-    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
-    const p = (await row(machine.id)).providerId;
-    await archivedCall(p, machine.id, { archived: [], failed: [{ session: "s1", error: "mid-turn" }], idle: { idle: true } });
-    await db.query(`update cloud_machine set "idleSince" = now() - interval '2 days' where id = $1`, [machine.id]);
-    fake.set(p, "stopped");
-    await cloudMod.sweep(cloud);
-    assert.equal((await row(machine.id)).state, "paused");
-    assert.ok(fake.held(p));
-  });
-
-  test("a wake resumes a paused machine in a new run; a day idle deletes it, and the next wake restores the archive", async () => {
+  test("a day idle snapshots a task's machine, deletes it once the snapshot is ready, and the next wake makes it from the snapshot", async () => {
     const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
     const first = (await row(machine.id)).providerId;
-    await archivedCall(first, machine.id, { archived: ["s1"], failed: [], idle: { idle: true } });
-    fake.set(first, "stopped");
-
-    const woke = await plane.resumeMachine(cloud, USER, machine.id, "http://site");
-    assert.equal(woke.machine.id, machine.id);
-    assert.equal(fake.held(first).state, "starting");
-    assert.equal((await runs(machine.id)).length, 2);
-
     fake.set(first, "running");
-    await archivedCall(first, machine.id, { archived: ["s1"], failed: [], idle: { idle: true } });
+    await beat(first, machine.id, { busy: false, idle: { idleSeconds: 600 } });
     fake.set(first, "stopped");
     await db.query(`update cloud_machine set "idleSince" = now() - interval '25 hours' where id = $1`, [machine.id]);
+    const name = cloudMod.snapshotName(machine.id);
+
     await cloudMod.sweep(cloud);
     let r = await row(machine.id);
+    assert.deepEqual(r.archived, { snapshot: name }, "saved, and looked at again next sweep");
+    assert.ok(fake.held(first), "kept until the snapshot is ready");
+    assert.ok(fake.calls.some((c) => c.op === "snapshot" && c.arg === name));
+
+    await cloudMod.sweep(cloud);
+    r = await row(machine.id);
     assert.equal(r.state, "archived");
-    assert.equal(r.providerId, null);
+    assert.deepEqual(r.archived, { snapshot: name, ready: true });
     assert.equal(fake.held(first), undefined);
     assert.equal((await plane.listMachines(cloud, USER)).machines[0].state, "stopped");
 
@@ -226,13 +206,82 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     r = await row(machine.id);
     assert.equal(r.state, "awake");
     assert.notEqual(r.providerId, first);
+    assert.equal(fake.held(r.providerId).image, name);
+    assert.deepEqual(fake.held(r.providerId).files.map((f) => f.path), [".dray/serve-token", ".dray/cloud.json"]);
+    assert.equal(fileOf(r.providerId, ".dray/serve-token"), machine.token);
+    assert.ok(fake.images.has(name), "kept until the new machine is up");
+
+    fake.set(r.providerId, "running");
+    await beat(r.providerId, machine.id, { busy: true, idle: { idleSeconds: 0 } });
+    assert.equal(fake.images.has(name), false);
+    assert.equal((await row(machine.id)).archived, null);
+    assert.equal((await runs(machine.id)).length, 2);
+  });
+
+  test("a wake while the snapshot saves keeps the machine and drops the snapshot", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 600 } });
+    fake.set(p, "stopped");
+    await db.query(`update cloud_machine set "idleSince" = now() - interval '25 hours' where id = $1`, [machine.id]);
+    await cloudMod.sweep(cloud);
+    await plane.resumeMachine(cloud, USER, machine.id, "http://site");
+    const r = await row(machine.id);
+    assert.equal(r.providerId, p);
+    assert.equal(r.archived, null);
+    assert.equal(fake.images.has(cloudMod.snapshotName(machine.id)), false);
+  });
+
+  test("a task archived to R2 before snapshots is still restored from it", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    const p = (await row(machine.id)).providerId;
+    await fake.provider.delete({ id: p });
+    await db.query(`update cloud_machine set state = 'archived', "providerId" = null, archived = '["s1"]' where id = $1`, [machine.id]);
+    await meter.closeRun(machine.id);
+    await plane.resumeMachine(cloud, USER, machine.id, "http://site");
+    const r = await row(machine.id);
     const files = fake.held(r.providerId).files.map((f) => f.path);
     assert.deepEqual(files, [".dray/cloud-restore.json", ".dray/serve-token", ".dray/cloud.json"]);
     const restore = JSON.parse(fileOf(r.providerId, ".dray/cloud-restore.json"));
     assert.equal(restore.sessions[0].id, "s1");
     assert.match(restore.sessions[0].url, /cloud-archives\/.+\/s1\.tar\.gz\?X-Amz-/);
-    assert.equal(fileOf(r.providerId, ".dray/serve-token"), machine.token);
-    assert.equal((await runs(machine.id)).length, 3);
+  });
+
+  test("a bot's machine starts on a 10 GB disk, is listed by its bot, and only ever pauses", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Ops" });
+    const r = await row(machine.id);
+    assert.equal(r.kind, "bot");
+    assert.equal(r.slug, "");
+    assert.equal(fake.held(r.providerId).diskGiB, 10);
+    assert.equal(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")).kind, "bot");
+    const listed = (await plane.listMachines(cloud, USER)).machines.find((m) => m.id === machine.id);
+    assert.deepEqual([listed.kind, listed.name], ["bot", "Ops"]);
+
+    fake.set(r.providerId, "running");
+    await beat(r.providerId, machine.id, { busy: false, idle: { idleSeconds: 600 } });
+    assert.equal((await row(machine.id)).state, "paused");
+    fake.set(r.providerId, "stopped");
+    await db.query(`update cloud_machine set "idleSince" = now() - interval '30 days' where id = $1`, [machine.id]);
+    await cloudMod.sweep(cloud);
+    await cloudMod.sweep(cloud);
+    assert.equal((await row(machine.id)).state, "paused");
+    assert.ok(fake.held(r.providerId), "never deleted for idleness");
+    assert.equal(fake.calls.filter((c) => c.op === "snapshot").length, 0);
+  });
+
+  test("a disk past 90% grows: a bot's 10 to 15 to 20 GB, a task's by half up to the cap", async () => {
+    assert.deepEqual([10, 15, 20].map((gb) => cloudMod.grownDisk("bot", gb)), [15, 20, null]);
+    assert.deepEqual([20, 30, 190, 200].map((gb) => cloudMod.grownDisk("task", gb)), [30, 45, 200, null]);
+
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Disk" });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    const GiB = 2 ** 30;
+    await beat(p, machine.id, { busy: true, disk: { usedBytes: 8 * GiB, totalBytes: 10 * GiB } });
+    assert.equal(fake.held(p).diskGiB, 10, "80% is left alone");
+    await beat(p, machine.id, { busy: true, disk: { usedBytes: 9.5 * GiB, totalBytes: 10 * GiB } });
+    assert.equal(fake.held(p).diskGiB, 15);
   });
 
   test("a machine the provider stopped on its own ends its run; one gone ends its task", async () => {

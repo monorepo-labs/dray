@@ -42,6 +42,19 @@ pub struct Machine {
     /// This machine's serve token, its own.
     #[serde(default)]
     pub token: Option<String>,
+    /// `task` or `bot`: a bot's own machine gets a row in Settings and only
+    /// ever pauses. Absent from a control plane before bots.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// A bot machine's bot, which its row is named after.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+impl Machine {
+    pub fn is_bot(&self) -> bool {
+        self.kind.as_deref() == Some("bot")
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -73,10 +86,11 @@ pub async fn list() -> Result<Listing, String> {
     read(call("GET", "machines", None).await?)
 }
 
-/// A new machine for one task in `repo`, `owner/name`, billed to the repo's
-/// org: `org` where the reader picked one of two, else the one that claims it.
-pub async fn start(repo: &str, org: Option<&str>, size: Option<&str>) -> Result<Machine, String> {
-    let body = json!({ "repo": repo, "org": org, "size": size });
+/// A new machine: for one task in `repo`, `owner/name`, billed to the repo's
+/// org (`org` where the reader picked one of two, else the one that claims
+/// it); or, with `kind` `bot`, a bot's own, `task` its name, on `org`.
+pub async fn start(repo: Option<&str>, org: Option<&str>, size: Option<&str>, kind: Option<&str>, task: Option<&str>) -> Result<Machine, String> {
+    let body = json!({ "repo": repo, "org": org, "size": size, "kind": kind, "task": task });
     read::<One>(call("POST", "machines", Some(body)).await?).map(|one| one.machine)
 }
 

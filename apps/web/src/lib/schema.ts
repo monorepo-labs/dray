@@ -278,7 +278,10 @@ export const drayTables = {
           index: true,
           references: { model: "user", field: "id", onDelete: "set null" },
         },
-        // `owner/name`.
+        // `task`, one task's machine, or `bot`, a bot's own, which only ever
+        // pauses and is never snapshotted or deleted for idleness.
+        kind: { type: "string", required: true, defaultValue: "task" },
+        // `owner/name`; empty for a bot's machine, which no one repo owns.
         slug: { type: "string", required: true },
         // A `MACHINES` id in `lib/plans.ts`.
         size: { type: "string", required: true },
@@ -286,8 +289,10 @@ export const drayTables = {
         state: { type: "string", required: true },
         // The provider's machine; null while archived or deleted.
         providerId: { type: "string", required: false, unique: true },
-        // Session ids archived in R2 at `cloud-archives/<id>/<session>.tar.gz`;
-        // null where the last archive failed, which keeps the machine.
+        // What a task keeps once its machine goes after a day idle:
+        // `{snapshot, ready}`, the provider's snapshot of its disk by name; or,
+        // from before snapshots, the session ids archived in R2 at
+        // `cloud-archives/<id>/<session>.tar.gz`. Null keeps the machine.
         archived: { type: "json", required: false },
         // Since when its idle report says idle: starts the pause and delete clocks.
         idleSince: { type: "date", required: false },
