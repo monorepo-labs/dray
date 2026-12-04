@@ -124,9 +124,9 @@ export default function MachineSelector({
                   Cloud
                   {pickedSize && (
                     <>
-                      <Cpu className="ml-1 size-3.5 shrink-0" />
+                      <Cpu className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
                       {pickedSize.vcpu}
-                      <MemoryStick className="ml-1 size-3.5 shrink-0" />
+                      <MemoryStick className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
                       {pickedSize.memoryGb}
                     </>
                   )}
