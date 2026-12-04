@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { pool } from "../db.ts";
-import { appConfigured, installationFor, mintToken, repoInfo } from "./github-app.ts";
+import { pushAccess, RepoRefused } from "./github.ts";
+import { appConfigured, mintToken } from "./github-app.ts";
 import { type Machine, type Provider, ProviderError } from "./provider.ts";
 import { open } from "./vault.ts";
 
@@ -203,7 +204,16 @@ export function readLog(text: string, secrets: string[] = []): string[] {
     .map(mask);
 }
 
-type BuildRow = { id: string; projectId: string; status: string; steps: Step[]; log: string[]; providerMachineId: string | null; startedAt: Date };
+type BuildRow = {
+  id: string;
+  projectId: string;
+  status: string;
+  steps: Step[];
+  log: string[];
+  providerMachineId: string | null;
+  startedAt: Date;
+  startedBy: string | null;
+};
 /// The one connection a build is moved on through, the one holding its lock:
 /// queries through the pool beside it could wait on a pool that lock holders
 /// have drained.
@@ -214,7 +224,7 @@ const envBound = (orgId: string, slug: string) => `cloud-env:${orgId}:${slug}`;
 
 async function load(db: Db, buildId: string) {
   const b = await db.query<BuildRow>(
-    `select id, "projectId", status, steps, log, "providerMachineId", "startedAt" from cloud_base_build where id = $1`,
+    `select id, "projectId", status, steps, log, "providerMachineId", "startedAt", "startedBy" from cloud_base_build where id = $1`,
     [buildId],
   );
   const build = b.rows[0];
@@ -265,16 +275,26 @@ export async function drop(provider: Provider, machineId: string | null) {
 }
 
 /// A read-only token on the repo, or null where the Dray GitHub App isn't set
-/// up here and the repo must be public. Throws, worded for the reader, where
-/// the app is set up and not on this repo. Notes the repo's GitHub id on the
-/// project the first time, which outlives a rename.
-async function cloneToken(db: Db, project: ProjectRow): Promise<string | null> {
+/// up here and the repo must be public. The same rule a task's machine is
+/// held to: the repo's owner is one of the org's GitHub accounts and the
+/// build's starter can push to it, or the app's reach would clone any repo
+/// for anyone. Throws, worded for the reader, otherwise. Notes the repo's
+/// GitHub id on the project the first time, which outlives a rename.
+async function cloneToken(db: Db, project: ProjectRow, startedBy: string | null): Promise<string | null> {
   if (!appConfigured()) return null;
-  const installation = await installationFor(project.slug);
-  if (installation === null) throw new ProviderError(409, "not_installed", `The Dray GitHub App isn't installed on ${project.slug}.`);
-  const minted = await mintToken(installation, { name: project.slug.split("/")[1] }, { contents: "read", metadata: "read" });
-  const repo = await repoInfo(minted.token, project.slug).catch(() => null);
-  if (repo) await db.query(`update cloud_project set "repoId" = $2 where id = $1 and "repoId" is null`, [project.id, repo.id]);
+  const refused = (message: string) => new ProviderError(409, "not_installed", message);
+  const owner = project.slug.split("/")[0];
+  const { rowCount } = await db.query(`select 1 from org_github_account where "organizationId" = $1 and lower(login) = $2`, [
+    project.organizationId,
+    owner.toLowerCase(),
+  ]);
+  if (!rowCount) throw refused(`${owner} isn't one of this organization's GitHub accounts on Dray.`);
+  if (!startedBy) throw refused("The person who started this build has left Dray.");
+  const access = await pushAccess(startedBy, project.slug).catch((e) => {
+    throw e instanceof RepoRefused ? refused(e.message) : e;
+  });
+  const minted = await mintToken(access.installation, { id: access.repo.id }, { contents: "read", metadata: "read" });
+  await db.query(`update cloud_project set "repoId" = $2 where id = $1 and "repoId" is null`, [project.id, access.repo.id]);
   return minted.token;
 }
 
@@ -283,10 +303,10 @@ const openEnv = (project: ProjectRow): Record<string, string> =>
 
 /// Writes the script and its secrets and starts it, detached. Safe to repeat:
 /// the script runs once whatever starts it.
-async function launch(db: Db, provider: Provider, m: Machine, project: ProjectRow) {
+async function launch(db: Db, provider: Provider, m: Machine, project: ProjectRow, startedBy: string | null) {
   const exec = provider.exec!;
   const env = openEnv(project);
-  const token = await cloneToken(db, project);
+  const token = await cloneToken(db, project, startedBy);
   const put = async (name: string, content: string) => {
     const res = await exec(m, ["sh", "-c", `mkdir -p ${DIR} && umask 077 && cat > ${DIR}/$1`, "sh", name], { stdin: content });
     if (res.exitCode !== 0) throw new Error(`writing ${name}: ${res.stderr.trim()}`);
@@ -354,7 +374,7 @@ async function step(db: Db, provider: Provider, buildId: string): Promise<boolea
     if (m.state !== "running") return true;
     const at = Date.now();
     try {
-      await launch(db, provider, m, project);
+      await launch(db, provider, m, project, build.startedBy);
     } catch (e) {
       // Refused by GitHub: the clone is what failed, not the machine.
       const cloning = e instanceof ProviderError && e.code === "not_installed";

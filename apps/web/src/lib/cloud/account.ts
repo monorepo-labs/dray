@@ -41,6 +41,14 @@ async function member(userId: string, orgId: string) {
   if (!rowCount) throw notFound();
 }
 
+/// Throws unless the repo's owner is one of `orgId`'s GitHub accounts: what
+/// makes a repo the org's to set up and build, as it is to run tasks in.
+async function orgRepo(orgId: string, slug: string) {
+  const owner = slug.split("/")[0];
+  const { rowCount } = await pool.query(`select 1 from org_github_account where "organizationId" = $1 and lower(login) = $2`, [orgId, owner]);
+  if (!rowCount) throw refused(403, "not_org_repo", `${owner} isn't one of this organization's GitHub accounts on Dray.`);
+}
+
 function readSlug(slug: string): string {
   if (!isSlug(slug)) throw refused(400, "invalid_repo", "That isn't a GitHub repo.");
   return slug.toLowerCase();
@@ -261,6 +269,7 @@ function readApps(v: unknown): App[] {
 export async function saveProject(userId: string, orgId: string, rawSlug: string, body: unknown) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
+  await orgRepo(orgId, slug);
   const b = (body ?? {}) as Record<string, unknown>;
   const edits = Array.isArray(b.env) ? b.env : [];
   const p = await projectRow(orgId, slug);
@@ -335,6 +344,7 @@ export function plannedSteps(slug: string, p: Pick<ProjectRow, "branch" | "runti
 export async function startBuild(userId: string, orgId: string, rawSlug: string, provider: Provider | null) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
+  await orgRepo(orgId, slug);
   if (!provider) throw refused(503, "no_provider", "Cloud has no machines to build on here.");
   const p = await projectRow(orgId, slug);
   if (!p) throw refused(409, "not_saved", "Save the setup first.");
