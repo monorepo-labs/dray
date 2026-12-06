@@ -54,7 +54,7 @@ use std::sync::Arc;
 use crate::sink::Sink;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
-    process::ChildStdout,
+    process::{Child, ChildStdout},
     sync::Mutex,
 };
 
@@ -110,6 +110,38 @@ pub async fn init(
     // (#1414) carries on this session's log, and a new session's has none.
     let seq_start = next_seq_by_session_id(session_id).await?;
 
+    let spawned = spawn(cwd, model, effort, fast, session_id).await?;
+    let attached = attach(spawned, session_id, session_cwd, seq_start, app);
+    let opening = Opening {
+        session_id,
+        model,
+        effort,
+        permission_mode,
+        fast,
+        session_cwd,
+        is_new_session,
+        fork_from,
+    };
+    open(attached, false, opening).await
+}
+
+/// A running `grok agent` whose read loop has not been told its session yet.
+struct Spawned {
+    child: Child,
+    client: RpcClient,
+    bind: tokio::sync::oneshot::Sender<Bound>,
+}
+
+/// Spawns `grok agent stdio` in `cwd` and starts reading it. Everything on
+/// its command line is a pick, never the session: `dray_session_id` is the
+/// session's id, or a spare's placeholder for one not made yet.
+async fn spawn(
+    cwd: &str,
+    model: Option<&Model>,
+    effort: Option<Effort>,
+    fast: bool,
+    dray_session_id: &str,
+) -> Result<Spawned> {
     let bin = crate::binpath::grok().await;
     let mut command = crate::binpath::command(&bin);
     probe::child_env(&mut command, &bin);
@@ -148,7 +180,7 @@ pub async fn init(
 
     let mut child = command
         .current_dir(cwd)
-        .env("DRAY_SESSION_ID", session_id)
+        .env("DRAY_SESSION_ID", dray_session_id)
         // **Trust is a per-child decision and this is it.** grok gates the
         // repo's own `CLAUDE.md`/`AGENTS.md`, its project hooks, project skills
         // and project MCP servers behind `~/.grok/trusted_folders.toml` — and
@@ -174,36 +206,12 @@ pub async fn init(
     let stderr = child.stderr.take().context("failed to take stderr")?;
 
     let client = RpcClient::new(stdin);
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-    let pending: PendingPermissions = Default::default();
-
-    let reader = ReaderHandles {
-        client: client.clone(),
-        session_id: session_id.to_string(),
-        session_cwd: session_cwd.to_string(),
-        pending: pending.clone(),
-        app: app.clone(),
-    };
-
-    let seq = Arc::new(AtomicU64::new(seq_start));
-    let status: Arc<Mutex<StatusTracker>> = Arc::new(Mutex::new(StatusTracker::default()));
-    let queued: QueuedMessages = Arc::new(Mutex::new(Vec::new()));
-    // The ring's denominator, learned from the session's own reply below and
-    // read by the mapper for every occupancy it publishes. Shared rather than
-    // passed, because an in-place model switch moves it.
-    let window = Arc::new(std::sync::atomic::AtomicU64::new(
-        models::DEFAULT_CONTEXT_WINDOW,
-    ));
+    let (bind, bound) = tokio::sync::oneshot::channel();
 
     tokio::spawn({
-        let status = status.clone();
-        let queued = queued.clone();
-        let seq = seq.clone();
-        let window = window.clone();
+        let client = client.clone();
         async move {
-            if let Err(error) =
-                read_stdout(stdout, reader, ready_rx, status, queued, seq, window).await
-            {
+            if let Err(error) = read_stdout(stdout, client, bound).await {
                 eprintln!("Failed to read grok stdout: {error}");
             }
         }
@@ -215,8 +223,75 @@ pub async fn init(
         }
     });
 
+    Ok(Spawned { child, client, bind })
+}
+
+/// A child bound to its session, with the session's halves of what the read
+/// loop was handed.
+struct Attached {
+    child: Child,
+    client: RpcClient,
+    ready: tokio::sync::oneshot::Sender<GrokSession>,
+    pending: PendingPermissions,
+    seq: Arc<AtomicU64>,
+    status: Arc<Mutex<StatusTracker>>,
+    queued: QueuedMessages,
+    window: Arc<AtomicU64>,
+}
+
+/// Tells `spawned`'s read loop it reads for `session_id`.
+fn attach(spawned: Spawned, session_id: &str, session_cwd: &str, seq_start: u64, app: &Sink) -> Attached {
+    let Spawned { child, client, bind } = spawned;
+    let (ready, ready_rx) = tokio::sync::oneshot::channel();
+    let pending: PendingPermissions = Default::default();
+    let seq = Arc::new(AtomicU64::new(seq_start));
+    let status: Arc<Mutex<StatusTracker>> = Arc::new(Mutex::new(StatusTracker::default()));
+    let queued: QueuedMessages = Arc::new(Mutex::new(Vec::new()));
+    // The ring's denominator, learned from the session's own reply below and
+    // read by the mapper for every occupancy it publishes. Shared rather than
+    // passed, because an in-place model switch moves it.
+    let window = Arc::new(AtomicU64::new(models::DEFAULT_CONTEXT_WINDOW));
+    // Cannot fail: the read loop waits for this even past the child's exit,
+    // and only stops waiting once the sender is dropped.
+    let _ = bind.send(Bound {
+        handles: ReaderHandles {
+            client: client.clone(),
+            session_id: session_id.to_string(),
+            session_cwd: session_cwd.to_string(),
+            pending: pending.clone(),
+            app: app.clone(),
+        },
+        ready: ready_rx,
+        status: status.clone(),
+        queued: queued.clone(),
+        seq: seq.clone(),
+        window: window.clone(),
+    });
+    Attached { child, client, ready, pending, seq, status, queued, window }
+}
+
+/// What a session opens on.
+struct Opening<'a> {
+    session_id: &'a str,
+    model: Option<&'a Model>,
+    effort: Option<Effort>,
+    permission_mode: ApprovalPolicy,
+    fast: bool,
+    session_cwd: &'a str,
+    is_new_session: bool,
+    fork_from: Option<&'a str>,
+}
+
+/// Opens or resumes the session on an attached child. `handshaken` where a
+/// spare already sent `initialize`.
+async fn open(attached: Attached, handshaken: bool, opening: Opening<'_>) -> Result<Session> {
+    let Attached { mut child, client, ready: ready_tx, pending, seq, status, queued, window } = attached;
+    let Opening { session_id, model, effort, permission_mode, fast, session_cwd, is_new_session, fork_from } =
+        opening;
+
     let answer = match open_session(
         &client,
+        handshaken,
         session_id,
         session_cwd,
         permission_mode,
@@ -302,15 +377,16 @@ fn takes_effort(model: Option<&Model>, effort: Option<Effort>) -> bool {
 /// it. The opposite of fx, where the empty list means "this session has none".
 async fn open_session(
     client: &RpcClient,
+    handshaken: bool,
     session_id: &str,
     session_cwd: &str,
     mode: ApprovalPolicy,
     is_new_session: bool,
     fork_from: Option<&str>,
 ) -> Result<Value> {
-    client
-        .request("initialize", probe::handshake_params())
-        .await?;
+    if !handshaken {
+        initialize(client).await?;
+    }
 
     // The CLI's half of a fork, and it falls through into the resume below —
     // a fork's first send is a resume, of a session that did not exist until
@@ -372,6 +448,12 @@ async fn open_session(
     );
 
     Ok(answer)
+}
+
+/// The ACP handshake, which names no session. grok starts the reader's MCP
+/// servers on it.
+async fn initialize(client: &RpcClient) -> Result<Value> {
+    client.request("initialize", probe::handshake_params()).await
 }
 
 /// The directory grok filed `session_id` under, read out of grok's own store.
@@ -761,17 +843,26 @@ struct ReaderHandles {
     app: Sink,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn read_stdout(
-    stdout: ChildStdout,
+/// The read loop's per-session state, handed over once the session is known.
+struct Bound {
     handles: ReaderHandles,
     ready: tokio::sync::oneshot::Receiver<GrokSession>,
     status: Arc<Mutex<StatusTracker>>,
     queued: QueuedMessages,
     seq: Arc<AtomicU64>,
-    window: Arc<std::sync::atomic::AtomicU64>,
+    window: Arc<AtomicU64>,
+}
+
+async fn read_stdout(
+    stdout: ChildStdout,
+    client: RpcClient,
+    bound: tokio::sync::oneshot::Receiver<Bound>,
 ) -> Result<()> {
     let mut lines = BufReader::new(stdout).lines();
+    let bound = crate::harness::acp::await_bind(&mut lines, &client, bound).await;
+    let Some(Bound { handles, ready, status, queued, seq, window }) = bound else {
+        return Ok(());
+    };
     let mut mapper = mapper::Mapper::new(
         handles.session_id.clone(),
         seq.clone(),
