@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 import { hasText } from "@/lib/botTranscript";
 import { channel } from "@/lib/channel";
@@ -16,6 +16,10 @@ export type StreamingBlock = {
     /// repeats as its `callId` and is matched on to retire this preview.
     name: string | null,
     callId: string | null,
+    /// Whether `text` holds more than whitespace, kept up as each delta lands.
+    /// Testing `text` itself flattens the string JSC builds by appending, so a
+    /// whole-text test per delta copied the reply so far 20 times a second.
+    filled: boolean,
 }
 
 /// sessionId → the one in-flight block (the CLI streams start→deltas→stop
@@ -35,6 +39,10 @@ let live: Record<string, StreamingBlock> = {};
 let shown = live;
 let frame = 0;
 const changed = channel<void>();
+/// Sessions with a preview row mounted, by how many. Growth nobody draws asks
+/// for no frame: on WebKit every frame is a whole rendering update whatever it
+/// paints, and a reply streaming in a thread nobody had open cost one a delta.
+const drawn = new Map<string, number>();
 
 function publish() {
   if (frame) cancelAnimationFrame(frame);
@@ -44,8 +52,8 @@ function publish() {
 }
 
 /// A block opened. Replaces whatever the session had, as `block_start` does.
-export function startStreamingBlock(sessionId: string, block: StreamingBlock) {
-  live = { ...live, [sessionId]: block };
+export function startStreamingBlock(sessionId: string, block: Omit<StreamingBlock, "filled">) {
+  live = { ...live, [sessionId]: { ...block, filled: hasText(block.text) } };
   publish();
 }
 
@@ -57,7 +65,16 @@ export function appendStreamingText(sessionId: string, index: number, text: stri
   // Deltas append; the type stays what block_start declared. Stamping "text"
   // here is what used to make streamed thinking render as assistant prose
   // until it committed.
-  live = { ...live, [sessionId]: { ...cur, type: cur.type ?? "text", text: cur.text + text } };
+  live = {
+    ...live,
+    [sessionId]: { ...cur, type: cur.type ?? "text", text: cur.text + text, filled: cur.filled || hasText(text) },
+  };
+  // Undrawn, growth changes nothing on screen once the block holds text: its
+  // kind is the only thing read, and that is settled by then.
+  if (!drawn.has(sessionId) && cur.filled) {
+    if (!frame) shown = live;
+    return;
+  }
   if (!frame) frame = requestAnimationFrame(publish);
 }
 
@@ -77,9 +94,21 @@ export function retireStreamingBlock(sessionId: string) {
 /// The session's preview block, re-rendering at most once a frame while it
 /// grows. For the row that draws it and nothing else.
 export function useStreamingBlock(sessionId: string | null): StreamingBlock | null {
-  return useSyncExternalStore(changed.subscribe, () =>
-    sessionId ? (shown[sessionId] ?? null) : null,
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const off = changed.subscribe(listener);
+      if (!sessionId) return off;
+      drawn.set(sessionId, (drawn.get(sessionId) ?? 0) + 1);
+      return () => {
+        off();
+        const n = drawn.get(sessionId)! - 1;
+        if (n) drawn.set(sessionId, n);
+        else drawn.delete(sessionId);
+      };
+    },
+    [sessionId],
   );
+  return useSyncExternalStore(subscribe, () => (sessionId ? (shown[sessionId] ?? null) : null));
 }
 
 /// Which kind of preview the session is drawing, or null when none is — the
@@ -95,7 +124,7 @@ export function useStreamingKind(
     const block = sessionId ? shown[sessionId] : undefined;
     if (!block) return null;
     if (block.type === "tool_use") return block.name ? "tool" : null;
-    if (!hasText(block.text)) return null;
+    if (!block.filled) return null;
     return block.type === "thinking" ? "thinking" : "text";
   });
 }
