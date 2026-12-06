@@ -1,0 +1,103 @@
+{
+ "ticks": 40,
+ "app_median_mb": 1305.5494232177734,
+ "app_p95_mb": 1314.4244232177734,
+ "agents_median_mb": 0,
+ "agents_p95_mb": 0,
+ "total_median_mb": 1305.5494232177734,
+ "total_p95_mb": 1314.4244232177734,
+ "app_cpu_pct": 19.744812012696347,
+ "agent_count_median": 0,
+ "main_median_mb": 243.6588134765625,
+ "server_median_mb": 31.797584533691406,
+ "island_median_mb": 47.891815185546875,
+ "webkit_median_mb": 796.208869934082,
+ "app_peak_mb": 3327.022361755371,
+ "per_agent_p95_mb": 0,
+ "processes": [
+  [
+   16551,
+   "/Applications/Dray.app/Contents/Helpers/Dray Island.app/Contents/MacOS/Dray Island"
+  ],
+  [
+   49880,
+   "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService"
+  ],
+  [
+   51593,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper"
+  ],
+  [
+   52616,
+   "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService"
+  ],
+  [
+   52618,
+   "/System/Library/Frameworks/QuickLookUI.framework/Versions/A/XPCServices/QuickLookUIService.xpc/Contents/MacOS/QuickLookUIService"
+  ],
+  [
+   52619,
+   "/System/Library/Frameworks/CoreMedia.framework/Versions/A/XPCServices/com.apple.CMExtensionBroker.xpc/Contents/MacOS/com.apple.CMExtensionBroker"
+  ],
+  [
+   52621,
+   "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService"
+  ],
+  [
+   52933,
+   "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService"
+  ],
+  [
+   54960,
+   "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService"
+  ],
+  [
+   68387,
+   "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/ThemeWidgetControlViewService.xpc/Contents/MacOS/ThemeWidgetControlViewService"
+  ],
+  [
+   68390,
+   "/System/Library/PrivateFrameworks/CascadeSets.framework/Versions/A/XPCServices/SetStoreUpdateService.xpc/Contents/MacOS/SetStoreUpdateService"
+  ],
+  [
+   72370,
+   "/usr/bin/ssh"
+  ],
+  [
+   76810,
+   "/Applications/Dray.app/Contents/MacOS/dray"
+  ],
+  [
+   76921,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"
+  ],
+  [
+   76922,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"
+  ],
+  [
+   76923,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking"
+  ],
+  [
+   77019,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/PrivateFrameworks/SafariPlatformSupport.framework/Versions/A/XPCServices/com.apple.SafariPlatformSupport.Helper.xpc/Contents/MacOS/com.apple.SafariPlatformSupport.Helper"
+  ],
+  [
+   77408,
+   "/Applications/Dray.app/Contents/MacOS/dray"
+  ],
+  [
+   98249,
+   "/Applications/Dray.app/Contents/Frameworks/Dray Helper.app/Contents/MacOS/Dray Helper"
+  ],
+  [
+   98250,
+   "/Applications/Dray.app/Contents/Frameworks/Dray Helper.app/Contents/MacOS/Dray Helper"
+  ],
+  [
+   98254,
+   "/Applications/Dray.app/Contents/Frameworks/Dray Helper.app/Contents/MacOS/Dray Helper"
+  ]
+ ]
+}

@@ -1,0 +1,12 @@
+--- bench/replay/session.ts
++++ bench/replay/session.ts
+@@ -145,7 +145,8 @@
+ }
+ 
+ export function findSession(sessions: ReplaySession[], firstUserMessage: string): ReplaySession | null {
+-  const wanted = firstUserMessage.trim();
++  // dray-bench: Dray appends "\n\n[sent from Mac app]" to a prompt typed in the app (session.rs deliver_prompt).
++  const wanted = firstUserMessage.trim().replace(/\s*\[sent from [^\]]*\]$/, "").trim();
+   for (const session of sessions) {
+     if (session.match.trim() === wanted) return session;
+   }
