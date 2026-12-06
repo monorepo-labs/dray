@@ -474,10 +474,13 @@ export const drayTables = {
       },
       indexes: [{ fields: ["organizationId", "startedAt"] }],
     },
-    // Every reveal, save and remove of a project's env vars: who, when, which
-    // project and which names, never a value (Yogesh, review finding 12: any
-    // member may edit, so it is logged). Outlives the project and the user,
-    // whose email at the time is kept beside the id.
+    // Who did what to a project on Cloud, for the org's owners and admins to
+    // read and to trace a breach by (#1856): every env var added, replaced,
+    // removed, marked sensitive or revealed, every change to the setup's
+    // commands, and every build started. Who, when, which project, which
+    // names, and the app and machine it came from; never an env value.
+    // Outlives the project and the user, whose email at the time is kept
+    // beside the id. Named for where it began.
     cloudEnvAudit: {
       modelName: "cloud_env_audit",
       fields: {
@@ -499,9 +502,22 @@ export const drayTables = {
           references: { model: "user", field: "id", onDelete: "set null" },
         },
         actor: { type: "string", required: true },
-        // `reveal`, `set` or `remove`.
+        // `add`, `replace`, `remove`, `sensitive` or `reveal` for env vars
+        // (`set` on a row from before add and replace were told apart),
+        // `setup` for its commands, `build` for a build started.
         action: { type: "string", required: true },
+        // The variables, or the setup fields that changed; none for a build.
         names: { type: "json", required: true },
+        // Where it was done from: the app kind (`desktop`, `ios`, `android`,
+        // `cli`, or `web` for a browser on the site), that app's machine as
+        // its sign-in named it, and the caller's address and rough place.
+        // Null on a row from before they were kept.
+        app: { type: "string", required: false },
+        machine: { type: "string", required: false },
+        ip: { type: "string", required: false },
+        location: { type: "string", required: false },
+        // A setup change's fields, each `[before, after]`; a build's id.
+        detail: { type: "json", required: false },
         createdAt: { type: "date", required: true, defaultValue: () => new Date() },
       },
     },

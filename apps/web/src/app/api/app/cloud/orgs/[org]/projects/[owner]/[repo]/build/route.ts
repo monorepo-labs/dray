@@ -14,9 +14,9 @@ const LOOP_MS = 780_000;
 
 /// Starts a build of the base and follows it from here while the function
 /// lives; answers the project with it.
-export const POST = accountRoute(async (_req, userId, { org, slug }) => {
+export const POST = accountRoute(async (_req, userId, { org, slug, via }) => {
   const provider = buildProvider();
-  const { project, buildId } = await startBuild(userId, org, slug, provider);
+  const { project, buildId } = await startBuild(userId, org, slug, provider, via);
   if (provider && buildId) {
     after(async () => {
       const until = Date.now() + LOOP_MS;

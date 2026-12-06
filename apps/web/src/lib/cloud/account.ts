@@ -200,6 +200,8 @@ export async function cloudAccount(userId: string, origin: string, provider?: Pr
       id: org.id,
       name: org.name,
       slug: org.slug,
+      // Whether the reader runs the org: its log is theirs to read.
+      admin: isAdmin(org.role),
       github: owners.map((o) => o.login),
       plan: plan
         ? {
@@ -297,6 +299,7 @@ export async function revealEnv(
   userId: string,
   orgId: string,
   rawSlug: string,
+  via?: Via,
 ): Promise<{ env: Record<string, string>; sensitive: string[] }> {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
@@ -306,23 +309,104 @@ export async function revealEnv(
   const hidden = new Set(p?.envSensitive ?? []);
   const env = Object.fromEntries(Object.entries(all).filter(([name]) => !hidden.has(name)));
   // Logged before any value leaves: a reveal the log can't hold doesn't happen.
-  if (p && Object.keys(env).length) await audit(pool, { userId, orgId, projectId: p.id, slug, action: "reveal", names: Object.keys(env) });
+  if (p && Object.keys(env).length) await audit(pool, { userId, orgId, projectId: p.id, slug, action: "reveal", names: Object.keys(env), via });
   return { env, sensitive: Object.keys(all).filter((name) => hidden.has(name)) };
 }
 
 type Db = { query: typeof pool.query };
 
-/// One line of `cloud_env_audit`: names only, never a value.
+/// Where a signed-in call came from, for the log: the app and the machine
+/// its sign-in named, or `web` for a browser on the site, and the caller's
+/// address and rough place. Absent only where no request is behind the call.
+export type Via = { app: string; machine: string | null; ip: string | null; location: string | null };
+
+/// What the log holds: an env var added, replaced, removed, marked sensitive
+/// or revealed; the setup's commands changed; a build started.
+type Act = "add" | "replace" | "remove" | "sensitive" | "reveal" | "setup" | "build";
+
+/// One line of `cloud_env_audit` (#1856): who, what, which names and from
+/// where. Never an env value; `detail` is a setup field's before and after,
+/// or a build's id. A build has no names and is logged all the same.
 async function audit(
   db: Db,
-  a: { userId: string; orgId: string; projectId: string | null; slug: string; action: "reveal" | "set" | "remove"; names: string[] },
+  a: { userId: string; orgId: string; projectId: string | null; slug: string; action: Act; names: string[]; via?: Via; detail?: unknown },
 ) {
-  if (!a.names.length) return;
+  if (!a.names.length && a.action !== "build") return;
   await db.query(
-    `insert into cloud_env_audit (id, "organizationId", "projectId", slug, "userId", actor, action, names, "createdAt")
-     select $1, $2, $3, $4, $5, coalesce(u.email, $5), $6, $7, now() from (select 1) one left join "user" u on u.id = $5`,
-    [crypto.randomUUID(), a.orgId, a.projectId, a.slug, a.userId, a.action, JSON.stringify([...a.names].sort())],
+    `insert into cloud_env_audit (id, "organizationId", "projectId", slug, "userId", actor, action, names, app, machine, ip, location, detail, "createdAt")
+     select $1, $2, $3, $4, $5, coalesce(u.email, $5), $6, $7, $8, $9, $10, $11, $12, now() from (select 1) one left join "user" u on u.id = $5`,
+    [
+      crypto.randomUUID(), a.orgId, a.projectId, a.slug, a.userId, a.action, JSON.stringify([...a.names].sort()),
+      a.via?.app ?? null, a.via?.machine ?? null, a.via?.ip ?? null, a.via?.location ?? null,
+      a.detail === undefined ? null : JSON.stringify(a.detail),
+    ],
   );
+}
+
+type Setup = Pick<ProjectRow, "branch" | "runtime" | "install" | "workspace" | "apps">;
+
+/// The setup fields a save changed, each `[before, after]`, named as the log
+/// shows them: `install`, `web build`. A command is what a build runs, so
+/// what it was and became is kept; an app is named for its commands and for
+/// being switched on or off, since off is a build that doesn't run.
+export function setupChanges(was: Setup | null, now: Setup): Record<string, [string | null, string | null]> {
+  const out: Record<string, [string | null, string | null]> = {};
+  const cut = (v: string | null | undefined) => (v ? v.slice(0, 500) : null);
+  const note = (name: string, from: string | null | undefined, to: string | null | undefined) => {
+    if ((from ?? "") !== (to ?? "")) out[name] = [cut(from), cut(to)];
+  };
+  note("branch", was?.branch, now.branch);
+  note("runtime", was?.runtime, now.runtime);
+  note("install", was?.install, now.install);
+  note("workspace", was?.workspace, now.workspace);
+  const before = new Map((was?.apps ?? []).map((a) => [a.path, a]));
+  const after = new Map(now.apps.map((a) => [a.path, a]));
+  for (const path of new Set([...before.keys(), ...after.keys()])) {
+    const [b, a] = [before.get(path), after.get(path)];
+    const label = a?.name || b?.name || path;
+    note(`${label} build`, b?.build, a?.build);
+    note(`${label} test`, b?.test, a?.test);
+    if (a && b && a.enabled !== b.enabled) out[`${label} ${a.enabled ? "on" : "off"}`] = [String(b.enabled), String(a.enabled)];
+  }
+  return out;
+}
+
+const LOG_PAGE = 50;
+
+/// The org's Cloud log, newest first, a page from `from`: for its owners and
+/// admins alone. `next` is where the page after starts, null at the end.
+export async function auditLog(userId: string, orgId: string, from: string) {
+  const role = await pool.query<{ role: string }>(`select role from member where "userId" = $1 and "organizationId" = $2`, [userId, orgId]);
+  if (!role.rows[0]) throw notFound();
+  if (!isAdmin(role.rows[0].role)) throw refused(403, "not_admin", "Only an owner or admin of the organization can read its Cloud log.");
+  const offset = Math.max(0, Math.floor(Number(from)) || 0);
+  const { rows } = await pool.query<{
+    id: string; createdAt: Date; action: string; names: string[]; slug: string; actor: string; name: string | null;
+    app: string | null; machine: string | null; ip: string | null; location: string | null; detail: unknown;
+  }>(
+    `select a.id, a."createdAt", a.action, a.names, a.slug, a.actor, u.name, a.app, a.machine, a.ip, a.location, a.detail
+       from cloud_env_audit a left join "user" u on u.id = a."userId"
+      where a."organizationId" = $1 order by a."createdAt" desc, a.id desc limit $2 offset $3`,
+    [orgId, LOG_PAGE + 1, offset],
+  );
+  return {
+    entries: rows.slice(0, LOG_PAGE).map((r) => ({
+      id: r.id,
+      at: r.createdAt.toISOString(),
+      action: r.action,
+      names: r.names,
+      slug: r.slug,
+      // The name they go by now, else the email they had then.
+      who: r.name ?? r.actor,
+      email: r.actor,
+      app: r.app,
+      machine: r.machine,
+      ip: r.ip,
+      location: r.location,
+      detail: r.detail ?? null,
+    })),
+    next: rows.length > LOG_PAGE ? offset + LOG_PAGE : null,
+  };
 }
 
 /// JSON with every object's keys sorted, since Postgres hands `jsonb` back in
@@ -351,7 +435,7 @@ function readApps(v: unknown): App[] {
 /// dropped. `sensitive` only ever turns on: a variable marked so stays so
 /// until it is removed, whatever a later save says, so no save can bring a
 /// hidden value back into reach of the eye. A build in flight keeps its status.
-export async function saveProject(userId: string, orgId: string, rawSlug: string, body: unknown) {
+export async function saveProject(userId: string, orgId: string, rawSlug: string, body: unknown, via?: Via) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
   await manages(userId, orgId, slug);
@@ -388,9 +472,12 @@ export async function saveProject(userId: string, orgId: string, rawSlug: string
     !p ||
     canonical([p.branch, p.runtime, p.install, p.workspace, p.apps, before]) !==
       canonical([setup.branch, setup.runtime, setup.install, setup.workspace, setup.apps, env]);
-  // A name given a value was set; a saved name left out was removed.
-  const set = edits.filter((e) => typeof e?.value === "string").map((e) => text(e.name, 128));
+  // For the log: what this save did to each variable and to the commands.
+  const added = names.filter((name) => !(name in before));
+  const replaced = names.filter((name) => name in before && before[name] !== env[name]);
   const removed = Object.keys(before).filter((name) => !(name in env));
+  const marked = [...sensitive].filter((name) => !wasSensitive.has(name));
+  const fields = setupChanges(p, setup);
   const client = await pool.connect();
   try {
     await client.query("begin");
@@ -410,8 +497,12 @@ export async function saveProject(userId: string, orgId: string, rawSlug: string
       ],
     );
     const projectId = rows[0].id;
-    await audit(client, { userId, orgId, projectId, slug, action: "set", names: [...new Set(set)] });
-    await audit(client, { userId, orgId, projectId, slug, action: "remove", names: removed });
+    const line = { userId, orgId, projectId, slug, via };
+    await audit(client, { ...line, action: "add", names: added });
+    await audit(client, { ...line, action: "replace", names: replaced });
+    await audit(client, { ...line, action: "remove", names: removed });
+    await audit(client, { ...line, action: "sensitive", names: marked });
+    await audit(client, { ...line, action: "setup", names: Object.keys(fields), detail: fields });
     await client.query("commit");
   } catch (e) {
     await client.query("rollback").catch(() => {});
@@ -431,7 +522,7 @@ export function plannedSteps(slug: string, p: Pick<ProjectRow, "branch" | "runti
 
 /// Records a build of the project's base and marks it building; the answer
 /// names the build, which the caller moves on with `advanceBuild`.
-export async function startBuild(userId: string, orgId: string, rawSlug: string, provider: Provider | null) {
+export async function startBuild(userId: string, orgId: string, rawSlug: string, provider: Provider | null, via?: Via) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
   await manages(userId, orgId, slug);
@@ -465,6 +556,7 @@ export async function startBuild(userId: string, orgId: string, rawSlug: string,
     await cancelRun(run.id);
     return { project: await project(userId, orgId, slug), buildId: null };
   }
+  await audit(pool, { userId, orgId, projectId: p.id, slug, action: "build", names: [], via, detail: { build: buildId } });
   await advanceBuild(provider, buildId);
   return { project: await project(userId, orgId, slug), buildId };
 }

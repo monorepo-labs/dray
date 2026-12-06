@@ -6,7 +6,7 @@ import { CloudSetupNotice } from "@/components/composer/CloudNotice";
 import SettingsPage from "@/components/SettingsPage";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
-import { type CloudBuild, type CloudOrg, type CloudProjectConfig, openCloudProject } from "@/lib/cloudAccount";
+import { type CloudBuild, type CloudLogEntry, type CloudOrg, type CloudProjectConfig, openCloudProject } from "@/lib/cloudAccount";
 import type { Project } from "@/types/events";
 import "../App.css";
 
@@ -78,6 +78,7 @@ const org: CloudOrg = {
   id: "org_pennant",
   name: "Pennant",
   slug: "pennant-hq",
+  admin: true,
   github: ["pennant-hq"],
   plan: {
     name: "Starter",
@@ -100,8 +101,38 @@ const org: CloudOrg = {
 };
 
 /// A second org on Pro, for the org picker beside the title.
+const HOUR = 3_600_000;
+const robin = { who: "Robin Okafor", email: "robin@pennant.example", app: "desktop", machine: "Robin's MacBook Pro", ip: "203.0.113.9", location: "Lagos, NG" };
+const alex = { who: "Alex Rivera", email: "alex@pennant.example", app: "desktop", machine: "alex-studio", ip: "198.51.100.24", location: "Lisbon, PT" };
+const phone = { ...alex, app: "ios", machine: "Alex's iPhone" };
+const site = { who: "Sam Whitfield", email: "sam@pennant.example", app: "web", machine: null, ip: "192.0.2.61", location: "Austin, US" };
+const line = (msAgo: number, who: Omit<CloudLogEntry, "id" | "at" | "action" | "names" | "slug">, action: string, names: string[], slug = "pennant-hq/pennant") => ({
+  ...who,
+  at: iso(msAgo),
+  action,
+  names,
+  slug,
+});
+/// The org's log (#1856): every kind of line, from a desktop, a phone and the site.
+const LOG: CloudLogEntry[] = [
+  line(4 * 60_000, robin, "build", []),
+  line(6 * 60_000, robin, "setup", ["install", "web build"]),
+  line(6 * 60_000, robin, "replace", ["DATABASE_URL"]),
+  line(2 * HOUR, alex, "reveal", ["DATABASE_URL", "POSTHOG_KEY"]),
+  line(5 * HOUR, phone, "build", [], "pennant-hq/pennant-docs"),
+  line(26 * HOUR, site, "sensitive", ["STRIPE_SECRET_KEY"]),
+  line(26 * HOUR, site, "add", ["STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "POSTHOG_KEY", "SENTRY_DSN", "RESEND_KEY"]),
+  line(2 * DAY, alex, "remove", ["LEGACY_API_TOKEN"]),
+  line(3 * DAY, robin, "setup", ["runtime", "api test"], "pennant-hq/pennant-docs"),
+  line(3 * DAY, alex, "build", []),
+  line(4 * DAY, alex, "setup", ["branch", "install", "runtime", "web build", "web test"]),
+  line(4 * DAY, alex, "add", ["DATABASE_URL"]),
+].map((e, i) => ({ ...e, id: `log-${i}` }));
+
 const acme: CloudOrg = {
   ...org,
+  // A plain member here: no Activity section.
+  admin: false,
   id: "org_acme",
   name: "Acme Labs",
   slug: "acme-labs",
@@ -149,6 +180,12 @@ mockIPC(async (cmd, args) => {
   const { method, path } = call.args as { method: string; path: string; body: unknown };
   await wait(150);
   if (path === "") return { orgs: [org, acme], accounts: { github: "alex-rivera", claude, manage: "https://drayhq.com/app/account" } };
+  // The log, paged as the site pages it: by an offset in the path.
+  const logAt = path.match(/^orgs\/[^/]+\/log(?:\/(\d+))?$/);
+  if (logAt) {
+    const from = Number(logAt[1] ?? 0);
+    return { entries: LOG.slice(from, from + 10), next: from + 10 < LOG.length ? from + 10 : null };
+  }
   const slug = path.split("/").slice(3, 5).join("/");
   const config = (configs[slug] ??= {
     slug,
