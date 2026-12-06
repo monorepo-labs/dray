@@ -39,20 +39,22 @@ export default function Orb({
     // ~18% CPU. So it runs a frame at a time: drawn, paused, played again
     // `GAP_MS` later, and not at all while unseen. Its clock caps a gap at
     // 100ms, so the motion keeps its speed.
+    // Made once, not per frame: a draw allocates nothing (see the patch in
+    // pnpm-workspace.yaml), so neither does what schedules the next.
+    const play = () => orb.play();
+    const hold = () => {
+      orb.pause();
+      clearTimeout(timer);
+      if (shown) timer = window.setTimeout(play, GAP_MS);
+    };
     const orb = mountOrb(svg, {
       state,
       variant,
       size,
       speed,
       label,
-      render: painted(canvas, size, () =>
-        // After the frame returns, since it asks for the next one once drawn.
-        queueMicrotask(() => {
-          orb.pause();
-          clearTimeout(timer);
-          if (shown) timer = window.setTimeout(() => orb.play(), GAP_MS);
-        }),
-      ),
+      // After the frame returns, since it asks for the next one once drawn.
+      render: painted(canvas, size, () => queueMicrotask(hold)),
     } as OrbOptions);
     const io = new IntersectionObserver((es) => {
       shown = es[es.length - 1]!.isIntersecting;
@@ -83,6 +85,19 @@ export default function Orb({
 /// ~20fps: at 16px it reads the same as 60.
 const GAP_MS = 45;
 
+let themeEpoch = 0;
+let themeWatch: MutationObserver | null = null;
+
+/// Counts theme changes, which `applyTheme` stamps on the root element, so an
+/// orb knows when its ink may have moved. Returns the current count.
+function watchTheme(): number {
+  if (!themeWatch) {
+    themeWatch = new MutationObserver(() => themeEpoch++);
+    themeWatch.observe(document.documentElement, { attributes: true });
+  }
+  return themeEpoch;
+}
+
 /// The library's dots, painted on a canvas. Its own render sets four attributes
 /// on each of ~64 svg circles a frame, and building those strings was ~50 KB of
 /// garbage a frame: with one task working, WebKit's heap climbed ~60 MB a minute
@@ -94,12 +109,16 @@ const painted = (canvas: HTMLCanvasElement, size: number, drawn: () => void): Or
     canvas.width = canvas.height = Math.round(size * scale);
     const ctx = canvas.getContext("2d")!;
     ctx.scale(scale, scale);
-    // Live: the ink follows a theme or mode change without a remount.
     const ink = getComputedStyle(canvas);
+    let inked = -1;
     let fresh = true;
     const clear = () => {
       ctx.clearRect(0, 0, size, size);
-      ctx.fillStyle = ink.color;
+      // Read again only after a theme change: each read is a new string.
+      if (inked !== themeEpoch) {
+        inked = watchTheme();
+        ctx.fillStyle = ink.color;
+      }
       fresh = false;
     };
     return {

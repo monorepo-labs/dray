@@ -38,4 +38,30 @@ describe("streaming block", () => {
     expect(frames).not.toHaveBeenCalled();
     expect(peekStreamingBlock("s")?.text).toBe("Hi there");
   });
+
+  it("settles finished blocks and keeps the rest as the tail", () => {
+    const reply =
+      "# Plan\n\nFirst a paragraph.\n\n1. one\n2. two\n\n3. three\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nLast words.";
+    open("s");
+    // Three characters a delta, so blocks finish at every kind of boundary.
+    for (let i = 0; i < reply.length; i += 3) {
+      appendStreamingText("s", 0, reply.slice(i, i + 3));
+      const b = peekStreamingBlock("s")!;
+      expect(b.settled.join("") + b.tail).toBe(b.text);
+    }
+    const b = peekStreamingBlock("s")!;
+    expect(b.settled.map((s) => s.trim())).toEqual([
+      "# Plan",
+      "First a paragraph.",
+      "1. one\n2. two\n\n3. three",
+      "```ts\nconst a = 1;\n\nconst b = 2;\n```",
+    ]);
+    expect(b.tail.trim()).toBe("| a | b |\n|---|---|\n| 1 | 2 |\n\nLast words.");
+  });
+
+  it("settles nothing in a thinking block", () => {
+    startStreamingBlock("s", { index: 0, type: "thinking", text: "", name: null, callId: null });
+    appendStreamingText("s", 0, "a\n\nb\n\nc\n\nd");
+    expect(peekStreamingBlock("s")).toMatchObject({ settled: [], tail: "a\n\nb\n\nc\n\nd" });
+  });
 });

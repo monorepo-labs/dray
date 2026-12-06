@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@yogesharc/thinking-orbs@0.1.2': 3454b6a34a29405fd6dc98493a3992635654adb72f58dd071a97ef20b9721aaa
+
 importers:
 
   .: {}
@@ -58,7 +61,7 @@ importers:
         version: 2.7.3
       '@yogesharc/thinking-orbs':
         specifier: ^0.1.2
-        version: 0.1.2(react@19.3.1)
+        version: 0.1.2(patch_hash=3454b6a34a29405fd6dc98493a3992635654adb72f58dd071a97ef20b9721aaa)(react@19.3.1)
       blobatar:
         specifier: ^2.7.0
         version: 2.7.0(react@19.3.1)
@@ -164,7 +167,7 @@ importers:
         version: 3.1.0(ai@7.0.179(zod@4.6.5))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@yogesharc/thinking-orbs':
         specifier: ^0.1.2
-        version: 0.1.2(react@19.3.1)
+        version: 0.1.2(patch_hash=3454b6a34a29405fd6dc98493a3992635654adb72f58dd071a97ef20b9721aaa)(react@19.3.1)
       better-auth:
         specifier: ^1.7.27
         version: 1.7.27(next@16.4.6(@babel/core@7.29.13)(@types/node@22.20.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vitest@5.1.1(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))
@@ -10503,7 +10506,7 @@ snapshots:
 
   '@workflow/serde@4.1.0': {}
 
-  '@yogesharc/thinking-orbs@0.1.2(react@19.3.1)':
+  '@yogesharc/thinking-orbs@0.1.2(patch_hash=3454b6a34a29405fd6dc98493a3992635654adb72f58dd071a97ef20b9721aaa)(react@19.3.1)':
     optionalDependencies:
       react: 19.3.1
 
