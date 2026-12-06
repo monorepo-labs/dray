@@ -732,6 +732,15 @@ async fn read_stdout(
         let event = match session.and_then(|s| prompt_answer(s, &line)) {
             Some(done) => done,
             None => match handles.client.accept(&line).await {
+                // OpenCode 2 taking back a card it raised, on Stop. Left up, its
+                // buttons answer an id nothing waits on, and a held card keeps a
+                // promptless wake-up turn from ever closing.
+                Incoming::Notification { method, params } if method == acp::CANCEL_REQUEST => {
+                    if let Some(payload) = acp::withdraw(&handles.pending, &params) {
+                        let _ = handles.app.emit("agent_event", &mapper.synthesize(payload));
+                    }
+                    continue;
+                }
                 Incoming::Notification { method, params } => match parser::parse_notification(&method, params) {
                     Ok(note) => {
                         // A subagent's child session is dropped on its own id.
@@ -1283,5 +1292,38 @@ mod tests {
         assert!(SYSTEM_PROMPT.contains("You run inside Dray"));
         assert!(SYSTEM_PROMPT.contains("`skill` tool"));
         assert!(SYSTEM_PROMPT.contains("`task` tool"));
+    }
+
+    /// Stop with a card open: OpenCode 2 takes the ask back by its RPC id, and
+    /// the card goes with it, once.
+    #[test]
+    fn a_withdrawn_ask_retires_its_card() {
+        let mut lines = include_str!("fixtures/cancel_request_v2.jsonl")
+            .lines()
+            .filter_map(|l| l.strip_prefix("<< "))
+            .map(|l| serde_json::from_str::<Value>(l).unwrap());
+        let ask = lines.next().unwrap();
+        let cancel = lines.next().unwrap();
+        assert_eq!(cancel["method"], acp::CANCEL_REQUEST);
+
+        let request: parser::PermissionRequest = serde_json::from_value(ask["params"].clone()).unwrap();
+        let rpc_id = ask["id"].as_i64().unwrap();
+        let (held, _) = acp::pending_for("opencode", &request.tool_call.tool_call_id, "execute", &request.options, rpc_id);
+        let pending: PendingPermissions = Default::default();
+        pending.lock().unwrap().insert("card".into(), held);
+
+        // Another id leaves the card where it is.
+        assert!(acp::withdraw(&pending, &json!({"requestId": rpc_id + 1})).is_none());
+
+        match acp::withdraw(&pending, &cancel["params"]) {
+            Some(AgentEventPayload::PermissionDecided { request_id, tool_use_id, automatic, .. }) => {
+                assert_eq!(request_id, "card");
+                assert_eq!(tool_use_id, "call_35c244c2a54145b89a016f92");
+                assert!(automatic);
+            }
+            other => panic!("expected the card retired, got {other:?}"),
+        }
+        assert!(pending.lock().unwrap().is_empty());
+        assert!(acp::withdraw(&pending, &cancel["params"]).is_none());
     }
 }

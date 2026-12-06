@@ -32,5 +32,6 @@ only `build` and `plan`. Paths are rewritten to `/tmp/opencode-probe`.
 | `subagent_v2.jsonl` | **OpenCode 2.4.2**: a `subagent` call that answers at once with "working in the background (sessionID: …)", the child's reply as an `agent_message_chunk` on the parent's id tagged `_meta["opencode/child-session"]`, then two parent messages, each its own `messageId`. |
 | `child_permission_v2.jsonl` | **OpenCode 2.4.2**, `shell` on ask for every agent: a `general` child's `ls -1` asks as `session/request_permission` on the parent's id, `toolCallId` prefixed with the child's session, `_meta["opencode/child-session"]` naming it. The parent's turn ends before the ask. |
 | `question_v2.jsonl` | **OpenCode 2.4.2**, `elicitation.form` advertised: the `question` call, the `elicitation/create` form it raises (`q0`, `q0_custom`), answered `accept` with `{"q0": "Blue"}`, and the call's close naming the answer. |
+| `cancel_request_v2.jsonl` | **OpenCode 2.4.5**, `shell` on ask, a free model: the permission ask, `session/cancel` sent with it unanswered, OpenCode taking the ask back with `$/cancel_request {requestId: 0}`, and the prompt answering `cancelled`. A question form is taken back the same way. |
 
 `src/fixtures/opencode_integrations.json` is OpenCode 2.4.1's `opencode api GET /api/integration` cut to seven providers, credential ids rewritten, for the Accounts tab.

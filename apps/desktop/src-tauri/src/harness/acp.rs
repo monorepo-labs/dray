@@ -6,7 +6,7 @@ use crate::events::{
     AgentEvent, AgentEventPayload, BlockRef, BlockType, DeltaEvent, PermissionBehavior,
     PermissionOption, PermissionOptionKind, ToolType,
 };
-use crate::harness::claude_code::permissions::{PendingRequest, Reply, ResolvedOption};
+use crate::harness::claude_code::permissions::{PendingPermissions, PendingRequest, Reply, ResolvedOption};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -196,6 +196,31 @@ pub fn pending_for(
     };
 
     (pending, offered)
+}
+
+/// ACP's notification for an agent taking back a request it sent. OpenCode 2
+/// sends it for an open permission or question card when the turn is stopped.
+pub const CANCEL_REQUEST: &str = "$/cancel_request";
+
+/// Drops the card a `$/cancel_request` withdraws and answers the event that
+/// retires it, or `None` where nothing waits on that id — already answered, the
+/// race with a button press being real. No reply is written: the agent has
+/// stopped waiting, which is what makes the card's buttons dead.
+pub fn withdraw(pending: &PendingPermissions, params: &Value) -> Option<AgentEventPayload> {
+    let rpc_id = params.get("requestId")?.as_i64()?;
+    let mut guard = pending.lock().expect("pending permissions mutex poisoned");
+    let request_id = guard
+        .iter()
+        .find(|(_, p)| p.reply == Reply::Rpc(rpc_id))
+        .map(|(id, _)| id.clone())?;
+    let withdrawn = guard.remove(&request_id)?;
+    Some(AgentEventPayload::PermissionDecided {
+        request_id,
+        tool_use_id: withdrawn.tool_use_id,
+        behavior: PermissionBehavior::Deny,
+        label: "Withdrawn".to_string(),
+        automatic: true,
+    })
 }
 
 /// The reply `session/request_permission` wants for a picked option.
