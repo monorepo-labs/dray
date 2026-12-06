@@ -12,6 +12,9 @@
 set -euo pipefail
 bundle=$1 out=$2
 export DEBIAN_FRONTEND=noninteractive
+# The release carries PostHog's key; a runner is not an install. The app
+# hands it on to the server it starts.
+export DRAY_NO_ANALYTICS=1
 mkdir -p "$out"
 
 apt-get update -qq
