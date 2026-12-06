@@ -42,6 +42,7 @@ import { DEVICE, localNow } from "@/lib/platform";
 import { setCallReader, setOlderDropper, setOlderLoader } from "@/lib/olderPages";
 import { EMPTY_TASKS } from "@/lib/transcript";
 import { stanceFor, taskStance } from "@/lib/permission";
+import { setPrewarmPicks } from "@/lib/prewarm";
 import { carryImages, isProvisional, takeOver, nextMainSeq, provisionalId } from "@/lib/provisional";
 import { questionDrafts } from "@/lib/questionDrafts";
 import { appendLive, mergeMissed, missedEvents, type LiveState } from "@/lib/resync";
@@ -523,6 +524,15 @@ const effort: Effort | null = model
 // this agent and this model can honour. One value, so the row cannot be lit over
 // a model with no faster tier and the send cannot carry one the row never showed.
 const fast = fastFor(fastState, harness, models, modelId);
+
+// What a warm agent for the New task composer's thread would start on. Not
+// into a worktree, which the agent makes as it starts, nor a bot's folder or
+// a cloud project, which start elsewhere. Typing or dictating is what warms.
+const prewarmPicks =
+  !selectedSessionId && projectPath && !useWorktree && !isBotPath(projectPath) && !onCloud(projects, projectPath)
+    ? { harness, model: modelId, effort, permissionMode: stanceFor(harness, permissionMode), fast, cwd: projectPath }
+    : null;
+useEffect(() => setPrewarmPicks(prewarmPicks), [JSON.stringify(prewarmPicks)]);
 
 // Every composer default — model, effort, stance, fast — moves only from the
 // new-task composer. A pick made inside a session is that session's, and
