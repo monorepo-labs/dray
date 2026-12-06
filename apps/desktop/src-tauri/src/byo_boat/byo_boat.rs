@@ -42,11 +42,16 @@ const LOGIN_SH: &str = include_str!("login.sh");
 const SETUP_SH: &str = include_str!("setup.sh");
 const SEAL_SH: &str = include_str!("seal.sh");
 
-/// The image a machine starts from where its project has no base: Dray's
-/// own, which `cloud-snapshot.sh` builds. `DRAY_BOAT_IMAGE` names another,
-/// such as a share code (`bsh_…`) for an account that does not hold it.
+/// Dray's machine image, shared publicly on Boat (Yogesh's OK, 2026-12-06):
+/// any account can start from it. The code follows the `dray-cloud` snapshot
+/// in Dray's account, so whatever `cloud-snapshot.sh` saves there is what
+/// every reader's machine starts from — sealed, with no login on it.
+const SHARED_IMAGE: &str = "bsh_8B0qnkoayfJD9t7f775Q3in02gwliLWhd9iRYC0Dsnp";
+
+/// The image a machine starts from where its project has no base.
+/// `DRAY_BOAT_IMAGE` names another, such as a snapshot of the reader's own.
 fn image() -> String {
-    std::env::var("DRAY_BOAT_IMAGE").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "dray-cloud".into())
+    std::env::var("DRAY_BOAT_IMAGE").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| SHARED_IMAGE.into())
 }
 
 fn api_base() -> String {

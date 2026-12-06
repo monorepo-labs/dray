@@ -4,6 +4,10 @@
 # provider-neutral image build, then sealed and saved. Everything that is not
 # boat's lives in cloud-image.sh.
 #
+# `dray-cloud` in Dray's own account is shared publicly: every Bring your own
+# Boat machine starts from it by share code (#1861), and the code follows a
+# re-save. Whatever this saves, every reader gets. Never save it unsealed.
+#
 # Run it on a machine where `boat login` is done, with the Dray Cloud org:
 #
 #   BOAT_ORG=<org> apps/desktop/scripts/cloud-snapshot.sh
