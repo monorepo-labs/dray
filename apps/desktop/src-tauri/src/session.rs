@@ -1631,14 +1631,8 @@ impl SessionManager {
 
             // Detached: generation takes ~16s and the snapshot below is what the
             // composer waits on. The title written above stands until this lands.
-            //
-            // Spawned at the project root, not `session_cwd`, for the same
-            // reason the harness child is: a worktree's directory does not exist
-            // until the CLI creates it, and `current_dir` on a missing path
-            // fails the spawn outright. Nothing waits on this, so that took
-            // every worktree session's title with it in silence.
             if title.is_none() {
-                crate::title::spawn_title_generation(session_id, harness, prompt, cwd, app);
+                crate::title::spawn_title_generation(session_id, harness, prompt, app);
             }
 
             // Taken before the child exists, so nothing it does can end up

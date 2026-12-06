@@ -44,7 +44,14 @@ const APPEND_SYSTEM_PROMPT: &str = include_str!("system_prompt.md");
 /// reports success for a pattern that matches nothing.
 const ALLOWED_TOOLS: &str = "Bash(dray:*)";
 
-/// The CLI's own schedulers, OpenBot's list. Kept out of a bot's chat.
+/// The CLI's own schedulers, off in every session: a wake-up or cron job
+/// Dray never shows is work the user cannot see or stop, and their schemas
+/// were ~1.7K tokens on every request.
+const DISALLOWED_TOOLS: &str = "CronCreate,CronDelete,CronList,ScheduleWakeup";
+
+/// A bot schedules through `dray bot routine`, which the reader can see and
+/// stop, so it also loses the cloud scheduler and the skills that drive them
+/// (#972), OpenBot's list.
 const BOT_DISALLOWED_TOOLS: &str =
     "CronCreate,CronDelete,CronList,ScheduleWakeup,RemoteTrigger,Skill(schedule),Skill(loop)";
 
@@ -183,10 +190,9 @@ impl Launch<'_> {
         let mcp_config = no_reply::mcp_config();
         if self.bot {
             args.extend(["--mcp-config", &mcp_config]);
-            // A bot schedules through `dray bot routine`, which the reader can see
-            // and stop; the CLI's own schedulers are invisible to them (#972).
-            args.extend(["--disallowedTools", BOT_DISALLOWED_TOOLS]);
         }
+
+        args.extend(["--disallowedTools", if self.bot { BOT_DISALLOWED_TOOLS } else { DISALLOWED_TOOLS }]);
 
         // Resolved rather than spawned by bare name: a bundled `.app` launched from
         // Finder inherits launchd's `PATH`, which holds no `claude`.
