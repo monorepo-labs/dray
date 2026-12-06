@@ -2221,6 +2221,10 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
             permission_mode, fast, &cwd, branch.as_deref(), use_worktree,
             worktree_name.as_deref(), base_ref.as_deref(), is_new_session, issue_ids, device, sent_at, sink,
         ).await;
+        prewarm_session(
+            harness: Harness, model: ModelId, effort: Option<Effort>,
+            permission_mode: ApprovalPolicy, fast: bool, cwd: String,
+        ) => crate::prewarm_session(harness, model, effort, permission_mode, fast, cwd).await;
         start_pr_session(
             session_id: String, prompt: String, harness: Harness, model: ModelId,
             effort: Option<Effort>, permission_mode: ApprovalPolicy, fast: bool, cwd: String,

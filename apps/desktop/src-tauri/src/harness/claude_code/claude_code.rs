@@ -21,6 +21,7 @@ pub mod mapper;
 pub mod models;
 pub mod no_reply;
 pub mod permissions;
+pub mod spare;
 use permissions::PendingPermissions;
 
 /// Appended to the CLI's own system prompt, never replacing it — `--system-prompt`
@@ -68,65 +69,19 @@ pub async fn init(
     fork_from: Option<&str>,
     app: &Sink,
 ) -> Result<Session> {
-    let system_prompt = crate::bots::system_prompt(APPEND_SYSTEM_PROMPT, session_id, session_cwd, crate::session::Harness::ClaudeCode).await;
-    let mut args = vec![
-        "-p",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--model",
-        &model.arg,
-    ];
-
-    // Omitted for models with no effort levels. The CLI accepts and ignores the
-    // flag there, so this is about not recording an effort the session never had.
-    if let Some(effort) = effort {
-        args.extend(["--effort", effort.as_arg()]);
-    }
-
-    args.extend(["--permission-mode", permission_mode.as_arg()]);
-
-    // Fast mode's SDK opt-in, and the reason it has to ride every spawn rather
-    // than being sent once: `flagSettings` is per process, so a resume — or the
-    // respawn an effort change makes — starts a child that has not opted in and
-    // silently drops back to standard speed. Only when on: absent is what the
-    // CLI already means by off, and the flag is a settings layer rather than a
-    // switch, so writing one to say "no" is a layer for nothing.
-    let flag_settings = fast.then(|| control::FlagSettings { fast_mode: true }.as_arg());
-    if let Some(settings) = &flag_settings {
-        args.extend(["--settings", settings]);
-    }
-
-    args.extend(["--append-system-prompt", &system_prompt]);
-
-    // The literal `stdio` is a special case, not a tool name: the flag otherwise
-    // takes an MCP tool, and it is undocumented in `--help`. Without it the CLI
-    // never asks — it auto-denies every call needing approval and reports
-    // `system`/`permission_denied` — which is what made `manual` and `plan` look
-    // broken rather than unasked.
-    args.extend(["--permission-prompt-tool", "stdio"]);
-
-    // Orchestration calls raise no consent card. An additive allow rule, not a
-    // whitelist — everything else still routes through `can_use_tool` exactly
-    // as before. A bot's silent-turn tools ride along: a card for one would ask
-    // the user to approve the bot saying nothing.
+    let system_prompt = system_prompt(session_id, session_cwd).await;
     let bot = crate::bots::bot_at(session_cwd).await.is_some();
-    let allowed = if bot { format!("{ALLOWED_TOOLS},{}", no_reply::TOOL_NAMES) } else { ALLOWED_TOOLS.into() };
-    args.extend(["--allowedTools", &allowed]);
+    let launch = Launch { model, effort, permission_mode, fast, bot };
+    let mut command = launch.command().await;
+    command.args(["--append-system-prompt", &system_prompt]);
 
-    let mcp_config = no_reply::mcp_config();
-    if bot {
-        args.extend(["--mcp-config", &mcp_config]);
-    }
-
-    // A bot schedules through `dray bot routine`, which the reader can see and
-    // stop; the CLI's own schedulers are invisible to them (#972).
-    if crate::bots::bot_at(session_cwd).await.is_some() {
-        args.extend(["--disallowedTools", BOT_DISALLOWED_TOOLS]);
-    }
+    // A session started on a spare runs under the spare's id, and a fork not
+    // yet spawned names its parent's that way. Not read for a new session,
+    // which has nothing filed yet.
+    let filed_as = match is_new_session {
+        true => None,
+        false => crate::store::get_session_index_item(session_id).await?.and_then(|i| i.claude_id),
+    };
 
     // Three ways in, and the fork is the only one naming two ids: it resumes the
     // parent's conversation but records it under this session's own id. Verified
@@ -135,65 +90,168 @@ pub async fn init(
     // same way it does for a new session, and the CLI writes the fork a complete
     // standalone transcript holding the parent's history.
     if let Some(parent) = fork_from {
-        args.extend([
-            "--resume",
-            parent,
-            "--fork-session",
-            "--session-id",
-            session_id,
-        ]);
+        let parent = filed_as.as_deref().unwrap_or(parent);
+        command.args(["--resume", parent, "--fork-session", "--session-id", session_id]);
     } else if is_new_session {
-        args.extend(["--session-id", session_id]);
+        command.args(["--session-id", session_id]);
     } else {
-        args.extend(["--resume", session_id]);
+        command.args(["--resume", filed_as.as_deref().unwrap_or(session_id)]);
     };
 
     // Only on creation: the CLI resolves the tree relative to its own cwd, so
     // the child must start at the project root even though the session's
     // recorded `cwd` is the worktree it ends up in.
     if let Some(name) = worktree_name {
-        args.extend(["-w", name]);
-    }
-
-    // Resolved rather than spawned by bare name: a bundled `.app` launched from
-    // Finder inherits launchd's `PATH`, which holds no `claude`.
-    let bin = crate::binpath::claude().await;
-    let mut command = crate::binpath::command(&bin);
-
-    // Which app the agent's own `dray` calls reach. Set because dev and release
-    // builds listen on different sockets and the CLI's default names the
-    // release one — without this a dev session's agent would file its work into
-    // the release app's sidebar.
-    if let Some(endpoint) = crate::orchestration::child_endpoint() {
-        command.env("DRAY_ENDPOINT", endpoint);
-    }
-    // On Dray Cloud, the login the reader signed Cloud into.
-    #[cfg(any(feature = "serve", feature = "desktop"))]
-    if let Some(token) = crate::cloud_machine::claude_token().await {
-        command.env("CLAUDE_CODE_OAUTH_TOKEN", token);
-    }
-    if bot {
-        command.env(no_reply::TERMINAL_TOOLS_ENV, no_reply::TOOL_NAMES);
-        command.env(no_reply::SILENT_TURN_REMINDER_ENV, "0");
+        command.args(["-w", name]);
     }
 
     let mut child = command
-        .args(args)
         .current_dir(cwd)
         // How the CLI knows which session is calling it, which is what links a
         // spawned session to its parent and what the depth cap reads.
         .env("DRAY_SESSION_ID", session_id)
-        .env("PATH", crate::harness::agent_path(&bin))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .context("couldn't start claude")?;
+    let (stdin, stdout) = take_pipes(&mut child)?;
+    let launched = Launched { model: model.id.clone(), effort, permission_mode, fast };
+    attach(child, stdin, stdout, session_id, session_cwd, launched, app).await
+}
 
-    let stdin = Arc::new(Mutex::new(child.stdin.take().context("failed to take stdin")?));
+/// The prompt appended to the CLI's own for `session_id`.
+pub(crate) async fn system_prompt(session_id: &str, session_cwd: &str) -> String {
+    crate::bots::system_prompt(APPEND_SYSTEM_PROMPT, session_id, session_cwd, ClaudeCode).await
+}
+
+/// How a child is spawned, short of the session it is for: everything a spare
+/// must already have been started with to stand in for a cold spawn.
+pub(crate) struct Launch<'a> {
+    pub model: &'a Model,
+    pub effort: Option<Effort>,
+    pub permission_mode: ApprovalPolicy,
+    pub fast: bool,
+    pub bot: bool,
+}
+
+impl Launch<'_> {
+    /// The command with every flag and variable that does not name a session.
+    pub(crate) async fn command(&self) -> tokio::process::Command {
+        let mut args = vec![
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--model",
+            &self.model.arg,
+        ];
+
+        // Omitted for models with no effort levels. The CLI accepts and ignores the
+        // flag there, so this is about not recording an effort the session never had.
+        if let Some(effort) = self.effort {
+            args.extend(["--effort", effort.as_arg()]);
+        }
+
+        args.extend(["--permission-mode", self.permission_mode.as_arg()]);
+
+        // Fast mode's SDK opt-in, and the reason it has to ride every spawn rather
+        // than being sent once: `flagSettings` is per process, so a resume — or the
+        // respawn an effort change makes — starts a child that has not opted in and
+        // silently drops back to standard speed. Only when on: absent is what the
+        // CLI already means by off, and the flag is a settings layer rather than a
+        // switch, so writing one to say "no" is a layer for nothing.
+        let flag_settings = self.fast.then(|| control::FlagSettings::fast(true).as_arg());
+        if let Some(settings) = &flag_settings {
+            args.extend(["--settings", settings]);
+        }
+
+        // The literal `stdio` is a special case, not a tool name: the flag otherwise
+        // takes an MCP tool, and it is undocumented in `--help`. Without it the CLI
+        // never asks — it auto-denies every call needing approval and reports
+        // `system`/`permission_denied` — which is what made `manual` and `plan` look
+        // broken rather than unasked.
+        args.extend(["--permission-prompt-tool", "stdio"]);
+
+        // Orchestration calls raise no consent card. An additive allow rule, not a
+        // whitelist — everything else still routes through `can_use_tool` exactly
+        // as before. A bot's silent-turn tools ride along: a card for one would ask
+        // the user to approve the bot saying nothing.
+        let allowed = if self.bot { format!("{ALLOWED_TOOLS},{}", no_reply::TOOL_NAMES) } else { ALLOWED_TOOLS.into() };
+        args.extend(["--allowedTools", &allowed]);
+
+        let mcp_config = no_reply::mcp_config();
+        if self.bot {
+            args.extend(["--mcp-config", &mcp_config]);
+            // A bot schedules through `dray bot routine`, which the reader can see
+            // and stop; the CLI's own schedulers are invisible to them (#972).
+            args.extend(["--disallowedTools", BOT_DISALLOWED_TOOLS]);
+        }
+
+        // Resolved rather than spawned by bare name: a bundled `.app` launched from
+        // Finder inherits launchd's `PATH`, which holds no `claude`.
+        let bin = crate::binpath::claude().await;
+        let mut command = crate::binpath::command(&bin);
+        command.args(args);
+
+        // Which app the agent's own `dray` calls reach. Set because dev and release
+        // builds listen on different sockets and the CLI's default names the
+        // release one — without this a dev session's agent would file its work into
+        // the release app's sidebar.
+        if let Some(endpoint) = crate::orchestration::child_endpoint() {
+            command.env("DRAY_ENDPOINT", endpoint);
+        }
+        // On Dray Cloud, the login the reader signed Cloud into.
+        #[cfg(any(feature = "serve", feature = "desktop"))]
+        if let Some(token) = crate::cloud_machine::claude_token().await {
+            command.env("CLAUDE_CODE_OAUTH_TOKEN", token);
+        }
+        if self.bot {
+            command.env(no_reply::TERMINAL_TOOLS_ENV, no_reply::TOOL_NAMES);
+            command.env(no_reply::SILENT_TURN_REMINDER_ENV, "0");
+        }
+        command
+            .env("PATH", crate::harness::agent_path(&bin))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+}
+
+/// What a child was started on, recorded on its [`Session`].
+pub(crate) struct Launched {
+    pub model: crate::models::ModelId,
+    pub effort: Option<Effort>,
+    pub permission_mode: ApprovalPolicy,
+    pub fast: bool,
+}
+
+/// Stdin and stdout off a fresh child, with stderr already being drained.
+pub(crate) fn take_pipes(child: &mut tokio::process::Child) -> Result<(ChildStdin, ChildStdout)> {
+    let stdin = child.stdin.take().context("failed to take stdin")?;
     let stdout = child.stdout.take().context("failed to take stdout")?;
     let stderr = child.stderr.take().context("failed to take stderr")?;
+    tokio::spawn(async move {
+        if let Err(error) = read_stderr(ClaudeCode, stderr).await {
+            eprintln!("Failed to read Claude stderr: {error}");
+        }
+    });
+    Ok((stdin, stdout))
+}
 
+/// Makes a running child `session_id`'s: starts reading its stdout as that
+/// session.
+pub(crate) async fn attach(
+    child: tokio::process::Child,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    session_id: &str,
+    session_cwd: &str,
+    launched: Launched,
+    app: &Sink,
+) -> Result<Session> {
+    let stdin = Arc::new(Mutex::new(stdin));
 
     let status: Arc<Mutex<StatusTracker>> = Arc::new(Mutex::new(StatusTracker::default()));
     let stdout_status = status.clone();
@@ -235,22 +293,16 @@ pub async fn init(
         }
     });
 
-    tokio::spawn(async move {
-        if let Err(error) = read_stderr(ClaudeCode, stderr).await {
-            eprintln!("Failed to read Claude stderr: {error}");
-        }
-    });
-
     Ok(Session {
         id: session_id.to_string(),
         child,
         stdin: crate::session::Transport::Lines(stdin),
         harness: ClaudeCode,
-        model: model.id.clone(),
-        effort,
-        permission_mode,
-        launch_stance: permission_mode,
-        fast,
+        model: launched.model,
+        effort: launched.effort,
+        permission_mode: launched.permission_mode,
+        launch_stance: launched.permission_mode,
+        fast: launched.fast,
         seq,
         status,
         pending_permissions,
@@ -401,7 +453,12 @@ async fn read_stdout(
         }
 
         let agent_event = match mapper.map(claude_event) {
-            Ok(Some(ev)) => ev,
+            // Ours, not the wire's: a claimed spare's lines carry the id it was
+            // spawned under, and the mapper only ever sees this one session.
+            Ok(Some(mut ev)) => {
+                ev.session_id = session_id.to_string();
+                ev
+            }
             Ok(None) => continue,
             Err(err) => {
                 record_failure(ClaudeCode, session_id, "map", &err.to_string(), &line).await;

@@ -74,9 +74,20 @@ pub enum ControlRequest<'a> {
 #[serde(rename_all = "camelCase")]
 pub struct FlagSettings {
     pub fast_mode: bool,
+    /// Set on the child's own environment, which its tools inherit. A spare
+    /// learns its `DRAY_SESSION_ID` here, having been spawned before the id
+    /// existed. Verified against v2.1.332: the CLI writes these into its
+    /// process env, so a later layer without them keeps them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<std::collections::BTreeMap<String, String>>,
 }
 
 impl FlagSettings {
+    /// The layer with fast mode alone, which is all a session ever moves.
+    pub fn fast(fast_mode: bool) -> Self {
+        Self { fast_mode, env: None }
+    }
+
     /// What `--settings` takes: the layer as one JSON argument.
     ///
     /// Infallible in practice — a struct of bools cannot fail to serialize —
@@ -149,7 +160,7 @@ mod tests {
     #[test]
     fn flag_settings_ride_the_request_as_one_object() {
         let line = ControlLine::new(ControlRequest::ApplyFlagSettings {
-            settings: FlagSettings { fast_mode: true },
+            settings: FlagSettings::fast(true),
         });
 
         assert_eq!(
@@ -159,10 +170,25 @@ mod tests {
     }
 
     /// `--settings` takes the same layer, so the two routes cannot drift.
+    /// A spare's session id rides the layer's `env`, which a fast-only layer
+    /// leaves out rather than sending empty.
+    #[test]
+    fn flag_settings_carry_env_only_when_given() {
+        let env = std::collections::BTreeMap::from([("DRAY_SESSION_ID".to_string(), "s1".to_string())]);
+        let line = ControlLine::new(ControlRequest::ApplyFlagSettings {
+            settings: FlagSettings { fast_mode: false, env: Some(env) },
+        });
+
+        assert_eq!(
+            serde_json::to_value(&line).unwrap()["request"],
+            json!({"subtype": "apply_flag_settings", "settings": {"fastMode": false, "env": {"DRAY_SESSION_ID": "s1"}}})
+        );
+    }
+
     #[test]
     fn the_spawn_flag_spells_it_the_same_way() {
         assert_eq!(
-            FlagSettings { fast_mode: false }.as_arg(),
+            FlagSettings::fast(false).as_arg(),
             r#"{"fastMode":false}"#
         );
     }

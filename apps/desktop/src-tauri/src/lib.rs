@@ -489,6 +489,21 @@ fn with_push_line(prompt: &str, branch: &str, remote: &str, held: bool) -> Strin
 /// The cure travels with the answer. A row saying "not installed" and nothing
 /// else is the errno reworded; naming the command and the page is the whole
 /// point of asking.
+/// Readies a warm agent for the reader's next new thread on these picks.
+/// See [`session::prewarm`].
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn prewarm_session(
+    harness: Harness,
+    model: ModelId,
+    effort: Option<Effort>,
+    permission_mode: ApprovalPolicy,
+    fast: bool,
+    cwd: String,
+) -> Result<(), Fail> {
+    session::prewarm(harness, &model, effort, permission_mode, fast, &cwd).await?;
+    Ok(())
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn agent_availability() -> Vec<AgentAvailability> {
     let mut out = Vec::new();
