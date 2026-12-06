@@ -646,6 +646,23 @@ export type BackgroundTask = { taskId: string,
 taskType: string, description: string, };
 
 /**
+ * Who a base is signed in as: each agent's login, and GitHub's.
+ */
+export type BaseLogins = { claude: boolean, codex: boolean, github: boolean, 
+/**
+ * The project's clone and install: `running`, `done`, `failed`, or none yet.
+ */
+setup: string | null, };
+
+/**
+ * A sign-in under way: the page to open, and the code to type there where
+ * the login shows one.
+ */
+export type BaseSignIn = { url: string, code: string | null, };
+
+export type BaseStatus = "open" | "saving" | "ready" | "failed";
+
+/**
  * Joins streamed content to its committed counterpart. A message is often
  * `[text, tool_use, …]` and each block arrives as its own event; Claude Code's
  * committed events carry no index, so the mapper derives one by counting blocks
@@ -659,6 +676,36 @@ export type BlockRef = { messageId: string, index: number, };
  * label the call while [`DeltaEvent::InputDelta`] fragments are still landing.
  */
 export type BlockType = { "type": "text" } | { "type": "thinking" } | { "type": "tool_use", id: string, name: string, };
+
+/**
+ * What Settings shows of this server's Boat connection. Never the key.
+ */
+export type BoatAccount = { connected: boolean, 
+/**
+ * Who Boat says the key belongs to.
+ */
+login: string | null, 
+/**
+ * Why the saved key no longer works, where it doesn't.
+ */
+error: string | null, };
+
+/**
+ * A project's base as Settings shows it.
+ */
+export type BoatBase = { 
+/**
+ * `owner/name` on GitHub.
+ */
+repo: string, status: BaseStatus, 
+/**
+ * The sandbox being set up, while open or saving.
+ */
+sandbox: string | null, 
+/**
+ * The snapshot task machines start from, once one is saved.
+ */
+snapshot: string | null, error: string | null, };
 
 /**
  * Where a boat sandbox is, as far as the reader is concerned.

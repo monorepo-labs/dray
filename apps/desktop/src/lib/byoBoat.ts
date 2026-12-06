@@ -1,0 +1,88 @@
+import { useSyncExternalStore } from "react";
+
+import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
+import { resumeBoat } from "@/lib/boat";
+import { channel } from "@/lib/channel";
+import { githubSlug, setCloudPick, type PlaceIo } from "@/lib/cloud";
+import { projectKey } from "@/lib/projectGroups";
+import { invoke, LOCAL } from "@/lib/transport";
+import type { BoatAccount, Project } from "@/types/events";
+
+/// Bring your own Boat (#1861): a new task in a project picked for Boat gets
+/// a sandbox of its own on the reader's Boat account, made by This Mac's
+/// server with the key it holds. The machine is a server marked `cloud` like
+/// a Cloud task's, so it is kept, woken and dropped the same way.
+
+const NONE: BoatAccount = { connected: false, login: null, error: null };
+let account: BoatAccount = NONE;
+let started = false;
+const changed = channel<void>();
+
+/// Reads This Mac's Boat connection again, after a connect or a remove.
+export async function refreshBoatAccount(): Promise<BoatAccount> {
+  account = await invoke<BoatAccount>("boat_account", {}, LOCAL).catch(() => NONE);
+  changed.emit();
+  return account;
+}
+
+function subscribe(listener: () => void): () => void {
+  if (!started) {
+    started = true;
+    void refreshBoatAccount();
+  }
+  return changed.subscribe(listener);
+}
+
+export function useBoatAccount(): BoatAccount {
+  return useSyncExternalStore(subscribe, () => account);
+}
+
+/// Which projects send new tasks to Boat, by project key, as Cloud's picks are.
+const PICKS = "dray.boatPicks";
+let picks: string[] = readLocalStorage<string[]>(PICKS, []);
+
+export function boatPicked(key: string): boolean {
+  return picks.includes(key);
+}
+
+export function useBoatPicks(): string[] {
+  return useSyncExternalStore(subscribe, () => picks);
+}
+
+/// Picks Boat for a project's new tasks, or takes it back. Boat and Cloud are
+/// one choice of where a task runs, so picking one drops the other.
+export function setBoatPick(key: string, on: boolean) {
+  if (on) setCloudPick(key, false);
+  if (boatPicked(key) === on) return;
+  picks = on ? [...picks, key] : picks.filter((k) => k !== key);
+  writeLocalStorage(PICKS, picks);
+  changed.emit();
+}
+
+/// Whether a new task in `path` gets a Boat machine of its own: Boat picked
+/// for its project, on GitHub, with This Mac connected to Boat.
+export function onBoat(projects: Project[], path: string | null): boolean {
+  const project = path ? projects.find((p) => p.path === path) : undefined;
+  return !!project && !!githubSlug(project.remote) && account.connected && boatPicked(projectKey(project));
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export const boatIo: PlaceIo = {
+  start: async (slug) => {
+    const id = await invoke<string>("boat_start_machine", { repo: slug }, LOCAL);
+    // The server saved the row; the app reads it on the next reload and then
+    // connects, which `resume_boat` waits on.
+    for (let i = 0; ; i++) {
+      try {
+        await resumeBoat(id);
+        return id;
+      } catch (e) {
+        if (i >= 20 || !String(e).includes("no such server")) throw e;
+        await wait(500);
+      }
+    }
+  },
+  clone: (server, slug) => invoke<Project[]>("clone_github_repo", { slug }, server),
+  drop: (server) => invoke<void>("drop_cloud_machine", { id: server }, LOCAL),
+};

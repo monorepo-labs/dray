@@ -252,7 +252,7 @@ export default function SettingsPage({
             onMoveProject={onMoveProject}
           />
         ),
-        servers: <ServersSettings />,
+        servers: <ServersSettings projects={projects} />,
         accounts: <AccountsSettings cwd={cwd} />,
         cloud: <CloudSettings projects={projects} />,
         secrets: <SecretsSettings />,

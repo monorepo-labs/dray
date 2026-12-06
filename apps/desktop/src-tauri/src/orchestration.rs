@@ -708,6 +708,9 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     if machine == elsewhere::CLOUD && !creates && bot_named.is_none() {
         bail!("only `dray session new` and `dray bot new` take --machine cloud — a cloud task's own machine is named on its row");
     }
+    if machine == elsewhere::BOAT && !creates {
+        bail!("only `dray session new` takes --machine boat — a Boat task's own machine is named on its row");
+    }
     let asks_bot = match &request {
         Request::SendToBot(send) if send.ask => Some(send.bot.clone()),
         _ => None,
@@ -721,6 +724,7 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     let placed = match (machine == elsewhere::CLOUD, &bot_named) {
         (true, Some(name)) => Some(elsewhere::start_cloud_bot(name).await?),
         (true, None) => Some(elsewhere::start_cloud(forward.origin.as_deref(), size.as_deref()).await?),
+        (false, _) if machine == elsewhere::BOAT => Some(elsewhere::start_boat(forward.origin.as_deref()).await?),
         (false, _) => None,
     };
     let machine = placed.as_deref().unwrap_or(machine);
@@ -735,7 +739,11 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
             Err(_) => elsewhere::holds_nothing(id).await,
         };
         if unused {
-            elsewhere::drop_cloud(id).await;
+            if machine == elsewhere::BOAT {
+                let _ = crate::byo_boat::boat_drop(id.clone()).await;
+            } else {
+                elsewhere::drop_cloud(id).await;
+            }
         }
     }
     let response = response?;
@@ -952,6 +960,30 @@ pub(crate) mod elsewhere {
         Ok(id)
     }
 
+    /// `--machine boat`: a fresh sandbox on the reader's own Boat account for
+    /// one task (#1861), made by this server with the key it holds — no app
+    /// needed — from the project's base, with the project cloned there.
+    pub const BOAT: &str = "boat";
+
+    pub async fn start_boat(origin: Option<&str>) -> Result<String> {
+        let slug = origin
+            .and_then(|o| o.strip_prefix("github.com/"))
+            .filter(|slug| slug.split('/').count() == 2)
+            .ok_or_else(|| anyhow!("Boat runs projects with a GitHub remote — pass --project <repo path> for one"))?;
+        let id = crate::byo_boat::boat_start_machine(slug.to_string())
+            .await
+            .map_err(|e| anyhow!("couldn't start a Boat machine: {e}"))?;
+        let cloned = async {
+            let saved = machines::on(&id).await?;
+            machines::call(&saved, "clone_github_repo", json!({ "slug": slug })).await
+        };
+        if let Err(e) = cloned.await {
+            let _ = crate::byo_boat::boat_drop(id).await;
+            bail!("couldn't clone {slug} onto its Boat machine: {e}");
+        }
+        Ok(id)
+    }
+
     /// A machine of its own for a bot named `name`, made on Cloud by the app
     /// as a task's is, at the size Settings keeps for bots.
     pub async fn start_cloud_bot(name: &str) -> Result<String> {
@@ -1075,7 +1107,13 @@ pub(crate) mod elsewhere {
     }
 
     async fn forward_to(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
-        let answer = machines::call(&saved, "orchestrate", serde_json::to_value(forward)?).await.map_err(|e| {
+        let args = serde_json::to_value(forward)?;
+        let answer = match machines::call(saved, "orchestrate", args.clone()).await {
+            // A Boat task machine stopped for idleness is woken by what is sent to it.
+            Err(_) if crate::byo_boat::wake_if_stopped(saved).await => machines::call(saved, "orchestrate", args).await,
+            answer => answer,
+        };
+        let answer = answer.map_err(|e| {
             match e.starts_with("unknown command") {
                 true => anyhow!("{}'s Dray server is too old to take dray requests — update it", saved.name),
                 false => anyhow!(e),

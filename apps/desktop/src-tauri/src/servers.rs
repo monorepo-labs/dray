@@ -146,7 +146,7 @@ fn kind_of(saved: &Saved, met: Option<&Welcome>) -> ServerKind {
     if saved.cloud.is_some() {
         return ServerKind::Cloud;
     }
-    if saved.boat.is_some() {
+    if saved.boat.is_some() || saved.byo.is_some() {
         return ServerKind::Boat;
     }
     let os = met.and_then(|w| w.os.as_deref()).or(saved.os.as_deref());
@@ -298,6 +298,7 @@ impl Conn {
             boat: None,
             cloud: None,
             cloud_bot: false,
+            byo: None,
             os: None,
             unknown: Default::default(),
         };
@@ -371,7 +372,8 @@ fn info(conn: &Conn) -> ServerInfo {
             warning: row.warning(conn.status == ServerStatus::Connected),
             note: row.note.clone(),
         }),
-        cloud: conn.saved.cloud.is_some(),
+        // A Boat task machine is one task's as a Cloud one is, and drawn alike.
+        cloud: conn.saved.cloud.is_some() || conn.saved.byo.is_some(),
         cloud_bot: conn.saved.cloud_bot,
         via: conn.via.as_ref().map(|v| v.parent.clone()),
         kind: kind_of(&conn.saved, conn.met.as_ref()),
@@ -714,6 +716,7 @@ pub async fn start(sink: Sink) {
             boat: None,
             cloud: None,
             cloud_bot: false,
+            byo: None,
             os: None,
             unknown: Default::default(),
         };
@@ -838,6 +841,15 @@ async fn run(id: String) {
         if cloud && cloud_parked(&id) {
             set(&id, ServerStatus::Disconnected, None, Some("Stopped".into()), None);
             return;
+        }
+        // A Boat task machine this Mac's server stopped for idleness: parked
+        // until a send wakes it, rather than retried against a closed port.
+        if let Some(sandbox) = saved.byo.as_deref().filter(|_| !boat_waking(&id)) {
+            if crate::byo_boat::stopped(sandbox).await == Some(true) {
+                update_boat(&id, |row| row.get_or_insert_with(|| BoatRow::new(BoatPhase::Stopped)).phase = BoatPhase::Stopped);
+                set(&id, ServerStatus::Disconnected, None, Some("Stopped".into()), None);
+                return;
+            }
         }
         let kept_token = crate::issues::credential(&credential_name(&id)).await.unwrap_or_default();
         // `admitted` is a socket the SSH fallback already opened, kept rather
@@ -1311,6 +1323,9 @@ enum Sleeper {
     /// `started` is a machine the control plane already set going, as adding
     /// room does, so there is nothing to ask for, only a wait.
     Cloud { sandbox: String, started: bool },
+    /// A task machine on the reader's own Boat account (#1861), resumed with
+    /// the key this machine's server holds.
+    Byo(String),
 }
 
 /// Resumes a stopped sandbox or cloud machine and returns once the server on
@@ -1329,10 +1344,11 @@ async fn wake(id: String, started: bool) -> Result<(), String> {
         if conn.status == ServerStatus::Connected {
             return Ok(());
         }
-        let sleeper = match (&conn.saved.boat, &conn.saved.cloud) {
-            (_, Some(sandbox)) => Sleeper::Cloud { sandbox: sandbox.clone(), started },
-            (Some(link), None) => Sleeper::Boat(link.clone()),
-            (None, None) => return Err("This server is not a boat sandbox.".into()),
+        let sleeper = match (&conn.saved.boat, &conn.saved.cloud, &conn.saved.byo) {
+            (_, Some(sandbox), _) => Sleeper::Cloud { sandbox: sandbox.clone(), started },
+            (_, None, Some(sandbox)) => Sleeper::Byo(sandbox.clone()),
+            (Some(link), None, None) => Sleeper::Boat(link.clone()),
+            (None, None, None) => return Err("This server is not a boat sandbox.".into()),
         };
         // Asking for the sandbox back is asking to reach it: a connection left
         // off would never come up, and a send waiting on it would time out.
@@ -1412,6 +1428,12 @@ async fn wake_boat(id: String, sleeper: Sleeper) {
                     settle(BoatPhase::Running, Some(why), true);
                     return;
                 }
+            }
+        }
+        Sleeper::Byo(sandbox) => {
+            if let Err(why) = crate::byo_boat::resume(sandbox).await {
+                settle(BoatPhase::Stopped, Some(why), true);
+                return;
             }
         }
         Sleeper::Cloud { started: true, .. } => {}
@@ -1704,6 +1726,7 @@ async fn apply_listing(listing: cloud::Listing) {
                         boat: None,
                         cloud: Some(machine.id),
                         cloud_bot,
+                        byo: None,
                         os: None,
                         unknown: Default::default(),
                     };
@@ -1809,6 +1832,12 @@ async fn reach_new_machine(sandbox: &str) -> Result<String, String> {
 /// its row, token, kept lists and kept transcripts.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn drop_cloud_machine(id: String) -> Result<(), String> {
+    let byo = conns().iter().find(|c| c.saved.id == id).and_then(|c| c.saved.byo.clone());
+    if let Some(sandbox) = byo {
+        crate::byo_boat::delete(&sandbox).await?;
+        crate::analytics::track("feature_used", json!({ "feature": "byo_boat_machine_dropped" }));
+        return forget_cloud_machine(Some(id), sandbox).await;
+    }
     let sandbox = conns()
         .iter()
         .find(|c| c.saved.id == id)
@@ -1858,7 +1887,7 @@ async fn forget_transcripts(server: &str) {
 /// server, whose transcripts its own disk holds.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn save_cloud_transcript(server: String, session_id: String, snapshot: Value) -> Result<(), String> {
-    if !conns().iter().any(|c| c.saved.id == server && c.saved.cloud.is_some()) {
+    if !conns().iter().any(|c| c.saved.id == server && (c.saved.cloud.is_some() || c.saved.byo.is_some())) {
         return Err(format!("{server} is not a Dray Cloud machine"));
     }
     let path = transcript_path(&server, &session_id).await.ok_or("no transcript file for that session")?;
@@ -2165,7 +2194,7 @@ pub async fn add_server(url: String, token: String, name: Option<String>, ticket
                 conn.saved.name = name;
                 conn.restart();
             } else {
-                list.push(Conn::new(Saved { id: id.clone(), name, url, ssh: None, off: false, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, os: None, unknown: Default::default() }));
+                list.push(Conn::new(Saved { id: id.clone(), name, url, ssh: None, off: false, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, byo: None, os: None, unknown: Default::default() }));
             }
             retire_twins(&mut list, &token);
         })
@@ -2361,7 +2390,7 @@ pub async fn add_ssh_server(line: String, name: Option<String>, ticket: Option<S
             conn.saved.id.clone()
         } else {
             let id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
-            list.push(Conn::new(Saved { id: id.clone(), name, url: String::new(), ssh: Some(target), off: false, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, os: None, unknown: Default::default() }));
+            list.push(Conn::new(Saved { id: id.clone(), name, url: String::new(), ssh: Some(target), off: false, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, byo: None, os: None, unknown: Default::default() }));
             id
         };
         retire_twins(&mut list, &token);
@@ -3421,7 +3450,7 @@ mod tests {
     /// or a re-add after rotating a token. This Mac's row is no name to route to.
     #[test]
     fn a_name_belongs_to_one_server() {
-        let saved = |id: &str, name: &str| Saved { id: id.into(), name: name.into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, os: None, unknown: Default::default() };
+        let saved = |id: &str, name: &str| Saved { id: id.into(), name: name.into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, byo: None, os: None, unknown: Default::default() };
         let list = vec![Conn::new(saved("a", "vps")), Conn::new(saved(LOCAL, "This Mac"))];
         assert!(refuse_taken(&list, "vps", None).is_err());
         assert!(refuse_taken(&list, "vps", Some("b")).is_err());
@@ -3433,7 +3462,7 @@ mod tests {
     /// loop is left to drain them, so they would wait for ever.
     #[test]
     fn turning_off_answers_calls_in_flight() {
-        let saved = Saved { id: "s".into(), name: "box".into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, os: None, unknown: Default::default() };
+        let saved = Saved { id: "s".into(), name: "box".into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, byo: None, os: None, unknown: Default::default() };
         let mut conn = Conn::new(saved);
         let (reply, mut answer) = oneshot::channel();
         conn.pending.insert(1, reply);
@@ -3446,7 +3475,7 @@ mod tests {
     #[tokio::test]
     async fn a_cancel_answers_the_call_and_tells_the_server() {
         // Off, so no run loop of its own fails to connect and clears `outgoing`.
-        let saved = Saved { id: "cancel-test".into(), name: "box".into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, os: None, unknown: Default::default() };
+        let saved = Saved { id: "cancel-test".into(), name: "box".into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, byo: None, os: None, unknown: Default::default() };
         let mut conn = Conn::new(saved);
         let (tx, mut frames) = mpsc::unbounded_channel();
         conn.outgoing = Some(tx);
@@ -3570,7 +3599,7 @@ mod tests {
         let (url, remote) = forwarding_server().await;
         // A row with no login, the way a Mac added by address is one.
         let id = "forward-no-ssh";
-        let saved = Saved { id: id.into(), name: "box".into(), url: url.clone(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, os: None, unknown: Default::default() };
+        let saved = Saved { id: id.into(), name: "box".into(), url: url.clone(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, byo: None, os: None, unknown: Default::default() };
         let mut conn = Conn::new(saved);
         conn.status = ServerStatus::Connected;
         conn.live = Some((url, "t".into()));
@@ -3628,7 +3657,7 @@ mod tests {
     }
 
     async fn served_for(id: &str, answers: bool) -> Option<()> {
-        let saved = Saved { id: id.into(), name: id.into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, os: None, unknown: Default::default() };
+        let saved = Saved { id: id.into(), name: id.into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: None, cloud_bot: false, byo: None, os: None, unknown: Default::default() };
         conns().push(Conn::new(saved));
         let (ws, _) = admit(&fake_server(answers).await, "t").await.unwrap();
         let served = tokio::time::timeout(SILENCE * 3, serve(id, ws)).await.ok();

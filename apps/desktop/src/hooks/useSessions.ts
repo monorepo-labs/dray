@@ -8,6 +8,7 @@ import { loginOf, seedLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptPrMark, prMarksChanged } from "@/hooks/usePrMarks";
 import { boatAsleepById, holdThroughResume, resumeBoat } from "@/lib/boat";
 import { CLOUD_BOT, CloudError, cloudIo, isCloud, onCloud, placeTask, setCloudFailure, setPlacing } from "@/lib/cloud";
+import { boatIo, onBoat } from "@/lib/byoBoat";
 import { keepCloudTranscript, keptCloudTranscript } from "@/lib/cloudTranscripts";
 import { readDraft, writeDraft } from "@/hooks/useDraft";
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
@@ -991,10 +992,11 @@ const handleSendMsg = async (
   const before = navGen.current;
   setCloudFailure(null);
   const remote = projects.find((p) => p.path === cwd)?.remote;
-  if (isNewSession && remote && onCloud(projects, cwd)) {
+  const boat = isNewSession && !!remote && onBoat(projects, cwd);
+  if (isNewSession && remote && (boat || onCloud(projects, cwd))) {
     const letGo = holdThroughResume(null, message);
     try {
-      const where = await placeTask(remote, cloudIo, setPlacing);
+      const where = await (boat ? placeTask(remote, boatIo, setPlacing, "Boat machine") : placeTask(remote, cloudIo, setPlacing));
       setProjects((prev) => mergeFrom(prev, where.server, where.cloned, pathOfProject));
       placed = cwd = where.path;
     } catch (e) {

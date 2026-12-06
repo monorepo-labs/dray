@@ -662,6 +662,7 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     tokio::spawn(crate::stalls::run(sink.clone()));
     tokio::spawn(crate::held_flags::run(sink.clone()));
     tokio::spawn(crate::routines::run(sink.clone()));
+    tokio::spawn(crate::byo_boat::watch());
     crate::org_link::keep_alive(sink.clone());
     tokio::spawn(crate::bots::compact::run(sink.clone()));
     tokio::spawn(crate::harness::opencode::service::run());
@@ -2455,6 +2456,23 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         cloud_claude_login_finish(code: String) => crate::cloud_login::finish(code).await;
         cloud_claude_login_cancel() => ok(crate::cloud_login::cancel().await);
         cloud_claude_sign_out() => crate::cloud_login::sign_out().await;
+        // Bring your own Boat (#1861): the reader's key, their project bases, their task machines.
+        boat_account() => ok(crate::byo_boat::boat_account().await);
+        boat_connect(key: String) => crate::byo_boat::boat_connect(key).await;
+        boat_disconnect() => crate::byo_boat::boat_disconnect().await;
+        boat_bases() => crate::byo_boat::boat_bases().await;
+        boat_base_open(repo: String) => crate::byo_boat::boat_base_open(repo).await;
+        boat_base_logins(repo: String) => crate::byo_boat::boat_base_logins(repo).await;
+        boat_base_sign_in(repo: String, agent: String) => crate::byo_boat::boat_base_sign_in(repo, agent).await;
+        boat_base_sign_in_code(repo: String, code: String) => crate::byo_boat::boat_base_sign_in_code(repo, code).await;
+        boat_base_sign_in_state(repo: String, agent: String) => crate::byo_boat::boat_base_sign_in_state(repo, agent).await;
+        boat_base_setup(repo: String) => crate::byo_boat::boat_base_setup(repo).await;
+        boat_base_save(repo: String) => crate::byo_boat::boat_base_save(repo).await;
+        boat_base_close(repo: String) => crate::byo_boat::boat_base_close(repo).await;
+        boat_base_delete(repo: String) => crate::byo_boat::boat_base_delete(repo).await;
+        boat_start_machine(repo: String) => crate::byo_boat::boat_start_machine(repo).await;
+        boat_wake(id: String) => crate::byo_boat::boat_wake(id).await;
+        boat_drop(id: String) => crate::byo_boat::boat_drop(id).await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
         save_doc(path: String, text: String, expect: Option<String>) => crate::docs::save_doc(path, text, expect).await;
         watch_docs(scope: String, paths: Vec<String>) => {
