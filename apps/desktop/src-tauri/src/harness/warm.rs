@@ -21,7 +21,7 @@ use crate::harness::Harness;
 use crate::models::{Effort, Model};
 use crate::session::Session;
 use crate::sink::Sink;
-use anyhow::{bail, Result};
+use anyhow::Result;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tokio::process::Child;
@@ -161,12 +161,18 @@ impl Spare {
 
 struct Pool {
     spare: Option<Spare>,
-    /// Per harness, set by a spare that exited on its own, see [`BACKOFF`].
+    /// The park under way, by ticket. Parked outside the lock, since a
+    /// handshake can take seconds and a send must never wait on one; a park a
+    /// newer want or a drop overtook is thrown away when it lands.
+    parking: Option<(u64, Picks)>,
+    tickets: u64,
+    /// Per harness, set by a spare that failed or exited on its own, see
+    /// [`BACKOFF`].
     backoff: HashMap<Harness, Instant>,
 }
 
 static POOL: std::sync::LazyLock<Mutex<Pool>> =
-    std::sync::LazyLock::new(|| Mutex::new(Pool { spare: None, backoff: HashMap::new() }));
+    std::sync::LazyLock::new(|| Mutex::new(Pool { spare: None, parking: None, tickets: 0, backoff: HashMap::new() }));
 
 /// Each spare's placeholder `DRAY_SESSION_ID`, to the session that took it.
 /// In memory alone: a child does not outlive this process, and a resume
@@ -215,32 +221,62 @@ pub async fn drop_in(cwd: &str) {
     if pool.spare.as_ref().is_some_and(|s| s.picks.cwd == cwd) {
         retire(&mut pool, Instant::now());
     }
+    if pool.parking.as_ref().is_some_and(|(_, p)| p.cwd == cwd) {
+        pool.parking = None;
+    }
 }
 
 async fn ensure(picks: Picks) -> Result<()> {
-    let mut pool = POOL.lock().await;
-    let now = Instant::now();
-    if let Some(spare) = pool.spare.as_mut() {
-        if spare.picks.same(&picks) && spare.usable(now) {
-            spare.wanted = now;
+    let ticket = {
+        let mut pool = POOL.lock().await;
+        let now = Instant::now();
+        if let Some(spare) = pool.spare.as_mut() {
+            if spare.picks.same(&picks) && spare.usable(now) {
+                spare.wanted = now;
+                return Ok(());
+            }
+        }
+        if pool.parking.as_ref().is_some_and(|(_, p)| p.same(&picks)) {
             return Ok(());
         }
-    }
-    retire(&mut pool, now);
-    if pool.backoff.get(&picks.harness).is_some_and(|until| now < *until) {
-        return Ok(());
-    }
+        retire(&mut pool, now);
+        if pool.backoff.get(&picks.harness).is_some_and(|until| now < *until) {
+            return Ok(());
+        }
+        pool.tickets += 1;
+        pool.parking = Some((pool.tickets, picks.clone()));
+        pool.tickets
+    };
+
     let alias = uuid::Uuid::new_v4().to_string();
     let parked = match picks.harness {
-        Harness::ClaudeCode => Parked::ClaudeCode(claude_code::warm::park(&picks, &alias).await?),
-        Harness::Codex => Parked::Codex(codex::warm::park(&picks, &alias).await?),
-        Harness::Fx => Parked::Fx(fx::warm::park(&picks, &alias).await?),
-        Harness::Grok => Parked::Grok(grok::warm::park(&picks, &alias).await?),
-        Harness::OpenCode => Parked::OpenCode(opencode::warm::park(&picks, &alias).await?),
-        Harness::Pi => Parked::Pi(pi::warm::park(&picks, &alias).await?),
-        Harness::Other(_) => bail!("no warm start for this agent"),
+        Harness::ClaudeCode => claude_code::warm::park(&picks, &alias).await.map(Parked::ClaudeCode),
+        Harness::Codex => codex::warm::park(&picks, &alias).await.map(Parked::Codex),
+        Harness::Fx => fx::warm::park(&picks, &alias).await.map(Parked::Fx),
+        Harness::Grok => grok::warm::park(&picks, &alias).await.map(Parked::Grok),
+        Harness::OpenCode => opencode::warm::park(&picks, &alias).await.map(Parked::OpenCode),
+        Harness::Pi => pi::warm::park(&picks, &alias).await.map(Parked::Pi),
+        Harness::Other(_) => Err(anyhow::anyhow!("no warm start for this agent")),
     };
+
+    let mut pool = POOL.lock().await;
     let now = Instant::now();
+    let current = pool.parking.as_ref().is_some_and(|(t, _)| *t == ticket);
+    if current {
+        pool.parking = None;
+    }
+    let parked = match parked {
+        Ok(parked) => parked,
+        Err(e) => {
+            pool.backoff.insert(picks.harness, now + BACKOFF);
+            return Err(e);
+        }
+    };
+    if !current {
+        parked.discard();
+        return Ok(());
+    }
+    retire(&mut pool, now);
     pool.spare = Some(Spare { picks, parked, alias, born: now, wanted: now });
     Ok(())
 }
