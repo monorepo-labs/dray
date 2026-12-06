@@ -71,3 +71,12 @@
 {"t":"2026-12-06T15:14:17Z","test":"serve-boot","rep":3,"value":24,"unit":"ms"}
 {"t":"2026-12-06T15:14:17Z","test":"serve-boot","rep":4,"value":24,"unit":"ms"}
 {"t":"2026-12-06T15:14:17Z","test":"serve-boot","rep":5,"value":24,"unit":"ms"}
+{"t":"2026-12-06T16:23:26.974Z","test":"idle","variant":"before-idle","rep":1,"value":11.845298542292044,"unit":"%","label":"before","fps":20.25,"app_mb":332.53575897216797,"webkit_mb":276.51830291748047,"main_mb":43.43864440917969}
+{"t":"2026-12-06T16:28:29.564Z","test":"trend","variant":"before-trend","rep":1,"value":0,"unit":"MB","label":"before","webkit_mb":[277,277,278,278,278,276,277,276,277,277]}
+{"t":"2026-12-06T16:29:44.763Z","test":"idle","variant":"before-working","rep":1,"value":28.213179311199827,"unit":"%","label":"before","fps":58,"app_mb":425.39524841308594,"webkit_mb":371.31526947021484,"shot":"~/Documents/ade/.claude/worktrees/merry-mint-dune/bench/ademark-dray/results/idle/before-working/front.png"}
+{"t":"2026-12-06T16:31:28.170Z","test":"trend","variant":"before-worktrend","rep":1,"value":53,"unit":"MB","label":"before","webkit_mb":[422,449,475]}
+{"t":"2026-12-06T16:37:17.522Z","test":"idle","variant":"after-idle","rep":1,"value":4.850391544554084,"unit":"%","label":"after","fps":19.75,"app_mb":359.1296691894531,"webkit_mb":302.89344024658203,"main_mb":43.67304229736328}
+{"t":"2026-12-06T16:42:20.287Z","test":"trend","variant":"after-trend","rep":1,"value":0,"unit":"MB","label":"after","webkit_mb":[308,311,314,316,306,307,307,307,308,308]}
+{"t":"2026-12-06T16:43:35.564Z","test":"idle","variant":"after-working","rep":1,"value":16.804522650159814,"unit":"%","label":"after","fps":32.5,"app_mb":418.9500503540039,"webkit_mb":365.0888214111328,"shot":"~/Documents/ade/.claude/worktrees/merry-mint-dune/bench/ademark-dray/results/idle/after-working/front.png"}
+{"t":"2026-12-06T16:45:06.424Z","test":"trend","variant":"after-worktrend","rep":1,"value":54,"unit":"MB","label":"after","webkit_mb":[410,436,464]}
+{"t":"2026-12-06T16:48:25.989Z","test":"trend","variant":"after-poststream","rep":1,"value":-2,"unit":"MB","label":"after","webkit_mb":[456,453,454,454,454,454]}

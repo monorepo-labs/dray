@@ -206,3 +206,15 @@ To reproduce:
 6. Run `bun a7norm.ts && bun rank.ts`.
 
 The tests drive the Mac's keyboard and mouse, so nobody can use the Mac while they run.
+
+### Idle rounds on a branch build
+
+`idle`, `trend` and `working` in `run.ts` price an idle window, its WebKit memory over 5 minutes, and one session
+streaming in a thread you are not looking at. [round.sh](round.sh) runs all three on a release-mode dev build:
+
+1. In `apps/desktop`, `pnpm tauri dev --release` once, so `src-tauri/target/release/dray` exists with a dev URL baked
+   in. Then serve the bundle under test with `vite build && vite preview --port 14420`.
+2. `zsh devapp.sh start` launches that binary; `eval "$(zsh devenv.sh)"` points `run.ts` at it (`DRAY_APP`,
+   `DRAY_BUNDLE`, `DRAY_ROOTS`). Its server is a child in `~/.dray-worktrees/<name>`, so seed and attach there
+   (`DRAY_ENDPOINT=<that home>/dray.sock`).
+3. `zsh round.sh <label>`. `python3 -I cpu-by-proc.py results/samples/<name>/samples.csv.gz` splits a sample by process.

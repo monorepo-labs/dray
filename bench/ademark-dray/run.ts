@@ -43,8 +43,12 @@ function front(): number {
 }
 // pgrep -f misses the server's args on this macOS, so read ps.
 const psArgs = () => run(["ps", "-axo", "pid=,args="]).out.split("\n").map((l) => l.trim().match(/^(\d+) (.*)$/)!).filter(Boolean);
-const appPid = () => Number(psArgs().find((m) => m[2] === "/Applications/Dray.app/Contents/MacOS/dray")?.[1] ?? 0);
-const serverPid = () => Number(psArgs().find((m) => m[2] === "/Applications/Dray.app/Contents/MacOS/dray --serve")?.[1] ?? 0);
+// DRAY_APP: the app's args as `ps` prints them. DRAY_BUNDLE: the path its processes run from. The defaults are the
+// installed app; a dev build is DRAY_APP=target/release/dray DRAY_BUNDLE=<src-tauri>/target/release.
+const APP = process.env.DRAY_APP ?? "/Applications/Dray.app/Contents/MacOS/dray";
+const BUNDLE = process.env.DRAY_BUNDLE ?? "/Applications/Dray.app";
+const appPid = () => Number(psArgs().find((m) => m[2] === APP)?.[1] ?? 0);
+const serverPid = () => Number(psArgs().find((m) => m[2]!.startsWith(BUNDLE) && m[2]!.endsWith("dray --serve"))?.[1] ?? 0);
 const combo = (c: string) => native(["keys", "--pid", String(front()), "--combo", c]);
 const type = (t: string) => native(["keys", "--pid", String(front()), "--text", t]);
 const enter = () => native(["keys", "--pid", String(front()), "--enter"]);
@@ -178,7 +182,8 @@ async function firstWord(reps: number) {
 // ADEMark's sampler with Dray's bundle; its `agents` group is every `claude` subtree. This Mac's server also runs the
 // session that drives this benchmark and the owner's other sessions, so agent subtrees count only when rooted in a
 // `claude` whose cwd is the arena (title generation included). Every other agent subtree is left out of every sum.
-const RULES = { rootPids: [], bundlePaths: ["/Applications/Dray.app"], vendorDirs: [], agentExecutables: ["claude", `${process.env.HOME}/.local/share/claude/versions`], excludeNames: [] };
+// DRAY_ROOTS: extra pids to attribute, for a dev build whose WebKit processes name another process as responsible.
+const RULES = { rootPids: (process.env.DRAY_ROOTS ?? "").split(",").filter(Boolean).map(Number), bundlePaths: [BUNDLE], vendorDirs: [], agentExecutables: ["claude", `${process.env.HOME}/.local/share/claude/versions`], excludeNames: [] };
 function cwdOfClaudes(): Map<number, string> {
   const pids = run(["ps", "-axo", "pid=,comm="]).out.split("\n").map((l) => l.trim().split(/\s+/, 2))
     .filter(([, c]) => c && (c.includes("claude/versions") || c.endsWith("/claude"))).map(([p]) => p);
@@ -235,7 +240,7 @@ function summarize(csv: string, cwd: Map<number, string>, d: string): Summary {
         a += r.fp; mx += r.max;
         if (/MacOS\/dray$/.test(r.exe) || r.exe.endsWith("/dray")) {
           // two binaries share a path: the server is the one launchd started
-          if (r.ppid === 1 && r.pid === serverPidCache) server.push(r.fp / MB);
+          if (r.pid === serverPidCache) server.push(r.fp / MB);
         }
         if (!firstCpu.has(r.pid)) firstCpu.set(r.pid, r.cpu);
         lastCpu.set(r.pid, r.cpu);
@@ -293,6 +298,60 @@ async function rest() {
   row("A5", "total", 1, s.total_median_mb, { unit: "MB", ...s });
   row("A5", "app", 1, s.app_median_mb, { unit: "MB" });
   row("A6", "front", 1, s.app_cpu_pct, { unit: "%" });
+}
+
+// ---------- Idle repaint (#1866): the same sampler on the window as it is, labelled by LABEL ----------
+const LABEL = process.env.LABEL ?? "";
+/** Frames the window capture delivers in 4 s with nothing happening: a still window delivers almost none. */
+function fps(name: string) {
+  const d = dir("idle", name);
+  const r = native(["watch", "--pid", String(front()), "--text", "QQQZZZNOPE", "--region", "0,0,100,100", "--triggers", "[]",
+    "--timeout-s", "4", "--frames", `${d}/frames-${Date.now()}.json`]);
+  return (r.timed_out ? JSON.parse(readFileSync(readdirLatest(d), "utf8")).frames.length : NaN) / 4;
+}
+function readdirLatest(d: string) {
+  const files = run(["ls", "-t", d]).out.split("\n").filter((f) => f.startsWith("frames-"));
+  return `${d}/${files[0]}`;
+}
+/** As found, window in front: settle like A5, then 60 s at 4 Hz, and the capture's frame rate. */
+async function idle(name: string) {
+  refreshPids();
+  front();
+  let prev = (await sample(`${name}-settle-0`, 30)).app_median_mb;
+  for (let i = 1; i <= 6; i++) {
+    const cur = (await sample(`${name}-settle-${i}`, 30)).app_median_mb;
+    if (Math.abs(cur - prev) * 2 < 1) break;
+    prev = cur;
+  }
+  front();
+  const s = await sample(name, 60);
+  row("idle", name, 1, s.app_cpu_pct, { unit: "%", label: LABEL, fps: fps(name), app_mb: s.app_median_mb, webkit_mb: s.webkit_median_mb, main_mb: s.main_median_mb });
+}
+/** WebKit's footprint every 30 s for `n` windows, window in front and nothing happening. */
+async function trend(name: string, n: number) {
+  refreshPids();
+  const series: number[] = [];
+  for (let i = 0; i < n; i++) {
+    front();
+    series.push(Math.round((await sample(`${name}-${i}`, 30)).webkit_median_mb));
+  }
+  row("trend", name, 1, series.at(-1)! - series[0]!, { unit: "MB", label: LABEL, webkit_mb: series });
+}
+/** A session working in another thread (a 3-minute replay stream), an idle seeded thread in front. */
+async function working(name: string) {
+  combo("cmd+n");
+  sleep(1500);
+  type("replay:stream-1");
+  sleep(500);
+  enter();
+  sleep(4000);
+  combo("cmd+shift+down"); // the next thread down the sidebar: an idle one
+  sleep(3000);
+  refreshPids();
+  front();
+  const shot = native(["screenshot", "--pid", String(front()), "--out", `${dir("idle", name)}/front.png`]);
+  const s = await sample(name, 60);
+  row("idle", name, 1, s.app_cpu_pct, { unit: "%", label: LABEL, fps: fps(name), app_mb: s.app_median_mb, webkit_mb: s.webkit_median_mb, shot: shot.path });
 }
 
 /** A7 (+A8 when `lag`): five new threads each streaming a 3-minute replay answer, 2 s apart. */
@@ -447,6 +506,10 @@ switch (test) {
   case "long": await long(5, arg !== "nobuild"); break;
   case "hello": await tokens("B1", "hi", reps); break;
   case "real": await tokens("B3", B3_PROMPT, reps); break;
+  case "idle": await idle(arg ?? "idle"); break;
+  case "trend": await trend(arg ?? "trend", Number(process.argv[4] ?? 10)); break;
+  case "working": await working(arg ?? "working"); break;
+  case "fps": console.log(fps(arg ?? "fps")); break;
   case "sample": refreshPids(); console.log(JSON.stringify(await sample(`adhoc-${Date.now()}`, Number(arg ?? 10)))); break;
   default: console.error("unknown test"); process.exit(2);
 }
