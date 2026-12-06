@@ -113,66 +113,104 @@ pub async fn init(
     // it does not adopt one from the filename — so the path is the one thing
     // Dray gets to choose and the one thing a resume needs.
     let session_file = store::pi_session_file(session_id).await?;
+    let launch = Launch { model, effort, permission_mode };
+    let system_prompt = crate::bots::system_prompt(APPEND_SYSTEM_PROMPT, session_id, session_cwd, Pi).await;
+    let child = launch.spawn(&session_file, cwd, &system_prompt, session_id).await?;
+    attach(child, session_id, session_cwd, &launch, None, app).await
+}
 
-    let mut args = vec![
-        "--mode".to_string(),
-        "rpc".to_string(),
-        "--session".to_string(),
-        session_file.to_string_lossy().into_owned(),
-    ];
+/// How a pi is spawned, short of the session it is for: everything a spare
+/// must already have been started with to stand in for a cold spawn.
+#[derive(Clone, Copy)]
+struct Launch<'a> {
+    model: Option<&'a Model>,
+    effort: Option<Effort>,
+    permission_mode: ApprovalPolicy,
+}
 
-    // Two flags, because a pi model is named by two fields: `set_model` takes
-    // `provider` and `modelId` separately, and two providers can serve the same
-    // model name. `Model.id` joins them for the index; `arg` is the bare half
-    // the flag wants.
-    if let Some(model) = model {
-        args.push("--provider".into());
-        args.push(model.provider.clone());
-        args.push("--model".into());
-        args.push(model.arg.clone());
+impl Launch<'_> {
+    /// Starts `pi --mode rpc` on `session_file` in `cwd`, its `dray` calls
+    /// naming `dray_session_id`.
+    async fn spawn(
+        &self,
+        session_file: &std::path::Path,
+        cwd: &str,
+        system_prompt: &str,
+        dray_session_id: &str,
+    ) -> Result<Child> {
+        let mut args = vec![
+            "--mode".to_string(),
+            "rpc".to_string(),
+            "--session".to_string(),
+            session_file.to_string_lossy().into_owned(),
+        ];
+
+        // Two flags, because a pi model is named by two fields: `set_model` takes
+        // `provider` and `modelId` separately, and two providers can serve the same
+        // model name. `Model.id` joins them for the index; `arg` is the bare half
+        // the flag wants.
+        if let Some(model) = self.model {
+            args.push("--provider".into());
+            args.push(model.provider.clone());
+            args.push("--model".into());
+            args.push(model.arg.clone());
+        }
+
+        // A flag rather than the `set_thinking_level` command next door: both are
+        // real, but the flag is applied before the first turn can start, where the
+        // command is a round trip after the handshake with a window in between.
+        if let Some(effort) = self.effort {
+            args.push("--thinking".into());
+            args.push(effort.as_arg().to_string());
+        }
+
+        if let Some(tools) = tools_for(self.permission_mode) {
+            args.push("--tools".into());
+            args.push(tools.join(","));
+            // An allowlist alone is not read-only since pi 1.0.4: `--tools` keeps
+            // MCP tools unless an entry starts with `mcp__`, and an MCP tool can
+            // write anything. Not declared to the model with this list, but one
+            // flag makes that certain rather than an accident of what is listed.
+            args.push("--no-mcp".into());
+        }
+
+        args.push("--append-system-prompt".into());
+        args.push(system_prompt.to_string());
+
+        let bin = crate::binpath::pi().await;
+        let mut command = crate::binpath::command(&bin);
+
+        // Which app the agent's own `dray` calls reach. Dev and release builds
+        // listen on different sockets and the CLI's default names the release one.
+        if let Some(endpoint) = crate::orchestration::child_endpoint() {
+            command.env("DRAY_ENDPOINT", endpoint);
+        }
+
+        command
+            .args(args)
+            .current_dir(cwd)
+            .env("DRAY_SESSION_ID", dray_session_id)
+            .env("PATH", crate::harness::agent_path(&bin))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("couldn't start pi")
     }
+}
 
-    // A flag rather than the `set_thinking_level` command next door: both are
-    // real, but the flag is applied before the first turn can start, where the
-    // command is a round trip after the handshake with a window in between.
-    if let Some(effort) = effort {
-        args.push("--thinking".into());
-        args.push(effort.as_arg().to_string());
-    }
-
-    if let Some(tools) = tools_for(permission_mode) {
-        args.push("--tools".into());
-        args.push(tools.join(","));
-        // An allowlist alone is not read-only since pi 1.0.4: `--tools` keeps
-        // MCP tools unless an entry starts with `mcp__`, and an MCP tool can
-        // write anything. Not declared to the model with this list, but one
-        // flag makes that certain rather than an accident of what is listed.
-        args.push("--no-mcp".into());
-    }
-
-    args.push("--append-system-prompt".into());
-    args.push(crate::bots::system_prompt(APPEND_SYSTEM_PROMPT, session_id, session_cwd, crate::session::Harness::Pi).await);
-
-    let bin = crate::binpath::pi().await;
-    let mut command = crate::binpath::command(&bin);
-
-    // Which app the agent's own `dray` calls reach. Dev and release builds
-    // listen on different sockets and the CLI's default names the release one.
-    if let Some(endpoint) = crate::orchestration::child_endpoint() {
-        command.env("DRAY_ENDPOINT", endpoint);
-    }
-
-    let mut child = command
-        .args(args)
-        .current_dir(cwd)
-        .env("DRAY_SESSION_ID", session_id)
-        .env("PATH", crate::harness::agent_path(&bin))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("couldn't start pi")?;
-
+/// Makes a spawned pi `session_id`'s: starts reading it as that session and
+/// handshakes. `warm_file` is a spare's own name for the session file, removed
+/// once the child exits.
+async fn attach(
+    mut child: Child,
+    session_id: &str,
+    session_cwd: &str,
+    launch: &Launch<'_>,
+    warm_file: Option<std::path::PathBuf>,
+    app: &Sink,
+) -> Result<Session> {
+    let Launch { model, effort, permission_mode } = *launch;
     let stdin = child.stdin.take().context("failed to take stdin")?;
     let stdout = child.stdout.take().context("failed to take stdout")?;
     let stderr = child.stderr.take().context("failed to take stderr")?;
@@ -248,6 +286,13 @@ pub async fn init(
             // joins this task: without it a slow teardown retires the *next*
             // pi's dialog and takes its desk with it.
             desk::end(&desk_id, desk_token, &teardown_app);
+
+            // pi writes through the name it was spawned on, so a spare's stays
+            // until it exits. Left behind, it would keep the conversation on
+            // disk after the session's own file was deleted.
+            if let Some(file) = warm_file {
+                let _ = tokio::fs::remove_file(file).await;
+            }
         }
     });
 
