@@ -90,3 +90,8 @@
 {"t":"2026-12-06T18:17:54.377Z","test":"idle","variant":"memafter-working","rep":1,"value":16.578306073881958,"unit":"%","label":"memafter","fps":35,"app_mb":335.9031524658203,"webkit_mb":282.2762756347656,"shot":"~/Documents/ade/.claude/worktrees/merry-mint-dune/bench/ademark-dray/results/idle/memafter-working/front.png"}
 {"t":"2026-12-06T18:19:25.325Z","test":"trend","variant":"memafter-worktrend","rep":1,"value":19,"unit":"MB","label":"memafter","webkit_mb":[296,305,315]}
 {"t":"2026-12-06T18:21:56.885Z","test":"trend","variant":"memafter-poststream","rep":1,"value":3,"unit":"MB","label":"memafter","webkit_mb":[336,336,340,339]}
+{"t":"2026-12-06T19:53:47.009Z","test":"idle","variant":"memfinal-idle","rep":1,"value":5.406851168055274,"unit":"%","label":"memfinal","fps":24,"app_mb":371.64522552490234,"webkit_mb":316.48716735839844,"main_mb":42.96989440917969}
+{"t":"2026-12-06T19:58:49.826Z","test":"trend","variant":"memfinal-trend","rep":1,"value":3,"unit":"MB","label":"memfinal","webkit_mb":[316,317,317,317,318,318,318,318,318,319]}
+{"t":"2026-12-06T20:00:05.284Z","test":"idle","variant":"memfinal-working","rep":1,"value":21.13727430007134,"unit":"%","label":"memfinal","fps":35.75,"app_mb":459.0673065185547,"webkit_mb":404.5967254638672,"shot":"~/Documents/ade/.claude/worktrees/merry-mint-dune/bench/ademark-dray/results/idle/memfinal-working/front.png"}
+{"t":"2026-12-06T20:01:36.209Z","test":"trend","variant":"memfinal-worktrend","rep":1,"value":12,"unit":"MB","label":"memfinal","webkit_mb":[415,420,427]}
+{"t":"2026-12-06T20:04:07.722Z","test":"trend","variant":"memfinal-poststream","rep":1,"value":7,"unit":"MB","label":"memfinal","webkit_mb":[460,462,465,467]}
