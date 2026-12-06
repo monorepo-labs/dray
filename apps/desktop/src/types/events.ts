@@ -2057,6 +2057,14 @@ space: string | null,
  */
 remote?: string, 
 /**
+ * Where a bot's tasks in this project start by default (#1861): a
+ * machine's id from this server's list, or `boat` for a fresh sandbox on
+ * the reader's own Boat account. `None` is this machine. The composer and
+ * the phone keep their last pick instead; a bot names another machine
+ * where the reader asks or the work cannot run here.
+ */
+runsOn?: string, 
+/**
  * Which project launch reopens, and nothing else. It was the sort key too,
  * which moved every picker's rows on each pick; order is now the file's
  * own, set by the reader in Settings.

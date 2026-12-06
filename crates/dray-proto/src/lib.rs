@@ -800,6 +800,14 @@ pub struct ServerSummary {
     /// byte-identical to an older server's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unfinished: Vec<String>,
+    /// `macos`, `linux` or `windows`, as the machine last said; absent where
+    /// it never said. A bot reads it to send work only a Mac can do to a Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    /// `boat` or `cloud` for a sandbox, a throwaway Linux machine; absent for
+    /// a machine the reader keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
 }
 
 /// A video on the machine serving the session, to be filed where that

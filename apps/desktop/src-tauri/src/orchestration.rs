@@ -561,8 +561,35 @@ async fn announce_task(parent: &str, task: &SessionSummary, app: &Sink) {
 
 async fn route_to(request: Request, app: &Sink) -> Result<Response> {
     if let Request::OnMachine(on) = request {
+        // `here` is this machine, past the project's default.
+        if on.machine == crate::projects::RUNS_HERE {
+            return route_here(*on.request, app).await;
+        }
         return on_machine(&on.machine, *on.request, app).await;
     }
+    #[cfg(any(feature = "serve", feature = "desktop"))]
+    if let Some(machine) = bot_default_machine(&request).await {
+        return on_machine(&machine, request, app).await;
+    }
+    route_here(request, app).await
+}
+
+/// Where a bot's new task goes when it names no machine: its project's
+/// default (#1861). Only a bot's: the composer, the phone and a reader's own
+/// `dray` keep starting where they are.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+async fn bot_default_machine(request: &Request) -> Option<String> {
+    let Request::CreateSession(create) = request else { return None };
+    let parent = store::get_session_index_item(create.parent_session_id.as_deref()?).await.ok()??;
+    if !bots::in_bot_tree(&parent).await {
+        return None;
+    }
+    let path = create.project_path.clone().unwrap_or_else(|| parent.project_path.clone());
+    crate::projects::runs_on_for(&path).await
+}
+
+/// [`route_to`] once the machine is settled as this one.
+async fn route_here(request: Request, app: &Sink) -> Result<Response> {
     // A bot here takes a task from any machine it reaches (`attach_from_afar`),
     // so the attach is this machine's to make.
     if let Request::AttachSession(attach) = &request {
@@ -1679,13 +1706,24 @@ async fn answer_on_screen(request: Request) -> Result<Response> {
 #[cfg(any(feature = "serve", feature = "desktop"))]
 async fn machine_list(request: Request) -> Result<Response> {
     use crate::machines;
-    let summarize = |row: machines::Row| dray_proto::ServerSummary {
-        address: row.saved.address(),
-        id: row.saved.id,
-        name: row.saved.name,
-        status: row.status.into(),
-        error: row.error,
-        unfinished: Vec::new(),
+    let summarize = |row: machines::Row| {
+        let sandbox = match (&row.saved.cloud, row.saved.boat.is_some() || row.saved.byo.is_some()) {
+            (Some(_), _) => Some("cloud".to_string()),
+            (None, true) => Some("boat".to_string()),
+            (None, false) => None,
+        };
+        // A sandbox is Linux whether or not it has said so yet.
+        let os = row.saved.os.clone().or_else(|| sandbox.as_ref().map(|_| "linux".to_string()));
+        dray_proto::ServerSummary {
+            address: row.saved.address(),
+            id: row.saved.id,
+            name: row.saved.name,
+            status: row.status.into(),
+            error: row.error,
+            unfinished: Vec::new(),
+            os,
+            sandbox,
+        }
     };
     let row = match request {
         Request::ListServers => {
@@ -1713,7 +1751,7 @@ async fn machine_list(request: Request) -> Result<Response> {
 /// `servers_changed`.
 #[cfg(feature = "desktop")]
 mod server_list {
-    use crate::servers::{self, ServerInfo, ServerStatus};
+    use crate::servers::{self, ServerInfo, ServerKind, ServerStatus};
     use anyhow::{bail, Context, Result};
     use dray_proto::{AddServer, Request, Response, ServerSummary};
 
@@ -1799,6 +1837,14 @@ mod server_list {
             true => serde_json::to_value(server.status).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
             false => "off".to_string(),
         };
+        let (os, sandbox) = match server.kind {
+            ServerKind::Mac => (Some("macos"), None),
+            ServerKind::Linux => (Some("linux"), None),
+            ServerKind::Windows => (Some("windows"), None),
+            ServerKind::Boat => (Some("linux"), Some("boat")),
+            ServerKind::Cloud => (Some("linux"), Some("cloud")),
+            ServerKind::Server => (None, None),
+        };
         ServerSummary {
             id: server.id,
             name: server.name,
@@ -1806,6 +1852,8 @@ mod server_list {
             status,
             error: server.error,
             unfinished: Vec::new(),
+            os: os.map(str::to_string),
+            sandbox: sandbox.map(str::to_string),
         }
     }
 }

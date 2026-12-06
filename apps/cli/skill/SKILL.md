@@ -659,7 +659,7 @@ Sharing the same port from the same session again gives the same link.
 dray machine add vps root@203.0.113.7                   # or ssh -p 2222 …, or an ~/.ssh/config alias
 dray machine add --token-file t vps ws://127.0.0.1:7317  # a token from stdin works too
 dray machine add --token-file t mac wss://….opentunnel.xyz   # a Mac, by its Remote access address
-dray machine ls                                          # name, address, connected or not; --json
+dray machine ls                                          # name, address, connected or not, OS, sandbox; --json
 dray machine rename vps box                              # '' puts back the host
 dray machine disconnect vps                              # stays listed; requests to it are refused
 dray machine connect vps                                 # tries now, says if it worked
@@ -698,6 +698,13 @@ found by its `origin` remote; pass `--project <path on that machine>` where it
 has none. `--base <session-id>` names that session's branch, which the other
 machine can only see once it is pushed. Model, effort, agent and fast mode
 inherit from you as they do here.
+
+`--machine boat` starts the session in a fresh sandbox of its own on the
+user's Boat account, made from the project's base; `--machine here` starts it
+on this machine. A bot's task with no `--machine` starts on its project's
+default machine, which the user picks; anyone else's starts here.
+`dray machine ls` names each machine's OS and whether it is a sandbox, so work
+only a Mac can do (Xcode, iOS simulators) goes to a Mac.
 
 **Reach follows tokens.** You reach a machine this one added; it reaches you
 only if it added this one too. A session you start there can message you back

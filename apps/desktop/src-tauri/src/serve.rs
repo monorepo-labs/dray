@@ -2363,6 +2363,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         remove_project(path: String) => crate::projects::remove_project(&path).await;
         set_last_selected_project(path: String) => crate::projects::set_last_selected_project(&path).await;
         set_project_space(path: String, space: Option<String>) => crate::projects::set_project_space(&path, space).await;
+        set_project_runs_on(path: String, runs_on: Option<String>) => crate::projects::set_project_runs_on(&path, runs_on).await;
         move_project(path: String, delta: isize) => crate::projects::move_project(&path, delta).await;
         retag_space(from: String, to: Option<String>) => crate::projects::retag_space(&from, to).await;
         analytics_identity() => ok(crate::analytics::analytics_identity().await);

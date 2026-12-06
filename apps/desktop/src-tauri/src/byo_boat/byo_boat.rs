@@ -41,6 +41,9 @@ const BASES_FILE: &str = "boat-bases.json";
 const LOGIN_SH: &str = include_str!("login.sh");
 const SETUP_SH: &str = include_str!("setup.sh");
 const SEAL_SH: &str = include_str!("seal.sh");
+/// Clones `DRAY_REPO` to `~/dray/<name>`, where `clone_github_repo` attaches it.
+const CLONE_SH: &str = r#"n=${DRAY_REPO#*/}; mkdir -p "$HOME/dray" && cd "$HOME/dray" || exit 1
+[ -d "$n/.git" ] || gh repo clone "$DRAY_REPO" "$n" 2>/dev/null || git clone -q "https://github.com/$DRAY_REPO.git" "$n""#;
 
 /// Dray's machine image, shared publicly on Boat (Yogesh's OK, 2026-12-06):
 /// any account can start from it. The code follows the `dray-cloud` snapshot
@@ -619,14 +622,22 @@ pub async fn boat_start_machine(repo: String) -> Result<String, String> {
         return Err("That isn't a GitHub repo.".into());
     }
     let key = key().await?;
-    let from = base_of(&read_bases().await, &repo)
+    let base = base_of(&read_bases().await, &repo)
         .filter(|b| b.status != BaseStatus::Failed)
-        .and_then(|b| b.snapshot.clone())
-        .unwrap_or_else(image);
+        .and_then(|b| b.snapshot.clone());
+    let bare = base.is_none();
+    let from = base.unwrap_or_else(image);
     let token = mint_token();
     let (sandbox, subdomain) = create(&key, &from, &format!("{repo} task"), &token).await?;
     let started = async {
         up(&key, &sandbox.id).await?;
+        // A base holds the clone already. A bare machine has no GitHub login,
+        // and a released server clones through `gh` alone, which refuses
+        // without one, so a public repo is cloned here over plain git; the
+        // caller's clone then attaches it, or says why a private one failed.
+        if bare {
+            let _ = exec(&key, &sandbox.id, CLONE_SH, json!({ "DRAY_REPO": repo }), 300).await;
+        }
         let saved = machines::add_byo(&sandbox.id, &serve_url(&subdomain), &token).await?;
         answers(&saved).await?;
         Ok::<_, String>(saved.id)
