@@ -17,6 +17,7 @@
 //! it can ask to leave — see [`shutdown`] and [`PiClient::close`].
 
 pub mod commands;
+pub mod warm;
 pub mod desk;
 pub mod dialog;
 pub mod mapper;

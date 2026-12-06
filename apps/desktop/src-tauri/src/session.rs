@@ -32,6 +32,7 @@ use uuid::Uuid;
 // `Harness` is defined in `crate::harness`; re-exported so existing
 // `crate::session::Harness` imports keep working.
 pub use crate::harness::Harness;
+use crate::harness::warm;
 use std::{
     collections::HashMap,
     sync::{
@@ -305,11 +306,9 @@ fn clamp_fast(harness: Harness, model: Option<&Model>, fast: bool) -> bool {
     fast && harness.caps().fast_mode.offered() && model.map_or(harness == Harness::Fx, |spec| spec.supports_fast)
 }
 
-/// How long after a new thread's prompt goes out its replacement spare starts.
-const SPARE_AFTER_SEND: Duration = Duration::from_secs(3);
-
 /// The picks a warm spare would need to stand in for a new thread in `cwd`,
-/// where one can: Claude Code, a resolved model, and not a bot's folder.
+/// where one can: a harness with a warm start, and not a bot's folder, whose
+/// agent is spawned with tools of its own.
 async fn spare_picks(
     harness: Harness,
     model: Option<&Model>,
@@ -317,17 +316,16 @@ async fn spare_picks(
     permission_mode: ApprovalPolicy,
     fast: bool,
     cwd: &str,
-) -> Option<claude_code::spare::Picks> {
-    let model = model.filter(|_| harness == Harness::ClaudeCode)?;
-    if crate::bots::bot_at(cwd).await.is_some() {
+) -> Option<warm::Picks> {
+    if !warm::warms(harness) || crate::bots::bot_at(cwd).await.is_some() {
         return None;
     }
-    Some(claude_code::spare::Picks { model: model.clone(), effort, permission_mode, fast, cwd: cwd.to_string() })
+    Some(warm::Picks { harness, model: model.cloned(), effort, permission_mode, fast, cwd: cwd.to_string() })
 }
 
 /// Has a warm agent ready for a new thread on these picks, so its first word
-/// skips the CLI's start-up. The new-task composer asks as it opens and as the
-/// reader types; a harness with no warm start does nothing.
+/// skips the CLI's start-up. The New task composer asks while the reader types
+/// or dictates; a harness with no warm start does nothing.
 pub async fn prewarm(
     harness: Harness,
     model: &ModelId,
@@ -336,14 +334,14 @@ pub async fn prewarm(
     fast: bool,
     cwd: &str,
 ) -> Result<()> {
-    if harness != Harness::ClaudeCode || !crate::binpath::agent_available(harness).await {
+    if !warm::warms(harness) || !crate::binpath::agent_available(harness).await {
         return Ok(());
     }
     let model_spec = runnable_model_spec(harness, model).await?;
     let effort = model_spec.as_ref().and_then(|spec| resolve_effort(spec, effort));
     let fast = clamp_fast(harness, model_spec.as_ref(), fast);
     if let Some(picks) = spare_picks(harness, model_spec.as_ref(), effort, permission_mode, fast, cwd).await {
-        claude_code::spare::want(picks, Duration::ZERO);
+        warm::want(picks);
     }
     Ok(())
 }
@@ -1585,10 +1583,10 @@ impl SessionManager {
                 _ => None,
             };
             let spare = match &spare_picks {
-                Some(picks) => claude_code::spare::take(picks).await,
+                Some(picks) => warm::take(picks).await,
                 None => None,
             };
-            item.claude_id = spare.as_ref().map(|s| s.id.clone());
+            item.claude_id = spare.as_ref().and_then(|s| s.claude_id());
 
             // The one failure that has to undo the tree, and the row that just
             // failed to be written is exactly why: removal is offered from a
@@ -1662,10 +1660,10 @@ impl SessionManager {
                 let spare = spare?;
                 start_idle_sweep();
                 start_serving_sweep(app);
-                match claude_code::spare::start(spare, session_id, app).await {
+                match spare.start(session_id, app).await {
                     Ok(session) => Some(session),
                     Err(e) => {
-                        eprintln!("[claude spare] {e:#}");
+                        eprintln!("[warm] {e:#}");
                         None
                     }
                 }
@@ -1729,10 +1727,6 @@ impl SessionManager {
                 // an agent left half-started.
                 let _ = session.kill_tree().await;
                 return Err(error);
-            }
-            // Ready for the next thread, a beat after this one's turn starts.
-            if let Some(picks) = spare_picks {
-                claude_code::spare::want(picks, SPARE_AFTER_SEND);
             }
             // The prompt event is synthesized by `send_msg`, so read the log
             // back rather than returning empty — otherwise the frontend's first

@@ -26,6 +26,7 @@
 //!   so it is read back from there — see [`note_title`].
 
 pub mod commands;
+pub mod warm;
 pub mod mapper;
 pub mod models;
 pub mod parser;

@@ -31,6 +31,7 @@
 //! `apps/desktop/GROK-PLAN.md`.
 
 pub mod commands;
+pub mod warm;
 pub mod mapper;
 pub mod models;
 pub mod parser;

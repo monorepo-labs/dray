@@ -21,7 +21,7 @@ pub mod mapper;
 pub mod models;
 pub mod no_reply;
 pub mod permissions;
-pub mod spare;
+pub mod warm;
 use permissions::PendingPermissions;
 
 /// Appended to the CLI's own system prompt, never replacing it — `--system-prompt`

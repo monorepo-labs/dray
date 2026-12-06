@@ -31,6 +31,7 @@ use tokio::{
 };
 
 pub mod commands;
+pub mod warm;
 pub mod mapper;
 pub mod models;
 pub mod parser;

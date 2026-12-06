@@ -504,6 +504,13 @@ async fn prewarm_session(
     Ok(())
 }
 
+/// Stops the warm agent held for a new thread in `cwd`: the reader stopped
+/// writing it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn drop_prewarm(cwd: String) {
+    harness::warm::drop_in(&cwd).await;
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn agent_availability() -> Vec<AgentAvailability> {
     let mut out = Vec::new();
