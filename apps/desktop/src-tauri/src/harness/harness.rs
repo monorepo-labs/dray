@@ -99,7 +99,19 @@ fn first_of_its_kind(key: String) -> bool {
 
 #[cfg(test)]
 mod report_tests {
-    use super::first_of_its_kind;
+    use super::{first_of_its_kind, wire_name};
+
+    /// A method or subtype rides the report; a message, or any other stage's
+    /// detail, never does.
+    #[test]
+    fn only_a_wire_name_leaves_the_machine() {
+        assert_eq!(wire_name("unknown_method", "$/cancel_request"), Some(("method", "$/cancel_request")));
+        assert_eq!(wire_name("unknown_subtype", "compaction_update"), Some(("subtype", "compaction_update")));
+        assert_eq!(wire_name("unknown_subtype", "unmodeled system subtype"), None);
+        assert_eq!(wire_name("map", "missing_field"), None);
+        assert_eq!(wire_name("unknown_method", ""), None);
+        assert_eq!(wire_name("unknown_method", &"x".repeat(65)), None);
+    }
 
     /// The whole of the parse-failure report's volume guard: a wire format that
     /// moved fails every line of a live session, and the second failure says
@@ -113,6 +125,22 @@ mod report_tests {
     }
 }
 
+/// The property and value a failure may name on its report: the method or
+/// subtype the CLI sent, the protocol's word and never the reader's. Without
+/// it, OpenCode's `unknown_method` reports could not say which method. Held to
+/// an identifier's characters, so a detail that is really a message stays here.
+fn wire_name<'a>(stage: &str, detail: &'a str) -> Option<(&'static str, &'a str)> {
+    let field = match stage {
+        "unknown_method" => "method",
+        "unknown_subtype" => "subtype",
+        _ => return None,
+    };
+    let plain = !detail.is_empty()
+        && detail.len() <= 64
+        && detail.chars().all(|c| c.is_ascii_alphanumeric() || "_-/.$:".contains(c));
+    plain.then_some((field, detail))
+}
+
 /// Logs a line this build could not use and files it for investigation, with
 /// the raw line beside it. One file and one set of stages for every harness,
 /// because the question it answers is the same: how well does *this build*
@@ -120,23 +148,30 @@ mod report_tests {
 /// the read loop must survive anything.
 ///
 /// Reported here rather than at [`crate::store::record_parse_failure`] one call
-/// down, which is the same chokepoint and cannot name the harness. Two closed
-/// tags go out and nothing else: `raw` is the whole CLI line, carrying prompts,
-/// file contents and tool results, and `detail` is a serde message free to
-/// embed the value it choked on. Neither leaves the machine.
+/// down, which is the same chokepoint and cannot name the harness. Closed tags
+/// go out and nothing else: `raw` is the whole CLI line, carrying prompts, file
+/// contents and tool results, and `detail` is mostly a serde message free to
+/// embed the value it choked on. Neither leaves the machine — bar a `detail`
+/// that is a wire name, see [`wire_name`].
 pub async fn record_failure(harness: Harness, session_id: &str, stage: &str, detail: &str, line: &str) {
     let name = harness.wire_name();
     eprintln!("[{name} {stage} err] {detail}\n[{stage} err] raw line: {line}");
 
-    if first_of_its_kind(format!("{name}/{stage}")) {
+    let named = wire_name(stage, detail);
+    let key = match named {
+        Some((_, wire)) => format!("{name}/{stage}/{wire}"),
+        None => format!("{name}/{stage}"),
+    };
+    if first_of_its_kind(key) {
         // Volume is the reason: a wire format that moved fails *every* line, so
         // reporting each one is one HTTPS request per line of a live session
         // for an answer the first already gave. What the event says is that
         // this build stopped covering the format, which is true once per run.
-        crate::analytics::error(
-            "parse_failure",
-            serde_json::json!({ "stage": stage, "harness": name }),
-        );
+        let mut props = serde_json::json!({ "stage": stage, "harness": name });
+        if let Some((field, wire)) = named {
+            props[field] = wire.into();
+        }
+        crate::analytics::error("parse_failure", props);
     }
 
     if let Err(err) = crate::store::record_parse_failure(session_id, stage, detail, line).await {
