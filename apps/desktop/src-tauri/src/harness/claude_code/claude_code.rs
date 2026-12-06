@@ -167,10 +167,12 @@ pub async fn init(
     if let Some(endpoint) = crate::orchestration::child_endpoint() {
         command.env("DRAY_ENDPOINT", endpoint);
     }
-    // On Dray Cloud, the login the reader signed Cloud into.
+    // On Dray Cloud, the reader's own Anthropic API key (#1858), which
+    // headless Claude Code takes from its environment. Never a subscription
+    // login: Anthropic's terms keep those off a third party's machines.
     #[cfg(any(feature = "serve", feature = "desktop"))]
-    if let Some(token) = crate::cloud_machine::claude_token().await {
-        command.env("CLAUDE_CODE_OAUTH_TOKEN", token);
+    if let Some(key) = crate::cloud_machine::claude_api_key().await {
+        command.env("ANTHROPIC_API_KEY", key);
     }
     if bot {
         command.env(no_reply::TERMINAL_TOOLS_ENV, no_reply::TOOL_NAMES);

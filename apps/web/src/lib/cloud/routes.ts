@@ -1,7 +1,7 @@
 import { after } from "next/server";
 import { advanceBuilds } from "./account.ts";
 import { boatProvider } from "./boat.ts";
-import { answer, archived, bearer, botGithubToken, claudeToken, type Cloud, githubToken, heartbeat, machineRoute, PLAN, sweep } from "./cloud.ts";
+import { answer, archived, bearer, botGithubToken, claudeKey, type Cloud, githubToken, heartbeat, machineRoute, PLAN, sweep } from "./cloud.ts";
 import { signedInUser } from "./connection-routes";
 import { instaboxProvider } from "./instabox.ts";
 import type { Provider } from "./provider.ts";
@@ -107,9 +107,9 @@ export async function wakeRoute(req: Request) {
   });
 }
 
-/// A machine trades its grant for its user's Claude token.
-export async function claudeTokenRoute(req: Request) {
+/// A machine trades its grant for its user's Anthropic API key.
+export async function claudeKeyRoute(req: Request) {
   const cloud = cloudFromEnv();
   if (!cloud) return new Response(null, { status: 404 });
-  return answer(cloud.provider.name, () => claudeToken(cloud, req));
+  return answer(cloud.provider.name, () => claudeKey(cloud, req));
 }

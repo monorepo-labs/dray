@@ -17,8 +17,9 @@ import "../App.css";
 /// the project as a member who can't push to its repo sees it (#1856). One
 /// variable is saved sensitive in every frame.
 /// Every other control works against the fake: Save, Build base, Cancel,
-/// Retry, Paste .env, the eye, and Claude's Sign in and out (`&signedout`
-/// starts signed out; the code `bad` is refused).
+/// Retry, Paste .env, the eye, and Claude's Anthropic API key: Add key,
+/// Replace and Remove (`&nokey` starts with none; a key of the wrong shape is
+/// refused).
 
 const view = new URLSearchParams(location.search).get("view") ?? "list";
 const now = Date.now();
@@ -117,8 +118,10 @@ const projects: Project[] = [
   { path: "/home/alex/pennant-docs", name: "pennant-docs", space: null, lastSelected: "", remote: "github.com/pennant-hq/pennant-docs" },
 ] as Project[];
 
-const CLAUDE = { hint: "x9Qa", createdAt: "2026-11-20T10:00:00Z", expiresAt: "2027-11-20T10:00:00Z" };
-let claude: typeof CLAUDE | null = new URLSearchParams(location.search).has("signedout") ? null : CLAUDE;
+/// Claude's row: the reader's Anthropic API key, by its last four characters.
+let anthropic: { hint: string; createdAt: string } | null = new URLSearchParams(location.search).has("nokey")
+  ? null
+  : { hint: "x9Qa", createdAt: "2026-11-20T10:00:00Z" };
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -134,21 +137,20 @@ mockIPC(async (cmd, args) => {
     };
   }
   if (call.cmd.startsWith("list_")) return [];
-  // Claude's row: signed in until Sign out, and a sign-in that takes any code but "bad".
-  if (call.cmd === "cloud_claude_login_start") return (await wait(400), { url: "https://claude.com/cai/oauth/authorize?code=true" });
-  if (call.cmd === "cloud_claude_login_cancel") return null;
-  if (call.cmd === "cloud_claude_sign_out") return ((claude = null), null);
-  if (call.cmd === "cloud_claude_login_finish") {
-    await wait(600);
-    if ((call.args as { code: string }).code === "bad") throw "OAuth error: Invalid code";
-    claude = CLAUDE;
-    return null;
-  }
   if (call.cmd === "transcription_status") return { downloads: [], installed: [], devices: [] };
   if (call.cmd !== "cloud_api") return null;
   const { method, path } = call.args as { method: string; path: string; body: unknown };
   await wait(150);
-  if (path === "") return { orgs: [org, acme], accounts: { github: "alex-rivera", claude, manage: "https://drayhq.com/app/account" } };
+  if (path === "") return { orgs: [org, acme], accounts: { github: "alex-rivera", anthropic, manage: "https://drayhq.com/app/account" } };
+  // As the site answers: a key by its shape or a 400, and never the key back.
+  if (path === "accounts/anthropic") {
+    if (method === "DELETE") return ((anthropic = null), null);
+    const key = (call.args.body as { key: string }).key;
+    await wait(400);
+    if (!/^sk-ant-api\d{2}-[A-Za-z0-9_-]{20,}$/.test(key)) throw "That isn't an Anthropic API key.";
+    anthropic = { hint: key.slice(-4), createdAt: new Date().toISOString() };
+    return anthropic;
+  }
   const slug = path.split("/").slice(3, 5).join("/");
   const config = (configs[slug] ??= {
     slug,

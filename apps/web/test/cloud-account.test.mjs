@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
@@ -442,20 +442,75 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     assert.equal((await call("GET", stale)).json.status, "failed");
   });
 
-  test("Cloud's Claude token is saved sealed, never answered back, and signed out", async () => {
-    const token = `sk-ant-oat01-${randomBytes(30).toString("base64url")}`;
-    const saved = await call("PUT", "/api/app/cloud/accounts/claude", { body: { token } });
+  test("an Anthropic API key is saved sealed, never answered back, handed to the user's own machine, and removed", async () => {
+    const ACCOUNT = "/api/app/cloud/accounts/anthropic";
+    const key = `sk-ant-api03-${randomBytes(40).toString("base64url")}`;
+    // A subscription token Cloud kept before the key: left where it is.
+    await db.query(
+      `insert into agent_login (id, "userId", agent, secret, hint, "createdAt", "updatedAt") values ($1, $2, 'claude', 'v2.old.sealed.token.x', 'oldt', now(), now())`,
+      [`${USER}-old`, USER],
+    );
+    // Only a key from the Console is one: no subscription token, no admin key.
+    for (const bad of ["sk-live-nope", `sk-ant-oat01-${randomBytes(30).toString("base64url")}`, `sk-ant-admin01-${randomBytes(30).toString("base64url")}`, ""]) {
+      const refused = await call("PUT", ACCOUNT, { body: { key: bad } });
+      assert.deepEqual([refused.status, refused.json.error], [400, "invalid_key"], bad.slice(0, 14));
+    }
+    assert.equal((await call("PUT", ACCOUNT, { token: STRANGER_TOKEN.slice(0, -2), body: { key } })).status, 401);
+
+    const saved = await call("PUT", ACCOUNT, { body: { key } });
     assert.equal(saved.status, 200, saved.text);
-    assert.equal(saved.json.hint, token.slice(-4));
-    assert.ok(!saved.text.includes(token));
-    const { rows } = await db.query(`select secret from agent_login where "userId" = $1`, [USER]);
-    assert.ok(rows[0].secret.startsWith("v2.") && !rows[0].secret.includes(token.slice(13)));
+    assert.deepEqual(Object.keys(saved.json).sort(), ["createdAt", "hint"]);
+    assert.equal(saved.json.hint, key.slice(-4));
+    assert.ok(!saved.text.includes(key));
+    const { rows } = await db.query(`select secret, "expiresAt" from agent_login where "userId" = $1 and agent = 'anthropic'`, [USER]);
+    assert.ok(rows[0].secret.startsWith("v2.") && !rows[0].secret.includes(key.slice(13)));
+    assert.equal(rows[0].expiresAt, null);
     const list = await call("GET", "/api/app/cloud");
-    assert.equal(list.json.accounts.claude.hint, token.slice(-4));
-    assert.ok(!list.text.includes(token));
-    assert.equal((await call("PUT", "/api/app/cloud/accounts/claude", { body: { token: "sk-live-nope" } })).status, 400);
-    assert.equal((await call("DELETE", "/api/app/cloud/accounts/claude")).status, 200);
-    assert.equal((await call("GET", "/api/app/cloud")).json.accounts.claude, null);
+    assert.equal(list.json.accounts.anthropic.hint, key.slice(-4));
+    // The old login reads as none to an app from before the key.
+    assert.equal(list.json.accounts.claude, null);
+    assert.ok(!list.text.includes(key));
+    // Another user's account says nothing of it.
+    assert.equal((await call("GET", "/api/app/cloud", { token: STRANGER_TOKEN })).json.accounts.anthropic, null);
+
+    // A bot's machine of the user's asks with its own secret and gets the
+    // key, as `apiKey`; with another machine's secret, nothing.
+    const machineId = `${ORG}-botm`;
+    const sandbox = "m_abcdefghijklmnopqrstuvwxyz";
+    await db.query(
+      `insert into cloud_machine (id, "organizationId", "userId", kind, slug, size, state, "providerId") values ($1, $2, $3, 'bot', '', '4cpu-8gb', 'awake', $4)`,
+      [machineId, ORG, USER, sandbox],
+    );
+    const ask = (secret) =>
+      fetch(`${app.base}/api/cloud/agents/claude`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ sandbox }),
+      });
+    const secretOf = (id) => createHmac("sha256", "cloud-secret").update(`machine:${id}`).digest("hex");
+    const handed = await ask(secretOf(machineId));
+    assert.equal(handed.status, 200);
+    // The key and nothing else: no `token`, which a subscription login rode.
+    assert.deepEqual(await handed.json(), { apiKey: key });
+    assert.equal((await ask(secretOf("another-machine"))).status, 401);
+
+    // Replaced, the machine gets the new one; removed, none.
+    const next = `sk-ant-api03-${randomBytes(40).toString("base64url")}`;
+    assert.equal((await call("PUT", ACCOUNT, { body: { key: next } })).json.hint, next.slice(-4));
+    assert.deepEqual(await (await ask(secretOf(machineId))).json(), { apiKey: next });
+    assert.equal((await call("DELETE", ACCOUNT)).status, 200);
+    assert.equal((await call("GET", "/api/app/cloud")).json.accounts.anthropic, null);
+    const none = await ask(secretOf(machineId));
+    assert.deepEqual([none.status, (await none.json()).error], [404, "no_key"]);
+
+    // An app from before the key can't post a subscription token, and its
+    // sign-out deletes nothing: the token kept before is still there, unread.
+    const old = await call("PUT", "/api/app/cloud/accounts/claude", { body: { token: `sk-ant-oat01-${randomBytes(30).toString("base64url")}` } });
+    assert.deepEqual([old.status, old.json.error], [410, "gone"]);
+    assert.equal((await call("DELETE", "/api/app/cloud/accounts/claude")).status, 410);
+    const kept = await db.query(`select agent, hint from agent_login where "userId" = $1`, [USER]);
+    assert.deepEqual(kept.rows, [{ agent: "claude", hint: "oldt" }]);
+    await db.query(`delete from cloud_machine where id = $1`, [machineId]);
   });
 
   test("a server's check-in keeps its OS and task count, and ignores junk", async () => {
