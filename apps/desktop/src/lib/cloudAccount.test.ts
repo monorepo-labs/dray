@@ -17,7 +17,6 @@ const {
   chosenOrg,
   claimingOrgs,
   hoursLeft,
-  logLine,
   planLine,
   pageOrg,
   pickPageOrg,
@@ -201,38 +200,6 @@ describe("withDetected", () => {
       { name: "A", value: null },
       { name: "B", value: null, sensitive: true },
     ]);
-  });
-});
-
-describe("logLine", () => {
-  const entry = {
-    id: "1",
-    at: "2026-12-06T10:00:00Z",
-    slug: "pennant-hq/pennant",
-    who: "Robin",
-    email: "robin@example.com",
-    app: "desktop",
-    machine: "Robin's MacBook",
-    ip: "203.0.113.9",
-    location: "Lagos, NG",
-  };
-
-  it("words each kind of line, and says where it came from", () => {
-    const did = (action: string, names: string[]) => logLine({ ...entry, action, names }).did;
-    expect(did("add", ["A"])).toBe("added A");
-    expect(did("replace", ["A", "B"])).toBe("replaced A, B");
-    expect(did("remove", ["A"])).toBe("removed A");
-    expect(did("sensitive", ["A"])).toBe("marked A sensitive");
-    expect(did("reveal", ["A", "B", "C", "D", "E"])).toBe("revealed A, B, C +2");
-    expect(did("setup", ["install", "web build"])).toBe("changed install, web build");
-    expect(did("build", [])).toBe("started a build");
-    expect(did("set", ["A"])).toBe("set A");
-    expect(logLine({ ...entry, action: "build", names: [] }).from).toBe("pennant · Robin's MacBook · Desktop · Lagos, NG");
-  });
-
-  it("reads a browser on the site, and a line from before the source was kept", () => {
-    expect(logLine({ ...entry, action: "build", names: [], app: "web", machine: null, location: null }).from).toBe("pennant · drayhq.com");
-    expect(logLine({ ...entry, action: "build", names: [], app: null, machine: null, location: null }).from).toBe("pennant");
   });
 });
 

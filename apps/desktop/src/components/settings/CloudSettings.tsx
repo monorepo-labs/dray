@@ -25,13 +25,11 @@ import {
   clock,
   cloudApi,
   type CloudApp,
-  type CloudLogEntry,
   type CloudAccounts,
   type CloudOrg,
   type CloudProjectConfig,
   type CloudProjectSummary,
   dollars,
-  logLine,
   namesOnly,
   type EnvEdit,
   parseDotenv,
@@ -93,94 +91,7 @@ export default function CloudSettings({ projects }: { projects: Project[] }) {
       <ProjectsSection rows={projectRows(org, orgs, projects)} onOpen={setOpen} />
       <BotsSection org={org} />
       {accounts && <AccountsSection org={org} accounts={accounts} />}
-      {org.admin && <ActivitySection org={org} />}
     </>
-  );
-}
-
-/// How many of the log's lines the page opens on; More takes a page on.
-const ACTIVITY_FIRST = 8;
-const ACTIVITY_PAGE = 50;
-
-/// The org's Cloud log, for its owners and admins (#1856): who changed which
-/// variable or command, built or revealed, when, and from which machine.
-function ActivitySection({ org }: { org: CloudOrg }) {
-  const [entries, setEntries] = useState<CloudLogEntry[] | null>(null);
-  const [next, setNext] = useState<number | null>(null);
-  const [shown, setShown] = useState(ACTIVITY_FIRST);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const load = useCallback(
-    (from: number | null) => {
-      setBusy(true);
-      return cloudApi
-        .log(org.id, from)
-        .then(
-          (page) => {
-            // By id: a line written since the last page moves every offset on.
-            setEntries((have) => {
-              const all = from === null ? [] : [...(have ?? [])];
-              const ids = new Set(all.map((e) => e.id));
-              return [...all, ...page.entries.filter((e) => !ids.has(e.id))];
-            });
-            setNext(page.next);
-            setError(null);
-          },
-          (e) => setError(String(e)),
-        )
-        .finally(() => setBusy(false));
-    },
-    [org.id],
-  );
-  useEffect(() => {
-    setEntries(null);
-    setShown(ACTIVITY_FIRST);
-    void load(null);
-  }, [load]);
-
-  const more = () => {
-    const want = shown + ACTIVITY_PAGE;
-    setShown(want);
-    if ((entries?.length ?? 0) < want && next !== null) void load(next);
-  };
-
-  return (
-    <SettingsSection title="Activity">
-      <SettingsCard>
-        {entries === null ? (
-          <CardRow title={error ?? "Loading"} dim />
-        ) : entries.length === 0 ? (
-          <CardRow title="None" dim />
-        ) : (
-          entries.slice(0, shown).map((e) => {
-            const line = logLine(e);
-            return (
-              <CardRow
-                key={e.id}
-                title={
-                  <>
-                    {e.who} <span className="font-normal text-muted-foreground">{line.did}</span>
-                  </>
-                }
-                detail={line.from}
-                // Wrapped, not cut: a line's last word can be the one that matters.
-                className="[&_.truncate]:whitespace-normal"
-              >
-                <span className="pr-1 text-xs text-muted-foreground">{ago(e.at)}</span>
-              </CardRow>
-            );
-          })
-        )}
-        {entries && (entries.length > shown || next !== null) && (
-          <div className="flex justify-center p-2">
-            <Button variant="ghost" size="sm" disabled={busy} onClick={more}>
-              More
-            </Button>
-          </div>
-        )}
-      </SettingsCard>
-    </SettingsSection>
   );
 }
 

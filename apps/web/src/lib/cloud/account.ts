@@ -91,8 +91,12 @@ async function accessTo(userId: string, orgId: string, slug: string, fresh = fal
 }
 
 /// Throws unless `userId` may read and change the project's values and setup.
-async function manages(userId: string, orgId: string, slug: string) {
+/// A refusal is logged as what was tried (`refused`, #1856), from where: the
+/// tries that came before a breach are part of its trail.
+async function manages(userId: string, orgId: string, slug: string, tried: "reveal" | "edit" | "build" | "cancel build", via?: Via) {
   if ((await accessTo(userId, orgId, slug, true)) === "manage") return;
+  const { rows } = await pool.query<{ id: string }>(`select id from cloud_project where "organizationId" = $1 and slug = $2`, [orgId, slug]);
+  await audit(pool, { userId, orgId, projectId: rows[0]?.id ?? null, slug, action: "refused", names: [tried], via });
   throw refused(
     403,
     "no_access",
@@ -200,8 +204,6 @@ export async function cloudAccount(userId: string, origin: string, provider?: Pr
       id: org.id,
       name: org.name,
       slug: org.slug,
-      // Whether the reader runs the org: its log is theirs to read.
-      admin: isAdmin(org.role),
       github: owners.map((o) => o.login),
       plan: plan
         ? {
@@ -303,7 +305,7 @@ export async function revealEnv(
 ): Promise<{ env: Record<string, string>; sensitive: string[] }> {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
-  await manages(userId, orgId, slug);
+  await manages(userId, orgId, slug, "reveal", via);
   const p = await projectRow(orgId, slug);
   const all: Record<string, string> = p?.env ? JSON.parse(open(p.env, bound(orgId, slug))) : {};
   const hidden = new Set(p?.envSensitive ?? []);
@@ -321,8 +323,9 @@ type Db = { query: typeof pool.query };
 export type Via = { app: string; machine: string | null; ip: string | null; location: string | null };
 
 /// What the log holds: an env var added, replaced, removed, marked sensitive
-/// or revealed; the setup's commands changed; a build started.
-type Act = "add" | "replace" | "remove" | "sensitive" | "reveal" | "setup" | "build";
+/// or revealed; the setup's commands changed; a build started; and any of
+/// those refused, named by what was tried.
+type Act = "add" | "replace" | "remove" | "sensitive" | "reveal" | "setup" | "build" | "refused";
 
 /// One line of `cloud_env_audit` (#1856): who, what, which names and from
 /// where. Never an env value; `detail` is a setup field's before and after,
@@ -375,11 +378,11 @@ const LOG_PAGE = 50;
 
 /// The org's Cloud log, newest first, a page from `from`: for its owners and
 /// admins alone. `next` is where the page after starts, null at the end.
-export async function auditLog(userId: string, orgId: string, from: string) {
+export async function auditLog(userId: string, orgId: string, from = 0) {
   const role = await pool.query<{ role: string }>(`select role from member where "userId" = $1 and "organizationId" = $2`, [userId, orgId]);
   if (!role.rows[0]) throw notFound();
   if (!isAdmin(role.rows[0].role)) throw refused(403, "not_admin", "Only an owner or admin of the organization can read its Cloud log.");
-  const offset = Math.max(0, Math.floor(Number(from)) || 0);
+  const offset = Math.max(0, Math.floor(from) || 0);
   const { rows } = await pool.query<{
     id: string; createdAt: Date; action: string; names: string[]; slug: string; actor: string; name: string | null;
     app: string | null; machine: string | null; ip: string | null; location: string | null; detail: unknown;
@@ -438,7 +441,7 @@ function readApps(v: unknown): App[] {
 export async function saveProject(userId: string, orgId: string, rawSlug: string, body: unknown, via?: Via) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
-  await manages(userId, orgId, slug);
+  await manages(userId, orgId, slug, "edit", via);
   await orgRepo(orgId, slug);
   const b = (body ?? {}) as Record<string, unknown>;
   const edits = Array.isArray(b.env) ? b.env : [];
@@ -525,7 +528,7 @@ export function plannedSteps(slug: string, p: Pick<ProjectRow, "branch" | "runti
 export async function startBuild(userId: string, orgId: string, rawSlug: string, provider: Provider | null, via?: Via) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
-  await manages(userId, orgId, slug);
+  await manages(userId, orgId, slug, "build", via);
   await orgRepo(orgId, slug);
   if (!provider) throw refused(503, "no_provider", "Cloud has no machines to build on here.");
   const p = await projectRow(orgId, slug);
@@ -592,10 +595,10 @@ export async function advanceBuilds(provider: Provider | null) {
 /// Cancels a build in flight and deletes its machine. The project goes back
 /// to what it was before: its earlier base where there is one, ready or out
 /// of date by whether the setup changed since, and not set up otherwise.
-export async function cancelBuild(userId: string, orgId: string, rawSlug: string, provider: Provider | null) {
+export async function cancelBuild(userId: string, orgId: string, rawSlug: string, provider: Provider | null, via?: Via) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
-  await manages(userId, orgId, slug);
+  await manages(userId, orgId, slug, "cancel build", via);
   const p = await projectRow(orgId, slug);
   if (!p || p.status !== "building") return project(userId, orgId, slug);
   const { rows } = await pool.query<{ id: string; providerMachineId: string | null }>(

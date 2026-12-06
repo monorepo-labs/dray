@@ -477,7 +477,7 @@ export const drayTables = {
     // Who did what to a project on Cloud, for the org's owners and admins to
     // read and to trace a breach by (#1856): every env var added, replaced,
     // removed, marked sensitive or revealed, every change to the setup's
-    // commands, and every build started. Who, when, which project, which
+    // commands, every build started, and every one of those refused. Who, when, which project, which
     // names, and the app and machine it came from; never an env value.
     // Outlives the project and the user, whose email at the time is kept
     // beside the id. Named for where it began.
@@ -504,9 +504,11 @@ export const drayTables = {
         actor: { type: "string", required: true },
         // `add`, `replace`, `remove`, `sensitive` or `reveal` for env vars
         // (`set` on a row from before add and replace were told apart),
-        // `setup` for its commands, `build` for a build started.
+        // `setup` for its commands, `build` for a build started, `refused`
+        // for any of those tried by someone the project isn't open to.
         action: { type: "string", required: true },
-        // The variables, or the setup fields that changed; none for a build.
+        // The variables, or the setup fields that changed; none for a build;
+        // for `refused`, what was tried: `reveal`, `edit`, `build`.
         names: { type: "json", required: true },
         // Where it was done from: the app kind (`desktop`, `ios`, `android`,
         // `cli`, or `web` for a browser on the site), that app's machine as

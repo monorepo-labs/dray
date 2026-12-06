@@ -34,4 +34,4 @@ export const POST = accountRoute(async (_req, userId, { org, slug, via }) => {
 });
 
 /// Cancels the build in flight and deletes its machine.
-export const DELETE = accountRoute((_req, userId, { org, slug }) => cancelBuild(userId, org, slug, buildProvider()));
+export const DELETE = accountRoute((_req, userId, { org, slug, via }) => cancelBuild(userId, org, slug, buildProvider(), via));

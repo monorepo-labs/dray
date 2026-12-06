@@ -46,9 +46,6 @@ export type CloudOrg = {
   id: string;
   name: string;
   slug: string;
-  /// The reader owns or administers the org, so its log is theirs to read.
-  /// Absent from a site before the log.
-  admin?: boolean;
   /// GitHub owners linked to the org: a repo under one of them runs here.
   github: string[];
   plan: CloudPlan | null;
@@ -95,56 +92,6 @@ export type CloudProjectConfig = {
   changed?: { by: string; mine: boolean; at: string } | null;
   build: CloudBuild | null;
 };
-
-/// One line of an org's Cloud log (#1856): who did what to which project,
-/// when, and the app and machine it came from. Never an env value.
-export type CloudLogEntry = {
-  id: string;
-  at: string;
-  /// `add`, `replace`, `remove`, `sensitive`, `reveal` (and `set`, from before
-  /// add and replace were told apart) for env vars; `setup`; `build`.
-  action: string;
-  /// The variables, or the setup fields that changed; none for a build.
-  names: string[];
-  slug: string;
-  who: string;
-  email: string;
-  /// `desktop`, `ios`, `android`, `cli`, or `web` for a browser on the site.
-  /// Null, like the three after it, on a line from before they were kept.
-  app: string | null;
-  machine: string | null;
-  ip: string | null;
-  location: string | null;
-};
-
-const LOG_APP: Record<string, string> = { desktop: "Desktop", ios: "iPhone", android: "Android", cli: "CLI", web: "drayhq.com" };
-
-/// A log line as Settings › Cloud words it: what was done, and where from.
-/// Three names at most, the rest counted, so a pasted `.env` stays one line.
-export function logLine(e: CloudLogEntry): { did: string; from: string } {
-  const names = e.names.slice(0, 3).join(", ") + (e.names.length > 3 ? ` +${e.names.length - 3}` : "");
-  const did =
-    e.action === "add"
-      ? `added ${names}`
-      : e.action === "replace"
-        ? `replaced ${names}`
-        : e.action === "remove"
-          ? `removed ${names}`
-          : e.action === "sensitive"
-            ? `marked ${names} sensitive`
-            : e.action === "reveal"
-              ? `revealed ${names}`
-              : e.action === "set"
-                ? `set ${names}`
-                : e.action === "setup"
-                  ? `changed ${names}`
-                  : e.action === "build"
-                    ? "started a build"
-                    : [e.action, names].filter(Boolean).join(" ");
-  const project = e.slug.split("/")[1] ?? e.slug;
-  const from = [project, e.machine, e.app && (LOG_APP[e.app] ?? e.app), e.location].filter(Boolean).join(" · ");
-  return { did, from };
-}
 
 /// Whether the reader gets the setup itself, or only what its variables are called.
 export const namesOnly = (config: CloudProjectConfig): boolean => config.access === "names";
@@ -199,11 +146,6 @@ export const claudeLogin = {
 export const cloudApi = {
   account: () => call<{ orgs: CloudOrg[]; accounts: CloudAccounts }>("GET", ""),
   project: (org: string, slug: string) => call<CloudProjectConfig>("GET", projectPath(org, slug)),
-  /// The org's log, newest first, for its owners and admins: a page from
-  /// `from`, the offset the page before answered as `next`. In the path,
-  /// since `cloud_api` passes no query.
-  log: (org: string, from: number | null) =>
-    call<{ entries: CloudLogEntry[]; next: number | null }>("GET", `orgs/${org}/log${from === null ? "" : `/${from}`}`),
   /// Every value but a sensitive one's, which no one is shown.
   reveal: (org: string, slug: string) => call<{ env: Record<string, string>; sensitive?: string[] }>("GET", `${projectPath(org, slug)}/env`),
   save: (org: string, slug: string, body: ProjectSave) => call<CloudProjectConfig>("PUT", projectPath(org, slug), body),

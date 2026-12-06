@@ -30,7 +30,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
   const STRANGER_TOKEN = `dra_${randomBytes(24).toString("base64url")}`;
   const PROJECT = `/api/app/cloud/orgs/${ORG}/projects/pennant-hq/pennant`;
   const CRON_SECRET = `cron-${tag}`;
-  let app, db, box;
+  let app, db, box, auditLog;
   const buildRun = async (buildId) => (await db.query(`select * from machine_run where "buildId" = $1`, [buildId])).rows[0];
   const people = [];
   /// What the fake build machine holds: files the runner wrote, whether the
@@ -61,6 +61,9 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     db = new pg.Client({ connectionString: DB });
     await db.connect();
     await db.query(BUILD_RUNS);
+    // The log has no route: its one reader is the site's page, which calls this.
+    process.env.DATABASE_URL = DB;
+    ({ auditLog } = await import("../src/lib/cloud/account.ts"));
     for (const [id, token] of [[USER, APP_TOKEN], [STRANGER, STRANGER_TOKEN]]) {
       await db.query(
         `insert into "user" (id, name, email, "emailVerified", "githubLogin", "createdAt", "updatedAt") values ($1, 'Test', $2, true, 'alex-rivera', now(), now())`,
@@ -140,6 +143,7 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     for (const id of [ORG, OTHER]) await db?.query(`delete from organization where id = $1`, [id]);
     for (const id of [USER, STRANGER, ...people]) await db?.query(`delete from "user" where id = $1`, [id]);
     await db?.end();
+    await (await import("../src/lib/db.ts")).pool.end();
   });
 
   test("signed out is a 401", async () => {
@@ -553,7 +557,9 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     }
     const after = (await call("GET", PROJECT)).json;
     assert.deepEqual([after.install, after.env, after.status], [full.install, full.env, full.status]);
-    assert.equal((await db.query(`select 1 from cloud_env_audit where "userId" = $1`, [mel.id])).rowCount, 0);
+    // Nothing of Mel's but the four refusals, each logged as what was tried.
+    const mine = await db.query(`select action, names from cloud_env_audit where "userId" = $1 order by names::text`, [mel.id]);
+    assert.deepEqual(mine.rows.map((r) => [r.action, r.names[0]]), [["refused", "build"], ["refused", "cancel build"], ["refused", "edit"], ["refused", "reveal"]]);
   });
 
   test("a variable saved as sensitive is never opened again, by anyone: replaced or removed only, and a build still gets it", async () => {
@@ -611,7 +617,8 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     const from = { token: lee.token, ip: "203.0.113.9" };
     const setup = (await call("GET", PROJECT)).json;
     const keep = setup.env.map((name) => ({ name, value: null }));
-    const marker = (await call("GET", `/api/app/cloud/orgs/${ORG}/log`)).json.entries[0].id;
+    // Read as the site's page reads it: no route serves the log.
+    const marker = (await auditLog(USER, ORG)).entries[0].id;
 
     // One save by Lee: a command changed, a variable replaced, one added
     // sensitive, one removed. Then a build, and the eye.
@@ -627,9 +634,8 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     await call("DELETE", `${PROJECT}/build`, from);
     assert.equal((await call("GET", `${PROJECT}/env`, from)).status, 200);
 
-    const log = await call("GET", `/api/app/cloud/orgs/${ORG}/log`);
-    assert.equal(log.status, 200, log.text);
-    const fresh = log.json.entries.slice(0, log.json.entries.findIndex((e) => e.id === marker));
+    const log = await auditLog(USER, ORG);
+    const fresh = log.entries.slice(0, log.entries.findIndex((e) => e.id === marker));
     // Newest first: the reveal, the build, then the save's lines.
     assert.deepEqual(fresh.slice(0, 2).map((e) => e.action), ["reveal", "build"]);
     const by = Object.fromEntries(fresh.map((e) => [e.action, e]));
@@ -655,18 +661,34 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     }
     // Never a value, in the answer or the table.
     const stored = await db.query(`select names::text, detail::text from cloud_env_audit where "organizationId" = $1`, [ORG]);
-    assert.ok(!(log.text + JSON.stringify(stored.rows)).includes("must-not-be-logged"));
+    assert.ok(!(JSON.stringify(log) + JSON.stringify(stored.rows)).includes("must-not-be-logged"));
 
-    // A plain member is refused it, and told nothing of the org's admins' work.
-    const mel = await person("Mo", "member");
-    const refused = await call("GET", `/api/app/cloud/orgs/${ORG}/log`, { token: mel.token });
-    assert.deepEqual([refused.status, refused.json.error], [403, "not_admin"]);
-    assert.equal((await call("GET", `/api/app/cloud/orgs/${ORG}/log`, { token: STRANGER_TOKEN })).status, 404);
-    // The account says who may read it, so the app knows whom to show it to.
-    assert.equal((await call("GET", "/api/app/cloud")).json.orgs.find((o) => o.id === ORG).admin, true);
-    assert.equal((await call("GET", "/api/app/cloud", { token: mel.token })).json.orgs.find((o) => o.id === ORG).admin, false);
+    // A plain member is refused it, and someone outside the org finds no org.
+    const mo = await person("Mo", "member");
+    await assert.rejects(auditLog(mo.id, ORG), { status: 403, code: "not_admin" });
+    await assert.rejects(auditLog(STRANGER, ORG), { status: 404 });
+    // No route hands it to an app: the site's page is the one reader.
+    assert.equal((await call("GET", `/api/app/cloud/orgs/${ORG}/log`)).status, 404);
 
-    // Pages of fifty, by offset in the path, each line once.
+    // What Mo is refused is a line too, with where it was tried from.
+    const probe = { token: mo.token, ip: "198.51.100.77" };
+    assert.equal((await call("GET", `${PROJECT}/env`, probe)).status, 403);
+    assert.equal((await call("PUT", PROJECT, { ...probe, body: { ...setup, install: "true", env: [{ name: "X", value: "tried-value-must-not-be-logged" }] } })).status, 403);
+    assert.equal((await call("POST", `${PROJECT}/build`, probe)).status, 403);
+    assert.equal((await call("DELETE", `${PROJECT}/build`, probe)).status, 403);
+    const tries = (await auditLog(USER, ORG)).entries.slice(0, 4);
+    assert.deepEqual(tries.map((e) => [e.action, e.names]), [
+      ["refused", ["cancel build"]],
+      ["refused", ["build"]],
+      ["refused", ["edit"]],
+      ["refused", ["reveal"]],
+    ]);
+    for (const e of tries) {
+      assert.deepEqual([e.who, e.app, e.machine, e.ip, e.slug], ["Mo", "desktop", "test", "198.51.100.77", "pennant-hq/pennant"]);
+    }
+    assert.ok(!JSON.stringify(tries).includes("must-not-be-logged"));
+
+    // Pages of fifty, by offset, each line once.
     for (let i = 0; i < 60; i++) {
       await db.query(
         `insert into cloud_env_audit (id, "organizationId", slug, "userId", actor, action, names, "createdAt") values ($1, $2, 'pennant-hq/pennant', $3, 'old@example.com', 'reveal', '["A"]', now() - interval '1 day')`,
@@ -674,20 +696,20 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
       );
     }
     const seen = new Set();
-    let page = await call("GET", `/api/app/cloud/orgs/${ORG}/log`);
-    assert.deepEqual([page.json.entries.length, page.json.next], [50, 50]);
+    let page = await auditLog(USER, ORG);
+    assert.deepEqual([page.entries.length, page.next], [50, 50]);
     for (let pages = 0; pages < 10; pages++) {
-      for (const e of page.json.entries) {
+      for (const e of page.entries) {
         assert.ok(!seen.has(e.id), "no line twice");
         seen.add(e.id);
       }
-      if (page.json.next === null) break;
-      page = await call("GET", `/api/app/cloud/orgs/${ORG}/log/${page.json.next}`);
+      if (page.next === null) break;
+      page = await auditLog(USER, ORG, page.next);
     }
-    assert.equal(page.json.next, null);
+    assert.equal(page.next, null);
     assert.equal(seen.size, (await db.query(`select 1 from cloud_env_audit where "organizationId" = $1`, [ORG])).rowCount);
     // A line from before the source was kept reads with none.
-    assert.deepEqual([page.json.entries.at(-1).app, page.json.entries.at(-1).machine], [null, null]);
+    assert.deepEqual([page.entries.at(-1).app, page.entries.at(-1).machine], [null, null]);
   });
 });
 

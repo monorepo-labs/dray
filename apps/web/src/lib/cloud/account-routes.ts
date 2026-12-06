@@ -5,7 +5,7 @@ import { RepoRefused } from "./github";
 import { ProviderError } from "./provider";
 import { vaultConfigured } from "./vault";
 
-type Params = { org?: string; owner?: string; repo?: string; login?: string; from?: string };
+type Params = { org?: string; owner?: string; repo?: string; login?: string };
 type Ctx = { params: Promise<Params> };
 
 const error = (status: number, error: string, message?: string) =>
@@ -15,9 +15,9 @@ const error = (status: number, error: string, message?: string) =>
 /// project's env is sealed with it; 401 signed out; a refusal turned into its
 /// answer. Any other failure is logged by name alone: a JSON parse error's
 /// message quotes its input, which here can be an opened env value.
-/// `via` is where the call came from, for the log; `from` a list's offset.
+/// `via` is where the call came from, for the log.
 export function accountRoute(
-  handler: (req: Request, userId: string, p: { org: string; slug: string; login: string; from: string; via: Via }) => Promise<unknown>,
+  handler: (req: Request, userId: string, p: { org: string; slug: string; login: string; via: Via }) => Promise<unknown>,
 ) {
   return async (req: Request, ctx: Ctx): Promise<Response> => {
     if (!vaultConfigured()) return new Response(null, { status: 404 });
@@ -29,7 +29,6 @@ export function accountRoute(
         org: params.org ?? "",
         slug: `${params.owner}/${params.repo}`,
         login: params.login ?? "",
-        from: params.from ?? "",
         via: caller.via,
       });
       return Response.json(out);
