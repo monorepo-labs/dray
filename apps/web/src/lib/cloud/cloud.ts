@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { pool } from "../db.ts";
 import { appConfigured, GitHubError } from "./github-app.ts";
 import { bind, isSlug, mint, readGrant, RepoRefused } from "./github.ts";
-import { closeRun, seen, spentOut } from "./meter.ts";
+import { closeRun, paidPlan, planOf, seen, spentOut } from "./meter.ts";
 import { type Machine, type Plan, type Provider, ProviderError } from "./provider.ts";
 import { archiveKey, type R2, remove } from "./r2.ts";
 
@@ -146,8 +146,8 @@ export async function pauseRow(cloud: Cloud, row: Row, archived: string[] | null
 
 /// A disk this full is grown.
 const DISK_FULL = 0.9;
-/// A bot's disk: where it starts, and the steps it grows by.
-export const BOT_DISK_GB = [10, 15, 20];
+/// The disk of the machine a user's bots share, from the start.
+export const BOT_DISK_GB = 20;
 /// The most a task's disk grows to: Instabox Pro's per-machine cap.
 const maxTaskDisk = () => Number(process.env.DRAY_CLOUD_MAX_DISK_GB) || 200;
 /// A grow asked for, by row, so a heartbeat a minute apart asks once.
@@ -155,9 +155,10 @@ const grown = new Map<string, number>();
 const GROW_GAP = 10 * 60_000;
 
 /// The size a disk this full grows to, or null where it is at its most: a
-/// bot's next step, or a task's half again, in whole 5 GB, up to the cap.
+/// bot machine's one size (one made smaller before it grows to it), or a
+/// task's half again, in whole 5 GB, up to the cap.
 export function grownDisk(kind: Row["kind"], totalGb: number): number | null {
-  if (kind === "bot") return BOT_DISK_GB.find((gb) => gb > totalGb + 0.5) ?? null;
+  if (kind === "bot") return totalGb + 0.5 < BOT_DISK_GB ? BOT_DISK_GB : null;
   const next = Math.min(maxTaskDisk(), Math.ceil((totalGb * 1.5) / 5) * 5);
   return next > totalGb + 0.5 ? next : null;
 }
@@ -265,28 +266,24 @@ export async function botGithubToken(cloud: Cloud, row: Row, body: Record<string
   return Response.json(await mint(grant, async () => row.state === "awake"));
 }
 
-/// The Claude login of the user a machine's grant names, for that machine's
-/// agents to hold in memory. Same checks as a GitHub token: only a machine up
-/// under the grant's tag. 404 where the user has signed Cloud into no Claude.
-export async function claudeToken(cloud: Cloud, req: Request) {
-  const grant = readGrant(bearer(req), grantKey(cloud));
-  let userId: string | null;
-  if (grant) {
-    const m = await cloud.provider.tagged(grant.n);
-    if (m?.state !== "starting" && m?.state !== "running") return error(401, "unauthorized");
-    userId = grant.u;
-  } else {
-    // A bot's machine has no grant: it asks with its own secret, for the
-    // user who made the bot, while awake.
-    const body = await req.json().catch(() => null);
-    const row = typeof body?.sandbox === "string" ? await machineRow(cloud, req, body.sandbox) : null;
-    if (row?.kind !== "bot" || row.state !== "awake") return error(401, "unauthorized");
-    userId = row.userId;
-  }
-  // Loaded here, so the plane's tests run without Postgres.
-  const { claudeTokenFor } = await import("./agent-login.ts");
-  const token = userId ? await claudeTokenFor(userId) : null;
-  return token ? Response.json({ token }) : error(404, "not_signed_in", "Sign Cloud in to Claude in Settings › Cloud.");
+/// Deletes a bot machine whose plan has ended. Claimed first, so a wake
+/// landing meanwhile finds it deleted rather than resuming a machine about
+/// to go; put back if the provider refuses, for the next sweep.
+async function dropBotMachine(cloud: Cloud, row: Row, m: Machine | undefined) {
+  const { rowCount } = await pool.query(
+    `update cloud_machine set state = 'deleted', "providerId" = null, "updatedAt" = now() where id = $1 and state = $2`,
+    [row.id, row.state],
+  );
+  if (!rowCount) return;
+  await closeRun(row.id);
+  if (!m) return;
+  await cloud.provider.delete(m).then(
+    () => console.log(`cloud ${row.id}: bot machine deleted, its plan ended`),
+    async (e) => {
+      console.error(`cloud ${row.id}: bot machine not deleted:`, e);
+      await pool.query(`update cloud_machine set state = $2, "providerId" = $3 where id = $1 and state = 'deleted'`, [row.id, row.state, m.id]);
+    },
+  );
 }
 
 /// A machine awake this long with no heartbeat is broken or lost: paused,
@@ -299,7 +296,9 @@ const WAKING = 120;
 /// a machine the provider stopped on its own, or one silent past `SILENT`,
 /// ends its run at its last heartbeat; one gone ends its task. A task's
 /// machine paused past `deleteAfter` is snapshotted, and deleted once the
-/// snapshot is ready. A bot's is never snapshotted or deleted.
+/// snapshot is ready. A bot's is never snapshotted or deleted for idleness,
+/// only once its org's plan has ended: a canceled plan ends at the close of
+/// the paid period, and with it the machine and its disk.
 export async function sweep(cloud: Cloud, userId?: string) {
   const { rows } = await pool.query<Row & { lastSeenAt: Date | null; wokeAt: Date | null }>(
     `select ${ROW.split(", ").map((c) => `c.${c}`).join(", ")}, r."lastSeenAt", r."startedAt" as "wokeAt"
@@ -310,8 +309,16 @@ export async function sweep(cloud: Cloud, userId?: string) {
   if (!rows.length) return;
   const listed = new Map((await cloud.provider.list()).map((m) => [m.id, m]));
   const now = Date.now();
+  const paid = new Map<string, boolean>();
   for (const row of rows) {
     const m = listed.get(row.providerId!);
+    if (row.kind === "bot") {
+      if (!paid.has(row.organizationId)) paid.set(row.organizationId, paidPlan(await planOf(pool, row.organizationId)));
+      if (!paid.get(row.organizationId)) {
+        await dropBotMachine(cloud, row, m);
+        continue;
+      }
+    }
     if (!m) {
       console.error(`cloud ${row.id}: ${row.providerId} is gone from ${cloud.provider.name}`);
       await pool.query(`update cloud_machine set state = $2, "providerId" = null, "updatedAt" = now() where id = $1 and state = $3`, [

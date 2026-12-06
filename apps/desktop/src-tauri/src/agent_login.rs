@@ -1,0 +1,444 @@
+//! Signs an agent in on this server, through the agent's own login (#1862):
+//! Claude Code's `claude auth login`, Codex's device code, `gh`'s web flow.
+//! Each runs here in a pseudo-terminal, since they draw nothing without one.
+//! The reader gets the link (and the code to type there, for Codex and gh);
+//! for Claude, the code they paste back is typed in. **Each CLI writes its
+//! own credential to its own store on this machine, and Dray never reads,
+//! copies, sends or logs it**: Anthropic's terms forbid a third party storing
+//! or moving a Claude subscription login, and the CLIs' output holds none.
+//! What the terminal draws is held in memory for the sign-in alone.
+
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, bail, Context, Result};
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use serde::Serialize;
+
+/// One sign-in in flight. Only one: a second start ends the first.
+struct Run {
+    child: Box<dyn Child + Send + Sync>,
+    writer: Box<dyn Write + Send>,
+    out: Arc<Mutex<String>>,
+    // Held: dropping the master hangs the child up.
+    _master: Box<dyn MasterPty + Send>,
+}
+
+static RUN: Mutex<Option<Run>> = Mutex::new(None);
+
+const URL_WAIT: Duration = Duration::from_secs(30);
+const CODE_WAIT: Duration = Duration::from_secs(60);
+/// How long one [`wait`] holds before answering "not yet"; the app asks again.
+const POLL: Duration = Duration::from_secs(20);
+const RETRY: &str = "Press Enter to retry";
+
+/// The agents this signs in, each by its own login.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Agent {
+    Claude,
+    Codex,
+    Gh,
+}
+
+impl Agent {
+    fn parse(name: &str) -> Result<Self> {
+        Ok(match name {
+            "claude" => Agent::Claude,
+            "codex" => Agent::Codex,
+            "gh" => Agent::Gh,
+            other => bail!("{other} has no sign-in here."),
+        })
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude Code",
+            Agent::Codex => "Codex",
+            Agent::Gh => "GitHub",
+        }
+    }
+
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            // Claude's subscription login: the link, then a code to paste.
+            Agent::Claude => &["auth", "login"],
+            Agent::Codex => &["login", "--device-auth"],
+            Agent::Gh => &["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"],
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct LoginStart {
+    url: String,
+    /// The code the reader types at `url`: Codex's and gh's device codes.
+    /// Claude's flow is the other way round, its code pasted back here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+}
+
+/// Text as the terminal would show it: escape sequences gone, an OSC 8 link
+/// reduced to its text.
+fn plain(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            // CSI: parameters, then one final byte in @..~. Ink draws the
+            // spaces between words as cursor moves right (C) or to a column
+            // (G), so those read as one space.
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        if (c == 'C' || c == 'G') && !out.ends_with([' ', '\n']) {
+                            out.push(' ');
+                        }
+                        break;
+                    }
+                }
+            }
+            // OSC: up to BEL or ESC \.
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' {
+                        break;
+                    }
+                    if c == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The first `https://` link in `raw` that `wanted` accepts. Read off the raw
+/// output, whose OSC 8 link carries it whole even where the drawn text wraps.
+fn find_link(raw: &str, wanted: impl Fn(&str) -> bool) -> Option<String> {
+    let mut from = 0;
+    while let Some(i) = raw[from..].find("https://") {
+        let start = from + i;
+        let end = raw[start..]
+            .find(|c: char| c.is_whitespace() || c == '\x07' || c == '\x1b' || c == '"')
+            .map_or(raw.len(), |e| start + e);
+        let url = &raw[start..end];
+        if wanted(url) {
+            return Some(url.to_string());
+        }
+        from = end;
+    }
+    None
+}
+
+/// A device code as Codex and gh draw it: two groups of four or more capitals
+/// and digits around a dash, on a line of its own or after a colon.
+fn find_device_code(text: &str) -> Option<String> {
+    text.split(|c: char| c.is_whitespace() || c == ':').find_map(|word| {
+        let (a, b) = word.split_once('-')?;
+        let part = |p: &str| (4..=6).contains(&p.len()) && p.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+        (part(a) && part(b)).then(|| word.to_string())
+    })
+}
+
+/// What the agent drew once it is ready for the reader: its link, and for a
+/// device flow the code that goes with it.
+fn ready(agent: Agent, raw: &str) -> Option<LoginStart> {
+    match agent {
+        Agent::Claude => find_link(raw, |u| u.contains("oauth/authorize?")).map(|url| LoginStart { url, code: None }),
+        Agent::Codex | Agent::Gh => {
+            let text = plain(raw);
+            let url = find_link(&text, |u| u.contains("/device"))?;
+            let code = find_device_code(&text)?;
+            Some(LoginStart { url: url.trim_end_matches(['.', ',']).to_string(), code: Some(code) })
+        }
+    }
+}
+
+/// What Claude says when it refuses a code: its error, up to the prompt to
+/// retry, which it waits on rather than exiting.
+fn refusal(text: &str) -> Option<String> {
+    let at = text.find(RETRY)?;
+    let before = &text[..at];
+    let from = before.rfind("rror").and_then(|e| before[..e].rfind('\n').map(|n| n + 1)).unwrap_or(0);
+    let words = before[from..].split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = words.trim_start_matches(|c: char| !c.is_alphanumeric());
+    Some(if words.is_empty() { "Claude didn't accept that code.".into() } else { words.to_string() })
+}
+
+/// The login's last words, where it ended some other way: the newest line
+/// that says something, the code the reader pasted aside.
+fn last_words(text: &str, code: Option<&str>, agent: Agent) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| l.chars().any(char::is_alphanumeric))
+        .filter(|l| code.is_none_or(|c| !l.contains(c)))
+        .filter(|l| !l.starts_with("Paste code"))
+        .next_back()
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{} didn't answer.", agent.label()))
+}
+
+fn end(run: Option<(Agent, Run)>) {
+    if let Some((_, mut run)) = run {
+        let _ = run.child.kill();
+        let _ = run.child.wait();
+    }
+}
+
+static AGENT: Mutex<Option<Agent>> = Mutex::new(None);
+
+fn take() -> Option<(Agent, Run)> {
+    let run = RUN.lock().unwrap().take()?;
+    let agent = AGENT.lock().unwrap().take()?;
+    Some((agent, run))
+}
+
+fn put(agent: Agent, run: Run) {
+    *RUN.lock().unwrap() = Some(run);
+    *AGENT.lock().unwrap() = Some(agent);
+}
+
+/// The `gh` to sign in: never Dray Cloud's shim, which hands a run the
+/// machine's own token and would have `gh` refuse to log in over it.
+async fn real_gh() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut found = std::env::split_paths(&path).map(|dir| dir.join("gh")).filter(|p| p.is_file()).filter(|p| {
+        std::fs::read(p).map(|bytes| !bytes.starts_with(b"#!/bin/sh\n# Dray Cloud's gh")).unwrap_or(false)
+    });
+    match found.next() {
+        Some(gh) => Some(gh),
+        None => crate::binpath::gh().await.filter(|p| p.is_absolute()),
+    }
+}
+
+async fn binary(agent: Agent) -> Option<PathBuf> {
+    let bin = match agent {
+        Agent::Claude => crate::binpath::claude().await,
+        Agent::Codex => crate::binpath::agent_binary(crate::harness::Harness::Codex).await,
+        Agent::Gh => real_gh().await?,
+    };
+    bin.is_absolute().then_some(bin)
+}
+
+/// Starts `agent`'s own login here and answers its link, with the code to
+/// type there for a device flow.
+pub async fn start(agent: String) -> Result<LoginStart, String> {
+    let agent = Agent::parse(&agent).map_err(|e| e.to_string())?;
+    let bin = binary(agent).await.ok_or_else(|| format!("{} isn't installed here.", agent.label()))?;
+    tokio::task::spawn_blocking(move || start_blocking(agent, &bin)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
+}
+
+fn start_blocking(agent: Agent, bin: &std::path::Path) -> Result<LoginStart> {
+    end(take());
+    // Wide, so the link is never wrapped across lines.
+    let pair = native_pty_system()
+        .openpty(PtySize { rows: 40, cols: 1000, pixel_width: 0, pixel_height: 0 })
+        .context("couldn't open a terminal for the sign-in")?;
+    let mut cmd = CommandBuilder::new(bin);
+    cmd.args(agent.args());
+    cmd.env("PATH", crate::harness::agent_path(bin));
+    // The reader opens the link from Dray, on whichever machine they sit at;
+    // this one may have no browser at all.
+    cmd.env("BROWSER", "true");
+    cmd.env("GH_BROWSER", "true");
+    // gh then skips its questions (git setup among them) and only polls.
+    cmd.env("GH_PROMPT_DISABLED", "1");
+    for token in ["GH_TOKEN", "GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"] {
+        cmd.env_remove(token);
+    }
+    if let Some(home) = std::env::home_dir() {
+        cmd.cwd(home);
+    }
+    let child = pair.slave.spawn_command(cmd).with_context(|| format!("couldn't start {}'s sign-in", agent.label()))?;
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader()?;
+    let writer = pair.master.take_writer()?;
+    let out = Arc::new(Mutex::new(String::new()));
+    let sink = out.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            sink.lock().unwrap().push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+    });
+    let mut run = Run { child, writer, out, _master: pair.master };
+
+    let deadline = Instant::now() + URL_WAIT;
+    loop {
+        let raw = run.out.lock().unwrap().clone();
+        if let Some(start) = ready(agent, &raw) {
+            put(agent, run);
+            return Ok(start);
+        }
+        if run.child.try_wait().ok().flatten().is_some() || Instant::now() > deadline {
+            let words = last_words(&plain(&raw), None, agent);
+            end(Some((agent, run)));
+            bail!("{} gave no sign-in link: {words}", agent.label());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Types the reader's code into Claude's login and waits for it to finish.
+pub async fn finish(code: String) -> Result<(), String> {
+    let code = code.trim().to_string();
+    if code.is_empty() || code.len() > 2000 || code.chars().any(char::is_control) {
+        return Err("That isn't a sign-in code.".into());
+    }
+    tokio::task::spawn_blocking(move || finish_blocking(&code)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
+}
+
+fn finish_blocking(code: &str) -> Result<()> {
+    let (agent, mut run) = take().ok_or_else(|| anyhow!("The sign-in ended. Start again."))?;
+    if agent != Agent::Claude {
+        put(agent, run);
+        bail!("{} takes no code here.", agent.label());
+    }
+    let before = run.out.lock().unwrap().len();
+    // Typed, then Enter on its own: Ink reads a pasted run with a newline
+    // inside as text.
+    run.writer.write_all(code.as_bytes())?;
+    run.writer.flush()?;
+    std::thread::sleep(Duration::from_millis(300));
+    run.writer.write_all(b"\r")?;
+    run.writer.flush()?;
+
+    let deadline = Instant::now() + CODE_WAIT;
+    loop {
+        let text = plain(&run.out.lock().unwrap()[before..]);
+        if let Some(words) = refusal(&text) {
+            end(Some((agent, run)));
+            bail!("{words}");
+        }
+        if let Some(status) = run.child.try_wait().ok().flatten() {
+            if status.success() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            let text = plain(&run.out.lock().unwrap()[before..]);
+            bail!("{}", last_words(&text, Some(code), agent));
+        }
+        if Instant::now() > deadline {
+            let text = plain(&run.out.lock().unwrap()[before..]);
+            end(Some((agent, run)));
+            bail!("{}", last_words(&text, Some(code), agent));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Waits up to [`POLL`] for a device flow to finish, once the reader has
+/// typed the code on the agent's page: true once signed in, false while it
+/// still waits.
+pub async fn wait() -> Result<bool, String> {
+    tokio::task::spawn_blocking(wait_blocking).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
+}
+
+fn wait_blocking() -> Result<bool> {
+    let deadline = Instant::now() + POLL;
+    loop {
+        let Some((agent, mut run)) = take() else {
+            bail!("The sign-in ended. Start again.");
+        };
+        if let Some(status) = run.child.try_wait().ok().flatten() {
+            if status.success() {
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            let text = plain(&run.out.lock().unwrap());
+            bail!("{}", last_words(&text, None, agent));
+        }
+        put(agent, run);
+        if Instant::now() > deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Ends a sign-in the reader walked away from.
+pub async fn cancel() {
+    let _ = tokio::task::spawn_blocking(|| end(take())).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the real `claude auth login` in an empty home: a link comes back,
+    /// and a made-up code is refused rather than waited on.
+    #[test]
+    #[ignore = "runs claude auth login"]
+    fn a_made_up_code_is_refused_by_claude() {
+        let bin = PathBuf::from(std::env::var("CLAUDE_BIN").unwrap());
+        let start = start_blocking(Agent::Claude, &bin).unwrap();
+        assert!(start.url.contains("oauth/authorize"), "{}", start.url);
+        let t = Instant::now();
+        let err = finish_blocking("not-a-real-code#state").unwrap_err().to_string();
+        eprintln!("refused in {:?}: {err}", t.elapsed());
+    }
+
+    #[test]
+    fn reads_claudes_link_off_an_osc8_hyperlink() {
+        let raw = "Browser didn't open? Use the URL below to sign in (c to copy)\r\n\r\n\x1b]8;id=lu60lx;https://claude.ai/oauth/authorize?code=true&client_id=abc&state=xyz\x07https://claude.ai/oauth/authorize?code=true&client_id=abc&state=xyz\x1b]8;;\x07\r\n";
+        let start = ready(Agent::Claude, raw).unwrap();
+        assert_eq!(start.url, "https://claude.ai/oauth/authorize?code=true&client_id=abc&state=xyz");
+        assert_eq!(start.code, None);
+        assert!(ready(Agent::Claude, "Opening browser to sign in…").is_none());
+    }
+
+    /// As codex 0.174.0 drew `login --device-auth`.
+    #[test]
+    fn reads_codexs_device_link_and_code() {
+        let raw = "Follow these steps to sign in with ChatGPT using device code authorization:\r\n\r\n1. Open this link in your browser and sign in to your account\r\n   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\r\n\r\n2. Enter this one-time code \x1b[90m(expires in 15 minutes)\x1b[0m\r\n   \x1b[94mABCD-EFGH1\x1b[0m\r\n";
+        let start = ready(Agent::Codex, raw).unwrap();
+        assert_eq!(start.url, "https://auth.openai.com/codex/device");
+        assert_eq!(start.code.as_deref(), Some("ABCD-EFGH1"));
+        assert!(ready(Agent::Codex, "1. Open this link in your browser\r\n   https://auth.openai.com/codex/device\r\n").is_none(), "no code yet");
+    }
+
+    /// As gh 2.97.0 drew `auth login --web` with prompts off.
+    #[test]
+    fn reads_ghs_device_link_and_code() {
+        let raw = "\r\n! First copy your one-time code: 1A2B-3C4D\r\nOpen this URL to continue in your web browser: https://github.com/login/device\r\n";
+        let start = ready(Agent::Gh, raw).unwrap();
+        assert_eq!(start.url, "https://github.com/login/device");
+        assert_eq!(start.code.as_deref(), Some("1A2B-3C4D"));
+    }
+
+    #[test]
+    fn a_device_code_is_never_a_date_or_a_flag() {
+        assert_eq!(find_device_code("on 2026-12-06 with --device-auth"), None);
+        assert_eq!(find_device_code("code: WXYZ-1234"), Some("WXYZ-1234".into()));
+    }
+
+    /// As setup-token v2.1.332 drew a refused code, at 80 columns; auth login
+    /// shares its code prompt.
+    #[test]
+    fn a_refused_code_reads_as_its_error() {
+        let raw = "\x1b[1C\x1b[1A\u{2718}\x1b[4GOAuth error: That code\x1b[27Gwasn't\x1b[34Gaccepted.\x1b[44GIt\x1b[47Gmay\x1b[51Gbe\x1b[54Gincomplete,\x1b[66Gexpired,\r\r\n\x1b[4Galready\x1b[12Gused.\r\r\n\r\r\n\x1b[2GPress\x1b[8GEnter\x1b[14Gto\x1b[17Gretry\r\r\n";
+        assert_eq!(
+            refusal(&plain(raw)).as_deref(),
+            Some("OAuth error: That code wasn't accepted. It may be incomplete, expired, already used.")
+        );
+        assert_eq!(refusal("Finishing sign-in…"), None);
+    }
+
+    #[test]
+    fn a_refusal_names_the_newest_line_never_the_code() {
+        let text = "Paste code here if prompted\nabc#def\nOAuth error: Invalid code\n  \n";
+        assert_eq!(last_words(text, Some("abc#def"), Agent::Claude), "OAuth error: Invalid code");
+    }
+}

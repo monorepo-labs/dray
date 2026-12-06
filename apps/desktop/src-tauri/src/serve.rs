@@ -2419,6 +2419,11 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         start_bot(id: String, harness: crate::session::Harness, model: crate::models::ModelId, effort: Option<crate::models::Effort>, permission_mode: crate::events::ApprovalPolicy, fast: bool) =>
             crate::bots::start_bot(id, harness, model, effort, permission_mode, fast, sink).await;
         delete_bot(id: String) => crate::bots::delete_bot(id, sink).await;
+        // Edit bot's Runs on: packed here, carried by the app, made anew there.
+        export_bot(id: String) => crate::bots::transfer::export_bot(id).await;
+        drop_bot_export(path: String) => crate::bots::transfer::drop_bot_export(path).await;
+        import_bot(path: String) => crate::bots::transfer::import_bot(path, sink).await;
+        leave_bot(id: String, export: Option<String>) => crate::bots::transfer::leave_bot(id, export, sink).await;
         edit_bot(id: String, name: String, avatar: crate::bots::BotAvatar, permission_mode: Option<crate::events::ApprovalPolicy>) => crate::bots::edit_bot(id, name, avatar, permission_mode, sink).await;
         set_bot_order(places: std::collections::HashMap<String, i64>) => crate::bots::set_bot_order(places, sink).await;
         set_bot_auto_merge(id: String, on: bool) => crate::bots::auto_merge::set_bot_auto_merge(id, on, sink).await;
@@ -2450,11 +2455,12 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Settings › Cloud: the site's Dray Cloud API, and a project's setup read off its files.
         cloud_api(method: String, path: String, body: Option<serde_json::Value>) => crate::dray_account::cloud_api(method, path, body).await;
         detect_cloud_setup(path: String) => crate::cloud_setup::detect_cloud_setup(path).await;
-        // Settings › Cloud's Claude row: `claude setup-token` run here, its token sent to the site.
-        cloud_claude_login_start() => crate::cloud_login::start().await;
-        cloud_claude_login_finish(code: String) => crate::cloud_login::finish(code).await;
-        cloud_claude_login_cancel() => ok(crate::cloud_login::cancel().await);
-        cloud_claude_sign_out() => crate::cloud_login::sign_out().await;
+        // An agent's own sign-in, run on this server: its credential stays in
+        // the agent's store here and never reaches Dray.
+        agent_login_start(agent: String) => crate::agent_login::start(agent).await;
+        agent_login_finish(code: String) => crate::agent_login::finish(code).await;
+        agent_login_wait() => crate::agent_login::wait().await;
+        agent_login_cancel() => ok(crate::agent_login::cancel().await);
         read_doc(path: String) => crate::docs::read_doc(path).await;
         save_doc(path: String, text: String, expect: Option<String>) => crate::docs::save_doc(path, text, expect).await;
         watch_docs(scope: String, paths: Vec<String>) => {

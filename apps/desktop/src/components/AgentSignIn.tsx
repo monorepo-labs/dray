@@ -1,0 +1,153 @@
+import { ArrowUpRight, Check, Copy } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import { openUrl } from "@tauri-apps/plugin-opener";
+
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import Spinner from "@/components/ui/spinner";
+import { agentLogin, SIGN_IN_AGENTS, type SignInAgent } from "@/lib/cloudBots";
+import type { ServerId } from "@/lib/transport";
+
+/// Signs an agent in on `server` through the agent's own login, run there:
+/// Claude's link and pasted code, or Codex's and gh's link and device code.
+/// The login lands in the agent's own store on that machine; Dray never sees it.
+export default function AgentSignIn({
+  server,
+  agent,
+  onClose,
+}: {
+  server: ServerId;
+  /// The agent to sign in; null closes the dialog.
+  agent: SignInAgent | null;
+  onClose: (signedIn: boolean) => void;
+}) {
+  const [start, setStart] = useState<{ url: string; code?: string } | null>(null);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const done = useRef(false);
+
+  useEffect(() => {
+    if (!agent) return;
+    done.current = false;
+    setStart(null);
+    setCode("");
+    setError(null);
+    let live = true;
+    void (async () => {
+      try {
+        const started = await agentLogin.start(server, agent);
+        if (!live) return;
+        setStart(started);
+        if (agent === "claude") return;
+        // A device flow ends on the agent's own page: wait for it to say so.
+        while (live) {
+          if (await agentLogin.wait(server)) {
+            done.current = true;
+            if (live) onClose(true);
+            return;
+          }
+        }
+      } catch (e) {
+        if (live) setError(String(e));
+      }
+    })();
+    return () => {
+      live = false;
+      // A sign-in left open keeps the agent waiting on that machine.
+      if (!done.current) void agentLogin.cancel(server);
+    };
+    // `onClose` changes every render; the sign-in is per opening.
+  }, [agent, server]);
+
+  const submit = () => {
+    if (!code.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    agentLogin
+      .finish(server, code.trim())
+      .then(
+        () => {
+          done.current = true;
+          onClose(true);
+        },
+        (e) => {
+          setError(String(e));
+          // Claude takes one code per link: a fresh link for the next try.
+          setStart(null);
+          setCode("");
+          void agentLogin.start(server, "claude").then(setStart, (e2) => setError(`${e} · ${e2}`));
+        },
+      )
+      .finally(() => setBusy(false));
+  };
+
+  const label = SIGN_IN_AGENTS.find((a) => a.agent === agent)?.label ?? "";
+  const device = agent !== "claude";
+
+  return (
+    <Dialog open={!!agent} onOpenChange={(next) => !next && onClose(false)}>
+      <DialogContent showClose className="sm:max-w-100">
+        <DialogHeader>
+          <DialogTitle>Sign in to {label}</DialogTitle>
+        </DialogHeader>
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          {device && start?.code && (
+            <div className="flex items-center gap-2 rounded-md bg-foreground/5 px-3 py-2">
+              <span className="flex-1 font-mono text-base tracking-[0.12em] select-all">{start.code}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Copy"
+                onClick={() => {
+                  void navigator.clipboard.writeText(start.code ?? "");
+                  setCopied(true);
+                }}
+              >
+                {copied ? <Check /> : <Copy />}
+              </Button>
+            </div>
+          )}
+          <Button type="button" variant={device ? "default" : "outline"} disabled={!start} onClick={() => start && void openUrl(start.url)}>
+            {start ? <ArrowUpRight /> : <Spinner className="size-3.5" />}
+            Open {label}
+          </Button>
+          {!device && (
+            <Input
+              aria-label="Code"
+              placeholder="Code"
+              autoComplete="off"
+              spellCheck={false}
+              value={code}
+              disabled={!start || busy}
+              onChange={(e) => setCode(e.target.value)}
+            />
+          )}
+          {error && <p className="text-ui break-words text-destructive">{error}</p>}
+          <div className="flex items-center justify-end gap-2">
+            {device && start && !error && <Spinner className="mr-auto size-3.5 text-muted-foreground" />}
+            <Button type="button" variant="outline" onClick={() => onClose(false)}>
+              Cancel
+            </Button>
+            {!device && (
+              <Button type="submit" disabled={!start || !code.trim() || busy}>
+                {busy && <Spinner className="size-3.5" />}
+                Sign in
+              </Button>
+            )}
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}

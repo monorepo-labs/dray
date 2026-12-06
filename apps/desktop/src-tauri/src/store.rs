@@ -3013,7 +3013,7 @@ pub async fn copy_session_log(from: &str, to: &str, from_cwd: &str) -> Result<Ve
 
 /// Rewrites a copied log to belong to `to`. Split out from the copy so it can be
 /// tested without a `~/.dray` to write into.
-fn repoint_events(
+pub(crate) fn repoint_events(
     events: &mut [AgentEvent],
     to: &str,
     from_dir: &Path,

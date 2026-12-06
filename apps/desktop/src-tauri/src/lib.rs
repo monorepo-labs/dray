@@ -108,7 +108,7 @@ pub mod org_link;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod dray_account;
 #[cfg(any(feature = "serve", feature = "desktop"))]
-pub mod cloud_login;
+pub mod agent_login;
 pub mod cloud_setup;
 // Every server reaches other machines on its own (#760).
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -1269,6 +1269,7 @@ pub fn run() {
             star::note_merge_for_star,
             star::star_dray,
             servers::upload_attachment,
+            servers::carry_bot,
             servers::resume_boat,
             servers::extend_boat,
             servers::cloud_info,

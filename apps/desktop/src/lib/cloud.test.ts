@@ -81,13 +81,14 @@ describe("githubSlug", () => {
 describe("onCloud", () => {
   it("sends a picked project's task to Cloud only while its org allows it", async () => {
     vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
-    const { onCloud, setCloudPick, setCloudAllowed } = await import("./cloud");
+    const { CLOUD_TASKS, onCloud, setCloudPick, setCloudAllowed } = await import("./cloud");
     const projects = [project("/p/app")];
     expect(onCloud(projects, "/p/app")).toBe(false);
     setCloudPick(REMOTE, true);
     expect(onCloud(projects, "/p/app")).toBe(false);
     setCloudAllowed((slug) => slug === "octocat/app");
-    expect(onCloud(projects, "/p/app")).toBe(true);
+    // Cloud for tasks on hold (#1862): no task goes there, whatever was picked.
+    expect(onCloud(projects, "/p/app")).toBe(CLOUD_TASKS);
     expect(onCloud([project("/p/x", "gitlab.com/octocat/app")], "/p/x")).toBe(false);
     setCloudPick(REMOTE, false);
     expect(onCloud(projects, "/p/app")).toBe(false);

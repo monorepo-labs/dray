@@ -736,6 +736,24 @@ autoMerge?: boolean, };
 export type BotAvatar = { shape: string, hue: number, };
 
 /**
+ * A packed bot, waiting on the server that packed it to be carried away.
+ */
+export type BotExport = { 
+/**
+ * Under `attachments`, so `/file` serves it.
+ */
+path: string, bytes: number, };
+
+/**
+ * What became of the bot left behind once its copy landed.
+ */
+export type BotLeft = { 
+/**
+ * Kept for its unsettled tasks, routines paused; else deleted.
+ */
+kept: boolean, tasks: number, };
+
+/**
  * A bot chat's inbox row: its newest line — the reader's own message, the
  * bot's reaction to it, or its last reply — and the replies since the reader
  * last wrote. Worded here so every client draws it as it is.

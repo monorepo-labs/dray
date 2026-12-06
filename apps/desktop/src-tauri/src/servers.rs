@@ -1687,11 +1687,9 @@ async fn apply_listing(listing: cloud::Listing) {
                 }
                 None => {
                     let short: String = machine.id.chars().take(8).collect();
-                    let name = match (machine.is_bot(), machine.name.as_deref()) {
-                        (true, Some(bot)) => format!("{bot} on Cloud"),
-                        (true, None) => format!("cloud-bot-{short}"),
-                        _ => format!("cloud-{short}"),
-                    };
+                    // One machine holds all the user's bots, so it is named
+                    // for none of them.
+                    let name = if machine.is_bot() { "Cloud".to_string() } else { format!("cloud-{short}") };
                     let cloud_bot = machine.is_bot();
                     let added = Saved {
                         id,
@@ -1779,8 +1777,10 @@ pub async fn start_cloud_machine(
     crate::analytics::track("feature_used", json!({ "feature": "cloud_machine_started" }));
     let reached = reach_new_machine(&machine.id).await;
     // Started but never reached: kept, it would run on unseen, and every
-    // Retry would start another beside it.
-    if reached.is_err() && cloud::delete(&machine.id).await.is_ok() {
+    // Retry would start another beside it. Never the bots' machine, which the
+    // site hands back already made and which holds every cloud bot.
+    let bots = kind.as_deref() == Some("bot");
+    if reached.is_err() && !bots && cloud::delete(&machine.id).await.is_ok() {
         let row = conns().iter().find(|c| c.saved.cloud.as_deref() == Some(machine.id.as_str())).map(|c| c.saved.id.clone());
         let _ = forget_cloud_machine(row, machine.id).await;
     }
@@ -3227,6 +3227,50 @@ pub async fn upload_attachment(server: String, path: String, id: String) -> Resu
         ));
     }
     response.text().await.map_err(failed)
+}
+
+/// Carries a packed bot from server `from`, where [`export_bot`] left it at
+/// `path`, to server `to`, and answers where it landed there for
+/// `import_bot`. Streamed through this app, which reaches both: Dray Cloud
+/// cannot reach This Mac, nor This Mac a server behind its own NAT.
+///
+/// [`export_bot`]: crate::bots::transfer::export_bot
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn carry_bot(from: String, to: String, path: String) -> Result<String, String> {
+    use futures_util::TryStreamExt;
+
+    let (base, token, via) = http_base(&from)?;
+    let failed = |e: reqwest::Error| format!("Could not copy the bot: {e}");
+    let source = crate::http()
+        .get(format!("{base}/file"))
+        .query(&[("path", path.as_str())])
+        .query(&via)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(failed)?;
+    if !source.status().is_success() {
+        return Err(format!("Could not copy the bot ({}).", source.status()));
+    }
+    let total = source.content_length().ok_or("Could not copy the bot: no size.")?;
+    if total > crate::attachments::MAX_UPLOAD_BYTES {
+        return Err("This bot is over 100MB, the most a server takes in one move.".into());
+    }
+    let (base, token, via) = http_base(&to)?;
+    let landed = crate::http()
+        .post(format!("{base}/upload"))
+        .query(&[("name", "bot.tar.gz")])
+        .query(&via)
+        .bearer_auth(&token)
+        .header(reqwest::header::CONTENT_LENGTH, total)
+        .body(reqwest::Body::wrap_stream(source.bytes_stream().map_err(std::io::Error::other)))
+        .send()
+        .await
+        .map_err(failed)?;
+    if !landed.status().is_success() {
+        return Err(format!("Could not copy the bot ({}). Update Dray on the server if it is older than this app.", landed.status()));
+    }
+    landed.text().await.map_err(failed)
 }
 
 #[cfg(test)]
