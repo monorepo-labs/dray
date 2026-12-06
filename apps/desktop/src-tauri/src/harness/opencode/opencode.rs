@@ -50,7 +50,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
     sync::Mutex,
 };
@@ -111,12 +111,44 @@ pub async fn init(
     };
     let rules = write_rules(session_id, session_cwd).await?;
 
+    let Spawned { mut child, client, stdout } = spawn(cwd, session_cwd, &rules, permission_mode, session_id).await?;
+    let reader = start_reader(BufReader::new(stdout).lines(), &client, session_id, session_cwd, seq_start, app);
+
+    let opened = open_session(&client, Some(session_id), session_cwd, open, model, effort, permission_mode).await;
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            // OpenCode starts the reader's MCP servers and language servers
+            // once a session opens, so the whole tree goes, not the child.
+            kill_tree(&mut child).await;
+            return Err(error);
+        }
+    };
+    Ok(reader.hand_over(child, client, opened, model, permission_mode))
+}
+
+/// A spawned `opencode acp` whose stdout nothing reads yet.
+struct Spawned {
+    child: Child,
+    client: RpcClient,
+    stdout: ChildStdout,
+}
+
+/// Spawns `opencode acp` in `cwd` on the stance's rules, with `rules` as its
+/// instructions and `DRAY_SESSION_ID` set to `dray_id`.
+async fn spawn(
+    cwd: &str,
+    session_cwd: &str,
+    rules: &str,
+    permission_mode: ApprovalPolicy,
+    dray_id: &str,
+) -> Result<Spawned> {
     service::touch();
     let bin = crate::binpath::opencode().await;
     let v2 = crate::binpath::opencode_v2().await;
     let agents = agents_refusing_edits(&bin, v2, permission_mode, cwd, session_cwd).await;
     let global = global_rules(permission_mode, agents.as_deref());
-    let mut config = stance_config(&rules, permission_mode, agents.as_deref());
+    let mut config = stance_config(rules, permission_mode, agents.as_deref());
     // OpenCode 2 no longer reads `OPENCODE_PERMISSION`; the config's own
     // `permission` is the global list, appended after each agent's.
     if v2 {
@@ -133,7 +165,7 @@ pub async fn init(
     let mut child = command
         .arg("acp")
         .current_dir(cwd)
-        .env("DRAY_SESSION_ID", session_id)
+        .env("DRAY_SESSION_ID", dray_id)
         .env("PATH", crate::harness::agent_path(&bin))
         .env("OPENCODE_PERMISSION", global.to_string())
         .env("OPENCODE_CONFIG_CONTENT", config.to_string())
@@ -143,18 +175,46 @@ pub async fn init(
         .spawn()
         .context("couldn't start opencode")?;
 
-    let stdin = child.stdin.take().context("failed to take stdin")?;
-    let stdout = child.stdout.take().context("failed to take stdout")?;
-    let stderr = child.stderr.take().context("failed to take stderr")?;
+    let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (Some(stdin), Some(stdout), Some(stderr)) = pipes else {
+        kill_tree(&mut child).await;
+        anyhow::bail!("couldn't take opencode's pipes");
+    };
+    tokio::spawn(async move {
+        if let Err(error) = read_stderr(OpenCode, stderr).await {
+            eprintln!("Failed to read opencode stderr: {error}");
+        }
+    });
+    Ok(Spawned { child, client: RpcClient::new(stdin), stdout })
+}
 
-    let client = RpcClient::new(stdin);
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+/// A session's read loop, running, and the state it shares with the
+/// [`Session`] it waits to be handed.
+struct Reader {
+    ready: tokio::sync::oneshot::Sender<OpenCodeSession>,
+    session_id: String,
+    pending: PendingPermissions,
+    seq: Arc<AtomicU64>,
+    status: Arc<Mutex<StatusTracker>>,
+    queued: QueuedMessages,
+}
+
+/// Starts reading `lines` as `session_id`'s. Nothing is drawn until
+/// [`Reader::hand_over`].
+fn start_reader(
+    lines: Lines<BufReader<ChildStdout>>,
+    client: &RpcClient,
+    session_id: &str,
+    session_cwd: &str,
+    seq_start: u64,
+    app: &Sink,
+) -> Reader {
+    let (ready, ready_rx) = tokio::sync::oneshot::channel();
     let pending: PendingPermissions = Default::default();
     let seq = Arc::new(AtomicU64::new(seq_start));
     let status: Arc<Mutex<StatusTracker>> = Arc::new(Mutex::new(StatusTracker::default()));
     let queued: QueuedMessages = Arc::new(Mutex::new(Vec::new()));
-
-    let reader = ReaderHandles {
+    let handles = ReaderHandles {
         client: client.clone(),
         session_id: session_id.to_string(),
         session_cwd: session_cwd.to_string(),
@@ -164,62 +224,71 @@ pub async fn init(
     tokio::spawn({
         let (status, queued, seq) = (status.clone(), queued.clone(), seq.clone());
         async move {
-            if let Err(error) = read_stdout(stdout, reader, ready_rx, status, queued, seq).await {
+            if let Err(error) = read_stdout(lines, handles, ready_rx, status, queued, seq).await {
                 eprintln!("Failed to read opencode stdout: {error}");
             }
         }
     });
-    tokio::spawn(async move {
-        if let Err(error) = read_stderr(OpenCode, stderr).await {
-            eprintln!("Failed to read opencode stderr: {error}");
+    Reader { ready, session_id: session_id.to_string(), pending, seq, status, queued }
+}
+
+/// An OpenCode session opened and put on the reader's pick.
+struct Opened {
+    /// OpenCode's own id.
+    id: String,
+    /// The effort that landed: a level the model has no variant for is left
+    /// with OpenCode and recorded as none.
+    effort: Option<Effort>,
+    steers: bool,
+}
+
+impl Reader {
+    /// Hands the read loop its session, and the session to the caller.
+    fn hand_over(
+        self,
+        child: Child,
+        client: RpcClient,
+        opened: Opened,
+        model: Option<&Model>,
+        permission_mode: ApprovalPolicy,
+    ) -> Session {
+        let session = OpenCodeSession {
+            client,
+            id: opened.id,
+            prompt_id: Arc::new(std::sync::Mutex::new(None)),
+            steers: opened.steers,
+        };
+        let _ = self.ready.send(session.clone());
+        Session {
+            id: self.session_id,
+            child,
+            stdin: Transport::OpenCode(session),
+            harness: OpenCode,
+            model: model.map(|m| m.id.clone()).unwrap_or_default(),
+            effort: opened.effort,
+            permission_mode,
+            launch_stance: permission_mode,
+            fast: false,
+            seq: self.seq,
+            status: self.status,
+            pending_permissions: self.pending,
+            queued: self.queued,
         }
-    });
-
-    let opened = open_session(&client, session_id, session_cwd, open, model, effort, permission_mode).await;
-    let (id, effort, steers) = match opened {
-        Ok(opened) => opened,
-        Err(error) => {
-            // OpenCode starts the reader's MCP servers and language servers
-            // once a session opens, so the whole tree goes, not the child.
-            kill_tree(&mut child).await;
-            return Err(error);
-        }
-    };
-
-    let session = OpenCodeSession {
-        client,
-        id,
-        prompt_id: Arc::new(std::sync::Mutex::new(None)),
-        steers,
-    };
-    let _ = ready_tx.send(session.clone());
-
-    Ok(Session {
-        id: session_id.to_string(),
-        child,
-        stdin: Transport::OpenCode(session),
-        harness: OpenCode,
-        model: model.map(|m| m.id.clone()).unwrap_or_default(),
-        // What the session runs on: a level the model has no variant for is
-        // left with OpenCode and recorded as none.
-        effort,
-        permission_mode,
-        launch_stance: permission_mode,
-        fast: false,
-        seq,
-        status,
-        pending_permissions: pending,
-        queued,
-    })
+    }
 }
 
 /// Writes this session's rules where `OPENCODE_CONFIG_CONTENT` points, fresh on
 /// every spawn so a bot's edit lands at its next start.
 async fn write_rules(session_id: &str, session_cwd: &str) -> Result<String> {
     let text = crate::bots::system_prompt(SYSTEM_PROMPT, session_id, session_cwd, OpenCode).await;
-    let path = store::app_subdir("opencode-rules").await?.join(format!("{session_id}.md"));
+    let path = rules_path(session_id).await?;
     store::write_atomic(&path, text).await?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// Where [`write_rules`] puts `session_id`'s rules.
+async fn rules_path(session_id: &str) -> Result<std::path::PathBuf> {
+    Ok(store::app_subdir("opencode-rules").await?.join(format!("{session_id}.md")))
 }
 
 /// Dray's stance as OpenCode permission rules, for the agent Dray runs.
@@ -441,16 +510,17 @@ enum Open {
 }
 
 /// `initialize`, `session/new` or `session/resume`, then the reader's model,
-/// effort and stance. Answers OpenCode's id and the effort that landed.
+/// effort and stance. A new or forked session's id is recorded on `record`'s
+/// index entry; a spare has none yet and records it as it starts.
 async fn open_session(
     client: &RpcClient,
-    session_id: &str,
+    record: Option<&str>,
     session_cwd: &str,
     open: Open,
     model: Option<&Model>,
     effort: Option<Effort>,
     mode: ApprovalPolicy,
-) -> Result<(String, Option<Effort>, bool)> {
+) -> Result<Opened> {
     let hello = client
         .request(
             "initialize",
@@ -488,7 +558,9 @@ async fn open_session(
                 .and_then(Value::as_str)
                 .context("session/fork answered with no session id")?
                 .to_string();
-            store::set_session_thread_id(session_id, &id).await?;
+            if let Some(session_id) = record {
+                store::set_session_thread_id(session_id, &id).await?;
+            }
             (id, answer)
         }
         Open::New => {
@@ -502,7 +574,9 @@ async fn open_session(
                 .to_string();
             // Before the first prompt, so a child dying mid-turn still leaves
             // a session to resume.
-            store::set_session_thread_id(session_id, &id).await?;
+            if let Some(session_id) = record {
+                store::set_session_thread_id(session_id, &id).await?;
+            }
             (id, answer)
         }
     };
@@ -519,7 +593,7 @@ async fn open_session(
         set_config(client, &id, "mode", agent).await?;
     }
     let steers = hello.pointer("/_meta/steering/supported").and_then(Value::as_bool) == Some(true);
-    Ok((id, effort, steers))
+    Ok(Opened { id, effort, steers })
 }
 
 /// The `currentValue` of one config option in a reply that lists them.
@@ -640,14 +714,13 @@ struct ReaderHandles {
 const WAKE_QUIET: std::time::Duration = std::time::Duration::from_secs(10);
 
 async fn read_stdout(
-    stdout: ChildStdout,
+    mut lines: Lines<BufReader<ChildStdout>>,
     handles: ReaderHandles,
     ready: tokio::sync::oneshot::Receiver<OpenCodeSession>,
     status: Arc<Mutex<StatusTracker>>,
     queued: QueuedMessages,
     seq: Arc<AtomicU64>,
 ) -> Result<()> {
-    let mut lines = BufReader::new(stdout).lines();
     let mut mapper = mapper::Mapper::new(handles.session_id.clone(), seq.clone());
     let mut ready = Some(ready);
     let mut transport: Option<Transport> = None;
