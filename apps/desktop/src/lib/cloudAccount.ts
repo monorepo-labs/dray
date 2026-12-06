@@ -60,12 +60,13 @@ export type CloudOrg = {
   integration: { login: string; installed: boolean; repos: string[]; url: string | null }[];
 };
 
-/// The accounts a Cloud machine works as: the reader's GitHub login, and the
-/// Claude login its agents run on. A setup-token reads no profile, so the
-/// Claude one names no email or plan.
+/// What a Cloud machine works as: the reader's GitHub login, and the reader's
+/// own Anthropic API key, which Claude runs on there (#1858). The key itself
+/// never comes back: `hint` is its last four characters. Absent from a site
+/// before the key. No Claude subscription login: Cloud keeps none.
 export type CloudAccounts = {
   github: string | null;
-  claude: { hint: string | null; createdAt: string; expiresAt: string | null } | null;
+  anthropic?: { hint: string; createdAt: string } | null;
   manage: string;
 };
 
@@ -134,16 +135,11 @@ const call = <T>(method: string, path: string, body?: unknown) =>
 
 const projectPath = (org: string, slug: string) => `orgs/${org}/projects/${slug}`;
 
-/// Signing Cloud in to Claude: the local server runs `claude setup-token`,
-/// answers its link, and takes the code back. The token stays on the server.
-export const claudeLogin = {
-  start: () => invoke<{ url: string }>("cloud_claude_login_start", {}, LOCAL),
-  finish: (code: string) => invoke<null>("cloud_claude_login_finish", { code }, LOCAL),
-  cancel: () => invoke<null>("cloud_claude_login_cancel", {}, LOCAL),
-  signOut: () => invoke<null>("cloud_claude_sign_out", {}, LOCAL),
-};
-
 export const cloudApi = {
+  /// Saves the reader's Anthropic API key for their Cloud machines, over any
+  /// earlier one. The site seals it and answers its last four characters.
+  saveAnthropicKey: (key: string) => call<{ hint: string; createdAt: string }>("PUT", "accounts/anthropic", { key }),
+  removeAnthropicKey: () => call<null>("DELETE", "accounts/anthropic"),
   account: () => call<{ orgs: CloudOrg[]; accounts: CloudAccounts }>("GET", ""),
   project: (org: string, slug: string) => call<CloudProjectConfig>("GET", projectPath(org, slug)),
   /// Every value but a sensitive one's, which no one is shown.

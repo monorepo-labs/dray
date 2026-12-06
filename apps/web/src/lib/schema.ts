@@ -159,10 +159,12 @@ export const drayTables = {
       },
       indexes: [{ fields: ["userId", "provider"], unique: true }],
     },
-    // An agent login a user's Cloud machines work as (#1810): for Claude, the
-    // long-lived token `claude setup-token` prints. `secret` is sealed by
-    // `cloud/vault.ts`, bound to the user and agent, and leaves the server
-    // only for one of that user's machines, which holds it in memory.
+    // What a user's Cloud machines run an agent on (#1858): `anthropic` is the
+    // user's own Anthropic API key, which Claude runs on there. `secret` is
+    // sealed by `cloud/vault.ts`, bound to the user and agent, and leaves the
+    // server only for one of that user's machines, which holds it in memory.
+    // A `claude` row is a subscription token from before that rule: no code
+    // reads or writes one, and deleting them waits on a decision.
     agentLogin: {
       modelName: "agent_login",
       fields: {
@@ -171,7 +173,7 @@ export const drayTables = {
           required: true,
           references: { model: "user", field: "id", onDelete: "cascade" },
         },
-        // `claude` for now.
+        // What the secret is: an Anthropic API key, or a kept subscription token.
         agent: { type: "string", required: true },
         secret: { type: "string", required: true },
         // The token's last four characters, so the reader can tell logins apart.

@@ -1,11 +1,11 @@
-import { removeClaude, saveClaude } from "@/lib/cloud/agent-login";
-import { accountRoute } from "@/lib/cloud/account-routes";
-
 export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
 
-/// Saves the Claude token Dray's server got from `claude setup-token`: `{token}`.
-export const PUT = accountRoute(async (req, userId) => saveClaude(userId, await req.json().catch(() => null)));
+/// Where an app from before #1858 posts a Claude subscription token and signs
+/// out. Cloud keeps none now, so both are refused with what to do instead.
+/// The sign-out deletes nothing: the tokens kept before stay until someone
+/// decides otherwise.
+const gone = () =>
+  Response.json({ error: "gone", message: "Cloud runs Claude on your Anthropic API key now. Update Dray to add one." }, { status: 410 });
 
-/// Signs Cloud out of Claude.
-export const DELETE = accountRoute((_req, userId) => removeClaude(userId));
+export const PUT = gone;
+export const DELETE = gone;

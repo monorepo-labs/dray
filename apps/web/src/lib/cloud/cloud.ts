@@ -265,10 +265,13 @@ export async function botGithubToken(cloud: Cloud, row: Row, body: Record<string
   return Response.json(await mint(grant, async () => row.state === "awake"));
 }
 
-/// The Claude login of the user a machine's grant names, for that machine's
-/// agents to hold in memory. Same checks as a GitHub token: only a machine up
-/// under the grant's tag. 404 where the user has signed Cloud into no Claude.
-export async function claudeToken(cloud: Cloud, req: Request) {
+/// What Claude runs on for the user a machine's grant names: their own
+/// Anthropic API key (#1858), as `{apiKey}`, for that machine's agents to
+/// hold in memory. Same checks as a GitHub token: only a machine up under the
+/// grant's tag. 404 where the user has saved no key. Never a Claude
+/// subscription login, which Cloud no longer keeps or hands on: a dray-serve
+/// from before the key reads `token`, finds none, and runs Claude signed out.
+export async function claudeKey(cloud: Cloud, req: Request) {
   const grant = readGrant(bearer(req), grantKey(cloud));
   let userId: string | null;
   if (grant) {
@@ -284,9 +287,9 @@ export async function claudeToken(cloud: Cloud, req: Request) {
     userId = row.userId;
   }
   // Loaded here, so the plane's tests run without Postgres.
-  const { claudeTokenFor } = await import("./agent-login.ts");
-  const token = userId ? await claudeTokenFor(userId) : null;
-  return token ? Response.json({ token }) : error(404, "not_signed_in", "Sign Cloud in to Claude in Settings › Cloud.");
+  const { anthropicKeyFor } = await import("./agent-login.ts");
+  const apiKey = userId ? await anthropicKeyFor(userId) : null;
+  return apiKey ? Response.json({ apiKey }) : error(404, "no_key", "Add an Anthropic API key in Settings › Cloud.");
 }
 
 /// A machine awake this long with no heartbeat is broken or lost: paused,
