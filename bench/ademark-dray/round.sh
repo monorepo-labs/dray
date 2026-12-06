@@ -17,3 +17,4 @@ bun run.ts idle $1-idle
 bun run.ts trend $1-trend 10
 bun run.ts working $1-working
 bun run.ts trend $1-worktrend 3
+zsh pause.sh 30 >/dev/null; bun run.ts trend $1-poststream 4

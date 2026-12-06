@@ -9,6 +9,8 @@ frontpid() { lsappinfo info -only pid "$(lsappinfo front)" | sed -n 's/.*pid = \
 [ "$(frontpid)" = "$app" ] || /tmp/ademark-run/activate $app
 for i in $(seq 30); do
   [ "$(frontpid)" = "$app" ] && { echo "$app"; exit 0; }
+  # A full-screen app sometimes keeps the front against activate; System Events still moves it.
+  [ $i = 15 ] && osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $app) to true" >/dev/null 2>&1
   sleep 0.1
 done
 echo "dray $app not frontmost (front=$(frontpid))" >&2

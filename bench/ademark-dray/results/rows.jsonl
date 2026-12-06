@@ -80,3 +80,13 @@
 {"t":"2026-12-06T16:43:35.564Z","test":"idle","variant":"after-working","rep":1,"value":16.804522650159814,"unit":"%","label":"after","fps":32.5,"app_mb":418.9500503540039,"webkit_mb":365.0888214111328,"shot":"~/Documents/ade/.claude/worktrees/merry-mint-dune/bench/ademark-dray/results/idle/after-working/front.png"}
 {"t":"2026-12-06T16:45:06.424Z","test":"trend","variant":"after-worktrend","rep":1,"value":54,"unit":"MB","label":"after","webkit_mb":[410,436,464]}
 {"t":"2026-12-06T16:48:25.989Z","test":"trend","variant":"after-poststream","rep":1,"value":-2,"unit":"MB","label":"after","webkit_mb":[456,453,454,454,454,454]}
+{"t":"2026-12-06T17:58:08.628Z","test":"idle","variant":"membefore-idle","rep":1,"value":4.677474727431205,"unit":"%","label":"membefore","fps":20.25,"app_mb":350.5982131958008,"webkit_mb":294.90895080566406,"main_mb":43.4698486328125}
+{"t":"2026-12-06T18:03:11.584Z","test":"trend","variant":"membefore-trend","rep":1,"value":-2,"unit":"MB","label":"membefore","webkit_mb":[301,303,306,307,298,299,299,299,299,299]}
+{"t":"2026-12-06T18:04:27.009Z","test":"idle","variant":"membefore-working","rep":1,"value":16.86340355050544,"unit":"%","label":"membefore","fps":34.5,"app_mb":410.83270263671875,"webkit_mb":355.28404235839844,"shot":"~/Documents/ade/.claude/worktrees/merry-mint-dune/bench/ademark-dray/results/idle/membefore-working/front.png"}
+{"t":"2026-12-06T18:05:57.944Z","test":"trend","variant":"membefore-worktrend","rep":1,"value":55,"unit":"MB","label":"membefore","webkit_mb":[401,427,456]}
+{"t":"2026-12-06T18:08:29.518Z","test":"trend","variant":"membefore-poststream","rep":1,"value":-1,"unit":"MB","label":"membefore","webkit_mb":[456,454,455,455]}
+{"t":"2026-12-06T18:11:36.051Z","test":"idle","variant":"memafter-idle","rep":1,"value":4.776320052810447,"unit":"%","label":"memafter","fps":19,"app_mb":292.66078186035156,"webkit_mb":237.07303619384766,"main_mb":43.32926940917969}
+{"t":"2026-12-06T18:16:38.926Z","test":"trend","variant":"memafter-trend","rep":1,"value":1,"unit":"MB","label":"memafter","webkit_mb":[233,233,233,233,234,233,233,234,234,234]}
+{"t":"2026-12-06T18:17:54.377Z","test":"idle","variant":"memafter-working","rep":1,"value":16.578306073881958,"unit":"%","label":"memafter","fps":35,"app_mb":335.9031524658203,"webkit_mb":282.2762756347656,"shot":"~/Documents/ade/.claude/worktrees/merry-mint-dune/bench/ademark-dray/results/idle/memafter-working/front.png"}
+{"t":"2026-12-06T18:19:25.325Z","test":"trend","variant":"memafter-worktrend","rep":1,"value":19,"unit":"MB","label":"memafter","webkit_mb":[296,305,315]}
+{"t":"2026-12-06T18:21:56.885Z","test":"trend","variant":"memafter-poststream","rep":1,"value":3,"unit":"MB","label":"memafter","webkit_mb":[336,336,340,339]}

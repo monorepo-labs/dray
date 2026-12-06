@@ -218,3 +218,10 @@ streaming in a thread you are not looking at. [round.sh](round.sh) runs all thre
    `DRAY_BUNDLE`, `DRAY_ROOTS`). Its server is a child in `~/.dray-worktrees/<name>`, so seed and attach there
    (`DRAY_ENDPOINT=<that home>/dray.sock`).
 3. `zsh round.sh <label>`. `python3 -I cpu-by-proc.py results/samples/<name>/samples.csv.gz` splits a sample by process.
+
+For where the web view's memory goes while a reply streams:
+
+- `zsh memtrack.sh <secs> [step]` prints WebKit's footprint split (Malloc, graphics) and the DOM's node count every step.
+- `zsh bgstream.sh <secs>` streams a reply in a session started from the CLI, never opened; `zsh fgstream.sh <secs>`
+  streams one on screen. Both send WebKit's low-memory signal (`notifyutil -p org.WebKit.lowMemory`) before and after,
+  which tells garbage the collector never got to from memory something still holds.
