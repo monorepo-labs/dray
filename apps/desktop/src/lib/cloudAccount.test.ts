@@ -179,6 +179,28 @@ describe("withDetected", () => {
     expect(setup.env).toEqual([{ name: "A", value: null }]);
     expect([...detected].sort()).toEqual(["apps/api:build", "apps/web:test", "install"]);
   });
+
+  it("carries a saved variable's sensitive mark onto its row, so a save sends it back", () => {
+    const { setup } = withDetected(
+      {
+        slug: "x/app",
+        branch: "main",
+        status: "ready",
+        runtime: "",
+        install: "",
+        workspace: null,
+        apps: [],
+        env: ["A", "B"],
+        sensitive: ["B"],
+        build: null,
+      },
+      null,
+    );
+    expect(setup.env).toEqual([
+      { name: "A", value: null },
+      { name: "B", value: null, sensitive: true },
+    ]);
+  });
 });
 
 describe("formatting", () => {

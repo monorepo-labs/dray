@@ -12,7 +12,10 @@ import "../App.css";
 
 /// Settings › Cloud through the real page, its site answers faked here (Paper,
 /// "Dray Cloud", v2 P1–P5). `?view=` picks the frame: `list` (P1), `setup`
-/// (P2), `building` (P3), `failed` (P4), `notice` (P5's composer line).
+/// (P2), `building` (P3), `failed` (P4), `notice` (P5's composer line);
+/// `changed` is a setup someone else edited since the last build, and `names`
+/// the project as a member who can't push to its repo sees it (#1856). One
+/// variable is saved sensitive in every frame.
 /// Every other control works against the fake: Save, Build base, Cancel,
 /// Retry, Paste .env, the eye, and Claude's Sign in and out (`&signedout`
 /// starts signed out; the code `bad` is refused).
@@ -57,13 +60,16 @@ function build(failed: boolean): CloudBuild {
 const configs: Record<string, CloudProjectConfig> = {
   "pennant-hq/pennant": {
     slug: "pennant-hq/pennant",
+    access: view === "names" ? "names" : "manage",
     branch: "main",
-    status: view === "building" ? "building" : view === "failed" ? "failed" : "ready",
-    runtime: view === "setup" ? "" : "Node 22.19 · pnpm 10.4",
-    install: view === "setup" ? "" : "pnpm install --frozen-lockfile",
-    workspace: "pnpm workspace",
-    apps: view === "setup" ? [] : APPS,
+    status: view === "building" ? "building" : view === "failed" ? "failed" : view === "changed" ? "out_of_date" : "ready",
+    runtime: view === "setup" || view === "names" ? "" : "Node 22.19 · pnpm 10.4",
+    install: view === "setup" || view === "names" ? "" : "pnpm install --frozen-lockfile",
+    workspace: view === "names" ? null : "pnpm workspace",
+    apps: view === "setup" || view === "names" ? [] : APPS,
     env: ["DATABASE_URL", "STRIPE_SECRET_KEY", "POSTHOG_KEY"],
+    sensitive: ["STRIPE_SECRET_KEY"],
+    changed: view === "changed" ? { by: "Robin Okafor", mine: false, at: iso(2 * 3_600_000) } : null,
     build: view === "building" ? build(false) : view === "failed" ? build(true) : null,
   },
 };
@@ -155,21 +161,28 @@ mockIPC(async (cmd, args) => {
     env: [],
     build: null,
   });
-  if (path.endsWith("/env")) return { env: { DATABASE_URL: "postgres://pennant:…@db.internal/pennant", STRIPE_SECRET_KEY: "sk_live_…", POSTHOG_KEY: "phc_…" } };
+  // As the site answers: a sensitive value is in no reveal, only named.
+  if (path.endsWith("/env")) {
+    const all: Record<string, string> = { DATABASE_URL: "postgres://pennant:…@db.internal/pennant", STRIPE_SECRET_KEY: "sk_live_…", POSTHOG_KEY: "phc_…" };
+    const hidden = config.sensitive ?? [];
+    return { env: Object.fromEntries(Object.entries(all).filter(([name]) => !hidden.includes(name))), sensitive: hidden };
+  }
   if (path.endsWith("/build")) {
     if (method === "DELETE") Object.assign(config, { status: "not_set_up", build: null });
     else Object.assign(config, { status: "building", build: { ...build(false), startedAt: new Date().toISOString() } });
     return structuredClone(config);
   }
   if (method === "PUT") {
-    const body = call.args.body as { apps: CloudProjectConfig["apps"]; env: { name: string }[]; runtime: string; install: string };
-    Object.assign(config, { apps: body.apps, env: body.env.map((e) => e.name), runtime: body.runtime, install: body.install });
+    const body = call.args.body as { apps: CloudProjectConfig["apps"]; env: { name: string; sensitive?: boolean }[]; runtime: string; install: string };
+    // Sensitive only ever turns on, as the site has it.
+    const sensitive = body.env.filter((e) => e.sensitive || config.sensitive?.includes(e.name)).map((e) => e.name);
+    Object.assign(config, { apps: body.apps, env: body.env.map((e) => e.name), sensitive, runtime: body.runtime, install: body.install });
   }
   // A copy, as the site's JSON always is: the same object back reads to React as nothing changed.
   return structuredClone(config);
 });
 
-if (view === "setup" || view === "building" || view === "failed") openCloudProject("pennant-hq/pennant");
+if (["setup", "building", "failed", "changed", "names"].includes(view)) openCloudProject("pennant-hq/pennant");
 
 function Notice() {
   return (

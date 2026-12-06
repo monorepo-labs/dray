@@ -359,6 +359,15 @@ export const drayTables = {
         apps: { type: "json", required: true },
         env: { type: "string", required: false },
         envNames: { type: "json", required: true },
+        // The names marked sensitive (#1856): their values go to a build's
+        // machine and are never opened for a person again. Null reads as none.
+        envSensitive: { type: "json", required: false },
+        // Who last changed the setup a build would run, for the Build button.
+        changedBy: {
+          type: "string",
+          required: false,
+          references: { model: "user", field: "id", onDelete: "set null" },
+        },
         // The provider's image once a base is built.
         snapshot: { type: "string", required: false },
         builtAt: { type: "date", required: false },

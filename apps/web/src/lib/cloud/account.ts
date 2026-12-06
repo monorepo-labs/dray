@@ -4,7 +4,7 @@ import { pool } from "../db.ts";
 import { claudeLogin } from "./agent-login.ts";
 import { advanceBuild, type App, buildPlan, drop, type Step } from "./base-build.ts";
 import { appConfigured, installationView } from "./github-app.ts";
-import { isSlug } from "./github.ts";
+import { isSlug, pushAccess, RepoRefused } from "./github.ts";
 import { admit, cancelRun, closeBuildRun, days, periodOf, runsIn, sizesFor } from "./meter.ts";
 import { type Provider, ProviderError, type Spec } from "./provider.ts";
 import { open, seal } from "./vault.ts";
@@ -54,6 +54,52 @@ function readSlug(slug: string): string {
   return slug.toLowerCase();
 }
 
+/// What a member may do with a project. `manage`: read its values, setup and
+/// builds, change them, and build. `names`: see that it is there and what
+/// its variables are called.
+export type Access = "manage" | "names";
+
+const isAdmin = (role: string) => role.split(",").some((r) => r.trim() === "owner" || r.trim() === "admin");
+
+const ACCESS_FRESH = 60_000;
+const accessHeld = new Map<string, { access: Access; at: number }>();
+
+/// Who a project's env and setup are open to (#1856): the org's owners and
+/// admins, and whoever can push to the repo on GitHub today, the rule a
+/// task's machine is held to. Being in the Dray org is not repo access. A
+/// read leans on an answer up to a minute old, since the pages poll; `fresh`
+/// asks GitHub again, for a reveal, a save or a build. Throws for no member.
+async function accessTo(userId: string, orgId: string, slug: string, fresh = false): Promise<Access> {
+  const { rows } = await pool.query<{ role: string }>(`select role from member where "userId" = $1 and "organizationId" = $2`, [userId, orgId]);
+  if (!rows[0]) throw notFound();
+  if (isAdmin(rows[0].role)) return "manage";
+  // Without the GitHub App nothing can say who pushes where.
+  if (!appConfigured()) return "names";
+  const key = `${userId}:${slug}`;
+  const held = accessHeld.get(key);
+  if (!fresh && held && Date.now() - held.at < ACCESS_FRESH) return held.access;
+  const access = await pushAccess(userId, slug).then(
+    (): Access => "manage",
+    (e): Access => {
+      if (e instanceof RepoRefused) return "names";
+      throw e;
+    },
+  );
+  if (accessHeld.size > 5000) accessHeld.clear();
+  accessHeld.set(key, { access, at: Date.now() });
+  return access;
+}
+
+/// Throws unless `userId` may read and change the project's values and setup.
+async function manages(userId: string, orgId: string, slug: string) {
+  if ((await accessTo(userId, orgId, slug, true)) === "manage") return;
+  throw refused(
+    403,
+    "no_access",
+    `Only people who can push to ${slug} on GitHub, and this organization's owners and admins, can see or change its Cloud setup.`,
+  );
+}
+
 /// Bound into every seal, so env sealed for one org's repo opens nowhere else.
 const bound = (orgId: string, slug: string) => `cloud-env:${orgId}:${slug}`;
 
@@ -68,12 +114,16 @@ type ProjectRow = {
   apps: App[];
   env: string | null;
   envNames: string[];
+  /// The names marked sensitive; null on a row from before the flag.
+  envSensitive: string[] | null;
   builtAt: Date | null;
+  changedBy: string | null;
+  updatedAt: Date;
 };
 
 type BuildRow = { id: string; status: string; steps: Step[]; log: string[]; startedAt: Date; endedAt: Date | null };
 
-const PROJECT = `id, slug, branch, status, runtime, install, workspace, apps, env, "envNames", "builtAt"`;
+const PROJECT = `id, slug, branch, status, runtime, install, workspace, apps, env, "envNames", "envSensitive", "builtAt", "changedBy", "updatedAt"`;
 const BUILD = `id, status, steps, log, "startedAt", "endedAt"`;
 
 async function latestBuild(projectId: string): Promise<BuildRow | null> {
@@ -85,10 +135,10 @@ async function latestBuild(projectId: string): Promise<BuildRow | null> {
 }
 
 /// What the list row says of a build: the step it is on, or the one that failed.
-function buildSummary(build: BuildRow | null, status: Status) {
+function buildSummary(build: BuildRow | null, status: Status, detailed: boolean) {
   if (!build || (status !== "building" && status !== "failed")) return null;
   const at = build.steps.find((s) => s.state === (status === "failed" ? "failed" : "running"));
-  return { step: at?.name ?? null, detail: status === "failed" ? (at?.detail ?? null) : null, startedAt: build.startedAt.toISOString() };
+  return { step: at?.name ?? null, detail: detailed && status === "failed" ? (at?.detail ?? null) : null, startedAt: build.startedAt.toISOString() };
 }
 
 /// Everything Settings › Cloud's first page draws, for every org of the user.
@@ -138,7 +188,10 @@ export async function cloudAccount(userId: string, origin: string, provider?: Pr
         status: p.status,
         apps: p.apps.filter((a) => a.enabled).length,
         builtAt: p.builtAt?.toISOString() ?? null,
-        build: buildSummary(build, p.status),
+        // A failed step's detail is its command: part of the setup, which a
+        // list for every member doesn't carry. Asking GitHub who pushes
+        // where for every row is too much for a list, so it goes by role.
+        build: buildSummary(build, p.status, isAdmin(org.role)),
       });
     }
     const known = plan ? planById(String(plan.plan).toLowerCase()) : undefined;
@@ -182,49 +235,79 @@ async function projectRow(orgId: string, slug: string): Promise<ProjectRow | nul
   return rows[0] ?? null;
 }
 
-function view(slug: string, p: ProjectRow | null, build: BuildRow | null) {
+/// Who changed the setup the next build will run, for the Build button: the
+/// commands are someone else's until read. Null once a base holds this
+/// setup, and where nobody is on record.
+export type Changed = { by: string; mine: boolean; at: string } | null;
+
+async function changedOf(p: ProjectRow | null, userId: string): Promise<Changed> {
+  if (!p || p.status === "ready" || !p.changedBy) return null;
+  const { rows } = await pool.query<{ name: string }>(`select name from "user" where id = $1`, [p.changedBy]);
+  return rows[0] ? { by: rows[0].name, mine: p.changedBy === userId, at: p.updatedAt.toISOString() } : null;
+}
+
+/// A project as `access` may see it. `names` gets what it is called, where
+/// it stands and its variables' names: no command, no path, no build output.
+function view(slug: string, p: ProjectRow | null, build: BuildRow | null, access: Access, changed: Changed) {
+  const manage = access === "manage";
+  const env = p?.envNames ?? [];
   return {
     slug,
+    access,
     branch: p?.branch ?? "",
     status: p?.status ?? "not_set_up",
-    runtime: p?.runtime ?? "",
-    install: p?.install ?? "",
-    workspace: p?.workspace ?? null,
-    apps: p?.apps ?? [],
-    env: p?.envNames ?? [],
+    runtime: manage ? (p?.runtime ?? "") : "",
+    install: manage ? (p?.install ?? "") : "",
+    workspace: manage ? (p?.workspace ?? null) : null,
+    apps: manage ? (p?.apps ?? []) : [],
+    env,
+    sensitive: (p?.envSensitive ?? []).filter((name) => env.includes(name)),
+    changed: manage ? changed : null,
     build: build && {
       id: build.id,
       status: build.status,
-      steps: build.steps,
-      log: build.log,
+      // A step's detail is its command.
+      steps: manage ? build.steps : build.steps.map((s) => ({ ...s, detail: null })),
+      log: manage ? build.log : [],
       startedAt: build.startedAt.toISOString(),
       endedAt: build.endedAt?.toISOString() ?? null,
     },
   };
 }
 
-/// A project's setup and its newest build. A repo with no row yet answers
-/// as not set up, so the page can open on it.
+/// A project's setup and its newest build, as much of them as the reader may
+/// see. A repo with no row yet answers as not set up, so the page can open
+/// on it.
 export async function project(userId: string, orgId: string, rawSlug: string, provider?: Provider | null) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
+  const access = await accessTo(userId, orgId, slug);
   let p = await projectRow(orgId, slug);
   if (p?.status === "building" && provider) {
     await advanceBuilding(provider, [p.id]);
     p = await projectRow(orgId, slug);
   }
-  return view(slug, p, p ? await latestBuild(p.id) : null);
+  return view(slug, p, p ? await latestBuild(p.id) : null, access, await changedOf(p, userId));
 }
 
-/// The env values, opened. Only for a member, and only on asking.
-export async function revealEnv(userId: string, orgId: string, rawSlug: string): Promise<{ env: Record<string, string> }> {
+/// The env values, opened, on asking. Never a sensitive one: once saved,
+/// that is read by a build's machine and by nobody (#1856), so `sensitive`
+/// names what was left out.
+export async function revealEnv(
+  userId: string,
+  orgId: string,
+  rawSlug: string,
+): Promise<{ env: Record<string, string>; sensitive: string[] }> {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
+  await manages(userId, orgId, slug);
   const p = await projectRow(orgId, slug);
-  const env: Record<string, string> = p?.env ? JSON.parse(open(p.env, bound(orgId, slug))) : {};
+  const all: Record<string, string> = p?.env ? JSON.parse(open(p.env, bound(orgId, slug))) : {};
+  const hidden = new Set(p?.envSensitive ?? []);
+  const env = Object.fromEntries(Object.entries(all).filter(([name]) => !hidden.has(name)));
   // Logged before any value leaves: a reveal the log can't hold doesn't happen.
   if (p && Object.keys(env).length) await audit(pool, { userId, orgId, projectId: p.id, slug, action: "reveal", names: Object.keys(env) });
-  return { env };
+  return { env, sensitive: Object.keys(all).filter((name) => hidden.has(name)) };
 }
 
 type Db = { query: typeof pool.query };
@@ -263,18 +346,23 @@ function readApps(v: unknown): App[] {
   }));
 }
 
-/// Saves a project's setup. Env comes as `[{name, value}]`, where a null
-/// value keeps what was saved under that name and a name left out is
-/// dropped. A build in flight keeps its status.
+/// Saves a project's setup. Env comes as `[{name, value, sensitive?}]`, where
+/// a null value keeps what was saved under that name and a name left out is
+/// dropped. `sensitive` only ever turns on: a variable marked so stays so
+/// until it is removed, whatever a later save says, so no save can bring a
+/// hidden value back into reach of the eye. A build in flight keeps its status.
 export async function saveProject(userId: string, orgId: string, rawSlug: string, body: unknown) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
+  await manages(userId, orgId, slug);
   await orgRepo(orgId, slug);
   const b = (body ?? {}) as Record<string, unknown>;
   const edits = Array.isArray(b.env) ? b.env : [];
   const p = await projectRow(orgId, slug);
   const before: Record<string, string> = p?.env ? JSON.parse(open(p.env, bound(orgId, slug))) : {};
+  const wasSensitive = new Set(p?.envSensitive ?? []);
   const env: Record<string, string> = {};
+  const sensitive = new Set<string>();
   for (const e of edits.slice(0, 200)) {
     const name = text(e?.name, 128);
     if (!NAME.test(name)) throw refused(400, "invalid_env", `${name || "A blank name"} isn't a variable name.`);
@@ -283,6 +371,7 @@ export async function saveProject(userId: string, orgId: string, rawSlug: string
     } else if (typeof e.value === "string") {
       env[name] = e.value;
     }
+    if (name in env && (e.sensitive === true || (name in before && wasSensitive.has(name)))) sensitive.add(name);
   }
   const names = Object.keys(env);
   const sealed = names.length ? seal(JSON.stringify(env), bound(orgId, slug)) : null;
@@ -306,17 +395,18 @@ export async function saveProject(userId: string, orgId: string, rawSlug: string
   try {
     await client.query("begin");
     const { rows } = await client.query<{ id: string }>(
-      `insert into cloud_project (id, "organizationId", slug, branch, status, runtime, install, workspace, apps, env, "envNames", "createdBy", "createdAt", "updatedAt")
-       values ($1, $2, $3, $4, 'not_set_up', $5, $6, $7, $8, $9, $10, $11, now(), now())
+      `insert into cloud_project (id, "organizationId", slug, branch, status, runtime, install, workspace, apps, env, "envNames", "envSensitive", "createdBy", "changedBy", "createdAt", "updatedAt")
+       values ($1, $2, $3, $4, 'not_set_up', $5, $6, $7, $8, $9, $10, $13, $11, $11, now(), now())
        on conflict ("organizationId", slug) do update set
          branch = excluded.branch, runtime = excluded.runtime, install = excluded.install, workspace = excluded.workspace,
-         apps = excluded.apps, env = excluded.env, "envNames" = excluded."envNames",
+         apps = excluded.apps, env = excluded.env, "envNames" = excluded."envNames", "envSensitive" = excluded."envSensitive",
          "updatedAt" = case when $12 then now() else cloud_project."updatedAt" end,
+         "changedBy" = case when $12 then $11 else cloud_project."changedBy" end,
          status = case when $12 and cloud_project.status = 'ready' then 'out_of_date' else cloud_project.status end
        returning id`,
       [
         crypto.randomUUID(), orgId, slug, setup.branch, setup.runtime, setup.install, setup.workspace,
-        JSON.stringify(setup.apps), sealed, JSON.stringify(names), userId, changed,
+        JSON.stringify(setup.apps), sealed, JSON.stringify(names), userId, changed, JSON.stringify([...sensitive]),
       ],
     );
     const projectId = rows[0].id;
@@ -344,6 +434,7 @@ export function plannedSteps(slug: string, p: Pick<ProjectRow, "branch" | "runti
 export async function startBuild(userId: string, orgId: string, rawSlug: string, provider: Provider | null) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
+  await manages(userId, orgId, slug);
   await orgRepo(orgId, slug);
   if (!provider) throw refused(503, "no_provider", "Cloud has no machines to build on here.");
   const p = await projectRow(orgId, slug);
@@ -412,6 +503,7 @@ export async function advanceBuilds(provider: Provider | null) {
 export async function cancelBuild(userId: string, orgId: string, rawSlug: string, provider: Provider | null) {
   await member(userId, orgId);
   const slug = readSlug(rawSlug);
+  await manages(userId, orgId, slug);
   const p = await projectRow(orgId, slug);
   if (!p || p.status !== "building") return project(userId, orgId, slug);
   const { rows } = await pool.query<{ id: string; providerMachineId: string | null }>(

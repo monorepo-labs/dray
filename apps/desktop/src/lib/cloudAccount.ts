@@ -75,6 +75,10 @@ export type CloudApp = { name: string; path: string; enabled: boolean; build: st
 /// reads them one project at a time.
 export type CloudProjectConfig = {
   slug: string;
+  /// What the reader may see of it (#1856): all of it where they can push to
+  /// the repo on GitHub or run the org, else `names`, which comes with no
+  /// command, path or build output. Absent from a site before the rule.
+  access?: "manage" | "names";
   branch: string;
   status: BaseStatus;
   runtime: string;
@@ -82,8 +86,15 @@ export type CloudProjectConfig = {
   workspace: string | null;
   apps: CloudApp[];
   env: string[];
+  /// The names in `env` saved as sensitive: never shown again, to anyone.
+  sensitive?: string[];
+  /// Who changed the setup the next build would run, since the last one.
+  changed?: { by: string; mine: boolean; at: string } | null;
   build: CloudBuild | null;
 };
+
+/// Whether the reader gets the setup itself, or only what its variables are called.
+export const namesOnly = (config: CloudProjectConfig): boolean => config.access === "names";
 
 export type StepState = "done" | "running" | "failed" | "waiting";
 export type BuildStep = { name: string; detail: string | null; state: StepState; ms: number | null };
@@ -105,7 +116,9 @@ export type DetectedSetup = {
 };
 
 /// One env var on the setup page: `value` null keeps what is saved.
-export type EnvEdit = { name: string; value: string | null };
+/// `sensitive` only ever turns on: the site keeps a saved one sensitive
+/// whatever a later save says, until the variable is removed.
+export type EnvEdit = { name: string; value: string | null; sensitive?: boolean };
 
 export type ProjectSave = {
   branch: string;
@@ -133,7 +146,8 @@ export const claudeLogin = {
 export const cloudApi = {
   account: () => call<{ orgs: CloudOrg[]; accounts: CloudAccounts }>("GET", ""),
   project: (org: string, slug: string) => call<CloudProjectConfig>("GET", projectPath(org, slug)),
-  reveal: (org: string, slug: string) => call<{ env: Record<string, string> }>("GET", `${projectPath(org, slug)}/env`),
+  /// Every value but a sensitive one's, which no one is shown.
+  reveal: (org: string, slug: string) => call<{ env: Record<string, string>; sensitive?: string[] }>("GET", `${projectPath(org, slug)}/env`),
   save: (org: string, slug: string, body: ProjectSave) => call<CloudProjectConfig>("PUT", projectPath(org, slug), body),
   build: (org: string, slug: string) => call<CloudProjectConfig>("POST", `${projectPath(org, slug)}/build`),
   cancel: (org: string, slug: string) => call<CloudProjectConfig>("DELETE", `${projectPath(org, slug)}/build`),
@@ -305,7 +319,7 @@ export function withDetected(
       install: pick("install", saved?.install, found?.install),
       workspace: saved?.workspace ?? found?.workspace ?? null,
       apps,
-      env: (saved?.env ?? []).map((name) => ({ name, value: null })),
+      env: (saved?.env ?? []).map((name) => ({ name, value: null, ...(saved?.sensitive?.includes(name) && { sensitive: true }) })),
     },
     detected,
   };

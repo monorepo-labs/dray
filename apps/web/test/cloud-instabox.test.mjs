@@ -31,7 +31,8 @@ describe("instabox", () => {
     assert.equal(made.url, null, "no url before the port is published");
     await h.settle();
     const box = h.box.machines.get(made.id);
-    assert.deepEqual(Object.fromEntries(box.files), Object.fromEntries(FILES.map((f) => [f.path, f.content])));
+    // Its files, then the mark naming it, last: what the image waits on.
+    assert.deepEqual([...box.files], [...FILES.map((f) => [f.path, f.content]), [".dray/cloud-machine", made.id]]);
     assert.deepEqual(callsTo("POST", `/v1/machines/${made.id}/ports`).map((c) => c.body), [
       { port: 7317, access: "public", name: "dray-serve" },
     ]);
@@ -77,7 +78,9 @@ describe("instabox", () => {
     const forked = h.box.machines.get(fork.id);
     assert.equal(forked.metadata["dray-tag"], undefined);
     assert.equal((await h.provider.get(fork.id)).url, `wss://7317-${forked.name}.instabox.test`);
-    assert.deepEqual(callsTo("POST", `/v1/machines/${fork.id}/exec`), [], "the files ride the copied disk");
+    // The files ride the copied disk; only the mark is written, naming the fork.
+    assert.equal(callsTo("POST", `/v1/machines/${fork.id}/exec`).length, 1);
+    assert.equal(forked.files.get(".dray/cloud-machine"), fork.id);
     await h.provider.delete(fork);
     await h.provider.delete(tagged);
     const [del] = callsTo("DELETE", `/v1/machines/${tagged.id}`);
@@ -134,7 +137,7 @@ describe("instabox", () => {
     const box = h.box.machines.get(big.id);
     assert.deepEqual(box.spec, { vcpus: 8, memMiB: 16384 });
     assert.equal(box.state, "running");
-    assert.equal(box.files.size, FILES.length, "files written once it runs at its size");
+    assert.equal(box.files.size, FILES.length + 1, "files and the mark written once it runs at its size");
   });
 
   test("a disk asked for at create is set before the first start, with the size", async () => {
@@ -187,7 +190,7 @@ describe("instabox on a free plan", () => {
     assert.deepEqual(creates[1].body, { templateId: "agent-browser", metadata: { dray: "cloud" }, failFast: true });
     assert.equal(h.box.machines.size, 1);
     await h.settle();
-    assert.equal(h.box.machines.get(m.id).files.size, 2);
+    assert.equal(h.box.machines.get(m.id).files.size, FILES.length + 1);
   });
 
   test("a disk the free plan won't size is left as it came, and the machine still starts", async () => {
@@ -195,7 +198,7 @@ describe("instabox on a free plan", () => {
     await h.settle();
     const box = h.box.machines.get(m.id);
     assert.equal(box.state, "running");
-    assert.equal(box.files.size, FILES.length);
+    assert.equal(box.files.size, FILES.length + 1);
     assert.notEqual(box.diskGiB, 10);
   });
 });
