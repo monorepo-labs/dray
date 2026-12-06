@@ -18,6 +18,9 @@ const TAG = "dray-tag";
 const URL_KEY = "dray-url";
 /// One lease per machine, renewed by every busy heartbeat.
 const LEASE = "dray-busy";
+/// Which sandbox the files in its home were written for: `dray-cloud
+/// wait-files` in `cloud-image.sh` reads it against `/etc/instabox/identity`.
+export const MARK = ".dray/cloud-machine";
 const MACHINE_ID = /^m_[a-z2-7]{26}$/;
 const SNAPSHOT_ID = /^(sn|im)_/;
 
@@ -165,7 +168,12 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
   /// After the answer has gone: waits for the sandbox, then writes `files`
   /// and publishes the port. Instabox takes no files at create, and a port
   /// published before the sandbox runs has no guest behind it to check.
-  function finish(op: Operation, meta: Record<string, string>, files: File[], resize: Resize | null = null) {
+  ///
+  /// `mark` names the sandbox in [`MARK`], last: the image starts dray-serve
+  /// only once that file says this sandbox's own id, so a serve token or
+  /// cloud.json already on the disk it started from (a base, a snapshot) is
+  /// never the one it runs on. By then both are the ones written here.
+  function finish(op: Operation, meta: Record<string, string>, files: File[], resize: Resize | null = null, mark = files.length > 0) {
     background(async () => {
       try {
         let done = await settled(op);
@@ -189,6 +197,7 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
           }
         }
         for (const f of files) await write(op.machineId, f);
+        if (mark) await write(op.machineId, { path: MARK, content: op.machineId });
         await publish(op.machineId, meta);
       } catch (e) {
         console.error(`instabox ${op.machineId}: setup failed`, e);
@@ -315,7 +324,8 @@ export function instaboxProvider({ apiKey, apiUrl, plan, background, upSeconds =
       // the tag and the source's URL; its files ride the copied disk.
       const meta = { [CLOUD.key]: CLOUD.value };
       const op = await api<Operation>("POST", `/v1/machines/${m.id}/fork`, { metadata: meta });
-      finish(op, meta, []);
+      // The copied files are its source's, which Dray wrote: marked as its own.
+      finish(op, meta, [], null, true);
       return { id: op.machineId, state: "starting", url: null };
     },
 

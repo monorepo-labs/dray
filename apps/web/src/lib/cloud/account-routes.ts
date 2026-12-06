@@ -1,4 +1,5 @@
-import { signedInUser } from "./connection-routes";
+import type { Via } from "./account";
+import { signedIn } from "./connection-routes";
 import { GitHubError } from "./github-app";
 import { RepoRefused } from "./github";
 import { ProviderError } from "./provider";
@@ -14,14 +15,22 @@ const error = (status: number, error: string, message?: string) =>
 /// project's env is sealed with it; 401 signed out; a refusal turned into its
 /// answer. Any other failure is logged by name alone: a JSON parse error's
 /// message quotes its input, which here can be an opened env value.
-export function accountRoute(handler: (req: Request, userId: string, p: { org: string; slug: string; login: string }) => Promise<unknown>) {
+/// `via` is where the call came from, for the log.
+export function accountRoute(
+  handler: (req: Request, userId: string, p: { org: string; slug: string; login: string; via: Via }) => Promise<unknown>,
+) {
   return async (req: Request, ctx: Ctx): Promise<Response> => {
     if (!vaultConfigured()) return new Response(null, { status: 404 });
-    const userId = await signedInUser(req);
-    if (!userId) return error(401, "unauthorized");
+    const caller = await signedIn(req);
+    if (!caller) return error(401, "unauthorized");
     const params = (await ctx?.params) ?? {};
     try {
-      const out = await handler(req, userId, { org: params.org ?? "", slug: `${params.owner}/${params.repo}`, login: params.login ?? "" });
+      const out = await handler(req, caller.userId, {
+        org: params.org ?? "",
+        slug: `${params.owner}/${params.repo}`,
+        login: params.login ?? "",
+        via: caller.via,
+      });
       return Response.json(out);
     } catch (e) {
       if (e instanceof ProviderError) return error(e.status, e.code, e.message);

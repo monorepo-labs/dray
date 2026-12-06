@@ -16,5 +16,7 @@ On a database at `main`'s schema before Cloud (production), run each file, then 
 8. `2026-12-04-cloud-machine-wake-at.sql`: `cloud_machine."wakeAt"`, when a paused bot's routine wakes its machine.
 
 9. `2026-12-04-machine-run-build.sql` (#1851): `machine_run."buildId"` and a nullable `machineId`, so a base build is a run too. Run it before the deploy that meters builds; older code is untouched by it.
+10. `2026-12-06-cloud-project-access.sql` (#1856): `cloud_project."envSensitive"` and `"changedBy"`. Run it, or `pnpm db:migrate`, before the deploy that reads them.
+11. `2026-12-06-cloud-audit-source.sql` (#1856): `cloud_env_audit`'s `app`, `machine`, `ip`, `location` and `detail`, and the index its log is read by. Before the deploy that writes them.
 
 `2026-12-03-sandbox-connection.sql` came before all of these and is already applied where `main` is.

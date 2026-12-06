@@ -228,14 +228,32 @@ desktop() {
   exec sleep infinity
 }
 
-# The control plane writes cloud.json and serve-token into every create. A
-# server up first mints a token of its own and never reads the one written
-# over it, so it waits — a minute at most, then starts regardless.
+# The control plane writes cloud.json and serve-token into every create, then
+# names the machine they are for in cloud-machine. A server up first mints a
+# token of its own and never reads the one written over it, so it waits — a
+# minute at most, then starts regardless.
+#
+# Where the provider says which machine this is, only files marked for it
+# count (#1856). A token or cloud.json already on the disk it started from, a
+# project base's or a task's snapshot, is another machine's: whoever built
+# that disk would hold this machine's token. The mark is written last, so
+# once it names this machine both files are the ones just written.
+IDENTITY="${DRAY_CLOUD_IDENTITY:-/etc/instabox/identity}"
+files_mine() {
+  [ -f "$STATE/cloud.json" ] && [ -f "$STATE/serve-token" ] || return 1
+  local id; id=$(cat "$IDENTITY" 2>/dev/null)
+  [ -n "$id" ] || return 0
+  [ "$(cat "$STATE/cloud-machine" 2>/dev/null)" = "$id" ]
+}
 wait_files() {
-  for _ in $(seq 60); do
-    [ -f "$STATE/cloud.json" ] && [ -f "$STATE/serve-token" ] && return 0
+  for _ in $(seq "${DRAY_CLOUD_WAIT:-60}"); do
+    files_mine && return 0
     sleep 1
   done
+  # Never written for this machine: the server mints its own token rather
+  # than start on another machine's.
+  files_mine || { [ -s "$IDENTITY" ] && rm -f "$STATE/serve-token" "$STATE/cloud.json" "$STATE/cloud-machine"; }
+  return 0
 }
 
 boot() {
@@ -267,7 +285,7 @@ seal() {
   # through its own token alone (#1792). `bin` holds dray-serve's gh shim.
   # `opentunnel` is the server's tunnel key and token: kept, every machine
   # would share one public address and the key behind it.
-  rm -rf "$STATE/sessions" "$STATE/serve-token" "$STATE/cloud.json" "$STATE/serve-port" "$STATE/dray.sock" \
+  rm -rf "$STATE/sessions" "$STATE/serve-token" "$STATE/cloud.json" "$STATE/cloud-machine" "$STATE/serve-port" "$STATE/dray.sock" \
     "$STATE/tunnel-url" "$STATE"/*.log "$HOME/.cache/dray-image" "$STATE/bin" "$HOME/.config/gh/hosts.yml" \
     "$STATE/opentunnel" "$HOME"/.*_history "$HOME/.lesshst"
   audit || { echo "Not sealed: remove the above, then seal again." >&2; exit 1; }

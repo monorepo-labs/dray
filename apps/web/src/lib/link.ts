@@ -151,6 +151,17 @@ export async function userForAppToken(
   return user;
 }
 
+/// Whose app credential `token` is, and which app and machine signed in with
+/// it, while it is inside its life. For the Cloud log, which names where an
+/// act came from.
+export async function appSessionFor(token: string): Promise<{ userId: string; name: string; app: string } | null> {
+  const { rows } = await pool.query<{ userId: string; name: string; app: string }>(
+    `select a."userId", a.name, a.app from app_session a where a."tokenHash" = $1 and ${APP_TOKEN_LIVE}`,
+    [hashSecret(token)],
+  );
+  return rows[0] ?? null;
+}
+
 /// What a server is told about where it is linked.
 export function linkedAnswer(row: NonNullable<Awaited<ReturnType<typeof serverForToken>>>) {
   return {

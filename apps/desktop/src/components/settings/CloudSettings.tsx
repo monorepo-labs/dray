@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ClipboardList, Eye, EyeOff, Plus, Trash2 } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ClipboardList, Eye, EyeOff, Lock, LockOpen, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -15,6 +15,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DEFAULT_SIZE, githubSlug } from "@/lib/cloud";
 import {
   ago,
@@ -29,6 +30,7 @@ import {
   type CloudProjectConfig,
   type CloudProjectSummary,
   dollars,
+  namesOnly,
   type EnvEdit,
   parseDotenv,
   price,
@@ -586,6 +588,8 @@ function ProjectPage({
     );
   }
 
+  if (namesOnly(config)) return <NamesView slug={slug} config={config} heading={heading} />;
+
   if (showBase && config.build) {
     return (
       <BaseView
@@ -748,7 +752,8 @@ function SetupView({
       const env = [...s.env];
       for (const v of vars) {
         const at = env.findIndex((e) => e.name === v.name);
-        if (at >= 0) env[at] = v;
+        // A pasted value replaces the row's; its sensitive mark is the row's to keep.
+        if (at >= 0) env[at] = { ...v, ...(env[at].sensitive && { sensitive: true }) };
         else env.push(v);
       }
       return { ...s, env };
@@ -771,8 +776,11 @@ function SetupView({
   const body = (): ProjectSave => ({
     ...setup,
     branch: setup.branch || config.branch || "main",
-    env: setup.env.filter((e) => e.name.trim()).map((e) => ({ name: e.name.trim(), value: e.value })),
+    env: setup.env
+      .filter((e) => e.name.trim())
+      .map((e) => ({ name: e.name.trim(), value: e.value, ...(e.sensitive && { sensitive: true }) })),
   });
+  const changed = config.changed && !config.changed.mine ? config.changed : null;
 
   const save = () => {
     setBusy(true);
@@ -794,6 +802,12 @@ function SetupView({
           </Button>
         </>,
       )}
+      {/* Under the button it is about: a build runs these commands as the reader's own. */}
+      {changed && (
+        <p className="-mt-3 px-1 text-right text-xs text-muted-foreground">
+          Setup changed by <span className="font-medium text-foreground">{changed.by}</span>, {ago(changed.at)}. Read it before you build.
+        </p>
+      )}
       {error && <p className="px-1 text-ui break-words text-destructive">{error}</p>}
 
       <section className="flex flex-col">
@@ -813,7 +827,10 @@ function SetupView({
           ) : (
             setup.env.map((v, i) => {
               const saved = v.value === null;
-              const visible = shown.has(v.name);
+              // Saved as sensitive: closed for good, whatever this page sends.
+              const sealed = !!config.sensitive?.includes(v.name);
+              const hidden = saved && sealed;
+              const visible = !hidden && shown.has(v.name);
               const value = saved ? (visible ? (revealed?.[v.name] ?? "") : "") : (v.value ?? "");
               return (
                 <div key={i} className="flex h-12 shrink-0 items-center gap-2 pr-2 pl-3">
@@ -834,12 +851,12 @@ function SetupView({
                       aria-label={v.name || "Value"}
                       type={visible || !saved ? "text" : "password"}
                       value={value}
-                      placeholder={saved && !visible ? MASK : undefined}
+                      placeholder={hidden ? "Sensitive. Type to replace" : saved && !visible ? MASK : undefined}
                       onChange={(e) => setEnv(i, { value: e.target.value })}
                       spellCheck={false}
-                      className="bg-card pr-8"
+                      className={cn("bg-card", !hidden && "pr-8")}
                     />
-                    {saved && (
+                    {saved && !hidden && (
                       <button
                         type="button"
                         aria-label={visible ? "Hide" : "Show"}
@@ -850,6 +867,7 @@ function SetupView({
                       </button>
                     )}
                   </div>
+                  <SensitiveToggle on={sealed || !!v.sensitive} sealed={sealed} onToggle={() => setEnv(i, { sensitive: !v.sensitive })} />
                   <Button
                     variant="ghost"
                     size="icon-xs"
@@ -932,6 +950,90 @@ function SetupView({
           setPasting(false);
         }}
       />
+    </>
+  );
+}
+
+/// A variable's Sensitive mark, as Vercel has it (#1856): once saved, its
+/// value goes to a build's machine and is shown to nobody again, the org's
+/// owners included. One way: `sealed` is a variable saved so, whose lock no
+/// longer moves, since the site keeps it whatever a save says.
+function SensitiveToggle({ on, sealed, onToggle }: { on: boolean; sealed: boolean; onToggle: () => void }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        {/* `aria-disabled`, not `disabled`: a disabled button opens no tooltip. */}
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Sensitive"
+          aria-pressed={on}
+          aria-disabled={sealed}
+          onClick={() => !sealed && onToggle()}
+          className={cn(on ? "text-foreground" : "text-muted-foreground/70", sealed && "cursor-default hover:bg-transparent")}
+        >
+          {on ? <Lock /> : <LockOpen />}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>
+        {sealed
+          ? "Sensitive. It can be replaced or removed, never shown."
+          : on
+            ? "Sensitive: once saved, nobody can read it back"
+            : "Mark sensitive: once saved, nobody can read it back"}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+const BASE_WORD: Record<BaseStatus, string> = {
+  ready: "Base ready",
+  out_of_date: "Base out of date",
+  building: "Building base",
+  failed: "Build failed",
+  not_set_up: "Not set up",
+};
+
+/// A project for a member who can't push to its repo and doesn't run the org
+/// (#1856): where its base stands and what its variables are called. The site
+/// sends them no value, command or build output, so there is nothing to edit.
+function NamesView({ slug, config, heading }: { slug: string; config: CloudProjectConfig; heading: (actions: ReactNode) => ReactNode }) {
+  return (
+    <>
+      {heading(
+        <span className="flex h-6 shrink-0 items-center gap-1.5 text-ui text-muted-foreground">
+          <StatusMark status={config.status} />
+          {BASE_WORD[config.status]}
+        </span>,
+      )}
+      <SettingsCard>
+        <CardRow
+          icon={<IconTile dim><Lock className="size-4" /></IconTile>}
+          title="You can see this project's variable names"
+          detail={`Its values, setup and builds are for people who can push to ${slug} on GitHub, and this organization's owners and admins.`}
+          className="[&_.truncate]:whitespace-normal"
+        />
+      </SettingsCard>
+      <section className="flex flex-col">
+        <Heading title="Environment" count={config.env.length} />
+        <SettingsCard>
+          {config.env.length === 0 ? (
+            <CardRow title="None" dim />
+          ) : (
+            config.env.map((name) => (
+              <div key={name} className="flex h-12 shrink-0 items-center gap-2 px-3 text-ui">
+                <span className="min-w-0 flex-1 truncate">{name}</span>
+                {config.sensitive?.includes(name) && (
+                  <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                    <Lock className="size-3" />
+                    Sensitive
+                  </span>
+                )}
+              </div>
+            ))
+          )}
+        </SettingsCard>
+      </section>
     </>
   );
 }

@@ -1,7 +1,8 @@
 import { auth } from "@/lib/auth";
-import { bearer, userForAppToken } from "@/lib/link";
+import { appSessionFor, bearer, seenFrom, userForAppToken } from "@/lib/link";
 import { overLimit } from "@/lib/rate";
 
+import type { Via } from "./account";
 import { isProviderId, type ProviderId } from "./connections";
 import { ProviderError } from "./provider";
 import { vaultConfigured } from "./vault";
@@ -14,6 +15,19 @@ export async function signedInUser(req: Request): Promise<string | null> {
   if (token) return (await userForAppToken(token))?.id ?? null;
   const session = await auth.api.getSession({ headers: req.headers });
   return session?.user.id ?? null;
+}
+
+/// [`signedInUser`] with where the call came from, for the Cloud log: the app
+/// and the machine its sign-in named, or `web` for a browser on the site.
+export async function signedIn(req: Request): Promise<{ userId: string; via: Via } | null> {
+  const token = bearer(req);
+  const seen = seenFrom(req);
+  if (token) {
+    const from = await appSessionFor(token);
+    return from && { userId: from.userId, via: { app: from.app, machine: from.name, ...seen } };
+  }
+  const session = await auth.api.getSession({ headers: req.headers });
+  return session ? { userId: session.user.id, via: { app: "web", machine: null, ...seen } } : null;
 }
 
 const error = (status: number, error: string, message?: string) =>
