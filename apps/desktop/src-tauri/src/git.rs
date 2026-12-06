@@ -1564,7 +1564,7 @@ pub async fn has_commit(cwd: &str, commit: &str) -> bool {
 /// answers the literal string `HEAD`, and on an unborn branch, where it fails.
 /// [`current_branch`] names an unborn branch, which the callers here do not
 /// want — nothing can be pushed from or synced against it yet.
-async fn head_branch(cwd: &str) -> Option<String> {
+pub async fn head_branch(cwd: &str) -> Option<String> {
     git_line(cwd, &["rev-parse", "--abbrev-ref", "HEAD"])
         .await
         .filter(|s| s != "HEAD")

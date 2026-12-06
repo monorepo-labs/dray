@@ -13,6 +13,7 @@
 //! permission channel, no cancel. See `apps/desktop/FX-PLAN.md`.
 
 pub mod commands;
+pub mod warm;
 pub mod history;
 pub mod mapper;
 pub mod mcp;
@@ -295,6 +296,24 @@ pub async fn init(
         disable_fx_titles().await;
     }
 
+    let compacts = take_compact_spawn(session_id) && !is_new_session;
+    let spawned = spawn(cwd, model_arg(model, is_new_session), compacts, session_id).await?;
+    let attached = attach(spawned, session_id, session_cwd, seq_start, app);
+    let opening = Opening { session_id, model, effort, permission_mode, fast, session_cwd, is_new_session };
+    open(attached, None, opening, app).await
+}
+
+/// A running `fx acp` whose read loop has not been told its session yet.
+struct Spawned {
+    child: Child,
+    client: RpcClient,
+    compacts: bool,
+    bind: tokio::sync::oneshot::Sender<Bound>,
+}
+
+/// Spawns `fx acp` in `cwd` and starts reading it. `dray_session_id` is the
+/// session's id, or a spare's placeholder for one not made yet.
+async fn spawn(cwd: &str, model_arg: Option<&str>, compacts: bool, dray_session_id: &str) -> Result<Spawned> {
     let bin = crate::binpath::fx().await;
     let mut command = crate::binpath::command(&bin);
 
@@ -302,19 +321,18 @@ pub async fn init(
         command.env("DRAY_ENDPOINT", endpoint);
     }
 
-    let compacts = take_compact_spawn(session_id) && !is_new_session;
     if compacts {
         command.env("FX_AUTO_COMPACT_PERCENT", COMPACT_PERCENT);
     }
 
     command.arg("acp");
-    if let Some(arg) = model_arg(model, is_new_session) {
+    if let Some(arg) = model_arg {
         command.args(["--model", arg]);
     }
 
     let mut child = command
         .current_dir(cwd)
-        .env("DRAY_SESSION_ID", session_id)
+        .env("DRAY_SESSION_ID", dray_session_id)
         .env("PATH", crate::harness::agent_path(&bin))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -327,28 +345,12 @@ pub async fn init(
     let stderr = child.stderr.take().context("failed to take stderr")?;
 
     let client = RpcClient::new(stdin);
-    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-    let pending: PendingPermissions = Default::default();
-
-    let reader = ReaderHandles {
-        client: client.clone(),
-        session_id: session_id.to_string(),
-        session_cwd: session_cwd.to_string(),
-        pending: pending.clone(),
-        app: app.clone(),
-    };
-
-    let seq = Arc::new(AtomicU64::new(seq_start));
-    let status: Arc<Mutex<StatusTracker>> = Arc::new(Mutex::new(StatusTracker::default()));
-    let queued: QueuedMessages = Arc::new(Mutex::new(Vec::new()));
+    let (bind, bound) = tokio::sync::oneshot::channel();
 
     tokio::spawn({
-        let status = status.clone();
-        let queued = queued.clone();
-        let seq = seq.clone();
+        let client = client.clone();
         async move {
-            if let Err(error) = read_stdout(stdout, reader, ready_rx, status, queued, seq).await
-            {
+            if let Err(error) = read_stdout(stdout, client, bound).await {
                 eprintln!("Failed to read fx stdout: {error}");
             }
         }
@@ -360,7 +362,66 @@ pub async fn init(
         }
     });
 
-    let (fx_id, answer) = match open_session(&client, session_id, session_cwd, is_new_session).await
+    Ok(Spawned { child, client, compacts, bind })
+}
+
+/// A child bound to its session, with the session's halves of what the read
+/// loop was handed.
+struct Attached {
+    child: Child,
+    client: RpcClient,
+    compacts: bool,
+    ready: tokio::sync::oneshot::Sender<FxSession>,
+    pending: PendingPermissions,
+    seq: Arc<AtomicU64>,
+    status: Arc<Mutex<StatusTracker>>,
+    queued: QueuedMessages,
+}
+
+/// Tells `spawned`'s read loop it reads for `session_id`.
+fn attach(spawned: Spawned, session_id: &str, session_cwd: &str, seq_start: u64, app: &Sink) -> Attached {
+    let Spawned { child, client, compacts, bind } = spawned;
+    let (ready, ready_rx) = tokio::sync::oneshot::channel();
+    let pending: PendingPermissions = Default::default();
+    let seq = Arc::new(AtomicU64::new(seq_start));
+    let status: Arc<Mutex<StatusTracker>> = Arc::new(Mutex::new(StatusTracker::default()));
+    let queued: QueuedMessages = Arc::new(Mutex::new(Vec::new()));
+    // Cannot fail: the read loop waits for this even past the child's exit,
+    // and only stops waiting once the sender is dropped.
+    let _ = bind.send(Bound {
+        handles: ReaderHandles {
+            client: client.clone(),
+            session_id: session_id.to_string(),
+            session_cwd: session_cwd.to_string(),
+            pending: pending.clone(),
+            app: app.clone(),
+        },
+        ready: ready_rx,
+        status: status.clone(),
+        queued: queued.clone(),
+        seq: seq.clone(),
+    });
+    Attached { child, client, compacts, ready, pending, seq, status, queued }
+}
+
+/// What a session opens on.
+struct Opening<'a> {
+    session_id: &'a str,
+    model: Option<&'a Model>,
+    effort: Option<Effort>,
+    permission_mode: ApprovalPolicy,
+    fast: bool,
+    session_cwd: &'a str,
+    is_new_session: bool,
+}
+
+/// Opens or resumes the session on an attached child and puts it on the
+/// picks. `hello` is `initialize`'s answer, where a spare already asked.
+async fn open(attached: Attached, hello: Option<Value>, opening: Opening<'_>, app: &Sink) -> Result<Session> {
+    let Attached { mut child, client, compacts, ready: ready_tx, pending, seq, status, queued } = attached;
+    let Opening { session_id, model, effort, permission_mode, fast, session_cwd, is_new_session } = opening;
+
+    let (fx_id, answer) = match open_session(&client, hello, session_id, session_cwd, is_new_session).await
     {
         Ok(opened) => opened,
         Err(error) => {
@@ -654,23 +715,15 @@ fn announce_ladder(model_arg: &str, reading: Option<models::LadderReading>, app:
 /// is the only statement of what the active model takes, and `modes`.
 async fn open_session(
     client: &RpcClient,
+    hello: Option<Value>,
     session_id: &str,
     session_cwd: &str,
     is_new_session: bool,
 ) -> Result<(String, Value)> {
-    let hello = client
-        .request(
-            "initialize",
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                // No `fs` and no `terminal`: fx reads and writes through its
-                // own tools, and advertising either would invite requests
-                // this build cannot serve.
-                "clientCapabilities": {},
-                "clientInfo": {"name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION")},
-            }),
-        )
-        .await?;
+    let hello = match hello {
+        Some(hello) => hello,
+        None => initialize(client).await?,
+    };
 
     // Read once and sent on both paths. `fx acp` reads no MCP config of its
     // own, so this list is the only thing standing between a session and the
@@ -716,6 +769,23 @@ async fn open_session(
     )
     .await?;
     Ok((recorded, answer))
+}
+
+/// The ACP handshake, which names no session.
+async fn initialize(client: &RpcClient) -> Result<Value> {
+    client
+        .request(
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                // No `fs` and no `terminal`: fx reads and writes through its
+                // own tools, and advertising either would invite requests
+                // this build cannot serve.
+                "clientCapabilities": {},
+                "clientInfo": {"name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION")},
+            }),
+        )
+        .await
 }
 
 /// `session/new`'s params, carrying [`SYSTEM_PROMPT`] where fx said it takes one.
@@ -1087,16 +1157,25 @@ struct ReaderHandles {
     app: Sink,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn read_stdout(
-    stdout: ChildStdout,
+/// The read loop's per-session state, handed over once the session is known.
+struct Bound {
     handles: ReaderHandles,
     ready: tokio::sync::oneshot::Receiver<FxSession>,
     status: Arc<Mutex<StatusTracker>>,
     queued: QueuedMessages,
     seq: Arc<AtomicU64>,
+}
+
+async fn read_stdout(
+    stdout: ChildStdout,
+    client: RpcClient,
+    bound: tokio::sync::oneshot::Receiver<Bound>,
 ) -> Result<()> {
     let mut lines = BufReader::new(stdout).lines();
+    let bound = crate::harness::acp::await_bind(&mut lines, &client, bound).await;
+    let Some(Bound { handles, ready, status, queued, seq }) = bound else {
+        return Ok(());
+    };
     let mut mapper = mapper::Mapper::new(handles.session_id.clone(), seq.clone());
 
     // Held until the session exists. Lines before it are routed — the

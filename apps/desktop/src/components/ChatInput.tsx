@@ -68,6 +68,7 @@ import {
   slashQuery,
 } from "@/lib/slash";
 import { cn } from "@/lib/utils";
+import { prewarmDictating, prewarmTyped } from "@/lib/prewarm";
 import type {
   Attachment,
   Bot,
@@ -350,6 +351,8 @@ export default function ChatInput({
   const attachKey = attachmentKey(sessionId, cwd);
   const attachments = useAttachments(attachKey);
   const server = serverOfPath(cwd ?? "");
+  // Dictating into a new task warms its agent the way typing does.
+  useEffect(() => prewarmDictating(isNewTask && dictating), [isNewTask, dictating]);
   // A remote session cannot read a path on this Mac, so whatever is pinned
   // goes over at once, however it arrived — drop, paste, picker, a draft
   // reopened or a cancelled prompt handed back.
@@ -1111,6 +1114,7 @@ export default function ChatInput({
                     setMessage(next);
                     setCaret(at);
                     noteTyping(sessionId);
+                    if (isNewTask) prewarmTyped();
                   }}
                   onCaretChange={setCaret}
                   onPasteFiles={() => pasteAttachments(attachKey)}

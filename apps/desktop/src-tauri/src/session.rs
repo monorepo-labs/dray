@@ -17,7 +17,7 @@ use crate::{
     issues::{self, IssueRef},
     models::{find_model, resolve_effort, runs_on, Effort, Model, ModelId},
     store::{
-        append_session_event, append_session_index_item, clear_fork_from, copy_session_log,
+        append_session_event, append_session_index_item, clear_fork_from, copy_session_log, set_session_claude_id,
         delete_session, get_session_index_item, link_session_issue, list_session_events, next_seq_by_session_id,
         relocate_session_to_project, resolve_unclaimed_worktree_name, set_session_status,
         touch_session_index_item, worktree_path, SessionIndexItem, SessionSnapshot, SessionStatus,
@@ -32,6 +32,7 @@ use uuid::Uuid;
 // `Harness` is defined in `crate::harness`; re-exported so existing
 // `crate::session::Harness` imports keep working.
 pub use crate::harness::Harness;
+use crate::harness::warm;
 use std::{
     collections::HashMap,
     sync::{
@@ -298,6 +299,51 @@ pub async fn runnable_model_spec(harness: Harness, model: &ModelId) -> Result<Op
         bail!("{named} is not a {} model", harness.label());
     }
     Ok(spec)
+}
+
+/// Fast mode narrowed to what `harness` and `model` can run. See `send_msg`.
+fn clamp_fast(harness: Harness, model: Option<&Model>, fast: bool) -> bool {
+    fast && harness.caps().fast_mode.offered() && model.map_or(harness == Harness::Fx, |spec| spec.supports_fast)
+}
+
+/// The picks a warm spare would need to stand in for a new thread in `cwd`,
+/// where one can: a harness with a warm start, and not a bot's folder, whose
+/// agent is spawned with tools of its own.
+async fn spare_picks(
+    harness: Harness,
+    model: Option<&Model>,
+    effort: Option<Effort>,
+    permission_mode: ApprovalPolicy,
+    fast: bool,
+    cwd: &str,
+) -> Option<warm::Picks> {
+    if !warm::warms(harness) || crate::bots::bot_at(cwd).await.is_some() {
+        return None;
+    }
+    Some(warm::Picks { harness, model: model.cloned(), effort, permission_mode, fast, cwd: cwd.to_string() })
+}
+
+/// Has a warm agent ready for a new thread on these picks, so its first word
+/// skips the CLI's start-up. The New task composer asks while the reader types
+/// or dictates; a harness with no warm start does nothing.
+pub async fn prewarm(
+    harness: Harness,
+    model: &ModelId,
+    effort: Option<Effort>,
+    permission_mode: ApprovalPolicy,
+    fast: bool,
+    cwd: &str,
+) -> Result<()> {
+    if !warm::warms(harness) || !crate::binpath::agent_available(harness).await {
+        return Ok(());
+    }
+    let model_spec = runnable_model_spec(harness, model).await?;
+    let effort = model_spec.as_ref().and_then(|spec| resolve_effort(spec, effort));
+    let fast = clamp_fast(harness, model_spec.as_ref(), fast);
+    if let Some(picks) = spare_picks(harness, model_spec.as_ref(), effort, permission_mode, fast, cwd).await {
+        warm::want(picks);
+    }
+    Ok(())
 }
 
 /// Whether a send has to replace the child rather than write to it.
@@ -1350,11 +1396,7 @@ impl SessionManager {
         // and publishes no list of which, so "let fx decide" is as able to run
         // fast as any named model. `standsWithNoModel` in `fastMode.ts` is the
         // same reading, stated there because neither side can call the other.
-        let fast = fast
-            && harness.caps().fast_mode.offered()
-            && model_spec
-                .as_ref()
-                .map_or(harness == Harness::Fx, |spec| spec.supports_fast);
+        let fast = clamp_fast(harness, model_spec.as_ref(), fast);
 
         // Resolved once for every path below — created, live, queued and
         // resumed alike — so a `#DRA-53` means the same thing whichever one the
@@ -1442,7 +1484,8 @@ impl SessionManager {
             // Read back rather than taken from the caller: the picker sends
             // `None` when the user didn't touch it, and the repo is still on
             // some branch worth recording. Non-repos report `None` and stay that
-            // way.
+            // way. `head_branch` alone, not `list_branches`, whose dirty count
+            // and remote listing cost ~360ms of the first word on a real repo.
             //
             // Ahead of the worktree below, though it reads the project root and
             // `worktree add` never moves that HEAD: it is one more fallible step
@@ -1450,7 +1493,7 @@ impl SessionManager {
             // cover, and the shortest window is the one least able to go wrong.
             let branch = match branch {
                 Some(b) => Some(b.to_string()),
-                None => git::list_branches(cwd).await?.current,
+                None => git::head_branch(cwd).await,
             };
 
             // A base ref is the one case Dray makes the tree itself. The harness
@@ -1531,6 +1574,20 @@ impl SessionManager {
                 item.title_locked = true;
             }
 
+            // A thread in the project itself takes the warm spare where one is
+            // up on these picks, and records the id it runs under in the same
+            // write. Not a worktree, which `-w` makes at spawn, nor a task, whose
+            // prompt is not the one the spare was started with.
+            let spare_picks = match (&worktree_name, parent_session_id) {
+                (None, None) => spare_picks(harness, model_spec.as_ref(), effort, permission_mode, fast, cwd).await,
+                _ => None,
+            };
+            let spare = match &spare_picks {
+                Some(picks) => warm::take(picks).await,
+                None => None,
+            };
+            item.claude_id = spare.as_ref().and_then(|s| s.claude_id());
+
             // The one failure that has to undo the tree, and the row that just
             // failed to be written is exactly why: removal is offered from a
             // session's own row, so an orphan here is one nothing in the app can
@@ -1541,6 +1598,9 @@ impl SessionManager {
             // Only a tree Dray made. A `-w` one does not exist yet, and the
             // failed create above left nothing to undo.
             if let Err(e) = append_session_index_item(item.clone()).await {
+                if let Some(spare) = spare {
+                    spare.discard();
+                }
                 if owned_worktree {
                     // Logged, not propagated: the caller has to see what
                     // actually failed, not how the tidy-up went.
@@ -1582,10 +1642,30 @@ impl SessionManager {
             // fetches `origin/<default>` again and an upstream commit landing
             // since the fetch above would read as this turn's work. A tree created above has
             // none of that: it is on disk and clean, so its snapshot is exact.
-            let baseline = match (owned_worktree, worktree_name.is_some()) {
-                (false, true) => git::base_ref_tree(cwd).await,
-                _ => git::snapshot_tree(&session_cwd).await,
+            let baseline = async {
+                match (owned_worktree, worktree_name.is_some()) {
+                    (false, true) => git::base_ref_tree(cwd).await,
+                    _ => git::snapshot_tree(&session_cwd).await,
+                }
             };
+            // The spare beside the snapshot: nothing runs in it until the
+            // prompt, so it cannot end up inside the baseline.
+            let started = async {
+                let spare = spare?;
+                start_idle_sweep();
+                start_serving_sweep(app);
+                match spare.start(session_id, app).await {
+                    Ok(session) => Some(session),
+                    Err(e) => {
+                        eprintln!("[warm] {e:#}");
+                        None
+                    }
+                }
+            };
+            let (baseline, started) = tokio::join!(baseline, started);
+            if started.is_none() && item.claude_id.take().is_some() {
+                set_session_claude_id(session_id, None).await?;
+            }
 
             // A tree we made is a directory that already exists and a checkout
             // already on the right commit, so the child starts in it and is told
@@ -1598,21 +1678,26 @@ impl SessionManager {
                 (cwd, worktree_name.as_deref())
             };
 
-            let mut session = Session::init(
-                session_id,
-                harness,
-                model_spec.as_ref(),
-                effort,
-                permission_mode,
-                fast,
-                spawn_cwd,
-                &session_cwd,
-                spawn_worktree,
-                is_new_session,
-                None,
-                app,
-            )
-            .await?;
+            let mut session = match started {
+                Some(session) => session,
+                None => {
+                    Session::init(
+                        session_id,
+                        harness,
+                        model_spec.as_ref(),
+                        effort,
+                        permission_mode,
+                        fast,
+                        spawn_cwd,
+                        &session_cwd,
+                        spawn_worktree,
+                        is_new_session,
+                        None,
+                        app,
+                    )
+                    .await?
+                }
+            };
             // After the title and the index's first-prompt reading, which
             // describe the reader's words, not how the tree pushes.
             let sent = match &push_line {
@@ -3401,7 +3486,7 @@ impl Session {
         write_line(
             self.stdin.lines()?,
             &ControlLine::new(ControlRequest::ApplyFlagSettings {
-                settings: FlagSettings { fast_mode: fast },
+                settings: FlagSettings::fast(fast),
             }),
         )
         .await?;

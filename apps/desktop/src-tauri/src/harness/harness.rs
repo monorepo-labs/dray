@@ -25,6 +25,8 @@ pub mod rpc;
 
 pub mod acp;
 
+pub mod warm;
+
 use serde::{Deserialize, Serialize};
 
 /// Reads `null` as the type's default, which `#[serde(default)]` alone will not:
@@ -549,7 +551,7 @@ use ts_rs::TS;
 /// [`Harness::names_a_cli`].
 ///
 /// [`SessionIndexItem.unknown`]: crate::store::SessionIndexItem
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "snake_case", into = "String")]
 pub enum Harness {

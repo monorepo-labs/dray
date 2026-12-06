@@ -494,6 +494,8 @@ async fn handle<S: AsyncRead + AsyncWrite>(stream: S, app: &Sink) -> Result<()> 
         .read_line(&mut line)
         .await
         .context("could not read the request")?;
+    // An agent on a warm spare names the spare's placeholder as its session.
+    let line = crate::harness::warm::unalias(&line);
 
     let response = match refusal(&line) {
         Some(error) => Response::error(error),
