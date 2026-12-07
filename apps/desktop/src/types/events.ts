@@ -2870,11 +2870,15 @@ export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github:
 
 export type SignedIn = { 
 /**
- * Who, where a login says so without being read: GitHub's user name,
- * asked of `gh`. Claude's setup token and Codex's file name nobody
- * Dray may look at, so theirs is none.
+ * Who, as the agent's own CLI reports it: GitHub's user name, Codex's
+ * email. Claude's setup token carries no profile scope, so its CLI
+ * cannot say and this is none.
  */
-who: string | null, at: string, };
+who: string | null, 
+/**
+ * The plan, as the CLI names it (`plus`, `pro`…). Codex's alone.
+ */
+plan: string | null, at: string, };
 
 /**
  * One command the user may type. `name` carries no leading slash — the picker

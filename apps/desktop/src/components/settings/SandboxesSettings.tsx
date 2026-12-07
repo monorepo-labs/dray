@@ -15,7 +15,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { useCopied } from "@/hooks/useCopied";
-import { boatApi, boatServer, refreshBoatAccount, setBoatServer, type BoatAgent } from "@/lib/byoBoat";
+import { boatApi, boatServer, refreshBoatAccount, setBoatServer, signedInDetail, type BoatAgent } from "@/lib/byoBoat";
 import { githubSlug } from "@/lib/cloud";
 import { cloudApi, withDetected, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { serverName, useServers } from "@/lib/servers";
@@ -181,7 +181,7 @@ function Overview({
                     key={agent.id}
                     icon={<IconTile>{agent.icon}</IconTile>}
                     title={agent.label}
-                    detail={done ? (done.who ?? "Signed in") : "Not signed in"}
+                    detail={signedInDetail(done)}
                   >
                     <Button variant="outline" size="sm" onClick={() => setSigning(agent.id)}>
                       {done ? "Change" : "Sign in"}

@@ -6,7 +6,7 @@ import { channel } from "@/lib/channel";
 import { githubSlug, setCloudPick, type PlaceIo } from "@/lib/cloud";
 import { projectKey } from "@/lib/projectGroups";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
-import type { BaseSignIn, BoatAccount, BoatBase, Project, SetupSave, SignIns } from "@/types/events";
+import type { BaseSignIn, BoatAccount, BoatBase, Project, SetupSave, SignedIn, SignIns } from "@/types/events";
 
 /// Bring your own Boat (#1861): a new task in a project picked for Boat gets
 /// a sandbox of its own on the reader's Boat account, made by This Mac's
@@ -100,6 +100,15 @@ export function setBoatServer(server: ServerId) {
 }
 
 export type BoatAgent = "claude" | "codex" | "gh";
+
+const PLANS: Record<string, string> = { prolite: "Pro Lite", promax: "Pro Max", edu_plus: "Edu Plus", edu_pro: "Edu Pro" };
+
+/// A sign-in row's detail, "Plus · a@b.dev" as Paper has it, from what the agent's CLI reported.
+export function signedInDetail(signed: SignedIn | null | undefined): string {
+  if (!signed) return "Not signed in";
+  const plan = signed.plan && (PLANS[signed.plan] ?? signed.plan[0].toUpperCase() + signed.plan.slice(1).replace(/_/g, " "));
+  return [plan, signed.who].filter(Boolean).join(" · ") || "Signed in";
+}
 
 /// The Sandboxes page's calls, on the server holding the key.
 export const boatApi = {

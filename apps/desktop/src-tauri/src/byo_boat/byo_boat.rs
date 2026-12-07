@@ -398,12 +398,47 @@ pub struct SignIns {
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct SignedIn {
-    /// Who, where a login says so without being read: GitHub's user name,
-    /// asked of `gh`. Claude's setup token and Codex's file name nobody
-    /// Dray may look at, so theirs is none.
+    /// Who, as the agent's own CLI reports it: GitHub's user name, Codex's
+    /// email. Claude's setup token carries no profile scope, so its CLI
+    /// cannot say and this is none.
     #[serde(default)]
     pub who: Option<String>,
+    /// The plan, as the CLI names it (`plus`, `pro`…). Codex's alone.
+    #[serde(default)]
+    pub plan: Option<String>,
     pub at: String,
+}
+
+/// Codex's account as its own app-server reports it, `account/read` without
+/// a refresh, so no token moves and none is read.
+/// The server is held open until it answers, then killed; nothing of it may
+/// keep Boat's output open, or the command waits out the `sleep`.
+const CODEX_ACCOUNT_SH: &str = r#"f=$(mktemp)
+{ printf '%s\n' '{"id":0,"method":"initialize","params":{"clientInfo":{"name":"dray","version":"0"}}}' '{"method":"initialized"}' '{"id":1,"method":"account/read","params":{"refreshToken":false}}'; sleep 30; } 2>/dev/null </dev/null | codex app-server >"$f" 2>/dev/null &
+p=$!
+for _ in $(seq 60); do grep -m1 '"id":1' "$f" && break; sleep 0.5; done
+kill $p 2>/dev/null; rm -f "$f"; true"#;
+
+/// Email and plan out of Codex's `account/read` answer, where it has them.
+fn codex_account(line: &str) -> (Option<String>, Option<String>) {
+    let account = serde_json::from_str::<Value>(line.trim()).ok().and_then(|v| v.pointer("/result/account").cloned());
+    let field = |name: &str| {
+        account.as_ref().and_then(|a| a.get(name)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+    };
+    (field("email"), field("planType").filter(|p| p != "unknown"))
+}
+
+/// Who `agent` is signed in as on sandbox `id`, asked of its own CLI.
+async fn signed_in_as(key: &str, id: &str, agent: &str) -> (Option<String>, Option<String>) {
+    let ask = |script: &'static str| async move { exec(key, id, script, json!({}), 40).await.ok().map(|r| r.stdout) };
+    match agent {
+        "gh" => {
+            let who = ask("gh api user --jq .login 2>/dev/null").await.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            (who, None)
+        }
+        "codex" => ask(CODEX_ACCOUNT_SH).await.map(|s| codex_account(&s)).unwrap_or_default(),
+        _ => (None, None),
+    }
 }
 
 const HOME_FILE: &str = "boat-home.json";
@@ -533,15 +568,8 @@ pub async fn boat_sign_in_state(agent: String) -> Result<String, String> {
         _ => return Ok("waiting".into()),
     };
     if state == "done" {
-        let who = match agent.as_str() {
-            "gh" => exec(&key, &id, "gh api user --jq .login 2>/dev/null", json!({}), 30)
-                .await
-                .ok()
-                .map(|r| r.stdout.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            _ => None,
-        };
-        let signed = Some(SignedIn { who, at: now_rfc3339() });
+        let (who, plan) = signed_in_as(&key, &id, &agent).await;
+        let signed = Some(SignedIn { who, plan, at: now_rfc3339() });
         edit_home(|h| match agent.as_str() {
             "claude" => h.signed_in.claude = signed,
             "codex" => h.signed_in.codex = signed,
@@ -1499,6 +1527,19 @@ pub async fn watch() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_account_reads_email_and_plan_off_account_read() {
+        let line = r#"{"id":1,"result":{"account":{"type":"chatgpt","email":"a@b.dev","planType":"plus"},"requiresOpenaiAuth":true}}"#;
+        assert_eq!(codex_account(line), (Some("a@b.dev".into()), Some("plus".into())));
+        // Signed out, an API key, or an unknown plan say nothing.
+        let none = r#"{"id":1,"result":{"account":null,"requiresOpenaiAuth":true}}"#;
+        assert_eq!(codex_account(none), (None, None));
+        assert_eq!(codex_account(r#"{"id":1,"result":{"account":{"type":"apiKey"}}}"#), (None, None));
+        let unknown = r#"{"id":1,"result":{"account":{"type":"chatgpt","email":null,"planType":"unknown"}}}"#;
+        assert_eq!(codex_account(unknown), (None, None));
+        assert_eq!(codex_account(""), (None, None));
+    }
 
     #[test]
     fn steps_follow_idle_and_settled_sessions() {
