@@ -339,6 +339,7 @@ function App() {
     handleSelectProject,
     handleRemoveProject,
     setProjectSpace,
+    setProjectRunsOn,
     moveProject,
     retagSpace,
     canAnnounce,
@@ -5292,6 +5293,7 @@ function App() {
       spaces={spaces}
       startNamingSpace={namingSpace}
       onSetProjectSpace={setProjectSpace}
+      onSetProjectRunsOn={setProjectRunsOn}
       onRemoveProject={handleRemoveProject}
       onCreateSpace={createSpace}
       onRenameSpace={renameSpace}

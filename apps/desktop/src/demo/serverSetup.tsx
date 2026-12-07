@@ -945,6 +945,7 @@ function Demo() {
             projects={[]}
             spaces={[]}
             onSetProjectSpace={() => {}}
+            onSetProjectRunsOn={() => {}}
             onRemoveProject={() => {}}
             onCreateSpace={() => {}}
             onRenameSpace={() => {}}

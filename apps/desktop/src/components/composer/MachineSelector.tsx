@@ -184,12 +184,6 @@ export default function MachineSelector({
 
       <DropdownMenuContent align="start" className="w-auto max-w-96 min-w-60">
         <DropdownMenuRadioGroup value={boatOn ? BOAT : picked ? CLOUD : current.path} onValueChange={choose}>
-          {offersBoat && (
-            <DropdownMenuRadioItem value={BOAT} className="gap-2 text-ui">
-              <BoatIcon className="size-3.5 text-foreground" />
-              <span className="flex-1">Boat</span>
-            </DropdownMenuRadioItem>
-          )}
           {sole && (!hasPlan(sole) || !sizes.length) && (
             <DropdownMenuRadioItem value={CLOUD} disabled={!hasPlan(sole)} className="gap-2 text-ui">
               <CloudIcon className="size-3.5 text-foreground" />
@@ -282,6 +276,12 @@ export default function MachineSelector({
               </DropdownMenuRadioItem>
             );
           })}
+          {offersBoat && (
+            <DropdownMenuRadioItem value={BOAT} className="gap-2 text-ui">
+              <BoatIcon className="size-3.5 text-muted-foreground" />
+              <span className="flex-1">Boat</span>
+            </DropdownMenuRadioItem>
+          )}
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>

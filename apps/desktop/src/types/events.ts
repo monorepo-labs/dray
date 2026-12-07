@@ -646,13 +646,15 @@ export type BackgroundTask = { taskId: string,
 taskType: string, description: string, };
 
 /**
- * Who a base is signed in as: each agent's login, and GitHub's.
+ * One app of a project, as the setup page lists it.
  */
-export type BaseLogins = { claude: boolean, codex: boolean, github: boolean, 
+export type BaseApp = { name: string, path: string, enabled: boolean, build: string, test: string, };
+
 /**
- * The project's clone and install: `running`, `done`, `failed`, or none yet.
+ * A project's base setup as saved: the fields of Cloud's, env by name alone.
+ * The values live in this server's credentials, never beside the setup.
  */
-setup: string | null, };
+export type BaseSetup = { branch: string, runtime: string, install: string, workspace: string | null, apps: Array<BaseApp>, env: Array<string>, };
 
 /**
  * A sign-in under way: the page to open, and the code to type there where
@@ -660,7 +662,7 @@ setup: string | null, };
  */
 export type BaseSignIn = { url: string, code: string | null, };
 
-export type BaseStatus = "open" | "saving" | "ready" | "failed";
+export type BaseStatus = "setup" | "building" | "ready" | "failed";
 
 /**
  * Joins streamed content to its committed counterpart. A message is often
@@ -697,13 +699,17 @@ export type BoatBase = {
 /**
  * `owner/name` on GitHub.
  */
-repo: string, status: BaseStatus, 
+repo: string, status: BaseStatus, setup: BaseSetup | null, 
 /**
- * The sandbox being set up, while open or saving.
+ * The build's steps, the latest build's once it has ended.
+ */
+steps: Array<BuildStep>, 
+/**
+ * The sandbox a build runs on, while it does.
  */
 sandbox: string | null, 
 /**
- * The snapshot task machines start from, once one is saved.
+ * The saved snapshot task machines start from, where the plan keeps them.
  */
 snapshot: string | null, 
 /**
@@ -715,7 +721,11 @@ kept: string | null,
  * When [`Self::kept`] was last stopped. Boat may drop a stopped
  * sandbox's disk after 14 days, so [`watch`] wakes it well before.
  */
-keptAt: string | null, error: string | null, };
+keptAt: string | null, 
+/**
+ * When the base task machines start from was saved.
+ */
+builtAt: string | null, error: string | null, };
 
 /**
  * Where a boat sandbox is, as far as the reader is concerned.
@@ -851,6 +861,8 @@ defaultBase: string | null,
  * changes". Zero switches without asking.
  */
 dirty: number, };
+
+export type BuildStep = { name: string, detail: string | null, state: StepState, };
 
 /**
  * Everything that changed between two snapshots.
@@ -1044,6 +1056,11 @@ image: string | null,
 providers: Array<string>, };
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+
+/**
+ * One env var as the setup page saves it: `value` none keeps what is saved.
+ */
+export type EnvSave = { name: string, value: string | null, };
 
 export type ErrorSource = "harness" | "parser" | "process";
 
@@ -2834,6 +2851,8 @@ export type Settings = { model: string | null,
  */
 approvalPolicy: PermissionMode | null, sandbox: string | null, writableRoots: Array<string>, networkAccess: boolean | null, fastMode: string | null, };
 
+export type SetupSave = { branch: string, runtime: string, install: string, workspace: string | null, apps: Array<BaseApp>, env: Array<EnvSave>, };
+
 /**
  * How the reader chose to sign in, passed through to the site.
  */
@@ -2843,6 +2862,19 @@ export type SignInMethod = "github" | "google" | "email";
  * What [`start`] answers: the page the app opens in the browser.
  */
 export type SignInStarted = { url: string, };
+
+/**
+ * What the home sandbox is signed in to, as each sign-in last finished there.
+ */
+export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github: SignedIn | null, };
+
+export type SignedIn = { 
+/**
+ * Who, where a login says so without being read: GitHub's user name,
+ * asked of `gh`. Claude's setup token and Codex's file name nobody
+ * Dray may look at, so theirs is none.
+ */
+who: string | null, at: string, };
 
 /**
  * One command the user may type. `name` carries no leading slash — the picker
@@ -2914,6 +2946,8 @@ repo?: string, };
  * Why a press could not start recording, or `None` where it did.
  */
 export type StartRefusal = { "kind": "needsModel" } | { "kind": "needsPermission" };
+
+export type StepState = "waiting" | "running" | "done" | "failed";
 
 /**
  * A running subagent, whose events interleave with the main conversation's on

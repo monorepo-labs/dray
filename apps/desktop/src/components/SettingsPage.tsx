@@ -13,6 +13,7 @@ import ThemeSwatches, { useRovingGroup } from "@/components/ThemeSwatches";
 import ChangelogSettings from "@/components/settings/ChangelogSettings";
 import {
   AgentsIcon,
+  BoatIcon,
   BoltIcon,
   CameraIcon,
   ChangelogIcon,
@@ -22,6 +23,7 @@ import {
   CloudIcon,
   DocumentIcon,
   FlaskIcon,
+  FolderIcon,
   GlobeIcon,
   HeartIcon,
   InfoIcon,
@@ -81,6 +83,8 @@ import CloudSettings from "@/components/settings/CloudSettings";
 import AppShell from "@/components/layout/AppShell";
 import WindowControls from "@/components/layout/WindowControls";
 import { SettingsHeaderSlot, SettingsOwnTitle } from "@/components/settings/headerAction";
+import ProjectsSettings from "@/components/settings/ProjectsSettings";
+import SandboxesSettings from "@/components/settings/SandboxesSettings";
 import ServersSettings from "@/components/settings/ServersSettings";
 import SecretsSettings from "@/components/settings/SecretsSettings";
 import HandoffSettings from "@/components/settings/HandoffSettings";
@@ -144,6 +148,7 @@ export default function SettingsPage({
   spaces,
   startNamingSpace,
   onSetProjectSpace,
+  onSetProjectRunsOn,
   onRemoveProject,
   onCreateSpace,
   onRenameSpace,
@@ -178,6 +183,7 @@ export default function SettingsPage({
   /// the sidebar's own "New space" lands.
   startNamingSpace?: boolean;
   onSetProjectSpace: (path: string, space: string | null) => void;
+  onSetProjectRunsOn: (path: string, runsOn: string | null) => void;
   onRemoveProject: (path: string) => void;
   onCreateSpace: (name: string) => void;
   onRenameSpace: (from: string, to: string) => void;
@@ -252,7 +258,9 @@ export default function SettingsPage({
             onMoveProject={onMoveProject}
           />
         ),
-        servers: <ServersSettings projects={projects} />,
+        servers: <ServersSettings />,
+        sandboxes: <SandboxesSettings projects={projects} />,
+        projects: <ProjectsSettings projects={projects} onSetRunsOn={onSetProjectRunsOn} />,
         accounts: <AccountsSettings cwd={cwd} />,
         cloud: <CloudSettings projects={projects} />,
         secrets: <SecretsSettings />,
@@ -1484,6 +1492,8 @@ const TAB_LOOKS: Record<SettingsTab, { label: string; Icon: typeof PaletteIcon }
   appearance: { label: "Appearance", Icon: PaletteIcon },
   spaces: { label: "Spaces", Icon: SpacesIcon },
   servers: { label: "Servers", Icon: ServersIcon },
+  sandboxes: { label: "Sandboxes", Icon: BoatIcon },
+  projects: { label: "Projects", Icon: FolderIcon },
   accounts: { label: "Agents", Icon: AgentsIcon },
   cloud: { label: "Cloud", Icon: CloudIcon },
   secrets: { label: "Vault", Icon: VaultIcon },

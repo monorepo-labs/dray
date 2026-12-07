@@ -209,6 +209,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
           projects={projects}
           spaces={[]}
           onSetProjectSpace={noop}
+          onSetProjectRunsOn={noop}
           onRemoveProject={noop}
           onCreateSpace={noop}
           onRenameSpace={noop}

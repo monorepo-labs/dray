@@ -1,0 +1,980 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ClipboardList, Copy, Eye, EyeOff, MoreHorizontal, Plus, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+
+import AgentIcon from "@/components/AgentIcon";
+import { BoatIcon, CheckIcon, FolderIcon } from "@/components/DrayIcons";
+import GitHubIcon from "@/components/GitHubIcon";
+import { AppRow, Field, Heading, MASK, PasteEnv } from "@/components/settings/CloudSettings";
+import { useOwnSettingsTitle } from "@/components/settings/headerAction";
+import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
+import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import Spinner from "@/components/ui/spinner";
+import { useCopied } from "@/hooks/useCopied";
+import { boatApi, boatServer, refreshBoatAccount, setBoatServer, type BoatAgent } from "@/lib/byoBoat";
+import { githubSlug } from "@/lib/cloud";
+import { cloudApi, withDetected, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
+import { serverName, useServers } from "@/lib/servers";
+import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
+import { cn } from "@/lib/utils";
+import type { BaseSignIn, BoatAccount, BoatBase, BuildStep, Project, SignIns } from "@/types/events";
+
+/// Settings › Sandboxes (#1861): the reader's own Boat account, its sign-ins
+/// and each project's base, on the server holding the key. Paper: "Cloud for
+/// bots, Sandboxes", S1 to S8.
+export default function SandboxesSettings({ projects }: { projects: Project[] }) {
+  const [server, setServer] = useState<ServerId>(boatServer);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [watching, setWatching] = useState<string | null>(null);
+  if (editing) {
+    return (
+      <BasePage
+        server={server}
+        repo={editing}
+        checkout={projects.find((p) => sameRepo(githubSlug(p.remote) ?? "", editing)) ?? null}
+        onBack={() => setEditing(null)}
+        onBuilding={() => {
+          setWatching(editing);
+          setEditing(null);
+        }}
+      />
+    );
+  }
+  return (
+    <Overview
+      server={server}
+      onServer={(next) => {
+        setBoatServer(next);
+        setServer(next);
+      }}
+      projects={projects}
+      watching={watching}
+      onWatch={setWatching}
+      onEdit={setEditing}
+    />
+  );
+}
+
+function Overview({
+  server,
+  onServer,
+  projects,
+  watching,
+  onWatch,
+  onEdit,
+}: {
+  server: ServerId;
+  onServer: (server: ServerId) => void;
+  projects: Project[];
+  watching: string | null;
+  onWatch: (repo: string | null) => void;
+  onEdit: (repo: string) => void;
+}) {
+  useOwnSettingsTitle(true);
+  const [account, setAccount] = useState<BoatAccount | null>(null);
+  const [signIns, setSignIns] = useState<SignIns | null>(null);
+  const [bases, setBases] = useState<BoatBase[]>([]);
+  const [connecting, setConnecting] = useState(false);
+  const [signing, setSigning] = useState<BoatAgent | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const read = useCallback(async () => {
+    const next = await boatApi.account(server).catch(() => null);
+    setAccount(next);
+    if (server === LOCAL) void refreshBoatAccount();
+    if (!next?.connected) return;
+    setSignIns(await boatApi.signIns(server).catch(() => null));
+    setBases(await boatApi.bases(server).catch(() => []));
+  }, [server]);
+  useEffect(() => void read(), [read]);
+
+  // A build moves on at Boat; its row and dialog follow it.
+  const building = bases.some((b) => b.status === "building");
+  useEffect(() => {
+    if (!building) return;
+    const timer = setInterval(() => void read(), 2000);
+    return () => clearInterval(timer);
+  }, [building, read]);
+
+  const act = (work: Promise<unknown>) => {
+    setError(null);
+    return work.catch((e) => setError(String(e))).then(() => read());
+  };
+
+  // GitHub's own casing is kept: the base clones to `~/dray/<name>`, where a
+  // task's clone looks for it under that same spelling.
+  const repos: string[] = [];
+  for (const slug of [...projects.map((p) => githubSlug(p.remote)), ...bases.map((b) => b.repo)]) {
+    if (slug && !repos.some((r) => sameRepo(r, slug))) repos.push(slug);
+  }
+  repos.sort((a, b) => repoName(a).localeCompare(repoName(b)));
+  const baseOf = (repo: string) => bases.find((b) => sameRepo(b.repo, repo));
+  const signedIn = !!signIns && !!(signIns.claude || signIns.codex || signIns.github);
+  const firstUnset = repos.find((r) => (baseOf(r)?.status ?? "setup") === "setup");
+  const watched = watching ? baseOf(watching) : undefined;
+
+  return (
+    <>
+      <div className="flex flex-col gap-1">
+        <h1 className="text-lg font-medium tracking-[-0.01em]">Sandboxes</h1>
+        <p className="text-ui text-muted-foreground">Run tasks in the cloud, so they keep going while your Mac is off.</p>
+      </div>
+
+      <SettingsCard>
+        {account === null ? (
+          <CardRow icon={<IconTile><BoatIcon /></IconTile>} title="Boat">
+            <Spinner />
+          </CardRow>
+        ) : account.connected ? (
+          <CardRow
+            icon={
+              <IconTile status={account.error ? "disconnected" : "connected"}>
+                <BoatIcon />
+              </IconTile>
+            }
+            title="Boat"
+            detail={
+              account.error ? (
+                <span className="text-destructive">{account.error}</span>
+              ) : (
+                [account.login, `key on ${serverName(server)}`].filter(Boolean).join(" · ")
+              )
+            }
+          >
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon-sm" aria-label="Boat">
+                  <MoreHorizontal />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem className="text-ui" onSelect={() => setConnecting(true)}>
+                  Replace key
+                </DropdownMenuItem>
+                <DropdownMenuItem className="text-ui" onSelect={() => void act(boatApi.disconnect(server))}>
+                  Remove
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </CardRow>
+        ) : (
+          <CardRow icon={<IconTile><BoatIcon /></IconTile>} title="Boat">
+            <Button size="sm" onClick={() => setConnecting(true)}>
+              Connect
+            </Button>
+          </CardRow>
+        )}
+      </SettingsCard>
+
+      {account?.connected && (
+        <>
+          <SettingsSection title="Sign-ins">
+            <SettingsCard>
+              {AGENTS.map((agent) => {
+                const done = signIns?.[agent.key] ?? null;
+                return (
+                  <CardRow
+                    key={agent.id}
+                    icon={<IconTile>{agent.icon}</IconTile>}
+                    title={agent.label}
+                    detail={done ? (done.who ?? "Signed in") : "Not signed in"}
+                  >
+                    <Button variant="outline" size="sm" onClick={() => setSigning(agent.id)}>
+                      {done ? "Change" : "Sign in"}
+                    </Button>
+                  </CardRow>
+                );
+              })}
+            </SettingsCard>
+          </SettingsSection>
+
+          <SettingsSection title="Project bases">
+            <SettingsCard>
+              {repos.length === 0 ? (
+                <CardRow icon={<IconTile dim><FolderIcon /></IconTile>} title="No projects" dim />
+              ) : (
+                repos.map((repo) => {
+                  const base = baseOf(repo);
+                  return (
+                    <BaseRow
+                      key={repo}
+                      name={projectName(projects, repo)}
+                      base={base ?? null}
+                      primary={signedIn && repo === firstUnset}
+                      onEdit={() => onEdit(repo)}
+                      onWatch={() => onWatch(repo)}
+                    />
+                  );
+                })
+              )}
+            </SettingsCard>
+          </SettingsSection>
+        </>
+      )}
+
+      <SettingsSection title="More sandboxes">
+        <SettingsCard>
+          <SoonRow name="Instabox" icon={<CubeIcon />} />
+          <SoonRow name="Agent 37" icon={<TerminalIcon />} />
+        </SettingsCard>
+      </SettingsSection>
+      {error && <p className="px-1 text-ui break-words text-destructive">{error}</p>}
+
+      <ConnectDialog
+        open={connecting}
+        server={server}
+        onClose={() => setConnecting(false)}
+        onConnected={(next) => {
+          setConnecting(false);
+          onServer(next);
+          void read();
+        }}
+      />
+      {signing && (
+        <SignInDialog
+          server={server}
+          agent={signing}
+          onClose={() => {
+            setSigning(null);
+            void read();
+          }}
+        />
+      )}
+      {watched && (watched.status === "building" || watched.status === "failed") && (
+        <BuildDialog
+          base={watched}
+          name={projectName(projects, watched.repo)}
+          onCancel={() => void act(boatApi.cancel(server, watched.repo)).then(() => onWatch(null))}
+          onClose={() => onWatch(null)}
+        />
+      )}
+    </>
+  );
+}
+
+const AGENTS: { id: BoatAgent; key: keyof SignIns; label: string; icon: ReactNode }[] = [
+  { id: "claude", key: "claude", label: "Claude", icon: <AgentIcon harness="claude_code" brand className="size-4" /> },
+  { id: "codex", key: "codex", label: "Codex", icon: <AgentIcon harness="codex" brand className="size-4" /> },
+  { id: "gh", key: "github", label: "GitHub", icon: <GitHubIcon className="size-4" /> },
+];
+
+const repoName = (repo: string) => repo.split("/").pop() ?? repo;
+
+const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/// A base's name: its checkout's, where the reader has one, as Projects shows it.
+const projectName = (projects: Project[], repo: string) =>
+  projects.find((p) => sameRepo(githubSlug(p.remote) ?? "", repo))?.name ?? repoName(repo);
+
+const shortDate = (at: string) => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+function BaseRow({
+  name,
+  base,
+  primary,
+  onEdit,
+  onWatch,
+}: {
+  name: string;
+  base: BoatBase | null;
+  primary: boolean;
+  onEdit: () => void;
+  onWatch: () => void;
+}) {
+  const ready = !!base && (!!base.snapshot || !!base.kept);
+  const detail =
+    base?.status === "building" ? (
+      "Building"
+    ) : base?.status === "failed" ? (
+      <span className="text-destructive">Failed</span>
+    ) : ready && base?.builtAt ? (
+      `Ready · ${shortDate(base.builtAt)}`
+    ) : null;
+  return (
+    <CardRow icon={<IconTile><FolderIcon /></IconTile>} title={name} detail={detail}>
+      {base?.status === "building" ? (
+        <Button variant="outline" size="sm" onClick={onWatch}>
+          <Spinner />
+        </Button>
+      ) : ready ? (
+        <>
+          <CheckIcon className="size-4 shrink-0 text-accent-add" />
+          <Button variant="outline" size="sm" onClick={onEdit}>
+            Edit
+          </Button>
+        </>
+      ) : (
+        <Button variant={primary ? "default" : "outline"} size="sm" onClick={onEdit}>
+          Set up
+        </Button>
+      )}
+    </CardRow>
+  );
+}
+
+function SoonRow({ name, icon }: { name: string; icon: ReactNode }) {
+  return (
+    <CardRow icon={<IconTile dim>{icon}</IconTile>} title={name} dim>
+      <span className="flex h-5 items-center rounded-md bg-(--veil-raised) px-1.5 text-xs font-medium text-muted-foreground">Soon</span>
+    </CardRow>
+  );
+}
+
+function CubeIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden>
+      <path d="M12 2 21 6.5v11L12 22l-9-4.5v-11z" fill="currentColor" />
+      <path d="M3.5 7 12 11.3 20.5 7M12 11.3V21.5" fill="none" stroke="var(--card)" strokeWidth="1.6" />
+    </svg>
+  );
+}
+
+function TerminalIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden>
+      <rect x="3" y="3" width="18" height="18" rx="5" fill="currentColor" />
+      <path d="m8 9 3 3-3 3M13 15h3" fill="none" stroke="var(--card)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+const BOAT_KEYS = "https://boat.dev/dashboard?tab=api-keys";
+
+/// Connecting Boat: open Boat to make a key, or paste one, kept on the server
+/// picked — This Mac, or one a bot lives on.
+function ConnectDialog({
+  open,
+  server,
+  onClose,
+  onConnected,
+}: {
+  open: boolean;
+  server: ServerId;
+  onClose: () => void;
+  onConnected: (server: ServerId) => void;
+}) {
+  const servers = useServers().filter((s) => !s.cloud && !s.via && s.status === "connected");
+  const [step, setStep] = useState<"choose" | "key">("choose");
+  const [key, setKey] = useState("");
+  const [on, setOn] = useState<ServerId>(server);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    setStep("choose");
+    setKey("");
+    setOn(server);
+    setError(null);
+  }, [open, server]);
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!key.trim()) return;
+    setBusy(true);
+    setError(null);
+    boatApi
+      .connect(on, key)
+      .then(() => onConnected(on), (err) => setError(String(err)))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      {step === "choose" ? (
+        <DialogContent className="sm:max-w-100">
+          <DialogTitle className="sr-only">Connect Boat</DialogTitle>
+          <div className="flex flex-col items-center gap-5 px-3 pt-6 pb-3">
+            <span className="flex size-14 items-center justify-center rounded-2xl bg-(--veil-raised) [&>svg]:size-7">
+              <BoatIcon />
+            </span>
+            <p className="text-lg font-medium tracking-[-0.01em]">Connect Boat</p>
+            <div className="flex w-60 flex-col gap-2">
+              <Button
+                onClick={() => {
+                  void openUrl(BOAT_KEYS).catch(console.error);
+                  setStep("key");
+                }}
+              >
+                Open Boat
+                <ArrowUpRight />
+              </Button>
+              <Button variant="ghost" onClick={() => setStep("key")}>
+                I have a key
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      ) : (
+        <DialogContent className="sm:max-w-110">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 [&>svg]:size-4">
+              <BoatIcon />
+              Connect Boat
+            </DialogTitle>
+          </DialogHeader>
+          <form onSubmit={submit} className="flex flex-col gap-4">
+            <label className="flex flex-col gap-2">
+              <span className="text-ui font-medium">API key</span>
+              <Input
+                type="password"
+                autoComplete="off"
+                autoFocus
+                aria-label="API key"
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
+              />
+            </label>
+            <div className="flex items-center gap-2">
+              <span className="flex-1 text-ui font-medium">Keep the key on</span>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" variant="outline" size="sm">
+                    <ServerMark server={on} />
+                    {serverName(on)}
+                    <ChevronDown />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {[LOCAL, ...servers.map((s) => s.id)].map((id) => (
+                    <DropdownMenuItem key={id} className="gap-2 text-ui" onSelect={() => setOn(id)}>
+                      <ServerMark server={id} />
+                      <span className="flex-1">{serverName(id)}</span>
+                      {id === on && <Check className="size-3.5" />}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+            {error && <p className="text-ui break-words text-destructive">{error}</p>}
+            <div className="flex justify-end gap-2 pt-1">
+              <Button type="button" variant="outline" size="sm" onClick={() => setStep("choose")}>
+                Back
+              </Button>
+              <Button type="submit" size="sm" disabled={busy || !key.trim()}>
+                {busy ? <Spinner /> : "Connect"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      )}
+    </Dialog>
+  );
+}
+
+function ServerMark({ server }: { server: ServerId }) {
+  const kind = useServers().find((s) => s.id === server)?.kind;
+  return server === LOCAL ? <LaptopIcon className="size-3.5" /> : <KindIcon kind={kind} className="size-3.5" />;
+}
+
+/// One agent's sign-in on the reader's Boat: its page, its code where it
+/// shows one, and for Claude the code its page gives back.
+function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: BoatAgent; onClose: () => void }) {
+  const look = AGENTS.find((a) => a.id === agent)!;
+  const [start, setStart] = useState<BaseSignIn | null>(null);
+  const [state, setState] = useState<"starting" | "waiting" | "done" | "failed">("starting");
+  const [error, setError] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [sent, setSent] = useState(false);
+  const [copied, copy] = useCopied();
+  const finished = useRef(false);
+
+  useEffect(() => {
+    let live = true;
+    boatApi.signIn(server, agent).then(
+      (s) => {
+        if (!live) return;
+        setStart(s);
+        setState("waiting");
+      },
+      (e) => {
+        if (!live) return;
+        setError(String(e));
+        setState("failed");
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [server, agent]);
+
+  useEffect(() => {
+    if (state !== "waiting") return;
+    const timer = setInterval(() => {
+      void boatApi
+        .signInState(server, agent)
+        .then((s) => {
+          if (s === "done" || s === "failed") {
+            finished.current = true;
+            setState(s);
+          }
+        })
+        .catch(() => {});
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [state, server, agent]);
+
+  useEffect(() => {
+    if (state !== "done") return;
+    const timer = setTimeout(onClose, 600);
+    return () => clearTimeout(timer);
+  }, [state, onClose]);
+
+  const close = () => {
+    if (!finished.current && state !== "failed") void boatApi.signInCancel(server).catch(() => {});
+    onClose();
+  };
+
+  const sendCode = (e: FormEvent) => {
+    e.preventDefault();
+    if (!code.trim()) return;
+    setSent(true);
+    boatApi.signInCode(server, code).catch((err) => {
+      setSent(false);
+      setError(String(err));
+    });
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && close()}>
+      <DialogContent className="sm:max-w-100">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 [&>svg]:size-4">
+            {look.icon}
+            {look.label} on Boat
+          </DialogTitle>
+        </DialogHeader>
+        <div className="flex flex-col gap-3">
+          {state === "starting" && <Spinner />}
+          {start && state === "waiting" && (
+            <>
+              <Button onClick={() => void openUrl(start.url).catch(console.error)}>
+                Open sign-in page
+                <ArrowUpRight />
+              </Button>
+              {start.code && (
+                <div className="flex items-center gap-2">
+                  <Input readOnly aria-label="Code" value={start.code} className="flex-1 text-center text-base font-medium tracking-widest" />
+                  <Button variant="outline" size="icon" aria-label="Copy code" onClick={() => void copy(start.code!)}>
+                    {copied ? <Check /> : <Copy />}
+                  </Button>
+                </div>
+              )}
+              {agent === "claude" && (
+                <form onSubmit={sendCode} className="flex items-center gap-2">
+                  <Input
+                    autoComplete="off"
+                    placeholder="Code"
+                    aria-label="Code"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    disabled={sent}
+                    className="flex-1"
+                  />
+                  <Button type="submit" disabled={sent || !code.trim()}>
+                    {sent ? <Spinner /> : "Done"}
+                  </Button>
+                </form>
+              )}
+            </>
+          )}
+          {state === "done" && (
+            <p className="flex items-center gap-2 text-ui">
+              <CheckIcon className="size-4 text-accent-add" />
+              Signed in
+            </p>
+          )}
+          {state === "failed" && <p className="text-ui break-words text-destructive">{error ?? "Sign-in failed"}</p>}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function StepMark({ state }: { state: BuildStep["state"] }) {
+  if (state === "done") return <CheckIcon className="size-4 shrink-0 text-accent-add" />;
+  if (state === "running") return <Spinner className="size-4 shrink-0" />;
+  if (state === "failed") return <span className="size-4 shrink-0 rounded-full bg-destructive" />;
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden className="size-4 shrink-0 text-muted-foreground/40">
+      <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" strokeWidth="2" />
+    </svg>
+  );
+}
+
+/// A base building, step by step, over the Sandboxes page.
+function BuildDialog({
+  base,
+  name,
+  onCancel,
+  onClose,
+}: {
+  base: BoatBase;
+  name: string;
+  onCancel: () => void;
+  onClose: () => void;
+}) {
+  const failed = base.status === "failed";
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-120">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 pr-8 [&>svg]:size-4">
+            <FolderIcon />
+            <span className="flex-1">{name} base</span>
+            <span className="flex h-5 items-center gap-1 rounded-md bg-(--veil-raised) px-1.5 text-xs font-medium text-muted-foreground [&>svg]:size-3">
+              <BoatIcon />
+              Boat
+            </span>
+          </DialogTitle>
+        </DialogHeader>
+        <SettingsCard className="bg-(--veil-raised)">
+          {base.steps.map((step) => (
+            <div key={step.name} className="flex h-10 items-center gap-3 px-3">
+              <StepMark state={step.state} />
+              <span className={cn("flex-1 text-ui font-medium", step.state === "waiting" && "text-muted-foreground")}>{step.name}</span>
+              {step.detail && (
+                <span className="flex items-center gap-1 text-xs text-muted-foreground [&>svg]:size-3">
+                  {step.detail === "From Boat" && <BoatIcon />}
+                  {step.detail}
+                </span>
+              )}
+            </div>
+          ))}
+        </SettingsCard>
+        {failed && base.error && <p className="text-ui break-words text-destructive">{base.error}</p>}
+        <div className="flex justify-end gap-2">
+          {failed ? (
+            <Button variant="outline" size="sm" onClick={onClose}>
+              Close
+            </Button>
+          ) : (
+            <Button variant="outline" size="sm" onClick={onCancel}>
+              Cancel
+            </Button>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/// A project's base setup, as Cloud's project page has it: env vars, how the
+/// base starts, runtime and install, and each app's build and test.
+function BasePage({
+  server,
+  repo,
+  checkout,
+  onBack,
+  onBuilding,
+}: {
+  server: ServerId;
+  repo: string;
+  checkout: Project | null;
+  onBack: () => void;
+  onBuilding: () => void;
+}) {
+  useOwnSettingsTitle(true);
+  const [base, setBase] = useState<BoatBase | null | undefined>(undefined);
+  const [setup, setSetup] = useState<ProjectSave>(() => withDetected(null, null).setup);
+  const [detected, setDetected] = useState<Set<string>>(new Set());
+  const [revealed, setRevealed] = useState<Record<string, string> | null>(null);
+  const [shown, setShown] = useState<Set<string>>(new Set());
+  const [openApps, setOpenApps] = useState<Set<string>>(new Set());
+  const [from, setFrom] = useState<"new" | "current">("new");
+  const [pasting, setPasting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const touched = useRef(false);
+
+  useEffect(() => {
+    let live = true;
+    boatApi.bases(server).then(
+      (all) => {
+        if (!live) return;
+        const found = all.find((b) => sameRepo(b.repo, repo)) ?? null;
+        setBase(found);
+        if (found && (found.snapshot || found.kept)) setFrom("current");
+        const saved = found?.setup
+          ? {
+              slug: repo,
+              branch: found.setup.branch,
+              status: "not_set_up" as const,
+              runtime: found.setup.runtime,
+              install: found.setup.install,
+              workspace: found.setup.workspace,
+              apps: found.setup.apps,
+              env: found.setup.env,
+              build: null,
+            }
+          : null;
+        const apply = (detect: Parameters<typeof withDetected>[1]) => {
+          if (!live || touched.current) return;
+          const next = withDetected(saved, detect);
+          setSetup({ ...next.setup, branch: saved?.branch || next.setup.branch });
+          setDetected(next.detected);
+          setOpenApps(new Set(next.setup.apps.filter((a) => a.enabled).slice(0, 1).map((a) => a.path)));
+        };
+        apply(null);
+        if (checkout) cloudApi.detect(checkout.path, serverOfPath(checkout.path)).then(apply, () => {});
+      },
+      (e) => live && setError(String(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [server, repo, checkout]);
+
+  const edit = (change: (s: ProjectSave) => ProjectSave, undetect?: string) => {
+    touched.current = true;
+    setSetup(change);
+    if (undetect) {
+      setDetected((d) => {
+        const next = new Set(d);
+        next.delete(undetect);
+        return next;
+      });
+    }
+  };
+  const setEnv = (index: number, change: Partial<EnvEdit>) =>
+    edit((s) => ({ ...s, env: s.env.map((e, i) => (i === index ? { ...e, ...change } : e)) }));
+  const addEnv = (vars: EnvEdit[]) =>
+    edit((s) => {
+      const env = [...s.env];
+      for (const v of vars) {
+        const at = env.findIndex((e) => e.name === v.name);
+        if (at >= 0) env[at] = v;
+        else env.push(v);
+      }
+      return { ...s, env };
+    });
+  const reveal = async (name: string) => {
+    let values = revealed;
+    if (!values) {
+      values = await boatApi.reveal(server, repo).catch(() => ({}));
+      setRevealed(values);
+    }
+    setShown((s) => {
+      const next = new Set(s);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
+
+  const save = () =>
+    boatApi.saveSetup(server, repo, {
+      branch: setup.branch.trim(),
+      runtime: setup.runtime,
+      install: setup.install,
+      workspace: setup.workspace,
+      apps: setup.apps,
+      env: setup.env.filter((e) => e.name.trim()).map((e) => ({ name: e.name.trim(), value: e.value })),
+    });
+  const run = (work: () => Promise<unknown>, after: () => void) => {
+    setBusy(true);
+    setError(null);
+    work()
+      .then(after, (e) => setError(String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  const hasBase = !!base && (!!base.snapshot || !!base.kept);
+
+  return (
+    <>
+      <div className="flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={onBack}
+          className="flex h-5 cursor-pointer items-center gap-1 self-start text-ui text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          <ChevronLeft className="size-3" strokeWidth={2.4} />
+          Sandboxes
+        </button>
+        <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <h1 className="truncate text-lg font-semibold">{checkout?.name ?? repoName(repo)}</h1>
+            <span className="truncate text-ui text-muted-foreground">
+              {[repo, setup.branch.trim(), "Boat"].filter(Boolean).join(" · ")}
+            </span>
+          </div>
+          <Button variant="outline" disabled={busy || base === undefined} onClick={() => run(save, onBack)}>
+            Save
+          </Button>
+          <Button
+            disabled={busy || base === undefined}
+            onClick={() => run(() => save().then(() => boatApi.build(server, repo, from === "current")), onBuilding)}
+          >
+            Build base
+          </Button>
+        </div>
+      </div>
+      {error && <p className="px-1 text-ui break-words text-destructive">{error}</p>}
+
+      <section className="flex flex-col">
+        <Heading title="Environment" count={setup.env.length}>
+          <Button variant="ghost" size="sm" onClick={() => setPasting(true)}>
+            <ClipboardList />
+            Paste .env
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => addEnv([{ name: "", value: "" }])}>
+            <Plus />
+            Add
+          </Button>
+        </Heading>
+        <SettingsCard>
+          {setup.env.length === 0 ? (
+            <CardRow title="None" dim />
+          ) : (
+            setup.env.map((v, i) => {
+              const saved = v.value === null;
+              const visible = saved && shown.has(v.name);
+              const value = saved ? (visible ? (revealed?.[v.name] ?? "") : "") : (v.value ?? "");
+              return (
+                <div key={i} className="flex h-12 shrink-0 items-center gap-2 pr-2 pl-3">
+                  {saved ? (
+                    <span className="w-46 shrink-0 truncate text-ui">{v.name}</span>
+                  ) : (
+                    <Input
+                      aria-label="Name"
+                      value={v.name}
+                      autoFocus={!v.name}
+                      onChange={(e) => setEnv(i, { name: e.target.value.replace(/[^A-Za-z0-9_]/g, "") })}
+                      spellCheck={false}
+                      className="w-46 shrink-0 bg-card"
+                    />
+                  )}
+                  <div className="relative min-w-0 flex-1">
+                    <Input
+                      aria-label={v.name || "Value"}
+                      type={visible || !saved ? "text" : "password"}
+                      value={value}
+                      placeholder={saved && !visible ? MASK : undefined}
+                      onChange={(e) => setEnv(i, { value: e.target.value })}
+                      spellCheck={false}
+                      className={cn("bg-card", saved && "pr-8")}
+                    />
+                    {saved && (
+                      <button
+                        type="button"
+                        aria-label={visible ? "Hide" : "Show"}
+                        onClick={() => void reveal(v.name)}
+                        className="absolute inset-y-0 right-2 flex cursor-pointer items-center text-muted-foreground hover:text-foreground"
+                      >
+                        {visible ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                      </button>
+                    )}
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={`Remove ${v.name}`}
+                    onClick={() => edit((s) => ({ ...s, env: s.env.filter((_, j) => j !== i) }))}
+                    className="text-muted-foreground/70"
+                  >
+                    <Trash2 />
+                  </Button>
+                </div>
+              );
+            })
+          )}
+        </SettingsCard>
+      </section>
+
+      <section className="flex flex-col">
+        <Heading title="Setup" />
+        <SettingsCard>
+          <div className="flex h-12 shrink-0 items-center gap-2 px-3">
+            <span className="w-14 shrink-0 text-ui text-muted-foreground">Base</span>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild disabled={!hasBase}>
+                <button
+                  type="button"
+                  className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-card px-2.5 text-left text-ui ring-1 ring-border outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-default"
+                >
+                  <span className="flex-1">{from === "current" ? "Current" : "New"}</span>
+                  <ChevronDown className="size-3 text-muted-foreground" strokeWidth={2.4} />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="min-w-60">
+                {(["new", "current"] as const).map((pick) => (
+                  <DropdownMenuItem key={pick} className="text-ui" onSelect={() => setFrom(pick)}>
+                    <span className="flex-1">{pick === "current" ? "Current" : "New"}</span>
+                    {from === pick && <Check className="size-3.5" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+          <Field
+            label="Runtime"
+            value={setup.runtime}
+            detected={detected.has("runtime")}
+            onChange={(runtime) => edit((s) => ({ ...s, runtime }), "runtime")}
+          />
+          <Field
+            label="Install"
+            value={setup.install}
+            detected={detected.has("install")}
+            onChange={(install) => edit((s) => ({ ...s, install }), "install")}
+          />
+        </SettingsCard>
+      </section>
+
+      <section className="flex flex-col">
+        <Heading title="Apps" count={[setup.apps.length, setup.workspace].filter((x) => x !== null && x !== "").join(" · ")}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              const path = `app-${setup.apps.length + 1}`;
+              edit((s) => ({ ...s, apps: [...s.apps, { name: "", path, enabled: true, build: "", test: "" }] }));
+              setOpenApps((o) => new Set(o).add(path));
+            }}
+          >
+            <Plus />
+            Add
+          </Button>
+        </Heading>
+        <SettingsCard>
+          {setup.apps.length === 0 ? (
+            <CardRow title="None" dim />
+          ) : (
+            setup.apps.map((app) => (
+              <AppRow
+                key={app.path}
+                app={app}
+                open={openApps.has(app.path)}
+                detected={detected}
+                onToggleOpen={() =>
+                  setOpenApps((o) => {
+                    const next = new Set(o);
+                    if (next.has(app.path)) next.delete(app.path);
+                    else next.add(app.path);
+                    return next;
+                  })
+                }
+                onChange={(change, key) =>
+                  edit((s) => ({ ...s, apps: s.apps.map((a) => (a.path === app.path ? { ...a, ...change } : a)) }), key)
+                }
+              />
+            ))
+          )}
+        </SettingsCard>
+      </section>
+
+      <PasteEnv
+        open={pasting}
+        onClose={() => setPasting(false)}
+        onAdd={(vars) => {
+          addEnv(vars);
+          setPasting(false);
+        }}
+      />
+    </>
+  );
+}

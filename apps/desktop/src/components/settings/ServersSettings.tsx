@@ -4,7 +4,6 @@ import { Popover as PopoverPrimitive } from "radix-ui";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import Segmented from "@/components/Segmented";
-import BoatSection from "@/components/settings/BoatSection";
 import CommandChip from "@/components/settings/CommandChip";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import SettingsHeaderAction from "@/components/settings/headerAction";
@@ -63,7 +62,6 @@ import type {
   LinkedOrg,
   LinkState,
   Pairing,
-  Project,
   RemoteAccess,
   ServerInfo,
   Stage,
@@ -130,7 +128,7 @@ async function linkWhenUp(server: ServerId, org: LinkedOrg) {
 /// drayhq.com and one for those linked to none. A remote one's projects and
 /// sessions join the sidebar while it is connected and stay, dimmed, while it
 /// is not — its agents keep running there either way.
-export default function ServersSettings({ projects }: { projects: Project[] }) {
+export default function ServersSettings() {
   const all = useServers();
   const local = useLocalServer();
   // A relayed machine is its own server's to add and remove.
@@ -328,7 +326,6 @@ export default function ServersSettings({ projects }: { projects: Project[] }) {
             <SettingsCard>{group.items.map(row)}</SettingsCard>
           </SettingsSection>
         ))}
-        <BoatSection projects={projects} />
         <PageNotes />
       </div>
 

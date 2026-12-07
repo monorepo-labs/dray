@@ -39,7 +39,7 @@ const WATCH_EVERY: Duration = Duration::from_secs(60);
 const START: Duration = Duration::from_secs(6 * 60);
 const BASES_FILE: &str = "boat-bases.json";
 const LOGIN_SH: &str = include_str!("login.sh");
-const SETUP_SH: &str = include_str!("setup.sh");
+const RUN_SH: &str = include_str!("run.sh");
 const SEAL_SH: &str = include_str!("seal.sh");
 /// Clones `DRAY_REPO` to `~/dray/<name>`, where `clone_github_repo` attaches it.
 const CLONE_SH: &str = r#"n=${DRAY_REPO#*/}; mkdir -p "$HOME/dray" && cd "$HOME/dray" || exit 1
@@ -65,7 +65,7 @@ async fn key() -> Result<String, String> {
     crate::issues::credential(KEY)
         .await
         .filter(|k| !k.is_empty())
-        .ok_or_else(|| "Connect Boat in Settings › Servers first.".into())
+        .ok_or_else(|| "Connect Boat in Settings › Sandboxes first.".into())
 }
 
 /// Boat saying no: its code, for a caller that acts on one, and its own words.
@@ -212,14 +212,13 @@ async fn create(key: &str, from: &str, name: &str, token: &str) -> Result<(Sandb
     Ok((sandbox, subdomain))
 }
 
-/// Waits for the sandbox to run, then hosts the serve port again: a create's
-/// hosted port answers 502 until it is hosted on the running machine.
-async fn up(key: &str, id: &str) -> Result<(), String> {
+/// Waits for the sandbox to run.
+async fn wait_running(key: &str, id: &str) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + START;
     loop {
         let sandbox = get(key, id).await?;
         if sandbox.running() {
-            break;
+            return Ok(());
         }
         if sandbox.failed() {
             return Err(format!("Boat couldn't start {id}."));
@@ -229,6 +228,12 @@ async fn up(key: &str, id: &str) -> Result<(), String> {
         }
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
+}
+
+/// Waits for the sandbox to run, then hosts the serve port again: a create's
+/// hosted port answers 502 until it is hosted on the running machine.
+async fn up(key: &str, id: &str) -> Result<(), String> {
+    wait_running(key, id).await?;
     let host = json!({ "port": PORT, "public": true, "localhost": true });
     Ok(call(key, Method::POST, &format!("/sandboxes/{id}/host"), Some(host), QUICK).await.map(drop)?)
 }
@@ -239,6 +244,20 @@ async fn delete_sandbox(key: &str, id: &str) -> Result<(), String> {
         // Already gone is what a delete asks for.
         Err(e) if e.code == "not_found" => Ok(()),
         Err(e) => Err(e.into()),
+    }
+}
+
+/// Deletes a sandbox a build leaves behind, trying again a little later
+/// where Boat refuses: one left on the reader's bill is never seen again.
+async fn delete_soon(key: &str, id: &str) {
+    for attempt in 0..4 {
+        match delete_sandbox(key, id).await {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("[byo boat] could not delete {id} (try {}): {e}", attempt + 1);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
     }
 }
 
@@ -272,9 +291,10 @@ async fn exec(key: &str, id: &str, script: &str, env: Value, wait: u64) -> Resul
     })
 }
 
-/// Starts `command` on sandbox `id` and returns at once.
-async fn exec_detached(key: &str, id: &str, command: &str) -> Result<(), String> {
-    let body = json!({ "command": command, "detached": true });
+/// Starts `command` on sandbox `id` and returns at once. `env` rides the
+/// command's environment, which Boat keeps out of its history.
+async fn exec_detached(key: &str, id: &str, command: &str, env: Value) -> Result<(), String> {
+    let body = json!({ "command": command, "detached": true, "env": env });
     Ok(call(key, Method::POST, &format!("/sandboxes/{id}/commands"), Some(body), QUICK).await.map(drop)?)
 }
 
@@ -343,7 +363,294 @@ pub async fn boat_disconnect() -> Result<(), String> {
     crate::issues::set_credential(KEY, None).await
 }
 
+// Sign-ins.
+
+/// The reader's one sandbox for sign-ins: Claude, Codex and GitHub are signed
+/// in on it once and it is kept stopped. Every base starts as a fork of it,
+/// so the logins ride the reader's own Boat, from one of their sandboxes to
+/// the next, and Dray never reads or copies one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Home {
+    #[serde(default)]
+    sandbox: Option<String>,
+    /// When it was last stopped, for [`watch`]'s wake inside Boat's 14 days.
+    #[serde(default)]
+    kept_at: Option<String>,
+    #[serde(default)]
+    signed_in: SignIns,
+}
+
+/// What the home sandbox is signed in to, as each sign-in last finished there.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SignIns {
+    #[serde(default)]
+    pub claude: Option<SignedIn>,
+    #[serde(default)]
+    pub codex: Option<SignedIn>,
+    #[serde(default)]
+    pub github: Option<SignedIn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SignedIn {
+    /// Who, where a login says so without being read: GitHub's user name,
+    /// asked of `gh`. Claude's setup token and Codex's file name nobody
+    /// Dray may look at, so theirs is none.
+    #[serde(default)]
+    pub who: Option<String>,
+    pub at: String,
+}
+
+const HOME_FILE: &str = "boat-home.json";
+static HOME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn home_path() -> Result<std::path::PathBuf, String> {
+    Ok(store::config_dir().await.map_err(|e| format!("{e:#}"))?.join(HOME_FILE))
+}
+
+async fn read_home() -> Home {
+    let Ok(path) = home_path().await else { return Home::default() };
+    store::read_json(&path).await.unwrap_or_default()
+}
+
+async fn edit_home<T>(change: impl FnOnce(&mut Home) -> T) -> Result<T, String> {
+    let _one = HOME.lock().await;
+    let _across = store::lock_across_processes(HOME_FILE).await;
+    let mut home = read_home().await;
+    let out = change(&mut home);
+    let body = serde_json::to_string_pretty(&home).map_err(|e| e.to_string())?;
+    store::write_atomic(&home_path().await?, body).await.map_err(|e| format!("{e:#}"))?;
+    Ok(out)
+}
+
+/// What the home sandbox is signed in to. Read off what Dray kept, so the
+/// page never wakes a sandbox to draw itself.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_ins() -> SignIns {
+    read_home().await.signed_in
+}
+
+/// The home sandbox, running: woken where it sleeps, made from Dray's image
+/// where there is none or Boat has dropped it.
+async fn home_up(key: &str) -> Result<String, String> {
+    if let Some(id) = read_home().await.sandbox {
+        match call(key, Method::GET, &format!("/sandboxes/{id}"), None, QUICK).await {
+            Ok(answer) => {
+                if !sandbox_of(&answer)?.running() {
+                    resume_sandbox(key, &id).await?;
+                }
+                wait_running(key, &id).await?;
+                return Ok(id);
+            }
+            Err(e) if e.code != "not_found" => return Err(e.into()),
+            // Gone, and its sign-ins with it.
+            Err(_) => {}
+        }
+    }
+    let (sandbox, _) = create(key, &image(), "Dray sign-ins", &mint_token()).await?;
+    edit_home(|h| *h = Home { sandbox: Some(sandbox.id.clone()), ..Default::default() }).await?;
+    wait_running(key, &sandbox.id).await?;
+    Ok(sandbox.id)
+}
+
+/// A sign-in under way: the page to open, and the code to type there where
+/// the login shows one.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BaseSignIn {
+    pub url: String,
+    pub code: Option<String>,
+}
+
+fn valid_agent(agent: &str) -> bool {
+    matches!(agent, "claude" | "codex" | "gh")
+}
+
+/// Starts `agent`'s own login on the home sandbox and answers its link and
+/// code. The login is finished in the reader's browser, and for Claude with
+/// the code the page shows, sent with [`boat_sign_in_code`]. Signing in
+/// again is how an account is switched: the new login replaces the old.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in(agent: String) -> Result<BaseSignIn, String> {
+    if !valid_agent(&agent) {
+        return Err("Dray signs in Claude, Codex and GitHub.".into());
+    }
+    let key = key().await?;
+    let id = home_up(&key).await?;
+    put_file(&key, &id, ".cache/dray-login/login.sh", LOGIN_SH).await?;
+    exec_detached(&key, &id, &format!("bash -l $HOME/.cache/dray-login/login.sh {agent}"), json!({})).await?;
+    // Only the two files the script writes for this are read.
+    let script = r#"
+d="$HOME/.cache/dray-login/$DRAY_AGENT"
+for _ in $(seq 45); do [ -s "$d/url" ] || [ -s "$d/status" ] && break; sleep 1; done
+[ -s "$d/url" ] && printf 'url=%s\n' "$(cat "$d/url")"
+[ -s "$d/code" ] && printf 'code=%s\n' "$(cat "$d/code")"
+true
+"#;
+    let ran = exec(&key, &id, script, json!({ "DRAY_AGENT": agent }), 90).await?;
+    let field = |name: &str| ran.stdout.lines().find_map(|l| l.strip_prefix(&format!("{name}=")).map(str::to_string));
+    let url = field("url").filter(|u| u.starts_with("https://")).ok_or("The sign-in didn't show a link.")?;
+    Ok(BaseSignIn { url, code: field("code") })
+}
+
+async fn home_sandbox() -> Result<String, String> {
+    read_home().await.sandbox.ok_or_else(|| "Start the sign-in again.".into())
+}
+
+/// Hands Claude's sign-in the code its page showed.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in_code(code: String) -> Result<(), String> {
+    let code = code.trim().to_string();
+    if code.is_empty() || code.contains('\n') {
+        return Err("Paste the code the page showed.".into());
+    }
+    let (key, id) = (key().await?, home_sandbox().await?);
+    let script = "p=\"$HOME/.cache/dray-login/claude/in\"; [ -p \"$p\" ] || exit 3; printf '%s\\n' \"$DRAY_CODE\" > \"$p\"";
+    match exec(&key, &id, script, json!({ "DRAY_CODE": code }), 30).await?.exit {
+        0 => Ok(()),
+        _ => Err("That sign-in has ended. Start it again.".into()),
+    }
+}
+
+/// Where `agent`'s sign-in stands: `waiting`, `done` or `failed`. A finished
+/// one is noted, and the home sandbox stopped once no sign-in is left running.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in_state(agent: String) -> Result<String, String> {
+    if !valid_agent(&agent) {
+        return Err("Dray signs in Claude, Codex and GitHub.".into());
+    }
+    let (key, id) = (key().await?, home_sandbox().await?);
+    let script = "cat \"$HOME/.cache/dray-login/$DRAY_AGENT/status\" 2>/dev/null || echo waiting";
+    let state = match exec(&key, &id, script, json!({ "DRAY_AGENT": agent }), 30).await?.stdout.trim() {
+        "done" => "done",
+        "failed" => "failed",
+        _ => return Ok("waiting".into()),
+    };
+    if state == "done" {
+        let who = match agent.as_str() {
+            "gh" => exec(&key, &id, "gh api user --jq .login 2>/dev/null", json!({}), 30)
+                .await
+                .ok()
+                .map(|r| r.stdout.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            _ => None,
+        };
+        let signed = Some(SignedIn { who, at: now_rfc3339() });
+        edit_home(|h| match agent.as_str() {
+            "claude" => h.signed_in.claude = signed,
+            "codex" => h.signed_in.codex = signed,
+            _ => h.signed_in.github = signed,
+        })
+        .await?;
+    }
+    rest_home(&key, &id).await;
+    Ok(state.into())
+}
+
+/// Stops the home sandbox once no sign-in runs on it. Best effort: Boat's
+/// own auto-stop catches one left running.
+async fn rest_home(key: &str, id: &str) {
+    let busy = exec(key, id, "pgrep -f dray-login/login.sh >/dev/null && echo busy || true", json!({}), 30).await;
+    if busy.is_ok_and(|r| r.stdout.trim() == "busy") {
+        return;
+    }
+    if stop_sandbox(key, id).await.is_ok() {
+        let _ = edit_home(|h| h.kept_at = Some(now_rfc3339())).await;
+    }
+}
+
+/// Ends a sign-in the reader closed before it finished.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in_cancel() -> Result<(), String> {
+    let (key, id) = (key().await?, home_sandbox().await?);
+    let _ = exec(&key, &id, "pkill -f dray-login/login.sh; pkill -f 'setup-token|device-auth|gh auth login'; true", json!({}), 30).await;
+    rest_home(&key, &id).await;
+    Ok(())
+}
+
 // Bases.
+
+/// One app of a project, as the setup page lists it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BaseApp {
+    pub name: String,
+    pub path: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub build: String,
+    #[serde(default)]
+    pub test: String,
+}
+
+/// A project's base setup as saved: the fields of Cloud's, env by name alone.
+/// The values live in this server's credentials, never beside the setup.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BaseSetup {
+    pub branch: String,
+    pub runtime: String,
+    pub install: String,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub apps: Vec<BaseApp>,
+    #[serde(default)]
+    pub env: Vec<String>,
+}
+
+/// One env var as the setup page saves it: `value` none keeps what is saved.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct EnvSave {
+    pub name: String,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SetupSave {
+    pub branch: String,
+    pub runtime: String,
+    pub install: String,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub apps: Vec<BaseApp>,
+    #[serde(default)]
+    pub env: Vec<EnvSave>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub enum StepState {
+    Waiting,
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BuildStep {
+    pub name: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+    pub state: StepState,
+}
 
 /// A project's base as Settings shows it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -353,10 +660,15 @@ pub struct BoatBase {
     /// `owner/name` on GitHub.
     pub repo: String,
     pub status: BaseStatus,
-    /// The sandbox being set up, while open or saving.
+    #[serde(default)]
+    pub setup: Option<BaseSetup>,
+    /// The build's steps, the latest build's once it has ended.
+    #[serde(default)]
+    pub steps: Vec<BuildStep>,
+    /// The sandbox a build runs on, while it does.
     #[serde(default)]
     pub sandbox: Option<String>,
-    /// The snapshot task machines start from, once one is saved.
+    /// The saved snapshot task machines start from, where the plan keeps them.
     #[serde(default)]
     pub snapshot: Option<String>,
     /// The stopped sandbox each task is forked from, where the reader's plan
@@ -367,19 +679,28 @@ pub struct BoatBase {
     /// sandbox's disk after 14 days, so [`watch`] wakes it well before.
     #[serde(default)]
     pub kept_at: Option<String>,
+    /// When the base task machines start from was saved.
+    #[serde(default)]
+    pub built_at: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+impl BoatBase {
+    /// Whether there is a base for tasks to start from, whatever a later build did.
+    fn ready(&self) -> bool {
+        self.snapshot.is_some() || self.kept.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub enum BaseStatus {
-    /// Its sandbox runs, for the reader to sign in and set up.
-    Open,
-    /// Its disk is being saved.
-    Saving,
-    /// Saved: new tasks start from it.
+    /// A setup is saved and no base built from it yet.
+    Setup,
+    Building,
+    /// Built: new tasks start from it.
     Ready,
     Failed,
 }
@@ -407,6 +728,34 @@ async fn edit_bases<T>(change: impl FnOnce(&mut Vec<BoatBase>) -> T) -> Result<T
     Ok(out)
 }
 
+/// Edits `repo`'s base in place, making one where there is none.
+async fn edit_base(repo: &str, change: impl FnOnce(&mut BoatBase)) -> Result<BoatBase, String> {
+    edit_bases(|bases| {
+        let at = match bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)) {
+            Some(at) => at,
+            None => {
+                bases.push(BoatBase {
+                    repo: repo.to_string(),
+                    status: BaseStatus::Setup,
+                    setup: None,
+                    steps: Vec::new(),
+                    sandbox: None,
+                    snapshot: None,
+                    kept: None,
+                    kept_at: None,
+                    built_at: None,
+                    error: None,
+                });
+                bases.sort_by(|a, b| a.repo.cmp(&b.repo));
+                bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)).unwrap_or_default()
+            }
+        };
+        change(&mut bases[at]);
+        bases[at].clone()
+    })
+    .await
+}
+
 fn valid_repo(repo: &str) -> bool {
     let mut parts = repo.split('/');
     let ok = |p: Option<&str>| {
@@ -426,215 +775,327 @@ fn base_of<'a>(bases: &'a [BoatBase], repo: &str) -> Option<&'a BoatBase> {
     bases.iter().find(|b| b.repo.eq_ignore_ascii_case(repo))
 }
 
-async fn set_base(base: BoatBase) -> Result<BoatBase, String> {
-    edit_bases(|bases| {
-        bases.retain(|b| !b.repo.eq_ignore_ascii_case(&base.repo));
-        bases.push(base.clone());
-        bases.sort_by(|a, b| a.repo.cmp(&b.repo));
-    })
-    .await?;
-    Ok(base)
+/// Builds running in this server, by repo, so one can be cancelled and a
+/// build this server no longer runs, cut off by a restart, read as failed.
+static BUILDS: std::sync::Mutex<Vec<(String, tokio::task::AbortHandle)>> = std::sync::Mutex::new(Vec::new());
+
+fn builds() -> std::sync::MutexGuard<'static, Vec<(String, tokio::task::AbortHandle)>> {
+    BUILDS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Every base, with a save that finished since moved on to ready.
+fn building_here(repo: &str) -> bool {
+    builds().iter().any(|(r, h)| r.eq_ignore_ascii_case(repo) && !h.is_finished())
+}
+
+/// Every base. A build this server no longer runs reads as failed.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_bases() -> Result<Vec<BoatBase>, String> {
-    let bases = read_bases().await;
-    let saving: Vec<BoatBase> = bases.iter().filter(|b| b.status == BaseStatus::Saving).cloned().collect();
-    if saving.is_empty() {
-        return Ok(bases);
-    }
-    let key = key().await?;
-    for base in saving {
-        let Some(name) = base.snapshot.clone() else { continue };
-        let Ok(answer) = call(&key, Method::GET, &format!("/saved-snapshots/{name}"), None, QUICK).await else {
-            continue;
-        };
-        let snapshot = answer.get("snapshot").unwrap_or(&answer);
-        match snapshot.get("status").and_then(Value::as_str) {
-            Some("ready") => {
-                if let Some(id) = &base.sandbox {
-                    let _ = delete_sandbox(&key, id).await;
+    let orphans: Vec<String> = read_bases()
+        .await
+        .into_iter()
+        .filter(|b| b.status == BaseStatus::Building && !building_here(&b.repo))
+        .map(|b| b.repo)
+        .collect();
+    for repo in orphans {
+        edit_base(&repo, |b| {
+            b.status = BaseStatus::Failed;
+            b.error = Some("The build stopped with its server.".into());
+            for step in &mut b.steps {
+                if step.state == StepState::Running {
+                    step.state = StepState::Failed;
                 }
-                set_base(BoatBase { status: BaseStatus::Ready, sandbox: None, error: None, ..base }).await?;
             }
-            Some("failed") => {
-                let why = snapshot.get("error").and_then(Value::as_str).unwrap_or("Boat couldn't save it.").to_string();
-                set_base(BoatBase { status: BaseStatus::Open, error: Some(why), ..base }).await?;
-            }
-            _ => {}
-        }
+        })
+        .await?;
     }
     Ok(read_bases().await)
 }
 
-/// Opens a sandbox for `repo`'s base, from its saved base where there is one
-/// so earlier sign-ins carry over, else from Dray's image.
+fn env_key(repo: &str) -> String {
+    format!("boat:env:{}", repo.to_ascii_lowercase())
+}
+
+async fn read_env(repo: &str) -> std::collections::BTreeMap<String, String> {
+    crate::issues::credential(&env_key(repo)).await.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+/// Saves `repo`'s setup. Env values go to this server's credentials, owner
+/// only; a variable sent with no value keeps the one saved.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn boat_base_open(repo: String) -> Result<BoatBase, String> {
+pub async fn boat_base_save_setup(repo: String, setup: SetupSave) -> Result<BoatBase, String> {
     if !valid_repo(&repo) {
         return Err("That isn't a GitHub repo.".into());
     }
-    let key = key().await?;
-    let before = base_of(&read_bases().await, &repo).cloned();
-    if let Some(open) = before.as_ref().filter(|b| b.sandbox.is_some() && b.status == BaseStatus::Open) {
-        return Ok(open.clone());
+    let saved = read_env(&repo).await;
+    let mut env = std::collections::BTreeMap::new();
+    let mut names = Vec::new();
+    for var in setup.env {
+        let name = var.name.trim().to_string();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || names.contains(&name) {
+            continue;
+        }
+        let value = var.value.or_else(|| saved.get(&name).cloned()).unwrap_or_default();
+        env.insert(name.clone(), value);
+        names.push(name);
     }
-    // A base kept as a stopped sandbox is that sandbox, woken; its sign-ins
-    // and setup are on its disk already.
-    if let Some(kept) = before.as_ref().and_then(|b| b.kept.clone()) {
-        let base = BoatBase { status: BaseStatus::Open, sandbox: Some(kept.clone()), error: None, ..before.clone().unwrap() };
-        let woken = async {
-            resume_sandbox(&key, &kept).await?;
-            up(&key, &kept).await
-        };
-        return match woken.await {
-            Ok(()) => set_base(base).await,
-            Err(e) => {
-                set_base(BoatBase { error: Some(e.clone()), ..before.unwrap() }).await?;
-                Err(e)
-            }
-        };
-    }
-    let from = before.as_ref().and_then(|b| b.snapshot.clone()).unwrap_or_else(image);
-    // The base serves nothing; its server still needs a token it did not mint.
-    let (sandbox, _) = create(&key, &from, &format!("{repo} base"), &mint_token()).await?;
-    let base = BoatBase {
-        repo: repo.clone(),
-        status: BaseStatus::Open,
-        sandbox: Some(sandbox.id.clone()),
-        snapshot: before.and_then(|b| b.snapshot),
-        kept: None,
-        kept_at: None,
-        error: None,
+    let body = serde_json::to_string(&env).map_err(|e| e.to_string())?;
+    crate::issues::set_credential(&env_key(&repo), (!env.is_empty()).then_some(body.as_str())).await?;
+    let next = BaseSetup {
+        branch: setup.branch,
+        runtime: setup.runtime,
+        install: setup.install,
+        workspace: setup.workspace,
+        apps: setup.apps,
+        env: names,
     };
-    set_base(base.clone()).await?;
-    if let Err(e) = up(&key, &sandbox.id).await {
-        let _ = delete_sandbox(&key, &sandbox.id).await;
-        set_base(BoatBase { sandbox: None, status: BaseStatus::Failed, error: Some(e.clone()), ..base }).await?;
-        return Err(e);
-    }
-    Ok(base)
+    edit_base(&repo, |b| b.setup = Some(next)).await
 }
 
-async fn open_sandbox(repo: &str) -> Result<(String, String), String> {
+/// `repo`'s env values, for the setup page's eye. They never leave this
+/// server otherwise but for a build's sandbox.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_base_reveal(repo: String) -> std::collections::BTreeMap<String, String> {
+    read_env(&repo).await
+}
+
+/// The steps a build shows, in order.
+fn plan(repo: &str, install: &str) -> Vec<BuildStep> {
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    let step = |name: String, detail: Option<String>| BuildStep { name, detail, state: StepState::Waiting };
+    vec![
+        step("Sandbox".into(), None),
+        step(format!("Clone {name}"), None),
+        step("Sign-ins".into(), None),
+        step("Install".into(), Some(install.to_string()).filter(|s| !s.is_empty())),
+        step("Save base".into(), None),
+    ]
+}
+
+/// Starts building `repo`'s base from its saved setup and answers at once;
+/// [`boat_bases`] reads it on. `current` builds on the base there is, else
+/// fresh from the reader's sign-ins.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_base_build(repo: String, current: bool) -> Result<BoatBase, String> {
     let key = key().await?;
-    let base = base_of(&read_bases().await, repo).cloned().ok_or("That project has no base.")?;
-    let id = base.sandbox.filter(|_| base.status == BaseStatus::Open).ok_or("Open the base first.")?;
-    Ok((key, id))
-}
-
-/// Who a base is signed in as: each agent's login, and GitHub's.
-#[derive(Debug, Clone, Default, Serialize, TS)]
-#[ts(export, export_to = "events.ts")]
-#[serde(rename_all = "camelCase")]
-pub struct BaseLogins {
-    pub claude: bool,
-    pub codex: bool,
-    pub github: bool,
-    /// The project's clone and install: `running`, `done`, `failed`, or none yet.
-    pub setup: Option<String>,
-}
-
-/// Reads what the base is signed in to, without reading any login.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn boat_base_logins(repo: String) -> Result<BaseLogins, String> {
-    let (key, id) = open_sandbox(&repo).await?;
-    let script = r#"
-[ -s "$HOME/.config/dray/claude.env" ] && echo claude
-codex login status >/dev/null 2>&1 && echo codex
-gh auth status >/dev/null 2>&1 && echo github
-s="$HOME/.cache/dray-base"
-if [ -s "$s/status" ]; then echo "setup=$(cat "$s/status")"; elif [ -e "$s/log" ]; then echo setup=running; fi
-"#;
-    let ran = exec(&key, &id, script, json!({}), 60).await?;
-    let has = |word: &str| ran.stdout.lines().any(|l| l.trim() == word);
-    Ok(BaseLogins {
-        claude: has("claude"),
-        codex: has("codex"),
-        github: has("github"),
-        setup: ran.stdout.lines().find_map(|l| l.trim().strip_prefix("setup=").map(str::to_string)),
+    if building_here(&repo) {
+        return Err("That base is building already.".into());
+    }
+    let base = base_of(&read_bases().await, &repo).cloned().ok_or("Save the setup first.")?;
+    let setup = base.setup.clone().ok_or("Save the setup first.")?;
+    let started = edit_base(&repo, |b| {
+        b.status = BaseStatus::Building;
+        b.steps = plan(&repo, &setup.install);
+        b.sandbox = None;
+        b.error = None;
     })
+    .await?;
+    let task = tokio::spawn({
+        let repo = repo.clone();
+        async move {
+            if let Err(e) = build(&key, &repo, &setup, current && base.ready()).await {
+                let sandbox = read_bases().await.into_iter().find(|b| b.repo.eq_ignore_ascii_case(&repo)).and_then(|b| b.sandbox);
+                if let Some(id) = sandbox {
+                    delete_soon(&key, &id).await;
+                }
+                let _ = edit_base(&repo, |b| {
+                    b.status = BaseStatus::Failed;
+                    b.sandbox = None;
+                    b.error = Some(e);
+                    for step in &mut b.steps {
+                        if step.state == StepState::Running {
+                            step.state = StepState::Failed;
+                        }
+                    }
+                })
+                .await;
+            }
+        }
+    });
+    builds().push((repo, task.abort_handle()));
+    Ok(started)
 }
 
-/// A sign-in under way: the page to open, and the code to type there where
-/// the login shows one.
-#[derive(Debug, Clone, Serialize, TS)]
-#[ts(export, export_to = "events.ts")]
-#[serde(rename_all = "camelCase")]
-pub struct BaseSignIn {
-    pub url: String,
-    pub code: Option<String>,
+/// Moves step `at` of `repo`'s build to `state`, and the one before it done.
+async fn step_to(repo: &str, at: usize, state: StepState, detail: Option<String>) -> Result<(), String> {
+    edit_base(repo, |b| {
+        if let Some(step) = b.steps.get_mut(at) {
+            step.state = state;
+            if detail.is_some() {
+                step.detail = detail;
+            }
+        }
+    })
+    .await
+    .map(drop)
 }
 
-fn valid_agent(agent: &str) -> bool {
-    matches!(agent, "claude" | "codex" | "gh")
+async fn build(key: &str, repo: &str, setup: &BaseSetup, current: bool) -> Result<(), String> {
+    let base = base_of(&read_bases().await, repo).cloned().ok_or("That base is gone.")?;
+    let home = read_home().await.sandbox;
+
+    step_to(repo, 0, StepState::Running, None).await?;
+    // Built on the base there is, the reader's sign-ins, or Dray's bare image.
+    let (id, from) = if current && base.kept.is_some() {
+        (fork_sandbox(key, base.kept.as_deref().unwrap_or_default()).await?, "From base")
+    } else if current && base.snapshot.is_some() {
+        (create(key, base.snapshot.as_deref().unwrap_or_default(), &format!("{repo} base"), &mint_token()).await?.0.id, "From base")
+    } else if let Some(home) = home {
+        (fork_sandbox(key, &home).await?, "From Boat")
+    } else {
+        (create(key, &image(), &format!("{repo} base"), &mint_token()).await?.0.id, "None")
+    };
+    edit_base(repo, |b| b.sandbox = Some(id.clone())).await?;
+    wait_running(key, &id).await?;
+    step_to(repo, 0, StepState::Done, None).await?;
+
+    step_to(repo, 1, StepState::Running, None).await?;
+    // No branch named is the repo's default, which a fresh clone is on.
+    let clone = format!(
+        "{CLONE_SH}\ncd \"$HOME/dray/$n\" && git fetch -q origin && if [ -n \"$DRAY_BRANCH\" ]; then git checkout -q \"$DRAY_BRANCH\" && git pull -q --ff-only origin \"$DRAY_BRANCH\"; else git pull -q --ff-only; fi"
+    );
+    let ran = exec(key, &id, &clone, json!({ "DRAY_REPO": repo, "DRAY_BRANCH": setup.branch.trim() }), 300).await?;
+    if ran.exit != 0 {
+        return Err(format!("Couldn't clone {repo}. Sign in to GitHub for a private repo."));
+    }
+    step_to(repo, 1, StepState::Done, None).await?;
+
+    step_to(repo, 2, StepState::Done, Some(from.to_string())).await?;
+
+    step_to(repo, 3, StepState::Running, None).await?;
+    if !setup.install.trim().is_empty() {
+        run_step(key, &id, repo, "install", &setup.install).await?;
+    }
+    step_to(repo, 3, StepState::Done, None).await?;
+
+    step_to(repo, 4, StepState::Running, None).await?;
+    let sealed = exec(key, &id, SEAL_SH, json!({}), 120).await?;
+    if !sealed.stdout.contains("sealed") {
+        return Err("Couldn't ready the base to save.".into());
+    }
+    let mut snapshot = None;
+    if keeps_saved_snapshots(key).await {
+        let name = snapshot_name(repo);
+        // A name is the account's once, so the last build's goes first.
+        if base.snapshot.is_some() {
+            match call(key, Method::DELETE, &format!("/saved-snapshots/{name}"), None, QUICK).await {
+                Ok(_) => {}
+                Err(e) if e.code == "not_found" => {}
+                Err(e) => return Err(e.into()),
+            }
+            edit_base(repo, |b| b.snapshot = None).await?;
+        }
+        let body = json!({ "sandboxId": id, "name": name });
+        match call(key, Method::POST, "/saved-snapshots", Some(body), Duration::from_secs(120)).await {
+            Ok(_) => {
+                saved_snapshot(key, &name).await?;
+                snapshot = Some(name);
+            }
+            Err(e) if e.code == "plan_required" => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let old_kept = base.kept.clone();
+    match &snapshot {
+        Some(_) => delete_sandbox(key, &id).await?,
+        None => stop_sandbox(key, &id).await?,
+    }
+    if let Some(old) = old_kept.filter(|old| *old != id) {
+        let _ = delete_sandbox(key, &old).await;
+    }
+    let now = now_rfc3339();
+    edit_base(repo, |b| {
+        b.status = BaseStatus::Ready;
+        b.sandbox = None;
+        b.kept = snapshot.is_none().then(|| id.clone());
+        b.kept_at = snapshot.is_none().then(|| now.clone());
+        b.snapshot = snapshot.clone();
+        b.built_at = Some(now.clone());
+        b.error = None;
+        for step in &mut b.steps {
+            step.state = StepState::Done;
+        }
+    })
+    .await
+    .map(drop)
 }
 
-/// Starts `agent`'s own login on the base and answers its link and code. The
-/// login is finished in the reader's browser, and for Claude with the code
-/// the page shows, sent with [`boat_base_sign_in_code`].
+/// Waits for Boat to finish saving snapshot `name`, up to 20 minutes.
+async fn saved_snapshot(key: &str, name: &str) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20 * 60);
+    loop {
+        if let Ok(answer) = call(key, Method::GET, &format!("/saved-snapshots/{name}"), None, QUICK).await {
+            let snapshot = answer.get("snapshot").unwrap_or(&answer);
+            match snapshot.get("status").and_then(Value::as_str) {
+                Some("ready") => return Ok(()),
+                Some("failed") => {
+                    let why = snapshot.get("error").and_then(Value::as_str).unwrap_or("Boat couldn't save it.");
+                    return Err(why.to_string());
+                }
+                _ => {}
+            }
+        }
+        if tokio::time::Instant::now() > deadline {
+            return Err("Boat took too long to save the base.".into());
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// Runs `command` on a build's sandbox in the project's clone, with the
+/// project's env vars, and waits for it, up to 30 minutes. Values ride the
+/// command's environment, which Boat keeps out of its history, and a failure
+/// reports the output's tail with each value masked.
+async fn run_step(key: &str, id: &str, repo: &str, step: &str, command: &str) -> Result<(), String> {
+    let env = read_env(repo).await;
+    put_file(key, id, ".cache/dray-base/run.sh", RUN_SH).await?;
+    let mut vars = serde_json::Map::new();
+    for (name, value) in &env {
+        vars.insert(name.clone(), Value::String(value.clone()));
+    }
+    vars.insert("DRAY_REPO".into(), Value::String(repo.to_string()));
+    vars.insert("DRAY_CMD".into(), Value::String(command.to_string()));
+    exec_detached(key, id, &format!("bash -l $HOME/.cache/dray-base/run.sh {step}"), Value::Object(vars)).await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
+    let read = format!("cat \"$HOME/.cache/dray-base/{step}.status\" 2>/dev/null || echo running");
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        match exec(key, id, &read, json!({}), 30).await?.stdout.trim() {
+            "done" => return Ok(()),
+            "failed" => break,
+            _ if tokio::time::Instant::now() > deadline => return Err(format!("{command} took over 30 minutes.")),
+            _ => {}
+        }
+    }
+    let tail = exec(key, id, &format!("tail -n 5 \"$HOME/.cache/dray-base/{step}.log\""), json!({}), 30).await?.stdout;
+    let mut said = tail.trim().to_string();
+    for value in env.values().filter(|v| v.len() >= 4) {
+        said = said.replace(value, "••••");
+    }
+    Err(if said.is_empty() { format!("{command} failed.") } else { format!("{command} failed: {said}") })
+}
+
+/// Stops a build of `repo` this server runs, and deletes its sandbox.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn boat_base_sign_in(repo: String, agent: String) -> Result<BaseSignIn, String> {
-    if !valid_agent(&agent) {
-        return Err("Dray signs in Claude, Codex and GitHub.".into());
+pub async fn boat_base_cancel(repo: String) -> Result<BoatBase, String> {
+    let key = key().await?;
+    builds().retain(|(r, handle)| {
+        let this = r.eq_ignore_ascii_case(&repo);
+        if this {
+            handle.abort();
+        }
+        !this
+    });
+    let base = base_of(&read_bases().await, &repo).cloned().ok_or("That project has no base.")?;
+    if let Some(id) = &base.sandbox {
+        delete_sandbox(&key, id).await?;
     }
-    let (key, id) = open_sandbox(&repo).await?;
-    put_file(&key, &id, ".cache/dray-login/login.sh", LOGIN_SH).await?;
-    exec_detached(&key, &id, &format!("bash -l $HOME/.cache/dray-login/login.sh {agent}")).await?;
-    // Only the two files the script writes for this are read.
-    let script = r#"
-d="$HOME/.cache/dray-login/$DRAY_AGENT"
-for _ in $(seq 45); do [ -s "$d/url" ] || [ -s "$d/status" ] && break; sleep 1; done
-[ -s "$d/url" ] && printf 'url=%s\n' "$(cat "$d/url")"
-[ -s "$d/code" ] && printf 'code=%s\n' "$(cat "$d/code")"
-true
-"#;
-    let ran = exec(&key, &id, script, json!({ "DRAY_AGENT": agent }), 90).await?;
-    let field = |name: &str| ran.stdout.lines().find_map(|l| l.strip_prefix(&format!("{name}=")).map(str::to_string));
-    let url = field("url").filter(|u| u.starts_with("https://")).ok_or("The sign-in didn't show a link.")?;
-    Ok(BaseSignIn { url, code: field("code") })
-}
-
-/// Hands Claude's sign-in the code its page showed.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn boat_base_sign_in_code(repo: String, code: String) -> Result<(), String> {
-    let code = code.trim().to_string();
-    if code.is_empty() || code.contains('\n') {
-        return Err("Paste the code the page showed.".into());
-    }
-    let (key, id) = open_sandbox(&repo).await?;
-    let script = "p=\"$HOME/.cache/dray-login/claude/in\"; [ -p \"$p\" ] || exit 3; printf '%s\\n' \"$DRAY_CODE\" > \"$p\"";
-    match exec(&key, &id, script, json!({ "DRAY_CODE": code }), 30).await?.exit {
-        0 => Ok(()),
-        _ => Err("That sign-in has ended. Start it again.".into()),
-    }
-}
-
-/// Where `agent`'s sign-in stands: `waiting`, `done` or `failed`.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn boat_base_sign_in_state(repo: String, agent: String) -> Result<String, String> {
-    if !valid_agent(&agent) {
-        return Err("Dray signs in Claude, Codex and GitHub.".into());
-    }
-    let (key, id) = open_sandbox(&repo).await?;
-    let script = "cat \"$HOME/.cache/dray-login/$DRAY_AGENT/status\" 2>/dev/null || echo waiting";
-    let ran = exec(&key, &id, script, json!({ "DRAY_AGENT": agent }), 30).await?;
-    Ok(match ran.stdout.trim() {
-        "done" => "done",
-        "failed" => "failed",
-        _ => "waiting",
-    }
-    .into())
-}
-
-/// Clones the project onto the base and installs what it needs, in the
-/// background. [`boat_base_logins`] reads how it went.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn boat_base_setup(repo: String) -> Result<(), String> {
-    let (key, id) = open_sandbox(&repo).await?;
-    put_file(&key, &id, ".cache/dray-base/setup.sh", SETUP_SH).await?;
-    exec_detached(&key, &id, &format!("bash -l $HOME/.cache/dray-base/setup.sh {repo}")).await
+    edit_base(&repo, |b| {
+        b.status = if b.ready() { BaseStatus::Ready } else { BaseStatus::Setup };
+        b.sandbox = None;
+        b.steps.clear();
+        b.error = None;
+    })
+    .await
 }
 
 /// Whether the reader's plan keeps saved snapshots: a $100 feature since
@@ -658,72 +1119,16 @@ fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-/// Seals the base and saves its disk: as the project's saved snapshot where
-/// the reader's plan keeps them, the save running on at Boat until
-/// [`boat_bases`] sees it ready; else by stopping the base and keeping it,
-/// each task a fork of it.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn boat_base_save(repo: String) -> Result<BoatBase, String> {
-    let (key, id) = open_sandbox(&repo).await?;
-    let sealed = exec(&key, &id, SEAL_SH, json!({}), 120).await?;
-    if !sealed.stdout.contains("sealed") {
-        return Err("Couldn't ready the base to save.".into());
-    }
-    let base = base_of(&read_bases().await, &repo).cloned().ok_or("That project has no base.")?;
-    if keeps_saved_snapshots(&key).await {
-        let name = snapshot_name(&repo);
-        let body = json!({ "sandboxId": id, "name": name });
-        match call(&key, Method::POST, "/saved-snapshots", Some(body), Duration::from_secs(120)).await {
-            Ok(_) => {
-                return set_base(BoatBase { status: BaseStatus::Saving, snapshot: Some(name), error: None, ..base }).await;
-            }
-            Err(e) if e.code == "plan_required" => {}
-            Err(e) => return Err(e.into()),
-        }
-    }
-    stop_sandbox(&key, &id).await?;
-    // A base kept before, opened from its saved snapshot, is replaced.
-    if let Some(old) = base.kept.as_ref().filter(|old| **old != id) {
-        let _ = delete_sandbox(&key, old).await;
-    }
-    set_base(BoatBase {
-        status: BaseStatus::Ready,
-        sandbox: None,
-        kept: Some(id),
-        kept_at: Some(now_rfc3339()),
-        error: None,
-        ..base
-    })
-    .await
-}
-
-/// Closes an open base without saving it. A saved base stays.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn boat_base_close(repo: String) -> Result<Option<BoatBase>, String> {
-    let key = key().await?;
-    let Some(base) = base_of(&read_bases().await, &repo).cloned() else { return Ok(None) };
-    if let Some(id) = &base.sandbox {
-        // A kept base is stopped again, never deleted: it is the base.
-        if base.kept.as_ref() == Some(id) {
-            stop_sandbox(&key, id).await?;
-            let kept_at = Some(now_rfc3339());
-            return set_base(BoatBase { status: BaseStatus::Ready, sandbox: None, kept_at, error: None, ..base }).await.map(Some);
-        }
-        delete_sandbox(&key, id).await?;
-    }
-    if base.snapshot.is_none() && base.kept.is_none() {
-        edit_bases(|bases| bases.retain(|b| !b.repo.eq_ignore_ascii_case(&repo))).await?;
-        return Ok(None);
-    }
-    set_base(BoatBase { status: BaseStatus::Ready, sandbox: None, error: None, ..base }).await.map(Some)
-}
-
-/// Deletes a base: its open sandbox and its saved snapshot.
+/// Deletes a base: a build under way, its kept sandbox, its saved snapshot
+/// and its env values.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_base_delete(repo: String) -> Result<(), String> {
     let key = key().await?;
     let Some(base) = base_of(&read_bases().await, &repo).cloned() else { return Ok(()) };
-    for id in base.sandbox.iter().chain(base.kept.iter()) {
+    if base.status == BaseStatus::Building {
+        boat_base_cancel(repo.clone()).await?;
+    }
+    if let Some(id) = &base.kept {
         delete_sandbox(&key, id).await?;
     }
     if let Some(name) = &base.snapshot {
@@ -733,6 +1138,7 @@ pub async fn boat_base_delete(repo: String) -> Result<(), String> {
             Err(e) => return Err(e.into()),
         }
     }
+    crate::issues::set_credential(&env_key(&repo), None).await?;
     edit_bases(|bases| bases.retain(|b| !b.repo.eq_ignore_ascii_case(&repo))).await
 }
 
@@ -748,7 +1154,7 @@ pub async fn boat_start_machine(repo: String) -> Result<String, String> {
         return Err("That isn't a GitHub repo.".into());
     }
     let key = key().await?;
-    let base = base_of(&read_bases().await, &repo).filter(|b| b.status != BaseStatus::Failed).cloned();
+    let base = base_of(&read_bases().await, &repo).filter(|b| b.ready()).cloned();
     let token = mint_token();
     let kept = base.as_ref().and_then(|b| b.kept.clone()).filter(|_| base.as_ref().is_some_and(|b| b.snapshot.is_none()));
     let (sandbox, subdomain, bare) = match kept {
@@ -802,34 +1208,48 @@ pub async fn boat_start_machine(repo: String) -> Result<String, String> {
     }
 }
 
-/// A task's machine forked from a kept base, at Dray's one size. A base Boat
-/// has dropped for age says so, rather than leaving a failed fork unexplained.
-async fn fork(key: &str, base: &str, repo: &str) -> Result<Sandbox, String> {
+/// A new sandbox forked from `source`, at Dray's one size, keeping the
+/// logins on its disk.
+async fn fork_raw(key: &str, source: &str) -> Result<String, Refusal> {
     let body = json!({
         "labels": { "dray": "byo" },
         "ttlSeconds": AWAKE_TTL,
         "noEnv": true,
-        // The base's logins are the point of forking it.
+        // The source's logins are the point of forking it: without this Boat
+        // strips credential files from a no-env fork.
         "keepFiles": true,
         "type": SIZE,
     });
-    let answer = match call(key, Method::POST, &format!("/sandboxes/{base}/fork"), Some(body), Duration::from_secs(120)).await {
-        Ok(answer) => answer,
-        Err(e) if e.code == "snapshot_data_expired" => {
-            if let Some(base) = base_of(&read_bases().await, repo).cloned() {
-                let why = "Boat dropped this base after 14 days stopped. Open it to set it up again.".to_string();
-                let _ = set_base(BoatBase { status: BaseStatus::Failed, kept: None, kept_at: None, error: Some(why), ..base }).await;
-            }
-            return Err(format!("{repo}'s base on Boat has expired. Set it up again in Settings › Servers."));
-        }
-        Err(e) => return Err(e.into()),
-    };
-    let id = answer
+    let answer = call(key, Method::POST, &format!("/sandboxes/{source}/fork"), Some(body), Duration::from_secs(120)).await?;
+    answer
         .get("id")
         .and_then(Value::as_str)
         .or_else(|| answer.pointer("/sandbox/id").and_then(Value::as_str))
-        .ok_or("Boat answered the fork without its id.")?;
-    Ok(Sandbox { id: id.to_string(), ..Default::default() })
+        .map(str::to_string)
+        .ok_or_else(|| refused("answered the fork without its id."))
+}
+
+async fn fork_sandbox(key: &str, source: &str) -> Result<String, String> {
+    fork_raw(key, source).await.map_err(String::from)
+}
+
+/// A task's machine forked from a kept base. A base Boat has dropped for age
+/// says so, rather than leaving a failed fork unexplained.
+async fn fork(key: &str, base: &str, repo: &str) -> Result<Sandbox, String> {
+    match fork_raw(key, base).await {
+        Ok(id) => Ok(Sandbox { id, ..Default::default() }),
+        Err(e) if e.code == "snapshot_data_expired" => {
+            let _ = edit_base(repo, |b| {
+                b.status = BaseStatus::Failed;
+                b.kept = None;
+                b.kept_at = None;
+                b.error = Some("Boat dropped this base after 14 days stopped. Build it again.".into());
+            })
+            .await;
+            Err(format!("{repo}'s base on Boat has expired. Build it again in Settings › Sandboxes."))
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// How long a kept base may sit stopped before [`watch`] wakes it: well
@@ -843,34 +1263,41 @@ fn refresh_due(kept_at: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> boo
         .is_none_or(|at| now - at.with_timezone(&chrono::Utc) >= KEPT_REFRESH)
 }
 
-/// Wakes each kept base due a refresh and stops it again, which leaves a new
-/// snapshot as its newest and so restarts Boat's 14 days. An open base is
-/// left alone: Close or Save stops it.
+/// Wakes a stopped sandbox and stops it again, which leaves a new snapshot as
+/// its newest and so restarts Boat's 14 days.
+async fn wake_and_rest(key: &str, id: &str) -> Result<(), String> {
+    if !get(key, id).await?.running() {
+        resume_sandbox(key, id).await?;
+    }
+    wait_running(key, id).await?;
+    stop_sandbox(key, id).await
+}
+
+/// Wakes each kept base, and the home sandbox, due a refresh. A base being
+/// built on is left alone.
 async fn refresh_bases(key: &str) {
     let now = chrono::Utc::now();
     let due: Vec<BoatBase> = read_bases()
         .await
         .into_iter()
-        .filter(|b| b.status == BaseStatus::Ready && b.kept.is_some() && refresh_due(b.kept_at.as_deref(), now))
+        .filter(|b| b.status != BaseStatus::Building && b.kept.is_some() && refresh_due(b.kept_at.as_deref(), now))
         .collect();
     for base in due {
         let Some(id) = base.kept.clone() else { continue };
-        let woken = async {
-            resume_sandbox(key, &id).await?;
-            let deadline = tokio::time::Instant::now() + START;
-            while !get(key, &id).await?.running() {
-                if tokio::time::Instant::now() > deadline {
-                    return Err(format!("{id} didn't start in time."));
-                }
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-            stop_sandbox(key, &id).await
-        };
-        match woken.await {
+        match wake_and_rest(key, &id).await {
             Ok(()) => {
-                let _ = set_base(BoatBase { kept_at: Some(now_rfc3339()), ..base }).await;
+                let _ = edit_base(&base.repo, |b| b.kept_at = Some(now_rfc3339())).await;
             }
             Err(e) => eprintln!("[byo boat] could not wake {}'s base: {e}", base.repo),
+        }
+    }
+    let home = read_home().await;
+    if let Some(id) = home.sandbox.filter(|_| refresh_due(home.kept_at.as_deref(), now)) {
+        match wake_and_rest(key, &id).await {
+            Ok(()) => {
+                let _ = edit_home(|h| h.kept_at = Some(now_rfc3339())).await;
+            }
+            Err(e) => eprintln!("[byo boat] could not wake the sign-ins sandbox: {e}"),
         }
     }
 }
