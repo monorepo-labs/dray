@@ -347,7 +347,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.equal(fake.held(p).diskGiB, 20, "one made at 10 GB grows straight to 20");
   });
 
-  test("Cloud for bots needs a plan, and a plan that ends takes the machine with it", async () => {
+  test("Cloud for bots needs a plan, and a plan that ended a week ago takes the machine with it", async () => {
     await setPlan({ plan: "free", credit: 5000, kind: "topup" });
     await assert.rejects(plane.startMachine(cloud, USER, "http://site", { kind: "bot" }), (e) => e.status === 402 && e.code === "no_plan");
     await setPlan({ plan: "bots", included: 1000 });
@@ -356,12 +356,30 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     fake.set(p, "running");
     await cloudMod.sweep(cloud);
     assert.equal((await row(machine.id)).state, "awake", "a live plan keeps it");
+
+    // No plan, and none ever paid for: a machine from before bots needed a
+    // plan, on credit, is never deleted for it.
     await db.query(`update cloud_plan set plan = 'free', "priceCents" = 0, "includedCents" = 0 where "organizationId" = $1`, [ORG]);
+    await cloudMod.sweep(cloud);
+    assert.notEqual((await row(machine.id)).state, "deleted", "never paid, never deleted");
+
+    // A paid plan that ended two days ago: inside the week's grace.
+    await db.query(`delete from cloud_period where "organizationId" = $1`, [ORG]);
+    await db.query(
+      `insert into cloud_period (id, "organizationId", "periodStart", "periodEnd", plan, "includedCents", "usedCents", "closedAt")
+       values ($1, $2, now() - interval '32 days', now() - interval '2 days', 'bots', 1000, 0, now() - interval '2 days')`,
+      [`${ORG}-period`, ORG],
+    );
+    await cloudMod.sweep(cloud);
+    assert.notEqual((await row(machine.id)).state, "deleted", "a failed renewal gets a week");
+
+    await db.query(`update cloud_period set "periodEnd" = now() - interval '8 days' where "organizationId" = $1`, [ORG]);
     await cloudMod.sweep(cloud);
     const r = await row(machine.id);
     assert.deepEqual([r.state, r.providerId], ["deleted", null]);
     assert.equal(fake.held(p), undefined, "the provider machine is gone");
     assert.equal((await runs(machine.id)).filter((x) => x.endedAt === null).length, 0);
+    await db.query(`delete from cloud_period where "organizationId" = $1`, [ORG]);
   });
 
   test("a machine the provider stopped on its own ends its run; one gone ends its task", async () => {

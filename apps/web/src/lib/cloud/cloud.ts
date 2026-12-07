@@ -266,7 +266,25 @@ export async function botGithubToken(cloud: Cloud, row: Row, body: Record<string
   return Response.json(await mint(grant, async () => row.state === "awake"));
 }
 
-/// Deletes a bot machine whose plan has ended. Claimed first, so a wake
+/// Days a bot machine outlives the paid plan it ran on: a failed renewal
+/// ends a subscription at once, and the user gets a week to pay again.
+const BOT_GRACE_DAYS = 7;
+
+/// Whether an org's bot machine is to go: it had a paid plan, and that plan
+/// ended more than [`BOT_GRACE_DAYS`] ago. An org that never paid keeps its
+/// machine, which ran on credit before Cloud for bots needed a plan: it only
+/// pauses when the credit runs out.
+async function botPlanLapsed(orgId: string): Promise<boolean> {
+  if (paidPlan(await planOf(pool, orgId))) return false;
+  const { rows } = await pool.query<{ ended: Date | null }>(
+    `select max("periodEnd") as ended from cloud_period where "organizationId" = $1 and plan <> 'free'`,
+    [orgId],
+  );
+  const ended = rows[0]?.ended;
+  return !!ended && Date.now() - ended.getTime() > BOT_GRACE_DAYS * 86_400_000;
+}
+
+/// Deletes a bot machine whose plan has lapsed. Claimed first, so a wake
 /// landing meanwhile finds it deleted rather than resuming a machine about
 /// to go; put back if the provider refuses, for the next sweep.
 async function dropBotMachine(cloud: Cloud, row: Row, m: Machine | undefined) {
@@ -297,8 +315,8 @@ const WAKING = 120;
 /// ends its run at its last heartbeat; one gone ends its task. A task's
 /// machine paused past `deleteAfter` is snapshotted, and deleted once the
 /// snapshot is ready. A bot's is never snapshotted or deleted for idleness,
-/// only once its org's plan has ended: a canceled plan ends at the close of
-/// the paid period, and with it the machine and its disk.
+/// only a week after the paid plan it ran on ended ([`botPlanLapsed`]): a
+/// canceled plan ends at the close of the paid period.
 export async function sweep(cloud: Cloud, userId?: string) {
   const { rows } = await pool.query<Row & { lastSeenAt: Date | null; wokeAt: Date | null }>(
     `select ${ROW.split(", ").map((c) => `c.${c}`).join(", ")}, r."lastSeenAt", r."startedAt" as "wokeAt"
@@ -309,12 +327,12 @@ export async function sweep(cloud: Cloud, userId?: string) {
   if (!rows.length) return;
   const listed = new Map((await cloud.provider.list()).map((m) => [m.id, m]));
   const now = Date.now();
-  const paid = new Map<string, boolean>();
+  const lapsed = new Map<string, boolean>();
   for (const row of rows) {
     const m = listed.get(row.providerId!);
     if (row.kind === "bot") {
-      if (!paid.has(row.organizationId)) paid.set(row.organizationId, paidPlan(await planOf(pool, row.organizationId)));
-      if (!paid.get(row.organizationId)) {
+      if (!lapsed.has(row.organizationId)) lapsed.set(row.organizationId, await botPlanLapsed(row.organizationId));
+      if (lapsed.get(row.organizationId)) {
         await dropBotMachine(cloud, row, m);
         continue;
       }
