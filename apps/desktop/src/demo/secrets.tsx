@@ -176,6 +176,10 @@ function Demo() {
             <VaultUnlockCard sessionId={TASK} names={["GITHUB_TOKEN"]} autoFocus={false} />
           </Section>
 
+          <Section title="Use from another machine" note="CLOUDFLARE_API_TOKEN is saved on remotebox, not here: one tap sends it here sealed, kept in memory alone.">
+            <SecretRequest sessionId={TASK} {...base} name="CLOUDFLARE_API_TOKEN" reason="Deploy the worker" autoFocus={false} />
+          </Section>
+
           <Section title="First ask" note="Nothing saved on the machine. Asked in its own chat, so no name row: × sits beside the title.">
             <SecretRequest sessionId={TASK} {...base} name="GITHUB_TOKEN" reason="Sign gh in" autoFocus={false} />
           </Section>

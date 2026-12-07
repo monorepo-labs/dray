@@ -319,6 +319,109 @@ fn open_with(key: &Key, aad: &[u8], sealed: &[u8]) -> Result<Vec<u8>, ()> {
     Ok(plain.to_vec())
 }
 
+/// A saved secret crossing from the machine that keeps it to the one whose
+/// card asked: sealed to a key only the asking machine holds, so the app
+/// carrying it between them never sees the value. X25519, HKDF-SHA256 and
+/// ChaCha20-Poly1305, with the name and the asker's key bound in.
+pub mod transfer {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use anyhow::{Context, Result};
+    use ring::agreement::{agree_ephemeral, EphemeralPrivateKey, UnparsedPublicKey, X25519};
+    use ring::hkdf::{Salt, HKDF_SHA256};
+    use ring::rand::SystemRandom;
+    use serde::{Deserialize, Serialize};
+
+    /// The asker's half for each open card it minted one for. Memory alone:
+    /// a restart makes a fresh one on the next tap.
+    static KEYS: Mutex<Option<HashMap<String, (EphemeralPrivateKey, Vec<u8>, Instant)>>> = Mutex::new(None);
+
+    /// How long a minted key waits for its value.
+    const WAIT: Duration = Duration::from_secs(10 * 60);
+
+    /// What the keeping machine sends: its one-use public key and the value sealed.
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Sealed {
+        pub ephemeral: String,
+        pub sealed: String,
+    }
+
+    fn b64() -> base64::engine::GeneralPurpose {
+        base64::engine::general_purpose::STANDARD
+    }
+
+    /// The asking machine: a fresh key for `request_id`'s card, its public
+    /// half as base64 for the app to hand the keeping machine.
+    pub fn mint(request_id: &str) -> Result<String> {
+        let private = EphemeralPrivateKey::generate(&X25519, &SystemRandom::new()).map_err(|_| anyhow::anyhow!("no random source"))?;
+        let public = private.compute_public_key().map_err(|_| anyhow::anyhow!("no public key"))?.as_ref().to_vec();
+        let text = base64::Engine::encode(&b64(), &public);
+        let mut keys = KEYS.lock().unwrap();
+        let keys = keys.get_or_insert_with(HashMap::new);
+        keys.retain(|_, (_, _, at)| at.elapsed() < WAIT);
+        keys.insert(request_id.to_string(), (private, public, Instant::now()));
+        Ok(text)
+    }
+
+    fn key_from(shared: &[u8], name: &str, asker: &[u8]) -> Result<[u8; 32], ring::error::Unspecified> {
+        let mut info = b"dray-secret-transfer:".to_vec();
+        info.extend(name.as_bytes());
+        let info = [info.as_slice(), asker];
+        let mut key = [0u8; 32];
+        Salt::new(HKDF_SHA256, b"dray-vault-v1").extract(shared).expand(&info, HKDF_SHA256)?.fill(&mut key)?;
+        Ok(key)
+    }
+
+    /// The keeping machine: `value` sealed to the asker's `public_key`.
+    pub fn seal(public_key: &str, name: &str, value: &[u8]) -> Result<Sealed> {
+        let asker = base64::Engine::decode(&b64(), public_key).context("not a key")?;
+        let mine = EphemeralPrivateKey::generate(&X25519, &SystemRandom::new()).map_err(|_| anyhow::anyhow!("no random source"))?;
+        let ephemeral = mine.compute_public_key().map_err(|_| anyhow::anyhow!("no public key"))?.as_ref().to_vec();
+        let key = agree_ephemeral(mine, &UnparsedPublicKey::new(&X25519, &asker), |shared| key_from(shared, name, &asker))
+            .map_err(|_| anyhow::anyhow!("not a key"))?
+            .map_err(|_| anyhow::anyhow!("could not derive a key"))?;
+        let sealed = super::seal_with(&key, name.as_bytes(), value)?;
+        Ok(Sealed { ephemeral: base64::Engine::encode(&b64(), ephemeral), sealed: base64::Engine::encode(&b64(), sealed) })
+    }
+
+    /// The asking machine: what `seal` sealed for `request_id`'s card. The
+    /// key is used once and dropped, whether or not the value opens.
+    pub fn open(request_id: &str, name: &str, sealed: &Sealed) -> Result<Vec<u8>> {
+        let (private, asker, _) = KEYS
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|keys| keys.remove(request_id))
+            .context("this card's key is gone, as after a restart: use it again")?;
+        let theirs = base64::Engine::decode(&b64(), &sealed.ephemeral).context("not a key")?;
+        let body = base64::Engine::decode(&b64(), &sealed.sealed).context("not a sealed value")?;
+        let key = agree_ephemeral(private, &UnparsedPublicKey::new(&X25519, &theirs), |shared| key_from(shared, name, &asker))
+            .map_err(|_| anyhow::anyhow!("not a key"))?
+            .map_err(|_| anyhow::anyhow!("could not derive a key"))?;
+        super::open_with(&key, name.as_bytes(), &body).map_err(|_| anyhow::anyhow!("{name} did not open: sealed for another card or name"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn only_the_card_that_minted_the_key_opens_the_value() {
+            let public = mint("r1").unwrap();
+            let sealed = seal(&public, "GH_TOKEN", b"ghp_value").unwrap();
+            assert!(!sealed.sealed.contains("ghp_value"));
+            assert!(open("r1", "NPM_TOKEN", &sealed).is_err(), "another name");
+            let again = mint("r1").unwrap();
+            let sealed = seal(&again, "GH_TOKEN", b"ghp_value").unwrap();
+            assert_eq!(open("r1", "GH_TOKEN", &sealed).unwrap(), b"ghp_value");
+            assert!(open("r1", "GH_TOKEN", &sealed).is_err(), "a key opens once");
+        }
+    }
+}
+
 /// The OS keystores, one item each holding the key as base64, named for the
 /// home so a second home on the machine keeps its own.
 mod keystore {

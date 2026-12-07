@@ -443,7 +443,12 @@ task?: SecretTask,
 /**
  * The saved secret handed over, where it is saved under another name.
  */
-from?: string, } | { "type": "vault_unlock_requested", requestId: string, names?: Array<string>, } | { "type": "learned", commit: string, files: Array<LearnedFile>, } | { "type": "learned_undone", commit: string, path: string, } | { "type": "reaction", 
+from?: string,
+/**
+ * The machine it came from, as the reader's app names it, where it
+ * was saved on another than this one: kept here in memory alone.
+ */
+machine?: string, } | { "type": "vault_unlock_requested", requestId: string, names?: Array<string>, } | { "type": "learned", commit: string, files: Array<LearnedFile>, } | { "type": "learned_undone", commit: string, path: string, } | { "type": "reaction", 
 /**
  * The event reacted to, always in this same session: a `user_message`,
  * or with `by_user` an `assistant_text`.

@@ -49,12 +49,15 @@ export function SecretAnswer({
   task,
   kept,
   auto,
+  machine,
 }: {
   name: string;
   outcome: string;
   task?: SecretTask;
   kept?: boolean;
   auto?: boolean;
+  /// Saved on another machine and kept here in memory alone.
+  machine?: string;
 }) {
   const parties = useSecretParties();
   const id = <span className="font-mono">{name}</span>;
@@ -66,6 +69,8 @@ export function SecretAnswer({
       chip ? <>Declined {id} for</> : <>Declined {id}</>
     ) : chip ? (
       <>Sent {id} to</>
+    ) : outcome === "used" && machine ? (
+      <>Used {id} from {machine}</>
     ) : outcome === "used" ? (
       <>Used saved {id}{auto ? " without asking" : ""}</>
     ) : (
@@ -242,7 +247,7 @@ export default function EventRow({
 
     case "secret_answered":
       return drawsSecretAnswer(payload.outcome) ? (
-        <SecretAnswer name={payload.name} outcome={payload.outcome} task={payload.task} kept={payload.kept} auto={payload.auto} />
+        <SecretAnswer name={payload.name} outcome={payload.outcome} task={payload.task} kept={payload.kept} auto={payload.auto} machine={payload.machine} />
       ) : null;
 
     case "rate_limited": {

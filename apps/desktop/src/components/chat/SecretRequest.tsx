@@ -20,12 +20,13 @@ import { seededAvatar } from "@/lib/botAvatar";
 import { isModClick } from "@/lib/platform";
 import { serverName } from "@/lib/servers";
 import { passphraseProblem, useVault } from "@/lib/serverVault";
+import { machineLabel, useSavedElsewhere } from "@/lib/serverSecrets";
 import { invoke, LOCAL, serverOfSession } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { SecretRequestedPayload } from "@/lib/transcript";
 import type { SecretTask } from "@/types/events";
 
-type Answer = "paste" | "saved" | "decline";
+type Answer = "paste" | "saved" | "elsewhere" | "decline";
 
 /// An agent asking for a token or password with `dray secret request`. The
 /// value goes from this field to the server answering, which writes it to an
@@ -78,23 +79,41 @@ export default function SecretRequest({
   const autoId = useId();
   // Enter and a click can both submit before a render.
   const inFlight = useRef(false);
+  // Not saved here but saved on another machine the app reaches: offered first,
+  // sealed there to this machine. A relayed task's card keeps its bot's vault.
+  const elsewhere = useSavedElsewhere(name, serverOfSession(sessionId));
+  const [chosePaste, setChosePaste] = useState(false);
+  const offersElsewhere = !closest && !task && elsewhere !== null;
+  const fromElsewhere = offersElsewhere && !chosePaste;
   const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
   // A first save on a server vault with no passphrase sets one in the same answer.
-  const needsPassphrase = useVault(serverOfSession(sessionId))?.state === "no_passphrase" && (!pasting || keep || auto);
+  const needsPassphrase =
+    useVault(serverOfSession(sessionId))?.state === "no_passphrase" && !fromElsewhere && (!pasting || keep || auto);
   const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
 
   useEffect(() => {
-    if (autoFocus && pasting) inputRef.current?.focus({ preventScroll: true });
-  }, [autoFocus, pasting]);
+    if (autoFocus && pasting && !fromElsewhere) inputRef.current?.focus({ preventScroll: true });
+  }, [autoFocus, pasting, fromElsewhere]);
 
   const send = async (answer: Answer) => {
     const value = answer === "paste" ? inputRef.current?.value.trim() ?? "" : null;
     if (inFlight.current || (answer === "paste" && !value)) return;
-    if (answer !== "decline" && !passReady) return;
+    if (answer !== "decline" && answer !== "elsewhere" && !passReady) return;
     inFlight.current = true;
     setSending(answer);
     setError(null);
     try {
+      if (answer === "elsewhere" && elsewhere) {
+        // The value never reaches this app: the machine keeping it seals it
+        // to a key only the asking machine holds.
+        const publicKey = await invoke<string>("secret_delivery_key", { sessionId, requestId });
+        const sealed = await invoke("seal_secret_for", { name, publicKey }, elsewhere);
+        await invoke("answer_secret_requests", {
+          sessionId,
+          answers: [{ requestId, sealed, machine: machineLabel(elsewhere) }],
+        });
+        return;
+      }
       await invoke("answer_secret_request", {
         sessionId,
         requestId,
@@ -116,7 +135,7 @@ export default function SecretRequest({
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void send(pasting ? "paste" : "saved");
+    void send(fromElsewhere ? "elsewhere" : pasting ? "paste" : "saved");
   };
 
   const busy = sending !== null;
@@ -193,17 +212,29 @@ export default function SecretRequest({
         </div>
 
         <div className="flex flex-col gap-3">
-          {pasting ? (
+          {fromElsewhere && elsewhere ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Button type="submit" autoFocus={autoFocus} disabled={busy} size="sm" className="h-8 min-w-0">
+                <KeyIcon className="size-4" />
+                <span className="truncate">
+                  {sending === "elsewhere" ? "Sending…" : `Use from ${machineLabel(elsewhere)}`}
+                </span>
+              </Button>
+              <Button type="button" variant="ghost" size="sm" className="h-8 shrink-0 text-muted-foreground" disabled={busy} onClick={() => setChosePaste(true)}>
+                Paste a new one
+              </Button>
+            </div>
+          ) : pasting ? (
             <div className="flex min-w-0 items-center gap-2">
-              {closest && (
+              {(closest || offersElsewhere) && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
-                  aria-label="Use saved"
+                  aria-label={offersElsewhere ? `Use from ${machineLabel(elsewhere!)}` : "Use saved"}
                   className="-ml-2 shrink-0 text-muted-foreground"
                   disabled={busy}
-                  onClick={() => setPasting(false)}
+                  onClick={() => (offersElsewhere ? setChosePaste(false) : setPasting(false))}
                 >
                   <ArrowLeft />
                 </Button>
@@ -267,18 +298,21 @@ export default function SecretRequest({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm leading-5 text-muted-foreground">
-            {pasting && (
-              <label htmlFor={keepId} className="flex items-center gap-2">
-                <Switch id={keepId} checked={keeps} onCheckedChange={setKeep} disabled={busy || auto} />
-                Save to Vault
+          {/* Nothing from another machine is kept here, so neither switch applies. */}
+          {!fromElsewhere && (
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm leading-5 text-muted-foreground">
+              {pasting && (
+                <label htmlFor={keepId} className="flex items-center gap-2">
+                  <Switch id={keepId} checked={keeps} onCheckedChange={setKeep} disabled={busy || auto} />
+                  Save to Vault
+                </label>
+              )}
+              <label htmlFor={autoId} className="flex items-center gap-2">
+                <Switch id={autoId} checked={auto} onCheckedChange={setAuto} disabled={busy} />
+                Let agents use it without asking you
               </label>
-            )}
-            <label htmlFor={autoId} className="flex items-center gap-2">
-              <Switch id={autoId} checked={auto} onCheckedChange={setAuto} disabled={busy} />
-              Let agents use it without asking you
-            </label>
-          </div>
+            </div>
+          )}
 
           {needsPassphrase && <NewPassphrase value={newPass} onChange={setNewPass} disabled={busy} />}
 
@@ -289,7 +323,7 @@ export default function SecretRequest({
           )}
         </div>
       </form>
-      {pasting && <p className="px-[15px] text-ui text-muted-foreground">{lifeLine(keeps, task)}</p>}
+      {pasting && !fromElsewhere && <p className="px-[15px] text-ui text-muted-foreground">{lifeLine(keeps, task)}</p>}
       {picking && (
         <SecretPicker
           names={savedNames}

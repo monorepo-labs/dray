@@ -549,6 +549,11 @@ pub enum AgentEventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         from: Option<String>,
+        /// The machine it came from, as the reader's app names it, where it
+        /// was saved on another than this one: kept here in memory alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        machine: Option<String>,
     },
 
     /// An agent needed a saved secret while this machine's vault was locked:

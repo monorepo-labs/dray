@@ -2273,6 +2273,12 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         delete_secret(name: String) => crate::secrets::delete_secret(name, sink).await;
         vault_status() => crate::vault::vault_status().await;
         unlock_vault(passphrase: String) => crate::secrets::unlock_vault(passphrase, sink).await;
+        // Use from another machine: the asking machine mints a key for its
+        // card, the keeping machine seals the value to it, and the app
+        // carries the sealed value back through `answer_secret_requests`.
+        secret_delivery_key(session_id: String, request_id: String) =>
+            crate::secrets::secret_delivery_key(session_id, request_id).await;
+        seal_secret_for(name: String, public_key: String) => crate::secrets::seal_secret_for(name, public_key).await;
         approve_issue(session_id: String, card_id: String, number: u64) =>
             crate::issues::card::approve_issue(session_id, card_id, number, sink).await;
         send_issue_to_bot(bot_id: String, issue: crate::issues::IssueRef, note: Option<String>) =>
