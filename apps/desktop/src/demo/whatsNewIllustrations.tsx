@@ -2,6 +2,7 @@ import React, { type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
 
 import AgentIcon from "@/components/AgentIcon";
+import BotAvatar from "@/components/BotAvatar";
 import { CloudIcon } from "@/components/DrayIcons";
 import type { Harness } from "@/types/events";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
@@ -790,7 +791,7 @@ function CloudChat() {
   );
 }
 
-/// Cloud B: where things run. The phone reaches the bots on Cloud along a
+/// Cloud B, the pick: where things run. The phone reaches the bots on Cloud along a
 /// blue line; the line to this Mac is broken, since it is off.
 function CloudPath() {
   const { card, ink, dim, faint } = brandInk();
@@ -821,11 +822,13 @@ function CloudPath() {
           <CloudIcon className="size-3 text-white" />
           <span className={cn(MONO, "text-[10px] leading-3 text-white")}>Dray Cloud</span>
         </div>
-        {["Scout", "Ledger"].map((name) => (
+        {/* Real bot faces, both on Blue so the picture keeps one colour. */}
+        {[
+          { name: "Developer", avatar: { shape: "round", hue: 250 } },
+          { name: "CTO", avatar: { shape: "boxy", hue: 250 } },
+        ].map(({ name, avatar }) => (
           <div key={name} className={cn("flex h-9 items-center gap-2 px-2.5", card)}>
-            <span className={cn(MONO, "flex size-5 items-center justify-center text-[10px]", ink)} style={{ background: faint }}>
-              {name[0]}
-            </span>
+            <BotAvatar seed={name} avatar={avatar} still className="size-6" />
             <span className={cn(MONO, "text-[10px] leading-3", ink)}>{name}</span>
           </div>
         ))}
