@@ -1,0 +1,152 @@
+{
+  "slug": "conductor",
+  "name": "Conductor",
+  "website": "https://www.conductor.build",
+  "repo": null,
+  "checked_on": "2026-12-07",
+  "identity": "Conductor at conductor.build, the Mac app for running coding agents in parallel (YC S24, incorporated as Melty; acquired by Meta, announced 2026-11-04). Not Conductor the SEO platform (conductor.com), Netflix/Orkes Conductor, Superconductor, or ryanmac/code-conductor.",
+  "one_line": "A Mac app, now owned by Meta, for running Claude Code, Codex, Cursor and other agents in parallel, each in its own git worktree, with review, PR and merge built in.",
+  "best_for": "Mac users who want a focused, Mac-only worktree-per-agent app with PRs and merge built in.",
+  "tagline": "Both run coding agents in parallel git worktrees. Dray adds bots, your other machines, Linux and Windows.",
+  "blurb": "Dray adds bots, your other machines, Linux and Windows.",
+  "differences": [
+    { "title": "Linux and Windows too, plus iPhone and Android apps.", "art": "devices" },
+    { "title": "Keeps working when you quit, and on your other machines.", "art": "machines" },
+    { "title": "Open source, with bots that start tasks and report back.", "art": "bot" }
+  ],
+  "strengths": [
+    { "title": "You only work on a Mac.", "line": "Conductor is built for macOS alone, with each workspace getting its own branch, worktree, run environment and context folder." }
+  ],
+  "pricing": {
+    "title": "Neither charges for agent usage.",
+    "amount": "$0",
+    "line": "The desktop app is free.",
+    "notes": ["Uses your own agent logins", "No public price list; Conductor Cloud is shutting down"]
+  },
+  "faq": [
+    { "q": "Is Conductor open source?", "a": "No. It's closed source with no public repo. Dray is Apache-2.0." },
+    { "q": "Does Conductor run on Windows or Linux?", "a": "No. It's macOS only, with a waitlist for Windows and Linux. Dray runs on all three." },
+    { "q": "Is Conductor free?", "a": "Yes, the desktop app is free and uses your own agent logins. Conductor doesn't bill or resell model usage." },
+    { "q": "What changed after Meta bought Conductor?", "a": "Meta's acquisition was announced on 4 November 2026. Conductor says the app keeps working and is still being developed, and Conductor Cloud is shutting down." },
+    { "q": "Does Conductor have a mobile app?", "a": "Yes, an iOS app. Remote control of your Mac's workspaces needs the Mac awake with Conductor open." }
+  ],
+  "rows": {
+    "orchestrator": {
+      "value": "no",
+      "label": null,
+      "detail": "No standing bot. Its API lets you build bots that create cloud workspaces.",
+      "source": "https://www.conductor.build/docs/api",
+      "note": null
+    },
+    "agent_control": {
+      "value": "partial",
+      "label": "Cloud only",
+      "detail": "Hosted MCP server and REST API, for cloud workspaces only.",
+      "source": "https://www.conductor.build/docs/api",
+      "note": "Cloud is shutting down, so this may change."
+    },
+    "parallel_worktrees": {
+      "value": "yes",
+      "label": null,
+      "detail": "Each workspace gets its own branch, git worktree, run environment and context folder.",
+      "source": "https://www.conductor.build/docs/core/parallel-agents",
+      "note": null
+    },
+    "keeps_running": {
+      "value": "no",
+      "label": null,
+      "detail": "'If you close the app or shut down your Mac, those sessions end.' Cloud workspaces kept running, but Cloud is shutting down.",
+      "source": "https://www.conductor.build/docs/cloud/faq",
+      "note": null
+    },
+    "built_in_browser": {
+      "value": null,
+      "label": null,
+      "detail": null,
+      "source": "https://www.conductor.build/llms-full.txt",
+      "note": "No built-in browser is described anywhere in Conductor's full docs export; not confirmed either way."
+    },
+    "remote_machines": {
+      "value": "no",
+      "label": null,
+      "detail": "FAQ: 'Conductor always runs on your Mac.' No SSH or remote-host support documented.",
+      "source": "https://www.conductor.build/llms-full.txt",
+      "note": null
+    },
+    "managed_cloud": {
+      "value": "partial",
+      "label": "Shutting down",
+      "detail": "Conductor Cloud ran agents in Vercel sandboxes; it is shutting down 'over the next few weeks'.",
+      "source": "https://www.conductor.build/announcement",
+      "note": "Row held off the page with Dray's (see dray.json)."
+    },
+    "github_prs": {
+      "value": "yes",
+      "label": null,
+      "detail": "Create PR, Checks tab (git status, CI, comments), merge and archive from the app.",
+      "source": "https://www.conductor.build/docs/first-workspace",
+      "note": null
+    },
+    "issue_trackers": {
+      "value": "GitHub, Linear",
+      "label": null,
+      "detail": "Start a workspace from a GitHub or Linear issue.",
+      "source": "https://www.conductor.build/docs/first-workspace",
+      "note": null
+    },
+    "agent_harnesses": {
+      "value": "Claude Code, Codex, Cursor, OpenCode and more",
+      "label": null,
+      "detail": "Claude Code, Codex, Cursor, OpenCode, Muse Code, Antigravity. Ships its own builds of Claude Code, Codex and Muse Code.",
+      "source": "https://www.conductor.build/docs",
+      "note": "Cursor sessions need a Cursor API key."
+    },
+    "own_subscription": {
+      "value": "yes",
+      "label": null,
+      "detail": "Uses the logins already on your Mac (e.g. Claude Pro or Max); 'Conductor does not bill or resell model usage.'",
+      "source": "https://www.conductor.build/llms-full.txt",
+      "note": null
+    },
+    "open_source": {
+      "value": "no",
+      "label": null,
+      "detail": "Closed source; provided under Conductor's Customer Terms.",
+      "source": "https://www.conductor.build/llms-full.txt",
+      "note": "No public source repository found."
+    },
+    "price": {
+      "value": "Free (local app)",
+      "label": null,
+      "detail": "FAQ: 'Right now we don't [make money]'. Cloud needed a Pro, Teams or Enterprise plan; no public prices.",
+      "source": "https://www.conductor.build/docs/cloud/faq",
+      "note": "conductor.build/pricing redirects to the home page as of 2026-12-07."
+    },
+    "account_required": {
+      "value": null,
+      "label": null,
+      "detail": null,
+      "source": "https://www.conductor.build/slack",
+      "note": "Docs say 'Download Conductor and sign in', and iPhone pairing needs the same account, but no page says whether local use works without an account."
+    },
+    "platforms": {
+      "value": "macOS, iOS",
+      "label": null,
+      "detail": "macOS only, with a waitlist for Windows and Linux. The iOS app can browse and create workspaces, read chats and send messages on your Mac.",
+      "source": "https://www.conductor.build/docs/installation",
+      "note": "Phone: https://www.conductor.build/docs/reference/remote-control. No Android app or web client documented."
+    }
+  },
+  "sources": [
+    "https://www.conductor.build",
+    "https://www.conductor.build/announcement",
+    "https://www.conductor.build/llms-full.txt",
+    "https://www.conductor.build/docs",
+    "https://www.conductor.build/docs/installation",
+    "https://www.conductor.build/docs/first-workspace",
+    "https://www.conductor.build/docs/cloud/faq",
+    "https://www.conductor.build/docs/reference/remote-control",
+    "https://www.conductor.build/docs/api",
+    "https://www.conductor.build/changelog"
+  ]
+}

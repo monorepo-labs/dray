@@ -1,0 +1,152 @@
+{
+  "slug": "herdr",
+  "name": "Herdr",
+  "website": "https://herdr.dev",
+  "repo": "https://github.com/herdrdev/herdr-app",
+  "checked_on": "2026-12-07",
+  "identity": "Herdr at herdr.dev (github.com/herdrdev). It ships two programs that don't share agents: the original Herdr TUI (a tmux-like terminal multiplexer, repo herdrdev/herdr) and the native Herdr desktop app (repo herdrdev/herdr-app, announced 2026-10-29) built on herdr-core. This page compares the desktop app with herdr-core. Not herd-os/herd.",
+  "one_line": "A free, open-source terminal workspace for coding agents: spaces, tabs and panes of real terminals that keep running in a background core, with agent status and SSH machines in one window.",
+  "best_for": "Terminal-first developers who want to see every agent's state at a glance, keep tmux-style panes alive across disconnects, script it all from the command line, and customise the app with layouts and mods.",
+  "tagline": "Both keep agents running in the background. Herdr is a terminal workspace; Dray is a chat with bots, pull requests and issues.",
+  "blurb": "A chat with bots and pull requests, or a terminal workspace.",
+  "differences": [
+    { "title": "Every agent in a chat, with question and permission cards.", "art": "waiting" },
+    { "title": "Bots that start tasks and report back.", "art": "bot" },
+    { "title": "Pull requests and issues, from ticket to merge.", "art": "merge" }
+  ],
+  "strengths": [
+    { "title": "You live in the terminal.", "line": "Real terminal panes in spaces and tabs, with layouts, JavaScript mods and keys files." },
+    { "title": "You'd rather not sign in.", "line": "No account, even to reach your machines from your phone." }
+  ],
+  "pricing": {
+    "title": "Both are free.",
+    "amount": "$0",
+    "line": "Free and open source (Apache-2.0).",
+    "notes": ["Runs your agent CLIs as they are", "No paid tier listed"]
+  },
+  "faq": [
+    { "q": "Is Herdr open source?", "a": "Yes. The desktop app, herdr-core and Herdr TUI are Apache-2.0. So is Dray." },
+    { "q": "What is the difference between Herdr and Herdr TUI?", "a": "Herdr TUI is the original terminal app. The Herdr desktop app is a separate program built on herdr-core. Agents in one don't show in the other." },
+    { "q": "Which agents does Herdr support?", "a": "Anything that runs in a terminal. Agents with a Herdr integration show as working, blocked, done or idle." },
+    { "q": "Does Herdr create pull requests?", "a": "No. It shows diffs and commits and can create worktrees, but has no pull request or issue tracker features. Dray does." },
+    { "q": "Does Herdr run on Windows?", "a": "Yes, on x64, as well as macOS and Linux. There are iPhone, iPad and Android apps too." }
+  ],
+  "rows": {
+    "orchestrator": {
+      "value": "no",
+      "label": null,
+      "detail": "No bot layer. Agents can start other agents and hear back through `hc`.",
+      "source": "https://github.com/herdrdev/herdr-core",
+      "note": null
+    },
+    "agent_control": {
+      "value": "yes",
+      "label": "hc CLI",
+      "detail": "`hc` CLI (run, send, wait for an agent), `herdr-app` CLI for the window; socket API in the TUI.",
+      "source": "https://github.com/herdrdev/herdr-core",
+      "note": null
+    },
+    "parallel_worktrees": {
+      "value": "yes",
+      "label": null,
+      "detail": "New worktree and Open worktree in the app (default ~/.herdr/worktrees); panes and tabs run many agents at once.",
+      "source": "https://github.com/herdrdev/herdr-app/blob/main/CHANGELOG.md",
+      "note": null
+    },
+    "keeps_running": {
+      "value": "yes",
+      "label": null,
+      "detail": "herdr-core keeps terminals running when the window closes or the app updates. Not across reboots: agents aren't restarted.",
+      "source": "https://herdr.dev/faq",
+      "note": null
+    },
+    "built_in_browser": {
+      "value": "no",
+      "label": null,
+      "detail": "None in its docs or changelog; links open in your system browser.",
+      "source": "https://github.com/herdrdev/herdr-app/blob/main/CHANGELOG.md",
+      "note": null
+    },
+    "remote_machines": {
+      "value": "yes",
+      "label": "Over SSH",
+      "detail": "Add any machine reachable over SSH; Tailscale works too.",
+      "source": "https://github.com/herdrdev/herdr-app",
+      "note": null
+    },
+    "managed_cloud": {
+      "value": "no",
+      "label": null,
+      "detail": "No hosted machines of its own. Vercel documents running Herdr-managed agents in Vercel Sandbox.",
+      "source": "https://vercel.com/docs/sandbox/ecosystem/herdr",
+      "note": "Row held off the page with Dray's (see dray.json)."
+    },
+    "github_prs": {
+      "value": "no",
+      "label": null,
+      "detail": "No pull request features in the app's docs or changelog.",
+      "source": "https://github.com/herdrdev/herdr-app/blob/main/CHANGELOG.md",
+      "note": "Community plugins exist (listed in awesome-herdr) but aren't part of Herdr."
+    },
+    "issue_trackers": {
+      "value": "no",
+      "label": null,
+      "detail": "None built in.",
+      "source": "https://herdr.dev/docs/integrations/",
+      "note": null
+    },
+    "agent_harnesses": {
+      "value": "Any terminal agent",
+      "label": null,
+      "detail": "Status for agents with OSC 7501 or a Herdr integration: Claude Code, Codex, OpenCode, Pi, Cursor, Grok, GitHub Copilot, Droid and others.",
+      "source": "https://herdr.dev/docs/integrations/",
+      "note": null
+    },
+    "own_subscription": {
+      "value": "yes",
+      "label": null,
+      "detail": "Runs your agent CLIs as-is in its terminals; 'doesn't wrap or replace them'.",
+      "source": "https://github.com/herdrdev/herdr",
+      "note": null
+    },
+    "open_source": {
+      "value": "yes",
+      "label": "Apache-2.0",
+      "detail": "Apache-2.0 (app, herdr-core and TUI)",
+      "source": "https://github.com/herdrdev/herdr-app",
+      "note": null
+    },
+    "price": {
+      "value": "Free",
+      "label": null,
+      "detail": "'Is it free? Yes.' No paid tier listed.",
+      "source": "https://herdr.dev/app",
+      "note": null
+    },
+    "account_required": {
+      "value": "no",
+      "label": null,
+      "detail": "Install has no sign-in step; phone-to-machine connections need 'No account'.",
+      "source": "https://herdr.dev/app",
+      "note": null
+    },
+    "platforms": {
+      "value": "macOS, Windows, Linux, iPhone, iPad, Android",
+      "label": null,
+      "detail": "macOS Apple silicon (Intel from source); Linux x64 and arm64 (needs Vulkan); Windows x64. Phone apps show which agents need you, open the real terminal and let you reply.",
+      "source": "https://github.com/herdrdev/herdr-app",
+      "note": "Phone: https://herdr.dev/app. No web client documented."
+    }
+  },
+  "sources": [
+    "https://herdr.dev",
+    "https://herdr.dev/app",
+    "https://herdr.dev/faq",
+    "https://herdr.dev/docs/integrations/",
+    "https://github.com/herdrdev/herdr",
+    "https://github.com/herdrdev/herdr-app",
+    "https://github.com/herdrdev/herdr-app/blob/main/CHANGELOG.md",
+    "https://github.com/herdrdev/herdr-core",
+    "https://vercel.com/docs/sandbox/ecosystem/herdr"
+  ]
+}

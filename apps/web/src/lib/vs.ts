@@ -1,0 +1,98 @@
+import capy from "./vs/capy.json";
+import conductor from "./vs/conductor.json";
+import dray from "./vs/dray.json";
+import herdr from "./vs/herdr.json";
+import orca from "./vs/orca.json";
+import t3 from "./vs/t3-code.json";
+
+/// One table cell. `value` is yes/partial/no, free text, or null for "we
+/// couldn't verify it", which the page draws as Not documented and never guesses.
+/// `label` is the few words drawn beside a mark; `detail`, `source` and `note`
+/// are the research behind it, kept for whoever checks the cell next.
+export type Cell = {
+  value: string | null;
+  label: string | null;
+  detail: string | null;
+  source: string | null;
+  note: string | null;
+};
+
+/// Homepage drawings a "Where Dray is different" card can borrow.
+export type Art = "devices" | "machines" | "bot" | "merge" | "waiting" | "agents";
+
+export type Pricing = { title?: string; amount: string; line: string; notes: string[] };
+
+export type Competitor = {
+  slug: string;
+  name: string;
+  website: string;
+  repo: string | null;
+  checked_on: string;
+  identity: string;
+  one_line: string;
+  best_for: string;
+  /// The grey line under the headline.
+  tagline: string;
+  /// The hub card's line.
+  blurb: string;
+  differences: { title: string; art: Art }[];
+  strengths: { title: string; line: string }[];
+  pricing: Pricing & { title: string };
+  faq: { q: string; a: string }[];
+  rows: Record<string, Cell>;
+  sources: string[];
+};
+
+export const DRAY = dray as { name: string; pricing: Pricing; rows: Record<string, Cell> };
+
+/// Hub order. Every slug here gets a page, a hub card and a sitemap entry.
+export const COMPETITORS = [t3, conductor, orca, herdr, capy] as Competitor[];
+
+export function competitor(slug: string): Competitor | undefined {
+  return COMPETITORS.find((c) => c.slug === slug);
+}
+
+/// The table's rows, in groups, from parameters.md. `managed_cloud` is
+/// researched in every file but held off the page: Dray's honest answer is
+/// Dray Cloud, which the site does not promote yet.
+export const GROUPS: { title: string; rows: [key: string, label: string][] }[] = [
+  {
+    title: "Autonomy and orchestration",
+    rows: [
+      ["orchestrator", "Bot / orchestrator layer"],
+      ["agent_control", "CLI or API for agents"],
+      ["parallel_worktrees", "Parallel tasks in git worktrees"],
+      ["keeps_running", "Keeps working when you close the app"],
+      ["built_in_browser", "Browser agents can use"],
+    ],
+  },
+  { title: "Where agents run", rows: [["remote_machines", "Your other machines"]] },
+  {
+    title: "Follow-up",
+    rows: [
+      ["github_prs", "GitHub pull requests"],
+      ["issue_trackers", "Issue trackers"],
+    ],
+  },
+  {
+    title: "Agents",
+    rows: [
+      ["agent_harnesses", "Agents it runs"],
+      ["own_subscription", "Uses your own subscription"],
+    ],
+  },
+  {
+    title: "Basics",
+    rows: [
+      ["open_source", "Open source"],
+      ["price", "Price"],
+      ["account_required", "Account required"],
+      ["platforms", "Platforms"],
+    ],
+  },
+];
+
+/// "7 December 2026", from an ISO date, in UTC so the server and the reader agree.
+export function longDate(iso: string): string {
+  return new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+}

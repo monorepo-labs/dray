@@ -1,0 +1,157 @@
+{
+  "slug": "t3-code",
+  "name": "T3 Code",
+  "website": "https://t3.codes",
+  "repo": "https://github.com/pingdotgg/t3code",
+  "checked_on": "2026-12-07",
+  "identity": "T3 Code by T3 Tools, Inc. (Theo's team; repo pingdotgg/t3code). Not T3 Chat or the T3 Stack (create-t3-app). Many GitHub forks use the same name.",
+  "one_line": "A free, MIT-licensed desktop, web and phone app that drives coding-agent CLIs on your machines, with worktrees, diffs and pull requests built in.",
+  "best_for": "Developers who want a GUI for coding agents with wide git hosting support (GitLab, Bitbucket, Azure DevOps and more, plus Jira) and no account to run locally, and who don't need a standing bot to manage tasks.",
+  "tagline": "Both are free, open-source apps for the agent CLIs you already use. Dray adds bots, and keeps working when you quit.",
+  "blurb": "Both are free and open source. Dray adds bots.",
+  "differences": [
+    { "title": "Bots that start tasks and report back.", "art": "bot" },
+    { "title": "Keeps working when you quit, with no setup.", "art": "machines" },
+    { "title": "Merge a task's pull request right from the bot's chat.", "art": "merge" }
+  ],
+  "strengths": [
+    { "title": "You use GitLab, Bitbucket or Jira.", "line": "Pull requests on GitHub, GitLab, Bitbucket, Azure DevOps, Gitea, Forgejo and more, and issues from Linear and Jira Cloud." },
+    { "title": "You'd rather not sign in.", "line": "No account to run it on your own machine." }
+  ],
+  "pricing": {
+    "title": "Both are free.",
+    "amount": "$0",
+    "line": "Free and open source (MIT).",
+    "notes": ["Uses your own agent subscriptions", "T3 Connect: 3 machines free, more with a paid T3 Chat plan"]
+  },
+  "faq": [
+    { "q": "Is T3 Code open source?", "a": "Yes, under MIT, at github.com/pingdotgg/t3code. Dray is Apache-2.0." },
+    { "q": "Is T3 Code free?", "a": "Yes. It uses your own agent subscriptions. T3 Connect is free for up to 3 machines; more needs a paid T3 Chat plan." },
+    { "q": "Does T3 Code have bots like Dray?", "a": "No standing bot chat. It has Workflows, written in TypeScript, and scheduled tasks that run a prompt on a timer or webhook." },
+    { "q": "Do T3 Code sessions keep running when I quit?", "a": "Only with its background service or a machine running t3 up. Closing the desktop app's last window stops its built-in server. Dray keeps sessions running by default." },
+    { "q": "Can I use T3 Code from my phone?", "a": "Yes. There are iOS and Android apps and a web app. Your computer or server runs the agents and must stay on." }
+  ],
+  "rows": {
+    "orchestrator": {
+      "value": "partial",
+      "label": "Workflows",
+      "detail": "No standing bot chat. Workflows (Labs) chain agents, schedules, webhooks, issue/PR triggers and approvals in TypeScript; scheduled tasks run a prompt on a timer or webhook.",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md",
+      "note": "Scheduled tasks: https://github.com/pingdotgg/t3code/blob/main/docs/user/project-settings.md#scheduled-tasks-and-webhooks"
+    },
+    "agent_control": {
+      "value": "yes",
+      "label": "t3 CLI, MCP",
+      "detail": "`t3 thread` CLI (start, send, show, list) and an MCP server that outside agents use to launch and message threads.",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md",
+      "note": null
+    },
+    "parallel_worktrees": {
+      "value": "yes",
+      "label": null,
+      "detail": "Each thread can work in its own worktree.",
+      "source": "https://github.com/pingdotgg/t3code",
+      "note": null
+    },
+    "keeps_running": {
+      "value": "partial",
+      "label": "With setup",
+      "detail": "Yes with the background service or a machine running t3 up. Closing the desktop app's last window stops its built-in server.",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md",
+      "note": "Also https://github.com/pingdotgg/t3code/blob/main/docs/user/background-service.md"
+    },
+    "built_in_browser": {
+      "value": "yes",
+      "label": null,
+      "detail": "Built-in preview browser for dev servers, usable by agents.",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/browser.md",
+      "note": null
+    },
+    "remote_machines": {
+      "value": "yes",
+      "label": "SSH or t3 up",
+      "detail": "Add a machine over SSH from the desktop app, or run `t3 up` on it; connect over T3 Connect, LAN or Tailscale.",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md",
+      "note": null
+    },
+    "managed_cloud": {
+      "value": "no",
+      "label": null,
+      "detail": "Agents run wherever your T3 Code server runs (desktop, server or VPS).",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md",
+      "note": "Row held off the page with Dray's (see dray.json)."
+    },
+    "github_prs": {
+      "value": "yes",
+      "label": "GitLab and more too",
+      "detail": "Commit, push and open PRs; review diffs, comments and checks; merge and auto-merge. Also GitLab, Bitbucket, Azure DevOps, Gitea, Forgejo, GitCafe, Cursor Origin.",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/source-control.md",
+      "note": null
+    },
+    "issue_trackers": {
+      "value": "GitHub, GitLab, Linear, Jira and more",
+      "label": null,
+      "detail": "GitHub, GitLab, Azure DevOps, Forgejo, Linear and Jira Cloud: browse, comment on, edit and move issues; link an issue to a thread.",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/source-control.md#issues",
+      "note": "No documented 'start a thread from an issue' button; Workflows can start on new issues."
+    },
+    "agent_harnesses": {
+      "value": "Claude Code, Codex, OpenCode and more; any ACP agent",
+      "label": null,
+      "detail": "Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any ACP agent.",
+      "source": "https://github.com/pingdotgg/t3code",
+      "note": "t3.codes lists six plus 'more shipping weekly'; README and FAQ list ten."
+    },
+    "own_subscription": {
+      "value": "yes",
+      "label": null,
+      "detail": "Doesn't resell tokens; drives the agents you're signed in to. API keys and OpenRouter also work.",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md",
+      "note": null
+    },
+    "open_source": {
+      "value": "yes",
+      "label": "MIT",
+      "detail": "MIT (source code only; name and logos are trademarks)",
+      "source": "https://github.com/pingdotgg/t3code",
+      "note": null
+    },
+    "price": {
+      "value": "Free",
+      "label": null,
+      "detail": "Free. T3 Connect free for 3 host machines; 10 or 100 with a paid T3 Chat plan.",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md",
+      "note": null
+    },
+    "account_required": {
+      "value": "no",
+      "label": "Not to run locally",
+      "detail": "Not needed to run locally. T3 Connect, the hosted app.t3.codes and phone push notifications need a T3 account.",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md",
+      "note": "Hosted web app sign-in: https://github.com/pingdotgg/t3code/blob/main/docs/user/welcome-page.md"
+    },
+    "platforms": {
+      "value": "macOS, Windows, Linux, iOS, Android, web",
+      "label": null,
+      "detail": "Desktop app and CLI on all three (WSL supported; no standalone CLI binary for Intel Macs); iOS and Android apps with push, Live Activities and widgets; web app at app.t3.codes or served by `t3`.",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md",
+      "note": "Assets checked on release v0.1.14 (2026-12-05)."
+    }
+  },
+  "sources": [
+    "https://t3.codes",
+    "https://github.com/pingdotgg/t3code",
+    "https://github.com/pingdotgg/t3code/releases/tag/v0.1.14",
+    "https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md",
+    "https://github.com/pingdotgg/t3code/blob/main/docs/user/install.md",
+    "https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md",
+    "https://github.com/pingdotgg/t3code/blob/main/docs/user/background-service.md",
+    "https://github.com/pingdotgg/t3code/blob/main/docs/user/source-control.md",
+    "https://github.com/pingdotgg/t3code/blob/main/docs/user/workflows.md",
+    "https://github.com/pingdotgg/t3code/blob/main/docs/user/project-settings.md",
+    "https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md",
+    "https://github.com/pingdotgg/t3code/blob/main/docs/user/browser.md",
+    "https://github.com/pingdotgg/t3code/blob/main/docs/user/welcome-page.md",
+    "https://github.com/pingdotgg/t3code/blob/main/docs/user/mobile-notifications.md"
+  ]
+}
