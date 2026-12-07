@@ -77,7 +77,7 @@ import {
 } from "@/lib/openWith";
 import AccountCard from "@/components/settings/AccountCard";
 import AccountsSettings from "@/components/settings/AccountsSettings";
-import CloudSettings from "@/components/settings/CloudSettings";
+import CloudBotsSettings from "@/components/settings/CloudBotsSettings";
 import AppShell from "@/components/layout/AppShell";
 import WindowControls from "@/components/layout/WindowControls";
 import { SettingsHeaderSlot, SettingsOwnTitle } from "@/components/settings/headerAction";
@@ -254,7 +254,8 @@ export default function SettingsPage({
         ),
         servers: <ServersSettings />,
         accounts: <AccountsSettings cwd={cwd} />,
-        cloud: <CloudSettings projects={projects} />,
+        // Cloud is for bots alone while Cloud for tasks is on hold (#1862).
+        cloud: <CloudBotsSettings />,
         secrets: <SecretsSettings />,
         transcription: (
           <TranscriptionSettings t={transcription} />

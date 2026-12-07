@@ -201,6 +201,27 @@ pub async fn set_pinned(bot: &bots::Bot, key: &str, pinned: bool) -> Result<()> 
 }
 
 /// Drops a deleted bot's items and pins.
+/// A bot's filed items and pins, to move it to another server.
+pub(crate) async fn export(bot_id: &str) -> Result<serde_json::Value> {
+    Ok(serde_json::to_value(saved(bot_id).await?)?)
+}
+
+/// A moved bot's filed items and pins, under its new id here. A file filed
+/// from inside its folder is pointed at the folder's new place.
+pub(crate) async fn adopt(bot_id: &str, value: serde_json::Value, from: &str, to: &str) -> Result<()> {
+    let mut moved: Saved = serde_json::from_value(value).unwrap_or_default();
+    for item in &mut moved.items {
+        if let Ok(rest) = Path::new(&item.target).strip_prefix(from) {
+            item.target = Path::new(to).join(rest).to_string_lossy().into_owned();
+        }
+    }
+    edit(bot_id, |lib| {
+        *lib = moved;
+        Ok(())
+    })
+    .await
+}
+
 pub async fn remove_bot(bot_id: &str) -> Result<()> {
     edit(bot_id, |lib| {
         *lib = Saved::default();

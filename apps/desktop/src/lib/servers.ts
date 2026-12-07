@@ -107,7 +107,7 @@ export function serverConnected(id: ServerId): boolean {
 /// A Dray Cloud machine. Dray's own service rather than a server the reader
 /// added, so it never reads as stopped or offline: a send wakes it.
 export const cloudServer = (id: ServerId): boolean => servers.some((s) => s.id === id && s.cloud);
-/// A bot's own Cloud machine, which goes when the bot does.
+/// The Cloud machine the reader's bots share.
 export const cloudBotServer = (id: ServerId): boolean => servers.some((s) => s.id === id && s.cloudBot);
 
 /// Whether `id` should read as unreachable: not connected, and no cloud machine.

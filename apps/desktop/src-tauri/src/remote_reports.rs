@@ -384,6 +384,11 @@ mod collect {
         load().await.into_iter().find(|r| r.child == child).map(|r| r.machine)
     }
 
+    /// The tasks on other machines tracked under any of `parents`.
+    pub async fn tracked_under(parents: &[String]) -> Vec<String> {
+        load().await.into_iter().filter(|r| parents.contains(&r.parent)).map(|r| r.child).collect()
+    }
+
     /// The session here a bot's task on another machine is tracked under.
     pub async fn parent_of(child: &str) -> Option<String> {
         load().await.into_iter().find(|r| r.child == child).map(|r| r.parent)
@@ -743,7 +748,7 @@ mod collect {
 }
 
 #[cfg(any(feature = "serve", feature = "desktop"))]
-pub use collect::{machine_of, parent_of, reparent, retarget, run, track, tracked_machines};
+pub use collect::{machine_of, parent_of, reparent, retarget, run, track, tracked_machines, tracked_under};
 
 #[cfg(test)]
 mod tests {

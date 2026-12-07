@@ -710,6 +710,10 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     if machine == elsewhere::CLOUD && !creates && bot_named.is_none() {
         bail!("only `dray session new` and `dray bot new` take --machine cloud — a cloud task's own machine is named on its row");
     }
+    // Cloud for tasks is paused (#1862): Cloud runs bots alone.
+    if machine == elsewhere::CLOUD && bot_named.is_none() {
+        bail!("Dray Cloud runs bots only for now, so a task can't start there — start it here, or on another machine with --machine <name>");
+    }
     let asks_bot = match &request {
         Request::SendToBot(send) if send.ask => Some(send.bot.clone()),
         _ => None,
@@ -729,7 +733,8 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     let response = elsewhere::forward(machine, &forward).await;
     // Its machine is the task's alone, so one that never got the task goes.
     // A lost reply proves nothing, so the machine is asked before it goes.
-    if let Some(id) = &placed {
+    // Never the bots' machine, which every cloud bot shares.
+    if let Some(id) = placed.as_ref().filter(|_| bot_named.is_none()) {
         let unused = match &response {
             Ok(Response::Created { .. }) => false,
             Ok(Response::Bot { .. }) if bot_named.is_some() => false,

@@ -2,10 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Copy, KeyRound, SquareTerminal, TriangleAlert } from "lucide-react";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 
+import AgentSignIn from "@/components/AgentSignIn";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCopied } from "@/hooks/useCopied";
+import type { SignInAgent } from "@/lib/cloudBots";
 import { IS_MAC } from "@/lib/platform";
+import { cloudBotServer } from "@/lib/servers";
 import { cn } from "@/lib/utils";
 import type { AgentAvailability } from "@/types/events";
 
@@ -57,11 +60,25 @@ export default function LoginExpiredNotice({
 }) {
   const [copied, copyText] = useCopied();
   const [error, setError] = useState<string | null>(null);
+  // The bots' Cloud machine has no terminal to open: its agents sign in from
+  // here, through their own login run there.
+  const inApp: SignInAgent | null = cloudBotServer(server)
+    ? agent.harness === "claude_code"
+      ? "claude"
+      : agent.harness === "codex"
+        ? "codex"
+        : null
+    : null;
+  const [signingIn, setSigningIn] = useState(false);
   const errorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => () => void (errorTimer.current && clearTimeout(errorTimer.current)), []);
 
   const logIn = async () => {
+    if (inApp) {
+      setSigningIn(true);
+      return;
+    }
     try {
       // A remote session's `cwd` exists only on its server, so its login is a
       // Terminal here logged in to that server, the one Accounts opens.
@@ -114,11 +131,19 @@ export default function LoginExpiredNotice({
         </div>
       </div>
 
+      <AgentSignIn
+        server={server}
+        agent={signingIn ? inApp : null}
+        onClose={(done) => {
+          setSigningIn(false);
+          if (done) onHandled();
+        }}
+      />
       <div className="flex shrink-0 items-center gap-1.5">
-        <Button variant="ghost" size="sm" onClick={() => void copy()}>
+        {!inApp && <Button variant="ghost" size="sm" onClick={() => void copy()}>
           {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
           {copied ? "Copied" : "Copy command"}
-        </Button>
+        </Button>}
 
         {/* Keyed so a settled failure starts a fresh instance: flipping `open`
             between `true` and `undefined` swaps controlled for uncontrolled and
