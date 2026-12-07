@@ -793,8 +793,9 @@ function CloudChat() {
   );
 }
 
-/// Cloud B, the pick: where things run. The phone reaches the bots on Cloud along a
-/// blue line; the line to this Mac is broken, since it is off.
+/// Cloud B, the pick: where things run. The phone reaches the bots on Cloud
+/// along a blue line; the line to the computer is broken, since it is off.
+/// Devices are named generically, since Cloud serves any computer and phone.
 function CloudPath() {
   const { card, ink, dim, faint } = brandInk();
   const line = (on: boolean) => (
@@ -813,7 +814,7 @@ function CloudPath() {
       <div className={cn("flex w-[76px] shrink-0 flex-col items-center justify-center gap-2.5 py-4", card)}>
         <Laptop stroke={faint} size={30} />
         <span className={cn(MONO, "text-center text-[10px] leading-3", dim)}>
-          This Mac
+          Computer
           <br />
           Off
         </span>
@@ -824,13 +825,9 @@ function CloudPath() {
           <CloudIcon className="size-3 text-white" />
           <span className={cn(MONO, "text-[10px] leading-3 text-white")}>Dray Cloud</span>
         </div>
-        {/* Real bot faces: one in the brand blue itself, which no hue pick
-            reaches, and one on the app's own Orange. */}
+        {/* Real bot faces, on the app's own Green and Orange picks. */}
         {[
-          {
-            name: "Developer",
-            face: { ...avatarProps({ shape: "round", hue: 264 }), palette: { head: DRAY_BLUE, eye: "#FFFFFF" } },
-          },
+          { name: "Developer", face: avatarProps({ shape: "round", hue: 145 }) },
           { name: "CTO", face: avatarProps({ shape: "boxy", hue: 50 }) },
         ].map(({ name, face }) => (
           <div key={name} className={cn("flex h-9 items-center gap-2 px-2.5", card)}>
@@ -842,7 +839,7 @@ function CloudPath() {
       {line(true)}
       <div className={cn("flex w-[76px] shrink-0 flex-col items-center justify-center gap-2.5 py-4", card)}>
         <PhoneGlyph stroke={WHITE ? "#0A0A0A" : "#FFFFFF"} />
-        <span className={cn(MONO, "text-[10px] leading-3", ink)}>iPhone</span>
+        <span className={cn(MONO, "text-[10px] leading-3", ink)}>Phone</span>
       </div>
     </div>
   );

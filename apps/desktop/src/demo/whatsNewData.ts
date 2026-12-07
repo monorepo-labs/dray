@@ -16,7 +16,7 @@ export const NEXT_RELEASE: Highlight[] = [
         {
           kind: "image",
           url: "/demo/whats-new/cloud-path-white.png",
-          alt: "An iPhone reaching two bots, Developer and CTO, on Dray Cloud while this Mac is off",
+          alt: "A phone reaching two bots, Developer and CTO, on Dray Cloud while the computer is off",
         },
       ] satisfies ChangelogItem["media"],
       highlight: { apps: ["desktop"], action: { label: "Open Cloud settings", target: "settings/cloud" } },
