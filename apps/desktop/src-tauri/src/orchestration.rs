@@ -1812,9 +1812,24 @@ async fn list_shares(list: ListSessions) -> Result<Response> {
 
 /// Settles or unsettles through the sidebar's own command, which also stops
 /// a settled session's processes and carries its hidden children along.
+/// Refuses to settle the caller, anything above it, or a bot's own chat:
+/// each stops the agent asking mid-command (#1881).
 async fn settle_session(settle: dray_proto::SettleSession, app: &Sink) -> Result<Response> {
     let id = settle.session_id.as_str();
     let item = store::get_session_index_item(id).await?.with_context(|| format!("no session {id}"))?;
+    if settle.settled {
+        if let Some(caller) = settle.from_session_id.as_deref() {
+            if caller == id {
+                bail!("session {id} is the one asking — a session cannot settle itself");
+            }
+            if store::hidden_descendants(id).await?.iter().any(|d| d == caller) {
+                bail!("session {id} is above the one asking, and settling it would stop you too");
+            }
+        }
+        if bots::is_bot_chat(&item).await {
+            bail!("session {id} is a bot's own chat — only the user settles that, from the app");
+        }
+    }
     if settle.settled && manager().turn_in_flight(id).await {
         bail!("session {id} is mid-turn — settle it once the turn finishes, or stop it first");
     }
@@ -2050,6 +2065,7 @@ pub async fn settle_merged(id: &str, head: &str, app: &Sink) -> Result<()> {
         session_id: id.to_string(),
         settled: true,
         delete_worktree: row.worktree_name.is_some() && !row.worktree_removed,
+        from_session_id: None,
     };
     let response = match machine {
         None => settle_session(settle, app).await?,
