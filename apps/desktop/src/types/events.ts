@@ -705,7 +705,17 @@ sandbox: string | null,
 /**
  * The snapshot task machines start from, once one is saved.
  */
-snapshot: string | null, error: string | null, };
+snapshot: string | null, 
+/**
+ * The stopped sandbox each task is forked from, where the reader's plan
+ * keeps no saved snapshots ($100 and up since December 2026).
+ */
+kept: string | null, 
+/**
+ * When [`Self::kept`] was last stopped. Boat may drop a stopped
+ * sandbox's disk after 14 days, so [`watch`] wakes it well before.
+ */
+keptAt: string | null, error: string | null, };
 
 /**
  * Where a boat sandbox is, as far as the reader is concerned.

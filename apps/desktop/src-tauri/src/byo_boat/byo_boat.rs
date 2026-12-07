@@ -68,9 +68,32 @@ async fn key() -> Result<String, String> {
         .ok_or_else(|| "Connect Boat in Settings › Servers first.".into())
 }
 
+/// Boat saying no: its code, for a caller that acts on one, and its own words.
+#[derive(Debug)]
+struct Refusal {
+    code: String,
+    said: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Boat: {}", self.said)
+    }
+}
+
+impl From<Refusal> for String {
+    fn from(r: Refusal) -> String {
+        r.to_string()
+    }
+}
+
+fn refused(said: &str) -> Refusal {
+    Refusal { code: String::new(), said: said.into() }
+}
+
 /// One Boat call. Its refusal comes back in Boat's own words; the key is in a
 /// header alone and never in an error.
-async fn call(key: &str, method: Method, path: &str, body: Option<Value>, wait: Duration) -> Result<Value, String> {
+async fn call(key: &str, method: Method, path: &str, body: Option<Value>, wait: Duration) -> Result<Value, Refusal> {
     let mut request = crate::http().request(method.clone(), format!("{}{path}", api_base())).bearer_auth(key).timeout(wait);
     if method == Method::DELETE {
         // Boat refuses a delete whose confirm header does not name the sandbox.
@@ -81,15 +104,22 @@ async fn call(key: &str, method: Method, path: &str, body: Option<Value>, wait: 
         request = request.json(&body);
     }
     let answer = request.send().await.map_err(|e| {
-        if e.is_timeout() { "Boat didn't answer in time.".to_string() } else { "Couldn't reach Boat.".to_string() }
+        if e.is_timeout() { refused("didn't answer in time.") } else { refused("couldn't be reached.") }
     })?;
     let status = answer.status();
     let body: Value = answer.json().await.unwrap_or(Value::Null);
     if status.is_success() {
         return Ok(body);
     }
+    // Boat puts its code at the top and again under `error`.
+    let code = body
+        .get("code")
+        .or_else(|| body.pointer("/error/code"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     let said = body.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("answered {status}"));
-    Err(format!("Boat: {said}"))
+    Err(Refusal { code, said })
 }
 
 const QUICK: Duration = Duration::from_secs(30);
@@ -131,6 +161,11 @@ async fn get(key: &str, id: &str) -> Result<Sandbox, String> {
     sandbox_of(&call(key, Method::GET, &format!("/sandboxes/{id}"), None, QUICK).await?)
 }
 
+/// The one size Dray asks for. Omitted, a fork takes its source's size and a
+/// resume keeps the sandbox's own; `large` and up need a dearer plan than
+/// many readers have, and a task never needs one.
+const SIZE: &str = "default";
+
 /// dray-serve's address on a sandbox: its hosted port, by its subdomain.
 fn serve_url(subdomain: &str) -> String {
     format!("wss://{subdomain}-{PORT}.on.boat.dev")
@@ -150,6 +185,10 @@ async fn create(key: &str, from: &str, name: &str, token: &str) -> Result<(Sandb
     let body = json!({
         "from": from,
         "noEnv": true,
+        // A base's own logins are what it is for: without this Boat strips
+        // credential files a saved snapshot holds. Ignored for a share code.
+        "keepFiles": true,
+        "type": SIZE,
         "name": name,
         "labels": { "dray": "byo" },
         "ttlSeconds": AWAKE_TTL,
@@ -191,16 +230,27 @@ async fn up(key: &str, id: &str) -> Result<(), String> {
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
     let host = json!({ "port": PORT, "public": true, "localhost": true });
-    call(key, Method::POST, &format!("/sandboxes/{id}/host"), Some(host), QUICK).await.map(drop)
+    Ok(call(key, Method::POST, &format!("/sandboxes/{id}/host"), Some(host), QUICK).await.map(drop)?)
 }
 
 async fn delete_sandbox(key: &str, id: &str) -> Result<(), String> {
     match call(key, Method::DELETE, &format!("/sandboxes/{id}"), None, QUICK).await {
         Ok(_) => Ok(()),
         // Already gone is what a delete asks for.
-        Err(e) if e.contains("not found") || e.contains("404") => Ok(()),
-        Err(e) => Err(e),
+        Err(e) if e.code == "not_found" => Ok(()),
+        Err(e) => Err(e.into()),
     }
+}
+
+/// Stops a sandbox, keeping its disk.
+async fn stop_sandbox(key: &str, id: &str) -> Result<(), String> {
+    Ok(call(key, Method::POST, &format!("/sandboxes/{id}/stop"), None, QUICK).await.map(drop)?)
+}
+
+/// Resumes a stopped sandbox at the size it was stopped at.
+async fn resume_sandbox(key: &str, id: &str) -> Result<(), String> {
+    let body = json!({ "ttlSeconds": AWAKE_TTL });
+    Ok(call(key, Method::POST, &format!("/sandboxes/{id}/resume"), Some(body), QUICK).await.map(drop)?)
 }
 
 /// A command's end. `stdout` is what a script printed on purpose, never a log.
@@ -225,7 +275,7 @@ async fn exec(key: &str, id: &str, script: &str, env: Value, wait: u64) -> Resul
 /// Starts `command` on sandbox `id` and returns at once.
 async fn exec_detached(key: &str, id: &str, command: &str) -> Result<(), String> {
     let body = json!({ "command": command, "detached": true });
-    call(key, Method::POST, &format!("/sandboxes/{id}/commands"), Some(body), QUICK).await.map(drop)
+    Ok(call(key, Method::POST, &format!("/sandboxes/{id}/commands"), Some(body), QUICK).await.map(drop)?)
 }
 
 /// Writes `text` to `path` under the sandbox user's home, owner-only.
@@ -309,6 +359,14 @@ pub struct BoatBase {
     /// The snapshot task machines start from, once one is saved.
     #[serde(default)]
     pub snapshot: Option<String>,
+    /// The stopped sandbox each task is forked from, where the reader's plan
+    /// keeps no saved snapshots ($100 and up since December 2026).
+    #[serde(default)]
+    pub kept: Option<String>,
+    /// When [`Self::kept`] was last stopped. Boat may drop a stopped
+    /// sandbox's disk after 14 days, so [`watch`] wakes it well before.
+    #[serde(default)]
+    pub kept_at: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
 }
@@ -422,6 +480,22 @@ pub async fn boat_base_open(repo: String) -> Result<BoatBase, String> {
     if let Some(open) = before.as_ref().filter(|b| b.sandbox.is_some() && b.status == BaseStatus::Open) {
         return Ok(open.clone());
     }
+    // A base kept as a stopped sandbox is that sandbox, woken; its sign-ins
+    // and setup are on its disk already.
+    if let Some(kept) = before.as_ref().and_then(|b| b.kept.clone()) {
+        let base = BoatBase { status: BaseStatus::Open, sandbox: Some(kept.clone()), error: None, ..before.clone().unwrap() };
+        let woken = async {
+            resume_sandbox(&key, &kept).await?;
+            up(&key, &kept).await
+        };
+        return match woken.await {
+            Ok(()) => set_base(base).await,
+            Err(e) => {
+                set_base(BoatBase { error: Some(e.clone()), ..before.unwrap() }).await?;
+                Err(e)
+            }
+        };
+    }
     let from = before.as_ref().and_then(|b| b.snapshot.clone()).unwrap_or_else(image);
     // The base serves nothing; its server still needs a token it did not mint.
     let (sandbox, _) = create(&key, &from, &format!("{repo} base"), &mint_token()).await?;
@@ -430,6 +504,8 @@ pub async fn boat_base_open(repo: String) -> Result<BoatBase, String> {
         status: BaseStatus::Open,
         sandbox: Some(sandbox.id.clone()),
         snapshot: before.and_then(|b| b.snapshot),
+        kept: None,
+        kept_at: None,
         error: None,
     };
     set_base(base.clone()).await?;
@@ -561,8 +637,31 @@ pub async fn boat_base_setup(repo: String) -> Result<(), String> {
     exec_detached(&key, &id, &format!("bash -l $HOME/.cache/dray-base/setup.sh {repo}")).await
 }
 
-/// Seals the base and saves its disk as the project's snapshot. The save runs
-/// on at Boat; [`boat_bases`] moves the base on once it is ready.
+/// Whether the reader's plan keeps saved snapshots: a $100 feature since
+/// December 2026 (`savedSnapshots` in `/limits?include=features`). Where Boat
+/// does not say, the save is tried and its `plan_required` answers.
+/// `DRAY_BOAT_FORK_BASES=1` answers no, to try the stopped-sandbox path on an
+/// account that has them.
+async fn keeps_saved_snapshots(key: &str) -> bool {
+    if std::env::var("DRAY_BOAT_FORK_BASES").is_ok_and(|v| v == "1") {
+        return false;
+    }
+    let Ok(limits) = call(key, Method::GET, "/limits?include=features", None, QUICK).await else { return true };
+    let feature = limits
+        .get("features")
+        .and_then(Value::as_array)
+        .and_then(|all| all.iter().find(|f| f.get("key").and_then(Value::as_str) == Some("savedSnapshots")));
+    feature.and_then(|f| f.get("available")).and_then(Value::as_bool).unwrap_or(true)
+}
+
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// Seals the base and saves its disk: as the project's saved snapshot where
+/// the reader's plan keeps them, the save running on at Boat until
+/// [`boat_bases`] sees it ready; else by stopping the base and keeping it,
+/// each task a fork of it.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_base_save(repo: String) -> Result<BoatBase, String> {
     let (key, id) = open_sandbox(&repo).await?;
@@ -570,11 +669,32 @@ pub async fn boat_base_save(repo: String) -> Result<BoatBase, String> {
     if !sealed.stdout.contains("sealed") {
         return Err("Couldn't ready the base to save.".into());
     }
-    let name = snapshot_name(&repo);
-    call(&key, Method::POST, "/saved-snapshots", Some(json!({ "sandboxId": id, "name": name })), Duration::from_secs(120))
-        .await?;
     let base = base_of(&read_bases().await, &repo).cloned().ok_or("That project has no base.")?;
-    set_base(BoatBase { status: BaseStatus::Saving, snapshot: Some(name), error: None, ..base }).await
+    if keeps_saved_snapshots(&key).await {
+        let name = snapshot_name(&repo);
+        let body = json!({ "sandboxId": id, "name": name });
+        match call(&key, Method::POST, "/saved-snapshots", Some(body), Duration::from_secs(120)).await {
+            Ok(_) => {
+                return set_base(BoatBase { status: BaseStatus::Saving, snapshot: Some(name), error: None, ..base }).await;
+            }
+            Err(e) if e.code == "plan_required" => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    stop_sandbox(&key, &id).await?;
+    // A base kept before, opened from its saved snapshot, is replaced.
+    if let Some(old) = base.kept.as_ref().filter(|old| **old != id) {
+        let _ = delete_sandbox(&key, old).await;
+    }
+    set_base(BoatBase {
+        status: BaseStatus::Ready,
+        sandbox: None,
+        kept: Some(id),
+        kept_at: Some(now_rfc3339()),
+        error: None,
+        ..base
+    })
+    .await
 }
 
 /// Closes an open base without saving it. A saved base stays.
@@ -583,9 +703,15 @@ pub async fn boat_base_close(repo: String) -> Result<Option<BoatBase>, String> {
     let key = key().await?;
     let Some(base) = base_of(&read_bases().await, &repo).cloned() else { return Ok(None) };
     if let Some(id) = &base.sandbox {
+        // A kept base is stopped again, never deleted: it is the base.
+        if base.kept.as_ref() == Some(id) {
+            stop_sandbox(&key, id).await?;
+            let kept_at = Some(now_rfc3339());
+            return set_base(BoatBase { status: BaseStatus::Ready, sandbox: None, kept_at, error: None, ..base }).await.map(Some);
+        }
         delete_sandbox(&key, id).await?;
     }
-    if base.snapshot.is_none() {
+    if base.snapshot.is_none() && base.kept.is_none() {
         edit_bases(|bases| bases.retain(|b| !b.repo.eq_ignore_ascii_case(&repo))).await?;
         return Ok(None);
     }
@@ -597,14 +723,14 @@ pub async fn boat_base_close(repo: String) -> Result<Option<BoatBase>, String> {
 pub async fn boat_base_delete(repo: String) -> Result<(), String> {
     let key = key().await?;
     let Some(base) = base_of(&read_bases().await, &repo).cloned() else { return Ok(()) };
-    if let Some(id) = &base.sandbox {
+    for id in base.sandbox.iter().chain(base.kept.iter()) {
         delete_sandbox(&key, id).await?;
     }
     if let Some(name) = &base.snapshot {
         match call(&key, Method::DELETE, &format!("/saved-snapshots/{name}"), None, QUICK).await {
             Ok(_) => {}
-            Err(e) if e.contains("not found") => {}
-            Err(e) => return Err(e),
+            Err(e) if e.code == "not_found" => {}
+            Err(e) => return Err(e.into()),
         }
     }
     edit_bases(|bases| bases.retain(|b| !b.repo.eq_ignore_ascii_case(&repo))).await
@@ -622,15 +748,34 @@ pub async fn boat_start_machine(repo: String) -> Result<String, String> {
         return Err("That isn't a GitHub repo.".into());
     }
     let key = key().await?;
-    let base = base_of(&read_bases().await, &repo)
-        .filter(|b| b.status != BaseStatus::Failed)
-        .and_then(|b| b.snapshot.clone());
-    let bare = base.is_none();
-    let from = base.unwrap_or_else(image);
+    let base = base_of(&read_bases().await, &repo).filter(|b| b.status != BaseStatus::Failed).cloned();
     let token = mint_token();
-    let (sandbox, subdomain) = create(&key, &from, &format!("{repo} task"), &token).await?;
+    let kept = base.as_ref().and_then(|b| b.kept.clone()).filter(|_| base.as_ref().is_some_and(|b| b.snapshot.is_none()));
+    let (sandbox, subdomain, bare) = match kept {
+        Some(kept) => (fork(&key, &kept, &repo).await?, None, false),
+        None => {
+            let snapshot = base.and_then(|b| b.snapshot);
+            let bare = snapshot.is_none();
+            let (sandbox, subdomain) = create(&key, &snapshot.unwrap_or_else(image), &format!("{repo} task"), &token).await?;
+            (sandbox, Some(subdomain), bare)
+        }
+    };
+    let forked = subdomain.is_none();
     let started = async {
         up(&key, &sandbox.id).await?;
+        // A fork takes no files and carries the base's disk, sealed with no
+        // serve token: this machine's own is written now, and its server
+        // restarted onto it, since one up first may have minted its own.
+        let subdomain = match subdomain {
+            Some(subdomain) => subdomain,
+            None => get(&key, &sandbox.id).await?.subdomain.ok_or("Boat gave the sandbox no address.")?,
+        };
+        if forked {
+            put_file(&key, &sandbox.id, ".dray/serve-token", &token).await?;
+            put_file(&key, &sandbox.id, ".dray/cloud.json", "{}").await?;
+            let restart = "systemctl --user restart dray 2>/dev/null || { dray server stop; dray server start; }";
+            exec(&key, &sandbox.id, restart, json!({}), 120).await?;
+        }
         // A base holds the clone already. A bare machine has no GitHub login,
         // and a released server clones through `gh` alone, which refuses
         // without one, so a public repo is cloned here over plain git; the
@@ -653,6 +798,79 @@ pub async fn boat_start_machine(repo: String) -> Result<String, String> {
                 let _ = machines::remove(&saved.id).await;
             }
             Err(e)
+        }
+    }
+}
+
+/// A task's machine forked from a kept base, at Dray's one size. A base Boat
+/// has dropped for age says so, rather than leaving a failed fork unexplained.
+async fn fork(key: &str, base: &str, repo: &str) -> Result<Sandbox, String> {
+    let body = json!({
+        "labels": { "dray": "byo" },
+        "ttlSeconds": AWAKE_TTL,
+        "noEnv": true,
+        // The base's logins are the point of forking it.
+        "keepFiles": true,
+        "type": SIZE,
+    });
+    let answer = match call(key, Method::POST, &format!("/sandboxes/{base}/fork"), Some(body), Duration::from_secs(120)).await {
+        Ok(answer) => answer,
+        Err(e) if e.code == "snapshot_data_expired" => {
+            if let Some(base) = base_of(&read_bases().await, repo).cloned() {
+                let why = "Boat dropped this base after 14 days stopped. Open it to set it up again.".to_string();
+                let _ = set_base(BoatBase { status: BaseStatus::Failed, kept: None, kept_at: None, error: Some(why), ..base }).await;
+            }
+            return Err(format!("{repo}'s base on Boat has expired. Set it up again in Settings › Servers."));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let id = answer
+        .get("id")
+        .and_then(Value::as_str)
+        .or_else(|| answer.pointer("/sandbox/id").and_then(Value::as_str))
+        .ok_or("Boat answered the fork without its id.")?;
+    Ok(Sandbox { id: id.to_string(), ..Default::default() })
+}
+
+/// How long a kept base may sit stopped before [`watch`] wakes it: well
+/// inside Boat's 14 days, so a missed day or two still lands in time.
+const KEPT_REFRESH: chrono::TimeDelta = chrono::TimeDelta::days(10);
+
+/// Whether a base kept since `kept_at` is due a wake. An unreadable time is due.
+fn refresh_due(kept_at: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> bool {
+    kept_at
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .is_none_or(|at| now - at.with_timezone(&chrono::Utc) >= KEPT_REFRESH)
+}
+
+/// Wakes each kept base due a refresh and stops it again, which leaves a new
+/// snapshot as its newest and so restarts Boat's 14 days. An open base is
+/// left alone: Close or Save stops it.
+async fn refresh_bases(key: &str) {
+    let now = chrono::Utc::now();
+    let due: Vec<BoatBase> = read_bases()
+        .await
+        .into_iter()
+        .filter(|b| b.status == BaseStatus::Ready && b.kept.is_some() && refresh_due(b.kept_at.as_deref(), now))
+        .collect();
+    for base in due {
+        let Some(id) = base.kept.clone() else { continue };
+        let woken = async {
+            resume_sandbox(key, &id).await?;
+            let deadline = tokio::time::Instant::now() + START;
+            while !get(key, &id).await?.running() {
+                if tokio::time::Instant::now() > deadline {
+                    return Err(format!("{id} didn't start in time."));
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            stop_sandbox(key, &id).await
+        };
+        match woken.await {
+            Ok(()) => {
+                let _ = set_base(BoatBase { kept_at: Some(now_rfc3339()), ..base }).await;
+            }
+            Err(e) => eprintln!("[byo boat] could not wake {}'s base: {e}", base.repo),
         }
     }
 }
@@ -703,8 +921,7 @@ pub async fn resume(sandbox: &str) -> Result<(), String> {
     let key = key().await?;
     let now = get(&key, sandbox).await?;
     if !now.running() {
-        call(&key, Method::POST, &format!("/sandboxes/{sandbox}/resume"), Some(json!({ "ttlSeconds": AWAKE_TTL })), QUICK)
-            .await?;
+        resume_sandbox(&key, sandbox).await?;
     }
     up(&key, sandbox).await
 }
@@ -824,8 +1041,9 @@ async fn tend(key: &str) {
                 call(key, Method::PATCH, &format!("/sandboxes/{sandbox}"), Some(json!({ "ttlSeconds": AWAKE_TTL })), QUICK)
                     .await
                     .map(drop)
+                    .map_err(String::from)
             }
-            Step::Stop => call(key, Method::POST, &format!("/sandboxes/{sandbox}/stop"), None, QUICK).await.map(drop),
+            Step::Stop => stop_sandbox(key, &sandbox).await,
             Step::Delete => match delete_sandbox(key, &sandbox).await {
                 Ok(()) => machines::remove(&saved.id).await.map(drop),
                 Err(e) => Err(e),
@@ -846,6 +1064,7 @@ pub async fn watch() {
         every.tick().await;
         if let Ok(key) = key().await {
             tend(&key).await;
+            refresh_bases(&key).await;
         }
     }
 }
@@ -866,6 +1085,15 @@ mod tests {
         assert_eq!(step(Some(IDLE_STOP), 0, 0), Step::Delete);
         assert_eq!(step(None, 0, 2), Step::Delete);
         assert_eq!(step(Some(5), 0, 1), Step::Delete);
+    }
+
+    #[test]
+    fn a_kept_base_is_woken_inside_fourteen_days() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-20T00:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        assert!(!refresh_due(Some("2026-12-11T00:00:00Z"), now), "nine days");
+        assert!(refresh_due(Some("2026-12-10T00:00:00Z"), now), "ten days");
+        assert!(refresh_due(None, now), "never stopped here is due");
+        assert!(refresh_due(Some("yesterday"), now), "an unreadable time is due");
     }
 
     #[test]
