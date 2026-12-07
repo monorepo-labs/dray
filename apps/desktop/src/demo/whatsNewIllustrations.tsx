@@ -1,10 +1,12 @@
 import React, { type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
+import { Blobatar } from "@blobatar/react";
+import { idle } from "blobatar/expression";
 
 import AgentIcon from "@/components/AgentIcon";
-import BotAvatar from "@/components/BotAvatar";
 import { CloudIcon } from "@/components/DrayIcons";
 import type { Harness } from "@/types/events";
+import { avatarProps } from "@/lib/botAvatar";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import DemoThemeBar from "@/demo/ThemeBar";
@@ -822,13 +824,17 @@ function CloudPath() {
           <CloudIcon className="size-3 text-white" />
           <span className={cn(MONO, "text-[10px] leading-3 text-white")}>Dray Cloud</span>
         </div>
-        {/* Real bot faces, both on Blue so the picture keeps one colour. */}
+        {/* Real bot faces: one in the brand blue itself, which no hue pick
+            reaches, and one on the app's own Orange. */}
         {[
-          { name: "Developer", avatar: { shape: "round", hue: 250 } },
-          { name: "CTO", avatar: { shape: "boxy", hue: 250 } },
-        ].map(({ name, avatar }) => (
+          {
+            name: "Developer",
+            face: { ...avatarProps({ shape: "round", hue: 264 }), palette: { head: DRAY_BLUE, eye: "#FFFFFF" } },
+          },
+          { name: "CTO", face: avatarProps({ shape: "boxy", hue: 50 }) },
+        ].map(({ name, face }) => (
           <div key={name} className={cn("flex h-9 items-center gap-2 px-2.5", card)}>
-            <BotAvatar seed={name} avatar={avatar} still className="size-6" />
+            <Blobatar name={name} aria-hidden expression={idle} animate="hover" {...face} className="size-6 shrink-0" />
             <span className={cn(MONO, "text-[10px] leading-3", ink)}>{name}</span>
           </div>
         ))}
