@@ -23,6 +23,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { UnlockVaultForm } from "@/components/chat/VaultUnlock";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -52,6 +53,7 @@ import { relativeTime } from "@/lib/format";
 import { MACHINE } from "@/lib/platform";
 import { connectsVia, groupByOrg, maskAddress, orgsOf, reasonOf, sameHost, shows, type OrgFilter } from "@/lib/serverOrgs";
 import { serverName, useLocalServer, useServers } from "@/lib/servers";
+import { useVault } from "@/lib/serverVault";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 import { unfinishedWarning } from "@/lib/serverCache";
 import { cn } from "@/lib/utils";
@@ -466,6 +468,26 @@ const WAYS: { value: Way; label: string; Icon: typeof RemoteIcon }[] = [
 /// Remote, Share servers once Remote is on, and the QR that connects a
 /// device: the same three controls on This Mac and on every server that
 /// answers Remote access.
+/// The lock on a server's row while its vault is locked, which opens the
+/// unlock fields under the row.
+function VaultLock({ server, connected, open, onToggle }: { server: ServerId; connected: boolean; open: boolean; onToggle: () => void }) {
+  const vault = useVault(server);
+  if (!connected || vault?.state !== "locked") return null;
+  return (
+    <Button variant="secondary" size="sm" className="pl-2" aria-expanded={open} onClick={onToggle}>
+      <Lock />
+      Vault locked
+    </Button>
+  );
+}
+
+/// The unlock fields a row's lock opens, gone once the vault opens.
+function VaultUnlockLine({ server, open }: { server: ServerId; open: boolean }) {
+  const vault = useVault(server);
+  if (!open || vault?.state !== "locked") return null;
+  return <UnlockVaultForm server={server} autoFocus className="max-w-sm" />;
+}
+
 function RemoteControls({
   server,
   connected,
@@ -823,6 +845,7 @@ function ThisMacRow({
   const server = useLocalServer();
   const connected = server?.status === "connected";
   const down = server?.status === "disconnected";
+  const [unlocking, setUnlocking] = useState(false);
   const detail = link?.pending ? (
     withLink(link, null)
   ) : (
@@ -848,6 +871,7 @@ function ThisMacRow({
               Cancel
             </Button>
           )}
+          <VaultLock server={LOCAL} connected={connected} open={unlocking} onToggle={() => setUnlocking((o) => !o)} />
           <RemoteControls server={LOCAL} connected={connected} here={`this ${MACHINE}`} />
         </>
       }
@@ -865,6 +889,7 @@ function ThisMacRow({
       }
     >
       <TailnetNeed server={LOCAL} connected={connected} />
+      <VaultUnlockLine server={LOCAL} open={unlocking} />
       {REMOTE_MCP && !down && <Assistants server={LOCAL} />}
     </Row>
   );
@@ -915,6 +940,7 @@ function RemoteRow({
 }) {
   const connected = server.status === "connected";
   const state = stateOf(server);
+  const [unlocking, setUnlocking] = useState(false);
   const remote = <RemoteLine server={server.id} connected={connected} />;
   const detail = withLink(
     link,
@@ -971,6 +997,7 @@ function RemoteRow({
               Retry
             </Button>
           )}
+          <VaultLock server={server.id} connected={connected} open={unlocking} onToggle={() => setUnlocking((o) => !o)} />
           <RemoteControls server={server.id} connected={connected} here="this server" reachedAt={server.ssh ? null : server.url} />
         </>
       }
@@ -1002,6 +1029,7 @@ function RemoteRow({
     >
       {connected && remote}
       <TailnetNeed server={server.id} connected={connected} />
+      <VaultUnlockLine server={server.id} open={unlocking} />
       {showsUpdate(server, update) && <UpdateLine server={server} state={update} onChange={onUpdateLine} />}
       {REMOTE_MCP && connected && <Assistants server={server.id} />}
     </Row>

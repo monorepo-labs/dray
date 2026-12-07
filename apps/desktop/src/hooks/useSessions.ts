@@ -2761,6 +2761,14 @@ useEffect(() => {
               });
               announce(agentEvent.sessionId, "asking", "Needs a secret");
             }
+            if (agentEvent.payload.type === "vault_unlock_requested") {
+              const { requestId } = agentEvent.payload;
+              setSecretAsks((prev) => {
+                const cur = prev[agentEvent.sessionId] ?? [];
+                return cur.includes(requestId) ? prev : { ...prev, [agentEvent.sessionId]: [...cur, requestId] };
+              });
+              announce(agentEvent.sessionId, "asking", "Vault locked");
+            }
             if (agentEvent.payload.type === "secret_answered") {
               const { requestId } = agentEvent.payload;
               setSecretAsks((prev) => {
@@ -3068,7 +3076,9 @@ useEffect(() => {
     const secretOpen: Record<string, string[]> = {};
     for (const card of secrets) {
       noteSession(card.sessionId, server);
-      if (card.payload.type === "secret_requested") (secretOpen[card.sessionId] ??= []).push(card.payload.requestId);
+      if (card.payload.type === "secret_requested" || card.payload.type === "vault_unlock_requested") {
+        (secretOpen[card.sessionId] ??= []).push(card.payload.requestId);
+      }
     }
     for (const id of new Set([...Object.keys(asksBySessionRef.current), ...Object.keys(secretAsksRef.current)])) {
       if (ours(id) && !open[id] && !secretOpen[id]) dismissNotice(id, "asking");

@@ -484,6 +484,12 @@ fn refusal(line: &str) -> Option<String> {
     (!(OLDEST_SPOKEN..=PROTOCOL_VERSION).contains(&v)).then(|| mismatch(v))
 }
 
+/// A secret ask from a CLI before v38, which would tell the agent to `cat`
+/// a path: the answer is a grant now, which that CLI cannot print.
+fn pre_vault(envelope: &Envelope) -> bool {
+    matches!(envelope.request, Request::RequestSecret(_)) && envelope.v < 38
+}
+
 /// Reads one request, answers it, closes. A connection carries one command so
 /// that a client crashing mid-line costs nothing but itself.
 async fn handle<S: AsyncRead + AsyncWrite>(stream: S, app: &Sink) -> Result<()> {
@@ -500,6 +506,9 @@ async fn handle<S: AsyncRead + AsyncWrite>(stream: S, app: &Sink) -> Result<()> 
     let response = match refusal(&line) {
         Some(error) => Response::error(error),
         None => match serde_json::from_str::<Envelope>(&line) {
+            Ok(envelope) if pre_vault(&envelope) => Response::error(
+                "this dray is older than this server's vault: secrets are no longer files. Run `dray update`, then ask again.",
+            ),
             Ok(envelope) => match route(envelope.request, app).await {
             Ok(response) => response,
             // Reported rather than logged: the caller is an agent, and this
@@ -650,8 +659,9 @@ fn this_machine_only(request: &Request) -> bool {
             | Request::Login
             | Request::LinkStatus
             | Request::Logout
-            // A path is this machine's, and another may not learn its secrets.
+            // A grant is this machine's, and another may not learn its secrets.
             | Request::SecretPath(_)
+            | Request::GetSecret(_)
             | Request::ListSecrets
             | Request::GithubToken
             | Request::GithubRepoToken(_)
@@ -1311,7 +1321,8 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
         Request::MergeCard(card) => post_merge_card(card, app).await,
         Request::IssueCard(card) => crate::issues::card::post(card, app).await,
         Request::RequestSecret(ask) => crate::secrets::request(ask, app).await,
-        Request::SecretPath(secret) => crate::secrets::path_of(&secret.name).await,
+        Request::SecretPath(_) => crate::secrets::path_gone(),
+        Request::GetSecret(get) => crate::secrets::get(&get.grant).await,
         Request::ListSecrets => crate::secrets::list().await,
         Request::GithubToken => crate::cloud_machine::github_token(None)
             .await

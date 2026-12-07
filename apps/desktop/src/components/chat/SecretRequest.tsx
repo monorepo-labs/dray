@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import BotAvatar from "@/components/BotAvatar";
 import type { Party } from "@/components/chat/PartyChip";
 import SecretPicker from "@/components/chat/SecretPicker";
+import { NewPassphrase } from "@/components/chat/VaultUnlock";
 import { NewBotIcon } from "@/components/icons/SidebarIcons";
 import MachineMark from "@/components/MachineMark";
 import { IconToggle } from "@/components/settings/SettingsCard";
@@ -18,6 +19,7 @@ import { useSecretParties } from "@/hooks/useSecretParties";
 import { seededAvatar } from "@/lib/botAvatar";
 import { isModClick } from "@/lib/platform";
 import { serverName } from "@/lib/servers";
+import { passphraseProblem, useVault } from "@/lib/serverVault";
 import { invoke, LOCAL, serverOfSession } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { SecretRequestedPayload } from "@/lib/transcript";
@@ -76,6 +78,10 @@ export default function SecretRequest({
   const autoId = useId();
   // Enter and a click can both submit before a render.
   const inFlight = useRef(false);
+  const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
+  // A first save on a server vault with no passphrase sets one in the same answer.
+  const needsPassphrase = useVault(serverOfSession(sessionId))?.state === "no_passphrase" && (!pasting || keep || auto);
+  const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
 
   useEffect(() => {
     if (autoFocus && pasting) inputRef.current?.focus({ preventScroll: true });
@@ -84,6 +90,7 @@ export default function SecretRequest({
   const send = async (answer: Answer) => {
     const value = answer === "paste" ? inputRef.current?.value.trim() ?? "" : null;
     if (inFlight.current || (answer === "paste" && !value)) return;
+    if (answer !== "decline" && !passReady) return;
     inFlight.current = true;
     setSending(answer);
     setError(null);
@@ -96,6 +103,7 @@ export default function SecretRequest({
         useSaved: answer === "saved",
         always: answer !== "decline" && auto,
         from: answer === "saved" ? pick : null,
+        passphrase: needsPassphrase && answer !== "decline" ? newPass.passphrase : null,
       });
       if (inputRef.current) inputRef.current.value = "";
     } catch (e) {
@@ -221,7 +229,7 @@ export default function SecretRequest({
                 aria-invalid={error !== null || undefined}
                 onChange={(e) => setFilled(e.currentTarget.value.trim() !== "")}
               />
-              <ShareButton type="submit" disabled={busy || !filled}>
+              <ShareButton type="submit" disabled={busy || !filled || !passReady}>
                 {sending === "paste" ? "Sharing…" : "Share"}
               </ShareButton>
             </div>
@@ -231,7 +239,7 @@ export default function SecretRequest({
                 <Button
                   type="submit"
                   autoFocus={autoFocus}
-                  disabled={busy}
+                  disabled={busy || !passReady}
                   size="sm"
                   className={cn("h-8 min-w-0", savedNames.length > 1 && "rounded-r-none")}
                 >
@@ -271,6 +279,8 @@ export default function SecretRequest({
               Let agents use it without asking you
             </label>
           </div>
+
+          {needsPassphrase && <NewPassphrase value={newPass} onChange={setNewPass} disabled={busy} />}
 
           {error && (
             <p role="alert" className="text-ui text-destructive wrap-anywhere">
@@ -420,11 +430,16 @@ export function SecretGroupRequest({
   const open = asks.filter((a) => !fieldOf(a).declined);
   const pasted = open.filter((a) => fieldOf(a).pasting);
   // A declined row goes out with Share, so every row declined leaves nothing to share.
-  const ready = open.length > 0 && pasted.every((a) => fieldOf(a).filled);
   const kept = pasted.filter((a) => fieldOf(a).keep || fieldOf(a).auto).length;
+  const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
+  // A first save on a server vault with no passphrase sets one in the same answer.
+  const needsPassphrase =
+    useVault(serverOfSession(sessionId))?.state === "no_passphrase" && (kept > 0 || open.some((a) => !fieldOf(a).pasting));
+  const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
+  const ready = open.length > 0 && pasted.every((a) => fieldOf(a).filled) && passReady;
 
   const send = async (decline: boolean) => {
-    if (inFlight.current) return;
+    if (inFlight.current || (!decline && !passReady)) return;
     const valueOf = (ask: SecretRequestedPayload) => inputs.current.get(ask.requestId)?.value.trim() ?? "";
     if (!decline) {
       // Enter in a field with another still empty goes on to that one.
@@ -444,7 +459,11 @@ export function SecretGroupRequest({
       return { requestId: ask.requestId, value: valueOf(ask), keep: field.keep || field.auto, always: field.auto };
     });
     try {
-      await invoke("answer_secret_requests", { sessionId, answers });
+      await invoke("answer_secret_requests", {
+        sessionId,
+        answers,
+        passphrase: needsPassphrase && !decline ? newPass.passphrase : null,
+      });
       for (const input of inputs.current.values()) input.value = "";
     } catch (e) {
       setError(String(e));
@@ -711,6 +730,7 @@ export function SecretGroupRequest({
 
         <div className="flex flex-col gap-3">
           {body}
+          {needsPassphrase && <NewPassphrase value={newPass} onChange={setNewPass} disabled={busy} />}
           {error && (
             <p role="alert" className="text-ui text-destructive wrap-anywhere">
               {error}

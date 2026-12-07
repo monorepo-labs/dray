@@ -11,6 +11,7 @@ import PermissionRequest from "@/components/chat/PermissionRequest";
 import QueuedMessages from "@/components/chat/QueuedMessages";
 import QuestionRequest from "@/components/chat/QuestionRequest";
 import { SecretCard } from "@/components/chat/SecretRequest";
+import VaultUnlockCard from "@/components/chat/VaultUnlock";
 import { ReactionsContext, type Reactions } from "@/components/chat/Reactions";
 import Reasoning from "@/components/chat/Reasoning";
 import WorkingIndicator, { OrbLine } from "@/components/chat/WorkingIndicator";
@@ -931,7 +932,9 @@ export default function Chat({
             ))}
 
             {cards.map((ask) =>
-              ask.type === "secret_requested" ? (
+              ask.type === "vault_unlock_requested" ? (
+                <VaultUnlockCard key={ask.requestId} sessionId={session.sessionId} names={ask.names} autoFocus={active} />
+              ) : ask.type === "secret_requested" ? (
                 // Names asked together are one card, drawn where the first stands.
                 secretCard(cards, ask).length > 0 && (
                   <SecretCard

@@ -114,6 +114,9 @@ opentunnel = "0.7.0"
 # the tree under opentunnel.
 dray-relay = { path = "../../../crates/dray-relay" }
 ring = "0.17"
+# Stretches a server's vault passphrase into the key that wraps its vault key
+# (vault.rs). Pure Rust; the hashing core alone.
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 x509-parser = "0.18"
@@ -170,6 +173,10 @@ transcribe-cpp = { version = "0.4", default-features = false, features = [
 # logind's `PrepareForSleep` and a banner's click, both D-Bus signals. The
 # version and features notify-rust already builds, so this costs no build.
 zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }
+# The vault's key in the desktop's keyring (vault.rs). zbus 6 on its default
+# runtime, as notify-rust already builds it; the crate refuses to build
+# without a cipher, though the key travels in plain over the session bus.
+secret-service = { version = "6", features = ["crypto-rust"], optional = true }
 
 # Vulkan on x86_64 alone: ggml compiles its shaders with `glslc`, which neither
 # Ubuntu 22.04 nor LunarG's SDK ships for arm64. arm64 dictation runs on the CPU.
@@ -242,6 +249,7 @@ desktop = [
   "dep:tauri-plugin-deep-link",
   "dep:tauri-plugin-single-instance",
   "dep:notify-rust",
+  "dep:secret-service",
   "dep:cpal",
   "dep:rubato",
   "dep:earshot",
@@ -329,6 +337,7 @@ features = [
   "Win32_UI_Shell",
   "Win32_Security",
   "Win32_Security_Authorization",
+  "Win32_Security_Credentials",
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
   "Win32_System_Environment",
@@ -339,6 +348,10 @@ features = [
 
 # Unconditional, not CEF's alone: the composer's paste reads NSPasteboard
 # (attachments.rs). tao already compiles all three, so this costs no build.
+# The vault's key in the login Keychain (vault.rs). Already in the lock.
+[target.'cfg(target_os = "macos")'.dependencies.security-framework]
+version = "3"
+
 [target.'cfg(target_os = "macos")'.dependencies.objc2]
 version = "0.6"
 

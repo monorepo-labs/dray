@@ -1115,7 +1115,10 @@ impl Live {
         // Logged cards, so apart from `asks`, which a client merges into the
         // transcript: these are already there, and only mark who is waiting.
         let secrets = crate::secrets::open_cards();
-        json!({ "asks": self.asks, "tasks": tasks, "queued": queued, "serving": serving, "boat": self.boat, "stalls": stalls, "secrets": secrets })
+        json!({
+            "asks": self.asks, "tasks": tasks, "queued": queued, "serving": serving, "boat": self.boat, "stalls": stalls,
+            "secrets": secrets, "vault": crate::vault::status(),
+        })
     }
 
     fn flags(&self) -> LiveFlags {
@@ -2254,18 +2257,22 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         push_unregister(handle: String) => crate::push::push_unregister(handle).await;
         react_to_message(session_id: String, message_id: String, emoji: String) =>
             crate::bots::react::react_to_message(session_id, message_id, emoji, sink).await;
-        // The value rides this call alone and goes straight to a file.
+        // The value rides this call alone and goes straight into the vault
+        // or a grant. `passphrase` sets the vault's on its first save.
         answer_secret_request(
             session_id: String, request_id: String, value: Option<String>, keep: bool,
-            use_saved: Option<bool>, always: Option<bool>, from: Option<String>,
-        ) => crate::secrets::answer_secret_request(session_id, request_id, value, keep, use_saved, always, from, sink).await;
+            use_saved: Option<bool>, always: Option<bool>, from: Option<String>, passphrase: Option<String>,
+        ) => crate::secrets::answer_secret_request(session_id, request_id, value, keep, use_saved, always, from, passphrase, sink).await;
         // A card asking for several names, answered whole.
-        answer_secret_requests(session_id: String, answers: Vec<crate::secrets::SecretReply>) =>
-            crate::secrets::answer_secret_requests(session_id, answers, sink).await;
+        answer_secret_requests(session_id: String, answers: Vec<crate::secrets::SecretReply>, passphrase: Option<String>) =>
+            crate::secrets::answer_secret_requests(session_id, answers, passphrase, sink).await;
         set_secret_always(name: String, on: bool) => crate::secrets::set_secret_always(name, on, sink).await;
         list_secrets() => crate::secrets::list_secrets().await;
-        save_secret(name: String, value: String) => crate::secrets::save_secret(name, value, sink).await;
+        save_secret(name: String, value: String, passphrase: Option<String>) =>
+            crate::secrets::save_secret(name, value, passphrase, sink).await;
         delete_secret(name: String) => crate::secrets::delete_secret(name, sink).await;
+        vault_status() => crate::vault::vault_status().await;
+        unlock_vault(passphrase: String) => crate::secrets::unlock_vault(passphrase, sink).await;
         approve_issue(session_id: String, card_id: String, number: u64) =>
             crate::issues::card::approve_issue(session_id, card_id, number, sink).await;
         send_issue_to_bot(bot_id: String, issue: crate::issues::IssueRef, note: Option<String>) =>

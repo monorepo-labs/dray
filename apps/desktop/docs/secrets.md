@@ -4,9 +4,31 @@
 
 - `dray secret request NAME --reason … [--label …] [--url …]` logs `secret_requested` in the calling session and answers at once. The agent is told to end its turn. Its card is open until a `secret_answered` with the same `request_id` closes it.
 - The card ([SecretRequest.tsx](../src/components/chat/SecretRequest.tsx)) draws from `buildTranscript`'s `pendingAsks`, so it shows in the chat, a bot chat and the crew column alike. Masked text rather than a password field, autofill attributes off, so no password manager saves or fills it. The URL opens in the system browser, never the session's: the agent can drive that one.
-- `answer_secret_request` (serve wire only) takes the value to the session's own server, which writes it to `<home>/secrets/once/NAME-<id>` or, with Save to Vault, `<home>/secrets/saved/NAME`: `0600` files in `0700` dirs, created with the mode, then renamed over. The agent learns the path in a hidden prompt (`send_review`) and reads it with `NAME="$(cat <path>)"` inside its own command, so its sandbox and approvals still apply.
-- **This keeps a secret out of chat; it does not hide it from the agent**, which can read the file. The card says so.
-- One-time files are swept a day after they are written, at start and hourly. Saved ones stay until Settings → Vault deletes them, and reach a task only through `request` (below). `dray secret path NAME` answers for an always-allowed name alone: answering for any saved one let an agent skip the card the user had not waived. `SecretPath` and `ListSecrets` are `this_machine_only`: a path is this machine's.
+- `answer_secret_request` (serve wire only) takes the value to the session's own server. A one-time value stays in that server's memory behind a **grant** (`NAME-<uuid>`); with Save to Vault it is sealed into `<home>/secrets/vault/NAME` (below). The agent learns the grant in a hidden prompt (`send_review`) and reads the value with `NAME="$(dray secret get <grant>)"` inside its own command, so its sandbox and approvals still apply.
+- **This keeps a secret out of chat; it does not hide it from the agent**, which can print what it reads. The card says so.
+- A grant reads for 24 hours, or until the server restarts: grants live in memory alone, so the agent asks again after either. Saved ones stay until Settings → Vault deletes them, and reach a task only through `request` (below). `dray secret get NAME` answers for an always-allowed name alone: answering for any saved one let an agent skip the card the user had not waived. `GetSecret` and `ListSecrets` are `this_machine_only`: a grant is this machine's.
+
+## The vault
+
+**No secret is a plain file** (#1876). Every saved value is sealed with ChaCha20-Poly1305 under one random 256-bit key per home, its name bound in, so a file moved onto another name fails to open ([vault.rs](../src-tauri/src/vault.rs)). Where that key lives is the keeper, recorded in `secrets/vault.json` so a later start never asks another:
+
+| Where | Keeper | Locks |
+|---|---|---|
+| Mac release | login Keychain, item `Dray vault` | never |
+| Mac dev build | `secrets/vault.key`, `0600` | never |
+| Windows | Credential Manager, `Dray vault:<home>` | never |
+| Linux desktop | Secret Service, `application=dray` | never |
+| `dray-serve`, or a desktop with no keyring | a passphrase | after every restart |
+
+- **A Mac dev build keeps the key in a file** for the reason `issues.rs` gives for Linear's key: the Keychain grants access per binary, and every rebuild is a new one, so it would ask on every launch.
+- **A passphrase wraps the key, never makes it**: Argon2id (64 MiB, 3 passes) stretches it into a key that seals the vault key in `vault.json`. Changing it later would re-wrap one key. A keystore that never answered on a home that never used one falls back to a passphrase; one that answered before is retried, never replaced, since a fresh key would orphan everything sealed.
+- **A passphrase vault starts with none** (`no_passphrase`) and takes one on its first save: the secret card and Settings' Add show Vault passphrase and Repeat under the switches while saving, and `answer_secret_request(s)` and `save_secret` carry `passphrase`. A one-time value needs no vault.
+- **Locked, an ask waits behind an Unlock vault card** ([VaultUnlock.tsx](../src/components/chat/VaultUnlock.tsx)). `request` logs `vault_unlock_requested` in the chat (one per chat, kept in `pending.json` with the secret cards, so `live_state` and the asking flags carry it), writes the ask to `waiting.json` (names alone), and tells the CLI `locked`, which tells the agent to end its turn. `unlock_vault` closes every unlock card with `secret_answered`/`unlocked` (no row) and sends each held ask through `request` again: names left to the reader draw their cards, and an Auto name reaches its agent as a hidden prompt with its grant.
+- A bot's relayed ask on a locked bot machine draws the unlock card in the bot's chat and comes round again on the next collect. A task's machine locked stops nothing: what it receives is one-time, in memory.
+- **The server's row shows the lock**: `live_state` carries `vault`, `vault_changed` moves it, and Settings → Servers puts Vault locked on the row, which opens the passphrase field under it ([serverVault.ts](../src/lib/serverVault.ts)). Settings → Vault shows the same field over the list.
+- **Plain files from before are sealed on the first start that has the key** — at once on a keystore, at the first unlock or passphrase on a server — and deleted. Deleting does not scrub disk blocks or snapshots, so rotate anything that mattered. One-time files are deleted at start. A server holding plain files and no passphrase asks for one with the same card before handing any over.
+- **`dray secret get` is v38**, and every `RequestSecret` goes out as v38 with it: an older CLI would tell its agent to `cat` a path that no longer exists, so the socket refuses one with "run `dray update`".
+- Phones draw no unlock card yet and know no `passphrase`; a phone's save on a server with no passphrase answers with the server's words.
 
 ## Several in one card
 

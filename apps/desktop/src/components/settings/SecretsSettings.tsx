@@ -1,7 +1,9 @@
 import { KeyIcon } from "@/components/DrayIcons";
-import { ChevronDown, EyeOff, MoreHorizontal, Plus } from "lucide-react";
+import { ChevronDown, EyeOff, Lock, MoreHorizontal, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
+import { NewPassphrase, UnlockVaultForm } from "@/components/chat/VaultUnlock";
+import { passphraseProblem, useVault } from "@/lib/serverVault";
 import { CancelOrConfirm } from "@/components/settings/InRowConfirm";
 import SettingsHeaderAction from "@/components/settings/headerAction";
 import { NewBotIcon } from "@/components/icons/SidebarIcons";
@@ -42,6 +44,7 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
   const [error, setError] = useState<string | null>(null);
   // The dialog open: `{}` adds, a secret replaces that one.
   const [editing, setEditing] = useState<{ secret?: SecretSummary } | null>(null);
+  const vault = useVault(server);
 
   const read = useCallback(() => {
     invoke<SecretSummary[]>("list_secrets", {}, server)
@@ -95,6 +98,15 @@ function Machine({ server, machines, onPick }: { server: ServerId; machines: Ser
         </Button>
         </div>
       </SettingsHeaderAction>
+      {vault?.state === "locked" && (
+        <SettingsCard>
+          <CardRow
+            icon={<IconTile><Lock /></IconTile>}
+            title="Vault locked"
+            below={<UnlockVaultForm server={server} className="max-w-sm" />}
+          />
+        </SettingsCard>
+      )}
       {error ? (
         <p className="px-1 text-ui text-destructive">{error}</p>
       ) : secrets === null ? null : (
@@ -192,15 +204,19 @@ export function SecretDialog({
   const nameOk = NAME.test(name);
   // Adding under a saved name overwrites it, which the reader should know.
   const existing = saved.find((s) => s.name === name);
+  // A server vault's first save sets its passphrase.
+  const needsPassphrase = useVault(server)?.state === "no_passphrase";
+  const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
+  const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const value = valueRef.current?.value.trim() ?? "";
-    if (!nameOk || !value || busy) return;
+    if (!nameOk || !value || busy || !passReady) return;
     setBusy(true);
     setError(null);
     try {
-      await invoke("save_secret", { name, value }, server);
+      await invoke("save_secret", { name, value, passphrase: needsPassphrase ? newPass.passphrase : null }, server);
       if (valueRef.current) valueRef.current.value = "";
       if (auto !== !!existing?.always) await invoke("set_secret_always", { name, on: auto }, server);
       onClose();
@@ -278,12 +294,13 @@ export function SecretDialog({
             <Switch checked={auto} onCheckedChange={setAuto} disabled={busy} />
             Let agents use it without asking you
           </label>
+          {needsPassphrase && <NewPassphrase value={newPass} onChange={setNewPass} disabled={busy} />}
           {error && <p className="text-ui text-destructive">{error}</p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>
               Cancel
             </Button>
-            <Button type="submit" disabled={busy || !filled || !nameOk}>
+            <Button type="submit" disabled={busy || !filled || !nameOk || !passReady}>
               {busy ? "Saving…" : replacing ? "Replace" : "Save"}
             </Button>
           </div>

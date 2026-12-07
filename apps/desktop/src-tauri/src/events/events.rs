@@ -551,6 +551,17 @@ pub enum AgentEventPayload {
         from: Option<String>,
     },
 
+    /// An agent needed a saved secret while this machine's vault was locked:
+    /// the chat draws an Unlock vault card until a
+    /// [`SecretAnswered`](Self::SecretAnswered) with this `request_id` and
+    /// outcome `unlocked` retires it, and the asks behind it go ahead then.
+    /// `names` are what was asked, which the card reads out.
+    VaultUnlockRequested {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        names: Vec<String>,
+    },
+
     /// What a bot's turn changed in its instructions, skills or memory, read
     /// off the commit Dray made of its folder. Drawn as "Learned" rows with
     /// View diff and Undo, so a lesson the bot gave itself is never silent.
@@ -731,6 +742,8 @@ pub enum SecretOutcome {
     /// The agent took the card back with `dray secret cancel`. Draws no
     /// row, like `Replaced`: the agent says why in its own words.
     Withdrawn,
+    /// An Unlock vault card closed by the vault opening. Draws no row.
+    Unlocked,
     #[serde(other)]
     Other,
 }
