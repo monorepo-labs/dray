@@ -34,6 +34,58 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.39.0 · 2026-12-07 · notify
+
+### New
+
+- **Run your bots on Dray Cloud, so they stay available when your computer
+  is off.** Pick Cloud when you create or edit a bot. $12 a month.
+  ![A phone reaching two bots, Developer and CTO, on Dray Cloud while the computer is off](changelog/cloud-bots.png)
+  <!-- highlight: desktop · action: Open Cloud settings → settings/cloud -->
+- **Agents ask for several secrets in one card.** Paste each value in its
+  own row and share them all at once. Each still lands in its own file.
+  ![One secret card with three named rows and a single Share button](changelog/secrets-card.png)
+  <!-- highlight: desktop -->
+- **Settings → Cloud.** Your plan, usage and credit, and the machine your
+  bots run on. Edit bot moves a bot between servers, with its data, and
+  Claude Code, Codex and `gh` sign in on the Cloud machine itself.
+- Videos with H.264 or AAC, such as those on X, play with sound in the
+  in-app browser.
+- `dray://` links open Dray and bring it to the front.
+
+### Improved
+
+- **Faster and lighter: new tasks answer sooner, and Dray uses less CPU
+  and fewer tokens.** A new task in your project starts on an agent Dray
+  warms up while you type: Claude Code's first word comes in 1.3s, down
+  from 2.6s. Idle CPU drops from 11.8% to 4.9%, and a new thread spends
+  fewer tokens.
+  ![First word 2.6s to 1.3s, idle CPU 11.8% to 4.9%, tokens to answer hi 36.2K to 19.4K](changelog/faster-lighter.png)
+  <!-- highlight: desktop -->
+- A long reply streams more smoothly and uses less memory while it does.
+- Turning Remote access on opens the pairing code by itself, so a phone
+  can scan it straight away. Turning it off, or switching between Dray
+  relay and Tailscale, asks first.
+- A bot's stance is set in New bot and Edit bot, so its chat no longer
+  shows the permission picker.
+- A fresh install opens in Dray's own theme, dark.
+- Signing in to the app lasts 90 days. drayhq.com's account page lists
+  your signed-in devices, each with its own Sign out. A server linked
+  with `dray login` stays linked while it is in use.
+
+### Fixed
+
+- Switching between sessions keeps where you had scrolled to in each.
+- A task whose pull request came from a branch it named itself gets its
+  merge card, and its bot hears of the merge.
+- Moving a bot to Bypass in Edit bot applies from its next turn.
+- Connecting over SSH starts a stopped server on Linux machines without
+  systemd.
+- OpenCode's question and permission cards close when you press Stop.
+- In a bot's Library, the search icon hides the field again, Show less
+  goes back after Load more, and a filter pick no longer leaves a
+  tooltip open.
+
 ## 0.38.1 · 2026-12-02
 
 ### Fixed
