@@ -170,7 +170,7 @@ dray session unset-aside <id>
 |---|---|
 | `rename <id> <title>` | Renames the session. Your title stays: no generated one replaces it. |
 | `stop <id>` | Stops the running turn, like the Stop button. |
-| `settle <id>` | Stops the session and moves it out of the active list. Its worktree stays. Refused while a turn is running: stop it first, or wait. |
+| `settle <id>` | Stops the session and moves it out of the active list. Its worktree stays. Refused while a turn is running: stop it first, or wait. Also refused for a bot's own chat, and from inside a session for that session or one above it. |
 | `settle <id> --delete-worktree` | Also deletes the worktree and its branch, whatever they hold, uncommitted and unpushed work included. Nothing asks first. Refused for a session with no worktree of its own. |
 | `unsettle <id>` | Brings a settled session back to the active list. |
 | `set-aside <id>` | Sinks the session to the bottom of the sidebar: started, not wanted now. |

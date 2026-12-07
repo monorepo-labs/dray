@@ -734,6 +734,9 @@ pub struct SettleSession {
     pub settled: bool,
     #[serde(default)]
     pub delete_worktree: bool,
+    /// The session making the call, which a settle must never stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
