@@ -138,6 +138,7 @@ const QUALIFIED = new Set([
   "list_bots",
   "create_bot",
   "start_bot",
+  "import_bot",
 ]);
 
 /// Events whose payload names paths, and how to qualify it.
@@ -217,6 +218,7 @@ export const APP_COMMANDS = new Set([
   "note_merge_for_star",
   "star_dray",
   "upload_attachment",
+  "carry_bot",
   "resume_boat",
   "extend_boat",
   "cloud_info",

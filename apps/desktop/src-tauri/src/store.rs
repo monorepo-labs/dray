@@ -136,6 +136,16 @@ pub struct SessionIndexItem {
     /// written *before* the child answers. This is read by resume alone.
     #[serde(default)]
     pub thread_id: Option<String>,
+    /// The id Claude Code files this conversation under, where it is not ours:
+    /// a session started on a warm spare runs under the id the spare was
+    /// spawned with, since `claim_session` cannot change it
+    /// ([`spare`](crate::harness::claude_code::spare)). Its own field, not
+    /// `thread_id`, so an agent switch can never resume one agent on the
+    /// other's id. On an unspawned fork it names the parent's conversation,
+    /// cleared with `fork_from`. Read by resume, fork and archive alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub claude_id: Option<String>,
     /// The issues this session's work is against, newest link last.
     ///
     /// A list because one session really does carry several — three tags in one
@@ -732,6 +742,7 @@ impl SessionIndexItem {
             // Nothing has spawned yet, so no harness has minted anything. A
             // Codex session fills this when `thread/start` answers.
             thread_id: None,
+            claude_id: None,
             cwd: cwd.to_string(),
             project_path: project_path.to_string(),
             // A worktree's branch is the CLI's to name, so it's derived rather
@@ -800,6 +811,10 @@ impl SessionIndexItem {
             // the parent's here would make the fork's first send resume the
             // parent's thread and write into the conversation it copied.
             thread_id: None,
+            // The conversation the fork's first spawn copies, where the parent
+            // runs under a spare's id. That spawn names the fork's own id, so
+            // it is cleared with `fork_from`.
+            claude_id: self.claude_id.clone(),
             cwd: match worktree_name {
                 Some(name) => worktree_path(&self.project_path, name),
                 None => self.cwd.clone(),
@@ -1865,6 +1880,12 @@ pub async fn set_session_agent(
 /// Written once, when `thread/start` answers. A session whose entry has gone —
 /// deleted while its child was starting — answers `Ok` rather than erroring:
 /// there is nothing to record it on and nothing has gone wrong.
+/// Records the id Claude Code knows this session by, or drops it.
+pub async fn set_session_claude_id(session_id: &str, claude_id: Option<&str>) -> Result<()> {
+    update_item(session_id, |item| item.claude_id = claude_id.map(str::to_string)).await?;
+    Ok(())
+}
+
 pub async fn set_session_thread_id(session_id: &str, thread_id: &str) -> Result<()> {
     update_item(session_id, |item| item.thread_id = Some(thread_id.to_string())).await?;
     Ok(())
@@ -3013,7 +3034,7 @@ pub async fn copy_session_log(from: &str, to: &str, from_cwd: &str) -> Result<Ve
 
 /// Rewrites a copied log to belong to `to`. Split out from the copy so it can be
 /// tested without a `~/.dray` to write into.
-fn repoint_events(
+pub(crate) fn repoint_events(
     events: &mut [AgentEvent],
     to: &str,
     from_dir: &Path,
@@ -3076,7 +3097,12 @@ async fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 /// Returns whether the entry was found; an unknown id means the session was
 /// deleted between the spawn and this write, which is nothing to report.
 pub async fn clear_fork_from(session_id: &str) -> Result<bool> {
-    Ok(update_item(session_id, |item| item.fork_from = None).await?.is_some())
+    Ok(update_item(session_id, |item| {
+        item.fork_from = None;
+        item.claude_id = None;
+    })
+    .await?
+    .is_some())
 }
 
 /// Appends one event as a line to the session's `.jsonl` log.
@@ -4260,6 +4286,37 @@ mod tests {
 
     /// The suffix is the whole point of the title, so truncation takes its room
     /// from the parent's text rather than from the mark.
+    /// A session started on a warm spare resumes under the spare's id, and a
+    /// fork of it copies that conversation, not one filed under ours.
+    #[test]
+    fn a_spare_born_session_keeps_the_id_claude_files_it_under() {
+        let mut parent = SessionIndexItem::new(
+            "parent",
+            Harness::ClaudeCode,
+            "/p",
+            "/p",
+            None,
+            None,
+            "hi",
+            ModelId::new("opus"),
+            None,
+            ApprovalPolicy::Auto,
+            false,
+            None,
+        );
+        assert_eq!(serde_json::to_value(&parent).unwrap().get("claudeId"), None, "absent unless set");
+
+        parent.claude_id = Some("spare-id".into());
+        let json = serde_json::to_value(&parent).unwrap();
+        assert_eq!(json["claudeId"], "spare-id");
+        let read: SessionIndexItem = serde_json::from_value(json).unwrap();
+        assert_eq!(read.claude_id.as_deref(), Some("spare-id"));
+
+        let fork = parent.fork("child", None);
+        assert_eq!(fork.fork_from.as_deref(), Some("parent"));
+        assert_eq!(fork.claude_id.as_deref(), Some("spare-id"), "the conversation the fork copies");
+    }
+
     #[test]
     fn a_long_title_keeps_its_fork_mark() {
         let long = "a".repeat(80);

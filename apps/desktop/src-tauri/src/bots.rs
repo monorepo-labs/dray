@@ -11,6 +11,8 @@ pub mod learn;
 pub mod react;
 pub mod talk;
 pub mod triage;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod transfer;
 
 use crate::{
     events::ApprovalPolicy,
@@ -997,6 +999,12 @@ const HANDOVER_CAP: usize = 30_000;
 /// conversation so far, replayed from every earlier log rather than
 /// summarised, so no turn is spent and a broken old agent cannot block it.
 async fn handover_prompt(earlier: &[SessionIndexItem], harness: Harness) -> String {
+    handover_text(earlier, harness, false).await
+}
+
+/// [`handover_prompt`], worded for a bot `moved` to another server rather
+/// than to another agent.
+async fn handover_text(earlier: &[SessionIndexItem], harness: Harness, moved: bool) -> String {
     let mut entries: Vec<String> = Vec::new();
     for item in earlier {
         entries.push(format!("[on {}]", item.harness.label()));
@@ -1026,10 +1034,13 @@ async fn handover_prompt(earlier: &[SessionIndexItem], harness: Harness) -> Stri
         format!("\n\nTasks you started that are still open:\n{}", tasks.join("\n"))
     };
     let older = if cut { "Older messages are left out. " } else { "" };
+    let what = match moved {
+        true => format!("the user just moved you, this bot, to another machine, running on {}. You are the same bot, with the same instructions, memory and files; only the machine changed. Tasks you started before the move stay on the old machine and no longer report to you here", harness.label()),
+        false => format!("the user just moved you, this bot, to {}. You are the same bot, with the same instructions and memory; only the agent running you changed", harness.label()),
+    };
 
     format!(
-        "[Dray: the user just moved you, this bot, to {agent}. You are the same bot, with the same instructions and memory; only the agent running you changed. Below is the conversation so far, oldest first, text only. {older}The full logs, one JSON event per line, are:\n{logs}{tasks}\n\nCarry on as if you had been here all along, and don't mention this note.]\n\n<conversation>\n{conversation}\n</conversation>\n\n{NEW_MESSAGE_CUE}\n\n",
-        agent = harness.label(),
+        "[Dray: {what}. Below is the conversation so far, oldest first, text only. {older}The full logs, one JSON event per line, are:\n{logs}{tasks}\n\nCarry on as if you had been here all along, and don't mention this note.]\n\n<conversation>\n{conversation}\n</conversation>\n\n{NEW_MESSAGE_CUE}\n\n",
         logs = logs.join("\n"),
     )
 }
@@ -1188,8 +1199,19 @@ pub async fn mark_switch_if_unanswered(item: &SessionIndexItem) -> Option<bool> 
         return None;
     };
     if !replay_waiting(id) {
-        let events = crate::store::list_session_events(id).await.unwrap_or_default();
-        let replay = task_handover_prompt(item, &events, resumed).await;
+        // A bot chat switches agent by a new session, never in place, so a
+        // switched one is a chat moved here from another server
+        // (`transfer`): its agent is handed the whole chat.
+        let replay = match bot_at(&item.cwd).await {
+            Some(_) => {
+                let chats = chat_sessions(&item.cwd).await.unwrap_or_default();
+                handover_text(&chats, item.harness, true).await
+            }
+            None => {
+                let events = crate::store::list_session_events(id).await.unwrap_or_default();
+                task_handover_prompt(item, &events, resumed).await
+            }
+        };
         // After anything already waiting, such as a bot's lead-in note.
         lead_in(id, replay.clone());
         let mut replays = TASK_REPLAYS.lock().unwrap();

@@ -108,7 +108,7 @@ pub mod org_link;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod dray_account;
 #[cfg(any(feature = "serve", feature = "desktop"))]
-pub mod cloud_login;
+pub mod agent_login;
 pub mod cloud_setup;
 // Every server reaches other machines on its own (#760).
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -492,6 +492,28 @@ fn with_push_line(prompt: &str, branch: &str, remote: &str, held: bool) -> Strin
 /// The cure travels with the answer. A row saying "not installed" and nothing
 /// else is the errno reworded; naming the command and the page is the whole
 /// point of asking.
+/// Readies a warm agent for the reader's next new thread on these picks.
+/// See [`session::prewarm`].
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn prewarm_session(
+    harness: Harness,
+    model: ModelId,
+    effort: Option<Effort>,
+    permission_mode: ApprovalPolicy,
+    fast: bool,
+    cwd: String,
+) -> Result<(), Fail> {
+    session::prewarm(harness, &model, effort, permission_mode, fast, &cwd).await?;
+    Ok(())
+}
+
+/// Stops the warm agent held for a new thread in `cwd`: the reader stopped
+/// writing it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+async fn drop_prewarm(cwd: String) {
+    harness::warm::drop_in(&cwd).await;
+}
+
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn agent_availability() -> Vec<AgentAvailability> {
     let mut out = Vec::new();
@@ -1272,6 +1294,7 @@ pub fn run() {
             star::note_merge_for_star,
             star::star_dray,
             servers::upload_attachment,
+            servers::carry_bot,
             servers::resume_boat,
             servers::extend_boat,
             servers::cloud_info,

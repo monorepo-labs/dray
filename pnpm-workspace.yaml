@@ -15,6 +15,12 @@ allowBuilds:
   # checks the platform binary is in place.
   workerd: true
 
+patchedDependencies:
+  # The orb's draw allocated 3-6 KB a frame (an array and a scope per dot), and
+  # with a task working WebKit's heap climbed until a collection (#1872). The
+  # patch draws the same frames allocating nothing; drop it once upstream does.
+  '@yogesharc/thinking-orbs@0.1.2': patches/@yogesharc__thinking-orbs@0.1.2.patch
+
 peerDependencyRules:
   allowedVersions:
     # Optional, and only imported under `react({ compiler: true })`, which the

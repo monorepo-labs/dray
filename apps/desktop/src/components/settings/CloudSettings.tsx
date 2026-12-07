@@ -3,7 +3,6 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 
 import { openUrl } from "@tauri-apps/plugin-opener";
 
-import AgentIcon from "@/components/AgentIcon";
 import { CheckIcon, CloudIcon, FolderIcon, IntegrationsIcon, ServersIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import SettingsHeaderAction, { useOwnSettingsTitle } from "@/components/settings/headerAction";
@@ -21,7 +20,6 @@ import {
   ago,
   type BaseStatus,
   type BuildStep,
-  claudeLogin,
   clock,
   cloudApi,
   type CloudApp,
@@ -426,34 +424,9 @@ function BotsSection({ org }: { org: CloudOrg }) {
 }
 
 function AccountsSection({ org, accounts }: { org: CloudOrg; accounts: CloudAccounts }) {
-  const [signingIn, setSigningIn] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
-  const signOut = () => {
-    setSigningOut(true);
-    void claudeLogin
-      .signOut()
-      .then(() => refreshCloudAccount())
-      .finally(() => setSigningOut(false));
-  };
   return (
     <SettingsSection title="Accounts">
       <SettingsCard>
-        <CardRow
-          icon={<IconTile><AgentIcon harness="claude_code" brand className="size-4" /></IconTile>}
-          title="Claude"
-          detail={accounts.claude ? "Signed in" : "Not signed in"}
-        >
-          {accounts.claude ? (
-            <Button variant="outline" size="sm" disabled={signingOut} onClick={signOut}>
-              Sign out
-            </Button>
-          ) : (
-            <Button variant="outline" size="sm" onClick={() => setSigningIn(true)}>
-              Sign in
-            </Button>
-          )}
-        </CardRow>
-        <ClaudeSignIn open={signingIn} onClose={() => setSigningIn(false)} />
         <CardRow
           icon={<IconTile><GitHubIcon className="size-4" /></IconTile>}
           title="GitHub"
@@ -1100,95 +1073,6 @@ export function AppRow({
         </>
       )}
     </div>
-  );
-}
-
-/// Signs Cloud in to Claude: the local server starts `claude setup-token`,
-/// the reader opens its link, signs in, and pastes the code it shows here.
-function ClaudeSignIn({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const finished = useRef(false);
-
-  useEffect(() => {
-    if (!open) return;
-    finished.current = false;
-    setUrl(null);
-    setCode("");
-    setError(null);
-    let live = true;
-    claudeLogin.start().then(
-      (r) => live && setUrl(r.url),
-      (e) => live && setError(String(e)),
-    );
-    return () => {
-      live = false;
-      // A sign-in left open would keep claude waiting on this server.
-      if (!finished.current) void claudeLogin.cancel();
-    };
-  }, [open]);
-
-  const submit = () => {
-    if (!code.trim() || busy) return;
-    setBusy(true);
-    setError(null);
-    claudeLogin.finish(code.trim()).then(
-      () => {
-        finished.current = true;
-        void refreshCloudAccount();
-        onClose();
-      },
-      (e) => {
-        setError(String(e));
-        // setup-token takes one code; a fresh link for the next try.
-        setUrl(null);
-        setCode("");
-        void claudeLogin.start().then((r) => setUrl(r.url), (e2) => setError(`${e} · ${e2}`));
-      },
-    ).finally(() => setBusy(false));
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent showClose className="sm:max-w-100">
-        <DialogHeader>
-          <DialogTitle>Sign in to Claude</DialogTitle>
-        </DialogHeader>
-        <form
-          className="flex flex-col gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit();
-          }}
-        >
-          <Button type="button" variant="outline" disabled={!url} onClick={() => url && void openUrl(url)}>
-            {url ? <ArrowUpRight /> : <Spinner className="size-3.5" />}
-            Open Claude
-          </Button>
-          <Input
-            aria-label="Code"
-            placeholder="Code"
-            autoComplete="off"
-            spellCheck={false}
-            value={code}
-            disabled={!url || busy}
-            onChange={(e) => setCode(e.target.value)}
-          />
-          {error && <p className="text-ui break-words text-destructive">{error}</p>}
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={!url || !code.trim() || busy}>
-              {busy && <Spinner className="size-3.5" />}
-              Sign in
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
   );
 }
 

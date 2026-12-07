@@ -26,11 +26,12 @@ use std::sync::Arc;
 use crate::sink::Sink;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
-    process::ChildStdout,
+    process::{Child, ChildStdout},
     sync::Mutex,
 };
 
 pub mod commands;
+pub mod warm;
 pub mod mapper;
 pub mod models;
 pub mod parser;
@@ -52,7 +53,7 @@ const CLIENT_NAME: &str = "dray";
 /// the second *replaces* the built-in prompt, tool docs and all. Sent on
 /// resume as well as start — the rollout does not carry it. Verified live:
 /// a codeword placed here comes back when asked for.
-const DEVELOPER_INSTRUCTIONS: &str = include_str!("developer_instructions.md");
+pub(super) const DEVELOPER_INSTRUCTIONS: &str = include_str!("developer_instructions.md");
 
 /// The conversation every write is addressed to, and what each write restates.
 ///
@@ -126,7 +127,7 @@ pub struct TurnSettings {
     /// with no override still could not write), so it is kept and resent.
     sandbox_policy: Option<Value>,
     /// Dray's rules, with a bot's own block where the session is a bot's.
-    developer_instructions: String,
+    pub(super) developer_instructions: String,
 }
 
 /// Codex's id for the faster tier, as `model/list` names it in `serviceTiers`.
@@ -165,7 +166,7 @@ fn sandbox_policy(sandbox: &str) -> Value {
 pub(super) const FAST_SPEED: &str = "fast";
 
 impl TurnSettings {
-    fn new(
+    pub(super) fn new(
         model: &Model,
         effort: Option<Effort>,
         permission_mode: ApprovalPolicy,
@@ -237,6 +238,8 @@ impl TurnSettings {
     }
 }
 
+/// Spawns a session's `codex app-server` and opens its thread: a new one, a
+/// fork's or a resume.
 pub async fn init(
     session_id: &str,
     model: &Model,
@@ -260,6 +263,73 @@ pub async fn init(
     // (#1414) carries on this session's log, and a new session's has none.
     let seq_start = next_seq_by_session_id(session_id).await?;
 
+    let mut spawned = spawn(cwd, session_cwd, session_id, Some(app), seq_start).await?;
+
+    let opened = open_thread(
+        &spawned.client,
+        session_id,
+        &settings,
+        session_cwd,
+        is_new_session,
+        fork_from,
+    )
+    .await;
+    let (thread_id, opened) = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            // Everything above is post-spawn, so the child is running and about
+            // to be dropped with nobody left to talk to it. Killed rather than
+            // dropped: a `Child` is not reaped on drop, so every failed start
+            // would leave an app-server alive for the life of the app — and a
+            // handshake that timed out is exactly the child least likely to
+            // notice its stdin has gone.
+            let _ = spawned.child.kill().await;
+            return Err(error);
+        }
+    };
+
+    let launched = Launched { model: model.id.clone(), effort, permission_mode, fast };
+    Ok(spawned.into_session(session_id, app, thread_id, &opened, settings, launched))
+}
+
+/// A running app-server whose reader waits to be told which session it reads
+/// for. That is known at the spawn on a cold start, and only at
+/// [`warm::start`] on a spare.
+pub(super) struct Spawned {
+    pub child: Child,
+    pub client: RpcClient,
+    ready: tokio::sync::oneshot::Sender<Ready>,
+    seq: Arc<AtomicU64>,
+    status: Arc<Mutex<StatusTracker>>,
+    queued: QueuedMessages,
+    pending: PendingPermissions,
+}
+
+/// What the reader is handed once the thread exists.
+struct Ready {
+    thread: Thread,
+    session_id: String,
+    app: Sink,
+}
+
+/// What a session was started on, for the [`Session`] it becomes.
+pub(super) struct Launched {
+    pub model: crate::models::ModelId,
+    pub effort: Option<Effort>,
+    pub permission_mode: ApprovalPolicy,
+    pub fast: bool,
+}
+
+/// Spawns `codex app-server` in `cwd` with `DRAY_SESSION_ID` set to
+/// `session_id`, and starts its reader. `app` is `None` for a spare, which
+/// has no session to draw into yet.
+pub(super) async fn spawn(
+    cwd: &str,
+    session_cwd: &str,
+    session_id: &str,
+    app: Option<&Sink>,
+    seq_start: u64,
+) -> Result<Spawned> {
     let bin = crate::binpath::codex().await;
     let mut command = crate::binpath::command(&bin);
 
@@ -296,7 +366,7 @@ pub async fn init(
         session_id: session_id.to_string(),
         session_cwd: session_cwd.to_string(),
         pending: pending.clone(),
-        app: app.clone(),
+        app: app.cloned(),
     };
 
     let seq = Arc::new(AtomicU64::new(seq_start));
@@ -322,58 +392,57 @@ pub async fn init(
         }
     });
 
-    let (thread_id, opened) = match open_thread(
-        &client,
-        session_id,
-        &settings,
-        session_cwd,
-        is_new_session,
-        fork_from,
-    )
-    .await
-    {
-        Ok(opened) => opened,
-        Err(error) => {
-            // Everything above is post-spawn, so the child is running and about
-            // to be dropped with nobody left to talk to it. Killed rather than
-            // dropped: a `Child` is not reaped on drop, so every failed start
-            // would leave an app-server alive for the life of the app — and a
-            // handshake that timed out is exactly the child least likely to
-            // notice its stdin has gone.
-            let _ = child.kill().await;
-            return Err(error);
+    Ok(Spawned { child, client, ready: ready_tx, seq, status, queued, pending })
+}
+
+impl Spawned {
+    /// Sets where the session's log goes on from, for a spare spawned before
+    /// it had one.
+    pub fn resume_seq_at(&self, seq: u64) {
+        self.seq.store(seq, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Hands the open thread to the reader as `session_id`'s and answers the
+    /// session. `opened` is the server's answer to opening the thread.
+    pub fn into_session(
+        self,
+        session_id: &str,
+        app: &Sink,
+        thread_id: String,
+        opened: &Value,
+        mut settings: TurnSettings,
+        launched: Launched,
+    ) -> Session {
+        settings.opened_policy = opened.get("sandbox").cloned();
+        let thread = Thread {
+            client: self.client,
+            id: thread_id,
+            settings: Arc::new(std::sync::Mutex::new(settings)),
+            turn_id: Arc::new(Mutex::new(None)),
+        };
+
+        // The reader can start ingesting now: the thread exists, so every event
+        // from here belongs to a session the frontend can draw. It gets a clone
+        // rather than a copy of the id, so the turn it sees open is the turn Stop
+        // interrupts.
+        let _ = self.ready.send(Ready { thread: thread.clone(), session_id: session_id.to_string(), app: app.clone() });
+
+        Session {
+            id: session_id.to_string(),
+            child: self.child,
+            stdin: Transport::Rpc(thread),
+            harness: Codex,
+            model: launched.model,
+            effort: launched.effort,
+            permission_mode: launched.permission_mode,
+            launch_stance: launched.permission_mode,
+            fast: launched.fast,
+            seq: self.seq,
+            status: self.status,
+            pending_permissions: self.pending,
+            queued: self.queued,
         }
-    };
-
-    settings.opened_policy = opened.get("sandbox").cloned();
-    let thread = Thread {
-        client,
-        id: thread_id,
-        settings: Arc::new(std::sync::Mutex::new(settings)),
-        turn_id: Arc::new(Mutex::new(None)),
-    };
-
-    // The reader can start ingesting now: the thread exists, so every event
-    // from here belongs to a session the frontend can draw. It gets a clone
-    // rather than a copy of the id, so the turn it sees open is the turn Stop
-    // interrupts.
-    let _ = ready_tx.send(thread.clone());
-
-    Ok(Session {
-        id: session_id.to_string(),
-        child,
-        stdin: Transport::Rpc(thread),
-        harness: Codex,
-        model: model.id.clone(),
-        effort,
-        permission_mode,
-        launch_stance: permission_mode,
-        fast,
-        seq,
-        status,
-        pending_permissions: pending,
-        queued,
-    })
+    }
 }
 
 /// Handshakes and opens the thread this session will run on, answering its id
@@ -425,7 +494,7 @@ async fn open_thread(
 
 /// `initialize`, then the `initialized` notification. Every other method on the
 /// connection is rejected with "Not initialized" until both have been sent.
-async fn handshake(client: &RpcClient) -> Result<()> {
+pub(super) async fn handshake(client: &RpcClient) -> Result<()> {
     let params = json!({
         "clientInfo": {
             "name": CLIENT_NAME,
@@ -440,7 +509,7 @@ async fn handshake(client: &RpcClient) -> Result<()> {
 }
 
 /// Opens a fresh thread.
-async fn start_thread(
+pub(super) async fn start_thread(
     client: &RpcClient,
     settings: &TurnSettings,
     cwd: &str,
@@ -554,17 +623,20 @@ fn turn_id_after(event: &parser::CodexEvent, thread_id: &str) -> Option<Option<S
 /// The handles the read loop needs that are not per-event state.
 struct ReaderHandles {
     client: RpcClient,
+    /// A spare's placeholder until [`Ready`] names the session.
     session_id: String,
     session_cwd: String,
     /// Shared with the session, which is what answers the cards this raises.
     pending: PendingPermissions,
-    app: Sink,
+    /// `None` while a spare waits: nothing is drawn, and a child that dies
+    /// then has no session to settle.
+    app: Option<Sink>,
 }
 
 async fn read_stdout(
     stdout: ChildStdout,
-    handles: ReaderHandles,
-    ready: tokio::sync::oneshot::Receiver<Thread>,
+    mut handles: ReaderHandles,
+    ready: tokio::sync::oneshot::Receiver<Ready>,
     status: Arc<Mutex<StatusTracker>>,
     queued: QueuedMessages,
     seq: Arc<AtomicU64>,
@@ -597,7 +669,10 @@ async fn read_stdout(
         if transport.is_none() {
             if let Some(rx) = &mut ready {
                 match rx.try_recv() {
-                    Ok(thread) => {
+                    Ok(Ready { thread, session_id, app }) => {
+                        mapper = mapper::Mapper::new(session_id.clone(), seq.clone());
+                        handles.session_id = session_id;
+                        handles.app = Some(app);
                         transport = Some(Transport::Rpc(thread));
                         ready = None;
                     }
@@ -696,7 +771,7 @@ async fn read_stdout(
         // Built once the thread exists, then reused: it holds a clone of the
         // client and the thread id, and rebuilding it per line would clone both
         // for every delta.
-        let Some(transport) = transport.as_ref() else {
+        let (Some(transport), Some(app)) = (transport.as_ref(), handles.app.as_ref()) else {
             continue;
         };
 
@@ -722,7 +797,7 @@ async fn read_stdout(
         };
 
         for agent_event in mapper.map(event) {
-            crate::session::ingest(&ingest, agent_event, &handles.app).await;
+            crate::session::ingest(&ingest, agent_event, app).await;
         }
     }
 
@@ -734,16 +809,18 @@ async fn read_stdout(
         // A Stop pressed now names nothing.
         *thread.turn_id.lock().await = None;
     }
-    crate::session::settle_dead_child(
-        &handles.session_id,
-        Codex,
-        &seq,
-        &status,
-        &queued,
-        "Codex stopped before the turn finished",
-        &handles.app,
-    )
-    .await;
+    if let Some(app) = &handles.app {
+        crate::session::settle_dead_child(
+            &handles.session_id,
+            Codex,
+            &seq,
+            &status,
+            &queued,
+            "Codex stopped before the turn finished",
+            app,
+        )
+        .await;
+    }
 
     Ok(())
 }
@@ -909,6 +986,7 @@ async fn raise_permission(
     kind: ApprovalKind,
     params: Value,
 ) -> Result<()> {
+    let app = handles.app.as_ref().context("no session to ask for yet")?;
     let request: parser::ApprovalRequest = serde_json::from_value(params)?;
     let (pending, options) = permissions::pending_for(&request, kind, rpc_id);
 
@@ -951,7 +1029,7 @@ async fn raise_permission(
     // Emitted, never logged — the request can only be answered by the child
     // that asked, and no child survives a restart, so a persisted card would
     // come back with buttons that cannot work.
-    handles.app.emit("agent_event", &event)?;
+    app.emit("agent_event", &event)?;
 
     Ok(())
 }

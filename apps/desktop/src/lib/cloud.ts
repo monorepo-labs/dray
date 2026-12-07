@@ -108,6 +108,10 @@ export const DEFAULT_SIZE: CloudSize = "4cpu-8gb";
 
 /// New bot's Cloud pick: no server yet, since the bot's machine is made on Create.
 export const CLOUD_BOT = "cloud:";
+
+/// Cloud for tasks is on hold (#1862): the composer offers no Cloud and no
+/// task starts there. Cloud runs bots alone.
+export const CLOUD_TASKS = false;
 const SIZE_ID = /^\d+cpu-\d+gb$/;
 
 /// The size the last new task was given on Cloud, which the next one starts on.
@@ -140,6 +144,7 @@ export const cloudAllowed = (slug: string) => accountAllows(slug);
 /// for its project and open to the repo's org, or `path` itself a checkout on
 /// one, which reusing would hand one task's machine to another.
 export function onCloud(projects: Project[], path: string | null): boolean {
+  if (!CLOUD_TASKS) return false;
   const project = path ? projects.find((p) => p.path === path) : undefined;
   const slug = githubSlug(project?.remote);
   if (!project || !slug) return false;

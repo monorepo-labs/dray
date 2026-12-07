@@ -194,7 +194,7 @@ import { githubSlug, onCloud, setCloudFailure, useCloud, useCloudFailure, useClo
 import { onBoat, useBoatAccount, useBoatPicks } from "@/lib/byoBoat";
 import TranscriptSkeleton from "@/components/chat/TranscriptSkeleton";
 import { checkoutsOf, groupProjects, keyOfPath, lastUsedCheckout, nextCheckout } from "@/lib/projectGroups";
-import { cloudBotServer, cloudServer, serverConnected, serverName, shownOffline, useServers } from "@/lib/servers";
+import { cloudServer, serverConnected, serverName, shownOffline, useServers } from "@/lib/servers";
 import { notePrMerged, prMergedNoted } from "@/lib/signInNudge";
 import { canTagFrom } from "@/lib/sessionTag";
 import { useReachableSessions } from "@/hooks/useReachableSessions";
@@ -1457,6 +1457,16 @@ function App() {
     // `openBot` is rebuilt every render; the side landing is what this waits on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [botWaiting, archivedShown]);
+
+  // A bot moved to another server opens once its chat there is listed, so the
+  // reader lands on the moved chat rather than an empty composer.
+  const [botMoved, setBotMoved] = useState<Bot | null>(null);
+  useEffect(() => {
+    if (!botMoved || !botList.some((b) => b.bot.id === botMoved.id && b.session)) return;
+    setBotMoved(null);
+    openBot(botMoved);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [botMoved, botList]);
   // Narrowed the way the sessions above are, so a draft never sits under a
   // project the list is not drawing.
   const sidebarDrafts = useMemo(() => {
@@ -5368,15 +5378,14 @@ function App() {
         fast,
       }}
       onStarted={(chat) => goToSession(() => void handleSelectSessionIndexItem(chat.sessionId))}
+      onMoved={setBotMoved}
     />
     <AlertDialog open={!!botToDelete} onOpenChange={(open) => !open && setBotToDelete(null)}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Delete {botToDelete?.name}?</AlertDialogTitle>
           <AlertDialogDescription>
-            {botToDelete && cloudBotServer(serverOfBot(botToDelete))
-              ? "Its instructions, memory and Cloud machine go with it, and its chat is settled."
-              : "Its instructions and memory go with it, and its chat is settled."}
+            Its instructions and memory go with it, and its chat is settled.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -5390,16 +5399,10 @@ function App() {
                 // `delete_bot` settles the bot's open chat itself: with the
                 // settled list up, the open one is not held here to settle.
                 const server = serverOfBot(bot);
-                const deleted = await invoke("delete_bot", { id: bot.id }, server).then(
-                  () => true,
-                  (e) => (setError(String(e)), false),
-                );
-                // Idleness never deletes a bot's machine, so nothing else would.
-                if (deleted && cloudBotServer(server)) {
-                  await invoke("drop_cloud_machine", { id: server }, LOCAL).catch((e) => setError(String(e)));
-                } else {
-                  await refreshBots(server);
-                }
+                await invoke("delete_bot", { id: bot.id }, server).catch((e) => setError(String(e)));
+                // The Cloud machine stays: every cloud bot shares it, and it
+                // goes only with the plan.
+                await refreshBots(server);
                 setBotDeleted(bot.id);
               })();
             }}

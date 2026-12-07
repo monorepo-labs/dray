@@ -314,6 +314,8 @@ async fn agent_files(
     };
     Ok(match harness {
         Harness::ClaudeCode => {
+            // Under the spare's id where the session started on one.
+            let id = item.claude_id.as_deref().unwrap_or(id);
             let projects = homes.claude.join("projects");
             let Some(dir) = dir_holding(&projects, &format!("{id}.jsonl"))? else { return Ok(None) };
             let root = projects.join(&dir);
@@ -461,7 +463,7 @@ fn write_tar(manifest: &Manifest, files: Vec<(String, PathBuf)>, out: impl Write
 
 /// Unpacks into `dir`, taking regular files alone and refusing any path that
 /// leaves it.
-fn unpack(input: impl Read, dir: &Path) -> Result<()> {
+pub(crate) fn unpack(input: impl Read, dir: &Path) -> Result<()> {
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(input));
     for entry in tar.entries().context("not a Dray archive")? {
         let mut entry = entry.context("the archive is damaged")?;

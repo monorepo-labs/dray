@@ -449,6 +449,36 @@ pub async fn remove_bot(bot_id: &str) -> Result<()> {
     .await
 }
 
+/// A moved bot's routines, landing under its new id here. Each takes a new
+/// id and its next run from now, so a slot the move took is not run late; a
+/// run in flight on the old server stays there.
+pub(crate) async fn adopt(bot_id: &str, routines: Vec<Routine>) -> Result<()> {
+    edit(|list| {
+        for mut r in routines {
+            r.id = uuid::Uuid::now_v7().to_string();
+            r.bot_id = bot_id.to_string();
+            r.next_run = if r.paused { None } else { r.schedule.next_after(Local::now()).map(rfc3339) };
+            (r.run_session, r.run_is_retry, r.retry_due) = (None, false, false);
+            list.push(r);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Pauses every routine of a bot that moved and stayed behind for its tasks:
+/// its copy on the new server runs them now, and two would run each twice.
+pub(crate) async fn pause_bot(bot_id: &str) -> Result<()> {
+    edit(|list| {
+        for r in list.iter_mut().filter(|r| r.bot_id == bot_id) {
+            r.paused = true;
+            r.next_run = None;
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Due now: the next tick runs it, whatever its schedule. Paused ones too,
 /// once, so the bot can try a routine before turning it on.
 pub async fn run_now(key: &str, bot_id: Option<&str>) -> Result<Routine> {

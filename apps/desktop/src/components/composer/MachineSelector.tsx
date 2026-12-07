@@ -19,7 +19,7 @@ import { Check, Cpu, MemoryStick } from "lucide-react";
 import { useState } from "react";
 
 import { boatPicked, setBoatPick, useBoatAccount, useBoatPicks } from "@/lib/byoBoat";
-import { cloudPicked, cloudSizeFor, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
+import { CLOUD_TASKS, cloudPicked, cloudSizeFor, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
 import {
   chooseOrg,
   chosenOrg,
@@ -89,7 +89,7 @@ export default function MachineSelector({
   const all = value ? checkoutsOf(projects, value) : [];
   const current = all.find((p) => p.path === value);
   const slug = githubSlug(current?.remote);
-  const { orgs } = useCloudAccount(!!slug);
+  const { orgs } = useCloudAccount(CLOUD_TASKS && !!slug);
   if (!current) return null;
   const checkouts = all.filter((p) => !cloudServer(serverOfPath(p.path)));
   // A draft or a session's project can still point at a cloud task's checkout.
@@ -97,7 +97,7 @@ export default function MachineSelector({
   const stranded = !checkouts.includes(current);
   if (stranded && !checkouts.length) return null;
 
-  const claimants = slug && orgs ? claimingOrgs(orgs, slug) : [];
+  const claimants = CLOUD_TASKS && slug && orgs ? claimingOrgs(orgs, slug) : [];
   const offersCloud = claimants.length > 0;
   const pick = slug && orgs ? orgForRepo(orgs, slug, chosenOrg(slug)) : { kind: "none" as const };
   const open = cloudOpen(pick);
