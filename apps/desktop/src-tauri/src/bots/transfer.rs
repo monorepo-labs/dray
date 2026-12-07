@@ -331,13 +331,16 @@ async fn import(path: String, sink: Sink) -> Result<Bot> {
 
 /// Settles what is left of bot `id` here once its copy landed elsewhere:
 /// deleted where it has no unsettled task, else kept for them, its routines
-/// paused. `export` is the packed file, removed either way.
+/// paused and its name "<name> Local", so the copy keeps the name and the
+/// sidebar never shows two of one ("Dev" and "Dev Local", Yogesh's pick over
+/// a mark). `export` is the packed file, removed either way.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn leave_bot(id: String, export: Option<String>, sink: Sink) -> Result<BotLeft, Fail> {
     if let Some(export) = export {
         drop_bot_export(export).await.ok();
     }
-    let bot = read_list().await?.into_iter().find(|b| b.id == id).context("no such bot here")?;
+    let bots = read_list().await?;
+    let bot = bots.iter().find(|b| b.id == id).context("no such bot here")?.clone();
     let tasks = open_tasks(&bot).await?;
     if tasks == 0 {
         super::delete_bot(id, sink).await?;
@@ -345,7 +348,21 @@ pub async fn leave_bot(id: String, export: Option<String>, sink: Sink) -> Result
     }
     crate::routines::pause_bot(&bot.id).await?;
     sink.emit(crate::routines::ROUTINES_CHANGED, ()).ok();
+    let local = local_name(&bot.name, |name| bots.iter().any(|b| b.id != bot.id && super::same_name(&b.name, name)));
+    if let Err(e) = super::rename_bot(&bot.id, &local, &sink).await {
+        eprintln!("[bot move] {} kept but not renamed: {e:#}", bot.name);
+    }
+    sink.emit(BOTS_CHANGED, serde_json::Value::Null).ok();
     Ok(BotLeft { kept: true, tasks })
+}
+
+/// "<name> Local", numbered where another bot here holds that name already.
+fn local_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let base = format!("{} Local", name.trim());
+    if !taken(&base) {
+        return base;
+    }
+    (2..).map(|n| format!("{base} {n}")).find(|candidate| !taken(candidate)).expect("some number is free")
 }
 
 /// Unsettled tasks under any of the bot's chats, here and on other machines.
@@ -372,6 +389,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dray-bot-move-{name}-{}", uuid::Uuid::now_v7().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The bot kept for its tasks is "<name> Local", numbered past any taken.
+    #[test]
+    fn the_bot_left_behind_is_named_local() {
+        assert_eq!(local_name("Dev", |_| false), "Dev Local");
+        assert_eq!(local_name(" Dev ", |n| n == "Dev Local"), "Dev Local 2");
+        assert_eq!(local_name("Dev", |n| n == "Dev Local" || n == "Dev Local 2"), "Dev Local 3");
     }
 
     /// The folder packs whole, history included, and its skills link is left
