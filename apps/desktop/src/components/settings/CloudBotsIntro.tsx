@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 /// C1's title): the same 2 AM message to a bot on this machine and on Cloud,
 /// what changes when the laptop is shut, and the plan.
 
-const TITLE = "Your bots stay available when your Mac sleeps";
+const TITLE = "Reach your bots any time, even with your computer off";
 
 export default function CloudBotsIntro({
   price,
