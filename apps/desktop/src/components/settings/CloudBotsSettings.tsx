@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
 import AgentSignIn from "@/components/AgentSignIn";
+import CloudBotsIntro from "@/components/settings/CloudBotsIntro";
 import { CloudIcon, ServersIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
@@ -76,34 +77,28 @@ function PlanSection({ bots }: { bots: CloudBots }) {
   };
   const plan = bots.plan;
   const hours = bots.hours;
+  if (!plan) {
+    return (
+      <>
+        <CloudBotsIntro price={usd(bots.priceCents)} disabled={!bots.payments || !bots.org} waiting={waiting} onSubscribe={start} />
+        {error && <p className="px-1 text-ui break-words text-destructive">{error}</p>}
+      </>
+    );
+  }
   return (
     <SettingsSection title="Plan">
       <SettingsCard>
-        {plan ? (
-          <CardRow
-            icon={<IconTile><CloudIcon /></IconTile>}
-            title={`${plan.name} · ${usd(bots.priceCents)} a month`}
-            detail={`${plan.ends ? "Ends" : "Renews"} ${shortDate(plan.periodEnd)}`}
-          >
-            <Button variant="outline" size="sm" onClick={() => void manageBots().catch((e) => setError(String(e)))}>
-              Manage
-              <ArrowUpRight className="text-muted-foreground" />
-            </Button>
-          </CardRow>
-        ) : (
-          <CardRow
-            icon={<IconTile dim><CloudIcon /></IconTile>}
-            title="No plan"
-            detail={`${usd(bots.priceCents)} a month · ${hoursOf(bots.includedHours)}`}
-            dim
-          >
-            <Button size="sm" disabled={!bots.payments || waiting || !bots.org} onClick={start}>
-              {waiting && <Spinner className="size-3.5" />}
-              Subscribe
-            </Button>
-          </CardRow>
-        )}
-        {plan && hours && (
+        <CardRow
+          icon={<IconTile><CloudIcon /></IconTile>}
+          title={`${plan.name} · ${usd(bots.priceCents)} a month`}
+          detail={`${plan.ends ? "Ends" : "Renews"} ${shortDate(plan.periodEnd)}`}
+        >
+          <Button variant="outline" size="sm" onClick={() => void manageBots().catch((e) => setError(String(e)))}>
+            Manage
+            <ArrowUpRight className="text-muted-foreground" />
+          </Button>
+        </CardRow>
+        {hours && (
           <div className="flex flex-col gap-2 p-3">
             <div className="flex items-baseline gap-1 text-ui">
               <span className="text-2xl font-semibold tracking-[-0.02em]">{hoursOf(hours.used)}</span>
