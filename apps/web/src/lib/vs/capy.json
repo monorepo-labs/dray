@@ -12,7 +12,7 @@
   "differences": [
     { "title": "Runs Claude Code, Codex and more, with their own logins.", "art": "agents" },
     { "title": "Open source, on machines you own.", "art": "machines" },
-    { "title": "Native iPhone and Android apps.", "art": "devices" }
+    { "title": "Native iOS and Android apps.", "art": "devices" }
   ],
   "strengths": [
     { "title": "You want hosted machines.", "line": "Cloud VMs keep agents working with your laptop closed, up to 64 large machines at once on Max." },
@@ -28,7 +28,7 @@
     { "q": "Is Capy open source?", "a": "No. Capy is closed source. Its Open Source Program gives free usage to open-source projects. Dray is Apache-2.0." },
     { "q": "Does Capy run Claude Code or Codex?", "a": "No. Capy runs its own agent on models you connect, including a Claude or ChatGPT plan. Dray runs the agent CLIs themselves." },
     { "q": "Is Capy free?", "a": "On your own computers, yes, with 100 review credits a month. Cloud machines need a paid plan or balance; plans start at $20 a month." },
-    { "q": "Does Capy have a mobile app?", "a": "No. You follow threads in your phone's browser. Dray has iPhone and Android apps." },
+    { "q": "Does Capy have a mobile app?", "a": "No. You follow threads in your phone's browser. Dray has iOS and Android apps." },
     { "q": "Does Capy run on Windows and Linux?", "a": "Yes. The desktop app runs on macOS, Windows and Linux, and there's a web app." }
   ],
   "rows": {

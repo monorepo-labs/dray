@@ -110,9 +110,9 @@
       "note": null
     },
     "platforms": {
-      "value": "macOS, Windows, Linux, iPhone, Android",
+      "value": "macOS, Windows, Linux, iOS, Android",
       "label": null,
-      "detail": "macOS 11+ (Apple silicon and Intel), Windows 10/11 x64, Linux x64 and arm64 (.deb, AppImage). iPhone, iPad and Android apps answer questions and permissions and alert you when a task is done or a PR is ready to merge.",
+      "detail": "macOS 11+ (Apple silicon and Intel), Windows 10/11 x64, Linux x64 and arm64 (.deb, AppImage). iOS (iPhone and iPad) and Android apps answer questions and permissions and alert you when a task is done or a PR is ready to merge.",
       "source": "https://www.drayhq.com/docs/get-started/install",
       "note": "Release-stage labels are internal only (see README.md)."
     }

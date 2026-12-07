@@ -29,7 +29,7 @@
     { "q": "What is the difference between Herdr and Herdr TUI?", "a": "Herdr TUI is the original terminal app. The Herdr desktop app is a separate program built on herdr-core. Agents in one don't show in the other." },
     { "q": "Which agents does Herdr support?", "a": "Anything that runs in a terminal. Agents with a Herdr integration show as working, blocked, done or idle." },
     { "q": "Does Herdr create pull requests?", "a": "No. It shows diffs and commits and can create worktrees, but has no pull request or issue tracker features. Dray does." },
-    { "q": "Does Herdr run on Windows?", "a": "Yes, on x64, as well as macOS and Linux. There are iPhone, iPad and Android apps too." }
+    { "q": "Does Herdr run on Windows?", "a": "Yes, on x64, as well as macOS and Linux. There are iOS and Android apps too." }
   ],
   "rows": {
     "orchestrator": {
@@ -131,7 +131,7 @@
       "note": null
     },
     "platforms": {
-      "value": "macOS, Windows, Linux, iPhone, iPad, Android",
+      "value": "macOS, Windows, Linux, iOS, Android",
       "label": null,
       "detail": "macOS Apple silicon (Intel from source); Linux x64 and arm64 (needs Vulkan); Windows x64. Phone apps show which agents need you, open the real terminal and let you reply.",
       "source": "https://github.com/herdrdev/herdr-app",

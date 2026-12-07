@@ -10,7 +10,7 @@
   "tagline": "Both run coding agents in parallel git worktrees. Dray adds bots, your other machines, Linux and Windows.",
   "blurb": "Dray adds bots, your other machines, Linux and Windows.",
   "differences": [
-    { "title": "Linux and Windows too, plus iPhone and Android apps.", "art": "devices" },
+    { "title": "Linux and Windows too, plus an Android app.", "art": "devices" },
     { "title": "Keeps working when you quit, and on your other machines.", "art": "machines" },
     { "title": "Open source, with bots that start tasks and report back.", "art": "bot" }
   ],
