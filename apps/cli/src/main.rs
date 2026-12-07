@@ -286,6 +286,11 @@ struct New {
     #[arg(long, conflicts_with = "base")]
     no_worktree: bool,
 
+    /// Run in a fresh scratch folder with no project, repo or worktree. For
+    /// research, planning, drafting and questions that belong to no repo.
+    #[arg(long, conflicts_with_all = ["project", "base", "no_worktree"])]
+    no_project: bool,
+
     /// A model alias the harness knows, like opus or sonnet on claude_code.
     /// Defaults to the calling session's model.
     #[arg(long)]
@@ -684,7 +689,7 @@ fn new(args: New) -> Result<(), String> {
     }
     let request = Request::CreateSession(CreateSession {
         prompt: args.prompt,
-        project_path: resolve_project(args.project),
+        project_path: if args.no_project { None } else { resolve_project(args.project) },
         model: args.model,
         effort: args.effort,
         harness: args.harness,
@@ -699,6 +704,7 @@ fn new(args: New) -> Result<(), String> {
         fast: args.fast.then_some(true),
         hidden: args.hidden,
         no_worktree: args.no_worktree,
+        no_project: args.no_project,
         permission_mode: args.permission_mode,
         size: args.size,
     });
@@ -714,6 +720,7 @@ fn new(args: New) -> Result<(), String> {
                 on_machine(&session),
                 match &session.worktree_name {
                     Some(name) => format!(" in worktree {name}"),
+                    None if dray_proto::is_scratch_path(&session.cwd) => format!(" in {}, no project", session.cwd),
                     None => format!(" in {}, no worktree", session.cwd),
                 },
                 // `--base <session-id>` names a session, so the branch it
@@ -733,6 +740,13 @@ fn new(args: New) -> Result<(), String> {
                 eprintln!(
                     "This Dray app does not know --no-worktree, so the session runs in a worktree. \
                      Update the Dray app."
+                );
+            }
+            if args.no_project && !dray_proto::is_scratch_path(&session.cwd) {
+                eprintln!(
+                    "This Dray app does not know --no-project, so the session runs in {}. \
+                     Update the Dray app.",
+                    session.cwd
                 );
             }
             if args.hidden && !session.hidden {
@@ -1981,6 +1995,19 @@ mod tests {
         assert!(!new.no_worktree);
         // `--base` starts a worktree on a ref, which this has none to start.
         assert!(Cli::try_parse_from(["dray", "new", "x", "--no-worktree", "--base", "main"]).is_err());
+    }
+
+    #[test]
+    fn no_project_names_no_folder_of_its_own() {
+        let Ok(Cli { command: Command::Session(SessionCommand::New(new)), .. }) =
+            Cli::try_parse_from(["dray", "session", "new", "x", "--no-project"])
+        else {
+            panic!("not a create");
+        };
+        assert!(new.no_project);
+        for clash in ["--project=/srv", "--base=main", "--no-worktree"] {
+            assert!(Cli::try_parse_from(["dray", "new", "x", "--no-project", clash]).is_err(), "{clash}");
+        }
     }
 
     #[test]

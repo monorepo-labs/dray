@@ -2184,7 +2184,7 @@ fn long_work(harness: Harness) -> &'static str {
             "Other work that takes more than a couple of minutes or has several steps, such as setting up a machine, research, checking logs or taking a snapshot, goes to a background subagent: `spawn_subagent` with `background: true`, and no waiting on it. Your turn then ends at once, and its result comes back to you on its own. Pass on what matters when it reports."
         }
         _ => {
-            "So does other work that takes more than a couple of minutes or has several steps, such as setting up a machine, research, checking logs or taking a snapshot: start it with `--no-worktree`, below."
+            "So does other work that takes more than a couple of minutes or has several steps, such as setting up a machine, research, checking logs or taking a snapshot: start it with `--no-project` or `--no-worktree`, below."
         }
     }
 }
@@ -2707,7 +2707,7 @@ mod tests {
         for harness in [Harness::Pi, Harness::Codex, Harness::Fx] {
             let block = bot_block(&bot(), "", "", &UserName::Unknown, harness);
             assert!(!block.contains("subagent"), "{harness:?}");
-            assert!(block.contains("start it with `--no-worktree`"), "{harness:?}");
+            assert!(block.contains("start it with `--no-project` or `--no-worktree`"), "{harness:?}");
         }
         assert!(!claude.contains("{long_work}"));
     }

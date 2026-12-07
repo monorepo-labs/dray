@@ -1152,7 +1152,10 @@ pub(crate) mod elsewhere {
                 if forward.caller.as_ref().is_some_and(|c| c.bot_tree) {
                     create.hidden = true;
                 }
-                project = project_from(create.project_path.as_deref(), parent.as_ref());
+                // A scratch task's folder is the far side's own to make.
+                if !create.no_project {
+                    project = project_from(create.project_path.as_deref(), parent.as_ref());
+                }
                 // A path given is the far side's to resolve: canonicalized here,
                 // a plain folder like `/tmp` would arrive as macOS's
                 // `/private/tmp`. A repo is still found there by its `origin`.
@@ -2579,14 +2582,24 @@ async fn create_session(create: CreateSession, caller: Option<&Caller>, app: &Si
     let by_bot = under_bot(parent.as_ref(), caller).await;
     let hidden = create.hidden || by_bot;
 
-    let project_path = resolve_project(&create, parent.as_ref())?;
-    refuse_bot_folder(&project_path).await?;
+    if create.no_project && (create.base.is_some() || create.project_path.is_some()) {
+        bail!("--no-project runs in a scratch folder, so it takes no --project or --base");
+    }
+    // The scratch folder is made only after every check that can refuse, so
+    // a refused create leaves no empty folder behind.
+    let project_path = match create.no_project {
+        true => String::new(),
+        false => resolve_project(&create, parent.as_ref())?,
+    };
+    if !create.no_project {
+        refuse_bot_folder(&project_path).await?;
+    }
     if create.no_worktree && create.base.is_some() {
         bail!("--base starts a worktree, so it cannot go with --no-worktree");
     }
     // Refused here rather than left to the harness, which would fail after the
     // row is written and leave a task that can never start.
-    if !create.no_worktree && !crate::git::is_repo(&project_path).await {
+    if !create.no_worktree && !create.no_project && !crate::git::is_repo(&project_path).await {
         bail!("{project_path} is no git repository — pass --no-worktree to run in it as it is");
     }
 
@@ -2612,7 +2625,7 @@ async fn create_session(create: CreateSession, caller: Option<&Caller>, app: &Si
     };
 
     // A bot's task landing where another bot already works: said, never refused.
-    let warning = match parent.as_ref() {
+    let warning = match parent.as_ref().filter(|_| !create.no_project) {
         Some(parent) => match bots::bot_chat_of(parent).await {
             Some(chat) => match bots::bot_at(&chat.cwd).await {
                 Some(own) => bots::overlap(&project_path, &own).await,
@@ -2625,6 +2638,11 @@ async fn create_session(create: CreateSession, caller: Option<&Caller>, app: &Si
     let warning = match (lowered, warning) {
         (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
         (a, b) => a.or(b),
+    };
+
+    let project_path = match create.no_project {
+        true => crate::scratch::new_dir(&create.prompt).await?,
+        false => project_path,
     };
 
     let session_id = uuid::Uuid::now_v7().to_string();
@@ -2651,7 +2669,7 @@ async fn create_session(create: CreateSession, caller: Option<&Caller>, app: &Si
             // the same time, and several agents writing to one checkout
             // overwrite each other, so `--no-worktree` is for work that
             // changes no repo: setting up a machine, research, infra.
-            !create.no_worktree,
+            !create.no_worktree && !create.no_project,
             // Never named by the caller: an agent has no basis for choosing
             // one, and a name that collides is a create that fails for a field
             // nobody wanted. `None` lets the app generate a readable one.
@@ -2830,6 +2848,11 @@ async fn start_session(
         Some(base) => Some(resolve_base(base, &draft.project_path).await?),
         None => None,
     };
+    let no_project = draft.project_path == crate::scratch::PICK;
+    let cwd = match no_project {
+        true => crate::scratch::new_dir(&draft.prompt).await?,
+        false => draft.project_path.clone(),
+    };
     let session_id = uuid::Uuid::now_v7().to_string();
     // Before the spawn, as `create_session` does: a bot's task from another
     // machine is told at spawn that its replies are relayed.
@@ -2847,9 +2870,9 @@ async fn start_session(
             draft.effort,
             draft.permission_mode,
             draft.fast,
-            &draft.project_path,
+            &cwd,
             None,
-            draft.use_worktree,
+            draft.use_worktree && !no_project,
             None,
             base.as_ref(),
             true,

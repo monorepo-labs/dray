@@ -1,3 +1,4 @@
+import { isProjectless, NO_PROJECT_KEY } from "@/lib/scratch";
 import { cloudServer, serverConnected } from "@/lib/servers";
 import { serverOfPath, type ServerId } from "@/lib/transport";
 import type { Project } from "@/types/events";
@@ -24,6 +25,8 @@ export function groupProjects(projects: Project[]): ProjectGroup[] {
 /// The key of whichever project `path` is a checkout of. A path nobody attached
 /// is its own project, as it was before projects grouped.
 export function keyOfPath(projects: Project[], path: string): string {
+  // Every scratch folder, on every machine, is the one No project.
+  if (isProjectless(path)) return NO_PROJECT_KEY;
   const project = projects.find((p) => p.path === path);
   return project ? projectKey(project) : path;
 }
@@ -39,6 +42,7 @@ export function checkoutsOf(projects: Project[], path: string): Project[] {
 /// several checkouts land together. It stays a real path, which is what a
 /// heading's click and the stored filter both need.
 export function leadPath(projects: Project[], path: string): string {
+  if (isProjectless(path)) return NO_PROJECT_KEY;
   return checkoutsOf(projects, path)[0]?.path ?? path;
 }
 

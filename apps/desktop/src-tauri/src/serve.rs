@@ -2361,6 +2361,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
 
         // Projects and settings.
         list_projects() => crate::projects::list_projects().await;
+        new_scratch_dir(hint: String) => crate::scratch::new_dir(&hint).await.map_err(crate::Fail::from);
         add_project(path: String) => crate::projects::add_project(&path).await;
         github_repos() => crate::projects::github_repos().await;
         clone_github_repo(slug: String) => crate::projects::clone_github_repo(slug, sink).await;

@@ -46,6 +46,7 @@ Options:
 |---|---|
 | `--project <path>` | Repo to run in. Defaults to the current session's, or the repo you are in. With `--no-worktree`, any folder. |
 | `--no-worktree` | Run in the `--project` folder as it is, with no worktree or branch — see *Work outside a worktree*. |
+| `--no-project` | Run in a fresh scratch folder with no project, repo or worktree — see *Work that belongs to no project*. |
 | `--model <alias>` | `opus`, `sonnet`, `fable`, `haiku` on Claude Code; a `provider/model` id on pi. Defaults to the current session's model — see *Model and effort*. |
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra`. Defaults to the current session's — see *Model and effort*. |
 | `--harness <name>` | `claude_code`, `codex`, `pi`, `fx` or `grok`. Defaults to the current session's. |
@@ -205,6 +206,18 @@ own checkout, or a folder that is no repo at all. It is for work that changes no
 repo's files — setting up a machine, infra, research. **Never for editing a
 repo**: the session shares that checkout with the user and every other session
 in it. It takes no `--base`.
+
+### Work that belongs to no project
+
+```bash
+dray session new --no-project "Compare three hosted Postgres providers on price and limits"
+```
+
+`--no-project` runs the session in a fresh scratch folder of its own on the
+machine that runs it, with no repo, branch or worktree. For research, planning,
+drafting and questions that belong to no repo. It takes no `--project`,
+`--base` or `--no-worktree`. The sidebar lists it under **No project**, and
+settling it leaves the folder on disk.
 
 `'~'` is the home folder of the machine that runs it. Quoted, so with
 `--machine` the shell leaves it for that machine to expand; unquoted, it is this
