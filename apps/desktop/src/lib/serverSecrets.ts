@@ -19,14 +19,16 @@ function set(server: ServerId, list: string[]) {
   listeners.forEach((l) => l());
 }
 
-async function read(server: ServerId) {
+/// A machine that does not answer, as one mid-restart, is asked again a few
+/// times rather than read as holding nothing for the rest of the run.
+async function read(server: ServerId, tries = 3) {
   if (reading.has(server)) return;
   reading.add(server);
   try {
     const list = await invoke<{ name: string }[]>("list_secrets", {}, server);
     set(server, list.map((s) => s.name));
   } catch {
-    set(server, []);
+    if (tries > 1) setTimeout(() => void read(server, tries - 1), 5000);
   } finally {
     reading.delete(server);
   }
@@ -36,14 +38,19 @@ function listenOnce() {
   if (listening) return;
   listening = true;
   void listen("secrets_changed", ({ server }) => void read(server));
-  void listen("live_state", ({ server }) => {
-    if (names.has(server)) void read(server);
-  });
+  // A reconnect is a restart, maybe of an older list; an unlock seals in plain files.
+  void listen("live_state", ({ server }) => void read(server));
+  void listen("vault_changed", ({ server }) => void read(server));
 }
 
 /// Another connected machine with `name` saved, this one first, or null.
 /// `here` is the card's own machine, which the card already offers.
 export function useSavedElsewhere(name: string, here: ServerId): ServerId | null {
+  return useElsewhere(here)(name);
+}
+
+/// [`useSavedElsewhere`] for a card with a row per name: one lookup, asked per name.
+export function useElsewhere(here: ServerId): (name: string) => ServerId | null {
   listenOnce();
   const machines: ServerId[] = [
     LOCAL,
@@ -62,7 +69,19 @@ export function useSavedElsewhere(name: string, here: ServerId): ServerId | null
     },
     () => snapshot,
   );
-  return machines.find((m) => known.get(m)?.includes(name)) ?? null;
+  return (name) => machines.find((m) => known.get(m)?.includes(name)) ?? null;
+}
+
+/// Seals `name`, saved on `from`, to the key the card `requestId` mints on
+/// the machine the value is for, and answers the card with it. The value
+/// never reaches this app.
+export async function sealFrom(sessionId: string, requestId: string, name: string, from: ServerId) {
+  const publicKey = await invoke<string>("secret_delivery_key", { sessionId, requestId });
+  // The keeping machine says "that machine"; the reader knows it by name.
+  const sealed = await invoke("seal_secret_for", { name, publicKey }, from).catch((e) => {
+    throw String(e).replace("that machine", machineLabel(from));
+  });
+  return { requestId, sealed, machine: machineLabel(from) };
 }
 
 /// A machine as the card's Use from names it: the Mac by kind, any other by

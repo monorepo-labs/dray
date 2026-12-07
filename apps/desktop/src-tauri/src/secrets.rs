@@ -898,18 +898,44 @@ pub struct SecretReply {
 
 /// The reader asked to use a secret saved on another machine for the card
 /// `request_id`: a fresh key whose public half the app hands that machine,
-/// which seals the value to it. Only this machine can open the result.
+/// which seals the value to it. Only the machine the value is for can open
+/// the result: this one for its own card, or, for a bot's card relaying a
+/// task on another machine, that task's machine, asked here for its key so
+/// the bot's machine only ever carries the sealed value.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn secret_delivery_key(session_id: String, request_id: String) -> Result<String, Fail> {
     let open = read_pending().await?;
-    let asked = open.iter().any(|e| {
-        e.session_id == session_id
-            && matches!(&e.payload, AgentEventPayload::SecretRequested { request_id: r, task: None, .. } if *r == request_id)
-    });
-    if !asked {
-        return Err(anyhow::anyhow!("this card is already closed").into());
+    let card = open
+        .iter()
+        .find(|e| e.session_id == session_id && card_of(e).is_some_and(|(id, _)| id == request_id))
+        .map(|e| &e.payload);
+    match card {
+        Some(AgentEventPayload::SecretRequested { task: Some(task), .. }) => Box::pin(relayed_delivery_key(task)).await,
+        // Its own card, or a task's ask this machine holds for its bot.
+        Some(AgentEventPayload::SecretRequested { .. }) => Ok(vault::transfer::mint(&request_id)?),
+        _ => Err(anyhow::anyhow!("this card is already closed").into()),
     }
-    Ok(vault::transfer::mint(&request_id)?)
+}
+
+/// The task's machine mints the key for its own ask, which the bot's card relays.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+async fn relayed_delivery_key(task: &crate::events::SecretTask) -> Result<String, Fail> {
+    let machines = crate::machines::load().await;
+    let saved = machines
+        .iter()
+        .find(|m| m.id == task.machine_id)
+        .ok_or_else(|| anyhow::anyhow!("{} is no longer one of this machine's machines", task.machine))?;
+    let args = serde_json::json!({ "sessionId": task.session_id, "requestId": task.request_id });
+    let key = crate::machines::call_private(saved, "secret_delivery_key", args).await.map_err(|e| {
+        let e = if e.contains("unknown command") { format!("{} needs updating to take a secret from another machine", task.machine) } else { e };
+        anyhow::anyhow!(e)
+    })?;
+    key.as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("{} sent no key", task.machine).into())
+}
+
+#[cfg(not(any(feature = "serve", feature = "desktop")))]
+async fn relayed_delivery_key(_task: &crate::events::SecretTask) -> Result<String, Fail> {
+    Err(anyhow::anyhow!("this build reaches no other machine").into())
 }
 
 /// A card on another machine asked for `name`, saved here: the value sealed
@@ -1019,9 +1045,6 @@ async fn answer_cards(
     closed: &mut Vec<String>,
     sink: &Sink,
 ) -> Result<()> {
-    if cards.iter().any(|c| c.task.is_some() && c.reply.sealed.is_some()) {
-        bail!("a task on another machine takes this bot's own saved secrets, not another machine's");
-    }
     let wants_vault = cards.iter().any(|c| c.reply.use_saved || (c.reply.value.is_some() && (c.reply.keep || c.reply.always)));
     if wants_vault {
         writable(passphrase, sink).await?;
@@ -1431,13 +1454,17 @@ pub struct Delivery {
     pub request_id: String,
     #[serde(default)]
     pub value: Option<String>,
+    /// Sealed on a third machine to the key this one minted for the ask:
+    /// the bot's machine carries it unopened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<vault::transfer::Sealed>,
 }
 
 /// The bot's server answering a task's ask here: `value` becomes a one-time
 /// grant on this machine and the task is told it, or with `None` that the
 /// user declined. An ask already closed answers Ok, so a retry is safe.
 pub async fn deliver(session_id: String, request_id: String, value: Option<String>, sink: Sink) -> Result<(), Fail> {
-    deliver_many(session_id, vec![Delivery { request_id, value }], sink).await
+    deliver_many(session_id, vec![Delivery { request_id, value, sealed: None }], sink).await
 }
 
 /// [`deliver`] for a card that asked for several: one prompt tells the task
@@ -1447,7 +1474,7 @@ pub async fn deliver_many(session_id: String, deliveries: Vec<Delivery>, sink: S
     let _held = LOCK.lock().await;
     let mut open = read_pending().await?;
     let mut handed = Vec::new();
-    for Delivery { request_id, value } in deliveries {
+    for Delivery { request_id, value, sealed } in deliveries {
         let Some(name) = open
             .iter()
             .filter(|e| e.session_id == session_id && asks_bot(e))
@@ -1455,6 +1482,16 @@ pub async fn deliver_many(session_id: String, deliveries: Vec<Delivery>, sink: S
             .find_map(|(id, name)| (id == request_id).then(|| name.to_string()))
         else {
             continue;
+        };
+        let value = match sealed {
+            Some(sealed) => match vault::transfer::open(&request_id, &name, &sealed).map(String::from_utf8) {
+                Ok(Ok(value)) => Some(value),
+                Ok(Err(_)) | Err(_) => {
+                    drop_grants(&handed);
+                    return Err(anyhow::anyhow!("{name} did not open on this machine: use it again").into());
+                }
+            },
+            None => value,
         };
         let mut h = Handed::declined(request_id, name);
         if let Some(value) = value {
@@ -1637,7 +1674,7 @@ pub async fn withdraw_relayed(saved: &crate::machines::Saved, asks: &[BotAsk], a
 /// Sends a relayed card's answer to the task's machine, encrypted in transit.
 #[cfg(any(feature = "serve", feature = "desktop"))]
 async fn send_to_task(task: &crate::events::SecretTask, value: Option<String>) -> Result<(), String> {
-    send_many_to_task(task, vec![Delivery { request_id: task.request_id.clone(), value }]).await
+    send_many_to_task(task, vec![Delivery { request_id: task.request_id.clone(), value, sealed: None }]).await
 }
 
 /// Several of one task's asks answered at once go as one
@@ -1650,9 +1687,10 @@ async fn send_many_to_task(task: &crate::events::SecretTask, mut deliveries: Vec
         .iter()
         .find(|m| m.id == task.machine_id)
         .ok_or_else(|| format!("{} is no longer one of this machine's machines", task.machine))?;
+    // `secret_deliver` takes no sealed value, so one goes as a list of one.
     let (command, args) = match deliveries.len() {
-        1 => {
-            let Delivery { request_id, value } = deliveries.remove(0);
+        1 if deliveries[0].sealed.is_none() => {
+            let Delivery { request_id, value, .. } = deliveries.remove(0);
             ("secret_deliver", serde_json::json!({ "sessionId": task.session_id, "requestId": request_id, "value": value }))
         }
         _ => ("secret_deliver_many", serde_json::json!({ "sessionId": task.session_id, "answers": deliveries })),
@@ -1670,7 +1708,10 @@ async fn answer_relayed(chat: &str, cards: Vec<Answered>, sink: &Sink) -> Result
     for Answered { name, task, reply } in cards {
         let Some(task) = task else { continue };
         let used = reply.from.clone().unwrap_or_else(|| name.clone());
-        let (value, outcome) = if reply.use_saved {
+        let (value, outcome) = if reply.sealed.is_some() {
+            // Saved on a third machine and sealed to the task's own key.
+            (None, SecretOutcome::Used)
+        } else if reply.use_saved {
             if !is_saved(&used).await {
                 bail!("{used} is no longer saved here; paste it instead");
             }
@@ -1684,17 +1725,26 @@ async fn answer_relayed(chat: &str, cards: Vec<Answered>, sink: &Sink) -> Result
     }
     let Some(first) = sent.first().map(|s| s.1.clone()) else { return Ok(()) };
     // Each ask under the task's own id for it, which its server finds it by.
-    let deliveries = sent.iter().map(|(_, task, _, _, value, _)| Delivery { request_id: task.request_id.clone(), value: value.clone() }).collect();
+    let deliveries = sent
+        .iter()
+        .map(|(_, task, reply, _, value, _)| Delivery {
+            request_id: task.request_id.clone(),
+            value: value.clone(),
+            sealed: reply.sealed.clone(),
+        })
+        .collect();
     // Sent before anything is kept or logged, so a machine that does not
     // answer leaves the card open to retry.
     send_many_to_task(&first, deliveries).await.map_err(anyhow::Error::msg)?;
     let item = store::get_session_index_item(chat).await?.context("no such session")?;
     let mut any_kept = false;
     for (name, task, reply, used, value, outcome) in sent {
-        if outcome == SecretOutcome::Used {
+        let machine = reply.sealed.is_some().then(|| reply.machine.clone()).flatten();
+        if outcome == SecretOutcome::Used && reply.sealed.is_none() {
             set_alias(&name, Some(&used)).await?;
         }
         let kept = match (&value, outcome) {
+            _ if reply.sealed.is_some() => false,
             (Some(v), SecretOutcome::Saved) => {
                 remember(v);
                 let keep = reply.keep || reply.always;
@@ -1715,7 +1765,7 @@ async fn answer_relayed(chat: &str, cards: Vec<Answered>, sink: &Sink) -> Result
         let payload = AgentEventPayload::SecretAnswered {
             request_id: reply.request_id,
             from: (used != name).then_some(used),
-                machine: None,
+            machine,
             name,
             outcome,
             kept,

@@ -20,8 +20,8 @@ import { seededAvatar } from "@/lib/botAvatar";
 import { isModClick } from "@/lib/platform";
 import { serverName } from "@/lib/servers";
 import { passphraseProblem, useVault } from "@/lib/serverVault";
-import { machineLabel, useSavedElsewhere } from "@/lib/serverSecrets";
-import { invoke, LOCAL, serverOfSession } from "@/lib/transport";
+import { machineLabel, sealFrom, useElsewhere, useSavedElsewhere } from "@/lib/serverSecrets";
+import { invoke, LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { SecretRequestedPayload } from "@/lib/transcript";
 import type { SecretTask } from "@/types/events";
@@ -80,10 +80,10 @@ export default function SecretRequest({
   // Enter and a click can both submit before a render.
   const inFlight = useRef(false);
   // Not saved here but saved on another machine the app reaches: offered first,
-  // sealed there to this machine. A relayed task's card keeps its bot's vault.
+  // sealed there to the machine that asked — a relayed task's own machine.
   const elsewhere = useSavedElsewhere(name, serverOfSession(sessionId));
   const [chosePaste, setChosePaste] = useState(false);
-  const offersElsewhere = !closest && !task && elsewhere !== null;
+  const offersElsewhere = !closest && elsewhere !== null;
   const fromElsewhere = offersElsewhere && !chosePaste;
   const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
   // A first save on a server vault with no passphrase sets one in the same answer.
@@ -104,14 +104,7 @@ export default function SecretRequest({
     setError(null);
     try {
       if (answer === "elsewhere" && elsewhere) {
-        // The value never reaches this app: the machine keeping it seals it
-        // to a key only the asking machine holds.
-        const publicKey = await invoke<string>("secret_delivery_key", { sessionId, requestId });
-        const sealed = await invoke("seal_secret_for", { name, publicKey }, elsewhere);
-        await invoke("answer_secret_requests", {
-          sessionId,
-          answers: [{ requestId, sealed, machine: machineLabel(elsewhere) }],
-        });
+        await invoke("answer_secret_requests", { sessionId, answers: [await sealFrom(sessionId, requestId, name, elsewhere)] });
         return;
       }
       await invoke("answer_secret_request", {
@@ -411,7 +404,16 @@ export function SecretCard({
   );
 }
 
-type Field = { pasting: boolean; pick: string; filled: boolean; keep: boolean; auto: boolean; declined: boolean };
+type Field = {
+  pasting: boolean;
+  pick: string;
+  filled: boolean;
+  keep: boolean;
+  auto: boolean;
+  declined: boolean;
+  /// Paste a new one chosen over Use from another machine.
+  chosePaste: boolean;
+};
 
 function freshField(ask: SecretRequestedPayload): Field {
   return {
@@ -421,6 +423,7 @@ function freshField(ask: SecretRequestedPayload): Field {
     keep: false,
     auto: false,
     declined: false,
+    chosePaste: false,
   };
 }
 
@@ -461,14 +464,21 @@ export function SecretGroupRequest({
     if (ask) inputs.current.get(ask.requestId)?.focus({ preventScroll: true });
   }, [autoFocus, asks]);
 
+  // A row saved nowhere here but on another machine the app reaches offers
+  // that one, sealed there to the machine that asked.
+  const elsewhereOf = useElsewhere(serverOfSession(sessionId));
+  const fromOf = (ask: SecretRequestedPayload): ServerId | null =>
+    !ask.closest && !fieldOf(ask).chosePaste ? elsewhereOf(ask.name) : null;
+  const pastingOf = (ask: SecretRequestedPayload) => fieldOf(ask).pasting && !fromOf(ask);
   const open = asks.filter((a) => !fieldOf(a).declined);
-  const pasted = open.filter((a) => fieldOf(a).pasting);
+  const pasted = open.filter(pastingOf);
   // A declined row goes out with Share, so every row declined leaves nothing to share.
   const kept = pasted.filter((a) => fieldOf(a).keep || fieldOf(a).auto).length;
   const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
   // A first save on a server vault with no passphrase sets one in the same answer.
   const needsPassphrase =
-    useVault(serverOfSession(sessionId))?.state === "no_passphrase" && (kept > 0 || open.some((a) => !fieldOf(a).pasting));
+    useVault(serverOfSession(sessionId))?.state === "no_passphrase" &&
+    (kept > 0 || open.some((a) => !fieldOf(a).pasting && !fromOf(a)));
   const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
   const ready = open.length > 0 && pasted.every((a) => fieldOf(a).filled) && passReady;
 
@@ -477,7 +487,7 @@ export function SecretGroupRequest({
     const valueOf = (ask: SecretRequestedPayload) => inputs.current.get(ask.requestId)?.value.trim() ?? "";
     if (!decline) {
       // Enter in a field with another still empty goes on to that one.
-      const empty = open.find((a) => fieldOf(a).pasting && !valueOf(a));
+      const empty = open.find((a) => pastingOf(a) && !valueOf(a));
       if (empty) {
         inputs.current.get(empty.requestId)?.focus();
         return;
@@ -486,13 +496,17 @@ export function SecretGroupRequest({
     inFlight.current = true;
     setSending(decline ? "decline" : "share");
     setError(null);
-    const answers = asks.map((ask) => {
-      const field = fieldOf(ask);
-      if (decline || field.declined) return { requestId: ask.requestId };
-      if (!field.pasting) return { requestId: ask.requestId, useSaved: true, always: field.auto, from: field.pick };
-      return { requestId: ask.requestId, value: valueOf(ask), keep: field.keep || field.auto, always: field.auto };
-    });
     try {
+      const answers = await Promise.all(
+        asks.map(async (ask) => {
+          const field = fieldOf(ask);
+          const from = fromOf(ask);
+          if (decline || field.declined) return { requestId: ask.requestId };
+          if (from) return sealFrom(sessionId, ask.requestId, ask.name, from);
+          if (!field.pasting) return { requestId: ask.requestId, useSaved: true, always: field.auto, from: field.pick };
+          return { requestId: ask.requestId, value: valueOf(ask), keep: field.keep || field.auto, always: field.auto };
+        }),
+      );
       await invoke("answer_secret_requests", {
         sessionId,
         answers,
@@ -541,18 +555,44 @@ export function SecretGroupRequest({
   const control = (ask: SecretRequestedPayload, id: string) => {
     const field = fieldOf(ask);
     const saved = ask.savedNames ?? [];
+    const from = fromOf(ask);
+    const offered = !ask.closest ? elsewhereOf(ask.name) : null;
+    if (from) {
+      return (
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          {/* Shaped like the field it stands in for, as Use saved is. */}
+          <div id={id} className={cn(inputClassName, "flex flex-1 items-center gap-1.5 text-sm")}>
+            <KeyIcon className="size-4 shrink-0" aria-hidden />
+            <span className="min-w-0 flex-1 truncate">Use from {machineLabel(from)}</span>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8 shrink-0 text-muted-foreground"
+            disabled={busy}
+            onClick={() => {
+              setField(ask, { chosePaste: true });
+              requestAnimationFrame(() => inputs.current.get(ask.requestId)?.focus());
+            }}
+          >
+            Paste a new one
+          </Button>
+        </div>
+      );
+    }
     if (field.pasting) {
       return (
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          {ask.closest && (
+          {(ask.closest || offered) && (
             <Button
               type="button"
               variant="ghost"
               size="icon"
-              aria-label="Use saved"
+              aria-label={offered ? `Use from ${machineLabel(offered)}` : "Use saved"}
               className="-ml-2 shrink-0 text-muted-foreground"
               disabled={busy}
-              onClick={() => setField(ask, { pasting: false })}
+              onClick={() => setField(ask, offered ? { chosePaste: false } : { pasting: false })}
             >
               <ArrowLeft />
             </Button>
@@ -685,7 +725,7 @@ export function SecretGroupRequest({
               {!field.declined && (
                 <div className="flex min-w-0 items-center gap-2 pb-1 text-sm text-foreground">
                   {control(ask, id)}
-                  {field.pasting ? (
+                  {pastingOf(ask) ? (
                     <IconToggle
                       on={field.keep || field.auto}
                       tip="Save to Vault"
@@ -697,13 +737,18 @@ export function SecretGroupRequest({
                     // Holds Auto in line with the rows above it.
                     <span className="size-8 shrink-0" />
                   )}
-                  <IconToggle
-                    on={field.auto}
-                    tip="Let agents use it without asking you"
-                    icon={<NewBotIcon />}
-                    onPress={() => setField(ask, { auto: !field.auto })}
-                    disabled={busy}
-                  />
+                  {/* Nothing from another machine is kept here, so Auto has nothing to keep. */}
+                  {fromOf(ask) ? (
+                    <span className="size-8 shrink-0" />
+                  ) : (
+                    <IconToggle
+                      on={field.auto}
+                      tip="Let agents use it without asking you"
+                      icon={<NewBotIcon />}
+                      onPress={() => setField(ask, { auto: !field.auto })}
+                      disabled={busy}
+                    />
+                  )}
                 </div>
               )}
             </div>

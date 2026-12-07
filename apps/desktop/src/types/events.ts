@@ -443,7 +443,7 @@ task?: SecretTask,
 /**
  * The saved secret handed over, where it is saved under another name.
  */
-from?: string,
+from?: string, 
 /**
  * The machine it came from, as the reader's app names it, where it
  * was saved on another than this one: kept here in memory alone.

@@ -37,8 +37,9 @@
 
 - **The asking machine keeps it in memory alone**: a one-time grant, never the vault, whatever the switches say, so the card hides them. The line it leaves is "Used NAME from Mac" (`machine` on `secret_answered`).
 - **The tap is the consent.** The keeping machine seals for any key a client hands it, which gives a client no more than it has already: one able to call it can start an agent there that reads the same secret.
-- A locked keeping machine answers "the vault on that machine is locked"; its row's lock opens it. A locked asking machine stops nothing, since nothing is written there.
-- Not offered on a bot's card for a task on another machine (that one uses the bot's machine) nor yet in a card asking for several names.
+- A locked keeping machine answers "the vault on that machine is locked", which the app words with the machine's name; its row's lock opens it. A locked asking machine stops nothing, since nothing is written there.
+- **A card asking for several names offers it per row** (`useElsewhere`): a row saved elsewhere reads Use from that machine, with Paste a new one beside it and no Save or Auto, and Share seals each such row before the one answer goes.
+- **A bot's card for a task on another machine offers it too, and the value goes to the task's machine, not the bot's.** `secret_delivery_key` on the bot's machine sees the card is relayed and asks the task's machine for the key (`relayed_delivery_key`). The bot's machine carries the sealed value through `answer_relayed` into `secret_deliver_many` (`Delivery.sealed`; `secret_deliver` takes none), and the task's machine opens it with its own key into a one-time grant. A task's machine too old to mint a key answers the card with "needs updating".
 
 ## Several in one card
 
