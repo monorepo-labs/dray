@@ -1015,6 +1015,15 @@
   --accent-session: oklch(0.4 0.13 150);
 }
 
+/* Trial (#1787), dev builds only: in Dray's palette the reader's filled bubble
+   in a bot chat takes the bot's hue in place of the app's blue. One lightness
+   in both modes, dark's L 0.562, the lightest that holds white prose at 4.5:1;
+   since OKLCH lightness tracks luminance, that holds whatever the hue. Chroma
+   sits under the blue's 0.17 so a teal or amber stays in gamut and calm. */
+[data-bot-tint][data-theme="default"] [data-bot-chat] .user-bubble:not([data-brand]) {
+  background: oklch(0.562 0.14 var(--bot-hue, 252));
+}
+
 /* A bot chat is a messenger, where a sent picture is shown whole at its own
    shape. The 80px square crop a session draws left a wide screenshot a sliver.
    Capped in `cqi`, not `%`: a percentage resolves against a button sized from

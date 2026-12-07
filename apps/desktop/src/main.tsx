@@ -9,6 +9,7 @@ import { trackActiveDay } from "@/lib/analytics";
 import { copyChipText } from "@/lib/chipCopy";
 import { onFocusChange } from "@/lib/focus";
 import { cancelsWindow, runUnhandledEscape } from "@/lib/escape";
+import { applyBotTint } from "@/lib/botTint";
 import { applyIsland } from "@/lib/island";
 import { gatesSignIn } from "@/lib/signInGate";
 import { noteUseDay } from "@/lib/signInNudge";
@@ -39,6 +40,7 @@ void applyIsland();
 document.addEventListener("copy", copyChipText);
 // The webview opens at 100% whatever the reader left it at.
 applyZoom();
+applyBotTint();
 // An Escape or ⌘. nothing handled is passed on to the window, which macOS reads
 // as "leave fullscreen". On `window` in bubble phase, so every handler on the
 // document has already had the key and still sees `defaultPrevented` unset.
