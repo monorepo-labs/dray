@@ -2,6 +2,7 @@ import React, { type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
 
 import AgentIcon from "@/components/AgentIcon";
+import { CloudIcon } from "@/components/DrayIcons";
 import type { Harness } from "@/types/events";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { cn } from "@/lib/utils";
@@ -33,14 +34,14 @@ const WHITE = new URLSearchParams(location.search).get("tile") === "white";
 /// The tile, #1C1C1C or white: the What's New card's own fill, so a picture
 /// and the title under it read as one surface. `zoom` 6.4 is the 2560×1440
 /// capture; the listing draws smaller so takes sit side by side.
-function Frame({ zoom = 6.4, children }: { zoom?: number; children: ReactNode }) {
+function Frame({ zoom = 6.4, ground, children }: { zoom?: number; ground?: boolean; children: ReactNode }) {
   return (
     <div style={{ width: 400 * zoom, height: 225 * zoom }} className="shrink-0 overflow-hidden bg-black">
       <div
         style={{ zoom }}
         className={cn(
           "relative flex h-[225px] w-[400px] items-center justify-center overflow-hidden p-6 text-white antialiased",
-          WHITE ? "bg-white" : "bg-[#1C1C1C]",
+          WHITE ? "bg-white" : ground ? "bg-[#0A0A0A]" : "bg-[#1C1C1C]",
         )}
       >
         {children}
@@ -649,7 +650,152 @@ function RelayComeback() {
   );
 }
 
-const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode }> }[] = [
+/// The look the 0.39 takes are drawn in: square cards 2px apart on a
+/// near-black ground, Dray blue the only colour, mono for the UI drawn inside
+/// and Inter light for the one big word or number. On white, pale grey cards
+/// on the white card itself.
+const DRAY_BLUE = "#1414FF";
+function brandInk() {
+  const light = WHITE;
+  return {
+    card: light ? "bg-[#F4F4F5]" : "bg-[#1C1C1C]",
+    well: light ? "bg-white" : "bg-[#0A0A0A]",
+    ink: light ? "text-[#0A0A0A]" : "text-white",
+    dim: light ? "text-[#71717A]" : "text-[#8A8A8A]",
+    faint: light ? "#D4D4D8" : "#3A3A3A",
+  };
+}
+const HEAD: React.CSSProperties = { fontFamily: "Inter, sans-serif", fontWeight: 300, letterSpacing: "-0.03em" };
+
+/// Bots on Cloud: this Mac off, the Cloud column still answering. Off and
+/// Available are the two words; the blue is Cloud and the bot at work.
+function CloudBots() {
+  const { card, ink, dim, faint } = brandInk();
+  const bot = (name: string, status: string, line: string, working: boolean) => (
+    <div className={cn("flex items-center gap-2.5 px-3 py-2.5", card)}>
+      <span
+        className={cn(MONO, "flex size-6 shrink-0 items-center justify-center text-[11px]", working ? "text-white" : dim)}
+        style={{ background: working ? DRAY_BLUE : faint }}
+      >
+        {name[0]}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex items-center justify-between">
+          <span className={cn(MONO, "text-[11px] leading-[14px]", ink)}>{name}</span>
+          <span className={cn(MONO, "text-[9px] leading-3", working ? ink : dim)}>{status}</span>
+        </div>
+        <span className={cn(MONO, "truncate text-[9px] leading-3", dim)}>{line}</span>
+      </div>
+    </div>
+  );
+  return (
+    <div aria-hidden className="grid w-[352px] grid-cols-[116px_1fr] gap-[2px]">
+      <div className={cn("flex flex-col justify-between p-3", card)}>
+        <div className="flex flex-col gap-2">
+          <svg width="34" height="24" viewBox="0 0 40 28">
+            <rect x="6" y="2" width="28" height="19" fill="none" stroke={faint} strokeWidth="2.5" />
+            <rect x="1" y="23" width="38" height="3" fill={faint} />
+          </svg>
+          <span className={cn(MONO, "text-[10px] leading-3", dim)}>This Mac</span>
+        </div>
+        <span className={cn("text-[34px] leading-9", dim)} style={HEAD}>
+          Off
+        </span>
+      </div>
+      <div className="flex flex-col gap-[2px]">
+        <div className={cn("flex flex-col gap-2 p-3", card)}>
+          <div className="flex items-center gap-1.5">
+            <span className="flex size-4 items-center justify-center" style={{ background: DRAY_BLUE }}>
+              <CloudIcon className="size-2.5 text-white" />
+            </span>
+            <span className={cn(MONO, "text-[10px] leading-3", ink)}>Cloud</span>
+          </div>
+          <span className={cn("text-[26px] leading-7", ink)} style={HEAD}>
+            Available
+          </span>
+        </div>
+        {bot("Scout", "Working", "Fixing the login loop", true)}
+        {bot("Ledger", "Replied", "Invoices sent for May", false)}
+      </div>
+    </div>
+  );
+}
+
+/// Three measurements, a card each: the number now in Inter, what it was in
+/// mono, and a bar whose grey track is before and blue fill is now. From the
+/// release's own runs: a warm start's first word (Claude Code, haiku), idle
+/// CPU on a Mac, and every token of a new thread's "hi" on Opus.
+function FasterLighter() {
+  const { card, ink, dim, faint } = brandInk();
+  const row = (label: string, now: string, was: string, share: number) => (
+    <div className={cn("flex flex-col gap-2 px-3 pt-2.5 pb-3", card)}>
+      <div className="flex items-end justify-between">
+        <span className={cn(MONO, "text-[10px] leading-3", dim)}>{label}</span>
+        <span className="flex items-baseline gap-2">
+          <span className={cn(MONO, "text-[10px] leading-3 line-through", dim)}>{was}</span>
+          <span className={cn("text-[24px] leading-6", ink)} style={HEAD}>
+            {now}
+          </span>
+        </span>
+      </div>
+      <div className="h-[3px] w-full" style={{ background: faint }}>
+        <div className="h-full" style={{ width: `${share * 100}%`, background: DRAY_BLUE }} />
+      </div>
+    </div>
+  );
+  return (
+    <div aria-hidden className="flex w-[340px] flex-col gap-[2px]">
+      {row("New task, first word", "1.3s", "2.6s", 1.337 / 2.642)}
+      {row("Idle CPU", "4.9%", "11.8%", 4.9 / 11.8)}
+      {row("Tokens to answer “hi”", "19.4K", "36.2K", 19.4 / 36.2)}
+    </div>
+  );
+}
+
+/// The grouped secret card: one heading, a row per name with its masked
+/// field, and one Share in blue for all of them.
+function SecretsCard() {
+  const { card, well, ink, dim } = brandInk();
+  const row = (name: string, dots: number, caret?: boolean) => (
+    <div className={cn("flex h-[34px] items-center gap-2 px-3", card)}>
+      <span className={cn(MONO, "w-[128px] shrink-0 text-[10px] leading-3", ink)}>{name}</span>
+      <div className={cn("flex h-[22px] min-w-0 flex-1 items-center px-2", well)}>
+        <span className={cn(MONO, "text-[10px] leading-3 tracking-[0.1em]", ink)}>{"•".repeat(dots)}</span>
+        {caret && <span className={cn("ml-px h-3 w-px", WHITE ? "bg-[#0A0A0A]" : "bg-white")} />}
+      </div>
+    </div>
+  );
+  return (
+    <div aria-hidden className="flex w-[340px] flex-col gap-[2px]">
+      <div className={cn("flex h-[34px] items-center justify-between px-3", card)}>
+        <span className={cn(MONO, "text-[11px] leading-[14px]", ink)}>Cloudflare R2</span>
+        <span className={cn(MONO, "text-[10px] leading-3", dim)}>3 secrets</span>
+      </div>
+      {row("R2_ACCOUNT_ID", 12)}
+      {row("R2_ACCESS_KEY_ID", 16)}
+      {row("R2_SECRET_ACCESS_KEY", 9, true)}
+      <div className={cn("flex h-[38px] items-center justify-end px-3", card)}>
+        <span className={cn(MONO, "flex h-6 items-center px-3 text-[10px] leading-3 text-white")} style={{ background: DRAY_BLUE }}>
+          Share
+        </span>
+      </div>
+    </div>
+  );
+}
+
+const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean }> }[] = [
+  {
+    title: "Bots on Dray Cloud",
+    takes: { "cloud-bots": { name: "This Mac off, the bots on Cloud still at work", Art: CloudBots, ground: true } },
+  },
+  {
+    title: "Faster and lighter",
+    takes: { "faster-lighter": { name: "First word, idle CPU and tokens, before and now", Art: FasterLighter, ground: true } },
+  },
+  {
+    title: "Several secrets in one card",
+    takes: { "secrets-card": { name: "One card, a row per secret, one Share", Art: SecretsCard, ground: true } },
+  },
   {
     title: "Reconnect your servers (the relay)",
     takes: {
@@ -688,9 +834,9 @@ function Demo() {
   const one = new URLSearchParams(location.search).get("art");
   const art = ROWS.flatMap((r) => Object.entries(r.takes)).find(([id]) => id === one);
   if (art) {
-    const { Art } = art[1];
+    const { Art, ground } = art[1];
     return (
-      <Frame>
+      <Frame ground={ground}>
         <Art />
       </Frame>
     );
@@ -701,9 +847,9 @@ function Demo() {
         <section key={title} className="flex flex-col gap-4">
           <h2 className="text-lg text-white">{title}</h2>
           <div className="flex flex-wrap gap-6">
-            {Object.entries(takes).map(([id, { name, Art }]) => (
+            {Object.entries(takes).map(([id, { name, Art, ground }]) => (
               <figure key={id} className="flex flex-col gap-2">
-                <Frame zoom={1.4}>
+                <Frame zoom={1.4} ground={ground}>
                   <Art />
                 </Frame>
                 <figcaption className="text-ui text-white/60">

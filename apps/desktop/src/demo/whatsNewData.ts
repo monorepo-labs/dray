@@ -5,33 +5,55 @@ import type { ChangelogItem, Highlight } from "@/lib/changelog";
 /// and captured at 2560×1440, white for What's New's white cards; for the
 /// release itself they move to apps/web/public/changelog/.
 export const NEXT_RELEASE: Highlight[] = [
-  // The relay as every server's default (#1669): a reader with Remote access
-  // on has phones and Macs pointing at the old address and must pair again,
-  // so for them it is the required action card; for anyone else, a plain
-  // card under `otherwise`. See `settle` in lib/changelog.ts.
+  // Cloud for bots (#1864): one shared Cloud machine per reader on the $12
+  // Bots plan, picked in New bot's server picker or moved to from Edit bot.
   {
     version: "next",
     item: {
-      title: "Reconnect your phone and other Macs. Remote access is now more reliable and faster",
-      body: "Each server has a new address. Scan its pairing code again on your phone, and add it again on your other Macs.",
+      title: "Run your bots on Dray Cloud, so they stay available when your computer is off",
+      body: "Pick Cloud when you create or edit a bot. $12 a month.",
       media: [
         {
           kind: "image",
-          url: "/demo/whats-new/relay-link-white.png",
-          alt: "A MacBook and an iPhone, the old link between them broken, the new one in blue",
+          url: "/demo/whats-new/cloud-bots-white.png",
+          alt: "This Mac off, and two bots on Cloud still working and replying",
         },
       ] satisfies ChangelogItem["media"],
-      highlight: {
-        apps: ["desktop"],
-        action: { label: "Open Servers settings", target: "settings/servers" },
-        required: "remote-access",
-        otherwise: "Remote access is now more reliable and faster",
-        otherwiseMedia: {
+      highlight: { apps: ["desktop"], action: { label: "New bot", target: "new-bot" } },
+    },
+  },
+  // Warm starts (#1870), idle repaint (#1871) and a leaner appended prompt
+  // (#1869). Each number is its PR's own measurement: Claude Code on haiku
+  // in a sandbox, idle CPU on a Mac, a new thread's "hi" on Opus 5.5 high.
+  {
+    version: "next",
+    item: {
+      title: "Faster and lighter: new tasks answer sooner, and Dray uses less CPU and fewer tokens",
+      body: "A new task in your project starts on an agent Dray warms up while you type: Claude Code's first word comes in 1.3s, down from 2.6s. Idle CPU drops from 11.8% to 4.9%, and a new thread spends fewer tokens.",
+      media: [
+        {
           kind: "image",
-          url: "/demo/whats-new/relay-comeback-white.png",
-          alt: "Back online after a network drop: about 20 seconds before, about 2 now",
+          url: "/demo/whats-new/faster-lighter-white.png",
+          alt: "First word 2.6s to 1.3s, idle CPU 11.8% to 4.9%, tokens to answer hi 36.2K to 19.4K",
         },
-      },
+      ] satisfies ChangelogItem["media"],
+      highlight: { apps: ["desktop"], action: null },
+    },
+  },
+  // Grouped secret cards (#1818).
+  {
+    version: "next",
+    item: {
+      title: "Agents ask for several secrets in one card",
+      body: "Paste each value in its own row and share them all at once. Each still lands in its own file.",
+      media: [
+        {
+          kind: "image",
+          url: "/demo/whats-new/secrets-card-white.png",
+          alt: "One secret card with three named rows and a single Share button",
+        },
+      ] satisfies ChangelogItem["media"],
+      highlight: { apps: ["desktop"], action: null },
     },
   },
 ];
