@@ -49,13 +49,10 @@ pub async fn judge(harness: Harness, session_id: &str, last: &str, pr: Option<&P
         bail!("DRAY_DEBUG_TRIAGE=fail");
     }
     let prompt = prompt(last, pr, ready);
-    let scratch = crate::title::scratch_dir().await?;
-    let mut cmd = crate::title::cheap_command(harness, &prompt, &scratch.to_string_lossy(), SYSTEM).await?;
+    let mut cmd = crate::title::cheap_command(harness, &prompt, SYSTEM).await?;
     if harness == Harness::ClaudeCode {
-        // JSON for the run's usage; `--tools ""` and no CLAUDE.md in the
-        // scratch cwd keep a bare turn near 600 tokens.
-        cmd.args(["--effort", "low", "--output-format", "json", "--tools", "", "--system-prompt", SYSTEM]);
-        cmd.args(["--no-session-persistence", "--disable-slash-commands"]);
+        // JSON for the run's usage.
+        cmd.args(["--output-format", "json"]);
     }
     let started = Instant::now();
     let ran = crate::title::run_cheap(cmd, harness, DEADLINE, "triaging a stall").await?;
@@ -232,7 +229,7 @@ mod tests {
     /// for a title where the triage wants a verdict.
     #[tokio::test]
     async fn fx_triages_under_its_own_system_prompt() {
-        let cmd = crate::title::cheap_command(Harness::Fx, "p", ".", SYSTEM).await.unwrap();
+        let cmd = crate::title::cheap_command(Harness::Fx, "p", SYSTEM).await.unwrap();
         let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         let at = args.iter().position(|a| a == "--system").unwrap();
         assert_eq!(args[at + 1], SYSTEM);

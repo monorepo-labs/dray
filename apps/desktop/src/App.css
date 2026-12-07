@@ -1924,3 +1924,13 @@ body.session-drag * {
     }
   }
 }
+
+/* Blobatar runs a face's blink, bob and shake forever and only scales them to
+   nothing at rest, so WebKit repainted every face on screen each frame: the
+   Dray Bot face in the sidebar alone kept an idle window at ~12% CPU. Paused
+   unless pointed at or animating on purpose, which is when they show.
+   Unlayered, or Blobatar's own unlayered `animation` shorthand wins over it. */
+.mo-root:not(.mo-always):not(:hover),
+.mo-root:not(.mo-always):not(:hover) * {
+  animation-play-state: paused;
+}

@@ -314,6 +314,8 @@ async fn agent_files(
     };
     Ok(match harness {
         Harness::ClaudeCode => {
+            // Under the spare's id where the session started on one.
+            let id = item.claude_id.as_deref().unwrap_or(id);
             let projects = homes.claude.join("projects");
             let Some(dir) = dir_holding(&projects, &format!("{id}.jsonl"))? else { return Ok(None) };
             let root = projects.join(&dir);
