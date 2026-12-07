@@ -86,7 +86,7 @@ export default function CloudBotsIntro({
         </div>
         <Compare label="Laptop closed" here="Bots stop" cloud="Still available" />
         <Compare label="Routines overnight" here="Skipped" cloud="On time" />
-        <Compare label="Message from your phone" here="Waits" cloud="Answered" />
+        <Compare label="Start tasks on Sandbox" here="Waits" cloud="Answered" />
       </div>
 
       <SettingsCard>
