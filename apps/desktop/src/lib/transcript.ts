@@ -93,12 +93,18 @@ export type SecretRequestedPayload = Extract<
   { type: "secret_requested" }
 >;
 
+export type VaultUnlockPayload = Extract<
+  AgentEvent["payload"],
+  { type: "vault_unlock_requested" }
+>;
+
 /// Something the agent is blocked on until the user answers. The first two
 /// arrive on the same channel, share a `requestId` space, and are retired by
 /// the same `permission_decided`, so splitting them would mean two pending
-/// sets that have to stay ordered against each other. A secret card is
-/// logged and retired by its own `secret_answered`, so it outlives its turn.
-export type PendingAsk = PermissionRequestPayload | QuestionsAskedPayload | SecretRequestedPayload;
+/// sets that have to stay ordered against each other. A secret card, and the
+/// Unlock vault card a locked vault puts up instead, is logged and retired by
+/// its own `secret_answered`, so it outlives its turn.
+export type PendingAsk = PermissionRequestPayload | QuestionsAskedPayload | SecretRequestedPayload | VaultUnlockPayload;
 
 /// The secret asks one card draws, led by `ask`: its whole group where it is
 /// the group's first, none where another ask leads, and itself where it was
@@ -915,6 +921,7 @@ function build(
     }
     // A task's ask of its bot on another machine is that chat's card, not this one's.
     if (event.payload.type === "secret_requested" && !event.payload.bot) asks.set(event.payload.requestId, event.payload);
+    if (event.payload.type === "vault_unlock_requested") asks.set(event.payload.requestId, event.payload);
   }
 
   const pendingAsks = [...asks.values()];

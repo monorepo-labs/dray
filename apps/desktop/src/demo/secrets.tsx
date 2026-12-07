@@ -5,6 +5,7 @@ import ReactDOM from "react-dom/client";
 import EventRow from "@/components/chat/EventRow";
 import PermissionRequest from "@/components/chat/PermissionRequest";
 import SecretRequest, { SecretGroupRequest } from "@/components/chat/SecretRequest";
+import VaultUnlockCard from "@/components/chat/VaultUnlock";
 import SecretsSettings, { SecretDialog } from "@/components/settings/SecretsSettings";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -51,6 +52,12 @@ mockIPC(async (cmd, args) => {
       return null;
     case "list_secrets":
       return SAVED[call.server] ?? [];
+    case "vault_status":
+      return { keeper: call.server === "local" ? "keychain" : "passphrase", state: call.server === "local" ? "open" : "locked" };
+    case "unlock_vault":
+      await new Promise((r) => setTimeout(r, 600));
+      if (call.args.passphrase !== "correct horse") throw "wrong passphrase";
+      return { keeper: "passphrase", state: "open" };
     case "answer_secret_request":
     case "answer_secret_requests":
     case "save_secret":
@@ -163,6 +170,10 @@ function Demo() {
               />
               <SecretRequest sessionId={TASK} {...base} name="CLOUDFLARE_API_TOKEN" reason="Deploy with wrangler" url="https://dash.cloudflare.com/profile/api-tokens" autoFocus={false} />
             </div>
+          </Section>
+
+          <Section title="Unlock vault" note="An agent asked while the machine's vault was locked after a restart. The passphrase here is correct horse; anything else is refused.">
+            <VaultUnlockCard sessionId={TASK} names={["GITHUB_TOKEN"]} autoFocus={false} />
           </Section>
 
           <Section title="First ask" note="Nothing saved on the machine. Asked in its own chat, so no name row: × sits beside the title.">

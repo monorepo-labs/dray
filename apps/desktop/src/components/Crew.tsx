@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import PermissionRequest from "@/components/chat/PermissionRequest";
 import QuestionRequest from "@/components/chat/QuestionRequest";
 import { SecretCard } from "@/components/chat/SecretRequest";
+import VaultUnlockCard from "@/components/chat/VaultUnlock";
 import type { PaneChat } from "@/components/SplitView";
 import type { PaneState } from "@/hooks/useSessions";
 import { RANK_CREW } from "@/lib/cardKeys";
@@ -158,7 +159,9 @@ function PendingCard({
 
   return (
     <div ref={cardRef} className="px-3 pb-3">
-      {ask.type === "secret_requested" ? (
+      {ask.type === "vault_unlock_requested" ? (
+        <VaultUnlockCard sessionId={sessionId} names={ask.names} autoFocus={false} />
+      ) : ask.type === "secret_requested" ? (
         <SecretCard sessionId={sessionId} asks={secretCard(pending, ask)} autoFocus={false} />
       ) : ask.type === "questions_asked" ? (
         // `autoFocus` off: this card arrives in a column the reader was not

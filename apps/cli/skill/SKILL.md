@@ -408,6 +408,7 @@ dray secret ls                    # names saved on this machine, and which agent
 dray secret request GITHUB_TOKEN --reason "Sign gh in" --url https://github.com/settings/tokens
 dray secret request R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY --label "Cloudflare R2" --reason "Upload builds"
 dray secret cancel GITHUB_TOKEN   # take that card back: you no longer need it
+dray secret get <grant>           # the value, no newline, for the command that needs it
 ```
 
 Whenever you need a token, API key or password, ask this way. Run `dray secret
@@ -417,23 +418,26 @@ a few words: the card shows who is asking. Never ask for one
 in chat, never invent one. The request puts a masked card in your chat with
 your reason and link and returns at once: end your turn and say you're waiting.
 The user pastes the value there, or declines. Either way the answer reaches you
-as a message of its own. A saved value lives in a file only this user can read,
-on the machine this session runs on, and the message names it: use it inside
-the command that needs it, like `GITHUB_TOKEN="$(cat <file>)" gh auth login
---with-token <<< "$GITHUB_TOKEN"` or a flag that reads a file. Never print,
-echo or log the value, and never copy it into another file, a commit or a
-message.
+as a message of its own, naming a grant. No value is ever in a file: read it
+with `dray secret get <grant>` inside the command that needs it, like
+`dray secret get <grant> | gh auth login --with-token`. Never print, echo or
+log the value, and never copy it into a file, a commit or a message.
 
-A secret is one-time unless the user ticks Save as NAME: its file is deleted
-after 24 hours. A saved one stays on that machine, but you still ask for it with
-`dray secret request`: the card offers the saved one in one click. Where the
-user lets agents use a saved name without asking, the request posts no card and
-prints the file's path at once: use it and carry on. Asking again for a name
-whose card is still open replaces that card.
+A grant reads for 24 hours, or until the machine's server restarts; ask again
+after that. A secret is one-time unless the user ticks Save as NAME. A saved one
+stays on that machine, but you still ask for it with `dray secret request`: the
+card offers the saved one in one click. Where the user lets agents use a saved
+name without asking, the request posts no card and prints its grant at once: use
+it and carry on. Asking again for a name whose card is still open replaces that
+card.
+
+**A locked vault asks first.** After a restart a server's vault may be locked:
+the request then puts an Unlock vault card in your chat instead. End your turn
+the same way. Once the user unlocks it, your ask goes ahead on its own.
 
 **Secrets that go together go in one card**: name them all in one `dray secret
 request`, and `--label` heads the card. The user fills a field each and shares
-them at once, or declines the card whole, and one message names every file. A
+them at once, or declines the card whole, and one message names every grant. A
 name agents may use without asking is printed at once and left off the card.
 `cancel` still takes names back one at a time.
 
@@ -445,7 +449,7 @@ none was open for that name.
 
 A bot's task on another machine asks the same way. Its bot's machine keeps the
 secrets, the card shows in the bot's chat, and the value arrives as a one-time
-file on the task's own machine. Its `cancel` closes the card in the bot's chat
+grant on the task's own machine. Its `cancel` closes the card in the bot's chat
 too, within seconds.
 
 ## Saving work for later

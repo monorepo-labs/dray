@@ -443,7 +443,7 @@ task?: SecretTask,
 /**
  * The saved secret handed over, where it is saved under another name.
  */
-from?: string, } | { "type": "learned", commit: string, files: Array<LearnedFile>, } | { "type": "learned_undone", commit: string, path: string, } | { "type": "reaction", 
+from?: string, } | { "type": "vault_unlock_requested", requestId: string, names?: Array<string>, } | { "type": "learned", commit: string, files: Array<LearnedFile>, } | { "type": "learned_undone", commit: string, path: string, } | { "type": "reaction", 
 /**
  * The event reacted to, always in this same session: a `user_message`,
  * or with `by_user` an `assistant_text`.
@@ -1470,6 +1470,11 @@ export type IssueUnavailable = { "kind": "not_connected" } | { "kind": "unauthor
 export type IssuesChangedEvent = { sessionId: string, issues: Array<IssueRef>, };
 
 /**
+ * Where the vault's key lives.
+ */
+export type Keeper = "keychain" | "credential_manager" | "secret_service" | "file" | "passphrase";
+
+/**
  * One file of a "Learned" row, before and after, for View diff.
  */
 export type LearnedDiff = { path: string, before: string, after: string, };
@@ -2238,7 +2243,7 @@ ownerIsOrg: boolean, mark: PrMark, };
  * How a secret card closed. `Other` reads an outcome a later build adds, so
  * the line still parses and the card still closes.
  */
-export type SecretOutcome = "saved" | "declined" | "replaced" | "used" | "withdrawn" | "other";
+export type SecretOutcome = "saved" | "declined" | "replaced" | "used" | "withdrawn" | "unlocked" | "other";
 
 /**
  * The task on another machine a bot's secret card answers.
@@ -3176,6 +3181,13 @@ reasoningTokens: number | null, totalTokens: number | null, costUsd: number | nu
  * and every event that doesn't report one. See [`ModelUsage`].
  */
 perModel: Array<ModelUsage>, };
+
+/**
+ * Whether the vault can be read now.
+ */
+export type VaultState = "open" | "locked" | "no_passphrase";
+
+export type VaultStatus = { keeper: Keeper, state: VaultState, };
 
 /**
  * What the composer's action row needs to decide which buttons it has, in one
