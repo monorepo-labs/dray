@@ -721,6 +721,153 @@ function CloudBots() {
   );
 }
 
+function Laptop({ stroke, size = 34 }: { stroke: string; size?: number }) {
+  return (
+    <svg width={size} height={(size * 28) / 40} viewBox="0 0 40 28" className="shrink-0">
+      <rect x="6" y="2" width="28" height="19" fill="none" stroke={stroke} strokeWidth="2.5" />
+      <rect x="1" y="23" width="38" height="3" fill={stroke} />
+    </svg>
+  );
+}
+
+function PhoneGlyph({ stroke }: { stroke: string }) {
+  return (
+    <svg width="16" height="26" viewBox="0 0 20 32" className="shrink-0">
+      <rect x="1.5" y="1.5" width="17" height="29" fill="none" stroke={stroke} strokeWidth="2.5" />
+      <rect x="7" y="25" width="6" height="2" fill={stroke} />
+    </svg>
+  );
+}
+
+function CloudChip({ label = "Cloud" }: { label?: string }) {
+  const { ink } = brandInk();
+  return (
+    <span className="flex items-center gap-1.5">
+      <span className="flex size-4 shrink-0 items-center justify-center" style={{ background: DRAY_BLUE }}>
+        <CloudIcon className="size-2.5 text-white" />
+      </span>
+      <span className={cn(MONO, "text-[10px] leading-3", ink)}>{label}</span>
+    </span>
+  );
+}
+
+/// Cloud A: the bot's chat itself, answering. This Mac sits off beside it,
+/// and the chat's header says where the bot runs.
+function CloudChat() {
+  const { card, well, ink, dim, faint } = brandInk();
+  return (
+    <div aria-hidden className="grid w-[352px] grid-cols-[104px_1fr] gap-[2px]">
+      <div className={cn("flex flex-col justify-between p-3", card)}>
+        <div className="flex flex-col gap-2">
+          <Laptop stroke={faint} />
+          <span className={cn(MONO, "text-[10px] leading-3", dim)}>This Mac</span>
+        </div>
+        <span className={cn("text-[34px] leading-9", dim)} style={HEAD}>
+          Off
+        </span>
+      </div>
+      <div className="flex flex-col gap-[2px]">
+        <div className={cn("flex h-9 items-center justify-between px-3", card)}>
+          <span className="flex items-center gap-2">
+            <span className={cn(MONO, "flex size-5 items-center justify-center text-[10px] text-white")} style={{ background: DRAY_BLUE }}>
+              S
+            </span>
+            <span className={cn(MONO, "text-[11px] leading-[14px]", ink)}>Scout</span>
+          </span>
+          <CloudChip />
+        </div>
+        <div className={cn("flex flex-col gap-2.5 p-3", card)}>
+          <span className={cn(MONO, "self-end px-2 py-1 text-[10px] leading-[13px]", well, ink)}>Is the hotfix out?</span>
+          <span className={cn(MONO, "text-[10px] leading-[14px]", ink)}>
+            Merged and deployed.
+            <br />
+            <span className={dim}>Checkout works again.</span>
+          </span>
+          <span className={cn(MONO, "self-end px-2 py-1 text-[10px] leading-[13px]", well, ink)}>Thanks</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/// Cloud B: where things run. The phone reaches the bots on Cloud along a
+/// blue line; the line to this Mac is broken, since it is off.
+function CloudPath() {
+  const { card, ink, dim, faint } = brandInk();
+  const line = (on: boolean) => (
+    <div className="flex w-6 shrink-0 items-center">
+      {on ? (
+        <div className="h-[2px] w-full" style={{ background: DRAY_BLUE }} />
+      ) : (
+        <svg width="24" height="2" className="overflow-visible">
+          <line x1="0" y1="1" x2="24" y2="1" stroke={faint} strokeWidth="2" strokeDasharray="3 3" />
+        </svg>
+      )}
+    </div>
+  );
+  return (
+    <div aria-hidden className="flex w-[360px] items-stretch">
+      <div className={cn("flex w-[76px] shrink-0 flex-col items-center justify-center gap-2.5 py-4", card)}>
+        <Laptop stroke={faint} size={30} />
+        <span className={cn(MONO, "text-center text-[10px] leading-3", dim)}>
+          This Mac
+          <br />
+          Off
+        </span>
+      </div>
+      {line(false)}
+      <div className={cn("flex flex-1 flex-col gap-[2px] p-[2px]")} style={{ background: DRAY_BLUE }}>
+        <div className="flex h-8 items-center gap-1.5 px-2.5">
+          <CloudIcon className="size-3 text-white" />
+          <span className={cn(MONO, "text-[10px] leading-3 text-white")}>Dray Cloud</span>
+        </div>
+        {["Scout", "Ledger"].map((name) => (
+          <div key={name} className={cn("flex h-9 items-center gap-2 px-2.5", card)}>
+            <span className={cn(MONO, "flex size-5 items-center justify-center text-[10px]", ink)} style={{ background: faint }}>
+              {name[0]}
+            </span>
+            <span className={cn(MONO, "text-[10px] leading-3", ink)}>{name}</span>
+          </div>
+        ))}
+      </div>
+      {line(true)}
+      <div className={cn("flex w-[76px] shrink-0 flex-col items-center justify-center gap-2.5 py-4", card)}>
+        <PhoneGlyph stroke={WHITE ? "#0A0A0A" : "#FFFFFF"} />
+        <span className={cn(MONO, "text-[10px] leading-3", ink)}>iPhone</span>
+      </div>
+    </div>
+  );
+}
+
+/// Cloud C: overnight. The Mac went to sleep at 23:40; at 03:12 the bot on
+/// Cloud is still working and reporting, the newest line in blue.
+function CloudNight() {
+  const { card, ink, dim } = brandInk();
+  const row = (time: string, text: string, now?: boolean) => (
+    <div className={cn("flex h-8 items-center gap-3 px-3", card)}>
+      <span className={cn(MONO, "w-9 shrink-0 text-[10px] leading-3", now ? ink : dim)}>{time}</span>
+      <span className={cn(MONO, "flex-1 truncate text-[10px] leading-3", now ? ink : dim)}>{text}</span>
+      {now && <span className="size-1.5 shrink-0" style={{ background: DRAY_BLUE }} />}
+    </div>
+  );
+  return (
+    <div aria-hidden className="flex w-[340px] flex-col gap-[2px]">
+      <div className={cn("flex items-end justify-between px-3 pt-3 pb-2.5", card)}>
+        <span className={cn("text-[34px] leading-9", ink)} style={HEAD}>
+          03:12
+        </span>
+        <div className="flex flex-col items-end gap-1.5">
+          <CloudChip label="Scout on Cloud" />
+          <span className={cn(MONO, "text-[9px] leading-3", dim)}>This Mac asleep since 23:40</span>
+        </div>
+      </div>
+      {row("02:40", "Nightly tests failed on main")}
+      {row("02:58", "Opened a fix: flaky date parse")}
+      {row("03:12", "Checks pass. Ready for you", true)}
+    </div>
+  );
+}
+
 /// Three measurements, a card each: the number now in Inter, what it was in
 /// mono, and a bar whose grey track is before and blue fill is now. From the
 /// release's own runs: a warm start's first word (Claude Code, haiku), idle
@@ -786,7 +933,12 @@ function SecretsCard() {
 const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean }> }[] = [
   {
     title: "Bots on Dray Cloud",
-    takes: { "cloud-bots": { name: "This Mac off, the bots on Cloud still at work", Art: CloudBots, ground: true } },
+    takes: {
+      "cloud-chat": { name: "A · The bot's chat answering, this Mac off", Art: CloudChat, ground: true },
+      "cloud-path": { name: "B · Phone to Cloud in blue, the Mac's line broken", Art: CloudPath, ground: true },
+      "cloud-night": { name: "C · 03:12, the Mac asleep, the bot still reporting", Art: CloudNight, ground: true },
+      "cloud-bots": { name: "Rejected · This Mac off, bots on Cloud still at work", Art: CloudBots, ground: true },
+    },
   },
   {
     title: "Faster and lighter",

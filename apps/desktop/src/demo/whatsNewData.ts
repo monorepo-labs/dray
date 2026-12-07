@@ -15,11 +15,11 @@ export const NEXT_RELEASE: Highlight[] = [
       media: [
         {
           kind: "image",
-          url: "/demo/whats-new/cloud-bots-white.png",
-          alt: "This Mac off, and two bots on Cloud still working and replying",
+          url: "/demo/whats-new/cloud-path-white.png",
+          alt: "An iPhone reaching two bots on Dray Cloud while this Mac is off",
         },
       ] satisfies ChangelogItem["media"],
-      highlight: { apps: ["desktop"], action: { label: "New bot", target: "new-bot" } },
+      highlight: { apps: ["desktop"], action: { label: "Open Cloud settings", target: "settings/cloud" } },
     },
   },
   // Warm starts (#1870), idle repaint (#1871) and a leaner appended prompt
