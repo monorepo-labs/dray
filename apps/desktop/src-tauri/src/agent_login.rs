@@ -354,6 +354,7 @@ fn wait_blocking() -> Result<bool> {
         };
         if let Some(status) = run.child.try_wait().ok().flatten() {
             if status.success() {
+                signed_in(agent);
                 return Ok(true);
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -365,6 +366,16 @@ fn wait_blocking() -> Result<bool> {
             return Ok(false);
         }
         std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Drops what this server remembers about who `agent` was. `gh`'s account is
+/// cached, "nobody" included, so without this the read right after a sign-in
+/// still answers the "not signed in" taken before it. Claude's and Codex's are
+/// read fresh every time.
+fn signed_in(agent: Agent) {
+    if agent == Agent::Gh {
+        crate::issues::github::forget_account();
     }
 }
 
@@ -388,6 +399,38 @@ mod tests {
         let t = Instant::now();
         let err = finish_blocking("not-a-real-code#state").unwrap_err().to_string();
         eprintln!("refused in {:?}: {err}", t.elapsed());
+    }
+
+    /// The Cloud page reads who gh is before the reader signs in, which holds
+    /// "nobody"; the read after a finished sign-in must not get that back.
+    #[test]
+    fn a_gh_sign_in_drops_the_held_nobody() {
+        crate::issues::github::hold_no_account();
+        signed_in(Agent::Codex);
+        assert!(crate::issues::github::account_held(), "only gh's sign-in touches gh's answer");
+        signed_in(Agent::Gh);
+        assert!(!crate::issues::github::account_held());
+    }
+
+    /// The whole device flow against github.com, as the Cloud page drives it:
+    /// read (nobody), sign in, read again. Prints the code to stderr; someone
+    /// enters it at github.com/login/device within 14 minutes. Run with
+    /// `GH_CONFIG_DIR` set to an empty folder so no real login is touched.
+    #[test]
+    #[ignore = "runs gh auth login --web and waits for a person"]
+    fn a_real_gh_device_flow_reads_back_signed_in() {
+        assert!(std::env::var_os("GH_CONFIG_DIR").is_some(), "set GH_CONFIG_DIR to an empty folder");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        assert!(rt.block_on(crate::issues::github::account()).is_err(), "start signed out");
+        let gh = rt.block_on(real_gh()).expect("gh");
+        let start = start_blocking(Agent::Gh, &gh).unwrap();
+        eprintln!("enter {} at {}", start.code.unwrap(), start.url);
+        let deadline = Instant::now() + Duration::from_secs(14 * 60);
+        while !wait_blocking().unwrap() {
+            assert!(Instant::now() < deadline, "nobody entered the code");
+        }
+        let account = rt.block_on(crate::issues::github::account()).expect("signed in after the flow");
+        eprintln!("signed in as {}", account.user_id);
     }
 
     #[test]
@@ -442,3 +485,4 @@ mod tests {
         assert_eq!(last_words(text, Some("abc#def"), Agent::Claude), "OAuth error: Invalid code");
     }
 }
+
