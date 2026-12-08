@@ -76,8 +76,9 @@ const TONE = "fill-(--d) light:fill-(--l)";
 /// The 1440×900 pixel field, centred so its tiles line up with the 960 column
 /// at any width; a narrower screen crops it and a wider one gets its sides.
 /// Deep blues on black; in light the same tiles take pale blues on white.
-/// `top` moves the whole field down for a hero taller above its window.
-export function HeroBackdrop({ id = "hero", top = "top-0" }: { id?: string; top?: string }) {
+/// `top` moves the whole field down for a hero taller above its window;
+/// `full` draws it from the top edge, for a page whose words sit on the tiles.
+export function HeroBackdrop({ id = "hero", top = "top-0", full = false }: { id?: string; top?: string; full?: boolean }) {
   return (
     <div aria-hidden className={`pointer-events-none absolute ${top} left-1/2 h-[900px] w-[1440px] -translate-x-1/2`}>
       <svg
@@ -103,7 +104,7 @@ export function HeroBackdrop({ id = "hero", top = "top-0" }: { id?: string; top?
             <use href={`#${id}-tiles`} />
           </mask>
         </defs>
-        <g clipPath={`url(#${id}-below)`}>
+        <g clipPath={full ? undefined : `url(#${id}-below)`}>
           <g id={`${id}-tiles`}>
             <g shapeRendering="crispEdges">
               {[...SIDE_TILES, ...FIELD].map(([d, dark, light]) => (

@@ -90,7 +90,7 @@ export async function botsCredits(userId: string, origin: string, body: unknown)
     throw refused(400, "invalid_amount", `Hours come in whole dollars from $${CREDIT_MIN} to $${CREDIT_MAX}.`);
   }
   const org = await ownOrg(userId);
-  return { url: await creditsUrl(org, dollars, await buyerOf(userId, origin), DONE) };
+  return { url: await creditsUrl(org, dollars, await buyerOf(userId, origin), `${DONE}/credits/${dollars}`) };
 }
 
 /// Dodo's portal, where the plan is canceled and cards changed.

@@ -49,7 +49,7 @@ for (const plan of PAID_PLANS) {
   if (have.has(name)) continue;
   const product = await client.products.create({
     name: `Dray Cloud ${plan.name}`,
-    description: `$${plan.cloud} of Cloud each month`,
+    description: plan.id === "bots" ? "Your bots on the cloud, always available." : `$${plan.cloud} of Cloud each month`,
     tax_category: "saas",
     price: {
       type: "recurring_price",
