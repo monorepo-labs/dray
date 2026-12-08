@@ -99,7 +99,6 @@ export const GROUPS: { title: string; rows: [key: string, label: string][] }[] =
       ["open_source", "Open source"],
       ["price", "Price"],
       ["account_required", "Account required"],
-      ["analytics", "Usage analytics"],
       ["platforms", "Platforms"],
     ],
   },

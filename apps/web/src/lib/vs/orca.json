@@ -149,13 +149,6 @@
       "source": "https://orca.dev/docs/bots",
       "note": null
     },
-    "analytics": {
-      "value": "On by default, off in Settings",
-      "label": null,
-      "detail": "Version, OS, CPU architecture, random install and session ids, to PostHog. Settings › Privacy, or DO_NOT_TRACK=1 / ORCA_TELEMETRY_DISABLED=1.",
-      "source": "https://orca.dev/docs/telemetry",
-      "note": "Checked 2026-12-08."
-    },
     "platforms": {
       "value": "macOS, Windows, Linux, iOS, Android, web",
       "label": null,

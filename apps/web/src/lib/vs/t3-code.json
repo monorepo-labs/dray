@@ -152,13 +152,6 @@
       "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md",
       "note": "Hosted web app sign-in: https://github.com/pingdotgg/t3code/blob/main/docs/user/welcome-page.md"
     },
-    "analytics": {
-      "value": "On by default, off by env var",
-      "label": null,
-      "detail": "Events to ingest.t3.codes, forwarded to PostHog, under a hashed random install id, plus a hashed T3 Connect account id when signed in and random client device ids. Off with T3CODE_TELEMETRY_ENABLED=false or DO_NOT_TRACK=1; no in-app switch on desktop. Before v0.1.12 (25 Nov 2026) the id was a SHA-256 hash of the Codex or Claude account id.",
-      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md",
-      "note": "Checked 2026-12-08."
-    },
     "platforms": {
       "value": "macOS, Windows, Linux, iOS, Android, web",
       "label": null,

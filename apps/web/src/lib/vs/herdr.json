@@ -152,13 +152,6 @@
       "source": "https://herdr.dev/app",
       "note": null
     },
-    "analytics": {
-      "value": "Daily report, off in Settings",
-      "label": null,
-      "detail": "One anonymous usage report a day with counts and names from a fixed list. Settings › Privacy, or DO_NOT_TRACK=1 / HERDR_TELEMETRY=0.",
-      "source": "https://herdr.dev/privacy",
-      "note": "Checked 2026-12-08."
-    },
     "platforms": {
       "value": "macOS, Windows, Linux, iOS, Android",
       "label": null,

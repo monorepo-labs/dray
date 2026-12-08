@@ -153,13 +153,6 @@
       "source": "https://docs.capy.ai/desktop",
       "note": null
     },
-    "analytics": {
-      "value": "Collected; no off switch documented",
-      "label": null,
-      "detail": "Error reports, performance data and service usage data; first-party analytics with device fingerprinting.",
-      "source": "https://docs.capy.ai/admin/security",
-      "note": "Checked 2026-12-08."
-    },
     "platforms": {
       "value": "macOS, Windows, Linux, web",
       "label": null,

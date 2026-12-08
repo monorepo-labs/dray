@@ -130,13 +130,6 @@
       "source": "https://www.drayhq.com/docs/get-started/install",
       "note": null
     },
-    "analytics": {
-      "value": "On by default, off in Settings",
-      "label": null,
-      "detail": "Random install id, app version, OS, chip and named events (agent, model, features used). No prompts, paths or account ids. Settings › About › Share usage analytics, or DRAY_NO_ANALYTICS.",
-      "source": "https://github.com/monorepo-labs/dray/blob/main/apps/desktop/docs/analytics.md",
-      "note": "Checked 2026-12-08."
-    },
     "platforms": {
       "value": "macOS, Windows, Linux, iOS, Android",
       "label": null,
