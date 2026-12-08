@@ -394,10 +394,10 @@ pub async fn mark_handover_if_unanswered(session_id: &str, cwd: &str, harness: H
     if at == 0 {
         return;
     }
-    let events = crate::store::list_session_events(session_id).await.unwrap_or_default();
-    let answered = events
-        .iter()
-        .any(|e| e.subagent.is_none() && matches!(e.payload, crate::events::AgentEventPayload::AssistantText { .. }));
+    let replied =
+        |e: &crate::events::AgentEvent| e.subagent.is_none() && matches!(e.payload, crate::events::AgentEventPayload::AssistantText { .. });
+    let answered =
+        crate::store::log_holds(session_id, br#""type":"assistant_text""#, replied).await.unwrap_or_default();
     if !answered {
         let text = handover_prompt(&chats[..at], harness).await;
         restore_handover(session_id, text);

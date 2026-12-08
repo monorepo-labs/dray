@@ -2115,6 +2115,30 @@ pub async fn get_session_calls(session_id: &str, call_ids: Vec<String>) -> Resul
         .collect())
 }
 
+/// Whether `session_id`'s log holds an event `hit` accepts, parsing only the
+/// lines that contain `needle`. Read a chunk at a time, so a long chat costs
+/// one buffer rather than its whole parse (#1896).
+pub async fn log_holds(session_id: &str, needle: &[u8], hit: impl Fn(&AgentEvent) -> bool) -> Result<bool> {
+    let Some((mut file, _)) = open_log(session_id).await? else { return Ok(false) };
+    holds(&mut file, 256 * 1024, needle, hit).await
+}
+
+async fn holds(
+    file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
+    chunk: usize,
+    needle: &[u8],
+    hit: impl Fn(&AgentEvent) -> bool,
+) -> Result<bool> {
+    let finder = memchr::memmem::Finder::new(needle);
+    let mut found = false;
+    scan_forward(file, 0, chunk, |line| {
+        found = finder.find(line).is_some() && parse_line::<AgentEvent>(line).is_some_and(|event| hit(&event));
+        !found
+    })
+    .await?;
+    Ok(found)
+}
+
 /// The last thing a session's main thread said, and how many replies it has
 /// made since the reader last wrote — read off the end of its log alone.
 ///
@@ -4894,6 +4918,21 @@ mod page_tests {
 
         assert_eq!(pages, 3);
         assert_eq!(seqs, (0..10).collect::<Vec<_>>());
+    }
+
+    /// Lines straddling chunks are still found, and a line holding the needle
+    /// only counts where the parsed event is the one asked about.
+    #[tokio::test]
+    async fn finds_an_event_by_needle_across_chunks() {
+        let log: String = (0..5u64).flat_map(|t| [prompt(t * 2, false), text(t * 2 + 1, false)]).collect();
+        let holds_seq = |seq: u64, needle: &'static str| {
+            let mut file = std::io::Cursor::new(log.clone().into_bytes());
+            async move { holds(&mut file, 7, needle.as_bytes(), |e| e.seq == seq).await.unwrap() }
+        };
+
+        assert!(holds_seq(9, r#""type":"assistant_text""#).await);
+        assert!(!holds_seq(8, r#""type":"assistant_text""#).await, "seq 8 is a prompt");
+        assert!(!holds_seq(9, "nowhere in the log").await);
     }
 
     /// A kept copy gets back what follows the newest event it holds, whatever

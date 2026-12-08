@@ -2545,9 +2545,12 @@ pub async fn auto_merge_card(
     let Some(chat) = sessions.last() else {
         return Ok(None);
     };
+    let needle = serde_json::to_string(&url).unwrap_or_default();
     for session in &sessions {
-        let events = store::list_session_events(&session.session_id).await?;
-        if events.iter().any(|e| matches!(&e.payload, crate::events::AgentEventPayload::MergeCard { url: u, .. } if *u == url)) {
+        let posted = |e: &crate::events::AgentEvent| {
+            matches!(&e.payload, crate::events::AgentEventPayload::MergeCard { url: u, .. } if *u == url)
+        };
+        if store::log_holds(&session.session_id, needle.as_bytes(), posted).await? {
             return Ok(Some(chat.session_id.clone()));
         }
     }
