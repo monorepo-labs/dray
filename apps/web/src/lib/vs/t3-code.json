@@ -22,11 +22,13 @@
     "notes": ["Uses your own agent subscriptions", "T3 Connect: 3 machines free, more with a paid T3 Chat plan"]
   },
   "faq": [
+    { "q": "Is T3 Code free?", "a": "Yes. T3 Code is free and doesn't resell tokens; you use your own agent subscriptions. T3 Connect is free for up to 3 machines; more needs a paid T3 Chat plan. Dray is free too." },
+    { "q": "Does T3 Code work with my Claude subscription?", "a": "Yes. It drives the agent CLIs you're signed in to, Claude Code included, so your Claude plan applies. Dray works the same way." },
+    { "q": "Does T3 Code have a mobile app?", "a": "Yes. There are iOS and Android apps and a web app. They connect to the computer or server that runs your agents, over T3 Connect, your LAN or Tailscale, and that machine must stay on. Dray has iOS and Android apps too." },
+    { "q": "Does T3 Code work on Windows and Linux?", "a": "Yes. The desktop app and CLI run on macOS, Windows and Linux, and agents can run inside WSL. Dray runs on all three as well." },
     { "q": "Is T3 Code open source?", "a": "Yes, under MIT, at github.com/pingdotgg/t3code. Dray is Apache-2.0." },
     { "q": "What does T3 Code's analytics send?", "a": "Usage events, on by default. Today they go to T3's ingest server, which forwards them to PostHog, under a hashed random install ID, plus a hashed T3 Connect account ID when you are signed in and random client device IDs. From v0.0.2 (March 2026) until v0.1.12 (25 November 2026), they were keyed by an unsalted SHA-256 hash of your Codex account ID, or from v0.0.14 your Claude user ID, read from their sign-in files. Turn it off with T3CODE_TELEMETRY_ENABLED=false or DO_NOT_TRACK=1." },
-    { "q": "Does T3 Code have bots like Dray?", "a": "No standing bot chat. It has Workflows, written in TypeScript, and scheduled tasks that run a prompt on a timer or webhook." },
-    { "q": "Do T3 Code sessions keep running when I quit?", "a": "Only with its background service or a machine running t3 up. Closing the desktop app's last window stops its built-in server. Dray keeps sessions running by default." },
-    { "q": "Can I use T3 Code from my phone?", "a": "Yes. There are iOS and Android apps and a web app. Your computer or server runs the agents and must stay on." }
+    { "q": "T3 Code vs Claude Code or the Codex app: what's the difference?", "a": "T3 Code doesn't replace them: it runs Claude Code, Codex and other agent CLIs in threads, with worktrees, diffs and pull requests around them. Dray does the same, and adds bots that start tasks and report back." }
   ],
   "rows": {
     "orchestrator": {

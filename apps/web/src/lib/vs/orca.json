@@ -23,11 +23,11 @@
     "notes": ["Uses your own agent plans", "Cloud VMs are billed by the provider you bring"]
   },
   "faq": [
+    { "q": "Is Orca free?", "a": "Yes. Orca is free on macOS, Windows and Linux; you pay your agent providers, and Orca sells no hosting. Dray is free too." },
     { "q": "Is Orca open source?", "a": "Yes, under MIT, at github.com/stablyai/orca. Dray is Apache-2.0." },
-    { "q": "Which agents does Orca support?", "a": "Any CLI agent. Its README names Claude Code, Codex, Grok, Cursor, GitHub Copilot, OpenCode, Pi, Antigravity, Amp, Droid and more." },
-    { "q": "Does Orca need an account?", "a": "Not for the desktop app. Sign-in is only for reaching bots from Slack, GitHub or Linear, and for pairing a phone." },
-    { "q": "Do Orca agents keep running when I quit?", "a": "Terminal agents do, held by a background daemon. A reply in its chat view is cut off on quit and resumes when you reopen. Dray's chats keep working." },
-    { "q": "Is the Orca agent IDE the Orca Homebrew cask?", "a": "No. The plain orca cask is an unrelated Plotly tool. The agent IDE is the stablyai/orca/orca cask." }
+    { "q": "What is Orca?", "a": "An agent IDE by Stably AI. It runs any CLI agent in a chat view or a raw terminal, in parallel worktrees, beside an editor and a browser, and has bots you can reach from Slack, GitHub or Linear." },
+    { "q": "What are the alternatives to Orca?", "a": "Herdr, a terminal workspace of real terminal panes; T3 Code, a desktop, web and phone app for agent threads; Conductor, a Mac app; Capy, a cloud agent platform; and Dray, which runs your agents with bots that start tasks and report back." },
+    { "q": "Does Orca have a mobile app?", "a": "Yes, iOS and Android apps that pair with your desktop or a Remote Orca Server to show agent status, chats and terminals. Dray has iOS and Android apps too." }
   ],
   "rows": {
     "orchestrator": {

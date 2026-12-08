@@ -24,11 +24,12 @@
     "notes": ["Uses your own agent logins", "No public price list"]
   },
   "faq": [
+    { "q": "How much does Conductor cost?", "a": "The Mac app is free; Conductor says it doesn't make money today. Cloud workspaces need a Pro, Teams or Enterprise plan, with no public prices. Dray is free and open source." },
+    { "q": "Is Conductor only for Mac?", "a": "Yes. It runs on macOS only, with a waitlist for Windows and Linux. Dray runs on macOS, Windows and Linux." },
+    { "q": "Does Conductor work with my Claude subscription?", "a": "Yes. It uses the Claude Code login already on your Mac, Pro or Max included, and doesn't bill or resell model usage. Dray works the same way." },
     { "q": "Is Conductor open source?", "a": "No. It's closed source with no public repo. Dray is Apache-2.0." },
-    { "q": "Does Conductor run on Windows or Linux?", "a": "No. It's macOS only, with a waitlist for Windows and Linux. Dray runs on all three." },
-    { "q": "Is Conductor free?", "a": "Yes, the desktop app is free and uses your own agent logins. Conductor doesn't bill or resell model usage." },
-    { "q": "What changed after Meta bought Conductor?", "a": "Meta's acquisition was announced on 4 November 2026. Conductor says the app keeps working and is still being developed. A planned Conductor Cloud shutdown was later struck from its announcement." },
-    { "q": "Does Conductor have a mobile app?", "a": "Yes, an iOS app. Remote control of your Mac's workspaces needs the Mac awake with Conductor open." }
+    { "q": "Is Conductor safe?", "a": "Agents run on your Mac with your own logins. Conductor sends analytics to PostHog, such as features used, models and errors with stack traces, plus your OS and IP address; its docs name no off switch. Dray's analytics carry no prompts or paths and switch off in Settings." },
+    { "q": "Does Conductor have a mobile app?", "a": "Yes, an iOS app. Controlling your Mac's workspaces from it needs the Mac awake with Conductor open. Dray has iOS and Android apps." }
   ],
   "rows": {
     "orchestrator": {

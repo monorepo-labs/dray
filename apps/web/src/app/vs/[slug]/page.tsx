@@ -119,7 +119,7 @@ export default async function VsPage({ params }: { params: Promise<{ slug: strin
           </Split>
         </Band>
       </main>
-      <Closing plain lead={`Try Dray next to ${other.name}.`} rest="Free, open source, on your own plan." />
+      <Closing plain />
     </div>
   );
 }

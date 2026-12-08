@@ -23,11 +23,11 @@
     "notes": ["Lite $20, Pro $100, Max $200 a month per org", "Cloud machines use machine minutes or credits"]
   },
   "faq": [
+    { "q": "Is Capy free?", "a": "On your own computers, yes, with 100 review credits a month. Cloud machines need a paid plan or balance: Lite $20, Pro $100 or Max $200 a month per org. Dray is free." },
+    { "q": "Does Capy have a mobile app?", "a": "Capy's own FAQ says no: open capy.ai in your phone's browser, and on an iPhone add it to the Home Screen for notifications. Dray has iOS and Android apps." },
+    { "q": "Is Capy a desktop app, IDE or CLI?", "a": "Capy is a web and desktop app for macOS, Windows and Linux, where its agent works in threads on Capy's cloud machines or your own. Its Dock CLI pairs your other machines, and a REST API drives threads." },
     { "q": "Is Capy open source?", "a": "No. Capy is closed source. Its Open Source Program gives free usage to open-source projects. Dray is Apache-2.0." },
-    { "q": "Does Capy run Claude Code or Codex?", "a": "No. Capy runs its own agent on models you connect, including a Claude or ChatGPT plan. Dray runs the agent CLIs themselves." },
-    { "q": "Is Capy free?", "a": "On your own computers, yes, with 100 review credits a month. Cloud machines need a paid plan or balance; plans start at $20 a month." },
-    { "q": "Does Capy have a mobile app?", "a": "No. You follow threads in your phone's browser. Dray has iOS and Android apps." },
-    { "q": "Does Capy run on Windows and Linux?", "a": "Yes. The desktop app runs on macOS, Windows and Linux, and there's a web app." }
+    { "q": "Is Capy a harness?", "a": "Capy runs its own agent on models you connect, such as a Claude or ChatGPT plan; it doesn't run the Claude Code or Codex CLIs. Dray runs those CLIs themselves: Claude Code, Codex, OpenCode, fx, pi and Grok Build." }
   ],
   "rows": {
     "orchestrator": {

@@ -22,11 +22,12 @@
     "notes": ["Runs your agent CLIs as they are", "No paid tier listed"]
   },
   "faq": [
-    { "q": "Is Herdr open source?", "a": "Yes. The desktop app, herdr-core and Herdr TUI are Apache-2.0. So is Dray." },
-    { "q": "What is the difference between Herdr and Herdr TUI?", "a": "Herdr TUI is the original terminal app. The Herdr desktop app is a separate program built on herdr-core. Agents in one don't show in the other." },
-    { "q": "Which agents does Herdr support?", "a": "Anything that runs in a terminal. Agents with a Herdr integration show as working, blocked, done or idle." },
-    { "q": "Does Herdr create pull requests?", "a": "No. It shows diffs and commits and can create worktrees, but has no pull request or issue tracker features. Dray does." },
-    { "q": "Does Herdr run on Windows?", "a": "Yes, on x64, as well as macOS and Linux. There are iOS and Android apps too." }
+    { "q": "Is Herdr Mac only?", "a": "No. Herdr runs on macOS (Apple silicon; Intel from source), Linux (x64 and arm64) and Windows x64. So does Dray." },
+    { "q": "Does Herdr have a mobile app?", "a": "Yes, iOS and Android apps. They show which agents need you, open the real terminal and let you reply, with no account. Dray has iOS and Android apps too." },
+    { "q": "Can I use Herdr over SSH?", "a": "Yes. Add any machine you can reach over SSH; Tailscale works too. Dray reaches your machines over SSH, Tailscale or Dray relay." },
+    { "q": "Is Herdr like tmux?", "a": "Close: the original Herdr TUI is a tmux-like terminal multiplexer, and the desktop app keeps real terminal panes running in a background core when the window closes. Dray shows each agent in a chat instead of a terminal pane." },
+    { "q": "Is Herdr free?", "a": "Yes. Herdr is free and lists no paid tier. Dray is free too." },
+    { "q": "Is Herdr open source and safe?", "a": "Herdr is Apache-2.0 at github.com/herdrdev. The desktop app sends one anonymous usage report a day, never terminal content, file names or prompts, and you can turn it off in Settings. Dray is Apache-2.0 too." }
   ],
   "rows": {
     "orchestrator": {
