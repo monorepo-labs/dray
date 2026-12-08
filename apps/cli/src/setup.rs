@@ -15,7 +15,7 @@ use clap::{Args, Subcommand};
 #[derive(Args)]
 pub struct Install {
     /// Install these without asking, which is how a run with no terminal
-    /// installs anything: git, gh, claude_code, codex, pi, fx, grok, opencode, and on
+    /// installs anything: git, gh, claude_code, codex, pi, fx, grok, opencode, antigravity, and on
     /// Linux browser and ffmpeg.
     #[arg(long, alias = "install", value_delimiter = ',', value_name = "TOOL")]
     tools: Vec<String>,
@@ -671,6 +671,14 @@ fn logins_to_do() -> Vec<String> {
     let mut todo = Vec::new();
     for agent in &dray_proto::AGENTS {
         let Some(bin) = find(agent.bin) else { continue };
+        // agy keeps its Google sign-in in a file, and has no status command.
+        if agent.id == "antigravity" {
+            let token = std::env::home_dir().map(|h| h.join(".gemini/antigravity-cli/antigravity-oauth-token"));
+            if !token.is_some_and(|t| t.is_file()) {
+                todo.push(agent.login.to_string());
+            }
+            continue;
+        }
         let probe: &[&str] = match agent.id {
             "claude_code" => &["auth", "status"],
             "codex" => &["login", "status"],

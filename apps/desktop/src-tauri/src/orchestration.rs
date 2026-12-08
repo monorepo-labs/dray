@@ -2285,6 +2285,8 @@ pub(crate) fn stance_on(harness: Harness, mode: ApprovalPolicy) -> ApprovalPolic
         (Harness::Grok, A::DontAsk) => A::BypassPermissions,
         // opencode.rs runs `dontAsk` as Auto; Plan is the `plan` agent.
         (Harness::OpenCode, A::DontAsk) => A::Auto,
+        // antigravity.rs runs `dontAsk` as Auto; Plan is agy's `plan` mode.
+        (Harness::Antigravity, A::DontAsk) => A::Auto,
         _ => mode,
     }
 }
@@ -2292,12 +2294,13 @@ pub(crate) fn stance_on(harness: Harness, mode: ApprovalPolicy) -> ApprovalPolic
 /// Whether `harness` has said which models it serves: Claude Code's are a
 /// table, the rest a probe that lists nothing until it answers.
 async fn lists_models(harness: Harness) -> bool {
-    use crate::harness::{codex, fx, grok, opencode, pi};
+    use crate::harness::{antigravity, codex, fx, grok, opencode, pi};
     match harness {
         Harness::Pi => !pi::models::list().await.is_empty(),
         Harness::Fx => !fx::models::list().await.is_empty(),
         Harness::Grok => !grok::models::list().await.is_empty(),
         Harness::OpenCode => !opencode::models::list().await.is_empty(),
+        Harness::Antigravity => !antigravity::models::list().await.is_empty(),
         Harness::Codex => !codex::models::list().await.is_empty(),
         _ => true,
     }
