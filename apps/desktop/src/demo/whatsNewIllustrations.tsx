@@ -4,7 +4,8 @@ import { Blobatar } from "@blobatar/react";
 import { idle } from "blobatar/expression";
 
 import AgentIcon from "@/components/AgentIcon";
-import { CloudIcon } from "@/components/DrayIcons";
+import { BoatIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
+import GitHubIcon from "@/components/GitHubIcon";
 import type { Harness } from "@/types/events";
 import { avatarProps } from "@/lib/botAvatar";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
@@ -936,7 +937,181 @@ function SecretsCard() {
   );
 }
 
+/// The 0.40 takes: `brandInk`'s cards, with Inter for every word, light for
+/// the headline and regular for the UI's own labels.
+const UI = "[font-family:Inter,sans-serif] tracking-[-0.01em]";
+
+/// A task's sandbox as a row: the Boat glyph and the task's name, blue for
+/// the one at work.
+function SandboxRow({ name, on }: { name: string; on?: boolean }) {
+  const { card, ink, dim } = brandInk();
+  return (
+    <div className={cn("flex h-8 items-center gap-2 px-3", on ? "text-white" : card)} style={on ? { background: DRAY_BLUE } : undefined}>
+      <BoatIcon className={cn("size-3 shrink-0", on ? "text-white" : dim)} />
+      <span className={cn(UI, "truncate text-[10px] leading-4", on ? "text-white" : ink)}>{name}</span>
+    </div>
+  );
+}
+
+/// Bring your own Boat A: the whole setup in order. Boat connected across the
+/// top, then the agents signed in once, the project's base, and a sandbox per
+/// task, the one at work in blue.
+function BoatPath() {
+  const { card, ink, dim } = brandInk();
+  const head = (text: string) => (
+    <span className={cn("text-[18px] leading-6", ink)} style={HEAD}>
+      {text}
+    </span>
+  );
+  const agents: [ReactNode, string][] = [
+    [<AgentIcon harness="claude_code" className="size-3" />, "Claude"],
+    [<AgentIcon harness="codex" className="size-3" />, "Codex"],
+    [<GitHubIcon className="size-3" />, "GitHub"],
+  ];
+  return (
+    <div aria-hidden className="flex w-[352px] flex-col gap-[2px]">
+      <div className={cn("flex h-12 items-center justify-between px-3", card)}>
+        <span className="flex items-center gap-2">
+          <span className="flex size-6 items-center justify-center bg-white">
+            <BoatIcon className="size-4 text-[#0A0A0A]" />
+          </span>
+          <span className={cn("text-[22px] leading-7", ink)} style={HEAD}>
+            Boat
+          </span>
+        </span>
+        <span className={cn(UI, "flex items-center gap-1.5 text-[10px] leading-4", dim)}>
+          <span className="size-1.5" style={{ background: DRAY_BLUE }} />
+          Connected
+        </span>
+      </div>
+      <div className="grid grid-cols-[100px_100px_1fr] gap-[2px]">
+        <div className={cn("flex flex-col gap-3 p-3", card)}>
+          {head("Sign-ins")}
+          <div className="flex flex-col gap-2">
+            {agents.map(([mark, name]) => (
+              <span key={name} className={cn(UI, "flex items-center gap-2 text-[10px] leading-4", ink)}>
+                <span className={cn("flex", dim)}>{mark}</span>
+                {name}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className={cn("flex flex-col gap-3 p-3", card)}>
+          {head("Base")}
+          <span className={cn(UI, "flex items-center gap-2 text-[10px] leading-4", ink)}>
+            <FolderIcon className={cn("size-3 shrink-0", dim)} />
+            Hello-World
+          </span>
+        </div>
+        <div className="flex flex-col gap-[2px]">
+          <div className={cn("flex h-12 items-center px-3", card)}>{head("Tasks")}</div>
+          <SandboxRow name="Fix login loop" on />
+          <SandboxRow name="Add dark mode" />
+          <SandboxRow name="Bump dependencies" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/// Bring your own Boat B: where it is picked. The composer's machine menu on
+/// Boat, the one blue, and beside it the tasks already started there, a
+/// sandbox each.
+function BoatMenu() {
+  const { card, well, ink, dim } = brandInk();
+  return (
+    <div aria-hidden className="grid w-[352px] grid-cols-[1fr_140px] gap-[2px]">
+      <div className={cn("flex flex-col justify-between gap-3 p-3", card)}>
+        <span className={cn("text-[22px] leading-7", ink)} style={HEAD}>
+          New task
+        </span>
+        <div className="flex flex-col gap-[2px]">
+          {[
+            [<LaptopIcon className="size-3 shrink-0" />, "This Mac", false],
+            [<BoatIcon className="size-3 shrink-0" />, "Boat", true],
+          ].map(([icon, name, on]) => (
+            <span
+              key={name as string}
+              className={cn(UI, "flex h-8 items-center gap-2 px-3 text-[10px] leading-4", on ? "text-white" : cn(well, ink))}
+              style={on ? { background: DRAY_BLUE } : undefined}
+            >
+              <span className={cn("flex", !on && dim)}>{icon}</span>
+              {name}
+            </span>
+          ))}
+        </div>
+        <div className={cn("flex h-8 items-center gap-2 px-3", well)}>
+          <span className={cn(UI, "text-[10px] leading-4", ink)}>Fix login loop</span>
+          <span className={cn("h-3 w-px", WHITE ? "bg-[#0A0A0A]" : "bg-white")} />
+          <span className={cn(UI, "ml-auto flex items-center gap-1 text-[10px] leading-4", dim)}>
+            <BoatIcon className="size-3" />
+            Boat
+          </span>
+        </div>
+      </div>
+      <div className="flex flex-col gap-[2px]">
+        <div className={cn("flex h-12 items-center px-3", card)}>
+          <span className={cn("text-[18px] leading-6", ink)} style={HEAD}>
+            Sandboxes
+          </span>
+        </div>
+        <SandboxRow name="Fix login loop" />
+        <SandboxRow name="Add dark mode" />
+        <SandboxRow name="Bump dependencies" />
+        <div className={cn("flex-1", card)} />
+      </div>
+    </div>
+  );
+}
+
+/// A bot's Tasks panel, a card per status group under its label in the order
+/// the tab sorts by: Needs you across the top in blue, then Ready to merge,
+/// Almost ready, Idle and Working, a task each.
+function TasksLabels() {
+  const { card, ink, dim, faint } = brandInk();
+  const task = (name: string, on?: boolean) => (
+    <span className={cn(UI, "flex items-center gap-2 text-[10px] leading-4", on ? "text-white" : dim)}>
+      <span className="size-2 shrink-0" style={{ background: on ? "#FFFFFF" : faint }} />
+      {name}
+    </span>
+  );
+  const label = (text: string, on?: boolean) => (
+    <span className={cn("text-[16px] leading-5", on ? "text-white" : ink)} style={HEAD}>
+      {text}
+    </span>
+  );
+  const group = (text: string, name: string) => (
+    <div className={cn("flex flex-col gap-1 p-3", card)}>
+      {label(text)}
+      {task(name)}
+    </div>
+  );
+  return (
+    <div aria-hidden className="grid w-[352px] grid-cols-2 gap-[2px]">
+      <div className="col-span-2 flex h-10 items-center justify-between px-3" style={{ background: DRAY_BLUE }}>
+        {label("Needs you", true)}
+        {task("Bump dependencies", true)}
+      </div>
+      {group("Ready to merge", "Fix login loop")}
+      {group("Almost ready", "Add dark mode")}
+      {group("Idle", "Rename CLI flags")}
+      {group("Working", "Write onboarding docs")}
+    </div>
+  );
+}
+
 const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean }> }[] = [
+  {
+    title: "Bring your own Boat",
+    takes: {
+      "boat-path": { name: "A · Connected, signed in, a base, a sandbox per task", Art: BoatPath, ground: true },
+      "boat-menu": { name: "B · Boat picked in the composer, a sandbox per task", Art: BoatMenu, ground: true },
+    },
+  },
+  {
+    title: "Status labels in a bot's Tasks",
+    takes: { "tasks-labels": { name: "A card per status, Needs you in blue", Art: TasksLabels, ground: true } },
+  },
   {
     title: "Bots on Dray Cloud",
     takes: {
