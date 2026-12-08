@@ -545,7 +545,13 @@ shareMachines: boolean,
  * `dray session new --machine cloud`, say (#1820). A `lib/plans.ts`
  * machine id (`4cpu-8gb`); `None` is the site's default.
  */
-cloudBotSize: string | null, };
+cloudBotSize: string | null, 
+/**
+ * Whether Claude Code is asked for its guess at the next prompt after
+ * each turn (#1894). Here because the server spawns the child, turns no
+ * client sent included.
+ */
+promptSuggestions: boolean, };
 
 /**
  * Permission stance a session *runs under*, in roughly increasing order of
@@ -2115,6 +2121,14 @@ runsOn?: string,
  * own, set by the reader in Settings.
  */
 lastSelected: string, };
+
+/**
+ * Emitted as `prompt_suggestion`: the harness's guess at the reader's next
+ * prompt, which the composer draws as ghost text. Never logged; `serve.rs`'s
+ * `Live` holds each session's latest, and the session going `in_progress`
+ * retires it there and on every client alike.
+ */
+export type PromptSuggestionEvent = { sessionId: string, text: string, };
 
 /**
  * A provider to offer in the Add-account flow.

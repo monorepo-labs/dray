@@ -57,6 +57,14 @@ pub enum ControlRequest<'a> {
     ApplyFlagSettings {
         settings: FlagSettings,
     },
+    /// Stops or restarts `prompt_suggestion` lines on a child spawned with
+    /// `--prompt-suggestions`. Measured on v2.1.332: acked and ignored, the
+    /// pause sitting behind a flag of the CLI's own, so the switch going off
+    /// also replaces such a child at its next idle send. Sent anyway, since a
+    /// CLI that honours it stops asking at once rather than a send later.
+    SetPromptSuggestionsPaused {
+        paused: bool,
+    },
     /// Asked of a throwaway child rather than a session's, and answered without
     /// a model call. See [`commands`](super::commands).
     Initialize,

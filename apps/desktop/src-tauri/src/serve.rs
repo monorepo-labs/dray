@@ -1035,6 +1035,8 @@ struct Live {
     boat: Value,
     /// Each bot's "Waiting on you" card, by bot id, as last judged here.
     stalls: std::collections::BTreeMap<String, Value>,
+    /// Each session's latest `prompt_suggestion`, until its next turn opens.
+    suggestions: HashMap<String, Value>,
 }
 
 impl Live {
@@ -1082,8 +1084,17 @@ impl Live {
                     self.stalls.insert(bot, payload.clone());
                 }
             }
+            ("prompt_suggestion", _) => {
+                self.suggestions.insert(session, payload.clone());
+            }
+            ("prompt_suggestions_changed", _) => {
+                if payload == &Value::Bool(false) {
+                    self.suggestions.clear();
+                }
+            }
             ("session_status", _) => {
                 if payload["status"] == "in_progress" {
+                    self.suggestions.remove(&session);
                     self.running.insert(session);
                 } else {
                     self.running.remove(&session);
@@ -1116,7 +1127,8 @@ impl Live {
         // Logged cards, so apart from `asks`, which a client merges into the
         // transcript: these are already there, and only mark who is waiting.
         let secrets = crate::secrets::open_cards();
-        json!({ "asks": self.asks, "tasks": tasks, "queued": queued, "serving": serving, "boat": self.boat, "stalls": stalls, "secrets": secrets })
+        let suggestions: Vec<&Value> = self.suggestions.values().collect();
+        json!({ "asks": self.asks, "tasks": tasks, "queued": queued, "serving": serving, "boat": self.boat, "stalls": stalls, "secrets": secrets, "suggestions": suggestions })
     }
 
     fn flags(&self) -> LiveFlags {
@@ -2335,6 +2347,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         reachable_sessions() => ok(crate::machines::reachable_sessions().await);
         share_machines() => ok(crate::machines::sharing().await);
         set_share_machines(on: bool) => crate::machines::set_sharing(on).await;
+        prompt_suggestions() => ok(crate::session::prompt_suggestions().await);
+        set_prompt_suggestions(on: bool) => crate::session::set_prompt_suggestions(on).await;
         get_session_by_id(session_id: String, turns: Option<u32>, lite: Option<bool>, bot: Option<bool>) => store::get_session_by_id(&session_id, turns, lite, bot).await;
         get_session_page(session_id: String, before: u64, turns: u32, bot: Option<bool>, lite: Option<bool>) => store::get_session_page(&session_id, before, turns, bot, lite).await;
         get_session_calls(session_id: String, call_ids: Vec<String>) => store::get_session_calls(&session_id, call_ids).await;
@@ -2785,6 +2799,18 @@ mod tests {
         let tasks = json!({ "sessionId": "s", "payload": { "type": "background_tasks_changed", "tasks": [{}] } });
         live.note("agent_event", &tasks);
         assert!(live.serving.is_empty(), "a moved set voids the verdict");
+    }
+
+    #[test]
+    fn live_state_holds_a_suggestion_until_the_next_turn() {
+        let mut live = Live::default();
+        live.note("prompt_suggestion", &json!({ "sessionId": "s", "text": "run the tests" }));
+        live.note("prompt_suggestion", &json!({ "sessionId": "t", "text": "commit this" }));
+        assert_eq!(live.payload()["suggestions"].as_array().unwrap().len(), 2);
+        live.note("session_status", &json!({ "sessionId": "s", "status": "in_progress" }));
+        assert_eq!(live.payload()["suggestions"][0]["sessionId"], "t");
+        live.note("prompt_suggestions_changed", &json!(false));
+        assert!(live.suggestions.is_empty(), "off drops every one");
     }
 
     #[tokio::test]
