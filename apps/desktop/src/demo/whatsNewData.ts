@@ -28,7 +28,7 @@ export const NEXT_RELEASE: Highlight[] = [
     version: "next",
     item: {
       title: "Claude Code suggests your next prompt",
-      body: "After each turn it waits in grey in the empty composer: Tab takes it, typing replaces it.",
+      body: "It waits in the empty composer after each turn. Press Tab to use it. Can be turned off from Settings.",
       media: [
         {
           kind: "image",
