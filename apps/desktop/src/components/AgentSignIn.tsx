@@ -31,6 +31,9 @@ export default function AgentSignIn({
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const done = useRef(false);
+  // Bumped once a server too old for the sign-in has updated: it starts again
+  // on the new release rather than leaving "up to date" over a dead spinner.
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!agent) return;
@@ -63,7 +66,7 @@ export default function AgentSignIn({
       if (!done.current) void agentLogin.cancel(server);
     };
     // `onClose` changes every render; the sign-in is per opening.
-  }, [agent, server]);
+  }, [agent, server, attempt]);
 
   const submit = () => {
     if (!code.trim() || busy) return;
@@ -135,7 +138,7 @@ export default function AgentSignIn({
               onChange={(e) => setCode(e.target.value)}
             />
           )}
-          <FailureLine error={error} />
+          <FailureLine error={error} onUpdated={() => setAttempt((n) => n + 1)} />
           <div className="flex items-center justify-end gap-2">
             {device && start && !error && <Spinner className="mr-auto size-3.5 text-muted-foreground" />}
             <Button type="button" variant="outline" onClick={() => onClose(false)}>

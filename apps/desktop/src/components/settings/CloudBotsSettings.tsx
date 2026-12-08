@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import AgentIcon from "@/components/AgentIcon";
 import AgentSignIn from "@/components/AgentSignIn";
 import CloudBotsIntro from "@/components/settings/CloudBotsIntro";
+import CloudBotsSetup from "@/components/settings/CloudBotsSetup";
 import { CloudIcon, ServersIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
@@ -21,14 +22,22 @@ import {
   subscribe,
   useCloudBots,
 } from "@/lib/cloudBots";
+import { serverOfBot, useBots } from "@/lib/bots";
 import { useServers } from "@/lib/servers";
 import { askSignIn } from "@/lib/signInNudge";
 import type { ServerId } from "@/lib/transport";
+import type { SessionIndexItem } from "@/types/events";
 
 /// Settings › Cloud while Cloud is for bots alone (#1862): the plan, its
-/// hours and more of them, and who the bots' machine is signed in as.
-export default function CloudBotsSettings() {
+/// hours and more of them, and who the bots' machine is signed in as. Paid
+/// with no bot on Cloud yet, the setup steps lead instead of the machine.
+export default function CloudBotsSettings({ onOpenChat }: { onOpenChat: (chat: SessionIndexItem) => void }) {
   const { bots, error } = useCloudBots();
+  const machine = useServers().find((s) => s.cloudBot);
+  const hasBot = useBots().some((b) => machine && serverOfBot(b) === machine.id);
+  // Held while Create or Move runs: the bot lands on Cloud before its chat
+  // opens, and the steps going first left the page blank-faced for seconds.
+  const [adding, setAdding] = useState(false);
   if (error?.includes("signed_out")) return <SignedOut />;
   if (!bots) {
     return error ? (
@@ -40,11 +49,13 @@ export default function CloudBotsSettings() {
       </div>
     ) : null;
   }
+  const setup = !!bots.plan && (!hasBot || adding);
   return (
     <>
+      {setup && <CloudBotsSetup onOpenChat={onOpenChat} onAdding={setAdding} />}
       <PlanSection bots={bots} />
       {bots.plan && <HoursSection bots={bots} />}
-      <MachineSection />
+      {!setup && <MachineSection />}
     </>
   );
 }

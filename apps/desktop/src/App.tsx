@@ -5321,6 +5321,7 @@ function App() {
       // signs agents in through a terminal here, which a remote server's
       // agents cannot use.
       cwd={composerCwd && serverOfPath(composerCwd) === LOCAL ? composerCwd : ""}
+      onOpenChat={(chat) => goToSession(() => void handleSelectSessionIndexItem(chat.sessionId, chat))}
     />
     <SettingsReady onReady={setSettingsReady} />
     </MountOnce>
@@ -5370,7 +5371,7 @@ function App() {
         effort,
         fast,
       }}
-      onStarted={(chat) => goToSession(() => void handleSelectSessionIndexItem(chat.sessionId))}
+      onStarted={(chat) => goToSession(() => void handleSelectSessionIndexItem(chat.sessionId, chat))}
       onMoved={setBotMoved}
     />
     <AlertDialog open={!!botToDelete} onOpenChange={(open) => !open && setBotToDelete(null)}>
