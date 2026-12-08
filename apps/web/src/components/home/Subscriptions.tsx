@@ -7,7 +7,7 @@ import { OpenCodeGlyph } from "@/components/OpenCodeGlyph";
 import { PiGlyph } from "@/components/PiGlyph";
 import { CARD, CARD_TEXT, GRID, Section, Title } from "@/components/home/Section";
 
-const AGENTS: [string, ReactNode][] = [
+export const AGENTS: [string, ReactNode][] = [
   ["Claude Code", <ClaudeGlyph key="claude" className="size-10" />],
   ["Codex", <OpenAIGlyph key="codex" className="size-10 opacity-80" />],
   ["pi", <PiGlyph key="pi" className="size-10" />],

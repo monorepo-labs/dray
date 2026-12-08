@@ -43,6 +43,9 @@ type Layout = {
   bus: string;
   /// Terrain bands, each from its row's bus down to its machines' feet.
   bands: [x: number, y: number, w: number, h: number][];
+  /// The machines drawn, all of them when absent, and what a reader is told is there.
+  show?: Place[];
+  label?: string;
 };
 
 /// Paper's frame as drawn: one bus, the machines in a row beneath it.
@@ -54,6 +57,40 @@ const WIDE: Layout = {
   bus: "M390 280H1155",
   bands: [[240, 280, 960, 460]],
 };
+
+/// The comparison pages' cards: two crops of the same drawing, the laptop with
+/// the phones moved up beside it, and the Mac mini and server as drawn.
+const CROPS = {
+  devices: {
+    id: "devices",
+    viewBox: "210 440 640 320",
+    className: "w-full",
+    place: { macbook: [0, 0, 470], mini: [0, 0, 470], server: [0, 0, 470], mobile: [-380, 0, 470] },
+    bus: "M330 470H835",
+    bands: [],
+    show: ["macbook", "mobile"],
+    label: "A MacBook, an iPad and an iPhone, each wired to one line.",
+  },
+  machines: {
+    id: "machines",
+    viewBox: "503.5 460 480 300",
+    className: "w-full",
+    place: { macbook: [0, 0, 500], mini: [0, 0, 500], server: [0, 0, 500], mobile: [0, 0, 500] },
+    bus: "M582.5 500H905",
+    bands: [],
+    show: ["mini", "server"],
+    label: "A Mac mini and a Linux server, each wired to one line.",
+  },
+} satisfies Record<string, Layout>;
+
+/// One crop of the machines, moving while on screen.
+export function MachinesCrop({ crop, className }: { crop: keyof typeof CROPS; className?: string }) {
+  return (
+    <PlayWhenVisible className={className}>
+      <Machines layout={CROPS[crop]} />
+    </PlayWhenVisible>
+  );
+}
 
 /// A status LED switching to full green for a moment.
 function Led({ cx, cy, s }: { cx: number; cy: number; s: number }) {
@@ -194,8 +231,10 @@ function Mobile() {
 }
 
 /// The machines, drawn in Paper's coordinates and moved into place by the layout.
-function Machines({ layout: { id, viewBox, className, place, bus, bands } }: { layout: Layout }) {
+function Machines({ layout: { id, viewBox, className, place, bus, bands, show, label } }: { layout: Layout }) {
   const shift = (p: Place) => `translate(${place[p][0]} ${place[p][1]})`;
+  const shown = (p: Place) => !show || show.includes(p);
+  const drops = DROPS.filter((d) => shown(d.on));
   return (
     <svg
       data-art="everywhere"
@@ -203,7 +242,7 @@ function Machines({ layout: { id, viewBox, className, place, bus, bands } }: { l
       className={`h-auto overflow-visible ${className} ${m.timeline}`}
       style={{ "--dur": "10s" } as CSSProperties}
       role="img"
-      aria-label="A MacBook, a Mac mini, a Linux server, an iPad and an iPhone, each wired to one line."
+      aria-label={label ?? "A MacBook, a Mac mini, a Linux server, an iPad and an iPhone, each wired to one line."}
     >
       <defs>
         <linearGradient id={`${id}-shade`} x1="0" y1="0" x2="0" y2="1">
@@ -226,27 +265,35 @@ function Machines({ layout: { id, viewBox, className, place, bus, bands } }: { l
       ))}
 
       <path d={bus} fill="none" stroke="#FFFFFF4D" strokeWidth="1.5" />
-      {DROPS.map((d) => {
+      {drops.map((d) => {
         const [dx, dy, y] = place[d.on];
         return <path key={d.x} d={`M${d.x + dx} ${y}V${d.to + dy}`} fill="none" stroke="#FFFFFF4D" strokeWidth="1.5" />;
       })}
-      {DROPS.map((d) => {
+      {drops.map((d) => {
         const [dx, , y] = place[d.on];
         return <rect key={d.x} x={d.x + dx - 5} y={y - 5} width="10" height="10" fill="#1612F8" />;
       })}
 
-      <g transform={shift("macbook")}>
-        <MacBook />
-      </g>
-      <g transform={shift("mini")}>
-        <MacMini />
-      </g>
-      <g transform={shift("server")}>
-        <Server />
-      </g>
-      <g transform={shift("mobile")}>
-        <Mobile />
-      </g>
+      {shown("macbook") && (
+        <g transform={shift("macbook")}>
+          <MacBook />
+        </g>
+      )}
+      {shown("mini") && (
+        <g transform={shift("mini")}>
+          <MacMini />
+        </g>
+      )}
+      {shown("server") && (
+        <g transform={shift("server")}>
+          <Server />
+        </g>
+      )}
+      {shown("mobile") && (
+        <g transform={shift("mobile")}>
+          <Mobile />
+        </g>
+      )}
     </svg>
   );
 }

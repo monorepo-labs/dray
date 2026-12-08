@@ -151,16 +151,33 @@ export default function ImageGallery({ children }: { children: ReactNode }) {
   );
 }
 
+/// How a picture in a message loads. Lazy, or every screenshot in a long chat
+/// decodes on mount at full size; but one drawn before ([imageCache]) is
+/// already decoded, and anything but eager and sync leaves it blank for the
+/// frame it remounts in.
+export function pictureLoading(cached: boolean) {
+  return cached
+    ? ({ loading: "eager", decoding: "sync" } as const)
+    : ({ loading: "lazy", decoding: "async" } as const);
+}
+
 /// One picture in a gallery row, opening the message's viewer on click.
 export function GalleryPicture({
   src,
   alt = "",
   slot,
+  cached = false,
+  imgRef,
+  onLoad,
   onError,
 }: {
   src: string;
   alt?: string;
   slot: MessageMediaSlot;
+  /// Drawn before, so its pixels are already decoded.
+  cached?: boolean;
+  imgRef?: RefCallback<HTMLImageElement>;
+  onLoad?: () => void;
   onError?: () => void;
 }) {
   return (
@@ -170,12 +187,12 @@ export function GalleryPicture({
       onClick={(e) => slot.open(e.currentTarget)}
       className="min-w-0 max-w-full cursor-zoom-in"
     >
-      {/* Lazy, or every screenshot in a long chat decodes on mount at full size. */}
       <img
+        ref={imgRef}
         src={src}
         alt={alt}
-        loading="lazy"
-        decoding="async"
+        {...pictureLoading(cached)}
+        onLoad={onLoad}
         onError={onError}
         className={`${GALLERY_IMAGE_CLASS} transition-opacity hover:opacity-90`}
       />
