@@ -22,4 +22,21 @@ export const NEXT_RELEASE: Highlight[] = [
       highlight: { apps: ["desktop"], action: { label: "Open Sandboxes settings", target: "settings/sandboxes" } },
     },
   },
+  // Prompt suggestions, Claude Code only, still being built: must merge
+  // before this release, or this card comes out.
+  {
+    version: "next",
+    item: {
+      title: "Claude Code suggests your next prompt",
+      body: "After each turn it waits in grey in the empty composer: Tab takes it, typing replaces it.",
+      media: [
+        {
+          kind: "image",
+          url: "/demo/whats-new/prompt-suggestion-white.png",
+          alt: "Claude Code's reply, and under it the empty composer holding Open a pull request in grey, with Tab to take it",
+        },
+      ] satisfies ChangelogItem["media"],
+      highlight: { apps: ["desktop"], action: null },
+    },
+  },
 ];

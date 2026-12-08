@@ -1068,6 +1068,38 @@ function BoatMenu() {
   );
 }
 
+/// Prompt suggestions: Claude Code's last reply, and under it the empty
+/// composer, focused, holding the next prompt it expects as grey ghost text,
+/// with Tab in blue to take it.
+function PromptSuggestion() {
+  const { card, well, ink, dim } = brandInk();
+  const RING = WHITE ? "#737373" : "#8E8E8E";
+  return (
+    <div aria-hidden className="flex w-[320px] flex-col gap-[2px]">
+      <div className={cn("flex items-center gap-2 px-3 py-3", card)}>
+        <span className={cn("flex size-5 shrink-0 items-center justify-center", WHITE ? "bg-[#E4E4E7]" : "bg-[#262626]")}>
+          <AgentIcon harness="claude_code" className={cn("size-3", dim)} />
+        </span>
+        <span className={cn(UI, "text-[11px] leading-4", ink)}>Fixed the redirect. Tests pass.</span>
+      </div>
+      <div className={cn("p-3", card)}>
+        <div
+          className={cn("flex h-14 items-center gap-3 pr-3 pl-3", well)}
+          style={{ boxShadow: `0 0 0 1px ${RING}, 0 0 0 4px ${RING}80` }}
+        >
+          <span className={cn("h-5 w-px shrink-0", WHITE ? "bg-[#0A0A0A]" : "bg-white")} />
+          <span className={cn("-ml-2 flex-1 truncate text-[18px] leading-6", dim)} style={HEAD}>
+            Open a pull request
+          </span>
+          <span className={cn(UI, "flex h-6 items-center px-2 text-[10px] leading-4 text-white")} style={{ background: DRAY_BLUE }}>
+            Tab
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /// A bot's Tasks panel, a card per status group under its label in the order
 /// the tab sorts by: Needs you across the top in blue, then Ready to merge,
 /// Almost ready, Idle and Working, a task each.
@@ -1111,6 +1143,10 @@ const ROWS: { title: string; takes: Record<string, { name: string; Art: () => Re
       "boat-menu": { name: "B, the pick · Boat picked in the composer, New task to send", Art: BoatMenu, ground: true },
       "boat-path": { name: "Rejected · Connected, signed in, a base, a sandbox per task", Art: BoatPath, ground: true },
     },
+  },
+  {
+    title: "Prompt suggestions",
+    takes: { "prompt-suggestion": { name: "The next prompt as ghost text, Tab to take it", Art: PromptSuggestion, ground: true } },
   },
   {
     title: "Status labels in a bot's Tasks",
