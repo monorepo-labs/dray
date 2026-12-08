@@ -39,7 +39,7 @@ function Face({ seed, className }: { seed: string; className: string }) {
 
 const CARD =
   "rounded-2xl border-[0.5px] border-[#FFFFFF33] bg-[#262626] shadow-[0_1px_2px_#00000040,0_8px_24px_-10px_#00000099] light:border-black/10 light:bg-white light:shadow-[0_1px_2px_#0000000F,0_8px_24px_-12px_#00000026]";
-const BOT_BUBBLE = "rounded-[14px] bg-[#1F1F1F] px-3 py-2 text-[12px] leading-[17px] text-[#EDEDED] light:bg-white light:text-[#27272A]";
+export const BOT_BUBBLE = "rounded-[14px] bg-[#1F1F1F] px-3 py-2 text-[12px] leading-[17px] text-[#EDEDED] light:bg-white light:text-[#27272A]";
 
 /// The reader's messages, each going to the task it was about, then the
 /// bot's report back.
@@ -59,7 +59,7 @@ function Route() {
   );
 }
 
-function Sent({ className = "", children }: { className?: string; children: ReactNode }) {
+export function Sent({ className = "", children }: { className?: string; children: ReactNode }) {
   return (
     <div className={`flex justify-end ${className}`}>
       <p className="max-w-[300px] rounded-[14px] bg-[#1612F8] px-3 py-2 text-[12px] leading-[17px] text-white">{children}</p>
@@ -67,10 +67,11 @@ function Sent({ className = "", children }: { className?: string; children: Reac
   );
 }
 
-function Messaged({ task }: { task: string }) {
+/// The line a bot leaves where it passed a message on, or started a task.
+export function Messaged({ task, verb = "Messaged" }: { task: string; verb?: string }) {
   return (
     <p className="flex items-center gap-[5px] text-[11px] leading-[14px]">
-      <span className="text-[#7C7C7C] light:text-[#71717A]">Messaged</span>
+      <span className="text-[#7C7C7C] light:text-[#71717A]">{verb}</span>
       <Face seed={task} className="size-3.5" />
       <span className="text-[#CFCFCF] light:text-[#3F3F46]">{task}</span>
     </p>
@@ -79,7 +80,7 @@ function Messaged({ task }: { task: string }) {
 
 /// The task's report with the recording of its work, then the merge card
 /// under it.
-function Merge() {
+export function Merge() {
   return (
     <div className="mx-auto flex w-full max-w-[360px] flex-col gap-2">
       <p className={`self-start ${BOT_BUBBLE}`}>Progress UI is done. Here&apos;s its recording of the new bar.</p>
@@ -117,7 +118,7 @@ function Merge() {
 
 /// The card at the foot of a bot's chat: every task that needs the reader,
 /// with why.
-function Waiting() {
+export function Waiting() {
   return (
     <div className={`mx-auto flex w-full max-w-[400px] flex-col pt-1 pb-1.5 ${CARD}`}>
       <div className="flex items-center justify-between px-3 py-[7px] text-[11px] leading-[14px] text-[#8A8A8A]">

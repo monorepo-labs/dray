@@ -1,0 +1,178 @@
+{
+  "slug": "orca",
+  "name": "Orca",
+  "website": "https://orca.dev",
+  "repo": "https://github.com/stablyai/orca",
+  "logo_source": "https://github.com/stablyai/orca/blob/main/resources/logo.svg",
+  "brand": {"tile": "#0A0A0A", "mark": "#FFFFFF", "source": "https://orca.dev/apple-icon.png (black tile, white mark)"},
+  "checked_on": "2026-12-07",
+  "identity": "Orca by Stably AI (orca.dev, github.com/stablyai/orca), the open-source agent IDE. Not the Plotly 'orca' image exporter (the bare `orca` Homebrew cask), Orca Security, OrcaCode Review (orcarouter.ai), or the many unrelated GitHub repos named orca. 'Orca Cloud' is its relay for bot triggers, not hosting.",
+  "one_line": "A free, MIT-licensed agent IDE for macOS, Windows and Linux that runs any CLI agent in chat or terminal view, in parallel worktrees, with bots you can reach from Slack, GitHub or Linear.",
+  "best_for": "Developers who want an IDE-style workspace (editor, terminals, browser, split panes) around their agents, git hosts beyond GitHub, and bots triggered from Slack, GitHub or Linear.",
+  "tagline": "Both are free and open source, with bots and agents in parallel worktrees. Dray's chats keep working when you quit.",
+  "blurb": "Both have bots and worktrees. Dray's chats outlive the app.",
+  "differences": [],
+  "strengths": [
+    { "title": "You use GitLab, Bitbucket or Jira.", "line": "Pull requests on GitLab, Bitbucket, Azure DevOps and Gitea too, and issues from GitLab and Jira." },
+    { "title": "You want bots you can reach from Slack.", "line": "Orca Bots answer mentions in Slack, GitHub and Linear, and the desktop app needs no account." }
+  ],
+  "pricing": {
+    "title": "Both are free.",
+    "amount": "$0",
+    "line": "Free and open source (MIT).",
+    "notes": ["Uses your own agent plans", "Cloud VMs are billed by the provider you bring"]
+  },
+  "faq": [
+    { "q": "Is Orca free?", "a": "Yes. Orca is free on macOS, Windows and Linux; you pay your agent providers, and Orca sells no hosting. Dray is free too." },
+    { "q": "Is Orca open source?", "a": "Yes, under MIT, at github.com/stablyai/orca. Dray is Apache-2.0." },
+    { "q": "What is Orca?", "a": "An agent IDE by Stably AI. It runs any CLI agent in a chat view or a raw terminal, in parallel worktrees, beside an editor and a browser, and has bots you can reach from Slack, GitHub or Linear." },
+    { "q": "What are the alternatives to Orca?", "a": "Herdr, a terminal workspace of real terminal panes; T3 Code, a desktop, web and phone app for agent threads; Conductor, a Mac app; Capy, a cloud agent platform; and Dray, which runs your agents with bots that start tasks and report back." },
+    { "q": "Does Orca have a mobile app?", "a": "Yes, iOS and Android apps that pair with your desktop or a Remote Orca Server to show agent status, chats and terminals. Dray has iOS and Android apps too." }
+  ],
+  "rows": {
+    "orchestrator": {
+      "value": "yes",
+      "label": "Orca Bots",
+      "detail": "Orca Bots: reachable from chat, Slack, GitHub and Linear; schedules and triggers; Markdown memory; hand code changes to worker agents in worktrees.",
+      "source": "https://orca.dev/docs/bots",
+      "note": "Bots run on one of your computers and work only while it is awake and online."
+    },
+    "agent_control": {
+      "value": "yes",
+      "label": "Orca CLI",
+      "detail": "Orca CLI: agents create worktrees, start workers, drive the browser and desktop apps, schedule automations.",
+      "source": "https://orca.dev/docs/cli/overview",
+      "note": null
+    },
+    "parallel_worktrees": {
+      "value": "yes",
+      "label": null,
+      "detail": "Each task in its own worktree; fan one prompt across several agents and compare.",
+      "source": "https://github.com/stablyai/orca",
+      "note": null
+    },
+    "keeps_running": {
+      "value": "partial",
+      "label": "Terminal agents",
+      "detail": "Terminal agents keep running after you quit, held by a background daemon; Quit Completely stops them. Chat view replies are cut off on quit and resume when you reopen.",
+      "source": "https://orca.dev/docs/model/session-restore",
+      "note": "Chat side: https://orca.dev/docs/agents/native-chat ('a reply cut off by an Orca crash or quit reads as a finished turn'). Chat is preselected at onboarding. 'partial' is a judgement call; 'yes' is defensible if terminal agents count as the default."
+    },
+    "built_in_browser": {
+      "value": "yes",
+      "label": null,
+      "detail": "Built-in browser with Design Mode for picking elements to send to the agent.",
+      "source": "https://orca.dev/docs/browser/design-mode",
+      "note": null
+    },
+    "remote_machines": {
+      "value": "yes",
+      "label": "SSH, Orca servers",
+      "detail": "SSH hosts, Remote Orca Servers (e.g. over Tailscale), WSL, and per-worktree cloud VMs from your own provider.",
+      "source": "https://orca.dev/docs/ways-to-run",
+      "note": null
+    },
+    "sandbox": {
+      "value": "yes",
+      "label": "Vercel, Fly, Modal, Docker",
+      "detail": "Per-worktree cloud VMs from a provider you bring and pay, through your own create/suspend/resume/destroy scripts.",
+      "source": "https://orca.dev/docs/ways-to-run",
+      "note": "Docs name Vercel Sandbox, Fly, Modal, SSH hosts and local Docker; the feature sits under Settings › Experimental. Checked 2026-12-08."
+    },
+    "managed_cloud": {
+      "value": "no",
+      "label": null,
+      "detail": "'Orca does not sell managed VPS hosting.' You bring and pay the provider (Vercel Sandbox, Fly, Modal, Docker).",
+      "source": "https://orca.dev/docs/ways-to-run",
+      "note": "Row held off the page with Dray's (see dray.json)."
+    },
+    "github_prs": {
+      "value": "yes",
+      "label": "GitLab and more too",
+      "detail": "Create and stack PRs, see checks and comments, merge and auto-merge; GitLab, Bitbucket, Azure DevOps and Gitea too.",
+      "source": "https://orca.dev/docs/review/github",
+      "note": null
+    },
+    "issue_trackers": {
+      "value": "GitHub, GitLab, Linear, Jira",
+      "label": null,
+      "detail": "Browse issues and start a workspace from one. Jira Cloud and self-hosted Jira.",
+      "source": "https://orca.dev/docs/review/jira",
+      "note": "Linear: https://orca.dev/docs/review/linear"
+    },
+    "agent_harnesses": {
+      "value": "Any CLI agent",
+      "label": null,
+      "detail": "Claude Code, Codex, Grok, Cursor, GitHub Copilot, Gemini, OpenCode, Pi, Antigravity, Amp, Droid, Kiro, Qwen Code and more.",
+      "source": "https://github.com/stablyai/orca",
+      "note": "README names 34 plus 'any CLI agent'; orca.dev's table says 27. No count on the page."
+    },
+    "own_subscription": {
+      "value": "yes",
+      "label": null,
+      "detail": "'Bring your own everything: your Claude Code or Codex.' Bots' work counts against your agent's plan.",
+      "source": "https://github.com/stablyai/orca",
+      "note": null
+    },
+    "gui": {
+      "value": "yes",
+      "label": "IDE",
+      "detail": "An IDE: agents in Chat UI or raw CLI, in splits with terminals, browsers and diffs.",
+      "source": "https://orca.dev/docs/agents/native-chat",
+      "note": "Checked 2026-12-08."
+    },
+    "good_ui": {
+      "value": "no",
+      "label": null,
+      "detail": null,
+      "source": "Dray's view",
+      "note": "Yogesh's judgement, not sourced (2026-12-08)."
+    },
+    "open_source": {
+      "value": "yes",
+      "label": "MIT",
+      "detail": "MIT",
+      "source": "https://github.com/stablyai/orca",
+      "note": null
+    },
+    "price": {
+      "value": "Free",
+      "label": null,
+      "detail": "'Free and open source for macOS, Windows, and Linux.'",
+      "source": "https://orca.dev",
+      "note": "orca.dev/enterprise has 'Get in touch' with no price or hosting."
+    },
+    "account_required": {
+      "value": "no",
+      "label": null,
+      "detail": "Sign-in only for Slack, GitHub and Linear bot triggers and for Orca Relay phone pairing.",
+      "source": "https://orca.dev/docs/bots",
+      "note": null
+    },
+    "platforms": {
+      "value": "macOS, Windows, Linux, iOS, Android, web",
+      "label": null,
+      "detail": "macOS 13.4+ (Apple silicon, Intel); Windows (x64, ARM64); Linux (AppImage, .deb, .rpm on x64 and arm64; AUR); iOS and Android companion apps; a paired web client.",
+      "source": "https://orca.dev/docs/install",
+      "note": "Phone and web: https://orca.dev/docs/mobile. Release stage labels stay internal."
+    }
+  },
+  "sources": [
+    "https://orca.dev",
+    "https://github.com/stablyai/orca",
+    "https://github.com/stablyai/orca/releases/tag/v1.4.295",
+    "https://orca.dev/docs/install",
+    "https://orca.dev/docs/bots",
+    "https://orca.dev/docs/bots/connectors",
+    "https://orca.dev/docs/ways-to-run",
+    "https://orca.dev/docs/remote-servers",
+    "https://orca.dev/docs/model/session-restore",
+    "https://orca.dev/docs/mobile",
+    "https://orca.dev/docs/review/github",
+    "https://orca.dev/docs/review/linear",
+    "https://orca.dev/docs/review/jira",
+    "https://orca.dev/docs/cli/overview",
+    "https://orca.dev/docs/agents/native-chat",
+    "https://orca.dev/docs/browser/design-mode"
+  ]
+}
