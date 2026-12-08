@@ -97,7 +97,7 @@ function PaidTicket({ ticket }: { ticket: Ticket }) {
       <div className="w-[320px] origin-top-left rotate-[5deg] font-inter text-[#0B0B0F] drop-shadow-[12px_12px_0_#0C0C9E]">
         <div className="flex flex-col gap-1 rounded-t-[12px] bg-white px-8 pt-8 pb-6">
           <p className="text-[14px] leading-5 font-medium text-[#1612F8]">Dray Cloud</p>
-          <p className="text-[64px] leading-[64px] tracking-[-0.04em]">{ticket.name}</p>
+          <p className="text-[46px] leading-[54px] tracking-[-0.04em]">{ticket.name}</p>
           <p className="mt-1 text-[16px] leading-6 text-[#0B0B0F]/65">{ticket.price}</p>
         </div>
         <svg width="320" height="2" viewBox="0 0 320 2" className="block bg-white" aria-hidden>
