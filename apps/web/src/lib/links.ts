@@ -4,6 +4,9 @@ export const SITE = "https://www.drayhq.com";
 
 export const REPO = "https://github.com/monorepo-labs/dray";
 
+/// Opens and focuses the desktop app, which reads nothing past the scheme.
+export const OPEN_APP = "dray://";
+
 /// The newest stable dmg, off the R2 mirror rather than GitHub, whose release
 /// CDN has had 42MB take 45 minutes. release.yml overwrites this one key on
 /// every stable release, so the button needs no build-time lookup; betas leave

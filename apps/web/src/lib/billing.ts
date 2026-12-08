@@ -169,12 +169,14 @@ async function liveSubscription(row: PlanRow | null): Promise<Subscription | nul
 /// upgrade is charged the prorated difference now and lands on `/plan/done`;
 /// a downgrade waits for the renewal date and Free cancels at it, both back
 /// to the org's Cloud page. Picking the plan the org is on undoes either.
-/// `back` sends every outcome there instead: the app's checkouts.
+/// `back` sends every outcome there instead, the app's checkouts: a payment
+/// to `<back>/plan/<id>`, which thanks the buyer for it, anything else to
+/// `back` itself. A path, not a query, since Dodo appends its own.
 export async function checkoutUrl(org: Org, planId: PlanId, buyer: Buyer, back?: string): Promise<string> {
   const plan = planById(planId);
   if (!plan) throw new Error(`No plan ${planId}`);
   const cloudPage = back ?? `/app/${org.slug}/cloud`;
-  const done = back ?? `/plan/done?${new URLSearchParams({ org: org.slug, plan: plan.id })}`;
+  const done = back ? `${back}/plan/${plan.id}` : `/plan/done?${new URLSearchParams({ org: org.slug, plan: plan.id })}`;
   const row = await planRow(pool, org.id);
   const sub = await liveSubscription(row);
   const current = planOf(row);
@@ -248,6 +250,3 @@ export async function portalUrl(org: Org, buyer: Pick<Buyer, "origin">, back?: s
   return session.link;
 }
 
-/// "Open Dray" on the done page. The desktop app registers no URL scheme yet,
-/// so this is the address it will answer to once it does.
-export const OPEN_APP_URL = "dray://";
