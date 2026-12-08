@@ -48,7 +48,18 @@ export function SettingsSection({
 
 /// The filled card, no border, its rows split by the page's own tone.
 export function SettingsCard({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn("flex flex-col divide-y divide-background rounded-xl bg-card", className)}>{children}</div>;
+  // Fallbacks at the use site, not a root default: `--card` is redefined on
+  // `body` under transparency, which a root-level alias would never see.
+  return (
+    <div
+      className={cn(
+        "flex flex-col divide-y divide-[var(--settings-card-divide,var(--background))] rounded-xl bg-[var(--settings-card,var(--card))]",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
 }
 
 /// One row of a card: a tile, a title with a line under it, and what the row

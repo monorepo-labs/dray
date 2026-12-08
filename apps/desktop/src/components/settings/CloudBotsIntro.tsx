@@ -32,7 +32,7 @@ export default function CloudBotsIntro({
   const here = serverName(LOCAL);
   return (
     <>
-      <div className="flex flex-col gap-5 rounded-xl bg-card px-4 pt-4 pb-6">
+      <div className="flex flex-col gap-5 rounded-xl bg-[var(--settings-card,var(--card))] px-4 pt-4 pb-6">
         <div className="flex gap-3">
           <Panel
             icon={<LaptopIcon className="size-3.5 text-muted-foreground" />}
@@ -76,7 +76,7 @@ export default function CloudBotsIntro({
         </div>
       </div>
 
-      <div className="flex flex-col rounded-xl bg-card">
+      <div className="flex flex-col rounded-xl bg-[var(--settings-card,var(--card))]">
         <div className="flex h-9 items-center px-4">
           <span className="flex-1" />
           <Column icon={<LaptopIcon className="size-3.5" />} muted>

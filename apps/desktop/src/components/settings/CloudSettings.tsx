@@ -1178,7 +1178,7 @@ function BaseView({
 
       <section className="flex flex-col">
         <Heading title="Base">{!failed && <span className="pr-2 text-ui text-muted-foreground">{clock(total)}</span>}</Heading>
-        <div className="flex flex-col rounded-xl bg-card pt-1">
+        <div className="flex flex-col rounded-xl bg-[var(--settings-card,var(--card))] pt-1">
           {build.steps.map((step) => (
             <div key={step.name} className="flex h-10 shrink-0 items-center gap-2.5 px-3 text-ui">
               <StepMark state={step.state} />
