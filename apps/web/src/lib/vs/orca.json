@@ -71,6 +71,13 @@
       "source": "https://orca.dev/docs/ways-to-run",
       "note": null
     },
+    "sandbox": {
+      "value": "yes",
+      "label": "Vercel, Fly, Modal, Docker",
+      "detail": "Per-worktree cloud VMs from a provider you bring and pay, through your own create/suspend/resume/destroy scripts.",
+      "source": "https://orca.dev/docs/ways-to-run",
+      "note": "Docs name Vercel Sandbox, Fly, Modal, SSH hosts and local Docker; the feature sits under Settings › Experimental. Checked 2026-12-08."
+    },
     "managed_cloud": {
       "value": "no",
       "label": null,

@@ -74,6 +74,13 @@
       "source": "https://github.com/herdrdev/herdr-app",
       "note": null
     },
+    "sandbox": {
+      "value": "partial",
+      "label": "Vercel's plugin",
+      "detail": "A Vercel-built plugin runs each agent in a Vercel Sandbox on your own Vercel account; herdr.dev itself only offers SSH machines.",
+      "source": "https://vercel.com/docs/sandbox/ecosystem/herdr",
+      "note": "Plugin repo vercel-labs/herdr-vercel-sandbox-plugin. Checked 2026-12-08."
+    },
     "managed_cloud": {
       "value": "no",
       "label": null,

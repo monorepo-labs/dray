@@ -22,13 +22,13 @@
     "title": "Neither charges for agent usage.",
     "amount": "$0",
     "line": "The desktop app is free.",
-    "notes": ["Uses your own agent logins", "No public price list; Conductor Cloud is shutting down"]
+    "notes": ["Uses your own agent logins", "No public price list"]
   },
   "faq": [
     { "q": "Is Conductor open source?", "a": "No. It's closed source with no public repo. Dray is Apache-2.0." },
     { "q": "Does Conductor run on Windows or Linux?", "a": "No. It's macOS only, with a waitlist for Windows and Linux. Dray runs on all three." },
     { "q": "Is Conductor free?", "a": "Yes, the desktop app is free and uses your own agent logins. Conductor doesn't bill or resell model usage." },
-    { "q": "What changed after Meta bought Conductor?", "a": "Meta's acquisition was announced on 4 November 2026. Conductor says the app keeps working and is still being developed, and Conductor Cloud is shutting down." },
+    { "q": "What changed after Meta bought Conductor?", "a": "Meta's acquisition was announced on 4 November 2026. Conductor says the app keeps working and is still being developed. A planned Conductor Cloud shutdown was later struck from its announcement." },
     { "q": "Does Conductor have a mobile app?", "a": "Yes, an iOS app. Remote control of your Mac's workspaces needs the Mac awake with Conductor open." }
   ],
   "rows": {
@@ -44,7 +44,7 @@
       "label": "Cloud only",
       "detail": "Hosted MCP server and REST API, for cloud workspaces only.",
       "source": "https://www.conductor.build/docs/api",
-      "note": "Cloud is shutting down, so this may change."
+      "note": "A planned Cloud shutdown was struck from the announcement (checked 2026-12-08)."
     },
     "parallel_worktrees": {
       "value": "yes",
@@ -54,9 +54,9 @@
       "note": null
     },
     "keeps_running": {
-      "value": "no",
-      "label": null,
-      "detail": "'If you close the app or shut down your Mac, those sessions end.' Cloud workspaces kept running, but Cloud is shutting down.",
+      "value": "partial",
+      "label": "Cloud workspaces only",
+      "detail": "'If you close the app or shut down your Mac, those sessions end.' Cloud workspaces keep running on Conductor's servers.",
       "source": "https://www.conductor.build/docs/cloud/faq",
       "note": null
     },
@@ -74,10 +74,17 @@
       "source": "https://www.conductor.build/llms-full.txt",
       "note": null
     },
+    "sandbox": {
+      "value": "no",
+      "label": "Conductor Cloud only",
+      "detail": "'Can I use my own cloud machines instead of Conductor's? Not yet.' Cloud workspaces run in Conductor's Vercel sandboxes.",
+      "source": "https://conductor.build/docs/cloud/faq",
+      "note": "Checked 2026-12-08."
+    },
     "managed_cloud": {
       "value": "partial",
-      "label": "Shutting down",
-      "detail": "Conductor Cloud ran agents in Vercel sandboxes; it is shutting down 'over the next few weeks'.",
+      "label": "Conductor Cloud",
+      "detail": "Conductor Cloud runs workspaces in Vercel sandboxes for paid plans; a planned shutdown was struck from its announcement on or before 2026-12-08.",
       "source": "https://www.conductor.build/announcement",
       "note": "Row held off the page with Dray's (see dray.json)."
     },

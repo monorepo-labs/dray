@@ -75,6 +75,13 @@
       "source": "https://docs.capy.ai/dock",
       "note": null
     },
+    "sandbox": {
+      "value": "no",
+      "label": "Capy's own VMs",
+      "detail": "Every cloud thread runs on Capy's own Linux microVM; no outside sandbox provider. Your own cloud only on request.",
+      "source": "https://docs.capy.ai/machines",
+      "note": "Checked 2026-12-08."
+    },
     "managed_cloud": {
       "value": "yes",
       "label": null,

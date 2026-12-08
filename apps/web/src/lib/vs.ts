@@ -68,7 +68,13 @@ export const GROUPS: { title: string; rows: [key: string, label: string][] }[] =
       ["built_in_browser", "Browser agents can use"],
     ],
   },
-  { title: "Where agents run", rows: [["remote_machines", "Your other machines"]] },
+  {
+    title: "Where agents run",
+    rows: [
+      ["remote_machines", "Your other machines"],
+      ["sandbox", "Sandbox integration"],
+    ],
+  },
   {
     title: "Follow-up",
     rows: [

@@ -74,6 +74,13 @@
       "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md",
       "note": null
     },
+    "sandbox": {
+      "value": "no",
+      "label": null,
+      "detail": "Agents run on a host computer or server you run; no sandbox provider in its README or user docs.",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md",
+      "note": "Checked 2026-12-08."
+    },
     "managed_cloud": {
       "value": "no",
       "label": null,

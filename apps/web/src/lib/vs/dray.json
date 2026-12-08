@@ -53,6 +53,13 @@
       "source": "https://www.drayhq.com/docs/server",
       "note": null
     },
+    "sandbox": {
+      "value": "yes",
+      "label": "Your Boat account",
+      "detail": "Bring your own Boat: each task runs in its own Boat sandbox on your Boat account; the key stays on your device, never on Dray's site.",
+      "source": "https://github.com/monorepo-labs/dray/pull/1863",
+      "note": "Ships with PR #1863 (Settings › Sandboxes). No public docs page yet; internal doc apps/desktop/docs/byo-boat.md."
+    },
     "managed_cloud": {
       "value": "partial",
       "label": "Bots, $12/mo",
