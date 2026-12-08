@@ -34,6 +34,35 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.40.0 · 2026-12-08 · notify
+
+### New
+
+- **Run tasks in your own Boat sandboxes.** Connect Boat once in
+  Settings, and each task gets a sandbox of its own.
+  ![The composer's machine menu with Boat picked, over a focused input and a New task button](changelog/boat-menu.png)
+  <!-- highlight: desktop · action: Open Sandboxes settings → settings/sandboxes -->
+- **Claude Code suggests your next prompt.** It waits in the empty
+  composer after each turn. Press Tab to use it. Can be turned off from
+  Settings.
+  ![Claude Code's reply, and under it the empty composer holding Open a pull request in grey, with Tab to take it](changelog/prompt-suggestion.png)
+  <!-- highlight: desktop -->
+
+### Improved
+
+- A bot's Tasks tab labels each group: Needs you, Ready to merge, Almost
+  ready, Idle and Working.
+
+### Fixed
+
+- Pictures in a chat stay put when you switch tasks and come back,
+  instead of going blank and reloading.
+- Switching from a chat to its Browser, Files or Diff tab and back keeps
+  your place in the chat.
+- A bot's task on another machine keeps reporting to the bot after the
+  bot's chat is settled and brought back.
+- Settling a bot's routine run no longer settles the bot's own chat.
+
 ## 0.39.0 · 2026-12-07 · notify
 
 ### New
