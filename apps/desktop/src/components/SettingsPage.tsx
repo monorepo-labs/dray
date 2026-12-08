@@ -102,7 +102,6 @@ import { applyIsland, ISLAND_ENABLED, ISLAND_KEY, ISLAND_KEYS, type IslandKey } 
 import { captureCaps, captureFrom, decodeCapture, DEFAULT_CAPTURE, encodeCapture } from "@/lib/islandCapture";
 import { useWindowFocused } from "@/lib/focus";
 import { setPromptSuggestions, usePromptSuggestionsEnabled } from "@/lib/promptSuggestions";
-import { useServers } from "@/lib/servers";
 import { startSurveys } from "@/lib/surveys";
 import { invoke, LOCAL } from "@/lib/transport";
 import { hasLightMode, modeFor, type ThemeMode } from "@/lib/theme";
@@ -819,10 +818,8 @@ function AnalyticsRow() {
 function PromptSuggestionsRow() {
   const id = useId();
   const on = usePromptSuggestionsEnabled();
-  const servers = useServers();
   const toggle = (next: boolean) => {
-    const remotes = servers.filter((s) => s.status === "connected").map((s) => s.id);
-    setPromptSuggestions(next, remotes).catch((e) => console.error("[prompt suggestions]", e));
+    setPromptSuggestions(next).catch((e) => console.error("[prompt suggestions]", e));
   };
   return (
     <SettingRow id={id} icon={<PromptIcon />} label="Prompt suggestions">

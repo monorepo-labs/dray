@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
-import { onServerConnected } from "@/lib/servers";
+import { onServerConnected, remoteServers } from "@/lib/servers";
 import { invoke, listen, LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import type { PromptSuggestionEvent, SessionStatusEvent } from "@/types/events";
 
@@ -37,21 +37,32 @@ function start() {
     changed.emit();
   });
   void listen<boolean>("prompt_suggestions_changed", ({ payload, server }) => {
-    if (server !== LOCAL) return;
-    enabled = payload;
-    changed.emit();
+    if (server === LOCAL) setEnabled(payload);
   });
+  // A remote server keeps its own copy of the switch, since it spawns the
+  // children there; it is told This Mac's once that is read, and again on
+  // every connect after.
   void invoke<boolean>("prompt_suggestions", {}, LOCAL)
     .then((on) => {
-      enabled = on;
-      changed.emit();
+      setEnabled(on);
+      tellRemotes(on);
     })
     .catch(() => {});
-  // A remote server keeps its own copy of the switch, since it spawns the
-  // children there; it is told This Mac's on every connect.
   onServerConnected((server) => {
     if (server !== LOCAL && enabled !== null) tell(server, enabled);
   });
+}
+
+/// Off drops what is held, as the server's `Live` does, so switching back on
+/// draws nothing stale.
+function setEnabled(on: boolean) {
+  enabled = on;
+  if (!on) suggestions.clear();
+  changed.emit();
+}
+
+function tellRemotes(on: boolean) {
+  for (const s of remoteServers()) if (s.status === "connected") tell(s.id, on);
 }
 
 function tell(server: ServerId, on: boolean) {
@@ -78,8 +89,7 @@ export function usePromptSuggestionsEnabled(): boolean | null {
 
 /// Sets the switch on This Mac's server, then on every remote one connected,
 /// each of which spawns its own children.
-export async function setPromptSuggestions(on: boolean, remotes: readonly ServerId[]): Promise<void> {
-  enabled = await invoke<boolean>("set_prompt_suggestions", { on }, LOCAL);
-  changed.emit();
-  for (const server of remotes) tell(server, on);
+export async function setPromptSuggestions(on: boolean): Promise<void> {
+  setEnabled(await invoke<boolean>("set_prompt_suggestions", { on }, LOCAL));
+  tellRemotes(on);
 }
