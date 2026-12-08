@@ -116,6 +116,9 @@ pub mod machines;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod cloud_machine;
 #[cfg(any(feature = "serve", feature = "desktop"))]
+#[path = "byo_boat/byo_boat.rs"]
+pub mod byo_boat;
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod archive;
 #[cfg(feature = "desktop")]
 pub mod boat;

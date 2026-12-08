@@ -89,7 +89,8 @@ export function serverName(id: ServerId): string {
   const server = servers.find((s) => s.id === id);
   // A task's machine is one of many and reads as Cloud; a bot's is its own,
   // named for its bot.
-  return server?.cloud && !server.cloudBot ? "Cloud" : (server?.name ?? id);
+  if (server?.cloud && !server.cloudBot) return server.kind === "boat" ? "Boat" : "Cloud";
+  return server?.name ?? id;
 }
 
 /// A project's name where only text fits, with its machine after it where that

@@ -178,19 +178,21 @@ const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /// Starts a machine of its own for a new task in the project whose remote is
 /// `remote`, and clones the repo there. A machine whose clone failed is
 /// deleted, so a retry starts clean and nothing is left running for nothing.
+/// `noun` names the machine in a failure: Cloud's, or the reader's own Boat.
 export async function placeTask(
   remote: string,
   io: PlaceIo,
   onStep: (step: PlaceStep) => void = () => {},
+  noun = "cloud machine",
 ): Promise<Placed> {
   const slug = githubSlug(remote);
-  if (!slug) throw new CloudError("Cloud runs projects with a GitHub remote.");
+  if (!slug) throw new CloudError(`A ${noun} runs projects with a GitHub remote.`);
   onStep("starting");
   let server: ServerId;
   try {
     server = await io.start(slug);
   } catch (e) {
-    throw new CloudError(`Couldn't start a cloud machine: ${reason(e)}`);
+    throw new CloudError(`Couldn't start a ${noun}: ${reason(e)}`);
   }
   onStep("cloning");
   try {
@@ -202,7 +204,7 @@ export async function placeTask(
     return { server, path: project.path, cloned };
   } catch (e) {
     void io.drop(server).catch(() => {});
-    throw new CloudError(`Couldn't clone ${slug} onto its cloud machine: ${reason(e)}`);
+    throw new CloudError(`Couldn't clone ${slug} onto its ${noun}: ${reason(e)}`);
   }
 }
 

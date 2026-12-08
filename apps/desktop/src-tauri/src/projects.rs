@@ -46,6 +46,14 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub remote: Option<String>,
+    /// Where a bot's tasks in this project start by default (#1861): a
+    /// machine's id from this server's list, or `boat` for a fresh sandbox on
+    /// the reader's own Boat account. `None` is this machine. The composer and
+    /// the phone keep their last pick instead; a bot names another machine
+    /// where the reader asks or the work cannot run here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub runs_on: Option<String>,
     /// Which project launch reopens, and nothing else. It was the sort key too,
     /// which moved every picker's rows on each pick; order is now the file's
     /// own, set by the reader in Settings.
@@ -153,6 +161,7 @@ pub async fn add_project(path: &str) -> Result<Vec<Project>, Fail> {
             path,
             space: None,
             remote: None,
+            runs_on: None,
             last_selected: now,
         }),
     }
@@ -216,6 +225,41 @@ pub async fn set_project_space(path: &str, space: Option<String>) -> Result<Vec<
 
     Ok(with_remotes(projects))
 }
+
+/// The machine a bot's tasks in project `path` start on: a machine id, `boat`,
+/// or `None` for this machine. An id this server does not list is refused,
+/// since a task sent there would fail long after the pick was made.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn set_project_runs_on(path: &str, runs_on: Option<String>) -> Result<Vec<Project>, Fail> {
+    let runs_on = runs_on.map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m != RUNS_HERE);
+    #[cfg(any(feature = "serve", feature = "desktop"))]
+    if let Some(machine) = runs_on.as_deref().filter(|m| *m != RUNS_ON_BOAT) {
+        if !crate::machines::load().await.iter().any(|s| s.id == machine) {
+            return Err(anyhow!("this server lists no machine {machine}").into());
+        }
+    }
+    refresh_remotes().await;
+    let _guard = PROJECTS_LOCK.lock().await;
+    let _across = crate::store::lock_across_processes("projects.json").await;
+    let mut projects = read_projects().await?;
+    let Some(i) = projects.iter().position(|p| p.path == path) else {
+        return Err(anyhow!("no project at {path}").into());
+    };
+    projects[i].runs_on = runs_on;
+    write_projects(&projects).await?;
+    Ok(with_remotes(projects))
+}
+
+/// [`Project::runs_on`] for the project at `path`, however the caller spelled it.
+pub async fn runs_on_for(path: &str) -> Option<String> {
+    let path = canonical(path).await.unwrap_or_else(|_| path.to_string());
+    read_projects().await.ok()?.into_iter().find(|p| p.path == path)?.runs_on
+}
+
+/// [`Project::runs_on`]'s word for a fresh sandbox on the reader's own Boat account.
+pub const RUNS_ON_BOAT: &str = "boat";
+/// `--machine`'s word for this machine, past any project default.
+pub const RUNS_HERE: &str = "here";
 
 /// Steps a project `delta` places in the order every picker draws. Past either
 /// end is a no-op rather than a wrap, matching the spaces list beside it.
@@ -604,6 +648,7 @@ mod tests {
             name: path.into(),
             space: space.map(Into::into),
             remote: None,
+            runs_on: None,
             last_selected: "2026-08-01T00:00:00Z".into(),
         }
     }

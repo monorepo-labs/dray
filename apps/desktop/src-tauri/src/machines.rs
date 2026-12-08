@@ -66,6 +66,10 @@ pub struct Saved {
     /// gets a row in Settings like any server, and only ever pauses.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cloud_bot: bool,
+    /// The sandbox on the reader's own Boat account this task machine is
+    /// (#1861), made by this server and drawn, like a Cloud one, as no row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byo: Option<String>,
     /// The `os` its last welcome said, so Settings draws the right machine
     /// while it is off or unreachable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -654,6 +658,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
                 boat: None,
                 cloud: None,
                 cloud_bot: false,
+                byo: None,
                 os: None,
                 unknown: Default::default(),
             };
@@ -682,6 +687,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
                 boat: None,
                 cloud: None,
                 cloud_bot: false,
+                byo: None,
                 os: None,
                 unknown: Default::default(),
             };
@@ -721,6 +727,38 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
         tunnels().insert(saved.id.clone(), tunnel);
     }
     Ok(Row { saved, status: "connected", error: None })
+}
+
+/// Saves a task machine this server made on the reader's own Boat account
+/// (#1861): Boat sandbox `sandbox`, answering at `url` with `token`. Not
+/// admitted first, since its server is still starting; the caller waits on it.
+pub async fn add_byo(sandbox: &str, url: &str, token: &str) -> Result<Saved, String> {
+    let url = normalize(url)?;
+    let _guard = SAVE.lock().await;
+    let mut list = load().await;
+    let saved = Saved {
+        id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
+        // The sandbox's id is a name no other machine has, and the app reads
+        // the row as Boat wherever a machine is named.
+        name: format!("boat-{sandbox}"),
+        url,
+        ssh: None,
+        off: false,
+        beta: false,
+        ignored: None,
+        boat: None,
+        cloud: None,
+        cloud_bot: false,
+        byo: Some(sandbox.to_string()),
+        os: Some("linux".into()),
+        unknown: Default::default(),
+    };
+    refuse_taken(&list, &saved.name, None)?;
+    // The token before the row: an app reading the row connects at once.
+    crate::issues::set_credential(&credential_name(&saved.id), Some(token)).await?;
+    list.push(saved.clone());
+    write(&list).await?;
+    Ok(saved)
 }
 
 /// Takes the token and any open login with it.
@@ -842,6 +880,7 @@ mod tests {
             boat: None,
             cloud: None,
             cloud_bot: false,
+            byo: None,
             os: None,
             unknown: Default::default(),
         };
@@ -882,6 +921,7 @@ mod tests {
             boat: None,
             cloud: None,
             cloud_bot: false,
+            byo: None,
             os: None,
             unknown: Default::default(),
         };
@@ -932,6 +972,7 @@ mod tests {
             boat: None,
             cloud: None,
             cloud_bot: false,
+            byo: None,
             os: None,
             unknown: Default::default(),
         };

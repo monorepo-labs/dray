@@ -1,4 +1,4 @@
-import { CloudIcon } from "@/components/DrayIcons";
+import { BoatIcon, CloudIcon } from "@/components/DrayIcons";
 import ServerFilledIcon from "@/components/icons/ServerFilledIcon";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Check, Cpu, MemoryStick } from "lucide-react";
 import { useState } from "react";
 
+import { boatPicked, setBoatPick, useBoatAccount, useBoatPicks } from "@/lib/byoBoat";
 import { CLOUD_TASKS, cloudPicked, cloudSizeFor, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
 import {
   chooseOrg,
@@ -38,8 +39,9 @@ import { cloudServer, serverConnected, serverName, useServers } from "@/lib/serv
 import { displayPath, LOCAL, serverOfPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
-/// The Cloud entry's radio value, which no path can be.
+/// The Cloud and Boat entries' radio values, which no path can be.
 const CLOUD = "cloud:";
+const BOAT = "boat:";
 
 
 /// This Mac's mark, from Paper's machine menu (v2 · 1).
@@ -81,6 +83,8 @@ export default function MachineSelector({
   useServers();
   useCloudPicks();
   useCloudSize();
+  useBoatPicks();
+  const boat = useBoatAccount();
   const [menuOpen, setMenuOpen] = useState(false);
   const all = value ? checkoutsOf(projects, value) : [];
   const current = all.find((p) => p.path === value);
@@ -98,7 +102,10 @@ export default function MachineSelector({
   const pick = slug && orgs ? orgForRepo(orgs, slug, chosenOrg(slug)) : { kind: "none" as const };
   const open = cloudOpen(pick);
   const picked = open && cloudPicked(projectKey(current));
-  const only = !stranded && checkouts.length === 1 && !offersCloud;
+  // The reader's own Boat account, where This Mac holds a key for it (#1861).
+  const offersBoat = !!slug && boat.connected;
+  const boatOn = offersBoat && boatPicked(projectKey(current));
+  const only = !stranded && checkouts.length === 1 && !offersCloud && !offersBoat;
   if (only && serverOfPath(current.path) === LOCAL) return null;
   const org = pick.kind === "org" ? pick.org : null;
   const sole = claimants.length === 1 ? claimants[0] : null;
@@ -109,7 +116,8 @@ export default function MachineSelector({
 
   const choose = (next: string) => {
     setCloudPick(projectKey(current), next === CLOUD);
-    if (next !== CLOUD) onSelect(next);
+    setBoatPick(projectKey(current), next === BOAT);
+    if (next !== CLOUD && next !== BOAT) onSelect(next);
   };
   const chooseCloudOrg = (id: string) => {
     if (!slug) return;
@@ -135,8 +143,16 @@ export default function MachineSelector({
               disabled={only}
               className="max-w-40 gap-1.5 px-1.5 text-ui text-muted-foreground disabled:opacity-100"
             >
-              {picked ? <CloudIcon className="size-3.5 shrink-0" /> : machineIcon(serverOfPath(current.path))}
-              {picked ? (
+              {boatOn ? (
+                <BoatIcon className="size-3.5 shrink-0" />
+              ) : picked ? (
+                <CloudIcon className="size-3.5 shrink-0" />
+              ) : (
+                machineIcon(serverOfPath(current.path))
+              )}
+              {boatOn ? (
+                <span className="truncate">Boat</span>
+              ) : picked ? (
                 // The size, short: its vCPUs and GB beside their icons. The
                 // menu names it in full.
                 <span className="flex items-center gap-1 truncate">
@@ -151,7 +167,7 @@ export default function MachineSelector({
                   )}
                 </span>
               ) : (
-                <span className="truncate">{checkoutLabel(current, stranded ? all : checkouts, offersCloud, basename)}</span>
+                <span className="truncate">{checkoutLabel(current, stranded ? all : checkouts, offersCloud || offersBoat, basename)}</span>
               )}
             </Button>
           </DropdownMenuTrigger>
@@ -167,7 +183,7 @@ export default function MachineSelector({
       </Tooltip>
 
       <DropdownMenuContent align="start" className="w-auto max-w-96 min-w-60">
-        <DropdownMenuRadioGroup value={picked ? CLOUD : current.path} onValueChange={choose}>
+        <DropdownMenuRadioGroup value={boatOn ? BOAT : picked ? CLOUD : current.path} onValueChange={choose}>
           {sole && (!hasPlan(sole) || !sizes.length) && (
             <DropdownMenuRadioItem value={CLOUD} disabled={!hasPlan(sole)} className="gap-2 text-ui">
               <CloudIcon className="size-3.5 text-foreground" />
@@ -255,11 +271,17 @@ export default function MachineSelector({
                 className="gap-2 text-ui"
               >
                 <span className="text-muted-foreground">{machineIcon(server)}</span>
-                <span className="truncate">{checkoutLabel(checkout, checkouts, offersCloud, (path) => path)}</span>
+                <span className="truncate">{checkoutLabel(checkout, checkouts, offersCloud || offersBoat, (path) => path)}</span>
                 {!reachable && <span className="ml-auto shrink-0 pl-3 opacity-70">disconnected</span>}
               </DropdownMenuRadioItem>
             );
           })}
+          {offersBoat && (
+            <DropdownMenuRadioItem value={BOAT} className="gap-2 text-ui">
+              <BoatIcon className="size-3.5 text-muted-foreground" />
+              <span className="flex-1">Boat</span>
+            </DropdownMenuRadioItem>
+          )}
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
