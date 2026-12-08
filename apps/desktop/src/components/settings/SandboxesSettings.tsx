@@ -242,7 +242,7 @@ function Overview({
           </SettingsSection>
 
           <SettingsSection title="Project bases">
-            <div className="flex flex-col gap-1 px-1 pb-2 text-xs text-muted-foreground">
+            <div className="-mt-1 flex flex-col gap-1 px-1 pb-2 text-xs text-muted-foreground">
               <p>A sandbox with your project built and env set. Each task forks from it, so it starts fast and its builds and tests work.</p>
               {missing && (
                 <p className="flex items-center gap-1">
