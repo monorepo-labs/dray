@@ -185,7 +185,9 @@ pub async fn take(children: Vec<String>, ack: Vec<String>, forget: Vec<String>) 
     let mut outbox: Outbox = store::read_json(&path).await.map_err(|e| format!("{e:#}"))?;
     let mut live = Vec::new();
     for child in &children {
-        if store::get_session_index_item(child).await.ok().flatten().is_some_and(|c| !c.archived) {
+        // A failed read fails the ask: read as no task, it was gone for good.
+        let item = store::get_session_index_item(child).await.map_err(|e| format!("{e:#}"))?;
+        if item.is_some_and(|c| !c.archived) {
             live.push(child.clone());
         }
     }
@@ -274,6 +276,25 @@ fn proof_paths(text: &str) -> Vec<(&str, &str, &str)> {
         }
     }
     found
+}
+
+/// Where a tracked task's reports go this round, read off `items`, this index.
+#[derive(Debug, PartialEq)]
+enum Route {
+    /// The nearest live session from the tracked parent up.
+    To(String),
+    /// Settled with nothing live above it: left alone, since an unsettle undoes it.
+    Paused,
+    /// Deleted: nothing here will take its reports again.
+    Closed,
+}
+
+fn route(items: &[store::SessionIndexItem], parent: &str) -> Route {
+    let Some(parent) = items.iter().find(|i| i.session_id == parent) else { return Route::Closed };
+    match store::live_from_in(items, parent, None) {
+        Some(to) => Route::To(to.session_id.clone()),
+        None => Route::Paused,
+    }
 }
 
 /// The bot's server's side: collecting from the machines its bots' tasks run on.
@@ -470,18 +491,23 @@ mod collect {
     /// One machine's round. Err where it failed to answer, so it backs off.
     async fn collect_from(saved: &machines::Saved, mine: Vec<&Remote>, app: &Sink) -> Result<(), String> {
         // The rule a local task's report follows: a settled parent hands its
-        // reports to the nearest live session above it, and with none left,
-        // the task's server is told, or it keeps them for nobody.
+        // reports to the nearest live session above it. With none left the
+        // task waits, unasked, for an unsettle (#1890); only a deleted parent
+        // is told to the task's server, or it keeps reports for nobody.
+        let items = match store::read_index().await {
+            Ok(items) => items,
+            // Read as no parent, every task here would be forgotten for good.
+            Err(e) => {
+                eprintln!("[remote reports err] {}: {e:#}", saved.name);
+                return Ok(());
+            }
+        };
         let (mut open, mut closed) = (Vec::new(), Vec::new());
         for remote in mine {
-            let parent = store::get_session_index_item(&remote.parent).await.ok().flatten();
-            let to = match parent {
-                Some(p) => store::live_from(&p).await.ok().flatten(),
-                None => None,
-            };
-            match to {
-                Some(to) => open.push((remote, to.session_id)),
-                None => closed.push(remote.child.clone()),
+            match route(&items, &remote.parent) {
+                Route::To(to) => open.push((remote, to)),
+                Route::Paused => {}
+                Route::Closed => closed.push(remote.child.clone()),
             }
         }
         let children: Vec<String> = open.iter().map(|(r, _)| r.child.clone()).collect();
@@ -857,6 +883,32 @@ mod tests {
         assert!(line.contains(&report_mark("r1")), "{line}");
         let plain = serde_json::to_string(&crate::events::MessageSender::default()).unwrap();
         assert!(!plain.contains("report"), "{plain}");
+    }
+
+    fn session(id: &str, parent: Option<&str>, archived: bool) -> store::SessionIndexItem {
+        serde_json::from_value(serde_json::json!({
+            "sessionId": id, "harness": "claude_code", "cwd": "/h/bots/b", "projectPath": "/h/bots/b",
+            "title": id, "status": "idle", "parentSessionId": parent,
+            "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z",
+            "archived": archived, "pinned": false,
+        }))
+        .unwrap()
+    }
+
+    /// A bot chat settled for a moment, by the reader or by #1881's settle of a
+    /// routine run, is unsettled again: its task on another machine must still
+    /// report to it then. Read as closed, the task's server was told to forget
+    /// it and the tracking went, so every later report fell into nothing.
+    #[test]
+    fn a_settled_parent_pauses_its_far_tasks_and_only_a_deleted_one_closes_them() {
+        let chat = session("chat", None, false);
+        let task = session("task", Some("chat"), true);
+        assert_eq!(route(&[chat.clone(), task.clone()], "chat"), Route::To("chat".into()));
+        // A settled sub-task hands its far tasks' reports to the chat above it.
+        assert_eq!(route(&[chat.clone(), task], "task"), Route::To("chat".into()));
+        let settled = session("chat", None, true);
+        assert_eq!(route(std::slice::from_ref(&settled), "chat"), Route::Paused);
+        assert_eq!(route(&[], "chat"), Route::Closed);
     }
 
     #[test]
