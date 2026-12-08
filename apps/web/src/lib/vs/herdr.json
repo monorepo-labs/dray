@@ -16,8 +16,7 @@
     { "title": "Pull requests and issues, from ticket to merge.", "art": "merge" }
   ],
   "strengths": [
-    { "title": "You live in the terminal.", "line": "Real terminal panes in spaces and tabs, with layouts, JavaScript mods and keys files." },
-    { "title": "You'd rather not sign in.", "line": "No account, even to reach your machines from your phone." }
+    { "title": "You live in the terminal.", "line": "Real terminal panes in spaces and tabs, with layouts, JavaScript mods and keys files." }
   ],
   "pricing": {
     "title": "Both are free.",
@@ -109,6 +108,13 @@
       "detail": "Runs your agent CLIs as-is in its terminals; 'doesn't wrap or replace them'.",
       "source": "https://github.com/herdrdev/herdr",
       "note": null
+    },
+    "interface": {
+      "value": "Terminal panes",
+      "label": null,
+      "detail": "'Herdr runs real terminals'; split tabs into terminal or mod panes. No chat view.",
+      "source": "https://herdr.dev",
+      "note": "Checked 2026-12-08."
     },
     "open_source": {
       "value": "yes",

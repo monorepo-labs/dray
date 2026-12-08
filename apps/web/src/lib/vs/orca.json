@@ -10,9 +10,7 @@
   "best_for": "Developers who want an IDE-style workspace (editor, terminals, browser, split panes) around their agents, git hosts beyond GitHub, and bots triggered from Slack, GitHub or Linear.",
   "tagline": "Both are free and open source, with bots and agents in parallel worktrees. Dray's chats keep working when you quit.",
   "blurb": "Both have bots and worktrees. Dray's chats outlive the app.",
-  "differences": [
-    { "title": "Chats keep working when you quit.", "art": "machines" }
-  ],
+  "differences": [],
   "strengths": [
     { "title": "You use GitLab, Bitbucket or Jira.", "line": "Pull requests on GitLab, Bitbucket, Azure DevOps and Gitea too, and issues from GitLab and Jira." },
     { "title": "You want bots you can reach from Slack.", "line": "Orca Bots answer mentions in Slack, GitHub and Linear, and the desktop app needs no account." }
@@ -107,6 +105,13 @@
       "detail": "'Bring your own everything: your Claude Code or Codex.' Bots' work counts against your agent's plan.",
       "source": "https://github.com/stablyai/orca",
       "note": null
+    },
+    "interface": {
+      "value": "IDE: chat or terminal view",
+      "label": null,
+      "detail": "Run any agent in Chat UI or as the raw CLI, in splits with terminals, browsers and diffs; Chat is preselected at onboarding.",
+      "source": "https://orca.dev/docs/agents/native-chat",
+      "note": "Checked 2026-12-08."
     },
     "open_source": {
       "value": "yes",

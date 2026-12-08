@@ -12,7 +12,7 @@
   "blurb": "Dray adds bots, your other machines, Linux and Windows.",
   "differences": [
     { "title": "Linux and Windows too, plus an Android app.", "art": "devices" },
-    { "title": "Keeps working when you quit, and on your other machines.", "art": "machines" },
+    { "title": "Runs tasks on your other machines too.", "art": "machines" },
     { "title": "Open source, with bots that start tasks and report back.", "art": "bot" }
   ],
   "strengths": [
@@ -108,6 +108,13 @@
       "detail": "Uses the logins already on your Mac (e.g. Claude Pro or Max); 'Conductor does not bill or resell model usage.'",
       "source": "https://www.conductor.build/llms-full.txt",
       "note": null
+    },
+    "interface": {
+      "value": "Chat app, with terminal",
+      "label": null,
+      "detail": "'The chat, diff, git, terminal, and pull request workflow' per workspace.",
+      "source": "https://conductor.build/llms-full.txt",
+      "note": "Checked 2026-12-08."
     },
     "open_source": {
       "value": "no",

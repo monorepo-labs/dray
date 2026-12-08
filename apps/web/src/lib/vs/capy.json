@@ -110,6 +110,13 @@
       "source": "https://docs.capy.ai/models-and-pricing",
       "note": "capy.ai, /pricing and llms.txt list only ChatGPT (Codex), Copilot and SuperGrok; Claude Pro/Max appears in the docs and docs FAQ (`claude setup-token`, Claude Agent SDK)."
     },
+    "interface": {
+      "value": "Chat app, web and desktop",
+      "label": null,
+      "detail": "Threads are a conversation; a shell opens as a tab beside it on the thread's machine.",
+      "source": "https://docs.capy.ai/threads",
+      "note": "Checked 2026-12-08."
+    },
     "open_source": {
       "value": "no",
       "label": null,

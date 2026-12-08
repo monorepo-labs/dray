@@ -65,6 +65,7 @@ export default async function VsPage({ params }: { params: Promise<{ slug: strin
           <Table other={other} />
         </Band>
 
+        {other.differences.length > 0 && (
         <Band className="pb-24 lg:pb-30">
           <h2 className={H2}>Where Dray is different.</h2>
           <div className="mt-6 flex flex-col gap-[2px] sm:mt-8 lg:flex-row">
@@ -82,6 +83,7 @@ export default async function VsPage({ params }: { params: Promise<{ slug: strin
             ))}
           </div>
         </Band>
+        )}
 
         <Band className="pb-24 lg:pb-40">
           <Split title={`When ${other.name} might suit you better.`} line="An honest take. Pick the tool that fits how you work.">

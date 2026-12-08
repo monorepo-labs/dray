@@ -86,6 +86,7 @@ export const GROUPS: { title: string; rows: [key: string, label: string][] }[] =
   {
     title: "Basics",
     rows: [
+      ["interface", "Interface"],
       ["open_source", "Open source"],
       ["price", "Price"],
       ["account_required", "Account required"],

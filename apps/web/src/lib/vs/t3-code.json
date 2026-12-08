@@ -12,12 +12,11 @@
   "blurb": "Both are free and open source. Dray adds bots.",
   "differences": [
     { "title": "Bots that start tasks and report back.", "art": "bot" },
-    { "title": "Keeps working when you quit, with no setup.", "art": "machines" },
-    { "title": "Merge a task's pull request right from the bot's chat.", "art": "merge" }
+    { "title": "Merge a task's pull request right from the bot's chat.", "art": "merge" },
+    { "title": "Analytics never include your agent accounts, and switch off in Settings.", "art": "agents" }
   ],
   "strengths": [
-    { "title": "You use GitLab, Bitbucket or Jira.", "line": "Pull requests on GitHub, GitLab, Bitbucket, Azure DevOps, Gitea, Forgejo and more, and issues from Linear and Jira Cloud." },
-    { "title": "You'd rather not sign in.", "line": "No account to run it on your own machine." }
+    { "title": "You use GitLab, Bitbucket or Jira.", "line": "Pull requests on GitHub, GitLab, Bitbucket, Azure DevOps, Gitea, Forgejo and more, and issues from Linear and Jira Cloud." }
   ],
   "pricing": {
     "title": "Both are free.",
@@ -109,6 +108,13 @@
       "detail": "Doesn't resell tokens; drives the agents you're signed in to. API keys and OpenRouter also work.",
       "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md",
       "note": null
+    },
+    "interface": {
+      "value": "Chat app, with terminal",
+      "label": null,
+      "detail": "Threads with a composer; integrated terminals on the host machine sit beside them.",
+      "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/terminal.md",
+      "note": "Checked 2026-12-08."
     },
     "open_source": {
       "value": "yes",

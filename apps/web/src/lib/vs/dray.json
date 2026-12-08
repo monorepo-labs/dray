@@ -48,7 +48,7 @@
     },
     "remote_machines": {
       "value": "yes",
-      "label": "Over SSH",
+      "label": "SSH, Tailscale, Dray relay",
       "detail": "Add a Linux server over SSH and Dray installs itself there; Macs and Linux boxes can run `dray server`; reach them over Dray relay or Tailscale.",
       "source": "https://www.drayhq.com/docs/server",
       "note": null
@@ -87,6 +87,13 @@
       "detail": "Runs the agent CLIs you sign in to. Dray has no model of its own and stores no agent login.",
       "source": "https://www.drayhq.com/docs/using-dray/agents",
       "note": null
+    },
+    "interface": {
+      "value": "Chat app",
+      "label": null,
+      "detail": "Each agent in a native chat, with diff, files, PRs and a browser beside it.",
+      "source": "https://www.drayhq.com/docs/using-dray/sessions",
+      "note": "Checked 2026-12-08."
     },
     "open_source": {
       "value": "yes",
