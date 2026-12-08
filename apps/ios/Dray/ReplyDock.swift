@@ -62,6 +62,8 @@ struct ReplyDock: View {
     private var effortNow: String? { effort ?? (moving ? nil : item?.effort) }
     private var stanceNow: String { stance ?? item?.permissionMode ?? "" }
     private var fastNow: Bool { fast ?? item?.fast ?? false }
+    /// A bot's stance is set in its sheet alone (#1846), so its chat draws none.
+    private var offersStance: Bool { Picks.offersStances(harness) && store.bot(key) == nil }
     /// Where `/` and `@` look: the agent the next reply goes to, in the session's own folder.
     private var assist: AssistScope? {
         item.map { AssistScope(server: key.server, cwd: $0.cwd, harness: harness, files: store.bot(key) == nil) }
@@ -300,7 +302,6 @@ struct ReplyDock: View {
         let locked = { (control: String) in Picks.lockedMidTurn(harness, control, busy) }
         let efforts = current?.efforts ?? []
         let offersFast = Picks.offersFast(harness, current)
-        let offersStance = Picks.offersStances(harness)
         let effortLabel = current.flatMap { Picks.usableEffort($0, effortNow) }.map { Picks.effortLabels[$0] ?? $0 } ?? ""
         let stanceLabel = Picks.stances.first { $0.0 == Picks.stanceFor(harness, stanceNow) }?.1 ?? ""
         let choices = agentChoices
@@ -377,7 +378,7 @@ struct ReplyDock: View {
         let shown: [(String, String)] = (agentChoices.count > 1 ? [("agent", "agent")] : []) + [("model", "model")]
             + ((current?.efforts.isEmpty ?? true) ? [] : [("effort", "effort")])
             + (Picks.offersFast(harness, current) ? [("fast", "fast mode")] : [])
-            + (Picks.offersStances(harness) ? [("stance", "permissions")] : [])
+            + (offersStance ? [("stance", "permissions")] : [])
         let held = shown.filter { Picks.lockedMidTurn(harness, $0.0, busy) }.map(\.1)
         guard !held.isEmpty else { return nil }
         if held.count == shown.count { return "These can change once this turn ends." }
