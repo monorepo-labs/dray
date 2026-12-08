@@ -34,6 +34,31 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.41.0 · 2026-12-09 · notify
+
+### New
+
+- **Google Antigravity is now an agent in Dray.** Pick it for any task or
+  bot, with its Gemini models and effort levels. It runs on Boat too.
+  ![The Antigravity logo](changelog/antigravity.png)
+  <!-- highlight: desktop -->
+- **Settings → Cloud walks you through setup after you buy the Bots plan.**
+  The machine starts at once. Sign in an agent there, connect GitHub or
+  skip it, then create a Cloud bot or move one of yours. Any agent can be
+  signed in, and one the machine lacks is installed first.
+
+### Improved
+
+- Restart to update waits only on turns running on this machine, not on
+  remote servers, Boat sandboxes or Cloud.
+
+### Fixed
+
+- Deleting a Cloud bot no longer deletes the Cloud machine and every
+  sign-in on it.
+- Signing in to GitHub from Settings → Cloud shows as signed in once it
+  finishes.
+
 ## 0.40.1 · 2026-12-08
 
 ### Improved
