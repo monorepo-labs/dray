@@ -6,24 +6,44 @@ import { DownloadButton, WindowsButton } from "@/components/DownloadButton";
 import { LinuxMenu } from "@/components/LinuxMenu";
 import { EmailLink } from "@/components/home/EmailLink";
 import { StoreButtons } from "@/components/home/PhoneDownloads";
-import { CARD_TITLE, LABEL as LABEL_TYPE, Title, TITLE_TYPE } from "@/components/home/Section";
+import { CARD_TITLE, Title, TITLE_TYPE } from "@/components/home/Section";
 import { Stripes } from "@/components/home/Stripes";
 import { FEEDBACK, INSTALL_LINE, REPO, SPONSOR } from "@/lib/links";
 import { VS_PAGES } from "@/lib/vs-pages";
 
-const LABEL_MONO = `${LABEL_TYPE} text-white/70`;
 
-const LINKS = [
-  { label: "Docs", href: "/docs" },
-  { label: "Changelog", href: "/changelog" },
-  { label: "llms.txt", href: "/llms.txt" },
-  { label: "GitHub", href: REPO, out: true },
-  { label: "X", href: FEEDBACK, out: true },
-  { label: "Help", href: "/help" },
-  { label: "Privacy", href: "/docs/reference/privacy" },
-  { label: "Terms", href: "/docs/reference/terms" },
-  { label: "Sponsor", href: SPONSOR },
+type FooterLink = { label: string; href: string; out?: boolean };
+
+// Paper's "Footer / F1 — four link columns (picked)", in this order.
+const GROUPS: { title: string; links: FooterLink[] }[] = [
+  {
+    title: "Socials",
+    links: [
+      { label: "GitHub", href: REPO, out: true },
+      { label: "X", href: FEEDBACK, out: true },
+      { label: "Sponsor", href: SPONSOR },
+    ],
+  },
+  {
+    title: "Resources",
+    links: [
+      { label: "Docs", href: "/docs" },
+      { label: "Changelog", href: "/changelog" },
+      { label: "llms.txt", href: "/llms.txt" },
+      { label: "Help", href: "/help" },
+    ],
+  },
+  { title: "Compare", links: VS_PAGES.map((p) => ({ label: p.name, href: `/vs/${p.slug}` })) },
+  {
+    title: "Legal",
+    links: [
+      { label: "Privacy", href: "/docs/reference/privacy" },
+      { label: "Terms", href: "/docs/reference/terms" },
+    ],
+  },
 ];
+
+const FOOT = "text-[13px] leading-[18px] text-white/70";
 
 /// The last blue band: the closing line, both ways in, and the footer.
 /// `plain` is the comparison pages' take, from their design: labels in the
@@ -33,9 +53,10 @@ export function Closing({
   rest = "Mix and switch freely.",
   plain = false,
 }: { lead?: string; rest?: string; plain?: boolean } = {}) {
-  const LABEL = plain ? "text-[13px] leading-[18px] font-medium text-white/70" : LABEL_MONO;
+  // The cards' labels are Inter everywhere now; only the install command stays mono.
+  const LABEL = "text-[13px] leading-[18px] font-medium text-white/70";
   return (
-    <section data-scheme="dark" className={`relative flex flex-col overflow-clip bg-[#1612F8] px-5 sm:px-8 ${plain ? "pt-24 lg:pt-[140px]" : "pt-[120px]"}`}>
+    <section data-scheme="dark" className={`relative flex flex-col overflow-clip bg-[#1612F8] px-5 pt-10 sm:px-8 sm:pt-24`}>
       <Stripes />
       <Tiles />
 
@@ -50,7 +71,7 @@ export function Closing({
           </Title>
         )}
 
-        <div className="mt-12 grid gap-[2px] sm:grid-cols-2 lg:mt-20">
+        <div className="mt-6 grid gap-[2px] sm:mt-12 sm:grid-cols-2">
           <Way label="On your devices" title="Download the app." labelClass={LABEL}>
             {/* A phone can't install the desktop apps: its own store button
                 and the link mailed for later, like the hero's. */}
@@ -70,33 +91,40 @@ export function Closing({
         </div>
       </div>
 
-      <footer className="relative mx-auto mt-[120px] flex w-full max-w-[960px] flex-col gap-6 pb-[220px] lg:mt-[140px]">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className={LABEL}>© {new Date().getFullYear()} Dray</p>
-          <nav aria-label="Footer" className="flex flex-wrap gap-x-6 gap-y-2">
-            {LINKS.map((l) => (
-              <a
-                key={l.label}
-                href={l.href}
-                {...(l.out ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-                className={`${LABEL} transition-colors hover:text-white`}
-              >
-                {l.label}
-              </a>
-            ))}
-          </nav>
-          <p className={LABEL}>Free and open source</p>
-        </div>
-        <nav aria-label="Compare" className="flex flex-wrap gap-x-6 gap-y-2">
-          <a href="/vs" className={`${LABEL} opacity-70 transition-opacity hover:opacity-100`}>
-            Compare
-          </a>
-          {VS_PAGES.map((c) => (
-            <a key={c.slug} href={`/vs/${c.slug}`} className={`${LABEL} transition-colors hover:text-white`}>
-              {c.name}
-            </a>
+      {/* The band is sized so it and the footer fit one 900px-tall screen
+          when scrolled to the bottom; the bottom padding keeps the links
+          above the tile band's lit row. */}
+      <footer className="relative mx-auto mt-8 flex w-full max-w-[960px] flex-col gap-8 pb-10 sm:mt-12 sm:gap-12 sm:pb-[184px]">
+        <nav aria-label="Footer" className="grid grid-cols-4 gap-x-4 sm:gap-x-8">
+          {GROUPS.map((g) => (
+            <div key={g.title} className="flex min-w-0 flex-col gap-3">
+              {g.title === "Compare" ? (
+                <a href="/vs" className={`${FOOT} text-white/50 transition-colors hover:text-white`}>
+                  {g.title}
+                </a>
+              ) : (
+                <p className={`${FOOT} text-white/50`}>{g.title}</p>
+              )}
+              <ul className="flex flex-col gap-2">
+                {g.links.map((l) => (
+                  <li key={l.label} className="flex">
+                    <a
+                      href={l.href}
+                      {...(l.out ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+                      className={`${FOOT} transition-colors hover:text-white`}
+                    >
+                      {l.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
           ))}
         </nav>
+        <div className="flex justify-between gap-4">
+          <p className={FOOT}>© {new Date().getFullYear()} Dray</p>
+          <p className={FOOT}>Free and open source</p>
+        </div>
       </footer>
     </section>
   );
@@ -117,7 +145,7 @@ function Way({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex min-h-[200px] min-w-0 flex-col justify-between gap-8 bg-white/10 p-6">
+    <div className="flex min-w-0 flex-col justify-between gap-6 bg-white/10 p-5 sm:min-h-[200px] sm:gap-8 sm:p-6">
       <div className="flex flex-col gap-1.5">
         <p className={labelClass}>{label}</p>
         <h3 className={CARD_TITLE}>{title}</h3>
