@@ -11,9 +11,7 @@
   "best_for": "Teams who want hosted agents that keep working with every laptop closed, start from Slack or Linear, review every PR, and share one org plan with unlimited members.",
   "tagline": "Capy runs its own agent, in its cloud or on your machines. Dray is open source and runs Claude Code, Codex and more on your own machines.",
   "blurb": "Your own machines and agent CLIs, or Capy's cloud and agent.",
-  "differences": [
-    { "title": "Runs Claude Code, Codex and more, with their own logins.", "art": "agents" }
-  ],
+  "differences": [],
   "strengths": [
     { "title": "You want hosted machines.", "line": "Cloud VMs keep agents working with your laptop closed, up to 64 large machines at once on Max." },
     { "title": "You're buying for a team.", "line": "Shared threads, Slack and Linear delegation, SSO and SOC 2 Type II, one plan per org with unlimited members." }
