@@ -210,7 +210,7 @@ type SidebarProps = {
   /// hidden once a session exists.
   onNewSessionInProject: (projectPath: string) => void;
   updateStatus: UpdateStatus | null;
-  // Any session mid-turn, not just the open one — installing relaunches the
+  // Any session mid-turn on this machine, not just the open one — installing relaunches the
   // whole app.
   updateBlocked: boolean;
   updateManual: ManualCheck;

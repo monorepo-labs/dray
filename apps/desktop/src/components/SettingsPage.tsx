@@ -205,7 +205,7 @@ export default function SettingsPage({
   /// the same fields, and a second copy of the hook would run its own check.
   updateStatus: UpdateStatus | null;
   updateManual: ManualCheck;
-  /// A turn is in flight somewhere, so installing would kill a child mid-turn.
+  /// A turn is in flight on this machine, so installing would kill a child mid-turn.
   updateBlocked: boolean;
   onCheckUpdates: () => void;
   onInstallUpdate: () => void;
@@ -750,7 +750,7 @@ function UpdatesRow({
         <Tooltip>
           <TooltipTrigger asChild>{button}</TooltipTrigger>
           <TooltipContent side="top">
-            Waiting for the running turn to finish.
+            Waiting for the turn running on this machine to finish.
           </TooltipContent>
         </Tooltip>
       ) : (
