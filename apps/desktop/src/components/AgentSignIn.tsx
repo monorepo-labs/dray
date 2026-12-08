@@ -8,13 +8,16 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
-import { agentLogin, SIGN_IN_AGENTS, type SignInAgent } from "@/lib/cloudBots";
+import { agentLogin, harnessOfSignIn, signInLabel, type SignInAgent } from "@/lib/cloudBots";
 import { ServerTooOld } from "@/lib/serverUpdate";
-import type { ServerId } from "@/lib/transport";
+import { invoke, type ServerId } from "@/lib/transport";
+import type { AgentAvailability } from "@/types/events";
 
 /// Signs an agent in on `server` through the agent's own login, run there:
-/// Claude's link and pasted code, or Codex's and gh's link and device code.
-/// The login lands in the agent's own store on that machine; Dray never sees it.
+/// Claude's and Antigravity's link and pasted code, or a device code for the
+/// rest. An agent the machine lacks is installed there first, by its vendor's
+/// own installer. The login lands in the agent's own store on that machine;
+/// Dray never sees it.
 export default function AgentSignIn({
   server,
   agent,
@@ -26,11 +29,15 @@ export default function AgentSignIn({
   onClose: (signedIn: boolean) => void;
 }) {
   const [start, setStart] = useState<{ url: string; code?: string } | null>(null);
+  const [installing, setInstalling] = useState(false);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const done = useRef(false);
+  // Bumped once a server too old for the sign-in has updated: it starts again
+  // on the new release rather than leaving "up to date" over a dead spinner.
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!agent) return;
@@ -41,10 +48,22 @@ export default function AgentSignIn({
     let live = true;
     void (async () => {
       try {
+        // Only an agent this machine can't run yet: asking costs a probe, and
+        // the install is the vendor's own script, a minute or more.
+        const harness = harnessOfSignIn(agent);
+        if (harness && harness !== "claude_code" && harness !== "codex") {
+          const all = await invoke<AgentAvailability[]>("agent_availability", {}, server).catch(() => []);
+          if (!live) return;
+          if (all.find((a) => a.harness === harness)?.available === false) {
+            setInstalling(true);
+            await invoke("install_agent", { harness }, server).finally(() => live && setInstalling(false));
+            if (!live) return;
+          }
+        }
         const started = await agentLogin.start(server, agent);
         if (!live) return;
         setStart(started);
-        if (agent === "claude") return;
+        if (agent === "claude" || agent === "antigravity") return;
         // A device flow ends on the agent's own page: wait for it to say so.
         while (live) {
           if (await agentLogin.wait(server)) {
@@ -63,7 +82,7 @@ export default function AgentSignIn({
       if (!done.current) void agentLogin.cancel(server);
     };
     // `onClose` changes every render; the sign-in is per opening.
-  }, [agent, server]);
+  }, [agent, server, attempt]);
 
   const submit = () => {
     if (!code.trim() || busy) return;
@@ -81,14 +100,14 @@ export default function AgentSignIn({
           // Claude takes one code per link: a fresh link for the next try.
           setStart(null);
           setCode("");
-          void agentLogin.start(server, "claude").then(setStart, (e2) => setError(e2 instanceof ServerTooOld ? e2 : `${e} · ${e2}`));
+          if (agent) void agentLogin.start(server, agent).then(setStart, (e2) => setError(e2 instanceof ServerTooOld ? e2 : `${e} · ${e2}`));
         },
       )
       .finally(() => setBusy(false));
   };
 
-  const label = SIGN_IN_AGENTS.find((a) => a.agent === agent)?.label ?? "";
-  const device = agent !== "claude";
+  const label = agent ? signInLabel(agent) : "";
+  const device = agent !== "claude" && agent !== "antigravity";
 
   return (
     <Dialog open={!!agent} onOpenChange={(next) => !next && onClose(false)}>
@@ -120,6 +139,12 @@ export default function AgentSignIn({
               </Button>
             </div>
           )}
+          {installing && (
+            <p className="flex items-center gap-2 text-ui text-muted-foreground">
+              <Spinner className="size-3.5" />
+              Installing {label}
+            </p>
+          )}
           <Button type="button" variant={device ? "default" : "outline"} disabled={!start} onClick={() => start && void openUrl(start.url)}>
             {start ? <ArrowUpRight /> : <Spinner className="size-3.5" />}
             Open {label}
@@ -135,7 +160,7 @@ export default function AgentSignIn({
               onChange={(e) => setCode(e.target.value)}
             />
           )}
-          <FailureLine error={error} />
+          <FailureLine error={error} onUpdated={() => setAttempt((n) => n + 1)} />
           <div className="flex items-center justify-end gap-2">
             {device && start && !error && <Spinner className="mr-auto size-3.5 text-muted-foreground" />}
             <Button type="button" variant="outline" onClick={() => onClose(false)}>

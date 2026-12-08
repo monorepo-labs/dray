@@ -1832,6 +1832,12 @@ async fn reach_new_machine(sandbox: &str) -> Result<String, String> {
 /// its row, token, kept lists and kept transcripts.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn drop_cloud_machine(id: String) -> Result<(), String> {
+    // Every cloud bot shares one machine, and it goes only with the plan. A
+    // settle leaves it holding no live session just as it does a task's, which
+    // read as done and deleted it with every agent's sign-in on it.
+    if conns().iter().any(|c| c.saved.id == id && c.saved.cloud_bot) {
+        return Ok(());
+    }
     let byo = conns().iter().find(|c| c.saved.id == id).and_then(|c| c.saved.byo.clone());
     if let Some(sandbox) = byo {
         crate::byo_boat::delete(&sandbox).await?;
@@ -3698,6 +3704,20 @@ mod tests {
         // A server from before reads the hello as a client's and welcomes it.
         let old = refused(forward_over_dray(fake_server(true).await, "t".into(), "box", remote).await);
         assert!(old.contains("Update Dray on box"), "{old}");
+    }
+
+    /// A settled bot chat leaves the bots' machine holding nothing live, which
+    /// is a task machine's cue to go; this one stays, row and all, and the
+    /// control plane is never asked to delete it.
+    #[tokio::test]
+    async fn the_bots_machine_is_never_dropped_by_a_settle() {
+        let saved = Saved { id: "bots-machine".into(), name: "Cloud".into(), url: String::new(), ssh: None, off: true, beta: false, ignored: None, boat: None, cloud: Some("ib_bots".into()), cloud_bot: true, byo: None, os: None, unknown: Default::default() };
+        conns().push(Conn::new(saved));
+        let dropped = drop_cloud_machine("bots-machine".into()).await;
+        let kept = conns().iter().any(|c| c.saved.id == "bots-machine");
+        conns().retain(|c| c.saved.id != "bots-machine");
+        assert_eq!(dropped, Ok(()));
+        assert!(kept);
     }
 
     async fn served_for(id: &str, answers: bool) -> Option<()> {

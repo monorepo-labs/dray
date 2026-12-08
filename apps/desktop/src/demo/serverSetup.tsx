@@ -965,6 +965,7 @@ function Demo() {
             updateChannel="stable"
             onUpdateChannelChange={() => {}}
             cwd={picked.scenario.cwd ?? "/Users/you/code/dray"}
+            onOpenChat={() => {}}
           />
           {picked.scenario.attach && (
             <AttachProjectDialog

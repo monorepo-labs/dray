@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import AgentIcon from "@/components/AgentIcon";
 import { BoatIcon, CheckIcon, FolderIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
+import AddAgentMenu, { MORE_AGENTS } from "@/components/settings/AddAgentMenu";
 import { AppRow, Field, Heading, MASK, PasteEnv } from "@/components/settings/CloudSettings";
 import { useOwnSettingsTitle } from "@/components/settings/headerAction";
 import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
@@ -19,7 +20,6 @@ import { useCopied } from "@/hooks/useCopied";
 import { boatApi, boatServer, refreshBoatAccount, setBoatServer, signedInDetail, type BoatAgent } from "@/lib/byoBoat";
 import { githubSlug } from "@/lib/cloud";
 import { cloudApi, withDetected, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
-import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
@@ -201,26 +201,7 @@ function Overview({
         <>
           <SettingsSection
             title="Sign-ins"
-            action={
-              addable.length > 0 && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="sm" className="text-foreground">
-                      <Plus />
-                      Add agent
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="min-w-50">
-                    {addable.map((agent) => (
-                      <DropdownMenuItem key={agent.id} className="gap-2 text-ui" onSelect={() => setSigning(agent.id)}>
-                        {agent.icon}
-                        {agent.label}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )
-            }
+            action={<AddAgentMenu agents={addable} onPick={setSigning} />}
           >
             <SettingsCard>
               {[...BASE_AGENTS, ...added].map((agent) => {
@@ -345,14 +326,6 @@ const BASE_AGENTS: AgentLook[] = [
   { id: "codex", label: "Codex", icon: <AgentIcon harness="codex" brand className="size-4" /> },
   { id: "gh", label: "GitHub", icon: <GitHubIcon className="size-4" /> },
 ];
-
-/// The other agents Dray runs, in the picker's order, which the reader adds
-/// to their sign-ins sandbox one at a time.
-const MORE_AGENTS: AgentLook[] = HARNESS_ORDER.filter((h) => h !== "claude_code" && h !== "codex").map((h) => ({
-  id: h as BoatAgent,
-  label: AGENT_LABELS[h],
-  icon: <AgentIcon harness={h} brand className="size-4" />,
-}));
 
 const lookOf = (agent: BoatAgent) => [...BASE_AGENTS, ...MORE_AGENTS].find((a) => a.id === agent) ?? BASE_AGENTS[0];
 

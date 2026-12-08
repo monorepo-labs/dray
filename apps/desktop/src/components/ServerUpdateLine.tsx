@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { CheckIcon } from "@/components/DrayIcons";
 import { Button } from "@/components/ui/button";
@@ -11,13 +11,27 @@ import { cn } from "@/lib/utils";
 /// "<Server> needs an update", with Update on a remote server: it updates in
 /// place, restarts once idle, and the app reconnects to the new release. This
 /// Mac updates with the app, so it gets the line alone.
-export function ServerUpdateLine({ server, className }: { server: ServerId; className?: string }) {
+export function ServerUpdateLine({
+  server,
+  className,
+  onUpdated,
+}: {
+  server: ServerId;
+  className?: string;
+  /// Once the new release is up, so the call that asked can go again.
+  onUpdated?: () => void;
+}) {
   const info = useServers().find((s) => s.id === server);
   // The release it ran when Update was pressed; another one back is done.
   const [from, setFrom] = useState<string | null | undefined>(undefined);
   const [said, setSaid] = useState<string | null>(null);
   const updating = from !== undefined;
   const done = updating && info?.status === "connected" && !info.restarting && info.release !== from;
+  useEffect(() => {
+    if (done) onUpdated?.();
+    // Once per update; the callback is rebuilt every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [done]);
 
   const update = () => {
     setSaid(null);
@@ -56,8 +70,8 @@ export function ServerUpdateLine({ server, className }: { server: ServerId; clas
 
 /// A failed call's line: a server too old for it asks for an update, anything
 /// else reads as itself.
-export function FailureLine({ error, className }: { error: unknown; className?: string }) {
+export function FailureLine({ error, className, onUpdated }: { error: unknown; className?: string; onUpdated?: () => void }) {
   if (error === null || error === undefined || error === "") return null;
-  if (error instanceof ServerTooOld) return <ServerUpdateLine server={error.server} className={className} />;
+  if (error instanceof ServerTooOld) return <ServerUpdateLine server={error.server} className={className} onUpdated={onUpdated} />;
   return <p className={cn("text-ui break-words text-destructive", className)}>{String(error)}</p>;
 }

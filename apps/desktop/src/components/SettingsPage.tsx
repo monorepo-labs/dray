@@ -110,6 +110,7 @@ import type {
   AnalyticsSetting,
   ExternalApp,
   Project,
+  SessionIndexItem,
   UpdateChannel,
   UpdateStatus,
 } from "@/types/events";
@@ -170,6 +171,7 @@ export default function SettingsPage({
   updateChannel,
   onUpdateChannelChange,
   cwd,
+  onOpenChat,
 }: {
   open: boolean;
   onClose: () => void;
@@ -217,6 +219,8 @@ export default function SettingsPage({
   /// login terminal opens here, since a CLI resolves its own config against the
   /// directory it is started in.
   cwd: string;
+  /// Leaves Settings for a session: Cloud's setup opens the bot it made.
+  onOpenChat: (chat: SessionIndexItem) => void;
 }) {
   const transcription = useTranscriptionSettings(open);
 
@@ -272,7 +276,7 @@ export default function SettingsPage({
         projects: <ProjectsSettings projects={projects} onSetRunsOn={onSetProjectRunsOn} />,
         accounts: <AccountsSettings cwd={cwd} />,
         // Cloud is for bots alone while Cloud for tasks is on hold (#1862).
-        cloud: <CloudBotsSettings />,
+        cloud: <CloudBotsSettings onOpenChat={onOpenChat} />,
         secrets: <SecretsSettings />,
         transcription: (
           <TranscriptionSettings t={transcription} />

@@ -4,31 +4,43 @@ import { useCallback, useEffect, useState } from "react";
 import AgentIcon from "@/components/AgentIcon";
 import AgentSignIn from "@/components/AgentSignIn";
 import CloudBotsIntro from "@/components/settings/CloudBotsIntro";
+import CloudBotsSetup from "@/components/settings/CloudBotsSetup";
 import { CloudIcon, ServersIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import Spinner from "@/components/ui/spinner";
+import AddAgentMenu, { MORE_AGENTS } from "@/components/settings/AddAgentMenu";
 import {
   buyHours,
   type CloudBots,
+  harnessOfSignIn,
   manageBots,
   refreshCloudBots,
   SIGN_IN_AGENTS,
   signedIn,
   type SignInAgent,
+  signInLabel,
   subscribe,
   useCloudBots,
 } from "@/lib/cloudBots";
+import { serverOfBot, useBots } from "@/lib/bots";
 import { useServers } from "@/lib/servers";
 import { askSignIn } from "@/lib/signInNudge";
 import type { ServerId } from "@/lib/transport";
+import type { SessionIndexItem } from "@/types/events";
 
 /// Settings › Cloud while Cloud is for bots alone (#1862): the plan, its
-/// hours and more of them, and who the bots' machine is signed in as.
-export default function CloudBotsSettings() {
+/// hours and more of them, and who the bots' machine is signed in as. Paid
+/// with no bot on Cloud yet, the setup steps lead instead of the machine.
+export default function CloudBotsSettings({ onOpenChat }: { onOpenChat: (chat: SessionIndexItem) => void }) {
   const { bots, error } = useCloudBots();
+  const machine = useServers().find((s) => s.cloudBot);
+  const hasBot = useBots().some((b) => machine && serverOfBot(b) === machine.id);
+  // Held while Create or Move runs: the bot lands on Cloud before its chat
+  // opens, and the steps going first left the page blank-faced for seconds.
+  const [adding, setAdding] = useState(false);
   if (error?.includes("signed_out")) return <SignedOut />;
   if (!bots) {
     return error ? (
@@ -40,11 +52,13 @@ export default function CloudBotsSettings() {
       </div>
     ) : null;
   }
+  const setup = !!bots.plan && (!hasBot || adding);
   return (
     <>
+      {setup && <CloudBotsSetup onOpenChat={onOpenChat} onAdding={setAdding} />}
       <PlanSection bots={bots} />
       {bots.plan && <HoursSection bots={bots} />}
-      <MachineSection />
+      {!setup && <MachineSection />}
     </>
   );
 }
@@ -152,38 +166,60 @@ function HoursSection({ bots }: { bots: CloudBots }) {
   );
 }
 
-/// The machine the bots share, and each agent's sign-in on it.
+/// The machine the bots share, and each agent's sign-in on it: Claude Code,
+/// Codex and GitHub always, any other agent once signed in there, and Add
+/// agent for the rest, as Settings › Sandboxes has it.
 function MachineSection() {
   const machine = useServers().find((s) => s.cloudBot);
+  const server = machine?.id ?? null;
+  const [who, setWho] = useState<Record<SignInAgent, string | null> | null>(null);
+  const [open, setOpen] = useState<SignInAgent | null>(null);
+  const read = useCallback(() => {
+    if (server) void signedIn(server).then(setWho);
+  }, [server]);
+  useEffect(read, [read]);
   if (!machine) return null;
+  const added = MORE_AGENTS.filter((a) => who?.[a.id]);
+  const rows: SignInAgent[] = [...SIGN_IN_AGENTS.map((a) => a.agent), ...added.map((a) => a.id)];
   return (
-    <SettingsSection title="Machine">
+    <SettingsSection
+      title="Machine"
+      action={<AddAgentMenu agents={MORE_AGENTS.filter((a) => !added.includes(a))} onPick={setOpen} />}
+    >
       <SettingsCard>
         <CardRow icon={<IconTile><ServersIcon /></IconTile>} title={machine.name} detail="2 vCPU · 4 GB · 20 GB" />
       </SettingsCard>
-      <SignIns server={machine.id} />
+      <SignIns server={machine.id} who={who} rows={rows} open={open} setOpen={setOpen} onSignedIn={read} />
     </SettingsSection>
   );
 }
 
-function SignIns({ server }: { server: ServerId }) {
-  const [who, setWho] = useState<Record<SignInAgent, string | null> | null>(null);
-  const [open, setOpen] = useState<SignInAgent | null>(null);
-  const read = useCallback(() => {
-    void signedIn(server).then(setWho);
-  }, [server]);
-  useEffect(read, [read]);
+function SignIns({
+  server,
+  who,
+  rows,
+  open,
+  setOpen,
+  onSignedIn,
+}: {
+  server: ServerId;
+  who: Record<SignInAgent, string | null> | null;
+  rows: SignInAgent[];
+  open: SignInAgent | null;
+  setOpen: (agent: SignInAgent | null) => void;
+  onSignedIn: () => void;
+}) {
   return (
     <SettingsCard>
-      {SIGN_IN_AGENTS.map(({ agent, label }) => (
+      {rows.map((agent) => (
         <CardRow
           key={agent}
           icon={
             <IconTile>
-              {agent === "gh" ? <GitHubIcon className="size-4" /> : <AgentIcon harness={agent === "claude" ? "claude_code" : "codex"} brand className="size-4" />}
+              {agent === "gh" ? <GitHubIcon className="size-4" /> : <AgentIcon harness={harnessOfSignIn(agent)!} brand className="size-4" />}
             </IconTile>
           }
-          title={label}
+          title={signInLabel(agent)}
           detail={who === null ? <Spinner className="size-3" /> : (who[agent] ?? "Not signed in")}
         >
           <Button variant="outline" size="sm" onClick={() => setOpen(agent)}>
@@ -196,7 +232,7 @@ function SignIns({ server }: { server: ServerId }) {
         agent={open}
         onClose={(done) => {
           setOpen(null);
-          if (done) read();
+          if (done) onSignedIn();
         }}
       />
     </SettingsCard>

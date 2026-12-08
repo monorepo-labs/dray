@@ -1581,7 +1581,7 @@ const restoreDraftControls = (draft: Draft) => {
 /// threw, and a later click claimed the request while this one was out. That
 /// last is not a failure, but the winning click owns the teardown and doing it
 /// twice is doing it for a session the reader has already left.
-const handleSelectSessionIndexItem = async (sessionId: string): Promise<boolean> => {
+const handleSelectSessionIndexItem = async (sessionId: string, known?: SessionIndexItem): Promise<boolean> => {
   // Claimed synchronously, so a click arriving during the read below is visible
   // to it immediately. The rendered selection cannot serve here — it is a render
   // behind, so a read finishing in that gap would still see itself as current.
@@ -1618,7 +1618,10 @@ const handleSelectSessionIndexItem = async (sessionId: string): Promise<boolean>
     markSessionRead(sessionId);
   }
 
-  const indexItem = sessionIndexItems.find((i) => i.sessionId === sessionId);
+  // `known` stands in for a row the index has not heard of yet: a chat just
+  // started on another machine lands there a beat after its id comes back,
+  // and opened before that the composer kept its own agent and model.
+  const indexItem = sessionIndexItems.find((i) => i.sessionId === sessionId) ?? known;
   if (indexItem) {
     restoreSessionControls(indexItem);
   }

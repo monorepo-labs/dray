@@ -4,7 +4,8 @@ import { useEffect, useSyncExternalStore } from "react";
 import { channel } from "@/lib/channel";
 import { invokeNewer } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
-import type { AgentAccounts, Bot, BotExport, BotLeft, IntegrationsView } from "@/types/events";
+import { AGENT_LABELS } from "@/lib/model";
+import type { AgentAccounts, Bot, BotExport, BotLeft, Harness, IntegrationsView } from "@/types/events";
 
 /// Cloud for bots (#1862): one Dray-hosted machine all the reader's cloud bots
 /// share, on a $12 monthly plan bought from the app. Read from the site's
@@ -86,14 +87,28 @@ export async function manageBots() {
 export const startBotMachine = () =>
   invoke<ServerId>("start_cloud_machine", { repo: null, org: null, size: null, kind: "bot", task: null }, LOCAL);
 
-/// The sign-ins a cloud machine offers, each the agent's own login.
-export type SignInAgent = "claude" | "codex" | "gh";
+/// The sign-ins a cloud machine offers, each the agent's own login: Claude
+/// Code, Codex and GitHub always listed, the other agents added (Add agent).
+export type SignInAgent = "claude" | "codex" | "gh" | "grok" | "fx" | "pi" | "opencode" | "antigravity";
 
 export const SIGN_IN_AGENTS: { agent: SignInAgent; label: string }[] = [
   { agent: "claude", label: "Claude Code" },
   { agent: "codex", label: "Codex" },
   { agent: "gh", label: "GitHub" },
 ];
+
+/// The agent a sign-in is for, gh being none.
+export const harnessOfSignIn = (agent: SignInAgent): Harness | null =>
+  agent === "gh" ? null : agent === "claude" ? "claude_code" : agent;
+
+/// The sign-in an agent is signed in through.
+export const signInOf = (harness: Harness): Exclude<SignInAgent, "gh"> => (harness === "claude_code" ? "claude" : harness);
+
+/// A sign-in's name: its agent's own, as the picker has it.
+export const signInLabel = (agent: SignInAgent): string => {
+  const harness = harnessOfSignIn(agent);
+  return harness ? AGENT_LABELS[harness] : "GitHub";
+};
 
 /// An agent's own login, run on `server`: its link, and the code to type there
 /// for a device flow. Claude's code comes back the other way, through `finish`.
@@ -114,7 +129,16 @@ export async function signedIn(server: ServerId): Promise<Record<SignInAgent, st
     const account = accounts.find((a) => a.harness === harness)?.accounts.find((a) => a.state === "logged_in");
     return account ? (account.detail ?? account.label) : null;
   };
-  return { claude: who("claude_code"), codex: who("codex"), gh: integrations?.github?.userName ?? null };
+  return {
+    claude: who("claude_code"),
+    codex: who("codex"),
+    gh: integrations?.github?.userName ?? null,
+    grok: who("grok"),
+    fx: who("fx"),
+    pi: who("pi"),
+    opencode: who("opencode"),
+    antigravity: who("antigravity"),
+  };
 }
 
 /// Moves `bot` from its server to `to`: packed there, carried by this app,
