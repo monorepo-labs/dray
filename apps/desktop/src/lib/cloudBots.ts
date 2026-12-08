@@ -2,6 +2,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
+import { invokeNewer } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import type { AgentAccounts, Bot, BotExport, BotLeft, IntegrationsView } from "@/types/events";
 
@@ -97,10 +98,10 @@ export const SIGN_IN_AGENTS: { agent: SignInAgent; label: string }[] = [
 /// An agent's own login, run on `server`: its link, and the code to type there
 /// for a device flow. Claude's code comes back the other way, through `finish`.
 export const agentLogin = {
-  start: (server: ServerId, agent: SignInAgent) => invoke<{ url: string; code?: string }>("agent_login_start", { agent }, server),
-  finish: (server: ServerId, code: string) => invoke<null>("agent_login_finish", { code }, server),
-  wait: (server: ServerId) => invoke<boolean>("agent_login_wait", {}, server),
-  cancel: (server: ServerId) => invoke<null>("agent_login_cancel", {}, server).catch(() => null),
+  start: (server: ServerId, agent: SignInAgent) => invokeNewer<{ url: string; code?: string }>("agent_login_start", { agent }, server),
+  finish: (server: ServerId, code: string) => invokeNewer<null>("agent_login_finish", { code }, server),
+  wait: (server: ServerId) => invokeNewer<boolean>("agent_login_wait", {}, server),
+  cancel: (server: ServerId) => invokeNewer<null>("agent_login_cancel", {}, server).catch(() => null),
 };
 
 /// Who each agent on `server` is signed in as, by agent; null where signed out.
@@ -120,7 +121,7 @@ export async function signedIn(server: ServerId): Promise<Record<SignInAgent, st
 /// made anew on `to`. The old one is deleted where it has no unsettled task,
 /// and otherwise stays for them with its routines paused.
 export async function moveBot(bot: Bot, from: ServerId, to: ServerId): Promise<{ bot: Bot; left: BotLeft }> {
-  const packed = await invoke<BotExport>("export_bot", { id: bot.id }, from);
+  const packed = await invokeNewer<BotExport>("export_bot", { id: bot.id }, from);
   let landed: string;
   try {
     landed = await invoke<string>("carry_bot", { from, to, path: packed.path }, LOCAL);
@@ -130,12 +131,12 @@ export async function moveBot(bot: Bot, from: ServerId, to: ServerId): Promise<{
   }
   let made: Bot;
   try {
-    made = await invoke<Bot>("import_bot", { path: landed }, to);
+    made = await invokeNewer<Bot>("import_bot", { path: landed }, to);
   } catch (e) {
     void invoke("drop_bot_export", { path: landed }, to).catch(() => {});
     void invoke("drop_bot_export", { path: packed.path }, from).catch(() => {});
     throw e;
   }
-  const left = await invoke<BotLeft>("leave_bot", { id: bot.id, export: packed.path }, from);
+  const left = await invokeNewer<BotLeft>("leave_bot", { id: bot.id, export: packed.path }, from);
   return { bot: made, left };
 }

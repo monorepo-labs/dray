@@ -5,11 +5,13 @@ import { BoatIcon, FolderIcon } from "@/components/DrayIcons";
 import { useOwnSettingsTitle } from "@/components/settings/headerAction";
 import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, SettingsCard } from "@/components/settings/SettingsCard";
+import { ServerUpdateLine } from "@/components/ServerUpdateLine";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { boatApi } from "@/lib/byoBoat";
 import { githubSlug } from "@/lib/cloud";
 import { serverName, useServers } from "@/lib/servers";
+import { olderThan, SINCE } from "@/lib/serverUpdate";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
@@ -29,6 +31,8 @@ export default function ProjectsSettings({
   const servers = useServers();
   const machines = servers.filter((s) => s.id !== LOCAL && !s.cloud && !s.via);
   const boats = useBoatServers(projects);
+  // A machine whose release predates bot tasks there is asked to update.
+  const old = (id: string | null) => olderThan(machines.find((m) => m.id === id), SINCE.botTasks);
 
   return (
     <>
@@ -59,6 +63,7 @@ export default function ProjectsSettings({
                 icon={<IconTile><FolderIcon /></IconTile>}
                 title={project.name}
                 detail={githubSlug(project.remote) ?? undefined}
+                below={project.runsOn && old(project.runsOn) ? <ServerUpdateLine server={project.runsOn} /> : undefined}
               >
                 <span className="shrink-0 text-xs text-muted-foreground">Bot tasks</span>
                 <DropdownMenu>
@@ -78,6 +83,7 @@ export default function ProjectsSettings({
                       >
                         {o.icon}
                         <span className="flex-1">{o.label}</span>
+                        {old(o.id) && <span className="text-xs whitespace-nowrap text-muted-foreground">Needs update</span>}
                         {o.id === picked.id && <Check className="size-3.5" />}
                       </DropdownMenuItem>
                     ))}

@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
 import { type CloudSize, githubSlug, setCloudAllowed } from "@/lib/cloud";
+import { invokeNewer } from "@/lib/serverUpdate";
 import { invoke, listen, LOCAL } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
@@ -140,7 +141,7 @@ export const cloudApi = {
   save: (org: string, slug: string, body: ProjectSave) => call<CloudProjectConfig>("PUT", projectPath(org, slug), body),
   build: (org: string, slug: string) => call<CloudProjectConfig>("POST", `${projectPath(org, slug)}/build`),
   cancel: (org: string, slug: string) => call<CloudProjectConfig>("DELETE", `${projectPath(org, slug)}/build`),
-  detect: (path: string, server = LOCAL) => invoke<DetectedSetup>("detect_cloud_setup", { path }, server),
+  detect: (path: string, server = LOCAL) => invokeNewer<DetectedSetup>("detect_cloud_setup", { path }, server),
 };
 
 /// Which org a repo's Cloud task runs under. The repo's owner names it: an

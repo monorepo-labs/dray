@@ -195,6 +195,7 @@ import { onBoat, useBoatAccount, useBoatPicks } from "@/lib/byoBoat";
 import TranscriptSkeleton from "@/components/chat/TranscriptSkeleton";
 import { checkoutsOf, groupProjects, keyOfPath, lastUsedCheckout, nextCheckout } from "@/lib/projectGroups";
 import { cloudServer, serverConnected, serverName, shownOffline, useServers } from "@/lib/servers";
+import { isUnknownCommand, ServerTooOld } from "@/lib/serverUpdate";
 import { notePrMerged, prMergedNoted } from "@/lib/signInNudge";
 import { canTagFrom } from "@/lib/sessionTag";
 import { useReachableSessions } from "@/hooks/useReachableSessions";
@@ -2028,9 +2029,7 @@ function App() {
     } catch (e) {
       const said = e instanceof Error ? e.message : String(e);
       // Asked before anything is made, so nothing is left to tidy up.
-      if (said.includes("unknown command")) {
-        return { error: "This server is older than the pull requests page. Update it, then start the task again." };
-      }
+      if (isUnknownCommand(said)) return { error: String(new ServerTooOld(server)) };
       return { error: said };
     }
   };
@@ -3362,7 +3361,7 @@ function App() {
     const ref = { tracker, id, identifier, title, url };
     await invoke("send_issue_to_bot", { botId: bot.id, issue: ref, note: note.trim() || null }, serverOfBot(bot)).catch(
       (e) => {
-        throw String(e).includes("unknown command") ? new Error(`Update ${bot.name}'s server to send it issues.`) : e;
+        throw isUnknownCommand(e) ? new ServerTooOld(serverOfBot(bot)) : e;
       },
     );
   };

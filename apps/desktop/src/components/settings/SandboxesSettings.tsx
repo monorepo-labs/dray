@@ -9,6 +9,7 @@ import { AppRow, Field, Heading, MASK, PasteEnv } from "@/components/settings/Cl
 import { useOwnSettingsTitle } from "@/components/settings/headerAction";
 import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
+import { FailureLine, ServerUpdateLine } from "@/components/ServerUpdateLine";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -19,6 +20,7 @@ import { boatApi, boatServer, refreshBoatAccount, setBoatServer, signedInDetail,
 import { githubSlug } from "@/lib/cloud";
 import { cloudApi, withDetected, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { serverName, useServers } from "@/lib/servers";
+import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { BaseSignIn, BoatAccount, BoatBase, BuildStep, Project, SignIns } from "@/types/events";
@@ -80,17 +82,26 @@ function Overview({
   const [bases, setBases] = useState<BoatBase[]>([]);
   const [connecting, setConnecting] = useState(false);
   const [signing, setSigning] = useState<BoatAgent | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  // Older than Boat, by its release or by its answer: asked to update, and
+  // read again once it comes back on another release.
+  const release = useServers().find((s) => s.id === server)?.release;
+  const [refused, setRefused] = useState(false);
+  const tooOld = refused || olderThan({ id: server, release: release ?? null }, SINCE.boat);
 
   const read = useCallback(async () => {
-    const next = await boatApi.account(server).catch(() => null);
+    const next = await boatApi.account(server).catch((e) => {
+      setRefused(e instanceof ServerTooOld);
+      return null;
+    });
+    if (next) setRefused(false);
     setAccount(next);
     if (server === LOCAL) void refreshBoatAccount();
     if (!next?.connected) return;
     setSignIns(await boatApi.signIns(server).catch(() => null));
     setBases(await boatApi.bases(server).catch(() => []));
   }, [server]);
-  useEffect(() => void read(), [read]);
+  useEffect(() => void read(), [read, release]);
 
   // A build moves on at Boat; its row and dialog follow it.
   const building = bases.some((b) => b.status === "building");
@@ -102,7 +113,7 @@ function Overview({
 
   const act = (work: Promise<unknown>) => {
     setError(null);
-    return work.catch((e) => setError(String(e))).then(() => read());
+    return work.catch(setError).then(() => read());
   };
 
   // GitHub's own casing is kept: the base clones to `~/dray/<name>`, where a
@@ -125,7 +136,17 @@ function Overview({
       </div>
 
       <SettingsCard>
-        {account === null ? (
+        {tooOld ? (
+          <CardRow
+            icon={<IconTile><BoatIcon /></IconTile>}
+            title="Boat"
+            below={<ServerUpdateLine server={server} />}
+          >
+            <Button size="sm" variant="outline" onClick={() => setConnecting(true)}>
+              Connect
+            </Button>
+          </CardRow>
+        ) : account === null ? (
           <CardRow icon={<IconTile><BoatIcon /></IconTile>} title="Boat">
             <Spinner />
           </CardRow>
@@ -170,7 +191,7 @@ function Overview({
         )}
       </SettingsCard>
 
-      {account?.connected && (
+      {account?.connected && !tooOld && (
         <>
           <SettingsSection title="Sign-ins">
             <SettingsCard>
@@ -222,7 +243,7 @@ function Overview({
           <SoonRow name="Agent 37" icon={<TerminalIcon />} />
         </SettingsCard>
       </SettingsSection>
-      {error && <p className="px-1 text-ui break-words text-destructive">{error}</p>}
+      <FailureLine error={error} className="px-1" />
 
       <ConnectDialog
         open={connecting}
@@ -362,7 +383,12 @@ function ConnectDialog({
   const [key, setKey] = useState("");
   const [on, setOn] = useState<ServerId>(server);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const old = (id: ServerId) => olderThan(servers.find((s) => s.id === id), SINCE.boat);
+  const tooOld = old(on) || (error instanceof ServerTooOld && error.server === on);
+  // Back on a newer release, the refusal no longer holds.
+  const onRelease = servers.find((s) => s.id === on)?.release;
+  useEffect(() => setError(null), [onRelease]);
   useEffect(() => {
     if (!open) return;
     setStep("choose");
@@ -378,7 +404,7 @@ function ConnectDialog({
     setError(null);
     boatApi
       .connect(on, key)
-      .then(() => onConnected(on), (err) => setError(String(err)))
+      .then(() => onConnected(on), setError)
       .finally(() => setBusy(false));
   };
 
@@ -438,23 +464,31 @@ function ConnectDialog({
                     <ChevronDown />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
+                <DropdownMenuContent align="end" className="min-w-56">
                   {[LOCAL, ...servers.map((s) => s.id)].map((id) => (
-                    <DropdownMenuItem key={id} className="gap-2 text-ui" onSelect={() => setOn(id)}>
+                    <DropdownMenuItem
+                      key={id}
+                      className="gap-2 text-ui"
+                      onSelect={() => {
+                        setOn(id);
+                        setError(null);
+                      }}
+                    >
                       <ServerMark server={id} />
                       <span className="flex-1">{serverName(id)}</span>
+                      {old(id) && <span className="text-xs whitespace-nowrap text-muted-foreground">Needs update</span>}
                       {id === on && <Check className="size-3.5" />}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
-            {error && <p className="text-ui break-words text-destructive">{error}</p>}
+            {tooOld ? <ServerUpdateLine server={on} /> : <FailureLine error={error} />}
             <div className="flex justify-end gap-2 pt-1">
               <Button type="button" variant="outline" size="sm" onClick={() => setStep("choose")}>
                 Back
               </Button>
-              <Button type="submit" size="sm" disabled={busy || !key.trim()}>
+              <Button type="submit" size="sm" disabled={busy || !key.trim() || tooOld}>
                 {busy ? <Spinner /> : "Connect"}
               </Button>
             </div>
@@ -476,7 +510,7 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
   const look = AGENTS.find((a) => a.id === agent)!;
   const [start, setStart] = useState<BaseSignIn | null>(null);
   const [state, setState] = useState<"starting" | "waiting" | "done" | "failed">("starting");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [code, setCode] = useState("");
   const [sent, setSent] = useState(false);
   const [copied, copy] = useCopied();
@@ -492,7 +526,7 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
       },
       (e) => {
         if (!live) return;
-        setError(String(e));
+        setError(e);
         setState("failed");
       },
     );
@@ -534,7 +568,7 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
     setSent(true);
     boatApi.signInCode(server, code).catch((err) => {
       setSent(false);
-      setError(String(err));
+      setError(err);
     });
   };
 
@@ -587,7 +621,7 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
               Signed in
             </p>
           )}
-          {state === "failed" && <p className="text-ui break-words text-destructive">{error ?? "Sign-in failed"}</p>}
+          {state === "failed" && <FailureLine error={error ?? "Sign-in failed"} />}
         </div>
       </DialogContent>
     </Dialog>
@@ -687,7 +721,7 @@ function BasePage({
   const [from, setFrom] = useState<"new" | "current">("new");
   const [pasting, setPasting] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const touched = useRef(false);
 
   useEffect(() => {
@@ -721,7 +755,7 @@ function BasePage({
         apply(null);
         if (checkout) cloudApi.detect(checkout.path, serverOfPath(checkout.path)).then(apply, () => {});
       },
-      (e) => live && setError(String(e)),
+      (e) => live && setError(e),
     );
     return () => {
       live = false;
@@ -778,7 +812,7 @@ function BasePage({
     setBusy(true);
     setError(null);
     work()
-      .then(after, (e) => setError(String(e)))
+      .then(after, setError)
       .finally(() => setBusy(false));
   };
 
@@ -813,7 +847,7 @@ function BasePage({
           </Button>
         </div>
       </div>
-      {error && <p className="px-1 text-ui break-words text-destructive">{error}</p>}
+      <FailureLine error={error} className="px-1" />
 
       <section className="flex flex-col">
         <Heading title="Environment" count={setup.env.length}>

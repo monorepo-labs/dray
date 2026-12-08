@@ -5,6 +5,7 @@ import { resumeBoat } from "@/lib/boat";
 import { channel } from "@/lib/channel";
 import { githubSlug, setCloudPick, type PlaceIo } from "@/lib/cloud";
 import { projectKey } from "@/lib/projectGroups";
+import { invokeNewer } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import type { BaseSignIn, BoatAccount, BoatBase, Project, SetupSave, SignedIn, SignIns } from "@/types/events";
 
@@ -112,19 +113,19 @@ export function signedInDetail(signed: SignedIn | null | undefined): string {
 
 /// The Sandboxes page's calls, on the server holding the key.
 export const boatApi = {
-  account: (server: ServerId) => invoke<BoatAccount>("boat_account", {}, server),
-  connect: (server: ServerId, key: string) => invoke<BoatAccount>("boat_connect", { key }, server),
-  disconnect: (server: ServerId) => invoke<null>("boat_disconnect", {}, server),
-  signIns: (server: ServerId) => invoke<SignIns>("boat_sign_ins", {}, server),
-  signIn: (server: ServerId, agent: BoatAgent) => invoke<BaseSignIn>("boat_sign_in", { agent }, server),
-  signInCode: (server: ServerId, code: string) => invoke<null>("boat_sign_in_code", { code }, server),
-  signInState: (server: ServerId, agent: BoatAgent) => invoke<string>("boat_sign_in_state", { agent }, server),
-  signInCancel: (server: ServerId) => invoke<null>("boat_sign_in_cancel", {}, server),
-  bases: (server: ServerId) => invoke<BoatBase[]>("boat_bases", {}, server),
+  account: (server: ServerId) => invokeNewer<BoatAccount>("boat_account", {}, server),
+  connect: (server: ServerId, key: string) => invokeNewer<BoatAccount>("boat_connect", { key }, server),
+  disconnect: (server: ServerId) => invokeNewer<null>("boat_disconnect", {}, server),
+  signIns: (server: ServerId) => invokeNewer<SignIns>("boat_sign_ins", {}, server),
+  signIn: (server: ServerId, agent: BoatAgent) => invokeNewer<BaseSignIn>("boat_sign_in", { agent }, server),
+  signInCode: (server: ServerId, code: string) => invokeNewer<null>("boat_sign_in_code", { code }, server),
+  signInState: (server: ServerId, agent: BoatAgent) => invokeNewer<string>("boat_sign_in_state", { agent }, server),
+  signInCancel: (server: ServerId) => invokeNewer<null>("boat_sign_in_cancel", {}, server),
+  bases: (server: ServerId) => invokeNewer<BoatBase[]>("boat_bases", {}, server),
   saveSetup: (server: ServerId, repo: string, setup: SetupSave) =>
-    invoke<BoatBase>("boat_base_save_setup", { repo, setup }, server),
-  reveal: (server: ServerId, repo: string) => invoke<Record<string, string>>("boat_base_reveal", { repo }, server),
-  build: (server: ServerId, repo: string, current: boolean) => invoke<BoatBase>("boat_base_build", { repo, current }, server),
-  cancel: (server: ServerId, repo: string) => invoke<BoatBase>("boat_base_cancel", { repo }, server),
-  remove: (server: ServerId, repo: string) => invoke<null>("boat_base_delete", { repo }, server),
+    invokeNewer<BoatBase>("boat_base_save_setup", { repo, setup }, server),
+  reveal: (server: ServerId, repo: string) => invokeNewer<Record<string, string>>("boat_base_reveal", { repo }, server),
+  build: (server: ServerId, repo: string, current: boolean) => invokeNewer<BoatBase>("boat_base_build", { repo, current }, server),
+  cancel: (server: ServerId, repo: string) => invokeNewer<BoatBase>("boat_base_cancel", { repo }, server),
+  remove: (server: ServerId, repo: string) => invokeNewer<null>("boat_base_delete", { repo }, server),
 };

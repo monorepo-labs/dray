@@ -3,11 +3,13 @@ import { useEffect, useRef, useState } from "react";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
 
+import { FailureLine } from "@/components/ServerUpdateLine";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { agentLogin, SIGN_IN_AGENTS, type SignInAgent } from "@/lib/cloudBots";
+import { ServerTooOld } from "@/lib/serverUpdate";
 import type { ServerId } from "@/lib/transport";
 
 /// Signs an agent in on `server` through the agent's own login, run there:
@@ -27,7 +29,7 @@ export default function AgentSignIn({
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const done = useRef(false);
 
   useEffect(() => {
@@ -52,7 +54,7 @@ export default function AgentSignIn({
           }
         }
       } catch (e) {
-        if (live) setError(String(e));
+        if (live) setError(e);
       }
     })();
     return () => {
@@ -75,11 +77,11 @@ export default function AgentSignIn({
           onClose(true);
         },
         (e) => {
-          setError(String(e));
+          setError(e);
           // Claude takes one code per link: a fresh link for the next try.
           setStart(null);
           setCode("");
-          void agentLogin.start(server, "claude").then(setStart, (e2) => setError(`${e} · ${e2}`));
+          void agentLogin.start(server, "claude").then(setStart, (e2) => setError(e2 instanceof ServerTooOld ? e2 : `${e} · ${e2}`));
         },
       )
       .finally(() => setBusy(false));
@@ -133,7 +135,7 @@ export default function AgentSignIn({
               onChange={(e) => setCode(e.target.value)}
             />
           )}
-          {error && <p className="text-ui break-words text-destructive">{error}</p>}
+          <FailureLine error={error} />
           <div className="flex items-center justify-end gap-2">
             {device && start && !error && <Spinner className="mr-auto size-3.5 text-muted-foreground" />}
             <Button type="button" variant="outline" onClick={() => onClose(false)}>
