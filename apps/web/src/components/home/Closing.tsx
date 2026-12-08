@@ -33,7 +33,13 @@ const GROUPS: { title: string; links: FooterLink[] }[] = [
       { label: "Help", href: "/help" },
     ],
   },
-  { title: "Compare", links: VS_PAGES.map((p) => ({ label: p.name, href: `/vs/${p.slug}` })) },
+  // Orca last in the footer (Yogesh), whatever the hub's order.
+  {
+    title: "Compare",
+    links: [...VS_PAGES]
+      .sort((a, b) => Number(a.slug === "orca") - Number(b.slug === "orca"))
+      .map((p) => ({ label: p.name, href: `/vs/${p.slug}` })),
+  },
   {
     title: "Legal",
     links: [
@@ -56,7 +62,7 @@ export function Closing({
   // The cards' labels are Inter everywhere now; only the install command stays mono.
   const LABEL = "text-[13px] leading-[18px] font-medium text-white/70";
   return (
-    <section data-scheme="dark" className={`relative flex flex-col overflow-clip bg-[#1612F8] px-5 pt-10 sm:px-8 sm:pt-24`}>
+    <section data-scheme="dark" className={`relative flex flex-col overflow-clip bg-[#1612F8] px-5 pt-10 sm:px-8 sm:pt-16`}>
       <Stripes />
       <Tiles />
 
@@ -71,7 +77,7 @@ export function Closing({
           </Title>
         )}
 
-        <div className="mt-6 grid gap-[2px] sm:mt-12 sm:grid-cols-2">
+        <div className="mt-6 grid gap-[2px] sm:mt-8 sm:grid-cols-2">
           <Way label="On your devices" title="Download the app." labelClass={LABEL}>
             {/* A phone can't install the desktop apps: its own store button
                 and the link mailed for later, like the hero's. */}
@@ -91,10 +97,10 @@ export function Closing({
         </div>
       </div>
 
-      {/* The band is sized so it and the footer fit one 900px-tall screen
-          when scrolled to the bottom; the bottom padding keeps the links
-          above the tile band's lit row. */}
-      <footer className="relative mx-auto mt-8 flex w-full max-w-[960px] flex-col gap-8 pb-10 sm:mt-12 sm:gap-12 sm:pb-[184px]">
+      {/* Sized so the band and footer fit a 1440x900 Mac's browser, about
+          780px of page under its bars, when scrolled to the bottom; the
+          bottom padding keeps the links above the tile band's lit row. */}
+      <footer className="relative mx-auto mt-8 flex w-full max-w-[960px] flex-col gap-6 pb-10 sm:pb-32">
         <nav aria-label="Footer" className="grid grid-cols-4 gap-x-4 sm:gap-x-8">
           {GROUPS.map((g) => (
             <div key={g.title} className="flex min-w-0 flex-col gap-3">
@@ -145,7 +151,7 @@ function Way({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex min-w-0 flex-col justify-between gap-6 bg-white/10 p-5 sm:min-h-[200px] sm:gap-8 sm:p-6">
+    <div className="flex min-w-0 flex-col justify-between gap-6 bg-white/10 p-5 sm:min-h-[192px] sm:p-6">
       <div className="flex flex-col gap-1.5">
         <p className={labelClass}>{label}</p>
         <h3 className={CARD_TITLE}>{title}</h3>
