@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"
+      viewBox="0 0 24 24"
+      fill="#000000"
+      role="img"
+      aria-label="OpenCode"
+    >
+      <path fill-rule="evenodd" d="M4 1h16v22H4Zm4 4v14h8V5Z" />
+      <path d="M8 12h8v7H8Z" opacity="0.45" />
+    </svg>

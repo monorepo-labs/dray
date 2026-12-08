@@ -529,7 +529,7 @@ struct RunsSheet: View {
 
 /// A subagent's conversation as a chat of its own: the desktop's `SubagentView`. Claude Code
 /// streams a child's work into the parent's log, so it is live here; fx streams none of it, so
-/// its run is read back from fx's own store once its turn ends.
+/// its run is read back from fx's own store once its turn ends. OpenCode streams none either, and keeps nothing to read.
 struct SubagentChat: View {
     @Environment(Store.self) private var store
     let route: SubagentRoute
@@ -541,7 +541,11 @@ struct SubagentChat: View {
         let live = Set((store.tasks[key] ?? []).map(\.taskId))
         let run = buildRuns(store.transcripts[key]?.events ?? [], session: key, live: live, busy: store.items[key]?.busy ?? false)
             .first { $0.id == route.id }
-        let items = run.map { runItems(run?.fxAgent == nil ? $0.events : fx ?? [], done: $0.done) } ?? []
+        // OpenCode streams nothing of the child's own, so its report, the spawning call's answer,
+        // is drawn as the child's reply once it lands.
+        let report: [Item] = run.flatMap { $0.harness == "opencode" && $0.done ? $0.answer : nil }
+            .map { [.text(id: route.id + ":report", text: $0)] } ?? []
+        let items = (run.map { runItems(run?.fxAgent == nil ? $0.events : fx ?? [], done: $0.done) } ?? []) + report
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 if let run {
