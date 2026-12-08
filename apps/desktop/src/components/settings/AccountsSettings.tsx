@@ -378,7 +378,7 @@ function SignInForm({
 
   return (
     <form
-      className="@container flex flex-col gap-3 rounded-xl bg-card p-3"
+      className="@container flex flex-col gap-3 rounded-xl bg-[var(--settings-card,var(--card))] p-3"
       onSubmit={(e) => {
         e.preventDefault();
         if (!ready || !picked?.needsKey) return;

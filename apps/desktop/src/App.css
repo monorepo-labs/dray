@@ -697,6 +697,11 @@
   /* `--fill-soft`, below: #e5e5e5 was tuned on the old #f7f7f7 frame and read
      a step heavier on white. */
   --sidebar-selected: var(--fill-soft);
+  /* Settings' grouped rows: `--card` is near-white on the white sheet and the
+     rows barely read (Yogesh). Rows sit on a grey with the sheet's white as the
+     line between them; every other surface keeps `--card`. */
+  --settings-card: oklch(0.962 0 0);
+  --settings-card-divide: var(--surface-sheet);
   /* The composer's hairline ring over the card's own drop, for the same reason. */
   --shadow-raised-card: 0 0 0 1px oklch(0 0 0 / 6%), var(--shadow-card);
   --card-edge: transparent;

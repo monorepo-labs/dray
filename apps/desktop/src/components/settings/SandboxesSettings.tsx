@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ClipboardList, Copy, Eye, EyeOff, MoreHorizontal, Plus, Trash2 } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ClipboardList, Copy, Eye, EyeOff, Lock, MoreHorizontal, Plus, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
@@ -19,11 +19,12 @@ import { useCopied } from "@/hooks/useCopied";
 import { boatApi, boatServer, refreshBoatAccount, setBoatServer, signedInDetail, type BoatAgent } from "@/lib/byoBoat";
 import { githubSlug } from "@/lib/cloud";
 import { cloudApi, withDetected, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
+import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
-import type { BaseSignIn, BoatAccount, BoatBase, BuildStep, Project, SignIns } from "@/types/events";
+import type { BoatAccount, BoatBase, BuildStep, GithubRepo, Project, SignedIn, SignInProgress, SignIns } from "@/types/events";
 
 /// Settings › Sandboxes (#1861): the reader's own Boat account, its sign-ins
 /// and each project's base, on the server holding the key. Paper: "Cloud for
@@ -82,6 +83,7 @@ function Overview({
   const [bases, setBases] = useState<BoatBase[]>([]);
   const [connecting, setConnecting] = useState(false);
   const [signing, setSigning] = useState<BoatAgent | null>(null);
+  const [picking, setPicking] = useState(false);
   const [error, setError] = useState<unknown>(null);
   // Older than Boat, by its release or by its answer: asked to update, and
   // read again once it comes back on another release.
@@ -124,7 +126,11 @@ function Overview({
   }
   repos.sort((a, b) => repoName(a).localeCompare(repoName(b)));
   const baseOf = (repo: string) => bases.find((b) => sameRepo(b.repo, repo));
-  const signedIn = !!signIns && !!(signIns.claude || signIns.codex || signIns.github);
+  const added = MORE_AGENTS.filter((a) => signIns?.added?.includes(a.id)).sort(
+    (a, b) => (signIns?.added ?? []).indexOf(a.id) - (signIns?.added ?? []).indexOf(b.id),
+  );
+  const addable = MORE_AGENTS.filter((a) => !added.includes(a));
+  const missing = basesNeed(signIns);
   const firstUnset = repos.find((r) => (baseOf(r)?.status ?? "setup") === "setup");
   const watched = watching ? baseOf(watching) : undefined;
 
@@ -193,10 +199,32 @@ function Overview({
 
       {account?.connected && !tooOld && (
         <>
-          <SettingsSection title="Sign-ins">
+          <SettingsSection
+            title="Sign-ins"
+            action={
+              addable.length > 0 && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="sm" className="text-foreground">
+                      <Plus />
+                      Add agent
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="min-w-50">
+                    {addable.map((agent) => (
+                      <DropdownMenuItem key={agent.id} className="gap-2 text-ui" onSelect={() => setSigning(agent.id)}>
+                        {agent.icon}
+                        {agent.label}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )
+            }
+          >
             <SettingsCard>
-              {AGENTS.map((agent) => {
-                const done = signIns?.[agent.key] ?? null;
+              {[...BASE_AGENTS, ...added].map((agent) => {
+                const done = signIns?.[agent.id === "gh" ? "github" : agent.id] ?? null;
                 return (
                   <CardRow
                     key={agent.id}
@@ -214,24 +242,46 @@ function Overview({
           </SettingsSection>
 
           <SettingsSection title="Project bases">
-            <SettingsCard>
-              {repos.length === 0 ? (
-                <CardRow icon={<IconTile dim><FolderIcon /></IconTile>} title="No projects" dim />
-              ) : (
-                repos.map((repo) => {
-                  const base = baseOf(repo);
-                  return (
-                    <BaseRow
-                      key={repo}
-                      name={projectName(projects, repo)}
-                      base={base ?? null}
-                      primary={signedIn && repo === firstUnset}
-                      onEdit={() => onEdit(repo)}
-                      onWatch={() => onWatch(repo)}
-                    />
-                  );
-                })
+            <div className="-mt-1 flex flex-col gap-1 px-1 pb-2 text-xs text-muted-foreground">
+              <p>A sandbox with your project built and env set. Each task forks from it, so it starts fast and its builds and tests work.</p>
+              {missing && (
+                <p className="flex items-center gap-1">
+                  <Lock className="size-3 shrink-0" />
+                  {missing}
+                </p>
               )}
+            </div>
+            <SettingsCard>
+              {repos.map((repo) => {
+                const base = baseOf(repo);
+                return (
+                  <BaseRow
+                    key={repo}
+                    name={projectName(projects, repo)}
+                    base={base ?? null}
+                    locked={!!missing}
+                    primary={!missing && repo === firstUnset}
+                    onEdit={() => onEdit(repo)}
+                    onWatch={() => onWatch(repo)}
+                  />
+                );
+              })}
+              <button
+                type="button"
+                disabled={!!missing}
+                onClick={() => setPicking(true)}
+                className="cursor-pointer rounded-xl text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 enabled:hover:bg-(--veil-raised) disabled:cursor-default"
+              >
+                <CardRow
+                  icon={
+                    <IconTile dim={!!missing}>
+                      <GitHubIcon />
+                    </IconTile>
+                  }
+                  title="Add from GitHub"
+                  dim={!!missing}
+                />
+              </button>
             </SettingsCard>
           </SettingsSection>
         </>
@@ -265,6 +315,17 @@ function Overview({
           }}
         />
       )}
+      {picking && (
+        <RepoDialog
+          server={server}
+          bases={bases}
+          onClose={() => setPicking(false)}
+          onPick={(repo) => {
+            setPicking(false);
+            onEdit(repo);
+          }}
+        />
+      )}
       {watched && (watched.status === "building" || watched.status === "failed") && (
         <BuildDialog
           base={watched}
@@ -277,11 +338,36 @@ function Overview({
   );
 }
 
-const AGENTS: { id: BoatAgent; key: keyof SignIns; label: string; icon: ReactNode }[] = [
-  { id: "claude", key: "claude", label: "Claude", icon: <AgentIcon harness="claude_code" brand className="size-4" /> },
-  { id: "codex", key: "codex", label: "Codex", icon: <AgentIcon harness="codex" brand className="size-4" /> },
-  { id: "gh", key: "github", label: "GitHub", icon: <GitHubIcon className="size-4" /> },
+type AgentLook = { id: BoatAgent; label: string; icon: ReactNode };
+
+const BASE_AGENTS: AgentLook[] = [
+  { id: "claude", label: "Claude", icon: <AgentIcon harness="claude_code" brand className="size-4" /> },
+  { id: "codex", label: "Codex", icon: <AgentIcon harness="codex" brand className="size-4" /> },
+  { id: "gh", label: "GitHub", icon: <GitHubIcon className="size-4" /> },
 ];
+
+/// The other agents Dray runs, in the picker's order, which the reader adds
+/// to their sign-ins sandbox one at a time.
+const MORE_AGENTS: AgentLook[] = HARNESS_ORDER.filter((h) => h !== "claude_code" && h !== "codex").map((h) => ({
+  id: h as BoatAgent,
+  label: AGENT_LABELS[h],
+  icon: <AgentIcon harness={h} brand className="size-4" />,
+}));
+
+const lookOf = (agent: BoatAgent) => [...BASE_AGENTS, ...MORE_AGENTS].find((a) => a.id === agent) ?? BASE_AGENTS[0];
+
+/// What a base still waits on, in a line, or null once GitHub and an agent
+/// are signed in (Yogesh: "connect gh and at least one agent").
+function basesNeed(signIns: SignIns | null): string | null {
+  const agents: (SignedIn | null | undefined)[] = signIns
+    ? [signIns.claude, signIns.codex, signIns.grok, signIns.fx, signIns.pi, signIns.opencode]
+    : [];
+  const agent = agents.some(Boolean);
+  const github = !!signIns?.github;
+  if (github && agent) return null;
+  if (!github && !agent) return "Sign in to GitHub and an agent to set up a base.";
+  return github ? "Sign in to an agent to set up a base." : "Sign in to GitHub to set up a base.";
+}
 
 const repoName = (repo: string) => repo.split("/").pop() ?? repo;
 
@@ -296,12 +382,15 @@ const shortDate = (at: string) => new Date(at).toLocaleDateString(undefined, { m
 function BaseRow({
   name,
   base,
+  locked,
   primary,
   onEdit,
   onWatch,
 }: {
   name: string;
   base: BoatBase | null;
+  /// GitHub or an agent not signed in yet: a new base can't be set up.
+  locked: boolean;
   primary: boolean;
   onEdit: () => void;
   onWatch: () => void;
@@ -329,7 +418,7 @@ function BaseRow({
           </Button>
         </>
       ) : (
-        <Button variant={primary ? "default" : "outline"} size="sm" onClick={onEdit}>
+        <Button variant={primary ? "default" : "outline"} size="sm" disabled={locked} onClick={onEdit}>
           Set up
         </Button>
       )}
@@ -504,52 +593,55 @@ function ServerMark({ server }: { server: ServerId }) {
   return server === LOCAL ? <LaptopIcon className="size-3.5" /> : <KindIcon kind={kind} className="size-3.5" />;
 }
 
-/// One agent's sign-in on the reader's Boat: its page, its code where it
-/// shows one, and for Claude the code its page gives back.
+/// One agent's sign-in on the reader's Boat: the step it is on while the
+/// sandbox is made, woken and the agent installed, then its page, its code
+/// where it shows one, and for Claude the code its page gives back. Paper:
+/// "Cloud for bots, Sandboxes", S11 to S15.
 function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: BoatAgent; onClose: () => void }) {
-  const look = AGENTS.find((a) => a.id === agent)!;
-  const [start, setStart] = useState<BaseSignIn | null>(null);
-  const [state, setState] = useState<"starting" | "waiting" | "done" | "failed">("starting");
+  const look = lookOf(agent);
+  const [attempt, setAttempt] = useState(0);
+  const [progress, setProgress] = useState<SignInProgress | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [code, setCode] = useState("");
-  const [sent, setSent] = useState(false);
   const [copied, copy] = useCopied();
-  const finished = useRef(false);
 
   useEffect(() => {
     let live = true;
-    boatApi.signIn(server, agent).then(
-      (s) => {
-        if (!live) return;
-        setStart(s);
-        setState("waiting");
-      },
-      (e) => {
-        if (!live) return;
-        setError(e);
-        setState("failed");
-      },
+    setProgress(null);
+    setError(null);
+    setCode("");
+    boatApi.signInStart(server, agent).then(
+      (p) => live && setProgress(p),
+      (e) => live && setError(e),
     );
     return () => {
       live = false;
     };
-  }, [server, agent]);
+  }, [server, agent, attempt]);
 
+  // Each answer arms the next ask; the server asks the sandbox at most every
+  // 3 seconds while the reader is at the page.
+  const state = progress?.state;
   useEffect(() => {
-    if (state !== "waiting") return;
-    const timer = setInterval(() => {
-      void boatApi
-        .signInState(server, agent)
-        .then((s) => {
-          if (s === "done" || s === "failed") {
-            finished.current = true;
-            setState(s);
-          }
-        })
-        .catch(() => {});
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [state, server, agent]);
+    if (!progress || state === "done" || state === "failed") return;
+    let live = true;
+    const timer = setTimeout(
+      () =>
+        void boatApi.signInProgress(server).then(
+          (next) => {
+            if (!live) return;
+            if (next?.agent === agent) setProgress(next);
+            else setError("The sign-in ended. Start it again.");
+          },
+          () => live && setProgress({ ...progress }),
+        ),
+      state === "waiting" ? 1500 : 1000,
+    );
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [progress, state, server, agent]);
 
   useEffect(() => {
     if (state !== "done") return;
@@ -557,24 +649,31 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
     return () => clearTimeout(timer);
   }, [state, onClose]);
 
+  // A code on its way is never walked away from: Claude's answer to it is
+  // what the reader is waiting on.
+  const checking = state === "checking";
   const close = () => {
-    if (!finished.current && state !== "failed") void boatApi.signInCancel(server).catch(() => {});
+    if (checking) return;
+    if (!error && state !== "done" && state !== "failed") void boatApi.signInCancel(server).catch(() => {});
     onClose();
   };
 
   const sendCode = (e: FormEvent) => {
     e.preventDefault();
-    if (!code.trim()) return;
-    setSent(true);
-    boatApi.signInCode(server, code).catch((err) => {
-      setSent(false);
-      setError(err);
-    });
+    if (!code.trim() || !progress) return;
+    setProgress({ ...progress, state: "checking", step: "Checking code", error: null });
+    // The server moves the progress on to its answer, which the next read
+    // brings; a refusal arrives there in Claude's words.
+    void boatApi.signInCode(server, code).catch(() => {});
   };
+
+  const atPage = !!progress?.url && (state === "waiting" || checking);
+  // A device flow waits on its vendor; a pasted code needs no line saying so.
+  const line = !!progress && state !== "failed" && !(state === "waiting" && progress.paste);
 
   return (
     <Dialog open onOpenChange={(open) => !open && close()}>
-      <DialogContent className="sm:max-w-100">
+      <DialogContent className="sm:max-w-100" showClose={!checking} dismissible={!checking}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 [&>svg]:size-4">
             {look.icon}
@@ -582,46 +681,172 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
           </DialogTitle>
         </DialogHeader>
         <div className="flex flex-col gap-3">
-          {state === "starting" && <Spinner />}
-          {start && state === "waiting" && (
+          {!progress && !error && <StepLine state="running" label="Starting sign-in" />}
+          {atPage && progress?.url && (
             <>
-              <Button onClick={() => void openUrl(start.url).catch(console.error)}>
+              <Button disabled={checking} onClick={() => void openUrl(progress.url!).catch(console.error)}>
                 Open sign-in page
                 <ArrowUpRight />
               </Button>
-              {start.code && (
+              {progress.code && (
                 <div className="flex items-center gap-2">
-                  <Input readOnly aria-label="Code" value={start.code} className="flex-1 text-center text-base font-medium tracking-widest" />
-                  <Button variant="outline" size="icon" aria-label="Copy code" onClick={() => void copy(start.code!)}>
+                  <Input readOnly aria-label="Code" value={progress.code} className="flex-1 text-center text-base font-medium tracking-widest" />
+                  <Button variant="outline" size="icon" aria-label="Copy code" onClick={() => void copy(progress.code!)}>
                     {copied ? <Check /> : <Copy />}
                   </Button>
                 </div>
               )}
-              {agent === "claude" && (
+              {progress.paste && (
                 <form onSubmit={sendCode} className="flex items-center gap-2">
                   <Input
                     autoComplete="off"
                     placeholder="Code"
                     aria-label="Code"
+                    type="password"
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
-                    disabled={sent}
+                    disabled={checking}
                     className="flex-1"
                   />
-                  <Button type="submit" disabled={sent || !code.trim()}>
-                    {sent ? <Spinner /> : "Done"}
+                  <Button type="submit" disabled={checking || !code.trim()}>
+                    Done
                   </Button>
                 </form>
               )}
             </>
           )}
-          {state === "done" && (
-            <p className="flex items-center gap-2 text-ui">
-              <CheckIcon className="size-4 text-accent-add" />
-              Signed in
-            </p>
+          {line && progress && (
+            <StepLine
+              state={state === "done" ? "done" : "running"}
+              label={progress.step}
+              dim={state === "waiting" || checking}
+            />
           )}
-          {state === "failed" && <FailureLine error={error ?? "Sign-in failed"} />}
+          {state === "failed" && progress && (
+            <>
+              <StepLine state="failed" label={progress.step} />
+              {progress.error && <p className="text-ui break-words text-destructive">{progress.error}</p>}
+            </>
+          )}
+          {error !== null && <FailureLine error={error} />}
+          {(state === "failed" || (error !== null && !(error instanceof ServerTooOld))) && (
+            <div className="flex justify-end">
+              <Button variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+                Try again
+              </Button>
+            </div>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/// A sign-in's step, as a short label with its state's mark.
+function StepLine({ state, label, dim = false }: { state: BuildStep["state"]; label: string; dim?: boolean }) {
+  return (
+    <p className={cn("flex h-8 items-center gap-2 text-ui font-medium", dim && "text-muted-foreground")}>
+      <StepMark state={state} />
+      {label}
+    </p>
+  );
+}
+
+/// Picks a repo the reader's GitHub account reaches, as signed in on Boat,
+/// to set up a base for: any repo, not only one Dray has a checkout of.
+/// Paper: "Cloud for bots, Sandboxes", S17.
+function RepoDialog({
+  server,
+  bases,
+  onClose,
+  onPick,
+}: {
+  server: ServerId;
+  bases: BoatBase[];
+  onClose: () => void;
+  onPick: (repo: string) => void;
+}) {
+  const [repos, setRepos] = useState<GithubRepo[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    boatApi.githubRepos(server).then(
+      (list) => live && setRepos(list),
+      (e) => live && setError(e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [server]);
+
+  const wanted = query.trim().toLowerCase();
+  const shown = (repos ?? []).filter((r) => !wanted || r.slug.toLowerCase().includes(wanted));
+  const hasBase = (slug: string) => bases.some((b) => sameRepo(b.repo, slug) && (b.snapshot || b.kept));
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-110">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 [&>svg]:size-4">
+            <GitHubIcon />
+            Base from GitHub
+          </DialogTitle>
+        </DialogHeader>
+        <div className="flex flex-col gap-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              autoFocus
+              aria-label="Search repos"
+              placeholder="Search repos"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="pl-8"
+            />
+          </div>
+          {repos === null && !error && <StepLine state="running" label="Reading GitHub repos" dim />}
+          <FailureLine error={error} />
+          {repos !== null && (
+            <div className="-mx-1 flex max-h-80 flex-col overflow-y-auto px-1">
+              {shown.length === 0 ? (
+                <p className="flex h-12 items-center px-2 text-ui text-muted-foreground">No repos</p>
+              ) : (
+                shown.map((repo) => {
+                  const [owner, name] = repo.slug.split("/");
+                  return (
+                    <button
+                      key={repo.slug}
+                      type="button"
+                      onClick={() => setPicked(repo.slug)}
+                      onDoubleClick={() => onPick(repo.slug)}
+                      className={cn(
+                        "flex h-12 shrink-0 cursor-pointer items-center gap-3 rounded-lg px-2 text-left outline-none hover:bg-(--veil-raised) focus-visible:ring-3 focus-visible:ring-ring/50",
+                        picked === repo.slug && "bg-(--veil-raised)",
+                      )}
+                    >
+                      <IconTile>
+                        <FolderIcon />
+                      </IconTile>
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate text-ui font-medium">{name}</span>
+                        <span className="truncate text-xs text-muted-foreground">{owner}</span>
+                      </span>
+                      {hasBase(repo.slug) && <CheckIcon className="size-4 shrink-0 text-accent-add" />}
+                      {picked === repo.slug && <Check className="size-3.5 shrink-0" />}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
+          <div className="flex justify-end">
+            <Button size="sm" disabled={!picked} onClick={() => picked && onPick(picked)}>
+              Set up
+            </Button>
+          </div>
         </div>
       </DialogContent>
     </Dialog>
