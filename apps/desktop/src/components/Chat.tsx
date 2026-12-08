@@ -501,9 +501,11 @@ export default function Chat({
   };
   const placeAtRef = useRef(placeAt);
   placeAtRef.current = placeAt;
-  // A spot met while the chat tab is hidden waits for it to have a size,
-  // which the ResizeObserver below sees.
-  const pendingSpot = useRef<Spot | null>(null);
+  // Whether the scroller is hidden behind another tab, as the ResizeObserver
+  // below last saw it. WebKit can hand a scroller back from `display: none` at
+  // the top, and the scroll event that answers reads as the reader there: it
+  // read a page above and kept the view on it, so every tab trip went a page up.
+  const hidden = useRef(false);
 
   // A new session follows its bottom unless the reader left it scrolled up,
   // or the previous session's scroll position would decide whether this one
@@ -511,15 +513,15 @@ export default function Chat({
   useLayoutEffect(() => {
     // Another session's sends are not this one's.
     sentRef.current = sent;
-    pendingSpot.current = null;
     const at = sessionId ? spots.get(sessionId) : undefined;
     followRef.current = !at;
     if (!at || !sessionId) return;
     setDrawn({ sessionId, from: at.from, turns: at.turns });
     const el = scrollRef.current;
     const content = contentRef.current;
-    if (el && content && el.clientHeight === 0) pendingSpot.current = at;
-    else if (!el || !content || !placeAt(el, content, at)) {
+    // Hidden, the ResizeObserver puts the reader back once the tab is up.
+    if (el && content && el.clientHeight === 0) return;
+    if (!el || !content || !placeAt(el, content, at)) {
       spots.delete(sessionId);
       followRef.current = true;
     }
@@ -679,12 +681,20 @@ export default function Chat({
     const scroller = scrollRef.current;
     const content = contentRef.current;
     if (!scroller || !content) return;
+    hidden.current = scroller.clientHeight === 0;
     const ro = new ResizeObserver(() => {
-      const at = pendingSpot.current;
-      if (at && scroller.clientHeight > 0) {
-        pendingSpot.current = null;
-        if (!placeAtRef.current(scroller, content, at)) {
-          if (session) spots.delete(session.sessionId);
+      // Nothing to read or keep while hidden; the spot taken on the last
+      // scroll is where the reader left it.
+      if (scroller.clientHeight === 0) {
+        hidden.current = true;
+        return;
+      }
+      if (hidden.current) {
+        hidden.current = false;
+        const id = session?.sessionId;
+        const at = !followRef.current && id ? spots.get(id) : undefined;
+        if (at && id && !placeAtRef.current(scroller, content, at)) {
+          spots.delete(id);
           followRef.current = true;
         }
       }
@@ -718,7 +728,7 @@ export default function Chat({
 
   const onScroll = () => {
     const el = scrollRef.current;
-    if (!el) return;
+    if (!el || el.clientHeight === 0 || hidden.current) return;
     const g = glide.current;
     if (g && (Math.abs(el.scrollTop - g.to) <= 1 || performance.now() > g.until)) glide.current = null;
     // A card pick still reading back to its row is not the reader either: the
@@ -761,10 +771,9 @@ export default function Chat({
     noteAnchor();
     askOlder();
     // Taken on every scroll rather than on leaving: by the time anything here
-    // hears of a switch, the next session's rows are already in the DOM. A
-    // hidden chat has no rows on screen to take one from.
+    // hears of a switch or a hidden tab, the rows have moved or gone.
     const content = contentRef.current;
-    if (!session || !content || el.clientHeight === 0) return;
+    if (!session || !content) return;
     const at = followRef.current ? null : topRow(el, content);
     if (at) spots.set(session.sessionId, { ...at, from: held, turns: slideTurns, oldest: oldestKey });
     else spots.delete(session.sessionId);
