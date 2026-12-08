@@ -1020,6 +1020,8 @@ function BoatPath() {
 /// pressing it does.
 function BoatMenu() {
   const { card, well, ink, dim } = brandInk();
+  // Dray's --ring: oklch(0.55 0 0) in light, oklch(0.62 0 0) in dark.
+  const RING = WHITE ? "#737373" : "#8E8E8E";
   const rows: [ReactNode, string, boolean][] = [
     [<LaptopIcon className="size-4 shrink-0" />, "This Mac", false],
     [<BoatIcon className="size-4 shrink-0" />, "Boat", true],
@@ -1040,20 +1042,19 @@ function BoatMenu() {
           </span>
         ))}
       </div>
+      {/* The app's own focus ring (`focus-visible:border-ring ring-3
+          ring-ring/50`): a 1px edge and a soft 3px halo at half strength, in
+          the Dray theme's --ring, which is grey rather than blue. */}
       <div
         className={cn("flex h-12 items-center gap-2 pr-2 pl-3", well)}
-        style={{ boxShadow: `0 0 0 1px ${WHITE ? "#0A0A0A" : "#FFFFFF"}` }}
+        style={{ boxShadow: `0 0 0 1px ${RING}, 0 0 0 4px ${RING}80` }}
       >
         <span className={cn(UI, "text-[11px] leading-4", ink)}>Fix login loop</span>
         <span className={cn("-ml-1 h-4 w-px", WHITE ? "bg-[#0A0A0A]" : "bg-white")} />
-        <span className={cn(UI, "ml-auto flex items-center gap-1 text-[10px] leading-4", dim)}>
-          <BoatIcon className="size-3" />
-          Boat
-        </span>
         <span
           className={cn(
             UI,
-            "flex h-8 items-center gap-1 px-3 text-[11px] leading-4",
+            "ml-auto flex h-8 items-center gap-1 px-3 text-[11px] leading-4",
             WHITE ? "bg-[#0A0A0A] text-white" : "bg-white text-[#0A0A0A]",
           )}
         >

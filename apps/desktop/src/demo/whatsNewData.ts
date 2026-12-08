@@ -10,13 +10,13 @@ export const NEXT_RELEASE: Highlight[] = [
   {
     version: "next",
     item: {
-      title: "Run each task in its own sandbox, on your own Boat account",
-      body: "Connect Boat in Settings and sign your agents in once. Each project gets a base, and each task a sandbox of its own: pick Boat in the composer, or for a project's bot tasks.",
+      title: "Run tasks in your own Boat sandboxes",
+      body: "Connect Boat once in Settings, and each task gets a sandbox of its own.",
       media: [
         {
           kind: "image",
           url: "/demo/whats-new/boat-menu-white.png",
-          alt: "The composer's machine menu with Boat picked, over a task about to start with New task",
+          alt: "The composer's machine menu with Boat picked, over a focused input and a New task button",
         },
       ] satisfies ChangelogItem["media"],
       highlight: { apps: ["desktop"], action: { label: "Open Sandboxes settings", target: "settings/sandboxes" } },
