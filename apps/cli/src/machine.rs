@@ -197,6 +197,13 @@ fn unfinished_warning(server: &ServerSummary) -> Option<String> {
 
 fn line(server: &ServerSummary) -> String {
     let mut line = format!("{}  {}  {}", server.name, server.address, server.status);
+    // What a bot weighs when work can only run on some machines.
+    match (server.os.as_deref(), server.sandbox.as_deref()) {
+        (Some(os), Some(sandbox)) => line.push_str(&format!("  {os}, {sandbox} sandbox")),
+        (Some(os), None) => line.push_str(&format!("  {os}")),
+        (None, Some(sandbox)) => line.push_str(&format!("  {sandbox} sandbox")),
+        (None, None) => {}
+    }
     if let Some(error) = server.error.as_deref().filter(|_| server.status != "connected") {
         line.push_str(&format!("  — {error}"));
     }
@@ -234,6 +241,26 @@ mod tests {
     }
 
     #[test]
+    fn a_line_names_the_os_and_a_sandbox() {
+        let mut server = ServerSummary {
+            id: "a1".into(),
+            name: "boat-bx_x".into(),
+            address: "wss://box".into(),
+            status: "connected".into(),
+            error: None,
+            unfinished: Vec::new(),
+            os: Some("linux".into()),
+            sandbox: Some("boat".into()),
+        };
+        assert_eq!(line(&server), "boat-bx_x  wss://box  connected  linux, boat sandbox");
+        server.sandbox = None;
+        server.os = Some("macos".into());
+        assert_eq!(line(&server), "boat-bx_x  wss://box  connected  macos");
+        server.os = None;
+        assert_eq!(line(&server), "boat-bx_x  wss://box  connected", "an older server says neither");
+    }
+
+    #[test]
     fn warns_only_about_unfinished_tasks() {
         let mut server = ServerSummary {
             id: "a1".into(),
@@ -242,6 +269,8 @@ mod tests {
             status: "off".into(),
             error: None,
             unfinished: Vec::new(),
+            os: None,
+            sandbox: None,
         };
         assert_eq!(unfinished_warning(&server), None);
         server.unfinished = vec!["Fix login".into(), "Ship docs".into()];

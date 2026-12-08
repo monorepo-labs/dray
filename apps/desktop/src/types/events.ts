@@ -646,6 +646,25 @@ export type BackgroundTask = { taskId: string,
 taskType: string, description: string, };
 
 /**
+ * One app of a project, as the setup page lists it.
+ */
+export type BaseApp = { name: string, path: string, enabled: boolean, build: string, test: string, };
+
+/**
+ * A project's base setup as saved: the fields of Cloud's, env by name alone.
+ * The values live in this server's credentials, never beside the setup.
+ */
+export type BaseSetup = { branch: string, runtime: string, install: string, workspace: string | null, apps: Array<BaseApp>, env: Array<string>, };
+
+/**
+ * A sign-in under way: the page to open, and the code to type there where
+ * the login shows one.
+ */
+export type BaseSignIn = { url: string, code: string | null, };
+
+export type BaseStatus = "setup" | "building" | "ready" | "failed";
+
+/**
  * Joins streamed content to its committed counterpart. A message is often
  * `[text, tool_use, …]` and each block arrives as its own event; Claude Code's
  * committed events carry no index, so the mapper derives one by counting blocks
@@ -659,6 +678,54 @@ export type BlockRef = { messageId: string, index: number, };
  * label the call while [`DeltaEvent::InputDelta`] fragments are still landing.
  */
 export type BlockType = { "type": "text" } | { "type": "thinking" } | { "type": "tool_use", id: string, name: string, };
+
+/**
+ * What Settings shows of this server's Boat connection. Never the key.
+ */
+export type BoatAccount = { connected: boolean, 
+/**
+ * Who Boat says the key belongs to.
+ */
+login: string | null, 
+/**
+ * Why the saved key no longer works, where it doesn't.
+ */
+error: string | null, };
+
+/**
+ * A project's base as Settings shows it.
+ */
+export type BoatBase = { 
+/**
+ * `owner/name` on GitHub.
+ */
+repo: string, status: BaseStatus, setup: BaseSetup | null, 
+/**
+ * The build's steps, the latest build's once it has ended.
+ */
+steps: Array<BuildStep>, 
+/**
+ * The sandbox a build runs on, while it does.
+ */
+sandbox: string | null, 
+/**
+ * The saved snapshot task machines start from, where the plan keeps them.
+ */
+snapshot: string | null, 
+/**
+ * The stopped sandbox each task is forked from, where the reader's plan
+ * keeps no saved snapshots ($100 and up since December 2026).
+ */
+kept: string | null, 
+/**
+ * When [`Self::kept`] was last stopped. Boat may drop a stopped
+ * sandbox's disk after 14 days, so [`watch`] wakes it well before.
+ */
+keptAt: string | null, 
+/**
+ * When the base task machines start from was saved.
+ */
+builtAt: string | null, error: string | null, };
 
 /**
  * Where a boat sandbox is, as far as the reader is concerned.
@@ -812,6 +879,8 @@ defaultBase: string | null,
  * changes". Zero switches without asking.
  */
 dirty: number, };
+
+export type BuildStep = { name: string, detail: string | null, state: StepState, };
 
 /**
  * Everything that changed between two snapshots.
@@ -1005,6 +1074,11 @@ image: string | null,
 providers: Array<string>, };
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+
+/**
+ * One env var as the setup page saves it: `value` none keeps what is saved.
+ */
+export type EnvSave = { name: string, value: string | null, };
 
 export type ErrorSource = "harness" | "parser" | "process";
 
@@ -2028,6 +2102,14 @@ space: string | null,
  */
 remote?: string, 
 /**
+ * Where a bot's tasks in this project start by default (#1861): a
+ * machine's id from this server's list, or `boat` for a fresh sandbox on
+ * the reader's own Boat account. `None` is this machine. The composer and
+ * the phone keep their last pick instead; a bot names another machine
+ * where the reader asks or the work cannot run here.
+ */
+runsOn?: string, 
+/**
  * Which project launch reopens, and nothing else. It was the sort key too,
  * which moved every picker's rows on each pick; order is now the file's
  * own, set by the reader in Settings.
@@ -2787,6 +2869,8 @@ export type Settings = { model: string | null,
  */
 approvalPolicy: PermissionMode | null, sandbox: string | null, writableRoots: Array<string>, networkAccess: boolean | null, fastMode: string | null, };
 
+export type SetupSave = { branch: string, runtime: string, install: string, workspace: string | null, apps: Array<BaseApp>, env: Array<EnvSave>, };
+
 /**
  * How the reader chose to sign in, passed through to the site.
  */
@@ -2796,6 +2880,23 @@ export type SignInMethod = "github" | "google" | "email";
  * What [`start`] answers: the page the app opens in the browser.
  */
 export type SignInStarted = { url: string, };
+
+/**
+ * What the home sandbox is signed in to, as each sign-in last finished there.
+ */
+export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github: SignedIn | null, };
+
+export type SignedIn = { 
+/**
+ * Who, as the agent's own CLI reports it: GitHub's user name, Codex's
+ * email. Claude's setup token carries no profile scope, so its CLI
+ * cannot say and this is none.
+ */
+who: string | null, 
+/**
+ * The plan, as the CLI names it (`plus`, `pro`…). Codex's alone.
+ */
+plan: string | null, at: string, };
 
 /**
  * One command the user may type. `name` carries no leading slash — the picker
@@ -2867,6 +2968,8 @@ repo?: string, };
  * Why a press could not start recording, or `None` where it did.
  */
 export type StartRefusal = { "kind": "needsModel" } | { "kind": "needsPermission" };
+
+export type StepState = "waiting" | "running" | "done" | "failed";
 
 /**
  * A running subagent, whose events interleave with the main conversation's on

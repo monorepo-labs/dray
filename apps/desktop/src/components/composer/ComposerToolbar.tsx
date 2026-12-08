@@ -16,6 +16,7 @@ import WorktreeToggle from "@/components/composer/WorktreeToggle";
 import { Button } from "@/components/ui/button";
 import type { ServerId } from "@/lib/transport";
 import ShortcutKeys from "@/components/ShortcutKeys";
+import { onBoat, useBoatAccount, useBoatPicks } from "@/lib/byoBoat";
 import { onCloud, useCloud } from "@/lib/cloud";
 import { lockedMidTurn } from "@/lib/liveControls";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -153,7 +154,9 @@ export default function ComposerToolbar({
   useCloud();
   // Placement picks the checkout, so a branch checked out here would be one
   // the task never runs on.
-  const cloud = onCloud(projects, projectPath);
+  useBoatAccount();
+  useBoatPicks();
+  const cloud = onCloud(projects, projectPath) || onBoat(projects, projectPath);
   return (
     <div className="flex min-w-0 items-center gap-0.5 px-1">
       {/* No radius override: `icon-sm` already carries the app's rounded-square,

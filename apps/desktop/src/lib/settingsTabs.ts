@@ -4,6 +4,8 @@ import { HAS_DICTATION, HAS_ISLAND } from "@/lib/platform";
 /// the Settings page lazily, can name a tab without pulling the page in.
 export const ALL_SETTINGS_TABS = [
   "servers",
+  "sandboxes",
+  "projects",
   "accounts",
   "cloud",
   "secrets",

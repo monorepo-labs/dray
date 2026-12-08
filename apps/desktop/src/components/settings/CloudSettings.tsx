@@ -595,7 +595,7 @@ function ProjectPage({
 
 /// A section heading with a count and actions at its end, as Paper draws the
 /// setup page's: tighter to its card than `SettingsSection`'s.
-function Heading({ title, count, children }: { title: string; count?: ReactNode; children?: ReactNode }) {
+export function Heading({ title, count, children }: { title: string; count?: ReactNode; children?: ReactNode }) {
   return (
     <div className="flex h-8 shrink-0 items-center gap-1.5 pl-1 text-ui">
       <span className="font-medium text-muted-foreground">{title}</span>
@@ -619,7 +619,7 @@ function Detected() {
 
 /// A command field: the input with Detected at its end while the value is
 /// still the one read off the checkout.
-function Field({
+export function Field({
   label,
   value,
   detected,
@@ -651,7 +651,7 @@ function Field({
   );
 }
 
-const MASK = "••••••••••••••••";
+export const MASK = "••••••••••••••••";
 
 function SetupView({
   org,
@@ -1011,7 +1011,7 @@ function NamesView({ slug, config, heading }: { slug: string; config: CloudProje
   );
 }
 
-function AppRow({
+export function AppRow({
   app,
   open,
   detected,
@@ -1076,7 +1076,7 @@ function AppRow({
   );
 }
 
-function PasteEnv({ open, onClose, onAdd }: { open: boolean; onClose: () => void; onAdd: (vars: EnvEdit[]) => void }) {
+export function PasteEnv({ open, onClose, onAdd }: { open: boolean; onClose: () => void; onAdd: (vars: EnvEdit[]) => void }) {
   const [text, setText] = useState("");
   const vars = useMemo(() => parseDotenv(text), [text]);
   useEffect(() => {

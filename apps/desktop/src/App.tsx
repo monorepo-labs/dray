@@ -191,6 +191,7 @@ import { needsSetup, openCloudProject, useCloudAccount } from "@/lib/cloudAccoun
 import BoatWarnings from "@/components/BoatWarnings";
 import { boatAsleep, restoreHeld } from "@/lib/boat";
 import { githubSlug, onCloud, setCloudFailure, useCloud, useCloudFailure, useCloudPicks, usePlacing } from "@/lib/cloud";
+import { onBoat, useBoatAccount, useBoatPicks } from "@/lib/byoBoat";
 import TranscriptSkeleton from "@/components/chat/TranscriptSkeleton";
 import { checkoutsOf, groupProjects, keyOfPath, lastUsedCheckout, nextCheckout } from "@/lib/projectGroups";
 import { cloudServer, serverConnected, serverName, shownOffline, useServers } from "@/lib/servers";
@@ -338,6 +339,7 @@ function App() {
     handleSelectProject,
     handleRemoveProject,
     setProjectSpace,
+    setProjectRunsOn,
     moveProject,
     retagSpace,
     canAnnounce,
@@ -600,6 +602,10 @@ function App() {
   // A new task bound for Cloud runs wherever placement puts it, so an agent
   // missing from the picked checkout's machine says nothing about it.
   const cloudTask = !selectedSessionId && onCloud(projects, projectPath);
+  useBoatAccount();
+  useBoatPicks();
+  // The same for a task bound for the reader's own Boat account.
+  const boatTask = !selectedSessionId && onBoat(projects, projectPath);
   // A Cloud task in a project whose base isn't built says so first, until the
   // reader starts it anyway.
   const cloudAccount = useCloudAccount(cloudTask);
@@ -3711,7 +3717,7 @@ function App() {
   useHotkey("worktree.toggle", () => setUseWorktree((v) => !v), {
     // A worktree has nothing to fork from until a project is picked, which is
     // the same condition the toggle itself is drawn under.
-    enabled: composingNewSession && projectPath !== null && !cloudTask,
+    enabled: composingNewSession && projectPath !== null && !cloudTask && !boatTask,
   });
   // No accelerator: Shift+Tab on its own, and the model gets it because the
   // model is the pick reached for most often. The CLI spends this chord on
@@ -4929,7 +4935,8 @@ function App() {
               <ServerOfflineNotice server={offlineServer} />
             ) : (!selectedSessionId || (selectedSession && harness !== selectedSession.harness)) &&
               missingAgent &&
-              !cloudTask ? (
+              !cloudTask &&
+              !boatTask ? (
               <AgentMissingNotice agent={missingAgent} />
             ) : loggedOutAgent && authTurn && selectedSession ? (
               <LoginExpiredNotice
@@ -4948,7 +4955,7 @@ function App() {
                 onDismiss={() => setCloudFailure(null)}
               />
             ) : placing && !selectedSessionId ? (
-              <CloudNotice step={placing} />
+              <CloudNotice step={placing} boat={boatTask} />
             ) : cloudUnbuilt ? (
               <CloudSetupNotice
                 project={cloudUnbuilt.split("/")[1]}
@@ -5296,6 +5303,7 @@ function App() {
       spaces={spaces}
       startNamingSpace={namingSpace}
       onSetProjectSpace={setProjectSpace}
+      onSetProjectRunsOn={setProjectRunsOn}
       onRemoveProject={handleRemoveProject}
       onCreateSpace={createSpace}
       onRenameSpace={renameSpace}

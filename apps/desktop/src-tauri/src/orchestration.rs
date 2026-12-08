@@ -563,8 +563,35 @@ async fn announce_task(parent: &str, task: &SessionSummary, app: &Sink) {
 
 async fn route_to(request: Request, app: &Sink) -> Result<Response> {
     if let Request::OnMachine(on) = request {
+        // `here` is this machine, past the project's default.
+        if on.machine == crate::projects::RUNS_HERE {
+            return route_here(*on.request, app).await;
+        }
         return on_machine(&on.machine, *on.request, app).await;
     }
+    #[cfg(any(feature = "serve", feature = "desktop"))]
+    if let Some(machine) = bot_default_machine(&request).await {
+        return on_machine(&machine, request, app).await;
+    }
+    route_here(request, app).await
+}
+
+/// Where a bot's new task goes when it names no machine: its project's
+/// default (#1861). Only a bot's: the composer, the phone and a reader's own
+/// `dray` keep starting where they are.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+async fn bot_default_machine(request: &Request) -> Option<String> {
+    let Request::CreateSession(create) = request else { return None };
+    let parent = store::get_session_index_item(create.parent_session_id.as_deref()?).await.ok()??;
+    if !bots::in_bot_tree(&parent).await {
+        return None;
+    }
+    let path = create.project_path.clone().unwrap_or_else(|| parent.project_path.clone());
+    crate::projects::runs_on_for(&path).await
+}
+
+/// [`route_to`] once the machine is settled as this one.
+async fn route_here(request: Request, app: &Sink) -> Result<Response> {
     // A bot here takes a task from any machine it reaches (`attach_from_afar`),
     // so the attach is this machine's to make.
     if let Request::AttachSession(attach) = &request {
@@ -710,6 +737,9 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     if machine == elsewhere::CLOUD && !creates && bot_named.is_none() {
         bail!("only `dray session new` and `dray bot new` take --machine cloud — a cloud task's own machine is named on its row");
     }
+    if machine == elsewhere::BOAT && !creates {
+        bail!("only `dray session new` takes --machine boat — a Boat task's own machine is named on its row");
+    }
     // Cloud for tasks is paused (#1862): Cloud runs bots alone.
     if machine == elsewhere::CLOUD && bot_named.is_none() {
         bail!("Dray Cloud runs bots only for now, so a task can't start there — start it here, or on another machine with --machine <name>");
@@ -727,8 +757,10 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     let placed = match (machine == elsewhere::CLOUD, &bot_named) {
         (true, Some(name)) => Some(elsewhere::start_cloud_bot(name).await?),
         (true, None) => Some(elsewhere::start_cloud(forward.origin.as_deref(), size.as_deref()).await?),
+        (false, _) if machine == elsewhere::BOAT => Some(elsewhere::start_boat(forward.origin.as_deref()).await?),
         (false, _) => None,
     };
+    let on_boat = machine == elsewhere::BOAT;
     let machine = placed.as_deref().unwrap_or(machine);
     let response = elsewhere::forward(machine, &forward).await;
     // Its machine is the task's alone, so one that never got the task goes.
@@ -742,7 +774,11 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
             Err(_) => elsewhere::holds_nothing(id).await,
         };
         if unused {
-            elsewhere::drop_cloud(id).await;
+            if on_boat {
+                let _ = crate::byo_boat::boat_drop(id.clone()).await;
+            } else {
+                elsewhere::drop_cloud(id).await;
+            }
         }
     }
     let response = response?;
@@ -959,6 +995,30 @@ pub(crate) mod elsewhere {
         Ok(id)
     }
 
+    /// `--machine boat`, the reader's own Boat account (#1861).
+    pub const BOAT: &str = "boat";
+
+    /// A fresh sandbox for one task, made by this server with the key it
+    /// holds — no app needed — from the project's base, the project cloned there.
+    pub async fn start_boat(origin: Option<&str>) -> Result<String> {
+        let slug = origin
+            .and_then(|o| o.strip_prefix("github.com/"))
+            .filter(|slug| slug.split('/').count() == 2)
+            .ok_or_else(|| anyhow!("Boat runs projects with a GitHub remote — pass --project <repo path> for one"))?;
+        let id = crate::byo_boat::boat_start_machine(slug.to_string())
+            .await
+            .map_err(|e| anyhow!("couldn't start a Boat machine: {e}"))?;
+        let cloned = async {
+            let saved = machines::on(&id).await?;
+            machines::call(&saved, "clone_github_repo", json!({ "slug": slug })).await
+        };
+        if let Err(e) = cloned.await {
+            let _ = crate::byo_boat::boat_drop(id).await;
+            bail!("couldn't clone {slug} onto its Boat machine: {e}");
+        }
+        Ok(id)
+    }
+
     /// A machine of its own for a bot named `name`, made on Cloud by the app
     /// as a task's is, at the size Settings keeps for bots.
     pub async fn start_cloud_bot(name: &str) -> Result<String> {
@@ -1082,7 +1142,13 @@ pub(crate) mod elsewhere {
     }
 
     async fn forward_to(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
-        let answer = machines::call(&saved, "orchestrate", serde_json::to_value(forward)?).await.map_err(|e| {
+        let args = serde_json::to_value(forward)?;
+        let answer = match machines::call(saved, "orchestrate", args.clone()).await {
+            // A Boat task machine stopped for idleness is woken by what is sent to it.
+            Err(_) if crate::byo_boat::wake_if_stopped(saved).await => machines::call(saved, "orchestrate", args).await,
+            answer => answer,
+        };
+        let answer = answer.map_err(|e| {
             match e.starts_with("unknown command") {
                 true => anyhow!("{}'s Dray server is too old to take dray requests — update it", saved.name),
                 false => anyhow!(e),
@@ -1648,13 +1714,24 @@ async fn answer_on_screen(request: Request) -> Result<Response> {
 #[cfg(any(feature = "serve", feature = "desktop"))]
 async fn machine_list(request: Request) -> Result<Response> {
     use crate::machines;
-    let summarize = |row: machines::Row| dray_proto::ServerSummary {
-        address: row.saved.address(),
-        id: row.saved.id,
-        name: row.saved.name,
-        status: row.status.into(),
-        error: row.error,
-        unfinished: Vec::new(),
+    let summarize = |row: machines::Row| {
+        let sandbox = match (&row.saved.cloud, row.saved.boat.is_some() || row.saved.byo.is_some()) {
+            (Some(_), _) => Some("cloud".to_string()),
+            (None, true) => Some("boat".to_string()),
+            (None, false) => None,
+        };
+        // A sandbox is Linux whether or not it has said so yet.
+        let os = row.saved.os.clone().or_else(|| sandbox.as_ref().map(|_| "linux".to_string()));
+        dray_proto::ServerSummary {
+            address: row.saved.address(),
+            id: row.saved.id,
+            name: row.saved.name,
+            status: row.status.into(),
+            error: row.error,
+            unfinished: Vec::new(),
+            os,
+            sandbox,
+        }
     };
     let row = match request {
         Request::ListServers => {
@@ -1682,7 +1759,7 @@ async fn machine_list(request: Request) -> Result<Response> {
 /// `servers_changed`.
 #[cfg(feature = "desktop")]
 mod server_list {
-    use crate::servers::{self, ServerInfo, ServerStatus};
+    use crate::servers::{self, ServerInfo, ServerKind, ServerStatus};
     use anyhow::{bail, Context, Result};
     use dray_proto::{AddServer, Request, Response, ServerSummary};
 
@@ -1768,6 +1845,14 @@ mod server_list {
             true => serde_json::to_value(server.status).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
             false => "off".to_string(),
         };
+        let (os, sandbox) = match server.kind {
+            ServerKind::Mac => (Some("macos"), None),
+            ServerKind::Linux => (Some("linux"), None),
+            ServerKind::Windows => (Some("windows"), None),
+            ServerKind::Boat => (Some("linux"), Some("boat")),
+            ServerKind::Cloud => (Some("linux"), Some("cloud")),
+            ServerKind::Server => (None, None),
+        };
         ServerSummary {
             id: server.id,
             name: server.name,
@@ -1775,6 +1860,8 @@ mod server_list {
             status,
             error: server.error,
             unfinished: Vec::new(),
+            os: os.map(str::to_string),
+            sandbox: sandbox.map(str::to_string),
         }
     }
 }
