@@ -117,12 +117,19 @@
       "source": "https://www.conductor.build/llms-full.txt",
       "note": null
     },
-    "interface": {
-      "value": "Chat app, with terminal",
+    "gui": {
+      "value": "yes",
       "label": null,
-      "detail": "'The chat, diff, git, terminal, and pull request workflow' per workspace.",
+      "detail": "A Mac app: chat, diff, git, terminal and pull request per workspace.",
       "source": "https://conductor.build/llms-full.txt",
       "note": "Checked 2026-12-08."
+    },
+    "good_ui": {
+      "value": null,
+      "label": null,
+      "detail": null,
+      "source": "Dray's view",
+      "note": "Yogesh's judgement, not sourced; marks pending."
     },
     "open_source": {
       "value": "no",
@@ -144,6 +151,13 @@
       "detail": null,
       "source": "https://www.conductor.build/slack",
       "note": "Docs say 'Download Conductor and sign in', and iPhone pairing needs the same account, but no page says whether local use works without an account."
+    },
+    "analytics": {
+      "value": "Collected; no off switch documented",
+      "label": null,
+      "detail": "'We store analytics data in PostHog when an event occurs in the app', with OS and IP address.",
+      "source": "https://conductor.build/docs/reference/privacy",
+      "note": "Checked 2026-12-08."
     },
     "platforms": {
       "value": "macOS, iOS",

@@ -118,12 +118,19 @@
       "source": "https://docs.capy.ai/models-and-pricing",
       "note": "capy.ai, /pricing and llms.txt list only ChatGPT (Codex), Copilot and SuperGrok; Claude Pro/Max appears in the docs and docs FAQ (`claude setup-token`, Claude Agent SDK)."
     },
-    "interface": {
-      "value": "Chat app, web and desktop",
-      "label": null,
-      "detail": "Threads are a conversation; a shell opens as a tab beside it on the thread's machine.",
+    "gui": {
+      "value": "yes",
+      "label": "Web and desktop",
+      "detail": "Web and desktop apps; each thread is a conversation, a shell opens as a tab.",
       "source": "https://docs.capy.ai/threads",
       "note": "Checked 2026-12-08."
+    },
+    "good_ui": {
+      "value": null,
+      "label": null,
+      "detail": null,
+      "source": "Dray's view",
+      "note": "Yogesh's judgement, not sourced; marks pending."
     },
     "open_source": {
       "value": "no",
@@ -145,6 +152,13 @@
       "detail": "Sign in with Google, GitHub or email; the desktop app pairs your computer as a device.",
       "source": "https://docs.capy.ai/desktop",
       "note": null
+    },
+    "analytics": {
+      "value": "Collected; no off switch documented",
+      "label": null,
+      "detail": "Error reports, performance data and service usage data; first-party analytics with device fingerprinting.",
+      "source": "https://docs.capy.ai/admin/security",
+      "note": "Checked 2026-12-08."
     },
     "platforms": {
       "value": "macOS, Windows, Linux, web",

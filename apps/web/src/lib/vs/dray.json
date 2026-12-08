@@ -95,12 +95,19 @@
       "source": "https://www.drayhq.com/docs/using-dray/agents",
       "note": null
     },
-    "interface": {
-      "value": "Chat app",
+    "gui": {
+      "value": "yes",
       "label": null,
-      "detail": "Each agent in a native chat, with diff, files, PRs and a browser beside it.",
+      "detail": "A desktop app: each agent in a chat, with diff, files, PRs and a browser beside it.",
       "source": "https://www.drayhq.com/docs/using-dray/sessions",
       "note": "Checked 2026-12-08."
+    },
+    "good_ui": {
+      "value": null,
+      "label": null,
+      "detail": null,
+      "source": "Dray's view",
+      "note": "Yogesh's judgement, not sourced; marks pending."
     },
     "open_source": {
       "value": "yes",
@@ -122,6 +129,13 @@
       "detail": "Dray account (GitHub, Google or email). 'Skip for now' works at first; after a few days and a first merged PR, Dray asks you to sign in.",
       "source": "https://www.drayhq.com/docs/get-started/install",
       "note": null
+    },
+    "analytics": {
+      "value": "On by default, off in Settings",
+      "label": null,
+      "detail": "Random install id, app version, OS, chip and named events (agent, model, features used). No prompts, paths or account ids. Settings › About › Share usage analytics, or DRAY_NO_ANALYTICS.",
+      "source": "https://github.com/monorepo-labs/dray/blob/main/apps/desktop/docs/analytics.md",
+      "note": "Checked 2026-12-08."
     },
     "platforms": {
       "value": "macOS, Windows, Linux, iOS, Android",

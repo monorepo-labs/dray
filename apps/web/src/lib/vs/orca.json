@@ -114,12 +114,19 @@
       "source": "https://github.com/stablyai/orca",
       "note": null
     },
-    "interface": {
-      "value": "IDE: chat or terminal view",
-      "label": null,
-      "detail": "Run any agent in Chat UI or as the raw CLI, in splits with terminals, browsers and diffs; Chat is preselected at onboarding.",
+    "gui": {
+      "value": "yes",
+      "label": "IDE",
+      "detail": "An IDE: agents in Chat UI or raw CLI, in splits with terminals, browsers and diffs.",
       "source": "https://orca.dev/docs/agents/native-chat",
       "note": "Checked 2026-12-08."
+    },
+    "good_ui": {
+      "value": null,
+      "label": null,
+      "detail": null,
+      "source": "Dray's view",
+      "note": "Yogesh's judgement, not sourced; marks pending."
     },
     "open_source": {
       "value": "yes",
@@ -141,6 +148,13 @@
       "detail": "Sign-in only for Slack, GitHub and Linear bot triggers and for Orca Relay phone pairing.",
       "source": "https://orca.dev/docs/bots",
       "note": null
+    },
+    "analytics": {
+      "value": "On by default, off in Settings",
+      "label": null,
+      "detail": "Version, OS, CPU architecture, random install and session ids, to PostHog. Settings › Privacy, or DO_NOT_TRACK=1 / ORCA_TELEMETRY_DISABLED=1.",
+      "source": "https://orca.dev/docs/telemetry",
+      "note": "Checked 2026-12-08."
     },
     "platforms": {
       "value": "macOS, Windows, Linux, iOS, Android, web",
