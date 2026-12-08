@@ -760,6 +760,7 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
         (false, _) if machine == elsewhere::BOAT => Some(elsewhere::start_boat(forward.origin.as_deref()).await?),
         (false, _) => None,
     };
+    let on_boat = machine == elsewhere::BOAT;
     let machine = placed.as_deref().unwrap_or(machine);
     let response = elsewhere::forward(machine, &forward).await;
     // Its machine is the task's alone, so one that never got the task goes.
@@ -773,7 +774,7 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
             Err(_) => elsewhere::holds_nothing(id).await,
         };
         if unused {
-            if machine == elsewhere::BOAT {
+            if on_boat {
                 let _ = crate::byo_boat::boat_drop(id.clone()).await;
             } else {
                 elsewhere::drop_cloud(id).await;
@@ -994,11 +995,11 @@ pub(crate) mod elsewhere {
         Ok(id)
     }
 
-    /// `--machine boat`: a fresh sandbox on the reader's own Boat account for
-    /// one task (#1861), made by this server with the key it holds — no app
-    /// needed — from the project's base, with the project cloned there.
+    /// `--machine boat`, the reader's own Boat account (#1861).
     pub const BOAT: &str = "boat";
 
+    /// A fresh sandbox for one task, made by this server with the key it
+    /// holds — no app needed — from the project's base, the project cloned there.
     pub async fn start_boat(origin: Option<&str>) -> Result<String> {
         let slug = origin
             .and_then(|o| o.strip_prefix("github.com/"))

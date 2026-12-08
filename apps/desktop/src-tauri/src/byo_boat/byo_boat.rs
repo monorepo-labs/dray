@@ -1321,10 +1321,22 @@ async fn refresh_bases(key: &str) {
     }
     let home = read_home().await;
     if let Some(id) = home.sandbox.filter(|_| refresh_due(home.kept_at.as_deref(), now)) {
-        match wake_and_rest(key, &id).await {
-            Ok(()) => {
-                let _ = edit_home(|h| h.kept_at = Some(now_rfc3339())).await;
+        // Running means in use, a sign-in most likely, and its own stop
+        // leaves the fresh snapshot. `rest_home` stops nothing a sign-in
+        // started while this woke it, and notes the stop.
+        let woken = match get(key, &id).await {
+            Ok(sandbox) if sandbox.running() => Ok(false),
+            Ok(_) => async {
+                resume_sandbox(key, &id).await?;
+                wait_running(key, &id).await
             }
+            .await
+            .map(|()| true),
+            Err(e) => Err(e),
+        };
+        match woken {
+            Ok(true) => rest_home(key, &id).await,
+            Ok(false) => {}
             Err(e) => eprintln!("[byo boat] could not wake the sign-ins sandbox: {e}"),
         }
     }
