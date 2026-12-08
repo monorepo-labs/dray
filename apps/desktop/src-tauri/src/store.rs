@@ -1361,7 +1361,7 @@ fn live(item: &SessionIndexItem, gone: Option<&str>) -> bool {
 }
 
 /// Bounded at 8 like every tree walk here, so a cycle costs a wrong answer.
-fn live_from_in<'a>(
+pub(crate) fn live_from_in<'a>(
     items: &'a [SessionIndexItem],
     from: &'a SessionIndexItem,
     gone: Option<&str>,
