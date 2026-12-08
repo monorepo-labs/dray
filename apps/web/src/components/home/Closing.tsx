@@ -100,7 +100,7 @@ export function Closing({
       {/* Sized so the band and footer fit a 1440x900 Mac's browser, about
           780px of page under its bars, when scrolled to the bottom; the
           bottom padding keeps the links above the tile band's lit row. */}
-      <footer className="relative mx-auto mt-8 flex w-full max-w-[960px] flex-col gap-6 pb-10 sm:pb-32">
+      <footer className="relative mx-auto mt-10 w-full max-w-[960px] pb-10 sm:mt-[74px] sm:pb-32">
         <nav aria-label="Footer" className="grid grid-cols-4 gap-x-4 sm:gap-x-8">
           {GROUPS.map((g) => (
             <div key={g.title} className="flex min-w-0 flex-col gap-3">
@@ -124,13 +124,10 @@ export function Closing({
                   </li>
                 ))}
               </ul>
+              {g.title === "Legal" && <p className={`${FOOT} mt-3 text-white/50`}>© {new Date().getFullYear()} Dray</p>}
             </div>
           ))}
         </nav>
-        <div className="flex justify-between gap-4">
-          <p className={FOOT}>© {new Date().getFullYear()} Dray</p>
-          <p className={FOOT}>Free and open source</p>
-        </div>
       </footer>
     </section>
   );
