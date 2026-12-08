@@ -55,7 +55,7 @@
     },
     "sandbox": {
       "value": "yes",
-      "label": "Your Boat account",
+      "label": "Boat",
       "detail": "Bring your own Boat: each task runs in its own Boat sandbox on your Boat account; the key stays on your device, never on Dray's site.",
       "source": "https://github.com/monorepo-labs/dray/pull/1863",
       "note": "Ships with PR #1863 (Settings › Sandboxes). No public docs page yet; internal doc apps/desktop/docs/byo-boat.md."
