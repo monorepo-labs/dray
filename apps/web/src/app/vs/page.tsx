@@ -27,7 +27,7 @@ export default function VsHub() {
           <SiteNav bare />
           <div className="flex flex-col gap-4 pt-16 lg:ml-[102px] lg:max-w-[754px] lg:pt-30">
             <p className="text-sm leading-5 tracking-[-0.01em] text-white/30 light:text-black/40">Compare</p>
-            <h1 className="font-inter text-[26px] leading-8 font-light tracking-[-0.03em] text-balance text-[#7C7C7C] sm:text-4xl sm:leading-10 light:text-[#8A8A8A]">
+            <h1 className="font-inter text-[28px] leading-[32px] font-normal tracking-[-0.03em] text-balance text-[#7C7C7C] sm:text-[36px] sm:leading-[40px] light:text-[#8A8A8A]">
               <span className="text-white light:text-[#0A0A0A]">Dray compared.</span> How it stacks up against other apps for running coding agents.
             </h1>
           </div>

@@ -14,8 +14,8 @@ export function VerdictMark({ verdict, className }: { verdict: Verdict; classNam
     <svg viewBox="0 0 18 18" aria-hidden className={`shrink-0 ${className}`}>
       {verdict === "yes" && (
         <>
-          <circle cx="9" cy="9" r="9" className={INK} />
-          <path d="M5.5 9.2l2.3 2.3 4.7-4.9" fill="none" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="stroke-black light:stroke-white" />
+          <circle cx="9" cy="9" r="9" fill="#1612F8" />
+          <path d="M5.5 9.2l2.3 2.3 4.7-4.9" fill="none" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" stroke="#FFFFFF" />
         </>
       )}
       {verdict === "partial" && (
@@ -62,20 +62,20 @@ export function VsName({ slug, name }: { slug: string; name: string }) {
   );
 }
 
-// The hub card's logo square, scaled up to sit beside the page headline.
+// The hub card's logo square, sized to the page headline.
 const TILE =
-  "mr-2 inline-flex size-8 items-center justify-center bg-[#FFFFFF1A] align-middle sm:mr-3 sm:size-11 light:bg-[#EFEFF1] [&:not(:first-child)]:ml-2 sm:[&:not(:first-child)]:ml-3";
+  "mr-2 inline-flex size-7 items-center justify-center bg-[#FFFFFF1A] align-middle sm:mr-3 sm:size-9 light:bg-[#EFEFF1] [&:not(:first-child)]:ml-2 sm:[&:not(:first-child)]:ml-3";
 
 /// The page headline: "Dray vs X" with each product's mark in a tile before its name.
 export function VsHeadline({ slug, name }: { slug: string; name: string }) {
   return (
     <>
       <span aria-hidden className={TILE}>
-        <DrayMark className="h-4 w-auto sm:h-5" />
+        <DrayMark className="h-3 w-auto sm:h-[15px]" />
       </span>
       Dray vs
       <span aria-hidden className={TILE}>
-        <LogoMark slug={slug} className="size-4 sm:size-6" />
+        <LogoMark slug={slug} className="size-4 sm:size-5" />
       </span>
       {name}
     </>
