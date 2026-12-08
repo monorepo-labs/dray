@@ -4,6 +4,7 @@
   "website": "https://herdr.dev",
   "repo": "https://github.com/herdrdev/herdr-app",
   "logo_source": "https://github.com/herdrdev/herdr/blob/master/assets/logo.svg (ram, tile dropped)",
+  "brand": {"tile": "#D9DAD8", "mark": "#303438", "source": "https://github.com/herdrdev/herdr/blob/master/assets/logo.svg (grey tile, ram #303438); herdr.dev favicon matches"},
   "checked_on": "2026-12-07",
   "identity": "Herdr at herdr.dev (github.com/herdrdev). It ships two programs that don't share agents: the original Herdr TUI (a tmux-like terminal multiplexer, repo herdrdev/herdr) and the native Herdr desktop app (repo herdrdev/herdr-app, announced 2026-10-29) built on herdr-core. This page compares the desktop app with herdr-core. Not herd-os/herd.",
   "one_line": "A free, open-source terminal workspace for coding agents: spaces, tabs and panes of real terminals that keep running in a background core, with agent status and SSH machines in one window.",

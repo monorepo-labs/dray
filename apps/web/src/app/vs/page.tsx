@@ -3,7 +3,7 @@ import Link from "next/link";
 
 import { Closing } from "@/components/home/Closing";
 import { SiteNav } from "@/components/home/SiteNav";
-import { DrayMark, LogoMark, VsName } from "@/components/vs/Marks";
+import { BrandTile, DRAY_BRAND, DrayMark, LogoMark, VsName } from "@/components/vs/Marks";
 import { COMPETITORS } from "@/lib/vs";
 
 const title = "Dray compared: T3 Code, Conductor, Orca, Herdr and Capy";
@@ -40,13 +40,13 @@ export default function VsHub() {
                   className="group flex h-60 flex-col justify-between bg-[#FFFFFF1A] p-6 transition-colors hover:bg-[#FFFFFF24] light:bg-[#EFEFF1] light:hover:bg-[#E7E7E9]"
                 >
                   <span aria-hidden className="flex items-center gap-2.5">
-                    <span className="flex size-9 items-center justify-center bg-[#FFFFFF1A] light:bg-white">
+                    <BrandTile brand={DRAY_BRAND} className="flex size-9">
                       <DrayMark className="h-[15px] w-3" />
-                    </span>
+                    </BrandTile>
                     <span className="text-[13px] leading-[18px] text-white/50 light:text-black/50">vs</span>
-                    <span className="flex size-9 items-center justify-center bg-[#FFFFFF1A] light:bg-white">
+                    <BrandTile brand={c.brand} className="flex size-9">
                       <LogoMark slug={c.slug} className="size-5" />
-                    </span>
+                    </BrandTile>
                   </span>
                   <span className="flex flex-col gap-2">
                     <span className="flex items-center justify-between gap-4 text-xl leading-[26px] tracking-[-0.02em] text-white light:text-[#0A0A0A]">

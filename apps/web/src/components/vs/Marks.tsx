@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 /// The table's four marks, from Paper's compare page: a filled check, a
 /// half-filled circle, a struck circle and a dashed one for a cell nobody
 /// could verify.
@@ -62,21 +64,40 @@ export function VsName({ slug, name }: { slug: string; name: string }) {
   );
 }
 
+/// A product's tile and mark colours, read off its own app icon.
+export type Brand = { tile: string; mark: string };
+
+export const DRAY_BRAND: Brand = { tile: "#1612F8", mark: "#FFFFFF" };
+
+/// A logo square in its product's colours. The inset hairline keeps a black
+/// tile visible on the black page and a white one on the light scheme's cards.
+export function BrandTile({ brand, className, children }: { brand: Brand; className: string; children: ReactNode }) {
+  return (
+    <span
+      aria-hidden
+      className={`items-center justify-center shadow-[inset_0_0_0_1px_#FFFFFF1F] light:shadow-[inset_0_0_0_1px_#0000001A] ${className}`}
+      style={{ backgroundColor: brand.tile, color: brand.mark }}
+    >
+      {children}
+    </span>
+  );
+}
+
 // The hub card's logo square, sized to the page headline.
 const TILE =
-  "mr-2 inline-flex size-7 items-center justify-center bg-[#FFFFFF1A] align-middle sm:mr-3 sm:size-9 light:bg-[#EFEFF1] [&:not(:first-child)]:ml-2 sm:[&:not(:first-child)]:ml-3";
+  "mr-2 inline-flex size-7 align-middle sm:mr-3 sm:size-9 [&:not(:first-child)]:ml-2 sm:[&:not(:first-child)]:ml-3";
 
 /// The page headline: "Dray vs X" with each product's mark in a tile before its name.
-export function VsHeadline({ slug, name }: { slug: string; name: string }) {
+export function VsHeadline({ slug, name, brand }: { slug: string; name: string; brand: Brand }) {
   return (
     <>
-      <span aria-hidden className={TILE}>
+      <BrandTile brand={DRAY_BRAND} className={TILE}>
         <DrayMark className="h-3 w-auto sm:h-[15px]" />
-      </span>
+      </BrandTile>
       Dray vs
-      <span aria-hidden className={TILE}>
+      <BrandTile brand={brand} className={TILE}>
         <LogoMark slug={slug} className="size-4 sm:size-5" />
-      </span>
+      </BrandTile>
       {name}
     </>
   );

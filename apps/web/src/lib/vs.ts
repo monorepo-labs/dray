@@ -29,6 +29,8 @@ export type Competitor = {
   repo: string | null;
   /// Where `public/vs/logos/<slug>.svg` came from.
   logo_source: string;
+  /// Tile and mark colours for its logo square, read off its own app icon.
+  brand: { tile: string; mark: string; source: string };
   checked_on: string;
   identity: string;
   one_line: string;

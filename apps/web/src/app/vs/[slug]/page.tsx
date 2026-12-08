@@ -56,7 +56,7 @@ export default async function VsPage({ params }: { params: Promise<{ slug: strin
       <main>
         <Band className="pb-24 lg:pb-[140px]">
           <h1 className="pt-10 font-inter text-[28px] leading-[32px] font-normal tracking-[-0.03em] text-balance sm:pt-[72px] sm:text-[36px] sm:leading-[40px]">
-            <VsHeadline slug={other.slug} name={other.name} />
+            <VsHeadline slug={other.slug} name={other.name} brand={other.brand} />
           </h1>
           <p className={`pt-3 pb-6 text-base leading-[22px] tracking-[-0.01em] sm:pb-8 sm:text-[17px] sm:leading-6 ${SOFT}`}>
             <span className="sm:hidden">{other.blurb}</span>

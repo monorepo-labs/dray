@@ -1,5 +1,5 @@
 import { type Cell, type Competitor, DRAY, GROUPS, longDate } from "@/lib/vs";
-import { DrayMark, LogoMark, type Verdict, VERDICT_TEXT, VerdictMark } from "./Marks";
+import { BrandTile, DRAY_BRAND, DrayMark, LogoMark, type Verdict, VERDICT_TEXT, VerdictMark } from "./Marks";
 
 // Paper's compare page: a label column that grows and two 290px answer
 // columns on wide screens; below `lg` each row stacks, label over the two answers.
@@ -8,7 +8,7 @@ const SMALL = "text-[13px] leading-[18px] text-white/50 light:text-black/50";
 const INK = "text-white light:text-[#0A0A0A]";
 const VERDICTS = ["yes", "partial", "no"];
 // The headline's logo tile, at the header's size.
-const HEADER_TILE = "flex size-6 shrink-0 items-center justify-center bg-[#FFFFFF1A] light:bg-[#EFEFF1]";
+const HEADER_TILE = "flex size-6 shrink-0";
 
 /// The comparison itself: every row from parameters.md, grouped, Dray first.
 export function Table({ other }: { other: Competitor }) {
@@ -20,15 +20,15 @@ export function Table({ other }: { other: Competitor }) {
             Feature
           </span>
           <span role="columnheader" className={`${COL} text-[13px] leading-[18px] font-medium ${INK}`}>
-            <span aria-hidden className={HEADER_TILE}>
+            <BrandTile brand={DRAY_BRAND} className={HEADER_TILE}>
               <DrayMark className="h-3 w-auto" />
-            </span>
+            </BrandTile>
             Dray
           </span>
           <span role="columnheader" className={`${COL} text-[13px] leading-[18px] font-medium ${INK}`}>
-            <span aria-hidden className={HEADER_TILE}>
+            <BrandTile brand={other.brand} className={HEADER_TILE}>
               <LogoMark slug={other.slug} className="size-3.5" />
-            </span>
+            </BrandTile>
             {other.name}
           </span>
         </div>

@@ -4,6 +4,7 @@
   "website": "https://capy.ai",
   "repo": null,
   "logo_source": "https://capy.ai/_marketing/favicon/favicon.svg (dark-scheme variant)",
+  "brand": {"tile": "#FFFFFF", "mark": "#000000", "source": "https://capy.ai/_marketing/favicon/web-app-manifest-192x192.png (white tile, black capybara)"},
   "checked_on": "2026-12-07",
   "identity": "Capy at capy.ai, built by Scrapybara, Inc. (YC F24): a cloud agent platform with web and desktop apps. No other coding product with this name came up.",
   "one_line": "A cloud-first agent platform for engineering teams: threads run on isolated cloud VMs or your own machines, Captains lead swarms of agents, and Capy opens, fixes and merges pull requests.",

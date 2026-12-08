@@ -4,6 +4,7 @@
   "website": "https://orca.dev",
   "repo": "https://github.com/stablyai/orca",
   "logo_source": "https://github.com/stablyai/orca/blob/main/resources/logo.svg",
+  "brand": {"tile": "#0A0A0A", "mark": "#FFFFFF", "source": "https://orca.dev/apple-icon.png (black tile, white mark)"},
   "checked_on": "2026-12-07",
   "identity": "Orca by Stably AI (orca.dev, github.com/stablyai/orca), the open-source agent IDE. Not the Plotly 'orca' image exporter (the bare `orca` Homebrew cask), Orca Security, OrcaCode Review (orcarouter.ai), or the many unrelated GitHub repos named orca. 'Orca Cloud' is its relay for bot triggers, not hosting.",
   "one_line": "A free, MIT-licensed agent IDE for macOS, Windows and Linux that runs any CLI agent in chat or terminal view, in parallel worktrees, with bots you can reach from Slack, GitHub or Linear.",
