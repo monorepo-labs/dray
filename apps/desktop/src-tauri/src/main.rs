@@ -2,6 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // The server alone, before anything can start a thread.
+    if std::env::args().nth(1).as_deref() == Some("--serve") {
+        ade_lib::heap::tune();
+    }
     // Chromium's renderer, GPU and zygote processes on Linux and Windows:
     // this binary again, run with `--type=`. Before tokio, since the zygote
     // forks every renderer and refuses to with other threads alive.

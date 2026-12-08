@@ -93,6 +93,8 @@ pub mod launchd;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod serve;
 #[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod heap;
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod remote_access;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod relay;
