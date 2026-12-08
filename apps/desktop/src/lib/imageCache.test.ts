@@ -6,6 +6,7 @@ import {
   clearImageCache,
   forgetImage,
   holdImage,
+  KEPT_FOR_MS,
   markRefused,
   readImage,
   rememberImage,
@@ -60,6 +61,44 @@ describe("imageCache", () => {
     expect(cachedImage("/scrolled.png")).toBeNull();
     expect(revoked).toEqual([freed]);
     expect(cachedBytes()).toBe(1);
+  });
+
+  it("drops a kept picture two minutes after its chat was left", async () => {
+    vi.useFakeTimers();
+    try {
+      const release = holdImage("/left.png");
+      const src = await readImage("/left.png", async () => dataUrl([1]));
+      release(true);
+      vi.advanceTimersByTime(KEPT_FOR_MS - 1);
+      expect(cachedImage("/left.png")?.src).toBe(src);
+      vi.advanceTimersByTime(1);
+      expect(cachedImage("/left.png")).toBeNull();
+      expect(revoked).toEqual([src]);
+      expect(cachedBytes()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a picture whose chat was come back to before it expired", async () => {
+    vi.useFakeTimers();
+    try {
+      const first = holdImage("/back.png");
+      const src = await readImage("/back.png", async () => dataUrl([1]));
+      first(true);
+      vi.advanceTimersByTime(KEPT_FOR_MS - 1000);
+      const again = holdImage("/back.png");
+      vi.advanceTimersByTime(KEPT_FOR_MS);
+      expect(cachedImage("/back.png")?.src).toBe(src);
+      // Left again: the two minutes start over from here.
+      again(true);
+      vi.advanceTimersByTime(KEPT_FOR_MS - 1);
+      expect(cachedImage("/back.png")).not.toBeNull();
+      vi.advanceTimersByTime(1);
+      expect(cachedImage("/back.png")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a picture unmounted before anything said whether it was in view", async () => {

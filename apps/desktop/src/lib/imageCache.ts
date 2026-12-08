@@ -9,7 +9,8 @@
 ///
 /// Only pictures on screen when their chat is left are kept: those are what
 /// the reader sees first on coming back. One scrolled out of view is freed as
-/// it unmounts and loads again, lazily, when scrolled to.
+/// it unmounts and loads again, lazily, when scrolled to. A kept one goes
+/// `KEPT_FOR_MS` after its chat was left unless the reader came back.
 
 type Entry = {
   src: string;
@@ -26,6 +27,9 @@ type Entry = {
 /// full-size Retina screenshots decoded.
 export const IMAGE_CACHE_BYTES = 64 * 1024 * 1024;
 
+/// How long a picture outlives the chat it was left on screen in.
+export const KEPT_FOR_MS = 2 * 60 * 1000;
+
 /// Paths the asset protocol refused, so a remount goes straight to `read_file`.
 /// Strings alone, so a cap on count is enough.
 const REFUSED_CAP = 1000;
@@ -37,6 +41,7 @@ const holds = new Map<string, { count: number; inView: boolean }>();
 /// `blob:` URLs replaced while their path was on screen, revoked once it is not.
 const retired = new Map<string, string[]>();
 const reads = new Map<string, Promise<string | null>>();
+const expiries = new Map<string, ReturnType<typeof setTimeout>>();
 const refused = new Set<string>();
 let total = 0;
 let budget = IMAGE_CACHE_BYTES;
@@ -67,6 +72,8 @@ export function cachedImage(path: string): Cached | null {
 /// again within a frame, and that first unmount must not free the pictures
 /// kept for the second.
 export function holdImage(path: string): (inView: boolean | null) => void {
+  clearTimeout(expiries.get(path));
+  expiries.delete(path);
   const hold = holds.get(path) ?? { count: 0, inView: false };
   hold.count++;
   holds.set(path, hold);
@@ -83,6 +90,7 @@ export function holdImage(path: string): (inView: boolean | null) => void {
     retired.delete(path);
     const entry = entries.get(path);
     if (entry && !cur.inView) drop(path, entry);
+    else if (entry) expire(path);
     evict();
   };
 }
@@ -142,6 +150,8 @@ export function cachedBytes(): number {
 export function clearImageCache(cap = IMAGE_CACHE_BYTES): void {
   budget = cap;
   for (const [path, entry] of [...entries]) drop(path, entry);
+  for (const timer of expiries.values()) clearTimeout(timer);
+  expiries.clear();
   holds.clear();
   retired.clear();
   refused.clear();
@@ -152,7 +162,23 @@ function put(path: string, entry: Entry) {
   if (old) drop(path, old);
   entries.set(path, entry);
   total += entry.bytes;
+  // A read that lands after its picture unmounted is kept no longer than one
+  // that landed before.
+  if (!holds.has(path)) expire(path);
   evict();
+}
+
+/// Drops `path` once `KEPT_FOR_MS` passes with nothing mounting it again.
+function expire(path: string) {
+  clearTimeout(expiries.get(path));
+  expiries.set(
+    path,
+    setTimeout(() => {
+      expiries.delete(path);
+      const entry = entries.get(path);
+      if (entry && !holds.has(path)) drop(path, entry);
+    }, KEPT_FOR_MS),
+  );
 }
 
 function evict() {
@@ -164,6 +190,8 @@ function evict() {
 
 function drop(path: string, entry: Entry) {
   entries.delete(path);
+  clearTimeout(expiries.get(path));
+  expiries.delete(path);
   total -= entry.bytes;
   if (entry.pin) entry.pin.src = "";
   if (entry.print === null) return;
