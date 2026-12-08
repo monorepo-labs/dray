@@ -34,6 +34,26 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.40.1 · 2026-12-08
+
+### Improved
+
+- Boat sandbox sign-ins show the step they're on, and a failed one says
+  which step and what the agent's CLI said. Grok, fx, pi and OpenCode can
+  be signed in there too.
+- A Boat project base stays locked until GitHub and an agent are signed
+  in, and says what's missing. Add from GitHub lists every repo your
+  GitHub account reaches.
+- A server too old for something you tried says so, with an Update
+  button, instead of an `unknown command` error.
+
+### Fixed
+
+- Signing in to Claude on a Boat sandbox no longer hangs after the code
+  is pasted.
+- The server gives memory back to the system once it's done with it, so
+  it holds far less after opening long chats.
+
 ## 0.40.0 · 2026-12-08 · notify
 
 ### New
