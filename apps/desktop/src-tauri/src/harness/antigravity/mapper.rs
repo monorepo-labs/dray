@@ -29,8 +29,11 @@ const LOGIN_NEEDLES: &[&str] = &[
     "eligibility check failed",
     "verify your account",
     "authentication required",
-    "please sign in",
 ];
+
+/// The turn's text read as an account refusal: agy's own one-line notice,
+/// never a reply that merely mentions signing in.
+const REFUSAL_TEXT: &[&str] = &["verification required", "eligibility check failed"];
 
 /// Per-session state the mapping needs across lines.
 pub struct Mapper {
@@ -177,7 +180,7 @@ impl Mapper {
     fn prompt_done(&mut self, response: PromptResponse) -> Vec<AgentEvent> {
         // agy ends a turn its account was refused with that sentence as the
         // turn's only text, and `end_turn`.
-        let refused = self.running.is_empty() && mentions_any(&self.said, LOGIN_NEEDLES) && self.said.len() < 400;
+        let refused = self.running.is_empty() && mentions_any(&self.said, REFUSAL_TEXT) && self.said.len() < 400;
         let mut out = self.ensure_turn();
         out.extend(self.close_open());
         let (status, final_text) = match response.stop_reason.as_str() {

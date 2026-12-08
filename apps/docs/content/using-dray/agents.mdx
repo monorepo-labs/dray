@@ -151,6 +151,10 @@ The open source agent from [opencode.ai](https://opencode.ai). It runs models fr
 - **MCP servers and instructions** are OpenCode's own: it reads your config, `AGENTS.md` and `~/.claude/skills`. Dray adds its own instructions as one more instruction file.
 - **Session titles** come from OpenCode, once the first turn ends.
 
+Limits:
+
+- A subagent has no stop button. Stop the whole turn instead.
+
 ## Antigravity
 
 Google's coding agent, through its CLI, `agy`. Sign in once by running `agy` in a terminal and picking **Google OAuth**. A new Google account may first have to be verified in the browser; until it is, every turn ends with "Verification Required" and the composer offers **Log in**.
@@ -166,7 +170,3 @@ Google's coding agent, through its CLI, `agy`. Sign in once by running `agy` in 
 Limits:
 
 - Sign out in a terminal: run `agy` and type `/logout`.
-
-Limits:
-
-- A subagent has no stop button. Stop the whole turn instead.
