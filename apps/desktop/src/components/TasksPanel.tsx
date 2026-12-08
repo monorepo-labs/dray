@@ -40,14 +40,15 @@ type TaskState = "asking" | "ready" | "soon" | "idle" | "busy";
 const TASK_STATES: TaskState[] = ["asking", "ready", "soon", "idle", "busy"];
 
 /// Each group's heading. Almost ready is checks running or a PR waiting on
-/// review: things that likely pass on their own.
-const GROUP_LABEL: Record<TaskState | "aside", string> = {
+/// review: things that likely pass on their own. Set aside takes none, its
+/// faded rows already say it.
+const GROUP_LABEL: Record<TaskState | "aside", string | null> = {
   asking: "Needs you",
   ready: "Ready to merge",
   soon: "Almost ready",
   idle: "Idle",
   busy: "Working",
-  aside: "Set aside",
+  aside: null,
 };
 
 /// Where Merge shows: GitHub says it can land.
@@ -169,8 +170,8 @@ export default function TasksPanel({
 
   const { pinned, groups } = taskRuns(rows, prOf);
   const labelled = [
-    ...(pinned.length ? [{ label: "Pinned", rows: pinned }] : []),
-    ...groups.map((g) => ({ label: GROUP_LABEL[g.state], rows: g.rows })),
+    ...(pinned.length ? [{ key: "pinned", label: "Pinned", rows: pinned }] : []),
+    ...groups.map((g) => ({ key: g.state, label: GROUP_LABEL[g.state], rows: g.rows })),
   ];
   const draw = (row: CrewRow) => (
     <TaskRow
@@ -195,8 +196,8 @@ export default function TasksPanel({
       {/* The sidebar's break between runs, `shrink-0` so it survives overflow.
           Rows keep their keys across groups, so a task changing state moves. */}
       {labelled.flatMap((group, i) => [
-        i > 0 && <div key={`gap ${group.label}`} aria-hidden className="h-4 shrink-0" />,
-        <GroupLabel key={group.label} label={group.label} count={group.rows.length} />,
+        i > 0 && <div key={`gap ${group.key}`} aria-hidden className="h-4 shrink-0" />,
+        group.label && <GroupLabel key={group.key} label={group.label} count={group.rows.length} />,
         ...group.rows.map(draw),
       ])}
       </div>
