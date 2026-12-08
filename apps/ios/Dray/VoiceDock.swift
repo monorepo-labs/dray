@@ -605,8 +605,9 @@ struct AgentMark: View {
 
     var body: some View {
         if UIImage(named: "agent-" + harness) != nil {
-            Image("agent-" + harness).resizable().scaledToFit()
-                .foregroundStyle(harness == "claude_code" ? AnyShapeStyle(Theme.claude) : AnyShapeStyle(.foreground))
+            let mark = Image("agent-" + harness).resizable().scaledToFit()
+            // The rest inherit the text's colour; `.foreground` here drew them white on a picked chip's white.
+            if harness == "claude_code" { mark.foregroundStyle(Theme.claude) } else { mark }
         } else {
             Image(systemName: "sparkle").resizable().scaledToFit()
         }
