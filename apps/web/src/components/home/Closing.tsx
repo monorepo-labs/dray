@@ -9,6 +9,7 @@ import { StoreButtons } from "@/components/home/PhoneDownloads";
 import { CARD_TITLE, LABEL as LABEL_TYPE, Title, TITLE_TYPE } from "@/components/home/Section";
 import { Stripes } from "@/components/home/Stripes";
 import { FEEDBACK, INSTALL_LINE, REPO, SPONSOR } from "@/lib/links";
+import { VS_PAGES } from "@/lib/vs-pages";
 
 const LABEL_MONO = `${LABEL_TYPE} text-white/70`;
 
@@ -69,21 +70,33 @@ export function Closing({
         </div>
       </div>
 
-      <footer className="relative mx-auto mt-[120px] flex w-full max-w-[960px] flex-col gap-4 pb-[220px] sm:flex-row sm:items-center sm:justify-between lg:mt-[140px]">
-        <p className={LABEL}>© {new Date().getFullYear()} Dray</p>
-        <nav aria-label="Footer" className="flex flex-wrap gap-x-6 gap-y-2">
-          {LINKS.map((l) => (
-            <a
-              key={l.label}
-              href={l.href}
-              {...(l.out ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-              className={`${LABEL} transition-colors hover:text-white`}
-            >
-              {l.label}
+      <footer className="relative mx-auto mt-[120px] flex w-full max-w-[960px] flex-col gap-6 pb-[220px] lg:mt-[140px]">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className={LABEL}>© {new Date().getFullYear()} Dray</p>
+          <nav aria-label="Footer" className="flex flex-wrap gap-x-6 gap-y-2">
+            {LINKS.map((l) => (
+              <a
+                key={l.label}
+                href={l.href}
+                {...(l.out ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+                className={`${LABEL} transition-colors hover:text-white`}
+              >
+                {l.label}
+              </a>
+            ))}
+          </nav>
+          <p className={LABEL}>Free and open source</p>
+        </div>
+        <nav aria-label="Compare" className="flex flex-wrap gap-x-6 gap-y-2">
+          <a href="/vs" className={`${LABEL} opacity-70 transition-opacity hover:opacity-100`}>
+            Compare
+          </a>
+          {VS_PAGES.map((c) => (
+            <a key={c.slug} href={`/vs/${c.slug}`} className={`${LABEL} transition-colors hover:text-white`}>
+              {c.name}
             </a>
           ))}
         </nav>
-        <p className={LABEL}>Free and open source</p>
       </footer>
     </section>
   );

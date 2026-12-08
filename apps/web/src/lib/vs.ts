@@ -4,6 +4,7 @@ import dray from "./vs/dray.json";
 import herdr from "./vs/herdr.json";
 import orca from "./vs/orca.json";
 import t3 from "./vs/t3-code.json";
+import { VS_PAGES } from "./vs-pages";
 
 /// One table cell. `value` is yes/partial/no, free text, or null for "we
 /// couldn't verify it", which the page draws as Not documented and never guesses.
@@ -51,6 +52,10 @@ export const DRAY = dray as { name: string; pricing: Pricing; rows: Record<strin
 
 /// Hub order. Every slug here gets a page, a hub card and a sitemap entry.
 export const COMPETITORS = [t3, conductor, orca, herdr, capy] as Competitor[];
+
+if (COMPETITORS.some((c, i) => c.slug !== VS_PAGES[i]?.slug || c.name !== VS_PAGES[i]?.name) || COMPETITORS.length !== VS_PAGES.length) {
+  throw new Error("src/lib/vs-pages.ts is out of step with the comparison data in src/lib/vs/");
+}
 
 export function competitor(slug: string): Competitor | undefined {
   return COMPETITORS.find((c) => c.slug === slug);
