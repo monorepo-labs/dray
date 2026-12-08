@@ -3,7 +3,7 @@ import Link from "next/link";
 
 import { Closing } from "@/components/home/Closing";
 import { SiteNav } from "@/components/home/SiteNav";
-import { DrayMark } from "@/components/vs/Marks";
+import { DrayMark, LogoMark, VsName } from "@/components/vs/Marks";
 import { COMPETITORS } from "@/lib/vs";
 
 const title = "Dray compared: T3 Code, Conductor, Orca, Herdr and Capy";
@@ -44,13 +44,13 @@ export default function VsHub() {
                       <DrayMark className="h-[15px] w-3" />
                     </span>
                     <span className="text-[13px] leading-[18px] text-white/50 light:text-black/50">vs</span>
-                    <span className="flex size-9 items-center justify-center border border-dashed border-white/30 text-[15px] leading-5 text-white/70 light:border-black/25 light:text-black/60">
-                      {c.name[0]}
+                    <span className="flex size-9 items-center justify-center bg-[#FFFFFF1A] light:bg-white">
+                      <LogoMark slug={c.slug} className="size-5" />
                     </span>
                   </span>
                   <span className="flex flex-col gap-2">
                     <span className="flex items-center justify-between gap-4 text-xl leading-[26px] tracking-[-0.02em] text-white light:text-[#0A0A0A]">
-                      Dray vs {c.name}
+                      <VsName slug={c.slug} name={c.name} />
                       <svg viewBox="0 0 14 14" aria-hidden className="size-3.5 shrink-0 transition-transform group-hover:translate-x-0.5">
                         <path d="M2 7h10M8 3l4 4-4 4" fill="none" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" className="stroke-white/60 light:stroke-black/50" />
                       </svg>

@@ -1,5 +1,5 @@
 import { type Cell, type Competitor, DRAY, GROUPS, longDate } from "@/lib/vs";
-import { DrayMark, type Verdict, VERDICT_TEXT, VerdictMark } from "./Marks";
+import { DrayMark, LogoMark, type Verdict, VERDICT_TEXT, VerdictMark } from "./Marks";
 
 // Paper's compare page: a label column that grows and two 290px answer
 // columns on wide screens; below `lg` each row stacks, label over the two answers.
@@ -22,7 +22,7 @@ export function Table({ other }: { other: Competitor }) {
             Dray
           </span>
           <span role="columnheader" className={`${COL} text-[13px] leading-[18px] font-medium ${INK}`}>
-            <span aria-hidden className="size-3 shrink-0 border border-dashed border-white/40 light:border-black/30" />
+            <LogoMark slug={other.slug} className="size-3.5" />
             {other.name}
           </span>
         </div>

@@ -35,6 +35,33 @@ export function VerdictMark({ verdict, className }: { verdict: Verdict; classNam
   );
 }
 
+/// Another product's own mark, from its site or repo, kept in
+/// `public/vs/logos/<slug>.svg` as white on transparent. It is drawn as a
+/// luminance mask over the text colour, so every mark reads as one ink in
+/// either scheme and Capy keeps its eyes, which are black cut-outs.
+export function LogoMark({ slug, className }: { slug: string; className?: string }) {
+  const mask = `url(/vs/logos/${slug}.svg) center / contain no-repeat`;
+  return (
+    <span
+      aria-hidden
+      className={`inline-block shrink-0 bg-current ${className}`}
+      style={{ mask, WebkitMask: mask, maskMode: "luminance" }}
+    />
+  );
+}
+
+/// "Dray vs X" with each product's mark before its name, sized to the
+/// surrounding type so one component serves the headline and the hub cards.
+export function VsName({ slug, name }: { slug: string; name: string }) {
+  return (
+    <span>
+      <DrayMark className="mr-[0.28em] inline-block h-[0.7em] w-auto align-[-0.02em]" />
+      Dray vs <LogoMark slug={slug} className="mr-[0.25em] ml-[0.06em] size-[0.82em] align-[-0.1em]" />
+      {name}
+    </span>
+  );
+}
+
 /// Dray's mark: the wordmark's D, alone.
 export function DrayMark({ className }: { className?: string }) {
   return (

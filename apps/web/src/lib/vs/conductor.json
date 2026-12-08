@@ -3,6 +3,7 @@
   "name": "Conductor",
   "website": "https://www.conductor.build",
   "repo": null,
+  "logo_source": "https://www.conductor.build (header mark, inline SVG)",
   "checked_on": "2026-12-07",
   "identity": "Conductor at conductor.build, the Mac app for running coding agents in parallel (YC S24, incorporated as Melty; acquired by Meta, announced 2026-11-04). Not Conductor the SEO platform (conductor.com), Netflix/Orkes Conductor, Superconductor, or ryanmac/code-conductor.",
   "one_line": "A Mac app, now owned by Meta, for running Claude Code, Codex, Cursor and other agents in parallel, each in its own git worktree, with review, PR and merge built in.",

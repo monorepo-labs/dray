@@ -3,6 +3,7 @@
   "name": "T3 Code",
   "website": "https://t3.codes",
   "repo": "https://github.com/pingdotgg/t3code",
+  "logo_source": "https://github.com/pingdotgg/t3code/blob/main/apps/mobile/assets/widget/T3Mark.svg",
   "checked_on": "2026-12-07",
   "identity": "T3 Code by T3 Tools, Inc. (Theo's team; repo pingdotgg/t3code). Not T3 Chat or the T3 Stack (create-t3-app). Many GitHub forks use the same name.",
   "one_line": "A free, MIT-licensed desktop, web and phone app that drives coding-agent CLIs on your machines, with worktrees, diffs and pull requests built in.",

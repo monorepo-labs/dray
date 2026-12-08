@@ -27,6 +27,8 @@ export type Competitor = {
   name: string;
   website: string;
   repo: string | null;
+  /// Where `public/vs/logos/<slug>.svg` came from.
+  logo_source: string;
   checked_on: string;
   identity: string;
   one_line: string;
