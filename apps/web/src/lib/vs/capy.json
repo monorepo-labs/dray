@@ -12,9 +12,7 @@
   "tagline": "Capy runs its own agent, in its cloud or on your machines. Dray is open source and runs Claude Code, Codex and more on your own machines.",
   "blurb": "Your own machines and agent CLIs, or Capy's cloud and agent.",
   "differences": [
-    { "title": "Runs Claude Code, Codex and more, with their own logins.", "art": "agents" },
-    { "title": "Open source, on machines you own.", "art": "machines" },
-    { "title": "Native iOS and Android apps.", "art": "devices" }
+    { "title": "Runs Claude Code, Codex and more, with their own logins.", "art": "agents" }
   ],
   "strengths": [
     { "title": "You want hosted machines.", "line": "Cloud VMs keep agents working with your laptop closed, up to 64 large machines at once on Max." },
@@ -126,11 +124,11 @@
       "note": "Checked 2026-12-08."
     },
     "good_ui": {
-      "value": null,
+      "value": "yes",
       "label": null,
       "detail": null,
       "source": "Dray's view",
-      "note": "Yogesh's judgement, not sourced; marks pending."
+      "note": "Yogesh's judgement, not sourced (2026-12-08)."
     },
     "open_source": {
       "value": "no",

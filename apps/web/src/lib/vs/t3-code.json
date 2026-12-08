@@ -11,11 +11,7 @@
   "best_for": "Developers who want a GUI for coding agents with wide git hosting support (GitLab, Bitbucket, Azure DevOps and more, plus Jira) and no account to run locally, and who don't need a standing bot to manage tasks.",
   "tagline": "Both are free, open-source apps for the agent CLIs you already use. Dray adds bots, and keeps working when you quit.",
   "blurb": "Both are free and open source. Dray adds bots.",
-  "differences": [
-    { "title": "Bots that start tasks and report back.", "art": "bot" },
-    { "title": "Merge a task's pull request right from the bot's chat.", "art": "merge" },
-    { "title": "Analytics never include your agent accounts, and switch off in Settings.", "art": "agents" }
-  ],
+  "differences": [],
   "strengths": [
     { "title": "You use GitLab, Bitbucket or Jira.", "line": "Pull requests on GitHub, GitLab, Bitbucket, Azure DevOps, Gitea, Forgejo and more, and issues from Linear and Jira Cloud." }
   ],
@@ -125,11 +121,11 @@
       "note": "Checked 2026-12-08."
     },
     "good_ui": {
-      "value": null,
+      "value": "no",
       "label": null,
       "detail": null,
       "source": "Dray's view",
-      "note": "Yogesh's judgement, not sourced; marks pending."
+      "note": "Yogesh's judgement, not sourced (2026-12-08)."
     },
     "open_source": {
       "value": "yes",

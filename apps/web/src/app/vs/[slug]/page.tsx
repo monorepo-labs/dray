@@ -85,6 +85,7 @@ export default async function VsPage({ params }: { params: Promise<{ slug: strin
         </Band>
         )}
 
+        {other.strengths.length > 0 && (
         <Band className="pb-24 lg:pb-40">
           <Split title={`When ${other.name} might suit you better.`} line="An honest take. Pick the tool that fits how you work.">
             <ol className="flex min-w-0 flex-col gap-[2px] lg:w-[576px] lg:shrink-0">
@@ -100,6 +101,7 @@ export default async function VsPage({ params }: { params: Promise<{ slug: strin
             </ol>
           </Split>
         </Band>
+        )}
 
         <Band className="pb-24 lg:pb-40">
           <h2 className={`${H2_TYPE} text-[#7C7C7C] light:text-[#8A8A8A]`}>

@@ -16,9 +16,7 @@
     { "title": "Runs tasks on your other machines too.", "art": "machines" },
     { "title": "Open source, with bots that start tasks and report back.", "art": "bot" }
   ],
-  "strengths": [
-    { "title": "You only work on a Mac.", "line": "Conductor is built for macOS alone, with each workspace getting its own branch, worktree, run environment and context folder." }
-  ],
+  "strengths": [],
   "pricing": {
     "title": "Neither charges for agent usage.",
     "amount": "$0",
@@ -125,11 +123,11 @@
       "note": "Checked 2026-12-08."
     },
     "good_ui": {
-      "value": null,
+      "value": "yes",
       "label": null,
       "detail": null,
       "source": "Dray's view",
-      "note": "Yogesh's judgement, not sourced; marks pending."
+      "note": "Yogesh's judgement, not sourced (2026-12-08)."
     },
     "open_source": {
       "value": "no",

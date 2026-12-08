@@ -11,11 +11,7 @@
   "best_for": "Terminal-first developers who want to see every agent's state at a glance, keep tmux-style panes alive across disconnects, script it all from the command line, and customise the app with layouts and mods.",
   "tagline": "Both keep agents running in the background. Herdr is a terminal workspace; Dray is a chat with bots, pull requests and issues.",
   "blurb": "A chat with bots and pull requests, or a terminal workspace.",
-  "differences": [
-    { "title": "Every agent in a chat, with question and permission cards.", "art": "waiting" },
-    { "title": "Bots that start tasks and report back.", "art": "bot" },
-    { "title": "Pull requests and issues, from ticket to merge.", "art": "merge" }
-  ],
+  "differences": [],
   "strengths": [
     { "title": "You live in the terminal.", "line": "Real terminal panes in spaces and tabs, with layouts, JavaScript mods and keys files." }
   ],
@@ -125,11 +121,11 @@
       "note": "Checked 2026-12-08."
     },
     "good_ui": {
-      "value": null,
+      "value": "no",
       "label": null,
       "detail": null,
       "source": "Dray's view",
-      "note": "Yogesh's judgement, not sourced; marks pending."
+      "note": "Yogesh's judgement, not sourced (2026-12-08)."
     },
     "open_source": {
       "value": "yes",

@@ -103,11 +103,11 @@
       "note": "Checked 2026-12-08."
     },
     "good_ui": {
-      "value": null,
+      "value": "yes",
       "label": null,
       "detail": null,
       "source": "Dray's view",
-      "note": "Yogesh's judgement, not sourced; marks pending."
+      "note": "Yogesh's judgement, not sourced (2026-12-08)."
     },
     "open_source": {
       "value": "yes",
