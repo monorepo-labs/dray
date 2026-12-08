@@ -5142,6 +5142,7 @@ function App() {
             {...paneState(selectedSessionId ?? "")}
             {...paneChat}
             bot={!!selectedBot}
+            botHue={selectedBot && (selectedBot.avatar ?? seededAvatar(selectedBot.id)).hue}
             earlier={earlier}
             earlierLoading={earlier.length < earlierIds.length}
             taskOf={taskOf}

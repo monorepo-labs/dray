@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowDown } from "lucide-react";
 
 import AssistantMessage from "@/components/chat/AssistantMessage";
@@ -94,6 +94,8 @@ type ChatProps = {
   /// A bot's chat: messages and the tasks it started, tool calls only as the
   /// live line while it works. See [BotTranscript].
   bot?: boolean;
+  /// The bot's colour, as a hue, for the bubble tint trial in `botTint.ts`.
+  botHue?: number;
   /// A bot chat's earlier sessions, oldest first, from before it switched
   /// agent. Drawn above this one as one conversation.
   earlier?: SessionSnapshot[];
@@ -250,6 +252,7 @@ export default function Chat({
   onSendNow,
   active = true,
   bot = false,
+  botHue,
   earlier = NO_EARLIER,
   earlierLoading = false,
   taskOf,
@@ -895,6 +898,7 @@ export default function Chat({
             // A bot chat draws both sides as bubbles, so the reader's takes a
             // fill of its own there — see `[data-bot-chat]` in App.css.
             data-bot-chat={bot || undefined}
+            style={bot && botHue !== undefined ? ({ "--bot-hue": botHue } as CSSProperties) : undefined}
           >
             {bot ? (
               <>

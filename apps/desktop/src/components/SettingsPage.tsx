@@ -93,6 +93,7 @@ import TranscriptionSettings from "@/components/settings/TranscriptionSettings";
 import { useTranscriptionSettings } from "@/hooks/useTranscription";
 import { IS_LINUX, IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { SETTINGS_TABS as SETTINGS_TAB_IDS, type SettingsTab } from "@/lib/settingsTabs";
+import { applyBotTint, BOT_TINT_KEY, BOT_TINT_TRIAL } from "@/lib/botTint";
 import { applyIsland, ISLAND_ENABLED, ISLAND_KEY, ISLAND_KEYS, type IslandKey } from "@/lib/island";
 import { captureCaps, captureFrom, decodeCapture, DEFAULT_CAPTURE, encodeCapture } from "@/lib/islandCapture";
 import { useWindowFocused } from "@/lib/focus";
@@ -231,6 +232,7 @@ export default function SettingsPage({
                 onChange={onAutoHidePanelChange}
               />
               <PanelSideRow value={panelSide} onChange={onPanelSideChange} />
+              {BOT_TINT_TRIAL && <BotTintRow />}
             </Section>
           </>
         ),
@@ -790,6 +792,24 @@ function AnalyticsRow() {
         disabled={!setting || setting.locked}
         checked={setting?.enabled ?? false}
         onCheckedChange={toggle}
+      />
+    </SettingRow>
+  );
+}
+
+/// The bot-colour bubble trial's switch, in dev builds alone: see `botTint.ts`.
+function BotTintRow() {
+  const id = useId();
+  const [on, setOn] = useLocalStorage(BOT_TINT_KEY, true);
+  return (
+    <SettingRow id={id} icon={<ChatIcon />} label="Bot colour on my messages (dev)">
+      <Switch
+        id={id}
+        checked={on}
+        onCheckedChange={(next) => {
+          setOn(next);
+          applyBotTint(next);
+        }}
       />
     </SettingRow>
   );
