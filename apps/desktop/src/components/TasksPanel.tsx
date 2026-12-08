@@ -7,7 +7,7 @@ import MachineMark from "@/components/MachineMark";
 import Orb from "@/components/Orb";
 import { MERGE_FILL, METHOD_DETAIL, METHOD_LABEL, TONE_TEXT } from "@/components/PrPanel";
 import PrStateIcon, { ChecksRunningIcon } from "@/components/PrStateIcon";
-import { RowAction, RowMenu, stageRuns } from "@/components/Sidebar";
+import { RowAction, RowMenu } from "@/components/Sidebar";
 import { Button } from "@/components/ui/button";
 import { useFixAsks } from "@/hooks/useFixAsks";
 import { useHoverPrefetch } from "@/hooks/useHoverPrefetch";
@@ -39,10 +39,17 @@ type TaskState = "asking" | "ready" | "soon" | "idle" | "busy";
 /// sinks under all of them.
 const TASK_STATES: TaskState[] = ["asking", "ready", "soon", "idle", "busy"];
 
-/// Neighbouring single rows share a break, as the sidebar pairs needs you with
-/// unread: each row's own mark, yellow title, Merge, spinner or orb, tells
-/// them apart.
-const SHARED_BREAKS: TaskState[][] = [TASK_STATES];
+/// Each group's heading. Almost ready is checks running or a PR waiting on
+/// review: things that likely pass on their own. Set aside takes none, its
+/// faded rows already say it.
+const GROUP_LABEL: Record<TaskState | "aside", string | null> = {
+  asking: "Needs you",
+  ready: "Ready to merge",
+  soon: "Almost ready",
+  idle: "Idle",
+  busy: "Working",
+  aside: null,
+};
 
 /// Where Merge shows: GitHub says it can land.
 const canMerge = (pr: PrMark | undefined): boolean =>
@@ -89,29 +96,26 @@ export function taskCounts(rows: CrewRow[], prOf: (row: CrewRow) => PrMark | und
   return counts;
 }
 
-/// The Pinned rows, then the runs drawn under them with a break between each.
-/// Sorted by state first, since a short list draws as one run and would
-/// otherwise keep newest-first, an idle task above one waiting on the reader.
+export type TaskGroup = { state: TaskState | "aside"; rows: CrewRow[] };
+
+/// The Pinned rows, then one group per state that has rows, set aside last.
+/// Unlike the sidebar, a short list and lone rows still split: the group's
+/// label is the heading a lone row between breaks would otherwise read as.
 export function taskRuns(
   rows: CrewRow[],
   prOf: (row: CrewRow) => PrMark | undefined,
-): { pinned: CrewRow[]; runs: CrewRow[][] } {
+): { pinned: CrewRow[]; groups: TaskGroup[] } {
   const rank = new Map(rows.map((r) => [r, TASK_STATES.indexOf(rowState(r, prOf(r)))]));
   const sorted = [...rows].sort((a, b) => rank.get(a)! - rank.get(b)!);
-  // A run takes its strongest state, which only matters for the one run a
-  // short list draws.
-  const runState = (run: CrewRow[]) => TASK_STATES[Math.min(...run.map((r) => rank.get(r)!))];
   // Pinned under its own heading, as the sidebar draws it. Setting aside
   // unpins, so the two never meet.
   const pinned = sorted.filter((r) => r.item.pinned && !r.item.aside);
-  const aside = sorted.filter((r) => r.item.aside);
-  const byState = stageRuns(
-    sorted.filter((r) => !r.item.aside && !pinned.includes(r)).map((r) => [r]),
-    runState,
-    SHARED_BREAKS,
-  );
-  const runs = [...TASK_STATES.map((s) => byState.get(s) ?? []), aside].filter((run) => run.length);
-  return { pinned, runs };
+  const rest = sorted.filter((r) => !r.item.pinned && !r.item.aside);
+  const groups: TaskGroup[] = [
+    ...TASK_STATES.map((state, i) => ({ state, rows: rest.filter((r) => rank.get(r) === i) })),
+    { state: "aside", rows: sorted.filter((r) => r.item.aside) },
+  ];
+  return { pinned, groups: groups.filter((g) => g.rows.length) };
 }
 
 /// A bot's Tasks tab: every session it handed work to, at any depth. They run
@@ -164,7 +168,11 @@ export default function TasksPanel({
     );
   }
 
-  const { pinned, runs } = taskRuns(rows, prOf);
+  const { pinned, groups } = taskRuns(rows, prOf);
+  const labelled = [
+    ...(pinned.length ? [{ key: "pinned", label: "Pinned", rows: pinned }] : []),
+    ...groups.map((g) => ({ key: g.state, label: GROUP_LABEL[g.state], rows: g.rows })),
+  ];
   const draw = (row: CrewRow) => (
     <TaskRow
       key={row.item.sessionId}
@@ -185,20 +193,26 @@ export default function TasksPanel({
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-(--panel-foot)">
       <div className="flex shrink-0 flex-col px-1 py-2">
-      {pinned.length > 0 && (
-        <>
-          <div className="flex min-h-6 items-center px-2 text-ui text-muted-foreground/70">Pinned</div>
-          {pinned.map(draw)}
-        </>
-      )}
       {/* The sidebar's break between runs, `shrink-0` so it survives overflow.
-          Rows keep their keys across runs, so a task changing state moves. */}
-      {runs.flatMap((run, i) => [
-        (i > 0 || pinned.length > 0) && <div key={`gap ${i}`} aria-hidden className="h-4 shrink-0" />,
-        ...run.map(draw),
+          Rows keep their keys across groups, so a task changing state moves. */}
+      {labelled.flatMap((group, i) => [
+        i > 0 && <div key={`gap ${group.key}`} aria-hidden className="h-4 shrink-0" />,
+        group.label && <GroupLabel key={group.key} label={group.label} count={group.rows.length} />,
+        ...group.rows.map(draw),
       ])}
       </div>
       {children}
+    </div>
+  );
+}
+
+/// The sidebar's project heading, as a group label. A count only where there
+/// is more than one row to count.
+function GroupLabel({ label, count }: { label: string; count: number }) {
+  return (
+    <div className="flex min-h-6 shrink-0 items-center gap-1.5 px-2 text-ui text-muted-foreground/70">
+      {label}
+      {count > 1 && <span className="text-muted-foreground/40 tabular-nums">{count}</span>}
     </div>
   );
 }
