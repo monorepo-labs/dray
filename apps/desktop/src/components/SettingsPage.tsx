@@ -35,6 +35,7 @@ import {
   PaletteIcon,
   PanelSideIcon,
   PointerIcon,
+  PromptIcon,
   RefreshIcon,
   ServersIcon,
   SidePanelIcon,
@@ -100,6 +101,8 @@ import { SETTINGS_TABS as SETTINGS_TAB_IDS, type SettingsTab } from "@/lib/setti
 import { applyIsland, ISLAND_ENABLED, ISLAND_KEY, ISLAND_KEYS, type IslandKey } from "@/lib/island";
 import { captureCaps, captureFrom, decodeCapture, DEFAULT_CAPTURE, encodeCapture } from "@/lib/islandCapture";
 import { useWindowFocused } from "@/lib/focus";
+import { setPromptSuggestions, usePromptSuggestionsEnabled } from "@/lib/promptSuggestions";
+import { useServers } from "@/lib/servers";
 import { startSurveys } from "@/lib/surveys";
 import { invoke, LOCAL } from "@/lib/transport";
 import { hasLightMode, modeFor, type ThemeMode } from "@/lib/theme";
@@ -240,7 +243,14 @@ export default function SettingsPage({
             </Section>
           </>
         ),
-        composer: <HandoffSettings />,
+        composer: (
+          <>
+            <Section>
+              <PromptSuggestionsRow />
+            </Section>
+            <HandoffSettings />
+          </>
+        ),
         breaks: <BreakRows />,
         shortcuts: <ShortcutsSettings onOpenIsland={() => goTo("island")} />,
         island: <IslandSettings />,
@@ -799,6 +809,24 @@ function AnalyticsRow() {
         checked={setting?.enabled ?? false}
         onCheckedChange={toggle}
       />
+    </SettingRow>
+  );
+}
+
+/// Claude Code's guess at the next prompt, drawn in an empty composer (#1894).
+/// Held by each server, since the server spawns the agent; this Mac's answer
+/// is the switch, and every connected server is told on a flip.
+function PromptSuggestionsRow() {
+  const id = useId();
+  const on = usePromptSuggestionsEnabled();
+  const servers = useServers();
+  const toggle = (next: boolean) => {
+    const remotes = servers.filter((s) => s.status === "connected").map((s) => s.id);
+    setPromptSuggestions(next, remotes).catch((e) => console.error("[prompt suggestions]", e));
+  };
+  return (
+    <SettingRow id={id} icon={<PromptIcon />} label="Prompt suggestions">
+      <Switch id={id} disabled={on === null} checked={on ?? false} onCheckedChange={toggle} />
     </SettingRow>
   );
 }

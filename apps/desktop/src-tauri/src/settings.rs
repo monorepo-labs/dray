@@ -74,6 +74,11 @@ pub struct AppSettings {
     /// machine id (`4cpu-8gb`); `None` is the site's default.
     #[serde(default)]
     pub cloud_bot_size: Option<String>,
+    /// Whether Claude Code is asked for its guess at the next prompt after
+    /// each turn (#1894). Here because the server spawns the child, turns no
+    /// client sent included.
+    #[serde(default = "enabled_by_default")]
+    pub prompt_suggestions: bool,
 }
 
 /// The transcription picks. Model and device mean "not chosen" when absent.
@@ -129,6 +134,7 @@ impl Default for AppSettings {
             remote_tailscale: false,
             share_machines: false,
             cloud_bot_size: None,
+            prompt_suggestions: enabled_by_default(),
         }
     }
 }
@@ -297,6 +303,7 @@ mod tests {
             remote_tailscale: true,
             share_machines: true,
             cloud_bot_size: Some("8cpu-16gb".into()),
+            prompt_suggestions: false,
         };
 
         write_to(&dir, &off).await.unwrap();

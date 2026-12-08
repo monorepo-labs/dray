@@ -437,6 +437,31 @@ async fn speaks_app_server(bin: &Path) -> bool {
     String::from_utf8_lossy(&output.stdout).contains("app-server")
 }
 
+/// Whether this `claude` takes `--prompt-suggestions`. An older one refuses an
+/// unknown option and the child never starts, so the flag is asked of `--help`
+/// first. Cached per binary and mtime, so an update in place is asked again.
+pub async fn claude_suggests(bin: &Path) -> bool {
+    static SEEN: std::sync::Mutex<Option<(PathBuf, Option<std::time::SystemTime>, bool)>> =
+        std::sync::Mutex::new(None);
+    let mtime = std::fs::metadata(bin).and_then(|m| m.modified()).ok();
+    if let Some((path, at, takes)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if path == bin && *at == mtime {
+            return *takes;
+        }
+    }
+    let Ok(output) = command(bin)
+        .arg("--help")
+        .env("PATH", crate::harness::agent_path(bin))
+        .output()
+        .await
+    else {
+        return false;
+    };
+    let takes = String::from_utf8_lossy(&output.stdout).contains("--prompt-suggestions");
+    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((bin.to_path_buf(), mtime, takes));
+    takes
+}
+
 /// The `dray` the reader's own shell runs, which a CLI installed with
 /// `DRAY_INSTALL_DIR` can put ahead of the app's copy in `~/.local/bin`.
 pub async fn shell_dray() -> Option<PathBuf> {

@@ -86,6 +86,10 @@ pub enum ClaudeCodeEvent {
     /// A scheduled command (`/loop`, `ScheduleWakeup`) starting or finishing.
     /// Its turn arrives as an ordinary `init` … `result`, so nothing reads this.
     CommandLifecycle,
+    /// The CLI's guess at the reader's next prompt, sent a second or two after
+    /// a turn's `result` when the child was spawned with `--prompt-suggestions`.
+    /// Not a turn event: it reaches clients as `prompt_suggestion`, never the log.
+    PromptSuggestion { suggestion: String },
     /// A line type this build doesn't model. Without it a new type failed the
     /// line whole, as `command_lifecycle` did.
     #[serde(other)]
@@ -1313,6 +1317,18 @@ mod tests {
             event,
             ClaudeCodeEvent::System(SystemEvent::PermissionDenied { .. })
         )));
+    }
+
+    /// The suggestion lands after the turn's `result`, as its own line type.
+    #[test]
+    fn parses_prompt_suggestion_after_result() {
+        let events = parse_fixture(include_str!("fixtures/prompt_suggestion.jsonl"));
+
+        assert!(matches!(events[0], ClaudeCodeEvent::Result(_)));
+        assert!(matches!(
+            &events[1],
+            ClaudeCodeEvent::PromptSuggestion { suggestion } if suggestion == "add unit tests for is_prime"
+        ));
     }
 
     /// Every line of the capture parses as something modelled: the three

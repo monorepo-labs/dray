@@ -63,6 +63,41 @@ pub struct SessionStatusEvent {
     pub modified: Option<String>,
 }
 
+/// Emitted as `prompt_suggestion`: the harness's guess at the reader's next
+/// prompt, which the composer draws as ghost text. Never logged; `serve.rs`'s
+/// `Live` holds each session's latest, and the session going `in_progress`
+/// retires it there and on every client alike.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct PromptSuggestionEvent {
+    pub session_id: String,
+    pub text: String,
+}
+
+/// Tells every client `session_id`'s suggested next prompt.
+pub fn publish_suggestion(session_id: &str, text: &str, app: &Sink) {
+    let event = PromptSuggestionEvent { session_id: session_id.to_string(), text: text.to_string() };
+    if let Err(e) = app.emit("prompt_suggestion", &event) {
+        eprintln!("[suggestion emit err] {e}");
+    }
+}
+
+/// Settings' Prompt suggestions switch, as this server holds it.
+pub async fn prompt_suggestions() -> bool {
+    crate::settings::read().await.prompt_suggestions
+}
+
+/// Turns prompt suggestions on or off here, live children included, and tells
+/// every client, whose composers stop drawing the ones they hold.
+pub async fn set_prompt_suggestions(on: bool) -> Result<bool, String> {
+    crate::settings::update(|s| s.prompt_suggestions = on).await.map_err(|e| format!("{e:#}"))?;
+    crate::serve::HUB.publish("prompt_suggestions_changed", &serde_json::Value::Bool(on));
+    // Off the reply: a slot mid-send holds its lock for seconds.
+    tokio::spawn(manager().pause_suggestions(!on));
+    Ok(on)
+}
+
 /// Emitted as `session_serving` when the serving sweep's verdict on a session
 /// changes. Derived state like [`SessionStatusEvent`], never logged.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1167,6 +1202,20 @@ impl SessionManager {
         .await;
     }
 
+    /// Pauses or resumes prompt suggestions on every live child. Children
+    /// spawned later read the setting at spawn instead.
+    pub async fn pause_suggestions(&self, paused: bool) {
+        let slots: Vec<Slot> = self.sessions.lock().await.values().cloned().collect();
+        futures_util::future::join_all(slots.into_iter().map(|slot| async move {
+            if let Some(session) = slot.lock().await.as_ref() {
+                if let Err(e) = session.set_suggestions_paused(paused).await {
+                    eprintln!("[suggestions pause err] {e:#}");
+                }
+            }
+        }))
+        .await;
+    }
+
     /// Whether any session has a turn running, which is what a server restart
     /// waits out. A slot locked by a send or a respawn counts as running.
     async fn any_turn_in_flight(&self) -> bool {
@@ -1840,10 +1889,18 @@ impl SessionManager {
         //
         // A login that ran out is the other reason, and it is not a setting at
         // all — see [`respawn_needed`], which is where the two part company.
+        // Settings' Prompt suggestions switch moved since the child was spawned.
+        let suggestions_stale = match slot_guard.as_ref() {
+            Some(s) if s.harness == Harness::ClaudeCode => {
+                crate::harness::claude_code::suggestions_stale(&s.id).await
+            }
+            _ => false,
+        };
         let settings_changed = slot_guard.as_ref().is_some_and(|s| {
             let caps = s.harness.caps();
 
-            (s.effort != effort && !caps.applies_effort_in_place)
+            suggestions_stale
+                || (s.effort != effort && !caps.applies_effort_in_place)
                 || (s.model != model && !caps.applies_model_in_place)
                 || (s.permission_mode != permission_mode
                     && !stance_in_place(s.harness, s.launch_stance, permission_mode))
@@ -3633,6 +3690,19 @@ impl Session {
         .await?;
 
         Ok(())
+    }
+
+    /// Pauses or resumes a Claude Code child's prompt suggestions. Other
+    /// harnesses make none, so they are left alone.
+    pub async fn set_suggestions_paused(&self, paused: bool) -> Result<()> {
+        if self.harness != Harness::ClaudeCode {
+            return Ok(());
+        }
+        write_line(
+            self.stdin.lines()?,
+            &ControlLine::new(ControlRequest::SetPromptSuggestionsPaused { paused }),
+        )
+        .await
     }
 
     /// Switches the permission stance of a running child. Unlike effort, the CLI

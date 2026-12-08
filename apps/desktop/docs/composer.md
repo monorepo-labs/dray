@@ -36,6 +36,13 @@
 
 - Four commands are withheld from the picker in `commands.rs` — `clear`, `fast`, `model`, `rename` — because the app already owns what they do and none of their effects come back on the wire. See _Known issues_ for why hiding them is a stopgap.
 
+## Prompt suggestions
+
+**Claude Code's guess at the next prompt is the empty composer's placeholder** (#1894). The child is spawned with `--prompt-suggestions`, and about a second after `result` it sends `{"type":"prompt_suggestion","suggestion":…}`. The read loop emits it as the `prompt_suggestion` event, never logged; `serve.rs`'s `Live` holds each session's latest for `live_state`, and the session going `in_progress` retires it there and in [promptSuggestions.ts](../src/lib/promptSuggestions.ts) alike. Tab or → takes it in as the draft; typing hides it, as it hides any placeholder.
+
+- **The flag is asked of `claude --help` first** (`binpath::claude_suggests`): a CLI from before it refuses the unknown option and the child never starts. Older CLIs take `promptSuggestions` only on `initialize`, which Dray does not send.
+- **Off means Claude Code is not asked**: no flag at spawn, and a live child spawned asking is replaced at its next idle send (`suggestions_stale`, read by `send_msg` beside effort), as is one spawned not asking once the switch is back on. `set_prompt_suggestions_paused` is sent on a flip too, but v2.1.332 acks it and keeps asking, so the respawn is what holds; until then the read loop drops what the child still sends. The switch lives in each server's `settings.json`, since the server spawns turns no client sent; Settings writes This Mac's and tells every connected remote, then again on each connect.
+
 ## The composer is a contenteditable, and the value is still a string
 
 **[RichInput](../src/components/composer/RichInput.tsx) replaced a `<textarea>` and the mirrored overlay painted over it.** The overlay existed because a textarea shows its value character for character and cannot style part of it — a second copy of the text, held in register by a shared padding constant. That tie is also why `&Title (uuid)` put 36 characters of address in the reader's sentence. Breaking it is the point: a placed tag is drawn as a `contenteditable=false` chip whose *face* is short while `data-tag` holds the run whole.

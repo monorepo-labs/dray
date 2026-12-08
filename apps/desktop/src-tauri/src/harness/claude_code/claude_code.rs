@@ -79,7 +79,7 @@ pub async fn init(
     let system_prompt = system_prompt(session_id, session_cwd).await;
     let bot = crate::bots::bot_at(session_cwd).await.is_some();
     let launch = Launch { model, effort, permission_mode, fast, bot };
-    let mut command = launch.command().await;
+    let (mut command, suggests) = launch.command().await;
     command.args(["--append-system-prompt", &system_prompt]);
 
     // A session started on a spare runs under the spare's id, and a fork not
@@ -120,7 +120,7 @@ pub async fn init(
         .spawn()
         .context("couldn't start claude")?;
     let (stdin, stdout) = take_pipes(&mut child)?;
-    let launched = Launched { model: model.id.clone(), effort, permission_mode, fast };
+    let launched = Launched { model: model.id.clone(), effort, permission_mode, fast, suggests };
     attach(child, stdin, stdout, session_id, session_cwd, launched, app).await
 }
 
@@ -140,8 +140,9 @@ pub(crate) struct Launch<'a> {
 }
 
 impl Launch<'_> {
-    /// The command with every flag and variable that does not name a session.
-    pub(crate) async fn command(&self) -> tokio::process::Command {
+    /// The command with every flag and variable that does not name a session,
+    /// and whether it asks for prompt suggestions.
+    pub(crate) async fn command(&self) -> (tokio::process::Command, bool) {
         let mut args = vec![
             "-p",
             "--input-format",
@@ -200,6 +201,12 @@ impl Launch<'_> {
         let mut command = crate::binpath::command(&bin);
         command.args(args);
 
+        // Off means not asked at all: each suggestion is a model call.
+        let suggests = suggestions_wanted(&bin).await;
+        if suggests {
+            command.arg("--prompt-suggestions");
+        }
+
         // Which app the agent's own `dray` calls reach. Set because dev and release
         // builds listen on different sockets and the CLI's default names the
         // release one — without this a dev session's agent would file its work into
@@ -216,8 +223,27 @@ impl Launch<'_> {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        command
+        (command, suggests)
     }
+}
+
+/// Whether a child spawned now should be asked for prompt suggestions: the
+/// switch is on and this `claude` takes the flag.
+pub(crate) async fn suggestions_wanted(bin: &std::path::Path) -> bool {
+    crate::settings::read().await.prompt_suggestions && crate::binpath::claude_suggests(bin).await
+}
+
+/// The sessions whose live child was spawned asking for suggestions.
+static SUGGESTING: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether `session_id`'s child asks for suggestions while the switch says
+/// otherwise, or the other way round. Read by `send_msg`, which replaces it at
+/// the next idle send: v2.1.332 acks `set_prompt_suggestions_paused` and keeps
+/// asking, so a child spawned asking asks until it is replaced.
+pub async fn suggestions_stale(session_id: &str) -> bool {
+    let asks = SUGGESTING.lock().unwrap_or_else(|e| e.into_inner()).contains(session_id);
+    asks != suggestions_wanted(&crate::binpath::claude().await).await
 }
 
 /// What a child was started on, recorded on its [`Session`].
@@ -226,6 +252,7 @@ pub(crate) struct Launched {
     pub effort: Option<Effort>,
     pub permission_mode: ApprovalPolicy,
     pub fast: bool,
+    pub suggests: bool,
 }
 
 /// Stdin and stdout off a fresh child, with stderr already being drained.
@@ -253,6 +280,13 @@ pub(crate) async fn attach(
     app: &Sink,
 ) -> Result<Session> {
     let stdin = Arc::new(Mutex::new(stdin));
+    {
+        let mut asking = SUGGESTING.lock().unwrap_or_else(|e| e.into_inner());
+        match launched.suggests {
+            true => asking.insert(session_id.to_string()),
+            false => asking.remove(session_id),
+        };
+    }
 
     let status: Arc<Mutex<StatusTracker>> = Arc::new(Mutex::new(StatusTracker::default()));
     let stdout_status = status.clone();
@@ -447,6 +481,18 @@ async fn read_stdout(
         };
         if let (Some(detail), false) = (unmodeled, filed) {
             record_failure(ClaudeCode, session_id, "unknown_subtype", detail, &line).await;
+        }
+
+        if let ClaudeCodeEvent::PromptSuggestion { suggestion } = &claude_event {
+            // A prompt sent while it was on its way already opened the next
+            // turn, and this guess was about the one before it.
+            if !status.lock().await.turn_in_flight()
+                && !suggestion.trim().is_empty()
+                && crate::settings::read().await.prompt_suggestions
+            {
+                crate::session::publish_suggestion(session_id, suggestion.trim(), app);
+            }
+            continue;
         }
 
         if is_notice_only_result(&claude_event) && status.lock().await.prompt_waiting() {
