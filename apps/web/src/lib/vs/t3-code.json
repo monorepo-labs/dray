@@ -27,7 +27,7 @@
   },
   "faq": [
     { "q": "Is T3 Code open source?", "a": "Yes, under MIT, at github.com/pingdotgg/t3code. Dray is Apache-2.0." },
-    { "q": "What does T3 Code's analytics send?", "a": "Usage events, on by default. Today they go to T3's ingest server, which forwards them to PostHog, keyed by a hashed random install ID. From v0.0.2 (March 2026) until v0.1.12 (25 November 2026), they were keyed by an unsalted SHA-256 hash of your Codex account ID, or from v0.0.14 your Claude user ID, read from their sign-in files. Turn it off with T3CODE_TELEMETRY_ENABLED=false or DO_NOT_TRACK=1." },
+    { "q": "What does T3 Code's analytics send?", "a": "Usage events, on by default. Today they go to T3's ingest server, which forwards them to PostHog, under a hashed random install ID, plus a hashed T3 Connect account ID when you are signed in and random client device IDs. From v0.0.2 (March 2026) until v0.1.12 (25 November 2026), they were keyed by an unsalted SHA-256 hash of your Codex account ID, or from v0.0.14 your Claude user ID, read from their sign-in files. Turn it off with T3CODE_TELEMETRY_ENABLED=false or DO_NOT_TRACK=1." },
     { "q": "Does T3 Code have bots like Dray?", "a": "No standing bot chat. It has Workflows, written in TypeScript, and scheduled tasks that run a prompt on a timer or webhook." },
     { "q": "Do T3 Code sessions keep running when I quit?", "a": "Only with its background service or a machine running t3 up. Closing the desktop app's last window stops its built-in server. Dray keeps sessions running by default." },
     { "q": "Can I use T3 Code from my phone?", "a": "Yes. There are iOS and Android apps and a web app. Your computer or server runs the agents and must stay on." }
@@ -155,7 +155,7 @@
     "analytics": {
       "value": "On by default, off by env var",
       "label": null,
-      "detail": "Events to ingest.t3.codes, forwarded to PostHog, keyed by a hashed random install id. Off with T3CODE_TELEMETRY_ENABLED=false or DO_NOT_TRACK=1; no in-app switch on desktop. Before v0.1.12 (25 Nov 2026) the id was a SHA-256 hash of the Codex or Claude account id.",
+      "detail": "Events to ingest.t3.codes, forwarded to PostHog, under a hashed random install id, plus a hashed T3 Connect account id when signed in and random client device ids. Off with T3CODE_TELEMETRY_ENABLED=false or DO_NOT_TRACK=1; no in-app switch on desktop. Before v0.1.12 (25 Nov 2026) the id was a SHA-256 hash of the Codex or Claude account id.",
       "source": "https://github.com/pingdotgg/t3code/blob/main/docs/user/telemetry.md",
       "note": "Checked 2026-12-08."
     },
