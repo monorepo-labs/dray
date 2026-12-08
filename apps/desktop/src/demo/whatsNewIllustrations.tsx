@@ -1014,51 +1014,54 @@ function BoatPath() {
   );
 }
 
-/// Bring your own Boat B: where it is picked. The composer's machine menu on
-/// Boat, the one blue, and beside it the tasks already started there, a
-/// sandbox each.
+/// Bring your own Boat B: where it is picked. The composer's machine menu
+/// open on Boat, the one blue, over the message it will run, its field held
+/// by a focus ring so it reads as an input and its send button saying what
+/// pressing it does.
 function BoatMenu() {
   const { card, well, ink, dim } = brandInk();
+  const rows: [ReactNode, string, boolean][] = [
+    [<LaptopIcon className="size-4 shrink-0" />, "This Mac", false],
+    [<BoatIcon className="size-4 shrink-0" />, "Boat", true],
+  ];
   return (
-    <div aria-hidden className="grid w-[352px] grid-cols-[1fr_140px] gap-[2px]">
-      <div className={cn("flex flex-col justify-between gap-3 p-3", card)}>
-        <span className={cn("text-[22px] leading-7", ink)} style={HEAD}>
-          New task
-        </span>
-        <div className="flex flex-col gap-[2px]">
-          {[
-            [<LaptopIcon className="size-3 shrink-0" />, "This Mac", false],
-            [<BoatIcon className="size-3 shrink-0" />, "Boat", true],
-          ].map(([icon, name, on]) => (
-            <span
-              key={name as string}
-              className={cn(UI, "flex h-8 items-center gap-2 px-3 text-[10px] leading-4", on ? "text-white" : cn(well, ink))}
-              style={on ? { background: DRAY_BLUE } : undefined}
-            >
-              <span className={cn("flex", !on && dim)}>{icon}</span>
+    <div aria-hidden className={cn("flex w-[320px] flex-col gap-3 p-3", card)}>
+      <div className="flex flex-col gap-[2px]">
+        {rows.map(([icon, name, on]) => (
+          <span
+            key={name}
+            className={cn("flex h-10 items-center gap-3 px-3", on ? "text-white" : cn(well, ink))}
+            style={on ? { background: DRAY_BLUE } : undefined}
+          >
+            <span className={cn("flex", !on && dim)}>{icon}</span>
+            <span className="text-[18px] leading-6" style={HEAD}>
               {name}
             </span>
-          ))}
-        </div>
-        <div className={cn("flex h-8 items-center gap-2 px-3", well)}>
-          <span className={cn(UI, "text-[10px] leading-4", ink)}>Fix login loop</span>
-          <span className={cn("h-3 w-px", WHITE ? "bg-[#0A0A0A]" : "bg-white")} />
-          <span className={cn(UI, "ml-auto flex items-center gap-1 text-[10px] leading-4", dim)}>
-            <BoatIcon className="size-3" />
-            Boat
           </span>
-        </div>
+        ))}
       </div>
-      <div className="flex flex-col gap-[2px]">
-        <div className={cn("flex h-12 items-center px-3", card)}>
-          <span className={cn("text-[18px] leading-6", ink)} style={HEAD}>
-            Sandboxes
-          </span>
-        </div>
-        <SandboxRow name="Fix login loop" />
-        <SandboxRow name="Add dark mode" />
-        <SandboxRow name="Bump dependencies" />
-        <div className={cn("flex-1", card)} />
+      <div
+        className={cn("flex h-12 items-center gap-2 pr-2 pl-3", well)}
+        style={{ boxShadow: `0 0 0 1px ${WHITE ? "#0A0A0A" : "#FFFFFF"}` }}
+      >
+        <span className={cn(UI, "text-[11px] leading-4", ink)}>Fix login loop</span>
+        <span className={cn("-ml-1 h-4 w-px", WHITE ? "bg-[#0A0A0A]" : "bg-white")} />
+        <span className={cn(UI, "ml-auto flex items-center gap-1 text-[10px] leading-4", dim)}>
+          <BoatIcon className="size-3" />
+          Boat
+        </span>
+        <span
+          className={cn(
+            UI,
+            "flex h-8 items-center gap-1 px-3 text-[11px] leading-4",
+            WHITE ? "bg-[#0A0A0A] text-white" : "bg-white text-[#0A0A0A]",
+          )}
+        >
+          New task
+          <svg width="12" height="12" viewBox="0 0 24 24" className="shrink-0">
+            <path d="M4 12h14M12 5l7 7-7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" />
+          </svg>
+        </span>
       </div>
     </div>
   );
@@ -1104,13 +1107,13 @@ const ROWS: { title: string; takes: Record<string, { name: string; Art: () => Re
   {
     title: "Bring your own Boat",
     takes: {
-      "boat-path": { name: "A · Connected, signed in, a base, a sandbox per task", Art: BoatPath, ground: true },
-      "boat-menu": { name: "B · Boat picked in the composer, a sandbox per task", Art: BoatMenu, ground: true },
+      "boat-menu": { name: "B, the pick · Boat picked in the composer, New task to send", Art: BoatMenu, ground: true },
+      "boat-path": { name: "Rejected · Connected, signed in, a base, a sandbox per task", Art: BoatPath, ground: true },
     },
   },
   {
     title: "Status labels in a bot's Tasks",
-    takes: { "tasks-labels": { name: "A card per status, Needs you in blue", Art: TasksLabels, ground: true } },
+    takes: { "tasks-labels": { name: "Rejected, no highlight for it · A card per status", Art: TasksLabels, ground: true } },
   },
   {
     title: "Bots on Dray Cloud",

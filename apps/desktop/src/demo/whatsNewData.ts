@@ -15,27 +15,11 @@ export const NEXT_RELEASE: Highlight[] = [
       media: [
         {
           kind: "image",
-          url: "/demo/whats-new/boat-path-white.png",
-          alt: "Boat connected, Claude, Codex and GitHub signed in, a project base, and a sandbox for each of three tasks",
+          url: "/demo/whats-new/boat-menu-white.png",
+          alt: "The composer's machine menu with Boat picked, over a task about to start with New task",
         },
       ] satisfies ChangelogItem["media"],
       highlight: { apps: ["desktop"], action: { label: "Open Sandboxes settings", target: "settings/sandboxes" } },
-    },
-  },
-  // Status labels in a bot's Tasks tab (#1889).
-  {
-    version: "next",
-    item: {
-      title: "A bot's Tasks tab labels each group: Needs you, Ready to merge, Almost ready, Idle and Working",
-      body: "See at a glance which tasks want you.",
-      media: [
-        {
-          kind: "image",
-          url: "/demo/whats-new/tasks-labels-white.png",
-          alt: "A bot's tasks in five labelled groups, Needs you first",
-        },
-      ] satisfies ChangelogItem["media"],
-      highlight: { apps: ["desktop"], action: null },
     },
   },
 ];
