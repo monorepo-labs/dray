@@ -167,6 +167,7 @@ export function GalleryPicture({
   alt = "",
   slot,
   cached = false,
+  imgRef,
   onLoad,
   onError,
 }: {
@@ -175,6 +176,7 @@ export function GalleryPicture({
   slot: MessageMediaSlot;
   /// Drawn before, so its pixels are already decoded.
   cached?: boolean;
+  imgRef?: RefCallback<HTMLImageElement>;
   onLoad?: () => void;
   onError?: () => void;
 }) {
@@ -186,6 +188,7 @@ export function GalleryPicture({
       className="min-w-0 max-w-full cursor-zoom-in"
     >
       <img
+        ref={imgRef}
         src={src}
         alt={alt}
         {...pictureLoading(cached)}

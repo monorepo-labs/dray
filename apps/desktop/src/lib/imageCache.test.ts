@@ -45,8 +45,37 @@ describe("imageCache", () => {
     expect(cachedImage("/tmp/shot.png")?.src).toBe(second);
     // Still mounted, so still drawn from the old URL until it remounts.
     expect(revoked).toEqual([]);
-    release();
+    release(true);
     expect(revoked).toEqual([first]);
+  });
+
+  it("keeps a picture past its unmount only if it was in view", async () => {
+    const shown = holdImage("/shown.png");
+    const scrolled = holdImage("/scrolled.png");
+    const kept = await readImage("/shown.png", async () => dataUrl([1]));
+    const freed = await readImage("/scrolled.png", async () => dataUrl([2]));
+    shown(true);
+    scrolled(false);
+    expect(cachedImage("/shown.png")?.src).toBe(kept);
+    expect(cachedImage("/scrolled.png")).toBeNull();
+    expect(revoked).toEqual([freed]);
+    expect(cachedBytes()).toBe(1);
+  });
+
+  it("keeps a picture unmounted before anything said whether it was in view", async () => {
+    const brief = holdImage("/brief.png");
+    await readImage("/brief.png", async () => dataUrl([1]));
+    brief(null);
+    expect(cachedImage("/brief.png")).not.toBeNull();
+  });
+
+  it("keeps a path two pictures show if either unmounts in view", async () => {
+    const first = holdImage("/both.png");
+    const second = holdImage("/both.png");
+    await readImage("/both.png", async () => dataUrl([1]));
+    first(true);
+    second(false);
+    expect(cachedImage("/both.png")).not.toBeNull();
   });
 
   it("joins reads of one path already running", async () => {
@@ -77,8 +106,8 @@ describe("imageCache", () => {
     expect(cachedImage("/c.png")?.src).toBe(c);
     expect(revoked).toEqual([b]);
     expect(cachedBytes()).toBe(8);
-    // Back under the budget, so a release evicts nothing more.
-    held();
+    // Back under the budget, so a release in view evicts nothing more.
+    held(true);
     expect(cachedImage("/a.png")?.src).toBe(a);
   });
 

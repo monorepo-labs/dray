@@ -6,6 +6,10 @@
 /// `read_file` as a base64 data URL and decodes it. So each path keeps the URL
 /// that drew it, with an off-screen `Image` pinned on it so the webview keeps
 /// the decoded pixels, and a remount paints in its first frame.
+///
+/// Only pictures on screen when their chat is left are kept: those are what
+/// the reader sees first on coming back. One scrolled out of view is freed as
+/// it unmounts and loads again, lazily, when scrolled to.
 
 type Entry = {
   src: string;
@@ -17,17 +21,19 @@ type Entry = {
   pin: { src: string } | null;
 };
 
-/// Past this the least recently drawn pictures go, bar any still on screen.
-/// About six full-size Retina screenshots decoded.
-export const IMAGE_CACHE_BYTES = 128 * 1024 * 1024;
+/// Past this the least recently drawn pictures go, bar any still mounted: a
+/// backstop for the screenfuls of many chats left in turn. About three
+/// full-size Retina screenshots decoded.
+export const IMAGE_CACHE_BYTES = 64 * 1024 * 1024;
 
 /// Paths the asset protocol refused, so a remount goes straight to `read_file`.
 /// Strings alone, so a cap on count is enough.
 const REFUSED_CAP = 1000;
 
 const entries = new Map<string, Entry>();
-/// Pictures mounted per path, whether or not their entry exists yet.
-const holds = new Map<string, number>();
+/// Pictures mounted per path, whether or not their entry exists yet, and
+/// whether one of them already unmounted in view.
+const holds = new Map<string, { count: number; inView: boolean }>();
 /// `blob:` URLs replaced while their path was on screen, revoked once it is not.
 const retired = new Map<string, string[]>();
 const reads = new Map<string, Promise<string | null>>();
@@ -53,21 +59,30 @@ export function cachedImage(path: string): Cached | null {
 }
 
 /// Keeps `path`'s entry while a picture of it is mounted, since evicting it
-/// would revoke a `blob:` URL the viewer may still open. Returns the release.
-export function holdImage(path: string): () => void {
-  holds.set(path, (holds.get(path) ?? 0) + 1);
+/// would revoke a `blob:` URL the viewer may still open. Returns the release,
+/// told whether the picture was in view as it unmounted, `null` where nothing
+/// had said yet; the entry outlives the last one unless every one was out.
+///
+/// `null` keeps: a switch mounts the chat's rows, unmounts them and mounts them
+/// again within a frame, and that first unmount must not free the pictures
+/// kept for the second.
+export function holdImage(path: string): (inView: boolean | null) => void {
+  const hold = holds.get(path) ?? { count: 0, inView: false };
+  hold.count++;
+  holds.set(path, hold);
   let held = true;
-  return () => {
+  return (inView) => {
     if (!held) return;
     held = false;
-    const left = (holds.get(path) ?? 1) - 1;
-    if (left > 0) {
-      holds.set(path, left);
-      return;
-    }
+    const cur = holds.get(path);
+    if (!cur) return;
+    cur.inView ||= inView !== false;
+    if (--cur.count > 0) return;
     holds.delete(path);
     for (const url of retired.get(path) ?? []) URL.revokeObjectURL(url);
     retired.delete(path);
+    const entry = entries.get(path);
+    if (entry && !cur.inView) drop(path, entry);
     evict();
   };
 }
