@@ -14,7 +14,7 @@ export function VerdictMark({ verdict, className }: { verdict: Verdict; classNam
     <svg viewBox="0 0 18 18" aria-hidden className={`shrink-0 ${className}`}>
       {verdict === "yes" && (
         <>
-          <circle cx="9" cy="9" r="9" fill="#1612F8" />
+          <circle cx="9" cy="9" r="9" fill="#238636" />
           <path d="M5.5 9.2l2.3 2.3 4.7-4.9" fill="none" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" stroke="#FFFFFF" />
         </>
       )}
