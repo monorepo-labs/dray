@@ -4,7 +4,7 @@ import { Blobatar } from "@blobatar/react";
 import { idle } from "blobatar/expression";
 
 import AgentIcon from "@/components/AgentIcon";
-import { BoatIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
+import { BoatIcon, ChatIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import type { Harness } from "@/types/events";
 import { avatarProps } from "@/lib/botAvatar";
@@ -1136,7 +1136,107 @@ function TasksLabels() {
   );
 }
 
+/// Antigravity A: where it is picked. The composer's agent menu, all seven
+/// with Antigravity last and blue, beside the model it brings and that
+/// model's effort ladder, High picked. Cards 4px apart on a 4px grid.
+function AgyPicker() {
+  const { card, well, ink, dim } = brandInk();
+  return (
+    <div aria-hidden className="flex w-[352px] gap-1">
+      <div className={cn("flex w-[120px] shrink-0 flex-col p-1", card)}>
+        {HARNESS_ORDER.map((h) => {
+          const on = h === "antigravity";
+          return (
+            <span
+              key={h}
+              className={cn(UI, "flex h-6 items-center gap-2 px-2 text-xs leading-4 whitespace-nowrap", on ? "text-white" : ink)}
+              style={on ? { background: DRAY_BLUE } : undefined}
+            >
+              <AgentIcon harness={h} className={cn("size-3", on ? "text-white" : dim)} />
+              {AGENT_LABELS[h]}
+            </span>
+          );
+        })}
+      </div>
+      <div className="flex flex-1 flex-col gap-1">
+        <div className={cn("flex flex-1 flex-col justify-between p-3", card)}>
+          <span className={cn(UI, "text-xs leading-4", dim)}>Model</span>
+          <span className={cn("text-[20px] leading-6", ink)} style={HEAD}>
+            Gemini 4 Hydrogen
+          </span>
+        </div>
+        <div className={cn("flex flex-col gap-2 p-3", card)}>
+          <span className={cn(UI, "text-xs leading-4", dim)}>Effort</span>
+          <div className="grid grid-cols-4 gap-1">
+            {["Low", "Medium", "High", "XHigh"].map((level) => {
+              const on = level === "High";
+              return (
+                <span
+                  key={level}
+                  className={cn(UI, "flex h-8 items-center justify-center text-xs leading-4", on ? "text-white" : cn(well, ink))}
+                  style={on ? { background: DRAY_BLUE } : undefined}
+                >
+                  {level}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/// Antigravity B: the mark in Google's four colours, the only colour on the
+/// tile, and the three places it now runs beside it: tasks, bots and Boat.
+function AgyMark() {
+  const { card, ink, dim } = brandInk();
+  const places: [ReactNode, string][] = [
+    [<ChatIcon className={cn("size-4", dim)} />, "Tasks"],
+    [
+      <Blobatar name="Developer" aria-hidden expression={idle} {...avatarProps({ shape: "round", hue: 145 })} className="size-5" />,
+      "Bots",
+    ],
+    [<BoatIcon className={cn("size-4", dim)} />, "Boat"],
+  ];
+  return (
+    <div aria-hidden className="flex w-[352px] gap-1">
+      <div className={cn("flex w-[176px] shrink-0 flex-col items-center justify-center gap-4", card)}>
+        <AgentIcon harness="antigravity" brand className="size-16" />
+        <span className={cn("text-[22px] leading-7", ink)} style={HEAD}>
+          Antigravity
+        </span>
+      </div>
+      <div className="flex flex-1 flex-col gap-1">
+        {places.map(([icon, name]) => (
+          <div key={name} className={cn("flex flex-1 items-center gap-3 px-4", card)}>
+            <span className="flex size-5 items-center justify-center">{icon}</span>
+            <span className={cn("text-[18px] leading-6", ink)} style={HEAD}>
+              {name}
+            </span>
+            <AgentIcon harness="antigravity" brand className="ml-auto size-4" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/// Antigravity's mark alone, centred, in Google's four colours, as
+/// `OpenCodeLogo` draws OpenCode's.
+function AgyLogo() {
+  return <AgentIcon harness="antigravity" brand className="size-[88px]" />;
+}
+
 const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean }> }[] = [
+  {
+    title: "Google Antigravity",
+    takes: {
+      "agy-logo": { name: "C, the pick · The logo alone", Art: AgyLogo, ground: true },
+      "agy-picker": { name: "Rejected · Picked in the agent menu, its model and effort", Art: AgyPicker, ground: true },
+      "agy-mark": { name: "Rejected · The mark, and tasks, bots and Boat", Art: AgyMark, ground: true },
+    },
+  },
   {
     title: "Bring your own Boat",
     takes: {
