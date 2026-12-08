@@ -32,9 +32,15 @@ data class CloneProgress(val slug: String, val line: String = "")
  */
 object Picks {
     /** `DEFAULT_MODEL_FOR`. Empty is "let the harness decide". */
-    val defaultModel = mapOf("claude_code" to "opus", "codex" to "gpt-6.2-sol", "pi" to "", "fx" to "", "grok" to "grok-4.7")
+    val defaultModel = mapOf(
+        "claude_code" to "opus", "codex" to "gpt-6.2-sol", "pi" to "", "fx" to "", "grok" to "grok-4.7",
+        "opencode" to "", "antigravity" to "gemini-4-hydrogen",
+    )
     const val DEFAULT_EFFORT = "high"
-    val agentLabels = mapOf("claude_code" to "Claude Code", "codex" to "Codex", "pi" to "pi", "fx" to "fx", "grok" to "Grok")
+    val agentLabels = mapOf(
+        "claude_code" to "Claude Code", "codex" to "Codex", "pi" to "pi", "fx" to "fx", "grok" to "Grok",
+        "opencode" to "OpenCode", "antigravity" to "Antigravity",
+    )
     val effortLabels = mapOf("low" to "Low", "medium" to "Medium", "high" to "High", "xhigh" to "Extra High", "max" to "Max", "ultra" to "Ultra")
     val stances = listOf("bypassPermissions" to "Bypass permissions", "manual" to "Ask every time", "plan" to "Plan", "auto" to "Auto")
 
@@ -44,6 +50,8 @@ object Picks {
         "pi" to emptyList(),
         "fx" to listOf("manual", "auto", "bypassPermissions"),
         "grok" to listOf("manual", "auto", "bypassPermissions"),
+        "opencode" to listOf("manual", "auto", "plan", "bypassPermissions"),
+        "antigravity" to listOf("manual", "auto", "plan", "bypassPermissions"),
     )
 
     fun honours(harness: String, mode: String) = honoured[harness]?.contains(mode) ?: true
@@ -57,6 +65,8 @@ object Picks {
         return when (harness) {
             "fx", "codex" -> if (mode == "plan") "manual" else "auto"
             "grok" -> if (mode == "plan") "manual" else "bypassPermissions"
+            // `dontAsk` is the only stance either misses, and the server runs it as Auto.
+            "opencode", "antigravity" -> "auto"
             else -> "bypassPermissions"
         }
     }
@@ -71,6 +81,7 @@ object Picks {
     private val live = mapOf(
         "claude_code" to setOf("model", "stance", "fast"), "grok" to setOf("model", "effort", "fast"),
         "pi" to setOf("model", "effort"), "fx" to setOf("model", "effort", "stance", "fast"), "codex" to emptySet(),
+        "opencode" to setOf("model", "effort"), "antigravity" to setOf("model", "effort"),
     )
 
     fun lockedMidTurn(harness: String, control: String, busy: Boolean) = busy && live[harness]?.contains(control) != true
