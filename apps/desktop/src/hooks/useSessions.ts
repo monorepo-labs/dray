@@ -36,6 +36,7 @@ import { fastFor, fastNotice } from "@/lib/fastMode";
 import { isWindowFocused, onFocusChange } from "@/lib/focus";
 import { setShownChats, viewedElsewhere } from "@/lib/presence";
 import { lockedMidTurn } from "@/lib/liveControls";
+import { isUnknownCommand, ServerTooOld } from "@/lib/serverUpdate";
 import { AGENT_LABELS, DEFAULT_MODEL_FOR, fxListFor, isUnsetModel, landedFxModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
 import { islandOn } from "@/lib/island";
 import { postOS } from "@/lib/notify";
@@ -1187,9 +1188,7 @@ const handleSendMsg = async (
     if (moving && !switching) {
       await invoke("switch_agent", { sessionId, harness, model: modelId, effort, permissionMode: stance, fast }).catch(
         (e) => {
-          throw String(e).includes("unknown command")
-            ? `Update this server to switch a task to ${AGENT_LABELS[harness]}.`
-            : e;
+          throw isUnknownCommand(e) ? new ServerTooOld(serverOfSession(sessionId)) : e;
         },
       );
     }

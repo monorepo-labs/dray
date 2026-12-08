@@ -4,6 +4,7 @@ import AgentSignIn from "@/components/AgentSignIn";
 import BotAvatar from "@/components/BotAvatar";
 import { CloudIcon } from "@/components/DrayIcons";
 import ServerFilledIcon from "@/components/icons/ServerFilledIcon";
+import { FailureLine } from "@/components/ServerUpdateLine";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -83,7 +84,7 @@ export default function NewBotDialog({
   const [name, setName] = useState("");
   const [avatar, setAvatar] = useState<Avatar>(DEFAULT_AVATAR);
   const [permissionMode, setPermissionMode] = useState<ApprovalPolicy>("auto");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   // A bot already made whose first chat failed to start: a retry starts it
   // again rather than making a second bot beside it.
@@ -204,7 +205,7 @@ export default function NewBotDialog({
       if (done) shut();
       if (chat) onStarted(chat);
     } catch (e) {
-      setError(String(e));
+      setError(e);
     } finally {
       setBusy(false);
     }
@@ -291,7 +292,7 @@ export default function NewBotDialog({
           )}
         </div>
 
-        {error && <p className="text-ui text-destructive">{error}</p>}
+        <FailureLine error={error} />
 
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => close(false)}>
