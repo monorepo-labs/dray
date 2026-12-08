@@ -9,7 +9,7 @@ import { Faq } from "@/components/vs/Faq";
 import { VsHeadline } from "@/components/vs/Marks";
 import { Table } from "@/components/vs/Table";
 import { faqSchema } from "@/lib/faq";
-import { COMPETITORS, type Competitor, competitor, DRAY, type Pricing } from "@/lib/vs";
+import { breadcrumbSchema, COMPETITORS, competitor, DRAY, type Pricing } from "@/lib/vs";
 
 export const dynamicParams = false;
 
@@ -20,7 +20,8 @@ export function generateStaticParams() {
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const other = competitor((await params).slug);
   if (!other) return {};
-  const title = `Dray vs ${other.name}: compare apps for coding agents`;
+  // The year is the build's, so a deploy in January rolls it over.
+  const title = `Dray vs ${other.name} - Full Comparison Table ${new Date().getFullYear()}`;
   const description = other.tagline;
   return {
     title,
@@ -48,6 +49,7 @@ export default async function VsPage({ params }: { params: Promise<{ slug: strin
   return (
     <div data-home className="min-h-screen overflow-x-clip bg-black font-inter text-white antialiased light:bg-white light:text-[#0A0A0A]">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: faqSchema(other.faq) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: breadcrumbSchema(other) }} />
       <Band className="max-sm:px-0">
         <div className="max-sm:px-5">
           <SiteNav bare />

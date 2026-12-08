@@ -7,15 +7,14 @@ const CARD = "bg-[#FFFFFF1A] light:bg-[#EFEFF1]";
 const QUESTION = "text-[17px] leading-6 tracking-[-0.01em] text-white light:text-[#0A0A0A]";
 
 /// A comparison page's questions as native disclosures, drawn as Paper has
-/// them: the first open, an open one keeping the closed card's fill.
+/// them: all closed at first, so `faq_toggle` shows which ones readers open.
 export function Faq({ items, page }: { items: { q: string; a: string }[]; page: string }) {
   return (
     <div className="flex min-w-0 flex-col gap-[2px] lg:w-[576px] lg:shrink-0">
-      {items.map(({ q, a }, i) => (
+      {items.map(({ q, a }) => (
         <details
           key={q}
           name="faq"
-          open={i === 0}
           className={`group px-4 py-5 open:pb-6 lg:px-6 not-open:hover:bg-[#FFFFFF24] light:not-open:hover:bg-[#E7E7E9] [interpolate-size:allow-keywords] details-content:h-0 details-content:overflow-clip open:details-content:h-auto motion-safe:details-content:transition-[height,content-visibility] motion-safe:details-content:transition-discrete motion-safe:details-content:duration-300 motion-safe:details-content:ease-out ${CARD}`}
         >
           <summary

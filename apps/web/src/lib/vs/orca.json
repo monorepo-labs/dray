@@ -9,8 +9,8 @@
   "identity": "Orca by Stably AI (orca.dev, github.com/stablyai/orca), the open-source agent IDE. Not the Plotly 'orca' image exporter (the bare `orca` Homebrew cask), Orca Security, OrcaCode Review (orcarouter.ai), or the many unrelated GitHub repos named orca. 'Orca Cloud' is its relay for bot triggers, not hosting.",
   "one_line": "A free, MIT-licensed agent IDE for macOS, Windows and Linux that runs any CLI agent in chat or terminal view, in parallel worktrees, with bots you can reach from Slack, GitHub or Linear.",
   "best_for": "Developers who want an IDE-style workspace (editor, terminals, browser, split panes) around their agents, git hosts beyond GitHub, and bots triggered from Slack, GitHub or Linear.",
-  "tagline": "Both are free and open source, with bots and agents in parallel worktrees. Dray's chats keep working when you quit.",
-  "blurb": "Both have bots and worktrees. Dray's chats outlive the app.",
+  "tagline": "Both are free and open source, with bots and agents in parallel worktrees. Orca is an agent IDE; Dray is a chat.",
+  "blurb": "Both have bots and worktrees. Orca is an IDE; Dray is a chat.",
   "differences": [],
   "strengths": [
     { "title": "You use GitLab, Bitbucket or Jira.", "line": "Pull requests on GitLab, Bitbucket, Azure DevOps and Gitea too, and issues from GitLab and Jira." },

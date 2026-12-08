@@ -62,7 +62,7 @@ export function Closing({
   // The cards' labels are Inter everywhere now; only the install command stays mono.
   const LABEL = "text-[13px] leading-[18px] font-medium text-white/70";
   return (
-    <section data-scheme="dark" className={`relative flex flex-col overflow-clip bg-[#1612F8] px-5 pt-10 sm:px-8 sm:pt-16`}>
+    <section data-scheme="dark" className="relative flex flex-col overflow-clip bg-[#1612F8] px-5 pt-[120px] sm:px-8">
       <Stripes />
       <Tiles />
 
@@ -77,7 +77,7 @@ export function Closing({
           </Title>
         )}
 
-        <div className="mt-6 grid gap-[2px] sm:mt-8 sm:grid-cols-2">
+        <div className="mt-12 grid gap-[2px] sm:grid-cols-2 lg:mt-20">
           <Way label="On your devices" title="Download the app." labelClass={LABEL}>
             {/* A phone can't install the desktop apps: its own store button
                 and the link mailed for later, like the hero's. */}
@@ -97,10 +97,10 @@ export function Closing({
         </div>
       </div>
 
-      {/* Sized so the band and footer fit a 1440x900 Mac's browser, about
-          780px of page under its bars, when scrolled to the bottom; the
-          bottom padding keeps the links above the tile band's lit row. */}
-      <footer className="relative mx-auto mt-10 w-full max-w-[960px] pb-10 sm:mt-[74px] sm:pb-32">
+      {/* Taller than a laptop browser's page area on purpose: a band
+          shorter than the window shows the page's black above it when
+          scrolled to the bottom (#1884 cut it to 744px and did). */}
+      <footer className="relative mx-auto mt-[120px] w-full max-w-[960px] pb-[220px] lg:mt-[140px]">
         <nav aria-label="Footer" className="grid grid-cols-4 gap-x-4 sm:gap-x-8">
           {GROUPS.map((g) => (
             <div key={g.title} className="flex min-w-0 flex-col gap-3">
@@ -148,7 +148,7 @@ function Way({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex min-w-0 flex-col justify-between gap-6 bg-white/10 p-5 sm:min-h-[192px] sm:p-6">
+    <div className="flex min-h-[200px] min-w-0 flex-col justify-between gap-8 bg-white/10 p-6">
       <div className="flex flex-col gap-1.5">
         <p className={labelClass}>{label}</p>
         <h3 className={CARD_TITLE}>{title}</h3>
