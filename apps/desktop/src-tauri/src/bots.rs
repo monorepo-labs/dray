@@ -952,7 +952,9 @@ fn since_text(tasks: &[(String, String, Vec<String>)]) -> String {
 /// leaves the earlier ones open, so settling the chat has to settle them all,
 /// or the previous agent's session becomes the bot's chat again.
 pub async fn rest_of_chat(item: &SessionIndexItem) -> Vec<String> {
-    if bot_at(&item.cwd).await.is_none() {
+    // A routine run or a task shares the folder but is not the chat: read as
+    // it, settling a run settled the chat and killed the bot's turn (#1881).
+    if !is_chat_session(item) || bot_at(&item.cwd).await.is_none() {
         return Vec::new();
     }
     chat_sessions(&item.cwd)
@@ -962,6 +964,17 @@ pub async fn rest_of_chat(item: &SessionIndexItem) -> Vec<String> {
         .filter(|i| i.session_id != item.session_id)
         .map(|i| i.session_id)
         .collect()
+}
+
+/// Whether `item` can be a session of a bot's chat, its folder aside: a
+/// routine's run or anything started under another session never is.
+pub fn is_chat_session(item: &SessionIndexItem) -> bool {
+    item.routine_run.is_none() && item.parent_session_id.is_none()
+}
+
+/// Whether `item` is one of a bot's chat sessions, settled or not.
+pub async fn is_bot_chat(item: &SessionIndexItem) -> bool {
+    is_chat_session(item) && bot_at(&item.cwd).await.is_some()
 }
 
 /// A bot's chat, oldest first: every unsettled session run in its folder. An
@@ -2691,6 +2704,17 @@ mod tests {
         let ids: Vec<&str> = open_tasks(&bot(), &items).iter().map(|i| i.session_id.as_str()).collect();
         assert_eq!(ids.len(), 2, "{ids:?}");
         assert!(ids.contains(&"by-chat") && ids.contains(&"by-run"));
+    }
+
+    /// A routine run or a task in the bot's folder shares its cwd with the chat
+    /// and must never stand in for it: settling one settled the chat (#1881).
+    #[test]
+    fn only_the_chat_itself_is_a_chat_session() {
+        assert!(is_chat_session(&indexed("chat", "/h/bots/b", None, false)));
+        assert!(!is_chat_session(&indexed("run", "/h/bots/b", Some("chat"), true)));
+        assert!(!is_chat_session(&indexed("task", "/h/bots/b", Some("chat"), false)));
+        // A run whose chat was deleted is still a run.
+        assert!(!is_chat_session(&indexed("orphan-run", "/h/bots/b", None, true)));
     }
 
     #[test]
