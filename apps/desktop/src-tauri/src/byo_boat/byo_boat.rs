@@ -850,10 +850,19 @@ async fn settle(key: &str, id: &str, agent: &str) -> Result<Settled, String> {
 /// terminal reads a run with a newline inside as text, and a newline is never
 /// Enter there, which left every sign-in waiting out its 15 minutes (#1906).
 /// Waits up to a minute for the login's verdict.
+/// Every write is bounded, so a login that stopped reading fails here at
+/// once (exit 4) rather than holding the command open, and one that drew
+/// nothing after the code fails as exit 5: both read as Claude not answering
+/// otherwise, a minute on.
 const CODE_SH: &str = r#"d="$HOME/.cache/dray-login/claude"; p="$d/in"
 [ -p "$p" ] || exit 3
-printf '%s' "$DRAY_CODE" > "$p"; sleep 0.3; printf '\r' > "$p"
+pgrep -f "dray-login/login.sh claude" >/dev/null || exit 3
+before=$(stat -c %s "$d/log" 2>/dev/null || echo 0)
+timeout 5 sh -c 'printf "%s" "$DRAY_CODE" > "$1"' _ "$p" || exit 4
+sleep 0.3
+timeout 5 sh -c 'printf "\r" > "$1"' _ "$p" || exit 4
 for _ in $(seq 60); do [ -s "$d/status" ] && break; sleep 1; done
+[ -s "$d/status" ] || [ "$(stat -c %s "$d/log" 2>/dev/null || echo 0)" -gt "$before" ] || exit 5
 true"#;
 
 /// Hands Claude's sign-in the code its page showed, and waits for Claude's
@@ -874,6 +883,9 @@ pub async fn boat_sign_in_code(code: String) -> Result<(), String> {
     let sent = exec(&key, &id, CODE_SH, json!({ "DRAY_CODE": code }), 90).await;
     let outcome = match sent {
         Ok(ran) if ran.exit == 3 => Settled::Failed("That sign-in has ended. Start it again.".into()),
+        Ok(ran) if ran.exit == 4 || ran.exit == 5 => {
+            Settled::Failed("Claude's sign-in didn't take the code. Start it again.".into())
+        }
         Ok(_) => settle(&key, &id, "claude").await?,
         Err(e) => Settled::Failed(e),
     };
@@ -1998,7 +2010,9 @@ mod tests {
     /// refusal grepped for plain spaces, hung the sign-in (#1906).
     #[test]
     fn claudes_code_ends_in_enter_and_its_refusal_is_read() {
-        assert!(CODE_SH.contains(r#"printf '%s' "$DRAY_CODE" > "$p"; sleep 0.3; printf '\r' > "$p""#));
+        assert!(CODE_SH.contains(r#"printf "%s" "$DRAY_CODE" > "$1"' _ "$p" || exit 4
+sleep 0.3
+timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         assert!(LOGIN_SH.contains(r"'s/\x1b\[[0-9]*[CG]/ /g'"));
         assert!(LOGIN_SH.contains("Press +Enter +to +retry"));
     }

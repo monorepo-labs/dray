@@ -241,17 +241,9 @@ function Overview({
             </SettingsCard>
           </SettingsSection>
 
-          <SettingsSection
-            title="Project bases"
-            action={
-              <Button variant="ghost" size="sm" className="text-foreground" disabled={!!missing} onClick={() => setPicking(true)}>
-                <GitHubIcon />
-                From GitHub
-              </Button>
-            }
-          >
+          <SettingsSection title="Project bases">
             <div className="flex flex-col gap-1 px-1 pb-2 text-xs text-muted-foreground">
-              <p>Once set up, each task on Boat starts from a copy of its project's base: cloned, signed in and installed.</p>
+              <p>A sandbox with your project built and env set. Each task forks from it, so it starts fast and its builds and tests work.</p>
               {missing && (
                 <p className="flex items-center gap-1">
                   <Lock className="size-3 shrink-0" />
@@ -260,24 +252,36 @@ function Overview({
               )}
             </div>
             <SettingsCard>
-              {repos.length === 0 ? (
-                <CardRow icon={<IconTile dim><FolderIcon /></IconTile>} title="No projects" dim />
-              ) : (
-                repos.map((repo) => {
-                  const base = baseOf(repo);
-                  return (
-                    <BaseRow
-                      key={repo}
-                      name={projectName(projects, repo)}
-                      base={base ?? null}
-                      locked={!!missing}
-                      primary={!missing && repo === firstUnset}
-                      onEdit={() => onEdit(repo)}
-                      onWatch={() => onWatch(repo)}
-                    />
-                  );
-                })
-              )}
+              {repos.map((repo) => {
+                const base = baseOf(repo);
+                return (
+                  <BaseRow
+                    key={repo}
+                    name={projectName(projects, repo)}
+                    base={base ?? null}
+                    locked={!!missing}
+                    primary={!missing && repo === firstUnset}
+                    onEdit={() => onEdit(repo)}
+                    onWatch={() => onWatch(repo)}
+                  />
+                );
+              })}
+              <button
+                type="button"
+                disabled={!!missing}
+                onClick={() => setPicking(true)}
+                className="cursor-pointer rounded-xl text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 enabled:hover:bg-(--veil-raised) disabled:cursor-default"
+              >
+                <CardRow
+                  icon={
+                    <IconTile dim={!!missing}>
+                      <GitHubIcon />
+                    </IconTile>
+                  }
+                  title="Add from GitHub"
+                  dim={!!missing}
+                />
+              </button>
             </SettingsCard>
           </SettingsSection>
         </>
@@ -698,7 +702,7 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
                     autoComplete="off"
                     placeholder="Code"
                     aria-label="Code"
-                    type={checking ? "password" : "text"}
+                    type="password"
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
                     disabled={checking}
