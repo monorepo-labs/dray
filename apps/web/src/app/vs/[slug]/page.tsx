@@ -6,7 +6,7 @@ import { Closing } from "@/components/home/Closing";
 import { SiteNav } from "@/components/home/SiteNav";
 import { DifferenceArt } from "@/components/vs/Art";
 import { Faq } from "@/components/vs/Faq";
-import { VsName } from "@/components/vs/Marks";
+import { VsHeadline } from "@/components/vs/Marks";
 import { Table } from "@/components/vs/Table";
 import { faqSchema } from "@/lib/faq";
 import { COMPETITORS, type Competitor, competitor, DRAY, type Pricing } from "@/lib/vs";
@@ -56,7 +56,7 @@ export default async function VsPage({ params }: { params: Promise<{ slug: strin
       <main>
         <Band className="pb-24 lg:pb-[140px]">
           <h1 className="pt-10 font-inter text-[30px] leading-[34px] font-light tracking-[-0.03em] sm:pt-[72px] sm:text-[46px] sm:leading-[54px]">
-            <VsName slug={other.slug} name={other.name} />
+            <VsHeadline slug={other.slug} name={other.name} />
           </h1>
           <p className={`pt-3 pb-6 text-base leading-[22px] tracking-[-0.01em] sm:pb-8 sm:text-[17px] sm:leading-6 ${SOFT}`}>
             <span className="sm:hidden">{other.blurb}</span>

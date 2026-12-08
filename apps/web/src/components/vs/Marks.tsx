@@ -62,6 +62,26 @@ export function VsName({ slug, name }: { slug: string; name: string }) {
   );
 }
 
+// The hub card's logo square, scaled up to sit beside the page headline.
+const TILE =
+  "mr-2 inline-flex size-8 items-center justify-center bg-[#FFFFFF1A] align-middle sm:mr-3 sm:size-11 light:bg-[#EFEFF1] [&:not(:first-child)]:ml-2 sm:[&:not(:first-child)]:ml-3";
+
+/// The page headline: "Dray vs X" with each product's mark in a tile before its name.
+export function VsHeadline({ slug, name }: { slug: string; name: string }) {
+  return (
+    <>
+      <span aria-hidden className={TILE}>
+        <DrayMark className="h-4 w-auto sm:h-5" />
+      </span>
+      Dray vs
+      <span aria-hidden className={TILE}>
+        <LogoMark slug={slug} className="size-4 sm:size-6" />
+      </span>
+      {name}
+    </>
+  );
+}
+
 /// Dray's mark: the wordmark's D, alone.
 export function DrayMark({ className }: { className?: string }) {
   return (

@@ -7,6 +7,8 @@ const COL = "flex min-w-0 items-center gap-2 lg:w-[290px] lg:shrink-0 lg:gap-2.5
 const SMALL = "text-[13px] leading-[18px] text-white/50 light:text-black/50";
 const INK = "text-white light:text-[#0A0A0A]";
 const VERDICTS = ["yes", "partial", "no"];
+// The headline's logo tile, at the header's size.
+const HEADER_TILE = "flex size-6 shrink-0 items-center justify-center bg-[#FFFFFF1A] light:bg-[#EFEFF1]";
 
 /// The comparison itself: every row from parameters.md, grouped, Dray first.
 export function Table({ other }: { other: Competitor }) {
@@ -14,15 +16,19 @@ export function Table({ other }: { other: Competitor }) {
     <div>
       <div role="table" aria-label={`Dray compared with ${other.name}`} className="flex flex-col gap-[2px]">
         <div role="row" className="grid grid-cols-2 border-b border-white/20 px-4 pb-3 lg:flex lg:h-12 lg:items-end lg:px-0 light:border-black/15">
-          <span role="columnheader" className={`${SMALL} font-medium max-lg:sr-only lg:grow lg:basis-0 lg:pl-6`}>
+          <span role="columnheader" className={`${SMALL} font-medium max-lg:sr-only lg:grow lg:basis-0 lg:pl-6 lg:leading-6`}>
             Feature
           </span>
           <span role="columnheader" className={`${COL} text-[13px] leading-[18px] font-medium ${INK}`}>
-            <DrayMark className="h-3 w-2.5" />
+            <span aria-hidden className={HEADER_TILE}>
+              <DrayMark className="h-3 w-auto" />
+            </span>
             Dray
           </span>
           <span role="columnheader" className={`${COL} text-[13px] leading-[18px] font-medium ${INK}`}>
-            <LogoMark slug={other.slug} className="size-3.5" />
+            <span aria-hidden className={HEADER_TILE}>
+              <LogoMark slug={other.slug} className="size-3.5" />
+            </span>
             {other.name}
           </span>
         </div>
