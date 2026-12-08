@@ -269,6 +269,18 @@ fn store_account(account: Option<TrackerAccount>) {
     }
 }
 
+/// Holds "nobody is signed in", as a read before a sign-in leaves it.
+#[cfg(test)]
+pub(crate) fn hold_no_account() {
+    store_account(None);
+}
+
+/// Whether an answer, "nobody" included, is held.
+#[cfg(test)]
+pub(crate) fn account_held() -> bool {
+    ACCOUNT.read().map(|held| held.is_some()).unwrap_or(false)
+}
+
 async fn read_account() -> Result<TrackerAccount, IssueUnavailable> {
     let dir = neutral_dir().await?;
     let out = run(&dir, &["api", "user", "--jq", "{login,name}"]).await?;
