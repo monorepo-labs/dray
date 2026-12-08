@@ -1,5 +1,6 @@
 //! Signs an agent in on this server, through the agent's own login (#1862):
-//! Claude Code's `claude auth login`, Codex's device code, `gh`'s web flow.
+//! Claude Code's `claude auth login`, Codex's device code, `gh`'s web flow,
+//! and each other agent's own, the commands Boat's `login.sh` runs.
 //! Each runs here in a pseudo-terminal, since they draw nothing without one.
 //! The reader gets the link (and the code to type there, for Codex and gh);
 //! for Claude, the code they paste back is typed in. **Each CLI writes its
@@ -17,9 +18,13 @@ use anyhow::{anyhow, bail, Context, Result};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 
+use crate::harness::Harness;
+
 /// One sign-in in flight. Only one: a second start ends the first.
 struct Run {
     child: Box<dyn Child + Send + Sync>,
+    /// When it started: Antigravity's sign-in is a file written after it.
+    started: std::time::SystemTime,
     writer: Box<dyn Write + Send>,
     out: Arc<Mutex<String>>,
     // Held: dropping the master hangs the child up.
@@ -40,6 +45,11 @@ enum Agent {
     Claude,
     Codex,
     Gh,
+    Grok,
+    Fx,
+    Pi,
+    OpenCode,
+    Antigravity,
 }
 
 impl Agent {
@@ -48,26 +58,84 @@ impl Agent {
             "claude" => Agent::Claude,
             "codex" => Agent::Codex,
             "gh" => Agent::Gh,
+            "grok" => Agent::Grok,
+            "fx" => Agent::Fx,
+            "pi" => Agent::Pi,
+            "opencode" => Agent::OpenCode,
+            "antigravity" => Agent::Antigravity,
             other => bail!("{other} has no sign-in here."),
         })
     }
 
+    /// The agent behind it; gh is no agent.
+    fn harness(self) -> Option<Harness> {
+        Some(match self {
+            Agent::Claude => Harness::ClaudeCode,
+            Agent::Codex => Harness::Codex,
+            Agent::Gh => return None,
+            Agent::Grok => Harness::Grok,
+            Agent::Fx => Harness::Fx,
+            Agent::Pi => Harness::Pi,
+            Agent::OpenCode => Harness::OpenCode,
+            Agent::Antigravity => Harness::Antigravity,
+        })
+    }
+
     fn label(self) -> &'static str {
-        match self {
-            Agent::Claude => "Claude Code",
-            Agent::Codex => "Codex",
-            Agent::Gh => "GitHub",
+        match self.harness() {
+            Some(harness) => harness.label(),
+            None => "GitHub",
         }
     }
 
+    /// Each login as Boat's `login.sh` runs it, so the two never disagree.
     fn args(self) -> &'static [&'static str] {
         match self {
             // Claude's subscription login: the link, then a code to paste.
             Agent::Claude => &["auth", "login"],
             Agent::Codex => &["login", "--device-auth"],
             Agent::Gh => &["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"],
+            Agent::Grok => &["login", "--device-auth"],
+            // Vercel AI Gateway, fx's own default.
+            Agent::Fx => &["login", "vercel"],
+            // A ChatGPT subscription by device code, the one way in both take headless.
+            Agent::Pi => &["auth", "login", "openai-codex", "--no-browser"],
+            Agent::OpenCode => &["auth", "login", "openai", "--method", "chatgpt-headless"],
+            // No login subcommand: bare, agy asks how to sign in first.
+            Agent::Antigravity => &[],
         }
     }
+
+    /// Whether `url` is this login's own page, not a docs link it also prints.
+    fn is_its_link(self, url: &str) -> bool {
+        match self {
+            Agent::Claude => url.contains("oauth/authorize?"),
+            Agent::Codex | Agent::Pi | Agent::OpenCode => url.starts_with("https://auth.openai.com/"),
+            Agent::Gh => url.starts_with("https://github.com/login/device"),
+            Agent::Grok => url.starts_with("https://accounts.x.ai/"),
+            Agent::Fx => url.starts_with("https://vercel.com/oauth/device"),
+            Agent::Antigravity => url.starts_with("https://accounts.google.com/o/oauth2/auth"),
+        }
+    }
+
+    /// The page hands back a code to paste here, rather than taking one.
+    fn takes_code(self) -> bool {
+        matches!(self, Agent::Claude | Agent::Antigravity)
+    }
+}
+
+/// Where agy keeps its Google sign-in. It goes on to its own first-run screens
+/// once signed in, so this file, fresh since the sign-in started, is the end.
+fn agy_token() -> Option<PathBuf> {
+    std::env::home_dir().map(|home| home.join(".gemini/antigravity-cli/antigravity-oauth-token"))
+}
+
+fn agy_signed_in_since(started: std::time::SystemTime) -> bool {
+    agy_token()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .filter(|meta| meta.len() > 0)
+        .and_then(|meta| meta.modified().ok())
+        .is_some_and(|modified| modified >= started)
 }
 
 #[derive(Serialize)]
@@ -153,10 +221,13 @@ fn find_device_code(text: &str) -> Option<String> {
 /// device flow the code that goes with it.
 fn ready(agent: Agent, raw: &str) -> Option<LoginStart> {
     match agent {
-        Agent::Claude => find_link(raw, |u| u.contains("oauth/authorize?")).map(|url| LoginStart { url, code: None }),
-        Agent::Codex | Agent::Gh => {
+        Agent::Claude => find_link(raw, |u| agent.is_its_link(u)).map(|url| LoginStart { url, code: None }),
+        Agent::Antigravity => {
+            find_link(&plain(raw), |u| agent.is_its_link(u)).map(|url| LoginStart { url, code: None })
+        }
+        _ => {
             let text = plain(raw);
-            let url = find_link(&text, |u| u.contains("/device"))?;
+            let url = find_link(&text, |u| agent.is_its_link(u))?;
             let code = find_device_code(&text)?;
             Some(LoginStart { url: url.trim_end_matches(['.', ',']).to_string(), code: Some(code) })
         }
@@ -221,10 +292,10 @@ async fn real_gh() -> Option<PathBuf> {
 }
 
 async fn binary(agent: Agent) -> Option<PathBuf> {
-    let bin = match agent {
-        Agent::Claude => crate::binpath::claude().await,
-        Agent::Codex => crate::binpath::agent_binary(crate::harness::Harness::Codex).await,
-        Agent::Gh => real_gh().await?,
+    let bin = match agent.harness() {
+        Some(Harness::ClaudeCode) => crate::binpath::claude().await,
+        Some(harness) => crate::binpath::agent_binary(harness).await,
+        None => real_gh().await?,
     };
     bin.is_absolute().then_some(bin)
 }
@@ -273,11 +344,18 @@ fn start_blocking(agent: Agent, bin: &std::path::Path) -> Result<LoginStart> {
             sink.lock().unwrap().push_str(&String::from_utf8_lossy(&buf[..n]));
         }
     });
-    let mut run = Run { child, writer, out, _master: pair.master };
+    let mut run = Run { child, started: std::time::SystemTime::now(), writer, out, _master: pair.master };
 
     let deadline = Instant::now() + URL_WAIT;
+    let mut picked = false;
     loop {
         let raw = run.out.lock().unwrap().clone();
+        // agy opens on a menu of sign-in methods, Google's first.
+        if agent == Agent::Antigravity && !picked && plain(&raw).contains("Select login method") {
+            run.writer.write_all(b"\r")?;
+            run.writer.flush()?;
+            picked = true;
+        }
         if let Some(start) = ready(agent, &raw) {
             put(agent, run);
             return Ok(start);
@@ -302,7 +380,7 @@ pub async fn finish(code: String) -> Result<(), String> {
 
 fn finish_blocking(code: &str) -> Result<()> {
     let (agent, mut run) = take().ok_or_else(|| anyhow!("The sign-in ended. Start again."))?;
-    if agent != Agent::Claude {
+    if !agent.takes_code() {
         put(agent, run);
         bail!("{} takes no code here.", agent.label());
     }
@@ -321,6 +399,10 @@ fn finish_blocking(code: &str) -> Result<()> {
         if let Some(words) = refusal(&text) {
             end(Some((agent, run)));
             bail!("{words}");
+        }
+        if agent == Agent::Antigravity && agy_signed_in_since(run.started) {
+            end(Some((agent, run)));
+            return Ok(());
         }
         if let Some(status) = run.child.try_wait().ok().flatten() {
             if status.success() {
@@ -459,6 +541,28 @@ mod tests {
         let start = ready(Agent::Gh, raw).unwrap();
         assert_eq!(start.url, "https://github.com/login/device");
         assert_eq!(start.code.as_deref(), Some("1A2B-3C4D"));
+    }
+
+    /// Each other agent's page, by the host Boat's `login.sh` reads it from:
+    /// a docs link printed beside it is never taken for the sign-in.
+    #[test]
+    fn each_agent_takes_only_its_own_sign_in_link() {
+        let grok = "See https://docs.x.ai/cli first.\r\nOpen https://accounts.x.ai/device?user_code=ABCD-EFGH and enter ABCD-EFGH\r\n";
+        let start = ready(Agent::Grok, grok).unwrap();
+        assert_eq!(start.url, "https://accounts.x.ai/device?user_code=ABCD-EFGH");
+        assert_eq!(start.code.as_deref(), Some("ABCD-EFGH"));
+
+        let fx = "Visit https://vercel.com/oauth/device?user_code=WXYZ-1234\r\nCode: WXYZ-1234\r\n";
+        assert_eq!(ready(Agent::Fx, fx).unwrap().url, "https://vercel.com/oauth/device?user_code=WXYZ-1234");
+
+        let opencode = "Go to \x1b[1mhttps://auth.openai.com/codex/device\x1b[0m and enter \x1b[1mQOER-R0LYJ\x1b[0m\r\n";
+        let start = ready(Agent::OpenCode, opencode).unwrap();
+        assert_eq!((start.url.as_str(), start.code.as_deref()), ("https://auth.openai.com/codex/device", Some("QOER-R0LYJ")));
+        assert!(ready(Agent::Pi, "Read https://pi.dev/docs while you wait\r\n").is_none());
+
+        let agy = "Open this link to sign in:\r\nhttps://accounts.google.com/o/oauth2/auth?client_id=x&state=y\r\nPaste the code:";
+        let start = ready(Agent::Antigravity, agy).unwrap();
+        assert_eq!((start.url.as_str(), start.code), ("https://accounts.google.com/o/oauth2/auth?client_id=x&state=y", None));
     }
 
     #[test]

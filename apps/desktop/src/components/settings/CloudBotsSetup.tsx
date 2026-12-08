@@ -6,14 +6,15 @@ import AgentSignIn from "@/components/AgentSignIn";
 import BotAvatar from "@/components/BotAvatar";
 import { CloudIcon, LaptopIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
+import AddAgentMenu, { MORE_AGENTS } from "@/components/settings/AddAgentMenu";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
 import Spinner from "@/components/ui/spinner";
 import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { DEFAULT_AVATAR } from "@/lib/botAvatar";
 import { botChat, refreshBots, serverOfBot, useBots } from "@/lib/bots";
-import { moveBot, type SignInAgent, signedIn, startBotMachine } from "@/lib/cloudBots";
-import { DEFAULT_MODEL_FOR, usableModel } from "@/lib/model";
+import { moveBot, type SignInAgent, signedIn, signInOf, startBotMachine } from "@/lib/cloudBots";
+import { AGENT_LABELS, DEFAULT_MODEL_FOR, HARNESS_ORDER, usableModel } from "@/lib/model";
 import { stanceFor } from "@/lib/permission";
 import { useServers } from "@/lib/servers";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
@@ -48,6 +49,9 @@ export default function CloudBotsSetup({
     setStartError(null);
     setStarting(true);
     startBotMachine()
+      // Answered once connected: a later pause, which every idle bot machine
+      // takes, is woken again the next time the page sees it down.
+      .then(() => (asked.current = false))
       .catch((e) => setStartError(String(e)))
       .finally(() => setStarting(false));
   }, []);
@@ -64,7 +68,9 @@ export default function CloudBotsSetup({
   const [ghSkipped, setGhSkipped] = useLocalStorage(`dray.cloudSetup.ghSkipped`, false);
   const [open, setOpen] = useState<SignInAgent | null>(null);
 
-  const agent: Harness | null = who?.claude ? "claude_code" : who?.codex ? "codex" : null;
+  // The first agent signed in there, in the picker's order: what a new bot's
+  // chat runs on.
+  const agent: Harness | null = (who && HARNESS_ORDER.find((h) => who[signInOf(h)])) ?? null;
   const ghDone = !!who?.gh || ghSkipped;
 
   return (
@@ -99,7 +105,7 @@ export default function CloudBotsSetup({
             agent && (
               <span className="flex items-center gap-1">
                 <AgentIcon harness={agent} brand className="size-3" />
-                {agent === "claude_code" ? `Claude Code · ${who?.claude}` : `Codex · ${who?.codex}`}
+                {`${AGENT_LABELS[agent]} · ${who?.[signInOf(agent)]}`}
               </span>
             )
           }
@@ -114,6 +120,7 @@ export default function CloudBotsSetup({
                 <AgentIcon harness="codex" brand className="size-3.5" />
                 Codex
               </Button>
+              <AddAgentMenu agents={MORE_AGENTS} onPick={setOpen} label="More" variant="secondary" disabled={!ready || !who} />
             </>
           )}
         </CardRow>
