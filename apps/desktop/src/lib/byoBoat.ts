@@ -7,7 +7,7 @@ import { githubSlug, setCloudPick, type PlaceIo } from "@/lib/cloud";
 import { projectKey } from "@/lib/projectGroups";
 import { invokeNewer } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
-import type { BaseSignIn, BoatAccount, BoatBase, Project, SetupSave, SignedIn, SignIns } from "@/types/events";
+import type { BoatAccount, BoatBase, GithubRepo, Project, SetupSave, SignedIn, SignInProgress, SignIns } from "@/types/events";
 
 /// Bring your own Boat (#1861): a new task in a project picked for Boat gets
 /// a sandbox of its own on the reader's Boat account, made by This Mac's
@@ -100,7 +100,8 @@ export function setBoatServer(server: ServerId) {
   writeLocalStorage(SERVER, server);
 }
 
-export type BoatAgent = "claude" | "codex" | "gh";
+/// An agent Settings › Sandboxes signs in on Boat, by `login.sh`'s name.
+export type BoatAgent = "claude" | "codex" | "gh" | "grok" | "fx" | "pi" | "opencode";
 
 const PLANS: Record<string, string> = { prolite: "Pro Lite", promax: "Pro Max", edu_plus: "Edu Plus", edu_pro: "Edu Pro" };
 
@@ -117,10 +118,11 @@ export const boatApi = {
   connect: (server: ServerId, key: string) => invokeNewer<BoatAccount>("boat_connect", { key }, server),
   disconnect: (server: ServerId) => invokeNewer<null>("boat_disconnect", {}, server),
   signIns: (server: ServerId) => invokeNewer<SignIns>("boat_sign_ins", {}, server),
-  signIn: (server: ServerId, agent: BoatAgent) => invokeNewer<BaseSignIn>("boat_sign_in", { agent }, server),
+  signInStart: (server: ServerId, agent: BoatAgent) => invokeNewer<SignInProgress>("boat_sign_in_start", { agent }, server),
+  signInProgress: (server: ServerId) => invokeNewer<SignInProgress | null>("boat_sign_in_progress", {}, server),
   signInCode: (server: ServerId, code: string) => invokeNewer<null>("boat_sign_in_code", { code }, server),
-  signInState: (server: ServerId, agent: BoatAgent) => invokeNewer<string>("boat_sign_in_state", { agent }, server),
   signInCancel: (server: ServerId) => invokeNewer<null>("boat_sign_in_cancel", {}, server),
+  githubRepos: (server: ServerId) => invokeNewer<GithubRepo[]>("boat_github_repos", {}, server),
   bases: (server: ServerId) => invokeNewer<BoatBase[]>("boat_bases", {}, server),
   saveSetup: (server: ServerId, repo: string, setup: SetupSave) =>
     invokeNewer<BoatBase>("boat_base_save_setup", { repo, setup }, server),

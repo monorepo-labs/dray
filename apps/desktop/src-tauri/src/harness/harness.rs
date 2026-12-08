@@ -946,6 +946,13 @@ impl Harness {
     /// a second copy beside one the reader installed some other way.
     #[cfg(not(windows))]
     pub fn install_command(self) -> &'static str {
+        self.unix_install_command()
+    }
+
+    /// [`install_command`](Self::install_command) for a Mac or Linux machine,
+    /// whatever this one runs: a Boat sandbox is Linux even when the server
+    /// driving it is on Windows.
+    pub fn unix_install_command(self) -> &'static str {
         match self {
             Harness::ClaudeCode => "curl -fsSL https://claude.ai/install.sh | bash",
             Harness::Codex => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",

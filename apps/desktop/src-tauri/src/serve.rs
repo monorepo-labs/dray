@@ -2461,6 +2461,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_sign_in_code(code: String) => crate::byo_boat::boat_sign_in_code(code).await;
         boat_sign_in_state(agent: String) => crate::byo_boat::boat_sign_in_state(agent).await;
         boat_sign_in_cancel() => crate::byo_boat::boat_sign_in_cancel().await;
+        boat_sign_in_start(agent: String) => crate::byo_boat::boat_sign_in_start(agent).await;
+        boat_sign_in_progress() => crate::byo_boat::boat_sign_in_progress().await;
+        boat_github_repos() => crate::byo_boat::boat_github_repos().await;
         boat_bases() => crate::byo_boat::boat_bases().await;
         boat_base_save_setup(repo: String, setup: crate::byo_boat::SetupSave) => crate::byo_boat::boat_base_save_setup(repo, setup).await;
         boat_base_reveal(repo: String) => ok(crate::byo_boat::boat_base_reveal(repo).await);

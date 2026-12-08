@@ -1,13 +1,16 @@
 #!/bin/bash
-# One agent's sign-in on a Boat base machine, for Dray (#1861). Usage:
-#   login.sh claude|codex|gh
+# One agent's sign-in on the reader's Boat sign-ins sandbox, for Dray (#1861). Usage:
+#   login.sh claude|codex|gh|grok|fx|pi|opencode
 # Runs the agent's own login in a pseudo-terminal and leaves, in
 # ~/.cache/dray-login/<agent>/: `url` and `code` once the login shows them,
-# then `status`, done or failed. Dray reads those three files and nothing
-# else: the login stays on this machine. Claude's long-lived token goes to
-# ~/.config/dray/claude.env, which the server's unit reads; Codex and gh write
-# their own files. Claude's code is written to `in` by Dray once pasted.
+# then `status`, done or failed, and on a failure `error`, the login's own
+# words. Dray reads those four files and nothing else: the login stays on
+# this machine. Claude's long-lived token goes to ~/.config/dray/claude.env,
+# which the server's unit reads; the others write their own files. A code
+# the page gives back (Claude's) is written to `in` by Dray, then Enter.
 set -u
+# Where each vendor's installer puts its binary, read before the install.
+export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.grok/bin:$HOME/.fx/bin:$HOME/.pi/bin:$PATH"
 agent=$1
 dir=$HOME/.cache/dray-login/$agent
 rm -rf "$dir"
@@ -18,14 +21,20 @@ case $agent in
   claude) cmd='claude setup-token' ;;
   codex) cmd='codex login --device-auth' ;;
   gh) cmd='gh auth login -h github.com -p https -w' ;;
+  grok) cmd='grok login --device-auth' ;;
+  # Vercel AI Gateway, fx's own default.
+  fx) cmd='fx login vercel' ;;
+  # A ChatGPT subscription, by device code: the one way in both take headless.
+  pi) cmd='pi auth login openai-codex --no-browser' ;;
+  opencode) cmd='opencode auth login openai --method chatgpt-headless' ;;
   *) echo failed >"$dir/status"; exit 2 ;;
 esac
 
 # Held open both ways, so the login never reads end-of-file while it waits.
 exec 3<>"$dir/in"
-# Claude and Codex draw nothing without a terminal; 1000 columns so a link
-# never wraps. gh asks questions in one and waits on the cursor's position,
-# which nothing here answers, so it runs without one and asks none.
+# The others draw nothing without a terminal; 1000 columns so a link never
+# wraps. gh asks questions in one and waits on the cursor's position, which
+# nothing here answers, so it runs without one and asks none.
 # BROWSER=true opens nothing and lets each login go on to print its link.
 (
   if [ "$agent" = gh ]; then
@@ -36,22 +45,35 @@ exec 3<>"$dir/in"
   echo $? >"$dir/exit"
 ) &
 
-plain() { sed -e 's/\x1b\][^\x07]*\x07//g' -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$dir/log" | tr -d '\r'; }
+# Ink draws the space between words as a cursor move, read here as a space.
+plain() { sed -e 's/\x1b\][^\x07]*\x07//g' -e 's/\x1b\[[0-9]*[CG]/ /g' -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$dir/log" | tr -d '\r'; }
 # Claude places its text by cursor moves, so its link is read whole from the
 # terminal hyperlink around it.
 linked() { perl -ne 'print "$1\n" while /\e\]8;[^;]*;(https:\/\/[^\a\e]+)/g' "$dir/log"; }
+# Why a login ended badly, in its own words: its error line, never one
+# holding what the reader typed.
+said() {
+  plain | grep -iE 'error|denied|expired|invalid|not accepted|failed' | grep -v '\*\*\*' | tail -n1 |
+    sed -e 's/^[^A-Za-z]*//' | cut -c1-300
+}
+fail() {
+  why=$(said)
+  printf '%s' "${why:-$1}" >"$dir/error"
+}
 
 for _ in $(seq 120); do
-  [ -s "$dir/exit" ] && break
+  [ -s "$dir/exit" ] || [ -s "$dir/url" ] && break
   if [ ! -s "$dir/url" ]; then
     case $agent in
       claude) url=$(linked | grep -E 'oauth/authorize' | head -n1) ;;
-      codex) url=$(plain | grep -oE 'https://auth\.openai\.com/[^ ]*' | head -n1) ;;
+      codex | pi | opencode) url=$(plain | grep -oE 'https://auth\.openai\.com/[^ ]*' | head -n1) ;;
       gh) url=$(plain | grep -oE 'https://github\.com/login/device[^ ]*' | head -n1) ;;
+      grok) url=$(plain | grep -oE 'https://accounts\.x\.ai/[^ ]*' | head -n1) ;;
+      fx) url=$(plain | grep -oE 'https://vercel\.com/oauth/device[^ ]*' | head -n1) ;;
     esac
     case $agent in
-      codex | gh) code=$(plain | grep -oE '\b[A-Z0-9]{4,5}-[A-Z0-9]{4,5}\b' | head -n1) ;;
-      *) code=x ;;
+      claude) code=x ;;
+      *) code=$(plain | grep -oE '\b[A-Z0-9]{4,5}-[A-Z0-9]{4,5}\b' | head -n1) ;;
     esac
     if [ -n "$url" ] && [ -n "$code" ]; then
       [ "$agent" = claude ] || printf '%s' "$code" >"$dir/code"
@@ -61,14 +83,24 @@ for _ in $(seq 120); do
   sleep 1
 done
 
-# The reader has 15 minutes to finish in the browser.
+# The reader has 15 minutes to finish in the browser. Claude refuses a bad
+# code by asking to retry rather than exiting, so that ends it here.
+refused=0
 for _ in $(seq 900); do
   [ -s "$dir/exit" ] && break
+  if plain | grep -qE 'Press +Enter +to +retry'; then
+    refused=1
+    break
+  fi
   sleep 1
 done
 
 ok=0
-if [ "$(cat "$dir/exit" 2>/dev/null)" = 0 ]; then
+if [ "$refused" = 1 ]; then
+  fail "That code wasn't accepted."
+elif [ ! -s "$dir/url" ]; then
+  fail "The sign-in didn't show a link."
+elif [ "$(cat "$dir/exit" 2>/dev/null)" = 0 ]; then
   case $agent in
     claude)
       token=$(plain | tr -d ' \n' | grep -oE 'sk-ant-oat01-[A-Za-z0-9_-]{20,}' | head -n1)
@@ -84,8 +116,16 @@ if [ "$(cat "$dir/exit" 2>/dev/null)" = 0 ]; then
       unset token ;;
     codex) codex login status >/dev/null 2>&1 && ok=1 ;;
     gh) gh auth status >/dev/null 2>&1 && gh auth setup-git && ok=1 ;;
+    pi) pi auth check --provider openai-codex >/dev/null 2>&1 && ok=1 ;;
+    grok | fx | opencode) ok=1 ;;
   esac
+  [ "$ok" = 1 ] || fail "The sign-in ended without signing in."
+elif [ -s "$dir/exit" ]; then
+  fail "The sign-in ended without signing in."
+else
+  fail "The sign-in timed out."
 fi
+pkill -f "$cmd" 2>/dev/null
 pkill -P $$ 2>/dev/null
 # The log is the only place a login was printed.
 rm -f "$dir/log" "$dir/in"

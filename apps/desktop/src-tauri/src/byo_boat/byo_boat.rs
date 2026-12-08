@@ -16,6 +16,7 @@
 //! stopped one stays until then. Boat's own auto-stop is the backstop while
 //! this server is down.
 
+use crate::harness::Harness;
 use crate::machines::{self, Saved};
 use crate::store;
 use reqwest::Method;
@@ -392,6 +393,40 @@ pub struct SignIns {
     pub codex: Option<SignedIn>,
     #[serde(default)]
     pub github: Option<SignedIn>,
+    #[serde(default)]
+    pub grok: Option<SignedIn>,
+    #[serde(default)]
+    pub fx: Option<SignedIn>,
+    #[serde(default)]
+    pub pi: Option<SignedIn>,
+    #[serde(default)]
+    pub opencode: Option<SignedIn>,
+    /// The agents beyond Claude, Codex and GitHub the reader added, by
+    /// [`login.sh`]'s name for each, in the order added. Each is on the
+    /// sandbox, installed there where Dray's image lacked it.
+    #[serde(default)]
+    pub added: Vec<String>,
+}
+
+impl SignIns {
+    fn slot(&mut self, agent: &str) -> &mut Option<SignedIn> {
+        match agent {
+            "claude" => &mut self.claude,
+            "codex" => &mut self.codex,
+            "grok" => &mut self.grok,
+            "fx" => &mut self.fx,
+            "pi" => &mut self.pi,
+            "opencode" => &mut self.opencode,
+            _ => &mut self.github,
+        }
+    }
+
+    /// Whether a base can be set up: GitHub to clone with, and an agent to
+    /// run its tasks (Yogesh: "connect gh and at least one agent").
+    fn ready_for_bases(&self) -> bool {
+        let agent = [&self.claude, &self.codex, &self.grok, &self.fx, &self.pi, &self.opencode];
+        self.github.is_some() && agent.iter().any(|a| a.is_some())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -471,12 +506,14 @@ pub async fn boat_sign_ins() -> SignIns {
 }
 
 /// The home sandbox, running: woken where it sleeps, made from Dray's image
-/// where there is none or Boat has dropped it.
-async fn home_up(key: &str) -> Result<String, String> {
+/// where there is none or Boat has dropped it. `step` hears which it is
+/// doing, for a sign-in to say so.
+async fn home_up(key: &str, step: &(impl Fn(&str) + Sync)) -> Result<String, String> {
     if let Some(id) = read_home().await.sandbox {
         match call(key, Method::GET, &format!("/sandboxes/{id}"), None, QUICK).await {
             Ok(answer) => {
                 if !sandbox_of(&answer)?.running() {
+                    step("Starting sandbox");
                     resume_sandbox(key, &id).await?;
                 }
                 wait_running(key, &id).await?;
@@ -487,6 +524,7 @@ async fn home_up(key: &str) -> Result<String, String> {
             Err(_) => {}
         }
     }
+    step("Creating sandbox");
     let (sandbox, _) = create(key, &image(), "Dray sign-ins", &mint_token()).await?;
     edit_home(|h| *h = Home { sandbox: Some(sandbox.id.clone()), ..Default::default() }).await?;
     wait_running(key, &sandbox.id).await?;
@@ -503,82 +541,382 @@ pub struct BaseSignIn {
     pub code: Option<String>,
 }
 
-fn valid_agent(agent: &str) -> bool {
-    matches!(agent, "claude" | "codex" | "gh")
+/// An agent Settings › Sandboxes signs in on Boat, as [login.sh] names it.
+struct Agent {
+    id: &'static str,
+    label: &'static str,
+    bin: &'static str,
+    /// What installs it where the sandbox lacks it. GitHub's CLI has no
+    /// installer here: Dray's image always carries it.
+    harness: Option<Harness>,
+    /// Whether its page hands back a code to paste into Dray: Claude's.
+    paste: bool,
+    /// Its login's command line as [login.sh] runs it, to end that one alone.
+    login: &'static str,
+}
+
+const AGENTS: [Agent; 7] = [
+    Agent { id: "claude", label: "Claude", bin: "claude", harness: Some(Harness::ClaudeCode), paste: true, login: "claude setup-token" },
+    Agent { id: "codex", label: "Codex", bin: "codex", harness: Some(Harness::Codex), paste: false, login: "codex login --device-auth" },
+    Agent { id: "gh", label: "GitHub", bin: "gh", harness: None, paste: false, login: "gh auth login" },
+    Agent { id: "grok", label: "Grok", bin: "grok", harness: Some(Harness::Grok), paste: false, login: "grok login --device-auth" },
+    Agent { id: "fx", label: "fx", bin: "fx", harness: Some(Harness::Fx), paste: false, login: "fx login vercel" },
+    Agent { id: "pi", label: "pi", bin: "pi", harness: Some(Harness::Pi), paste: false, login: "pi auth login openai-codex" },
+    Agent { id: "opencode", label: "OpenCode", bin: "opencode", harness: Some(Harness::OpenCode), paste: false, login: "opencode auth login openai" },
+];
+
+fn agent_of(id: &str) -> Result<&'static Agent, String> {
+    AGENTS.iter().find(|a| a.id == id).ok_or_else(|| format!("Dray can't sign in {id} on Boat."))
+}
+
+/// Where each vendor's installer puts its binary, for a shell whose `PATH`
+/// was read before the install.
+const AGENT_DIRS: &str = "$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.grok/bin:$HOME/.fx/bin:$HOME/.pi/bin";
+
+/// Puts `agent` on the sandbox where it is missing, with the vendor's own
+/// installer, and notes it added.
+async fn ensure_installed(key: &str, id: &str, agent: &Agent, step: &(impl Fn(&str) + Sync)) -> Result<(), String> {
+    let find = format!("PATH=\"{AGENT_DIRS}:$PATH\"; command -v \"$DRAY_BIN\" >/dev/null && echo found; true");
+    let env = json!({ "DRAY_BIN": agent.bin });
+    let found = exec(key, id, &find, env.clone(), 30).await?.stdout.contains("found");
+    if !found {
+        let harness = agent.harness.ok_or_else(|| format!("{} isn't on the sandbox.", agent.label))?;
+        step(&format!("Installing {}", agent.label));
+        // Its last line is the installer's reason, where it failed.
+        let install = format!(
+            "{} >/tmp/dray-install.log 2>&1\n{find}\ngrep -v '^\\s*$' /tmp/dray-install.log | tail -n1 | cut -c1-300",
+            harness.unix_install_command()
+        );
+        let ran = exec(key, id, &install, env, 600).await?;
+        if !ran.stdout.lines().any(|l| l == "found") {
+            let said = ran.stdout.lines().filter(|l| *l != "found").next_back().unwrap_or_default().trim().to_string();
+            return Err(if said.is_empty() { format!("Couldn't install {}.", agent.label) } else { said });
+        }
+    }
+    if !matches!(agent.id, "claude" | "codex" | "gh") {
+        edit_home(|h| {
+            if !h.signed_in.added.iter().any(|a| a == agent.id) {
+                h.signed_in.added.push(agent.id.to_string());
+            }
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// Held while a sign-in readies the home sandbox and starts its login, so two
+/// at once never make two sandboxes, and a cancelled one has ended before the
+/// next begins.
+static OPENING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// What [`open_sign_in`] answers for a sign-in cancelled before its login.
+const CANCELLED: &str = "Cancelled.";
+
+/// Starts `agent`'s login on the home sandbox, making, waking and installing
+/// as needed, and answers its link and code. `live` is asked once the sandbox
+/// is ready: false, and no login starts. Hold [`OPENING`] around it.
+async fn open_sign_in(
+    key: &str,
+    agent: &Agent,
+    step: &(impl Fn(&str) + Sync),
+    live: &(impl Fn() -> bool + Sync),
+) -> Result<(String, BaseSignIn), String> {
+    let id = home_up(key, step).await?;
+    ensure_installed(key, &id, agent, step).await?;
+    if !live() {
+        return Err(CANCELLED.into());
+    }
+    step("Starting sign-in");
+    put_file(key, &id, ".cache/dray-login/login.sh", LOGIN_SH).await?;
+    exec_detached(key, &id, &format!("bash -l $HOME/.cache/dray-login/login.sh {}", agent.id), json!({})).await?;
+    // Only the files the script writes for this are read.
+    let script = r#"
+d="$HOME/.cache/dray-login/$DRAY_AGENT"
+for _ in $(seq 100); do [ -s "$d/url" ] || [ -s "$d/status" ] && break; sleep 1; done
+[ -s "$d/url" ] && printf 'url=%s\n' "$(cat "$d/url")"
+[ -s "$d/code" ] && printf 'code=%s\n' "$(cat "$d/code")"
+[ -s "$d/error" ] && printf 'error=%s\n' "$(head -c 300 "$d/error")"
+true
+"#;
+    let ran = exec(key, &id, script, json!({ "DRAY_AGENT": agent.id }), 130).await?;
+    let field = |name: &str| ran.stdout.lines().find_map(|l| l.strip_prefix(&format!("{name}=")).map(str::to_string));
+    let Some(url) = field("url").filter(|u| u.starts_with("https://")) else {
+        return Err(field("error").unwrap_or_else(|| "The sign-in didn't show a link.".into()));
+    };
+    Ok((id, BaseSignIn { url, code: field("code") }))
 }
 
 /// Starts `agent`'s own login on the home sandbox and answers its link and
-/// code. The login is finished in the reader's browser, and for Claude with
-/// the code the page shows, sent with [`boat_sign_in_code`]. Signing in
-/// again is how an account is switched: the new login replaces the old.
+/// code. The app since #1906 uses [`boat_sign_in_start`], which says each
+/// step as it goes; this stays for an app before it.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_sign_in(agent: String) -> Result<BaseSignIn, String> {
-    if !valid_agent(&agent) {
-        return Err("Dray signs in Claude, Codex and GitHub.".into());
-    }
+    let agent = agent_of(&agent)?;
     let key = key().await?;
-    let id = home_up(&key).await?;
-    put_file(&key, &id, ".cache/dray-login/login.sh", LOGIN_SH).await?;
-    exec_detached(&key, &id, &format!("bash -l $HOME/.cache/dray-login/login.sh {agent}"), json!({})).await?;
-    // Only the two files the script writes for this are read.
-    let script = r#"
-d="$HOME/.cache/dray-login/$DRAY_AGENT"
-for _ in $(seq 45); do [ -s "$d/url" ] || [ -s "$d/status" ] && break; sleep 1; done
-[ -s "$d/url" ] && printf 'url=%s\n' "$(cat "$d/url")"
-[ -s "$d/code" ] && printf 'code=%s\n' "$(cat "$d/code")"
-true
-"#;
-    let ran = exec(&key, &id, script, json!({ "DRAY_AGENT": agent }), 90).await?;
-    let field = |name: &str| ran.stdout.lines().find_map(|l| l.strip_prefix(&format!("{name}=")).map(str::to_string));
-    let url = field("url").filter(|u| u.starts_with("https://")).ok_or("The sign-in didn't show a link.")?;
-    Ok(BaseSignIn { url, code: field("code") })
+    let _one = OPENING.lock().await;
+    Ok(open_sign_in(&key, agent, &|_: &str| {}, &|| true).await?.1)
 }
 
 async fn home_sandbox() -> Result<String, String> {
     read_home().await.sandbox.ok_or_else(|| "Start the sign-in again.".into())
 }
 
-/// Hands Claude's sign-in the code its page showed.
-#[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn boat_sign_in_code(code: String) -> Result<(), String> {
-    let code = code.trim().to_string();
-    if code.is_empty() || code.contains('\n') {
-        return Err("Paste the code the page showed.".into());
-    }
-    let (key, id) = (key().await?, home_sandbox().await?);
-    let script = "p=\"$HOME/.cache/dray-login/claude/in\"; [ -p \"$p\" ] || exit 3; printf '%s\\n' \"$DRAY_CODE\" > \"$p\"";
-    match exec(&key, &id, script, json!({ "DRAY_CODE": code }), 30).await?.exit {
-        0 => Ok(()),
-        _ => Err("That sign-in has ended. Start it again.".into()),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub enum SignInState {
+    /// Making the sandbox ready and starting the login.
+    Working,
+    /// On the reader, at the login's page.
+    Waiting,
+    /// A pasted code on its way to the login.
+    Checking,
+    Done,
+    Failed,
+}
+
+/// One sign-in as its dialog draws it, read with [`boat_sign_in_progress`].
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SignInProgress {
+    pub agent: String,
+    /// The step it is on, labelled for the dialog: "Creating sandbox".
+    pub step: String,
+    pub state: SignInState,
+    pub url: Option<String>,
+    pub code: Option<String>,
+    /// Whether the page gives back a code to paste here.
+    pub paste: bool,
+    /// Why it failed: Boat's words, or the login's own.
+    pub error: Option<String>,
+}
+
+/// The sign-in under way here, one at a time, and its generation: a new
+/// start or a cancel moves it on, and a step from an older one is dropped.
+static PROGRESS: std::sync::Mutex<(u64, Option<SignInProgress>)> = std::sync::Mutex::new((0, None));
+/// When a waiting sign-in last asked the sandbox, so polling stays cheap.
+static ASKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+fn progress() -> Option<SignInProgress> {
+    PROGRESS.lock().unwrap().1.clone()
+}
+
+/// Changes sign-in `generation`'s progress; false once a newer one took over.
+fn advance(generation: u64, change: impl FnOnce(&mut SignInProgress)) -> bool {
+    let mut held = PROGRESS.lock().unwrap();
+    match (held.0 == generation, held.1.as_mut()) {
+        (true, Some(p)) => {
+            change(p);
+            true
+        }
+        _ => false,
     }
 }
 
-/// Where `agent`'s sign-in stands: `waiting`, `done` or `failed`. A finished
-/// one is noted, and the home sandbox stopped once no sign-in is left running.
+fn live_generation() -> u64 {
+    PROGRESS.lock().unwrap().0
+}
+
+/// Starts `agent`'s sign-in and answers at once; the dialog follows it with
+/// [`boat_sign_in_progress`]. One already under way for `agent` is answered
+/// rather than started twice; one for another agent is left to the reader.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn boat_sign_in_state(agent: String) -> Result<String, String> {
-    if !valid_agent(&agent) {
-        return Err("Dray signs in Claude, Codex and GitHub.".into());
+pub async fn boat_sign_in_start(agent: String) -> Result<SignInProgress, String> {
+    let found = agent_of(&agent)?;
+    let key = key().await?;
+    if let Some(now) = progress().filter(|p| p.agent == agent && !matches!(p.state, SignInState::Done | SignInState::Failed)) {
+        return Ok(now);
+    }
+    let first = SignInProgress {
+        agent: agent.clone(),
+        step: "Starting sign-in".into(),
+        state: SignInState::Working,
+        url: None,
+        code: None,
+        paste: found.paste,
+        error: None,
+    };
+    let generation = {
+        let mut held = PROGRESS.lock().unwrap();
+        held.0 += 1;
+        held.1 = Some(first.clone());
+        held.0
+    };
+    *ASKED.lock().unwrap() = None;
+    tokio::spawn(async move {
+        let _one = OPENING.lock().await;
+        let step = |label: &str| {
+            advance(generation, |p| p.step = label.to_string());
+        };
+        let live = || live_generation() == generation;
+        let opened = open_sign_in(&key, found, &step, &live).await;
+        let waiting = if found.paste { "Waiting for the code".to_string() } else { format!("Waiting for {}", found.label) };
+        let rest = match opened {
+            Ok((id, start)) => {
+                let kept = advance(generation, |p| {
+                    p.step = waiting;
+                    p.state = SignInState::Waiting;
+                    p.url = Some(start.url);
+                    p.code = start.code;
+                });
+                // Cancelled while its login started: ended here instead.
+                if !kept {
+                    stop_login(&key, &id, found).await;
+                }
+                !kept
+            }
+            // A newer sign-in, waiting on the lock, wants the sandbox up.
+            Err(e) if e == CANCELLED => progress().is_none(),
+            Err(e) => advance(generation, |p| {
+                p.state = SignInState::Failed;
+                p.error = Some(e);
+            }),
+        };
+        if rest {
+            if let Some(id) = read_home().await.sandbox {
+                rest_home(&key, &id).await;
+            }
+        }
+    });
+    Ok(first)
+}
+
+/// The sign-in under way here, none where there is none. While it waits on
+/// the reader, the sandbox is asked how it stands at most every 3 seconds.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in_progress() -> Result<Option<SignInProgress>, String> {
+    let Some(now) = progress() else { return Ok(None) };
+    if now.state != SignInState::Waiting {
+        return Ok(Some(now));
+    }
+    {
+        let mut asked = ASKED.lock().unwrap();
+        if asked.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) {
+            return Ok(Some(now));
+        }
+        *asked = Some(std::time::Instant::now());
+    }
+    let generation = live_generation();
+    let (key, id) = (key().await?, home_sandbox().await?);
+    match settle(&key, &id, &now.agent).await? {
+        Settled::Waiting => {}
+        Settled::Done => {
+            advance(generation, |p| {
+                p.state = SignInState::Done;
+                p.step = "Signed in".into();
+            });
+        }
+        Settled::Failed(why) => {
+            advance(generation, |p| {
+                p.state = SignInState::Failed;
+                p.error = Some(why);
+            });
+        }
+    }
+    Ok(progress())
+}
+
+enum Settled {
+    Waiting,
+    Done,
+    Failed(String),
+}
+
+/// Where `agent`'s login on the home sandbox stands. A finished one is
+/// noted, and the sandbox stopped once no sign-in is left running on it.
+async fn settle(key: &str, id: &str, agent: &str) -> Result<Settled, String> {
+    let script = "d=\"$HOME/.cache/dray-login/$DRAY_AGENT\"; cat \"$d/status\" 2>/dev/null || echo waiting; echo; head -c 300 \"$d/error\" 2>/dev/null; true";
+    let ran = exec(key, id, script, json!({ "DRAY_AGENT": agent }), 30).await?;
+    let mut lines = ran.stdout.lines();
+    let settled = match lines.next().unwrap_or_default().trim() {
+        "done" => Settled::Done,
+        "failed" => {
+            let why = lines.map(str::trim).find(|l| !l.is_empty()).unwrap_or("The sign-in didn't finish.");
+            Settled::Failed(why.to_string())
+        }
+        _ => return Ok(Settled::Waiting),
+    };
+    if matches!(settled, Settled::Done) {
+        let (who, plan) = signed_in_as(key, id, agent).await;
+        let signed = Some(SignedIn { who, plan, at: now_rfc3339() });
+        edit_home(|h| *h.signed_in.slot(agent) = signed).await?;
+    }
+    rest_home(key, id).await;
+    Ok(settled)
+}
+
+/// Types the pasted code into Claude's login, then Enter on its own: its
+/// terminal reads a run with a newline inside as text, and a newline is never
+/// Enter there, which left every sign-in waiting out its 15 minutes (#1906).
+/// Waits up to a minute for the login's verdict.
+const CODE_SH: &str = r#"d="$HOME/.cache/dray-login/claude"; p="$d/in"
+[ -p "$p" ] || exit 3
+printf '%s' "$DRAY_CODE" > "$p"; sleep 0.3; printf '\r' > "$p"
+for _ in $(seq 60); do [ -s "$d/status" ] && break; sleep 1; done
+true"#;
+
+/// Hands Claude's sign-in the code its page showed, and waits for Claude's
+/// answer: its refusal comes back in its own words.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in_code(code: String) -> Result<(), String> {
+    let code = code.trim().to_string();
+    if code.is_empty() || code.len() > 2000 || code.chars().any(char::is_control) {
+        return Err("Paste the code the page showed.".into());
     }
     let (key, id) = (key().await?, home_sandbox().await?);
-    let script = "cat \"$HOME/.cache/dray-login/$DRAY_AGENT/status\" 2>/dev/null || echo waiting";
-    let state = match exec(&key, &id, script, json!({ "DRAY_AGENT": agent }), 30).await?.stdout.trim() {
-        "done" => "done",
-        "failed" => "failed",
-        _ => return Ok("waiting".into()),
+    let generation = live_generation();
+    advance(generation, |p| {
+        p.state = SignInState::Checking;
+        p.step = "Checking code".into();
+        p.error = None;
+    });
+    let sent = exec(&key, &id, CODE_SH, json!({ "DRAY_CODE": code }), 90).await;
+    let outcome = match sent {
+        Ok(ran) if ran.exit == 3 => Settled::Failed("That sign-in has ended. Start it again.".into()),
+        Ok(_) => settle(&key, &id, "claude").await?,
+        Err(e) => Settled::Failed(e),
     };
-    if state == "done" {
-        let (who, plan) = signed_in_as(&key, &id, &agent).await;
-        let signed = Some(SignedIn { who, plan, at: now_rfc3339() });
-        edit_home(|h| match agent.as_str() {
-            "claude" => h.signed_in.claude = signed,
-            "codex" => h.signed_in.codex = signed,
-            _ => h.signed_in.github = signed,
-        })
-        .await?;
+    match outcome {
+        Settled::Done => {
+            advance(generation, |p| {
+                p.state = SignInState::Done;
+                p.step = "Signed in".into();
+            });
+            Ok(())
+        }
+        Settled::Waiting => {
+            let why = "Claude didn't answer. Start the sign-in again.".to_string();
+            stop_login(&key, &id, &AGENTS[0]).await;
+            rest_home(&key, &id).await;
+            advance(generation, |p| {
+                p.state = SignInState::Failed;
+                p.error = Some(why.clone());
+            });
+            Err(why)
+        }
+        Settled::Failed(why) => {
+            advance(generation, |p| {
+                p.state = SignInState::Failed;
+                p.error = Some(why.clone());
+            });
+            Err(why)
+        }
     }
-    rest_home(&key, &id).await;
-    Ok(state.into())
+}
+
+/// Where `agent`'s sign-in stands: `waiting`, `done` or `failed`. The app
+/// since #1906 reads [`boat_sign_in_progress`]; this stays for one before it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in_state(agent: String) -> Result<String, String> {
+    agent_of(&agent)?;
+    let (key, id) = (key().await?, home_sandbox().await?);
+    Ok(match settle(&key, &id, &agent).await? {
+        Settled::Waiting => "waiting",
+        Settled::Done => "done",
+        Settled::Failed(_) => "failed",
+    }
+    .into())
 }
 
 /// Stops the home sandbox once no sign-in runs on it. Best effort: Boat's
@@ -593,13 +931,61 @@ async fn rest_home(key: &str, id: &str) {
     }
 }
 
-/// Ends a sign-in the reader closed before it finished.
+/// Ends `agent`'s login on the home sandbox, leaving any other running.
+async fn stop_login(key: &str, id: &str, agent: &Agent) {
+    let kill = "pkill -f \"dray-login/login.sh $DRAY_AGENT\"; pkill -f \"$DRAY_LOGIN\"; true";
+    let _ = exec(key, id, kill, json!({ "DRAY_AGENT": agent.id, "DRAY_LOGIN": agent.login }), 30).await;
+}
+
+/// Ends a sign-in the reader closed before it finished. One still making
+/// its sandbox is left to finish that, and ends itself before its login.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_sign_in_cancel() -> Result<(), String> {
+    let was = {
+        let mut held = PROGRESS.lock().unwrap();
+        held.0 += 1;
+        held.1.take()
+    };
+    // One still opening ends itself, holding the lock the next one waits on.
+    let Some(was) = was.filter(|p| p.state != SignInState::Working) else { return Ok(()) };
     let (key, id) = (key().await?, home_sandbox().await?);
-    let _ = exec(&key, &id, "pkill -f dray-login/login.sh; pkill -f 'setup-token|device-auth|gh auth login'; true", json!({}), 30).await;
+    if let Ok(agent) = agent_of(&was.agent) {
+        stop_login(&key, &id, agent).await;
+    }
     rest_home(&key, &id).await;
     Ok(())
+}
+
+/// Every repository the GitHub account signed in on the sign-ins sandbox can
+/// reach, newest push first: the account a base clones with. Read there,
+/// waking the sandbox, and kept ten minutes.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_github_repos() -> Result<Vec<crate::projects::GithubRepo>, String> {
+    static READ: std::sync::Mutex<Option<(std::time::Instant, Vec<crate::projects::GithubRepo>)>> = std::sync::Mutex::new(None);
+    if read_home().await.signed_in.github.is_none() {
+        return Err("Sign in to GitHub first.".into());
+    }
+    if let Some((at, repos)) = READ.lock().unwrap().as_ref() {
+        if at.elapsed() < Duration::from_secs(600) {
+            return Ok(repos.clone());
+        }
+    }
+    let key = key().await?;
+    let id = {
+        let _one = OPENING.lock().await;
+        home_up(&key, &|_: &str| {}).await?
+    };
+    let list = "gh api --paginate 'user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member' --jq '.[] | {slug: .full_name, description}'";
+    let ran = exec(&key, &id, list, json!({}), 120).await;
+    rest_home(&key, &id).await;
+    let ran = ran?;
+    if ran.exit != 0 {
+        return Err("GitHub didn't list the repos. Sign in to GitHub again.".into());
+    }
+    let repos: Vec<crate::projects::GithubRepo> =
+        ran.stdout.lines().filter(|l| !l.trim().is_empty()).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    *READ.lock().unwrap() = Some((std::time::Instant::now(), repos.clone()));
+    Ok(repos)
 }
 
 // Bases.
@@ -907,6 +1293,9 @@ pub async fn boat_base_build(repo: String, current: bool) -> Result<BoatBase, St
     let key = key().await?;
     if building_here(&repo) {
         return Err("That base is building already.".into());
+    }
+    if !read_home().await.signed_in.ready_for_bases() {
+        return Err("Sign in to GitHub and an agent first.".into());
     }
     let base = base_of(&read_bases().await, &repo).cloned().ok_or("Save the setup first.")?;
     let setup = base.setup.clone().ok_or("Save the setup first.")?;
@@ -1574,6 +1963,44 @@ mod tests {
         assert!(refresh_due(Some("2026-12-10T00:00:00Z"), now), "ten days");
         assert!(refresh_due(None, now), "never stopped here is due");
         assert!(refresh_due(Some("yesterday"), now), "an unreadable time is due");
+    }
+
+    #[test]
+    fn a_base_waits_on_github_and_one_agent() {
+        let signed = || Some(SignedIn { who: None, plan: None, at: "2026-12-08T00:00:00Z".into() });
+        let mut s = SignIns::default();
+        assert!(!s.ready_for_bases());
+        s.github = signed();
+        assert!(!s.ready_for_bases(), "GitHub alone runs no task");
+        *s.slot("grok") = signed();
+        assert!(s.ready_for_bases(), "any agent will do");
+        s.github = None;
+        assert!(!s.ready_for_bases(), "no GitHub, no clone");
+    }
+
+    #[test]
+    fn every_agent_has_its_own_slot_and_a_linux_installer() {
+        for agent in &AGENTS {
+            let mut s = SignIns::default();
+            *s.slot(agent.id) = Some(SignedIn { who: None, plan: None, at: String::new() });
+            let filled = [&s.claude, &s.codex, &s.github, &s.grok, &s.fx, &s.pi, &s.opencode].iter().filter(|a| a.is_some()).count();
+            assert_eq!(filled, 1, "{} lands in one slot", agent.id);
+            if let Some(h) = agent.harness {
+                assert!(h.unix_install_command().starts_with("curl -fsSL https://"), "{} installs on Linux", agent.id);
+            }
+            assert!(LOGIN_SH.contains(&format!("\n  {}) cmd=", agent.id)), "login.sh signs in {}", agent.id);
+        }
+        assert!(agent_of("gemini").is_err());
+    }
+
+    /// Claude's terminal reads Enter as a carriage return, and draws the
+    /// spaces in its retry prompt as cursor moves: a code sent with `\n`, or a
+    /// refusal grepped for plain spaces, hung the sign-in (#1906).
+    #[test]
+    fn claudes_code_ends_in_enter_and_its_refusal_is_read() {
+        assert!(CODE_SH.contains(r#"printf '%s' "$DRAY_CODE" > "$p"; sleep 0.3; printf '\r' > "$p""#));
+        assert!(LOGIN_SH.contains(r"'s/\x1b\[[0-9]*[CG]/ /g'"));
+        assert!(LOGIN_SH.contains("Press +Enter +to +retry"));
     }
 
     #[test]
