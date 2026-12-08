@@ -302,6 +302,7 @@ pub async fn model_spec(harness: Harness, model: &ModelId) -> Result<Option<Mode
         Harness::Fx => crate::harness::fx::models::find(model).await,
         Harness::Grok => crate::harness::grok::models::find(model).await,
         Harness::OpenCode => crate::harness::opencode::models::find(model).await,
+        Harness::Antigravity => crate::harness::antigravity::models::find(model).await,
         Harness::Codex => crate::harness::codex::models::find(model).await,
         _ => Some(find_model(model).with_context(|| format!("unknown model {model}"))?),
     })
@@ -419,6 +420,8 @@ fn stance_in_place(harness: Harness, launched: ApprovalPolicy, mode: ApprovalPol
     use ApprovalPolicy::BypassPermissions as Bypass;
     harness.caps().applies_permission_in_place
         && !(harness == Harness::ClaudeCode && mode == Bypass && launched != Bypass)
+        // agy's Bypass is a spawn flag, so moving onto it or off it respawns.
+        && !(harness == Harness::Antigravity && (mode == Bypass) != (launched == Bypass))
 }
 
 /// Moves a task to another agent (#1414): stops the old child, records the
@@ -470,9 +473,10 @@ async fn move_agent(
     crate::bots::drop_task_handover(id);
     // Only an agent that took part has a conversation here to go back to.
     let remember = crate::bots::agent_joined(&item).await;
-    // Codex, fx and OpenCode keep one thread id on the index, so they always
-    // start fresh.
-    let resumed = item.other_agents.contains(&to) && !matches!(to, Harness::Codex | Harness::Fx | Harness::OpenCode);
+    // Codex, fx, OpenCode and Antigravity keep one thread id on the index, so
+    // they always start fresh.
+    let resumed = item.other_agents.contains(&to)
+        && !matches!(to, Harness::Codex | Harness::Fx | Harness::OpenCode | Harness::Antigravity);
     let payload = AgentEventPayload::AgentSwitched { from: item.harness, to, resumed };
     let event = AgentEvent::mint(id.clone(), to, seq, None, None, payload);
     // The marker before the index: a marker whose agent the index never took
@@ -2009,7 +2013,10 @@ impl SessionManager {
             // its model, so nothing can move it — the composer locks those
             // controls mid-turn instead.
             let applied = !turn_in_flight
-                || matches!(s.harness, Harness::ClaudeCode | Harness::Grok | Harness::Pi | Harness::OpenCode);
+                || matches!(
+                    s.harness,
+                    Harness::ClaudeCode | Harness::Grok | Harness::Pi | Harness::OpenCode | Harness::Antigravity
+                );
             if applied {
                 apply_live_controls(s, session_id, &model, model_spec.as_ref(), effort, permission_mode, fast, app)
                     .await?;
@@ -2344,7 +2351,9 @@ impl SessionManager {
         // `thread/fork` and `session recover` both name the parent's own id, so
         // a Codex or fx parent that never got one has nothing to fork — refused
         // before a row exists.
-        if matches!(parent.harness, Harness::Codex | Harness::Fx | Harness::OpenCode) && parent.thread_id.is_none() {
+        if matches!(parent.harness, Harness::Codex | Harness::Fx | Harness::OpenCode | Harness::Antigravity)
+            && parent.thread_id.is_none()
+        {
             bail!("this {} session has no conversation to fork yet", parent.harness.label());
         }
 
@@ -2410,7 +2419,7 @@ impl SessionManager {
         // first send: a parent deleted in between would otherwise leave a fork
         // that fails every send. Safe while `fork_from` stands, since that is
         // what makes the first spawn fork this thread instead of resuming it.
-        if matches!(parent.harness, Harness::Codex | Harness::OpenCode) {
+        if matches!(parent.harness, Harness::Codex | Harness::OpenCode | Harness::Antigravity) {
             item.thread_id = parent.thread_id.clone();
         }
         append_session_index_item(item.clone()).await?;
@@ -2899,6 +2908,9 @@ pub enum Transport {
     /// OpenCode's connection: ACP, addressed to the session OpenCode minted.
     /// See [`OpenCodeSession`](crate::harness::opencode::OpenCodeSession).
     OpenCode(crate::harness::opencode::OpenCodeSession),
+    /// Antigravity's connection: ACP, addressed to the conversation agy minted.
+    /// See [`AgySession`](crate::harness::antigravity::AgySession).
+    Antigravity(crate::harness::antigravity::AgySession),
 }
 
 impl Transport {
@@ -2929,7 +2941,7 @@ impl Transport {
     /// Dray's queue: pi and grok always, OpenCode from 2.
     pub fn steers(&self) -> bool {
         match self {
-            Transport::Pi(_) | Transport::Grok(_) => true,
+            Transport::Pi(_) | Transport::Grok(_) | Transport::Antigravity(_) => true,
             Transport::OpenCode(session) => session.steers,
             _ => false,
         }
@@ -2952,6 +2964,9 @@ impl Transport {
             Transport::OpenCode(session) => {
                 Some(crate::harness::opencode::start_turn(session, text, images).await)
             }
+            Transport::Antigravity(session) => {
+                Some(crate::harness::antigravity::start_turn(session, text, images).await)
+            }
             _ => None,
         }
     }
@@ -2965,7 +2980,12 @@ impl Transport {
     pub fn lines(&self) -> Result<&Arc<Mutex<ChildStdin>>> {
         match self {
             Transport::Lines(stdin) => Ok(stdin),
-            Transport::Rpc(_) | Transport::Pi(_) | Transport::Fx(_) | Transport::Grok(_) | Transport::OpenCode(_) => {
+            Transport::Rpc(_)
+            | Transport::Pi(_)
+            | Transport::Fx(_)
+            | Transport::Grok(_)
+            | Transport::OpenCode(_)
+            | Transport::Antigravity(_) => {
                 bail!("this control is not wired for this harness")
             }
         }
@@ -3180,6 +3200,26 @@ impl Session {
             // tolerant read bought — but there is no CLI here to carry it on,
             // and picking one would run a different agent inside somebody
             // else's conversation.
+            Harness::Antigravity => {
+                // No `-w`, so the tree is made before this. A fork's first send
+                // carries `fork_from`, and the spawn makes the copy.
+                if worktree_name.is_some() {
+                    bail!("Antigravity cannot create a worktree — it has to be made first");
+                }
+
+                crate::harness::antigravity::init(
+                    session_id,
+                    model,
+                    effort,
+                    permission_mode,
+                    cwd,
+                    session_cwd,
+                    is_new_session,
+                    fork_from,
+                    app,
+                )
+                .await
+            }
             Harness::Other(name) => {
                 bail!("this session runs on {name}, which this version of Dray can't drive — update Dray")
             }
@@ -3487,6 +3527,14 @@ impl Session {
             return Ok(());
         }
 
+        // A model's ladder is its own, so the level goes again where the new
+        // model offers it.
+        if let Transport::Antigravity(session) = &self.stdin {
+            self.effort = crate::harness::antigravity::set_model(session, model, self.effort).await?;
+            self.model = model.id.clone();
+            return Ok(());
+        }
+
         // Codex takes it on the next `turn/start`, which sticks to the thread.
         if let Transport::Rpc(thread) = &self.stdin {
             thread.update(|settings| settings.set_model(model));
@@ -3581,6 +3629,15 @@ impl Session {
             return Ok(());
         }
 
+        // agy's `thought_level` option.
+        if let Transport::Antigravity(session) = &self.stdin {
+            if let Some(effort) = effort {
+                crate::harness::antigravity::set_effort(session, effort).await?;
+            }
+            self.effort = effort;
+            return Ok(());
+        }
+
         // pi's `set_thinking_level`. `None` is pi's own default, which nothing
         // here can spell, so it is recorded and left to the next respawn.
         if let Transport::Pi(client) = &self.stdin {
@@ -3646,6 +3703,11 @@ impl Session {
             return crate::harness::opencode::cancel(session);
         }
 
+        // agy fails the running tool and answers the prompt `cancelled`.
+        if let Transport::Antigravity(session) = &self.stdin {
+            return crate::harness::antigravity::cancel(session);
+        }
+
         // pi never reaches here: its Stop goes through
         // [`pi::desk`](crate::harness::pi::desk), which is registered for the
         // life of the reader. Arriving means the desk has gone and the child
@@ -3708,6 +3770,14 @@ impl Session {
     /// Switches the permission stance of a running child. Unlike effort, the CLI
     /// does have a `set_permission_mode` subtype, so this needs no respawn.
     pub async fn set_permission_mode(&mut self, mode: ApprovalPolicy) -> Result<()> {
+        // agy's `mode` option. Bypass never comes here: `stance_in_place`
+        // respawns onto and off its flag.
+        if let Transport::Antigravity(session) = &self.stdin {
+            crate::harness::antigravity::set_permission_mode(session, mode).await?;
+            self.permission_mode = mode;
+            return Ok(());
+        }
+
         if let Transport::Fx(session) = &self.stdin {
             crate::harness::fx::set_mode(session, mode).await?;
             self.permission_mode = mode;
@@ -3794,6 +3864,13 @@ impl Session {
             // a `selected` wrapper — so the button's payload goes back as it was
             // built and nothing here composes one.
             (Transport::Grok(session), Reply::Rpc(rpc_id)) => {
+                let outcome = chosen
+                    .decision
+                    .clone()
+                    .context("this option carries no outcome to send")?;
+                session.client.respond(*rpc_id, outcome)?;
+            }
+            (Transport::Antigravity(session), Reply::Rpc(rpc_id)) => {
                 let outcome = chosen
                     .decision
                     .clone()
@@ -3961,6 +4038,12 @@ impl Session {
         // outlive a kill of the parent alone.
         if let Transport::OpenCode(_) = &self.stdin {
             crate::harness::opencode::kill_tree(&mut self.child).await;
+            return Ok(());
+        }
+
+        // The commands agy runs are its children.
+        if let Transport::Antigravity(_) = &self.stdin {
+            crate::harness::antigravity::kill_tree(&mut self.child).await;
             return Ok(());
         }
 
@@ -4331,6 +4414,14 @@ async fn deliver_prompt(
     // "promptRequired", and the prompt opens the next turn instead: written
     // before the last turn's answer was read, it takes over the id that
     // closes the turn, so the two read as one.
+    // agy takes a second `session/prompt` into the running turn.
+    if let (Transport::Antigravity(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
+        crate::harness::antigravity::steer(session, &given, &prepared.images)
+            .await
+            .context(Undelivered)?;
+        handover.sent();
+        return Ok((given, true));
+    }
     if let (Transport::OpenCode(session), crate::harness::pi::Delivery::Steer) = (transport, delivery) {
         let injected = crate::harness::opencode::steer(session, &given, &prepared.images)
             .await

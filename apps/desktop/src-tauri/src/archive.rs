@@ -96,6 +96,9 @@ pub enum Store {
     /// `opencode export`, imported again with `opencode import`: OpenCode
     /// keeps sessions in a database, and these two are its own way in and out.
     OpenCode,
+    /// `~/.gemini/antigravity-cli/`: the conversation's own database under
+    /// `conversations/`, its `brain/<id>/` folder and its annotations.
+    Antigravity,
 }
 
 /// Where each agent's store lives on this machine. A test builds one over
@@ -107,6 +110,7 @@ pub struct Homes {
     pub codex: PathBuf,
     pub grok: PathBuf,
     pub fx: PathBuf,
+    pub agy: PathBuf,
 }
 
 impl Homes {
@@ -120,6 +124,7 @@ impl Homes {
             codex: env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
             grok: env("GROK_HOME").unwrap_or_else(|| home.join(".grok")),
             fx: home.join(".fx"),
+            agy: home.join(".gemini").join("antigravity-cli"),
         })
     }
 
@@ -131,6 +136,7 @@ impl Homes {
             Store::Pi => self.dray.join("pi-sessions"),
             Store::Fx { .. } => self.fx.join("sessions").join("v2"),
             Store::OpenCode => unreachable!("OpenCode imports through its CLI"),
+            Store::Antigravity => self.agy.clone(),
         }
     }
 }
@@ -390,6 +396,19 @@ async fn agent_files(
                 AgentPart { harness, store: Store::OpenCode, files: vec!["session.json".into()] },
                 vec![("session.json".into(), path)],
             ))
+        }
+        Harness::Antigravity => {
+            let Some(thread) = thread.filter(|t| safe_name(t)) else { return Ok(None) };
+            let root = &homes.agy;
+            let mut rels: Vec<String> = [format!("conversations/{thread}.db"), format!("annotations/{thread}.pbtxt")]
+                .into_iter()
+                .filter(|rel| root.join(rel).is_file())
+                .collect();
+            if rels.is_empty() {
+                return Ok(None);
+            }
+            rels.extend(walk(&root.join("brain").join(thread))?.into_iter().map(|rel| format!("brain/{thread}/{rel}")));
+            found(Store::Antigravity, root.clone(), rels)
         }
         Harness::Other(_) => None,
     })
@@ -985,6 +1004,7 @@ mod tests {
             codex: root.join("codex"),
             grok: root.join("grok"),
             fx: root.join("fx"),
+            agy: root.join("agy"),
         }
     }
 

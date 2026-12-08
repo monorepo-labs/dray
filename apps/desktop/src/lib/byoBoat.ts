@@ -101,7 +101,7 @@ export function setBoatServer(server: ServerId) {
 }
 
 /// An agent Settings › Sandboxes signs in on Boat, by `login.sh`'s name.
-export type BoatAgent = "claude" | "codex" | "gh" | "grok" | "fx" | "pi" | "opencode";
+export type BoatAgent = "claude" | "codex" | "gh" | "grok" | "fx" | "pi" | "opencode" | "antigravity";
 
 const PLANS: Record<string, string> = { prolite: "Pro Lite", promax: "Pro Max", edu_plus: "Edu Plus", edu_pro: "Edu Pro" };
 

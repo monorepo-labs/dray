@@ -101,7 +101,7 @@ rm -rf "$SHARE/gh" && mkdir -p "$SHARE/gh"
 tar -xzf "$TMPDIR/$gh_file" -C "$SHARE/gh" --strip-components 1
 ln -sf "$SHARE/gh/bin/gh" "$BIN/gh"
 
-step "Agents: Claude Code, pi, fx, grok, OpenCode"
+step "Agents: Claude Code, pi, fx, grok, OpenCode, Antigravity"
 # Each vendor's own installer, the one Dray's install_agent runs, so each
 # CLI's own updater knows how it was installed. Codex came with npm above.
 # The installers see no /usr/local: boat's image carries its own copies there,
@@ -118,7 +118,8 @@ fetch https://x.ai/cli/install.sh | own bash >/dev/null
 rm -f "$HOME"/.bashrc.bak.[0-9]*
 fetch https://opencode.ai/v2/install | own bash -s -- --no-modify-path >/dev/null
 ln -sf "$HOME/.opencode/bin/opencode" "$BIN/opencode"
-for agent in claude codex pi fx grok opencode; do
+fetch https://antigravity.google/cli/install.sh | own bash -s -- --dir "$BIN" >/dev/null
+for agent in claude codex pi fx grok opencode agy; do
   "$BIN/$agent" --version >/dev/null 2>&1 || die "$agent did not install into $BIN"
 done
 
@@ -296,7 +297,8 @@ seal() {
 audit() {
   local bad=0 f
   for f in .claude/.credentials.json .codex/auth.json .pi/agent/auth.json .grok/auth.json .fx/auth.json \
-    .local/share/opencode/auth.json .config/opencode/auth.json .config/gh/hosts.yml .git-credentials \
+    .local/share/opencode/auth.json .config/opencode/auth.json .gemini/antigravity-cli/antigravity-oauth-token \
+    .config/gh/hosts.yml .git-credentials \
     .config/git/credentials .netrc .docker/config.json .dray/account.json .dray/org-link.json \
     .dray/credentials.json .dray/serve-token .dray/opentunnel; do
     [ -e "$HOME/$f" ] && { echo "found: ~/$f"; bad=1; }
@@ -324,7 +326,7 @@ audit() {
 check() {
   x_up && echo "desktop: up on $DISPLAY" || echo "desktop: down"
   dray server status 2>&1 | head -n 1
-  for t in git gh node pnpm cargo python3 claude codex pi fx grok opencode dray dray-serve cua-driver google-chrome; do
+  for t in git gh node pnpm cargo python3 claude codex pi fx grok opencode agy dray dray-serve cua-driver google-chrome; do
     printf '%-13s %s\n' "$t" "$(command -v "$t" || echo MISSING)"
   done
 }

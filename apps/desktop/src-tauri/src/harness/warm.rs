@@ -76,6 +76,8 @@ pub fn warms(harness: Harness) -> bool {
         Harness::Fx => fx::warm::WARMS,
         Harness::Grok => grok::warm::WARMS,
         Harness::OpenCode => opencode::warm::WARMS,
+        // Not yet: a spare's unprompted conversation would need deleting.
+        Harness::Antigravity => false,
         Harness::Pi => pi::warm::WARMS,
         Harness::Other(_) => false,
     }
@@ -256,7 +258,7 @@ async fn ensure(picks: Picks) -> Result<()> {
         Harness::Grok => grok::warm::park(&picks, &alias).await.map(Parked::Grok),
         Harness::OpenCode => opencode::warm::park(&picks, &alias).await.map(Parked::OpenCode),
         Harness::Pi => pi::warm::park(&picks, &alias).await.map(Parked::Pi),
-        Harness::Other(_) => Err(anyhow::anyhow!("no warm start for this agent")),
+        Harness::Antigravity | Harness::Other(_) => Err(anyhow::anyhow!("no warm start for this agent")),
     };
 
     let mut pool = POOL.lock().await;

@@ -266,6 +266,9 @@ pub(crate) async fn cheap_command(harness: Harness, prompt: &str, system: &str) 
         // OpenCode titles itself, and `opencode::note_title` reads it back off
         // `session/list` once the first turn answers.
         Harness::OpenCode => bail!("OpenCode titles its own sessions"),
+        // agy sends its own title as `session_info_update` with the first
+        // prompt, which `antigravity::note_title` records.
+        Harness::Antigravity => bail!("Antigravity titles its own sessions on the wire"),
         // **grok titles itself, for free, and this is not a gap.** Its own
         // title is written by the model out of band and arrives as
         // `session_info_update` mid-turn — measured at 0.22–0.24s from the last

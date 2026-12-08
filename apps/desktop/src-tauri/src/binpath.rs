@@ -113,6 +113,7 @@ pub async fn forget_agent(harness: Harness) {
         Harness::Fx => &FX_PATH,
         Harness::Grok => &GROK_PATH,
         Harness::OpenCode => &OPENCODE_PATH,
+        Harness::Antigravity => &AGY_PATH,
         Harness::Other(_) => return,
     };
     // Waits out a resolve already running, or its pre-install miss lands after this.
@@ -270,6 +271,14 @@ pub async fn grok() -> PathBuf {
     cached(&GROK_PATH, or_bare("grok")).await
 }
 
+static AGY_PATH: Slot = Slot::new();
+
+/// Where `agy` is, or the bare name as a last resort — [`claude`]'s shape.
+/// Google's installer puts it in `~/.local/bin`, one of the known dirs.
+pub async fn agy() -> PathBuf {
+    cached(&AGY_PATH, or_bare("agy")).await
+}
+
 static OPENCODE_PATH: Slot = Slot::new();
 
 /// The major version of the `opencode` [`opencode`] chose, `0` where unread.
@@ -401,6 +410,7 @@ pub async fn agent_binary(harness: Harness) -> PathBuf {
         Harness::Fx => fx().await,
         Harness::Grok => grok().await,
         Harness::OpenCode => opencode().await,
+        Harness::Antigravity => agy().await,
         // A harness only some other build knows. Its own spelling, which is
         // relative and so reads as "not installed" — the refusal has to happen
         // here rather than by falling back to Claude Code, which would run the
@@ -661,7 +671,7 @@ pub fn resolved_bin_dirs() -> Vec<PathBuf> {
     // Read, never probed: this runs on the spawn path, and `gh`'s slot is the
     // one here that can be empty because nothing has asked yet.
     let gh = GH_PATH.read().unwrap().clone().flatten();
-    [&CLAUDE_PATH, &CODEX_PATH, &PI_PATH, &FX_PATH, &GROK_PATH]
+    [&CLAUDE_PATH, &CODEX_PATH, &PI_PATH, &FX_PATH, &GROK_PATH, &AGY_PATH]
         .into_iter()
         .filter_map(Slot::get)
         .chain(gh)

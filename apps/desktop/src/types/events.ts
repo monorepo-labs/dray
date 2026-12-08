@@ -1226,7 +1226,7 @@ path: string | null, };
  *
  * [`SessionIndexItem.unknown`]: crate::store::SessionIndexItem
  */
-export type Harness = "claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode";
+export type Harness = "claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode" | "antigravity";
 
 export type ImageRef = { path: string | null, url: string | null, mimeType: string | null, };
 
@@ -2917,7 +2917,7 @@ export type SignInState = "working" | "waiting" | "checking" | "done" | "failed"
 /**
  * What the home sandbox is signed in to, as each sign-in last finished there.
  */
-export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github: SignedIn | null, grok: SignedIn | null, fx: SignedIn | null, pi: SignedIn | null, opencode: SignedIn | null,
+export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github: SignedIn | null, grok: SignedIn | null, fx: SignedIn | null, pi: SignedIn | null, opencode: SignedIn | null, antigravity: SignedIn | null,
 /**
  * The agents beyond Claude, Codex and GitHub the reader added, by
  * [`login.sh`]'s name for each, in the order added. Each is on the

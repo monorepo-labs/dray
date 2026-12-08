@@ -401,6 +401,8 @@ pub struct SignIns {
     pub pi: Option<SignedIn>,
     #[serde(default)]
     pub opencode: Option<SignedIn>,
+    #[serde(default)]
+    pub antigravity: Option<SignedIn>,
     /// The agents beyond Claude, Codex and GitHub the reader added, by
     /// [`login.sh`]'s name for each, in the order added. Each is on the
     /// sandbox, installed there where Dray's image lacked it.
@@ -417,6 +419,7 @@ impl SignIns {
             "fx" => &mut self.fx,
             "pi" => &mut self.pi,
             "opencode" => &mut self.opencode,
+            "antigravity" => &mut self.antigravity,
             _ => &mut self.github,
         }
     }
@@ -424,7 +427,7 @@ impl SignIns {
     /// Whether a base can be set up: GitHub to clone with, and an agent to
     /// run its tasks (Yogesh: "connect gh and at least one agent").
     fn ready_for_bases(&self) -> bool {
-        let agent = [&self.claude, &self.codex, &self.grok, &self.fx, &self.pi, &self.opencode];
+        let agent = [&self.claude, &self.codex, &self.grok, &self.fx, &self.pi, &self.opencode, &self.antigravity];
         self.github.is_some() && agent.iter().any(|a| a.is_some())
     }
 }
@@ -472,6 +475,13 @@ async fn signed_in_as(key: &str, id: &str, agent: &str) -> (Option<String>, Opti
             (who, None)
         }
         "codex" => ask(CODEX_ACCOUNT_SH).await.map(|s| codex_account(&s)).unwrap_or_default(),
+        // The Google account agy's own sign-in file names, and nothing else
+        // of the file.
+        "antigravity" => {
+            let script = "python3 -c 'import json,os; print(json.load(open(os.path.expanduser(\"~/.gemini/antigravity-cli/antigravity-oauth-token\"))).get(\"id_token_email\") or \"\")' 2>/dev/null";
+            let who = ask(script).await.map(|s| s.trim().to_string()).filter(|s| s.contains('@'));
+            (who, None)
+        }
         _ => (None, None),
     }
 }
@@ -555,7 +565,7 @@ struct Agent {
     login: &'static str,
 }
 
-const AGENTS: [Agent; 7] = [
+const AGENTS: [Agent; 8] = [
     Agent { id: "claude", label: "Claude", bin: "claude", harness: Some(Harness::ClaudeCode), paste: true, login: "claude setup-token" },
     Agent { id: "codex", label: "Codex", bin: "codex", harness: Some(Harness::Codex), paste: false, login: "codex login --device-auth" },
     Agent { id: "gh", label: "GitHub", bin: "gh", harness: None, paste: false, login: "gh auth login" },
@@ -563,6 +573,9 @@ const AGENTS: [Agent; 7] = [
     Agent { id: "fx", label: "fx", bin: "fx", harness: Some(Harness::Fx), paste: false, login: "fx login vercel" },
     Agent { id: "pi", label: "pi", bin: "pi", harness: Some(Harness::Pi), paste: false, login: "pi auth login openai-codex" },
     Agent { id: "opencode", label: "OpenCode", bin: "opencode", harness: Some(Harness::OpenCode), paste: false, login: "opencode auth login openai" },
+    // Google's page hands back a code, as Claude's does. `agy` has no login
+    // subcommand: run bare, it signs in first.
+    Agent { id: "antigravity", label: "Antigravity", bin: "agy", harness: Some(Harness::Antigravity), paste: true, login: "agy" },
 ];
 
 fn agent_of(id: &str) -> Result<&'static Agent, String> {
@@ -846,23 +859,28 @@ async fn settle(key: &str, id: &str, agent: &str) -> Result<Settled, String> {
     Ok(settled)
 }
 
-/// Types the pasted code into Claude's login, then Enter on its own: its
-/// terminal reads a run with a newline inside as text, and a newline is never
-/// Enter there, which left every sign-in waiting out its 15 minutes (#1906).
+/// Types the pasted code into the login whose page gave it — Claude's or
+/// Antigravity's — through the login's own open pipe, `/proc/<pid>/fd/3`:
+/// Boat can retire a new sandbox's home while the login runs, and the path
+/// then names a copy nothing reads, so the write timed out. Then Enter on its
+/// own: Claude's terminal reads a run with
+/// a newline inside as text, and a newline is never Enter there, which left
+/// every sign-in waiting out its 15 minutes (#1906).
 /// Waits up to a minute for the login's verdict.
 /// Every write is bounded, so a login that stopped reading fails here at
 /// once (exit 4) rather than holding the command open, and one that drew
 /// nothing after the code fails as exit 5: both read as Claude not answering
 /// otherwise, a minute on.
-const CODE_SH: &str = r#"d="$HOME/.cache/dray-login/claude"; p="$d/in"
+const CODE_SH: &str = r#"d="$HOME/.cache/dray-login/$DRAY_AGENT"
+pid=$(cat "$d/pid" 2>/dev/null) || exit 3
+p=/proc/$pid/fd/3; log=/proc/$pid/fd/4
 [ -p "$p" ] || exit 3
-pgrep -f "dray-login/login.sh claude" >/dev/null || exit 3
-before=$(stat -c %s "$d/log" 2>/dev/null || echo 0)
+before=$(stat -L -c %s "$log" 2>/dev/null || echo 0)
 timeout 5 sh -c 'printf "%s" "$DRAY_CODE" > "$1"' _ "$p" || exit 4
 sleep 0.3
 timeout 5 sh -c 'printf "\r" > "$1"' _ "$p" || exit 4
 for _ in $(seq 60); do [ -s "$d/status" ] && break; sleep 1; done
-[ -s "$d/status" ] || [ "$(stat -c %s "$d/log" 2>/dev/null || echo 0)" -gt "$before" ] || exit 5
+[ -s "$d/status" ] || [ "$(stat -L -c %s "$log" 2>/dev/null || echo 0)" -gt "$before" ] || exit 5
 true"#;
 
 /// Hands Claude's sign-in the code its page showed, and waits for Claude's
@@ -874,19 +892,24 @@ pub async fn boat_sign_in_code(code: String) -> Result<(), String> {
         return Err("Paste the code the page showed.".into());
     }
     let (key, id) = (key().await?, home_sandbox().await?);
+    // The sign-in under way names whose page gave the code; Claude's where an
+    // older app sent one with none recorded.
+    let agent = progress()
+        .and_then(|p| AGENTS.iter().find(|a| a.id == p.agent && a.paste))
+        .unwrap_or(&AGENTS[0]);
     let generation = live_generation();
     advance(generation, |p| {
         p.state = SignInState::Checking;
         p.step = "Checking code".into();
         p.error = None;
     });
-    let sent = exec(&key, &id, CODE_SH, json!({ "DRAY_CODE": code }), 90).await;
+    let sent = exec(&key, &id, CODE_SH, json!({ "DRAY_CODE": code, "DRAY_AGENT": agent.id }), 90).await;
     let outcome = match sent {
         Ok(ran) if ran.exit == 3 => Settled::Failed("That sign-in has ended. Start it again.".into()),
         Ok(ran) if ran.exit == 4 || ran.exit == 5 => {
-            Settled::Failed("Claude's sign-in didn't take the code. Start it again.".into())
+            Settled::Failed(format!("{}'s sign-in didn't take the code. Start it again.", agent.label))
         }
-        Ok(_) => settle(&key, &id, "claude").await?,
+        Ok(_) => settle(&key, &id, agent.id).await?,
         Err(e) => Settled::Failed(e),
     };
     match outcome {
@@ -898,8 +921,8 @@ pub async fn boat_sign_in_code(code: String) -> Result<(), String> {
             Ok(())
         }
         Settled::Waiting => {
-            let why = "Claude didn't answer. Start the sign-in again.".to_string();
-            stop_login(&key, &id, &AGENTS[0]).await;
+            let why = format!("{} didn't answer. Start the sign-in again.", agent.label);
+            stop_login(&key, &id, agent).await;
             rest_home(&key, &id).await;
             advance(generation, |p| {
                 p.state = SignInState::Failed;
@@ -1995,7 +2018,10 @@ mod tests {
         for agent in &AGENTS {
             let mut s = SignIns::default();
             *s.slot(agent.id) = Some(SignedIn { who: None, plan: None, at: String::new() });
-            let filled = [&s.claude, &s.codex, &s.github, &s.grok, &s.fx, &s.pi, &s.opencode].iter().filter(|a| a.is_some()).count();
+            let filled = [&s.claude, &s.codex, &s.github, &s.grok, &s.fx, &s.pi, &s.opencode, &s.antigravity]
+                .iter()
+                .filter(|a| a.is_some())
+                .count();
             assert_eq!(filled, 1, "{} lands in one slot", agent.id);
             if let Some(h) = agent.harness {
                 assert!(h.unix_install_command().starts_with("curl -fsSL https://"), "{} installs on Linux", agent.id);
