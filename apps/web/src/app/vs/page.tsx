@@ -4,7 +4,7 @@ import Link from "next/link";
 import { Closing } from "@/components/home/Closing";
 import { SiteNav } from "@/components/home/SiteNav";
 import { BrandTile, DRAY_BRAND, DrayMark, LogoMark, VsName } from "@/components/vs/Marks";
-import { COMPETITORS } from "@/lib/vs";
+import { breadcrumbSchema, COMPETITORS, hubSchema } from "@/lib/vs";
 
 const title = "Dray compared: T3 Code, Conductor, Orca, Herdr and Capy";
 const description = "How Dray stacks up against other apps for running coding agents, row by row: bots, worktrees, machines, pull requests, agents and price.";
@@ -22,6 +22,8 @@ export const metadata: Metadata = {
 export default function VsHub() {
   return (
     <div data-home className="min-h-screen overflow-x-clip bg-black font-inter text-white antialiased light:bg-white light:text-[#0A0A0A]">
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: breadcrumbSchema() }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: hubSchema() }} />
       <main className="px-5 pb-24 sm:px-8 lg:pb-40">
         <div className="mx-auto w-full max-w-[960px]">
           <SiteNav bare />

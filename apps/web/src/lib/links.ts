@@ -1,3 +1,7 @@
+/// The site's one public origin. Sitemap, robots and structured data name it
+/// outright, since a preview deploy must still point crawlers at the real site.
+export const SITE = "https://www.drayhq.com";
+
 export const REPO = "https://github.com/monorepo-labs/dray";
 
 /// The newest stable dmg, off the R2 mirror rather than GitHub, whose release

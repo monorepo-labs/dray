@@ -9,7 +9,7 @@
   "identity": "T3 Code by T3 Tools, Inc. (Theo's team; repo pingdotgg/t3code). Not T3 Chat or the T3 Stack (create-t3-app). Many GitHub forks use the same name.",
   "one_line": "A free, MIT-licensed desktop, web and phone app that drives coding-agent CLIs on your machines, with worktrees, diffs and pull requests built in.",
   "best_for": "Developers who want a GUI for coding agents with wide git hosting support (GitLab, Bitbucket, Azure DevOps and more, plus Jira) and no account to run locally, and who don't need a standing bot to manage tasks.",
-  "tagline": "Both are free, open-source apps for the agent CLIs you already use. Dray adds bots, and keeps working when you quit.",
+  "tagline": "Both are free, open-source apps for the agent CLIs you already use. Dray adds bots.",
   "blurb": "Both are free and open source. Dray adds bots.",
   "differences": [],
   "strengths": [

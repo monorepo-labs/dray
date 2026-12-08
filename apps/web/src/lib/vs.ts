@@ -4,6 +4,7 @@ import dray from "./vs/dray.json";
 import herdr from "./vs/herdr.json";
 import orca from "./vs/orca.json";
 import t3 from "./vs/t3-code.json";
+import { SITE } from "./links";
 import { VS_PAGES } from "./vs-pages";
 
 /// One table cell. `value` is yes/partial/no, free text, or null for "we
@@ -55,6 +56,30 @@ export const COMPETITORS = [t3, conductor, orca, herdr, capy] as Competitor[];
 
 if (COMPETITORS.some((c, i) => c.slug !== VS_PAGES[i]?.slug || c.name !== VS_PAGES[i]?.name) || COMPETITORS.length !== VS_PAGES.length) {
   throw new Error("src/lib/vs-pages.ts is out of step with the comparison data in src/lib/vs/");
+}
+
+/// Google's breadcrumb trail for a page under Compare: Home, Compare, then the
+/// page itself when it is a comparison. `<` escaped as in `faqSchema`.
+export function breadcrumbSchema(other?: Competitor): string {
+  const trail = [
+    { name: "Dray", url: SITE },
+    { name: "Compare", url: `${SITE}/vs` },
+    ...(other ? [{ name: `Dray vs ${other.name}`, url: `${SITE}/vs/${other.slug}` }] : []),
+  ];
+  return JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: trail.map((t, i) => ({ "@type": "ListItem", position: i + 1, name: t.name, item: t.url })),
+  }).replace(/</g, "\\u003c");
+}
+
+/// The hub's list of comparison pages, in hub order.
+export function hubSchema(): string {
+  return JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "ItemList",
+    itemListElement: COMPETITORS.map((c, i) => ({ "@type": "ListItem", position: i + 1, name: `Dray vs ${c.name}`, url: `${SITE}/vs/${c.slug}` })),
+  }).replace(/</g, "\\u003c");
 }
 
 export function competitor(slug: string): Competitor | undefined {

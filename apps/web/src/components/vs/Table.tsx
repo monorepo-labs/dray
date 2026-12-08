@@ -1,4 +1,5 @@
 import { type Cell, type Competitor, DRAY, GROUPS, longDate } from "@/lib/vs";
+import { StickyHead } from "./StickyHead";
 import { BrandTile, DRAY_BRAND, DrayMark, LogoMark, type Verdict, VERDICT_TEXT, VerdictMark } from "./Marks";
 
 // Paper's compare page: a label column that grows and two 290px answer
@@ -15,7 +16,7 @@ export function Table({ other }: { other: Competitor }) {
   return (
     <div>
       <div role="table" aria-label={`Dray compared with ${other.name}`} className="flex flex-col gap-[2px]">
-        <div role="row" className="grid grid-cols-2 border-b border-white/20 px-4 pb-3 lg:flex lg:h-12 lg:items-end lg:px-0 light:border-black/15">
+        <StickyHead className="sticky top-0 z-10 grid grid-cols-2 border-b border-transparent bg-black px-4 pt-3 pb-3 lg:flex lg:h-12 lg:pt-0 lg:items-end lg:px-0 light:bg-white data-stuck:border-white/20 light:data-stuck:border-black/15">
           <span role="columnheader" className={`${SMALL} font-medium max-lg:sr-only lg:grow lg:basis-0 lg:pl-6 lg:leading-6`}>
             Feature
           </span>
@@ -31,7 +32,7 @@ export function Table({ other }: { other: Competitor }) {
             </BrandTile>
             {other.name}
           </span>
-        </div>
+        </StickyHead>
 
         {GROUPS.map((group) => (
           <div key={group.title} role="rowgroup" className="flex flex-col gap-[2px]">
