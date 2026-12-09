@@ -26,9 +26,10 @@ jobs:
           key: darwin-cargo-2026112520dd-8d63f5034a692889845aa8885a6580d0191a40aa604670f51d4593ddeef7946a
           fail-on-cache-miss: true
       - run: |
+          set +e
           cd ~ && du -sh .cargo/registry/* .cargo/git/db .cache/cef/* 2>/dev/null
           cd "$GITHUB_WORKSPACE/apps/desktop/src-tauri/target"
-          du -sh * */release/* 2>/dev/null | sort -h | tail -25
+          du -sh * */release/* 2>/dev/null | sort -h | tail -25; ls .cache/cef/*/ ~/.cache/cef/*/ 2>/dev/null; du -sh ~/.cache/cef/*/* 2>/dev/null
           for t in aarch64-apple-darwin x86_64-apple-darwin release; do
             d=$t/release; [ "$t" = release ] && d=release
             echo "== $d: dray artifacts"; du -ch $d/deps/*ade_lib* $d/deps/dray-* $d/dray* 2>/dev/null | tail -1
