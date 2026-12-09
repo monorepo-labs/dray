@@ -912,12 +912,15 @@ private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, reply: ((
         BotFace(s.task.id, size = 32.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(s.item.title.ifEmpty { "Untitled" }, Modifier.weight(1f, fill = false), style = Dray.Font.subhead, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                s.pr?.let {
-                    PrGlyph(it, 13.dp)
-                    Text("#${it.number}", style = Dray.Font.footnote.copy(color = if (s.ready) Dray.add else Dray.secondary))
+                // The title and its PR take every free width, so the title is cut only where the rest
+                // needs the room; a spacer weighted beside it held the title to half the row.
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(s.item.title.ifEmpty { "Untitled" }, Modifier.weight(1f, fill = false), style = Dray.Font.subhead, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    s.pr?.let {
+                        PrGlyph(it, 13.dp)
+                        Text("#${it.number}", style = Dray.Font.footnote.copy(color = if (s.ready) Dray.add else Dray.secondary))
+                    }
                 }
-                Spacer(Modifier.weight(1f))
                 if (s.ready && s.pr != null) {
                     val repo = s.judged?.repo
                     when {
