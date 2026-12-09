@@ -8,15 +8,17 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
+import { asleepById, resumeBoat } from "@/lib/boat";
 import { agentLogin, harnessOfSignIn, signInLabel, type SignInAgent } from "@/lib/cloudBots";
+import { serverName } from "@/lib/servers";
 import { ServerTooOld } from "@/lib/serverUpdate";
 import { invoke, type ServerId } from "@/lib/transport";
 import type { AgentAvailability } from "@/types/events";
 
 /// Signs an agent in on `server` through the agent's own login, run there:
 /// Claude's and Antigravity's link and pasted code, or a device code for the
-/// rest. An agent the machine lacks is installed there first, by its vendor's
-/// own installer. The login lands in the agent's own store on that machine;
+/// rest. A machine asleep is woken first, and an agent it lacks is installed
+/// there by its vendor's own installer. The login lands in the agent's own store on that machine;
 /// Dray never sees it.
 export default function AgentSignIn({
   server,
@@ -29,7 +31,8 @@ export default function AgentSignIn({
   onClose: (signedIn: boolean) => void;
 }) {
   const [start, setStart] = useState<{ url: string; code?: string } | null>(null);
-  const [installing, setInstalling] = useState(false);
+  /// What runs before the login can start: the wake, then any install.
+  const [step, setStep] = useState<string | null>(null);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -48,6 +51,19 @@ export default function AgentSignIn({
     let live = true;
     void (async () => {
       try {
+        // A login needs the machine's own terminal, so a sleeping one is woken
+        // the way a send wakes it.
+        if (asleepById(server)) {
+          setStep("Starting");
+          try {
+            await resumeBoat(server);
+          } catch (e) {
+            throw `Couldn't start ${serverName(server)}: ${e}`;
+          } finally {
+            if (live) setStep(null);
+          }
+          if (!live) return;
+        }
         // Only an agent this machine can't run yet: asking costs a probe, and
         // the install is the vendor's own script, a minute or more.
         const harness = harnessOfSignIn(agent);
@@ -55,8 +71,8 @@ export default function AgentSignIn({
           const all = await invoke<AgentAvailability[]>("agent_availability", {}, server).catch(() => []);
           if (!live) return;
           if (all.find((a) => a.harness === harness)?.available === false) {
-            setInstalling(true);
-            await invoke("install_agent", { harness }, server).finally(() => live && setInstalling(false));
+            setStep(`Installing ${signInLabel(agent)}`);
+            await invoke("install_agent", { harness }, server).finally(() => live && setStep(null));
             if (!live) return;
           }
         }
@@ -139,10 +155,10 @@ export default function AgentSignIn({
               </Button>
             </div>
           )}
-          {installing && (
+          {step && (
             <p className="flex items-center gap-2 text-ui text-muted-foreground">
               <Spinner className="size-3.5" />
-              Installing {label}
+              {step}
             </p>
           )}
           <Button type="button" variant={device ? "default" : "outline"} disabled={!start} onClick={() => start && void openUrl(start.url)}>

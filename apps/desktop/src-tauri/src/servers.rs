@@ -1407,13 +1407,13 @@ async fn wake(id: String, started: bool) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + boat::RESUMING.max(cloud::START) + BOAT_WAKE;
     loop {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        if tokio::time::Instant::now() > deadline {
-            return Err("The sandbox didn't come back in time.".into());
-        }
         let list = conns();
         let conn = list.iter().find(|c| c.saved.id == id).ok_or("The server was removed while it was resuming.")?;
         if conn.status == ServerStatus::Connected {
             return Ok(());
+        }
+        if tokio::time::Instant::now() > deadline {
+            return Err(format!("{} didn't come back in time.", conn.saved.name));
         }
         let Some(row) = conn.boat.as_ref().filter(|row| row.phase != BoatPhase::Resuming) else { continue };
         return Err(row.note.clone().unwrap_or_else(|| format!("{} did not come back.", conn.saved.name)));

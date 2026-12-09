@@ -1,6 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useSyncExternalStore } from "react";
 
+import { wakeIfAsleep } from "@/lib/boat";
 import { channel } from "@/lib/channel";
 import { invokeNewer } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
@@ -145,6 +146,8 @@ export async function signedIn(server: ServerId): Promise<Record<SignInAgent, st
 /// made anew on `to`. The old one is deleted where it has no unsettled task,
 /// and otherwise stays for them with its routines paused.
 export async function moveBot(bot: Bot, from: ServerId, to: ServerId): Promise<{ bot: Bot; left: BotLeft }> {
+  // Both ends do work, so a sleeping cloud machine on either is woken first.
+  await Promise.all([wakeIfAsleep(from), wakeIfAsleep(to)]);
   const packed = await invokeNewer<BotExport>("export_bot", { id: bot.id }, from);
   let landed: string;
   try {

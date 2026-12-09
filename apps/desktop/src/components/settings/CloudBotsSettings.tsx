@@ -177,7 +177,10 @@ function MachineSection() {
   const read = useCallback(() => {
     if (server) void signedIn(server).then(setWho);
   }, [server]);
-  useEffect(read, [read]);
+  // Asleep, every read fails and reads as signed out; a sign-in wakes it, and
+  // the rows catch up as it connects.
+  const connected = machine?.status === "connected";
+  useEffect(read, [read, connected]);
   if (!machine) return null;
   const added = MORE_AGENTS.filter((a) => who?.[a.id]);
   const rows: SignInAgent[] = [...SIGN_IN_AGENTS.map((a) => a.agent), ...added.map((a) => a.id)];
