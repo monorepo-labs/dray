@@ -129,6 +129,17 @@ describe("prewarm", () => {
       expect(boatCalls).toEqual(["warm large haiku"]);
     });
 
+    it("holds a machine picked after typing here for two minutes from the keystroke, not the agent's one", () => {
+      setPrewarmPicks(picks);
+      prewarmTyped();
+      vi.advanceTimersByTime(50_000);
+      setPrewarmPicks(onBoat);
+      vi.advanceTimersByTime(COOL_AFTER_MS);
+      expect(boatCalls).toEqual(["warm large haiku"]);
+      vi.advanceTimersByTime(BOAT_COOL_AFTER_MS - 50_000 - COOL_AFTER_MS);
+      expect(boatCalls).toEqual(["warm large haiku", "drop"]);
+    });
+
     it("waits for typing when Boat was picked long after the last keystroke", () => {
       setPrewarmPicks(null);
       prewarmTyped();

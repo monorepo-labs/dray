@@ -69,8 +69,12 @@ function release(held: PrewarmPicks) {
   else void invoke("drop_prewarm", { cwd: held.cwd }).catch(() => {});
 }
 
+/// Drops what is warm once its hold has run from the last keystroke or the
+/// end of dictation. Counted from there, not from the call, since the hold
+/// differs by kind and a pick can change the kind after the keystroke.
 function coolLater() {
   if (cool) clearTimeout(cool);
+  const hold = warm?.boat ? BOAT_COOL_AFTER_MS : COOL_AFTER_MS;
   cool = setTimeout(
     () => {
       cool = null;
@@ -78,7 +82,7 @@ function coolLater() {
       release(warm);
       warm = null;
     },
-    warm?.boat ? BOAT_COOL_AFTER_MS : COOL_AFTER_MS,
+    Math.max(0, typedAt + hold - Date.now()),
   );
 }
 
@@ -101,7 +105,7 @@ export function setPrewarmPicks(next: PrewarmPicks | null) {
   const writing = dictating || Date.now() - typedAt < BOAT_COOL_AFTER_MS;
   if (picks && (warm || (picks.boat && writing))) {
     ask(true);
-    if (!dictating && !cool) coolLater();
+    if (!dictating) coolLater();
   }
 }
 
