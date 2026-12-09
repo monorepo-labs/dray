@@ -653,6 +653,20 @@ command: string | null,
 hint: string | null, };
 
 /**
+ * A base's rebuild schedule, in UTC: the app turns the reader's local day
+ * and time into these and back, since the server may sit in any zone.
+ */
+export type AutoRebuild = { every: Every, 
+/**
+ * Monday 0 to Sunday 6, read for a weekly one alone.
+ */
+day: number, 
+/**
+ * Minutes after midnight.
+ */
+minute: number, };
+
+/**
  * One outstanding background task. The harness's wire shape is snake_case, so
  * the parser keeps its own struct and the mapper converts — sharing this one
  * would break on `task_id` vs `taskId`.
@@ -667,6 +681,11 @@ taskType: string, description: string, };
  * One app of a project, as the setup page lists it.
  */
 export type BaseApp = { name: string, path: string, enabled: boolean, build: string, test: string, };
+
+/**
+ * What a base's sandbox is doing: a build, or Dray alone updated on it.
+ */
+export type BaseJob = "build" | "auto" | "updateDray";
 
 /**
  * A project's base setup as saved: the fields of Cloud's, env by name alone.
@@ -743,7 +762,40 @@ keptAt: string | null,
 /**
  * When the base task machines start from was saved.
  */
-builtAt: string | null, error: string | null, };
+builtAt: string | null, error: string | null, 
+/**
+ * The Dray release on the saved base, read at its save. None for a base
+ * saved before Dray read it, which the app takes for behind.
+ */
+dray: string | null, 
+/**
+ * What runs on it now, while `status` is building.
+ */
+job: BaseJob | null, 
+/**
+ * When [`watch`] rebuilds it on its own, none for never (Yogesh: "I
+ * might even want to rebuild it every day. At a certain time").
+ */
+auto: AutoRebuild | null, 
+/**
+ * When an auto rebuild last started, or the schedule was set: only a
+ * slot after it is due, so setting one never rebuilds at once.
+ */
+autoFrom: string | null, };
+
+/**
+ * The sign-ins sandbox's Dray, for Settings to offer an update: every new
+ * base starts as a fork of it, so a base is born on whatever it runs.
+ */
+export type BoatHome = { 
+/**
+ * None where there is no sandbox yet, or one from before Dray read it.
+ */
+dray: string | null, exists: boolean, updating: boolean, 
+/**
+ * Why the last update failed.
+ */
+error: string | null, };
 
 /**
  * Where a boat sandbox is, as far as the reader is concerned.
@@ -1109,6 +1161,8 @@ export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 export type EnvSave = { name: string, value: string | null, };
 
 export type ErrorSource = "harness" | "parser" | "process";
+
+export type Every = "daily" | "weekly";
 
 /**
  * An installed app a path can be handed to.
@@ -2993,15 +3047,15 @@ export type SignInMethod = "github" | "google" | "email";
 /**
  * One sign-in as its dialog draws it, read with [`boat_sign_in_progress`].
  */
-export type SignInProgress = { agent: string,
+export type SignInProgress = { agent: string, 
 /**
  * The step it is on, labelled for the dialog: "Creating sandbox".
  */
-step: string, state: SignInState, url: string | null, code: string | null,
+step: string, state: SignInState, url: string | null, code: string | null, 
 /**
  * Whether the page gives back a code to paste here.
  */
-paste: boolean,
+paste: boolean, 
 /**
  * Why it failed: Boat's words, or the login's own.
  */
@@ -3017,7 +3071,7 @@ export type SignInState = "working" | "waiting" | "checking" | "done" | "failed"
 /**
  * What the home sandbox is signed in to, as each sign-in last finished there.
  */
-export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github: SignedIn | null, grok: SignedIn | null, fx: SignedIn | null, pi: SignedIn | null, opencode: SignedIn | null, antigravity: SignedIn | null,
+export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github: SignedIn | null, grok: SignedIn | null, fx: SignedIn | null, pi: SignedIn | null, opencode: SignedIn | null, antigravity: SignedIn | null, 
 /**
  * The agents beyond Claude, Codex and GitHub the reader added, by
  * [`login.sh`]'s name for each, in the order added. Each is on the

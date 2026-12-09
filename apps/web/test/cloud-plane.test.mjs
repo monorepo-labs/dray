@@ -187,6 +187,24 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.equal((await plane.listMachines(cloud, USER)).machines[0].state, "stopped");
   });
 
+  test("a machine woken only to be looked at asks for a shorter pause, never a longer one", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Look" });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 599, pauseAfter: 3600 } });
+    assert.equal((await row(machine.id)).state, "awake");
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 299, pauseAfter: 300 } });
+    assert.equal((await row(machine.id)).state, "awake", "under five minutes stays up");
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 300, pauseAfter: 300 } });
+    assert.equal((await row(machine.id)).state, "paused", "five minutes, not ten");
+
+    fake.set(p, "stopped");
+    await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Look" });
+    fake.set(p, "running");
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 600, pauseAfter: 3600 } });
+    assert.equal((await row(machine.id)).state, "paused", "a longer ask is held to ours");
+  });
+
   test("a day idle snapshots a task's machine, deletes it once the snapshot is ready, and the next wake makes it from the snapshot", async () => {
     const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
     const first = (await row(machine.id)).providerId;

@@ -9,6 +9,7 @@ pub mod auto_merge;
 pub mod compact;
 pub mod learn;
 pub mod react;
+pub mod recall;
 pub mod talk;
 pub mod triage;
 #[cfg(any(feature = "serve", feature = "desktop"))]

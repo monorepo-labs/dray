@@ -684,6 +684,8 @@ fn this_machine_only(request: &Request) -> bool {
             | Request::ListSecrets
             | Request::GithubToken
             | Request::GithubRepoToken(_)
+            // Reaches the org's other machines itself, through this one's links.
+            | Request::BotMemory(_)
     )
 }
 
@@ -1513,6 +1515,7 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             Ok(Response::Bot { bot: summary })
         }
         Request::SendToBot(send) => send_to_bot(send, None, None, app).await,
+        Request::BotMemory(ask) => bots::recall::answer(ask, app).await,
         Request::AddRoutine(add) => {
             let bot = crate::routines::bot_for(add.bot.as_deref(), add.from_session_id.as_deref())
                 .await?

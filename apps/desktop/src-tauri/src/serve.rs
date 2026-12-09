@@ -156,6 +156,8 @@ pub async fn run(port: u16) -> Result<()> {
     let beat_home = home.clone();
     tokio::spawn(async move {
         if let Some(sandbox) = crate::cloud_machine::machine_id().await {
+            #[cfg(not(feature = "desktop"))]
+            tokio::spawn(auto_update(beat_home.clone()));
             crate::cloud_machine::heartbeat(beat_home, sandbox).await;
         }
     });
@@ -390,10 +392,21 @@ async fn restart_when_idle() {
 
 /// Runs `dray update` from beside this binary, then restarts once idle where
 /// it brought a new one. Answers `"restarting"`, or `"current"` where the
-/// channel had nothing newer. The `dray` there shipped in the same archive, so
-/// it always knows `--channel`.
+/// channel had nothing newer.
 #[cfg(not(feature = "desktop"))]
 async fn update_server(channel: String) -> Result<&'static str, String> {
+    if !install_update(&channel).await? {
+        return Ok("current");
+    }
+    restart_when_idle().await;
+    Ok("restarting")
+}
+
+/// Runs `dray update` from beside this binary, answering whether the binary on
+/// disk moved. The `dray` there shipped in the same archive, so it always
+/// knows `--channel`.
+#[cfg(not(feature = "desktop"))]
+async fn install_update(channel: &str) -> Result<bool, String> {
     // One at a time: two apps on different channels would otherwise run two
     // installers over one binary, and the slower could land the older one.
     // Queued, the second runs the `dray` the first installed, which reports
@@ -403,7 +416,7 @@ async fn update_server(channel: String) -> Result<&'static str, String> {
     let dray =STARTED_FROM.get().map(|(exe, _)| exe.with_file_name("dray")).ok_or("could not find this server's binary")?;
     use tokio::io::AsyncReadExt;
     let mut child = tokio::process::Command::new(&dray)
-        .args(["update", "--channel", &channel])
+        .args(["update", "--channel", channel])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -436,11 +449,138 @@ async fn update_server(channel: String) -> Result<&'static str, String> {
         let said = said.await.unwrap_or_default();
         return Err(said.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("dray update failed").trim().to_string());
     }
-    if !stale() {
-        return Ok("current");
+    Ok(stale())
+}
+
+/// How often a Cloud bots machine asks itself whether it may update.
+#[cfg(not(feature = "desktop"))]
+const AUTO_UPDATE_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+/// Quiet ticks in a row before it may: a minute this process saw idle, so a
+/// wake for a send or a sign-in is never raced. Ticks rather than idle time,
+/// which counts a paused day.
+#[cfg(not(feature = "desktop"))]
+const AUTO_UPDATE_QUIET: u32 = 3;
+/// Wall clock between reads of GitHub's releases. Unauthenticated, the API
+/// allows 60 an hour from one address, shared with the installer.
+#[cfg(not(feature = "desktop"))]
+const AUTO_UPDATE_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Client calls being answered now, which an auto-update never restarts under.
+static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts one client call for as long as it lives.
+struct InFlight;
+
+impl InFlight {
+    fn new() -> Self {
+        IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        InFlight
     }
-    restart_when_idle().await;
-    Ok("restarting")
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Nothing runs and no client waits on an answer.
+#[cfg(not(feature = "desktop"))]
+async fn quiet_now() -> bool {
+    IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) == 0 && crate::idle::report().await.idle
+}
+
+/// The newest `cli-v*` release a server on this channel would install, from
+/// GitHub's tags as install.sh reads them. Beta takes stable ones too.
+#[cfg(not(feature = "desktop"))]
+fn newest_release<'a>(tags: impl Iterator<Item = &'a str>, beta: bool) -> Option<semver::Version> {
+    tags.filter_map(|t| semver::Version::parse(t.strip_prefix("cli-v")?).ok())
+        .filter(|v| beta || v.pre.is_empty())
+        .max()
+}
+
+#[cfg(not(feature = "desktop"))]
+async fn read_newest_release(beta: bool) -> Result<Option<semver::Version>, String> {
+    let list: Vec<Value> = crate::http()
+        .get("https://api.github.com/repos/monorepo-labs/dray/releases?per_page=100")
+        .header("User-Agent", "dray")
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(newest_release(list.iter().filter_map(|r| r["tag_name"].as_str()), beta))
+}
+
+/// Keeps a Cloud bots machine on the newest release of its channel. Nothing
+/// else updates it: the machine is made once from the image and lives on, and
+/// the app only offers its Update chip. Runs on the machine because only it
+/// knows, in the moment, that no turn, task, sign-in or client call is under
+/// way, and the app may be closed for days while routines run. Checks at most
+/// hourly by wall clock, so the first quiet minute after a long sleep checks.
+/// A local build says no release and never updates.
+#[cfg(not(feature = "desktop"))]
+async fn auto_update(home: PathBuf) {
+    let Some(running) = option_env!("DRAY_CLI_VERSION").and_then(|v| semver::Version::parse(v).ok()) else {
+        return;
+    };
+    let beta = !running.pre.is_empty();
+    let channel = if beta { "beta" } else { "stable" };
+    let mut every = tokio::time::interval(AUTO_UPDATE_TICK);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut quiet = 0;
+    let mut checked: Option<std::time::SystemTime> = None;
+    loop {
+        every.tick().await;
+        if !crate::cloud_machine::is_bot_machine(&home).await {
+            continue;
+        }
+        quiet = if quiet_now().await { quiet + 1 } else { 0 };
+        if quiet < AUTO_UPDATE_QUIET {
+            continue;
+        }
+        if checked.is_some_and(|at| at.elapsed().is_ok_and(|d| d < AUTO_UPDATE_EVERY)) {
+            continue;
+        }
+        checked = Some(std::time::SystemTime::now());
+        let newest = match read_newest_release(beta).await {
+            Ok(Some(newest)) if newest > running => newest,
+            Ok(_) => continue,
+            Err(e) => {
+                eprintln!("[update] could not read releases: {e}");
+                continue;
+            }
+        };
+        // The read took a moment; a send may have landed in it.
+        if !quiet_now().await {
+            quiet = 0;
+            checked = None;
+            continue;
+        }
+        eprintln!("[update] {running} -> {newest} on {channel}, installing while idle");
+        crate::idle::set_updating(true);
+        let installed = install_update(channel).await;
+        crate::idle::set_updating(false);
+        match installed {
+            Err(e) => eprintln!("[update] failed: {e}"),
+            Ok(false) => eprintln!("[update] dray update left the binary as it was"),
+            Ok(true) => {
+                // The manual path waits on turns alone; this one waits on
+                // everything `quiet_now` reads, a dev server included.
+                loop {
+                    if quiet_now().await && crate::session::manager().close_if_idle().await {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+                eprintln!("[update] installed {newest}, restarting onto it");
+                shut_down(RESTART_CODE).await;
+            }
+        }
+    }
 }
 
 /// Restarts now, stopping every running turn. After a beat, so the reply
@@ -1866,7 +2006,9 @@ async fn connection(
         // Held across the spawn, so the task's own untracking cannot run
         // before it is tracked and leave a handle behind.
         let mut tracking = key.is_some().then(|| running.lock().unwrap_or_else(|e| e.into_inner()));
+        let held = InFlight::new();
         let task = tokio::spawn(crate::analytics::CLIENT_COUNTS.scope(counts, async move {
+            let _held = held;
             let args = tag_dictation(&call.cmd, call.args, island);
             let answer = match call.cmd.as_str() {
                 "island_links" => island_links(island).await.into_reply(),
@@ -2195,6 +2337,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Cloud pauses an idle one by (#1800); clients say when their reader types.
         machine_idle() => ok(crate::idle::report().await);
         note_typing(session_id: String) => ok(crate::idle::note_typing(session_id));
+        note_woken(brief: Option<bool>) => ok(crate::idle::note_woken(brief.unwrap_or(false)));
         // Transcription, on whatever this server holds: a phone's or a
         // desktop's upload, and the models Settings manages here (#1731).
         transcribe_upload(path: String, via: Option<String>) => crate::transcription::transcribe_upload(path, via).await;
@@ -2327,6 +2470,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // An asking server collecting its questions' answers here (#1463).
         bot_answers(asks: Vec<String>, ack: Vec<String>, undelivered: Vec<String>) =>
             crate::remote_asks::take(asks, ack, undelivered, &sink).await;
+        // A machine of this org reading its bots' memory, never writing (#1967).
+        bot_memory(org: String, query: String, bots: Vec<String>, file: Option<String>, exclude: Option<String>) =>
+            crate::bots::recall::answer_far(org, query, bots, file, exclude, &sink).await;
         bot_stalls() => ok(live_stalls());
         worktree_disposition(session_id: String) =>crate::worktree_disposition(&session_id).await;
         remove_session_worktree(session_id: String) => crate::remove_session_worktree(&session_id).await;
@@ -2491,6 +2637,10 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_base_build(repo: String, current: bool) => crate::byo_boat::boat_base_build(repo, current).await;
         boat_base_cancel(repo: String) => crate::byo_boat::boat_base_cancel(repo).await;
         boat_base_delete(repo: String) => crate::byo_boat::boat_base_delete(repo).await;
+        boat_base_update_dray(repo: String, channel: String, at_least: Option<String>) => crate::byo_boat::boat_base_update_dray(repo, channel, at_least).await;
+        boat_base_set_auto(repo: String, auto: Option<crate::byo_boat::AutoRebuild>) => crate::byo_boat::boat_base_set_auto(repo, auto).await;
+        boat_home() => ok(crate::byo_boat::boat_home().await);
+        boat_home_update_dray(channel: String, at_least: Option<String>) => crate::byo_boat::boat_home_update_dray(channel, at_least).await;
         boat_start_machine(repo: String, size: Option<String>) => Box::pin(crate::byo_boat::boat_start_machine(repo, size)).await;
         boat_sizes() => crate::byo_boat::boat_sizes().await;
         boat_set_size(size: String) => crate::byo_boat::boat_set_size(size).await;
@@ -2986,5 +3136,14 @@ mod tests {
         let payload = json!({ "sessionId": "s", "seq": 4, "payload": { "text": "a\"b", "z": null } });
         let old = json!({ "event": "agent_event", "payload": payload }).to_string();
         assert_eq!(super::event_frame("agent_event", &payload), old);
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    #[test]
+    fn the_newest_release_is_the_channels_own() {
+        let tags = ["cli-v0.25.0", "cli-v0.26.0", "cli-v0.27.0-beta.2", "v0.42.0", "cli-vnope"];
+        assert_eq!(newest_release(tags.into_iter(), false), Some(semver::Version::new(0, 26, 0)));
+        assert_eq!(newest_release(tags.into_iter(), true), Some("0.27.0-beta.2".parse().unwrap()));
+        assert_eq!(newest_release(["v0.42.0"].into_iter(), true), None, "an app release is no server's");
     }
 }

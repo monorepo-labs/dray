@@ -82,9 +82,9 @@
       "note": null
     },
     "agent_harnesses": {
-      "value": "Claude Code, Codex, OpenCode, fx, pi, Grok Build",
+      "value": "Claude Code, Codex, OpenCode, fx, pi, Grok Build, Antigravity",
       "label": null,
-      "detail": "The two frontier agents, Claude Code and Codex, plus OpenCode, fx, pi (open-source models and every provider) and Grok Build.",
+      "detail": "The two frontier agents, Claude Code and Codex, plus OpenCode, fx, pi (open-source models and every provider), Grok Build and Antigravity.",
       "source": "https://www.drayhq.com/docs/using-dray/agents",
       "note": null
     },
