@@ -156,10 +156,12 @@ struct TranscriptView: View {
             }
         }
         .page()
-        // In from the right edge enters the switcher; where there is none, a bot's Tasks, a reach to the top otherwise.
+        // In from the right edge enters the switcher, from what the list shows: never a bot's task, which it hides.
+        // Where there is no switcher, a bot's Tasks, a reach to the top otherwise.
         .background {
-            if enterSwitcher != nil || bot != nil {
-                HostPan(start: .rightEdge) { _ in if let enterSwitcher { enterSwitcher(key) } else { showingTasks = true } }
+            let switcher = enterSwitcher.flatMap { item?.hidden == true && bot == nil ? nil : $0 }
+            if switcher != nil || bot != nil {
+                HostPan(start: .rightEdge) { _ in if let switcher { switcher(key) } else { showingTasks = true } }
             }
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }

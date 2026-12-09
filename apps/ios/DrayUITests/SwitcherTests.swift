@@ -56,6 +56,20 @@ final class SwitcherTests: XCTestCase {
         at(0.005).press(forDuration: 0.02, thenDragTo: at(0.5))
         sleep(2)
         shot(app, "5-back")
+
+        // A bot's task, which the list hides, opens no switcher.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.staticTexts["Ops"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Tasks"].waitForExistence(timeout: 10), "Ops did not open")
+        app.buttons["Tasks"].tap()
+        let botTask = app.buttons.matching(identifier: "botTask").firstMatch
+        XCTAssertTrue(botTask.waitForExistence(timeout: 5), "no task on Ops' sheet")
+        botTask.tap()
+        sleep(3)
+        swipeIn()
+        sleep(2)
+        XCTAssertFalse(app.staticTexts["Writer"].exists, "a bot's task opened the switcher")
+        shot(app, "6-bot-task")
     }
 
     private func shot(_ app: XCUIApplication, _ name: String) {

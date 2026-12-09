@@ -165,7 +165,7 @@ struct RootView: View {
         }
         .overlay {
             if let from = switching {
-                SwitcherView(from: from, keys: store.switcherKeys(from: from, bot: selection), shots: shots) { picked in
+                SwitcherView(from: from, keys: store.switcherKeys(from: from), shots: shots) { picked in
                     // The bot under a task opened over it pops back to; anything else is a new selection.
                     if let picked { if picked == selection { opened = [] } else { selection = picked } }
                     switching = nil

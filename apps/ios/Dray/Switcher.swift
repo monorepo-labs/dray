@@ -12,12 +12,12 @@ extension EnvironmentValues {
 }
 
 extension Store {
-    /// The switcher's cards: what the list shows, bots' chats then its task rows. A bot's task the
-    /// switcher is opened from joins after `bot`, the chat it was opened over, being its card to leave on.
-    func switcherKeys(from: SessionKey, bot: SessionKey?) -> [SessionKey] {
+    /// The switcher's cards: what the list shows, bots' chats then its task rows. A chat opened from
+    /// elsewhere, a settled one say, leads, being the card to leave on.
+    func switcherKeys(from: SessionKey) -> [SessionKey] {
         var out = allBots.compactMap { botChat($0.server, $0.bot).last }
         out += runs(project: nil).flatMap { $0.rows.map(\.key) }
-        if !out.contains(from) { out.insert(from, at: bot.flatMap { out.firstIndex(of: $0) }.map { $0 + 1 } ?? 0) }
+        if !out.contains(from) { out.insert(from, at: 0) }
         return out
     }
 }
@@ -69,8 +69,6 @@ struct SwitcherView: View {
                 .scrollDisabled(!shrunk || leaving)
                 .frame(width: wide, height: size.height)
                 .scaleEffect(shrunk ? Self.scale : 1)
-                // Up by half the label, so card and label together sit centred.
-                .offset(y: shrunk ? -30 : 0)
                 .frame(width: size.width, height: size.height)
                 .onAppear {
                     proxy.scrollTo(from, anchor: .center)
@@ -94,35 +92,41 @@ struct SwitcherView: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .clipShape(.rect(cornerRadius: shrunk ? 26 / Self.scale : 0))
-        .overlay(alignment: .bottom) {
-            label(k)
-                .frame(width: size.width * 0.9)
-                .alignmentGuide(.bottom) { $0[.top] - 16 }
-                .opacity(shrunk ? 1 : 0)
+        // A name inside each card but the centred one, whose snapshot's header already shows it.
+        .overlay(alignment: .top) {
+            Text(title(k))
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .padding(.horizontal, 28)
+                .padding(.top, 28)
+                .padding(.bottom, 48)
+                .frame(maxWidth: .infinity)
+                .background(LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom))
+                .opacity(shrunk && (focus != k || shots[k] == nil) ? 1 : 0)
         }
+        .clipShape(.rect(cornerRadius: shrunk ? 26 / Self.scale : 0))
+        .animation(.easeOut(duration: 0.2), value: focus)
         .contentShape(.rect)
         .onTapGesture { pick(k) }
     }
 
-    /// A chat not seen since launch, as an app with no snapshot shows its launch screen: a bot's face, a task's blank page.
+    /// A chat not seen since launch, as an app with no snapshot shows its launch screen:
+    /// a bot's face or Dray's mark, large and barely there.
     private func placeholder(_ k: SessionKey) -> some View {
-        // A ZStack, not a Group: a Group's modifiers go to its children, and a task's has none, so its card vanished.
-        ZStack { if let bot = store.bot(k) { BotFace(bot: bot, size: 120) } }
+        ZStack {
+            if let bot = store.bot(k) {
+                BotFace(bot: bot, size: 240).opacity(0.1)
+            } else {
+                Image("LaunchMark").resizable().scaledToFit().frame(width: 160).opacity(0.06)
+            }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.page)
     }
 
-    /// Centred below each card, sized for the strip's scale: a bot's face over its name, a task's title alone.
-    private func label(_ k: SessionKey) -> some View {
-        let bot = store.bot(k)
-        return VStack(spacing: 8) {
-            if let bot { BotFace(bot: bot, size: 40) }
-            Text(bot?.name ?? store.items[k]?.title ?? "Untitled")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-        }
+    private func title(_ k: SessionKey) -> String {
+        store.bot(k)?.name ?? store.items[k].map { $0.title.isEmpty ? "Untitled" : $0.title } ?? "Untitled"
     }
 
     /// Centres the card if it isn't, then grows it back to the screen and opens it.
