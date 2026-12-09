@@ -16,7 +16,9 @@ name: Warm cache
 # ~19 of the ~20 minutes. `main` is the one scope a tag build can read.
 #
 # The cache key, paths and everything feeding them live in
-# .github/actions/desktop-setup, which the release job runs too.
+# .github/actions/desktop-setup, which the release job runs too. The Linux and
+# Windows legs have their own in .github/actions/desktop-setup-linux-windows:
+# cold, they were the longest jobs of every release, at 22 to 38 minutes.
 
 on:
   push:
@@ -27,6 +29,10 @@ on:
       - "apps/desktop/src-tauri/**"
       - ".github/workflows/warm-cache.yml"
       - ".github/actions/desktop-setup/**"
+      # The sidecars', which the Linux and Windows keys hash too.
+      - "apps/cli/Cargo.lock"
+      - "apps/island-linux/Cargo.lock"
+      - ".github/actions/desktop-setup-linux-windows/**"
   workflow_dispatch:
 
 # Superseded runs are left to finish. Cancelling saved runner minutes back when
@@ -72,9 +78,132 @@ jobs:
       - run: pnpm tauri build --no-bundle --target universal-apple-darwin --features cef
         working-directory: apps/desktop
 
+      # The app's own crate rebuilds on every tag whatever the cache holds —
+      # the version moves — and each build of it lands in a directory of its
+      # own under `build/dray/<hash>`. Restored by prefix and saved again,
+      # they piled up: 59 of them, 6.4 GB a target, most of a 6.2 GB entry
+      # that was crowding everything else out of GitHub's 10 GB; pruned, it is
+      # ~0.9 GB. The lipo'd binary goes too, since the release lipos its own,
+      # and CEF's downloaded archives: `cef-dll-sys` reads only the folder it
+      # extracted them into.
+      - name: Drop what a release always rebuilds
+        if: steps.setup.outputs.cache-hit != 'true'
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo clean --release -p dray
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo clean --release --target "$t" -p dray; done
+          rm -rf target/universal-apple-darwin ~/.cache/cef/*/*.tar.bz2
+
       # The setup action only restores; this is the one job that writes.
       - if: steps.setup.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.setup.outputs.cache-path }}
           key: ${{ steps.setup.outputs.cache-key }}
+
+  # Looks the Linux and Windows keys up on one Linux runner, as
+  # warm-cli-cache.yml does, so a push whose keys already exist — most of
+  # them, since a key moves only with the dependency graph, the toolchain or
+  # the action — starts no build.
+  plan:
+    if: ${{ !startsWith(github.event.head_commit.message, 'chore(release):') }}
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # release.yml's legs, one lookup each, under the runner each builds on.
+      - id: linux-x86_64
+        uses: ./.github/actions/desktop-setup-linux-windows
+        with: { runner: ubuntu-22.04, lookup-only: "true" }
+      - id: linux-aarch64
+        uses: ./.github/actions/desktop-setup-linux-windows
+        with: { runner: ubuntu-22.04-arm, lookup-only: "true" }
+      - id: windows
+        uses: ./.github/actions/desktop-setup-linux-windows
+        with: { runner: windows-2025, lookup-only: "true" }
+
+      - id: matrix
+        env:
+          HITS: >-
+            ubuntu-22.04=${{ steps.linux-x86_64.outputs.cache-hit }}
+            ubuntu-22.04-arm=${{ steps.linux-aarch64.outputs.cache-hit }}
+            windows-2025=${{ steps.windows.outputs.cache-hit }}
+        run: |
+          rows=()
+          for row in $HITS; do
+            IFS== read -r os hit <<< "$row"
+            [ "$hit" = true ] || rows+=("\"$os\"")
+          done
+          matrix="[$(IFS=,; echo "${rows[*]}")]"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "To warm: $matrix"
+
+  # Built cold (`restore: false`), so the entry holds this build's artifacts
+  # and nothing older; see the action. Nobody waits on it: a release landing
+  # first restores the previous key by prefix.
+  warm-linux-windows:
+    needs: plan
+    if: needs.plan.outputs.matrix != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      # To delete the entry a save replaces.
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - id: setup
+        uses: ./.github/actions/desktop-setup-linux-windows
+        with:
+          runner: ${{ matrix.os }}
+          restore: "false"
+
+      # release.yml's command, `--no-bundle` for the Mac job's reason above:
+      # no signing key, nothing produced but the cache.
+      - run: pnpm tauri build --no-bundle ${{ steps.setup.outputs.build-args }}
+        shell: bash
+        working-directory: apps/desktop
+
+      # The app's and the CLI's own crates rebuild on every tag whatever the
+      # cache holds — the version moves — so their artifacts, binaries
+      # included, are weight with no hit behind them. CEF's archives as on the
+      # Mac: 324 MB on x86_64 Linux and 415 MB on arm64, already compressed.
+      - name: Drop what a release always rebuilds
+        shell: bash
+        run: |
+          (cd apps/desktop/src-tauri && cargo clean --release -p dray)
+          t="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+          (cd apps/cli && cargo clean --release --target "$t" -p dray)
+          rm -f ~/.cache/cef/*/*.tar.bz2
+
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.setup.outputs.cache-path }}
+          key: ${{ steps.setup.outputs.cache-key }}
+          enableCrossOsArchive: true
+
+      # The three entries are ~4.3 GB of the repo's 10, so the one this
+      # replaces goes now rather than whenever GitHub's eviction gets to it,
+      # which takes the least recently used entry first: the Mac's or the
+      # CLI's as likely as this one.
+      - name: Delete the entry this replaces
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.setup.outputs.cache-key }}
+          PREFIX: desktop-cargo-${{ matrix.os }}-
+        # Matched whole, since `ubuntu-22.04-` is also how the arm runner's
+        # keys begin.
+        run: |
+          gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$PREFIX" --limit 100 --json id,key \
+            | jq -r --arg key "$KEY" --arg prefix "$PREFIX" \
+              '.[] | select(.key != $key and (.key | startswith($prefix)) and (.key | ltrimstr($prefix) | test("^[^-]+-[^-]+$"))) | .id' \
+            | while read -r id; do
+            gh cache delete --repo "$GITHUB_REPOSITORY" "$id"
+          done
