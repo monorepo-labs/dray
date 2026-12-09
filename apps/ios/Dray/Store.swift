@@ -79,7 +79,14 @@ final class Store {
     /// Each repo's PR marks by branch, as `pr_marks` last answered.
     private(set) var marks: [ProjectKey: [String: PrMark]] = [:]
     /// A draft sent or emptied takes its kept dictation recording with it.
-    var drafts: [SessionKey: String] = [:] { didSet { Dictations.shared.release(drafts) } }
+    /// iOS alone: Dray Island compiles this file without `Dictation.swift`.
+    var drafts: [SessionKey: String] = [:] {
+        didSet {
+            #if os(iOS)
+            Dictations.shared.release(drafts)
+            #endif
+        }
+    }
     /// A bot chat's agent and model for its next message, picked in its sheet: the desktop's
     /// `unsentPicks`. Another agent moves the chat to a new session on that send.
     var unsent: [SessionKey: AgentPick] = [:]
