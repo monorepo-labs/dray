@@ -67,8 +67,9 @@ pub mod login;
 /// create: an older app ignores it and starts the default size, which answers
 /// like success. v37 added `github_repo_token`, a bot's Cloud machine's token
 /// for one repo, which an older server reads as a broken CLI. v38 added
-/// `dray ask`, the questions an agent files for the reader (#1937).
-pub const PROTOCOL_VERSION: u32 = 38;
+/// `dray ask`, the questions an agent files for the reader (#1937). v39
+/// added `dray bot memory`, for v30's reason.
+pub const PROTOCOL_VERSION: u32 = 39;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -181,6 +182,7 @@ impl Request {
             Request::GithubToken => 34,
             Request::GithubRepoToken(_) => 37,
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
+            Request::BotMemory(_) => 39,
         }
     }
 }
@@ -271,6 +273,63 @@ pub enum Request {
     CloseQuestion(QuestionRef),
     /// `dray ask ls`.
     ListQuestions(QuestionRef),
+    /// `dray bot memory`: reads other bots' memory, here and on this org's
+    /// other machines (#1967). Never writes. This machine only, since it
+    /// reaches the others through this machine's own links.
+    BotMemory(BotMemory),
+}
+
+/// What `dray bot memory` asks for. Bots on this machine are always looked
+/// in; those on another machine only where both are linked to one org.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotMemory {
+    /// The calling session, from `DRAY_SESSION_ID`: a bot's own memory is left
+    /// out, since it looked there first.
+    #[serde(default)]
+    pub from_session_id: Option<String>,
+    /// Words to look for, any of them, in each file's name and text. Empty
+    /// lists every file with its description.
+    #[serde(default)]
+    pub query: String,
+    /// Bots to look in, by name or id. Empty is every bot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bots: Vec<String>,
+    /// One file to read whole, by its name in the memory folder of the one
+    /// bot `bots` names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+/// One bot's memory as `dray bot memory` answers it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotMemoryBot {
+    pub id: String,
+    pub name: String,
+    /// The machine it runs on, by the name this machine gives it; `None` here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub files: Vec<BotMemoryFile>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotMemoryFile {
+    /// Its path inside the bot's memory folder.
+    pub name: String,
+    /// Its frontmatter `description`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The lines a search matched, a few at most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
+    /// The whole file, for a read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1456,6 +1515,9 @@ pub enum Response {
     LibraryItems { items: Vec<LibraryItemSummary> },
     /// `unsupported` says why this machine's CPU cannot run a model at all.
     Transcription { models: Vec<TranscriptionModelSummary>, unsupported: Option<String> },
+    /// What `dray bot memory` found. `skipped` names each machine not looked
+    /// on and why: another org, unlinked, or no answer.
+    BotMemory { bots: Vec<BotMemoryBot>, skipped: Vec<String> },
     Error { message: String },
 }
 
@@ -1960,6 +2022,8 @@ mod tests {
             Request::CloseQuestion(Default::default()),
             Request::ListQuestions(Default::default()),
         ];
+        let memory = Request::BotMemory(Default::default());
+        assert_eq!(Envelope::new(memory.clone()).v, 39);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -1980,6 +2044,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
+            .chain([&memory])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

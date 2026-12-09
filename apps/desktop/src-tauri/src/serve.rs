@@ -2327,6 +2327,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // An asking server collecting its questions' answers here (#1463).
         bot_answers(asks: Vec<String>, ack: Vec<String>, undelivered: Vec<String>) =>
             crate::remote_asks::take(asks, ack, undelivered, &sink).await;
+        // A machine of this org reading its bots' memory, never writing (#1967).
+        bot_memory(org: String, query: String, bots: Vec<String>, file: Option<String>, exclude: Option<String>) =>
+            crate::bots::recall::answer_far(org, query, bots, file, exclude, &sink).await;
         bot_stalls() => ok(live_stalls());
         worktree_disposition(session_id: String) =>crate::worktree_disposition(&session_id).await;
         remove_session_worktree(session_id: String) => crate::remove_session_worktree(&session_id).await;
