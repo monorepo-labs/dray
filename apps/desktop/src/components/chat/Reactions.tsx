@@ -1,6 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { SmilePlus } from "lucide-react";
 
+import { ReplyButton, ReplyContext } from "@/components/chat/Replies";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { centring, inkOf } from "@/lib/emojiInk";
 import { REACTION_LABELS, REACTIONS } from "@/lib/reactions";
@@ -92,14 +93,20 @@ export const ReactionsContext = createContext<Reactions>({ mine: new Map(), reac
 /// jumped. It laps the bubble by its padding less the ring, so no text is under it.
 export function Reactable({ event, className, children }: { event: AgentEvent; className?: string; children: ReactNode }) {
   const { mine, react } = useContext(ReactionsContext);
+  const reply = useContext(ReplyContext);
   const reaction = mine.get(event.id);
+  const text = event.payload.type === "assistant_text" ? event.payload.text : "";
   return (
-    <div className={cn("group/react flex max-w-[85%] items-center gap-1 self-start", className)}>
+    <div className={cn("group/react flex max-w-[85%] items-center gap-1 self-start", className)} data-event-id={event.id}>
       <div className="relative min-w-0">
         {children}
         {reaction && <ReactionBadge emoji={reaction} mine className="absolute -right-6 bottom-0" />}
       </div>
       {react && !event.subagent && <ReactButton current={reaction} onPick={(emoji) => react(event, emoji)} />}
+      {/* Past the badge, as React is. */}
+      {reply && !event.subagent && text && (
+        <ReplyButton className={cn(reaction && "translate-x-7")} onClick={() => reply({ eventId: event.id, text })} />
+      )}
     </div>
   );
 }

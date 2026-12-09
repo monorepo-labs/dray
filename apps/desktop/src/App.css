@@ -1939,3 +1939,17 @@ body.session-drag * {
 .mo-root:not(.mo-always):not(:hover) * {
   animation-play-state: paused;
 }
+
+/* A message a reply's quote jumped to (#1937): a border for a second, then
+   faded out. An outline, so it follows the bubble's radius and moves nothing;
+   instant on, eased off. */
+[data-ring] {
+  outline: 1.5px solid transparent;
+  outline-offset: 0;
+  transition: outline-color 500ms ease-out;
+}
+
+[data-ring][data-lit] {
+  outline-color: color-mix(in oklab, var(--foreground) 32%, transparent);
+  transition-duration: 0ms;
+}

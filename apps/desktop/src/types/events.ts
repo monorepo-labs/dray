@@ -244,7 +244,13 @@ cwd: string | null,
  * The transcript draws no bubble for it; the log keeps it, being what
  * the agent was actually given.
  */
-kickoff?: boolean, } | { "type": "assistant_text", 
+kickoff?: boolean, 
+/**
+ * The message this one replies to, quoted, which the bubble draws
+ * above its text and a click jumps to. The child is given the quote
+ * ahead of `text`, never in it, as it is given the device tag.
+ */
+replyTo?: ReplyRef, } | { "type": "assistant_text", 
 /**
  * `Some` only when this content was also streamed, naming the preview
  * it supersedes. `None` — the common case, covering Claude Code
@@ -1841,6 +1847,28 @@ model: string, inputTokens: number | null, outputTokens: number | null, cachedIn
 contextWindow: number | null, maxOutputTokens: number | null, };
 
 /**
+ * One question a session is waiting on the reader for.
+ */
+export type OpenQuestion = { id: string, sessionId: string, 
+/**
+ * The question itself, which the card's row draws.
+ */
+text: string, 
+/**
+ * The whole message it was asked in, which an expanded row draws.
+ */
+context: string | null, 
+/**
+ * That message's event, which a reply quotes and jumps to.
+ */
+eventId: string | null, 
+/**
+ * The tool card's request, while a harness's question tool holds it: the
+ * card answers it, so the row stays hidden until the card is gone.
+ */
+requestId: string | null, source: QuestionSource, askedAt: string, };
+
+/**
  * A code waiting to be typed into an assistant's sign-in page.
  */
 export type Pairing = { 
@@ -2250,6 +2278,17 @@ label: string, description: string | null,
 preview: string | null, };
 
 /**
+ * How a question reached the card.
+ */
+export type QuestionSource = "filed" | "tool" | "detected";
+
+/**
+ * Emitted as `questions_changed` with a session's whole open list, so a client
+ * replaces rather than merges. Never logged.
+ */
+export type QuestionsChanged = { sessionId: string, questions: Array<OpenQuestion>, };
+
+/**
  * Emitted as `queue_changed` with a session's whole queue each time it moves.
  * Never logged, like the queue itself; `serve.rs`'s `Live` holds the latest so
  * a reconnect sees it too.
@@ -2321,6 +2360,34 @@ need: TailscaleNeed | null,
  * client reads as used.
  */
 used: boolean, };
+
+/**
+ * What a user message replies to: a message in the chat, an open question
+ * from the "Waiting on you" card, or both.
+ */
+export type ReplyRef = { 
+/**
+ * The replied-to message's event, which the quote jumps to. `None` for a
+ * question the agent filed before writing the message that holds it.
+ */
+eventId: string | null, 
+/**
+ * The quoted text, kept whole: the bubble clamps it, the child reads it.
+ */
+text: string, 
+/**
+ * The open question this answers, which sending it closes.
+ */
+questionId?: string, 
+/**
+ * A bot's task the reader replies about from its "Waiting on you" row:
+ * `text` is then its title, and the bot is told which task it is.
+ */
+taskId?: string, 
+/**
+ * That task's need line, as the row showed it.
+ */
+need?: string, };
 
 export type ReviewerState = "requested" | "approved" | "changes_requested" | "commented";
 

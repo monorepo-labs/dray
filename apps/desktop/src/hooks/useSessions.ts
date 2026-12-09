@@ -54,7 +54,7 @@ import { activeSpace, allowedInSpace, moveSpace, orderProjects, PROJECT_ORDER_KE
 import { FIRST_MOUNT } from "@/lib/turnWindow";
 import { forget, stopWaiting, upload, waitFor } from "@/lib/uploads";
 import type { Draft } from "./useDrafts";
-import { AgentEvent, ApprovalPolicy, Attachment, BackgroundTask, Bot, BranchList, Effort, Harness, ImageRef, IssueRef, IssuesChangedEvent, Model, ModelId, Project, QueueChangedEvent, QueuedMessage, SendOutcome, SessionIndexItem, SessionPage, SessionDeletedEvent, SessionSnapshot, SessionStatus, SessionServingEvent, SessionStatusEvent, SessionTitleEvent } from "../types/events";
+import { AgentEvent, ApprovalPolicy, Attachment, BackgroundTask, Bot, BranchList, Effort, Harness, ImageRef, IssueRef, IssuesChangedEvent, Model, ModelId, Project, QueueChangedEvent, QueuedMessage, ReplyRef, SendOutcome, SessionIndexItem, SessionPage, SessionDeletedEvent, SessionSnapshot, SessionStatus, SessionServingEvent, SessionStatusEvent, SessionTitleEvent } from "../types/events";
 
 const DEFAULT_EFFORT: Effort = "high";
 
@@ -854,6 +854,7 @@ const provisionalPrompt = (
   attachments: Attachment[],
   // A new session holds no events and starts at 0.
   seq = 0,
+  replyTo: ReplyRef | null = null,
 ): AgentEvent => ({
   id,
   sessionId,
@@ -871,6 +872,7 @@ const provisionalPrompt = (
     queued: false,
     from: null,
     cwd: null,
+    ...(replyTo ? { replyTo } : {}),
   },
 });
 
@@ -952,6 +954,8 @@ const handleSendMsg = async (
   // Where a new session's worktree starts, from a draft `dray draft new
   // --base` saved. Without one, the worktree branch picker's.
   baseRef: string | null = null,
+  // The message or open question the composer's quote strip names.
+  replyTo: ReplyRef | null = null,
 ): Promise<boolean> => {
   const attachmentPaths = attachments.map((a) => a.path);
 
@@ -1092,7 +1096,7 @@ const handleSendMsg = async (
 
   if (isNewSession) {
     const shell: SessionSnapshot = {
-      events: [provisionalPrompt(provisional, sessionId, harness, message, attachments)],
+      events: [provisionalPrompt(provisional, sessionId, harness, message, attachments, 0, replyTo)],
       olderBefore: null,
       lite: false,
       sessionId,
@@ -1143,6 +1147,7 @@ const handleSendMsg = async (
                   message,
                   attachments,
                   nextMainSeq(s.events),
+                  replyTo,
                 ),
               ],
             }
@@ -1225,6 +1230,7 @@ const handleSendMsg = async (
       isNewSession,
       device: DEVICE,
       sentAt: localNow(),
+      ...(replyTo ? { replyTo } : {}),
     });
     if (heldAtSend) {
       void settleAfterSend(heldAtSend, sentAt).catch((e) => console.error("could not settle a held flag", e));

@@ -650,6 +650,8 @@ fn session_named(request: &Request) -> Option<&str> {
         Request::RequestSecret(r) => Some(&r.session_id),
         Request::CancelSecret(r) => Some(&r.session_id),
         Request::SetNeed(r) => Some(&r.session_id),
+        Request::AskQuestion(r) => Some(&r.session_id),
+        Request::CloseQuestion(r) | Request::ListQuestions(r) => Some(&r.session_id),
         Request::React(r) => Some(&r.session_id),
         Request::SetModel(r) => Some(&r.session_id),
         // Never `AddVideo` or `AddImage`: its path is this machine's, and forwarded it would
@@ -1435,6 +1437,37 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             announce_change(std::slice::from_ref(&need.session_id), app).await;
             answer_session(&need.session_id).await
         }
+        Request::AskQuestion(ask) => {
+            crate::store::get_session_index_item(&ask.session_id)
+                .await?
+                .with_context(|| format!("no session {}", ask.session_id))?;
+            let question = ask.question.trim();
+            if question.is_empty() {
+                bail!("say what you are asking: dray ask \"<question>\"");
+            }
+            let filed = crate::questions::file_question(
+                &ask.session_id,
+                question,
+                crate::questions::QuestionSource::Filed,
+                None,
+                app,
+            );
+            let mut questions = vec![filed.clone()];
+            questions.extend(crate::questions::for_session(&ask.session_id).into_iter().filter(|q| q.id != filed.id));
+            Ok(Response::Questions { questions: questions.iter().map(crate::questions::summary).collect() })
+        }
+        Request::CloseQuestion(close) => {
+            let id = close.id.as_deref().context("name the question: dray ask done <id>")?;
+            // Already gone is done too: the reader's reply or dismissal closes
+            // one before the agent thinks to, and an error there only confuses it.
+            crate::questions::close_question(&close.session_id, id, app);
+            Ok(Response::Questions {
+                questions: crate::questions::for_session(&close.session_id).iter().map(crate::questions::summary).collect(),
+            })
+        }
+        Request::ListQuestions(list) => Ok(Response::Questions {
+            questions: crate::questions::for_session(&list.session_id).iter().map(crate::questions::summary).collect(),
+        }),
         Request::Share(share) => share_port(share).await,
         Request::ListShares(list) => list_shares(list).await,
         Request::SetModel(set) => set_model(set, app).await,

@@ -4407,6 +4407,7 @@ mod tests {
                 from: None,
                 cwd: None,
                 kickoff: false,
+                reply_to: None,
             }),
             // Already carried a cwd, so this copy is a fork of a fork. The
             // first ancestor to record one is the tree the message was
@@ -4420,6 +4421,7 @@ mod tests {
                 from: None,
                 cwd: Some("/repo/grandparent".into()),
                 kickoff: false,
+                reply_to: None,
             }),
             event(AgentEventPayload::ToolCallCompleted {
                 call_id: "c1".into(),
@@ -5040,6 +5042,7 @@ mod inbox_tests {
             from: from.map(|title| serde_json::from_value(serde_json::json!({"sessionId": "t", "title": title})).unwrap()),
             cwd: None,
             kickoff,
+            reply_to: None,
         })
     }
 

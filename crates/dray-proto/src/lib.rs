@@ -66,8 +66,9 @@ pub mod login;
 /// the first name alone, which answers like success. v36 added `size` on a
 /// create: an older app ignores it and starts the default size, which answers
 /// like success. v37 added `github_repo_token`, a bot's Cloud machine's token
-/// for one repo, which an older server reads as a broken CLI.
-pub const PROTOCOL_VERSION: u32 = 37;
+/// for one repo, which an older server reads as a broken CLI. v38 added
+/// `dray ask`, the questions an agent files for the reader (#1937).
+pub const PROTOCOL_VERSION: u32 = 38;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -179,6 +180,7 @@ impl Request {
             Request::AddLibraryItem(_) | Request::ListLibrary(_) | Request::RemoveLibraryItem(_) => 32,
             Request::GithubToken => 34,
             Request::GithubRepoToken(_) => 37,
+            Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
         }
     }
 }
@@ -262,6 +264,13 @@ pub enum Request {
     /// of its org's, asked per repo (#1820). A task's machine answers its own
     /// repo's whatever is named. This machine only.
     GithubRepoToken(GithubRepoToken),
+    /// `dray ask "<question>"`: pinned in the reader's "Waiting on you" card
+    /// until answered or dismissed.
+    AskQuestion(AskQuestion),
+    /// `dray ask done <id>`: the agent takes back one it no longer needs.
+    CloseQuestion(QuestionRef),
+    /// `dray ask ls`.
+    ListQuestions(QuestionRef),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -449,6 +458,34 @@ pub struct MergeCard {
     pub session_id: String,
     /// The session whose branch carries the pull request.
     pub task_session_id: String,
+}
+
+/// A question the calling session needs the reader to answer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskQuestion {
+    pub session_id: String,
+    pub question: String,
+}
+
+/// One of a session's open questions, or all of them where `id` is `None`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionRef {
+    pub session_id: String,
+    #[serde(default)]
+    pub id: Option<String>,
+}
+
+/// An open question as `dray ask` prints it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionSummary {
+    pub id: String,
+    pub text: String,
+    /// `filed`, `tool` or `detected`: how it got onto the card.
+    pub source: String,
+    pub asked_at: String,
 }
 
 /// What a bot's stalled task needs from the reader, one line drawn in the
@@ -1319,6 +1356,9 @@ pub enum Response {
         warning: Option<String>,
     },
     Drafts { drafts: Vec<DraftSummary> },
+    /// The calling session's open questions after the change: the one just
+    /// filed first for `AskQuestion`.
+    Questions { questions: Vec<QuestionSummary> },
     /// Every issue the session carries *after* the change, so the caller sees
     /// the result rather than a diff it has to apply to what it believed.
     Linked { issues: Vec<IssueLink> },
@@ -1887,6 +1927,11 @@ mod tests {
         let repo_token = Request::GithubRepoToken(GithubRepoToken { repo: "acme/app".into() });
         assert_eq!(Envelope::new(repo_token.clone()).v, 37);
         assert_eq!(Envelope::new(sized.clone()).v, 36);
+        let asked = [
+            Request::AskQuestion(Default::default()),
+            Request::CloseQuestion(Default::default()),
+            Request::ListQuestions(Default::default()),
+        ];
         let newest = old
             .iter()
             .chain(&drafts)
@@ -1906,6 +1951,7 @@ mod tests {
             .chain(&transcription)
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
+            .chain(&asked)
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

@@ -188,12 +188,14 @@ impl Device {
 }
 
 /// Where a reader typed a prompt and, in a bot's chat, their local time then,
-/// told to the agent in one tag after the prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// told to the agent in one tag after the prompt. Also what it replies to,
+/// riding here so a message queued behind a turn keeps it.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Origin {
     pub device: Device,
     /// `14:32`, or `Nov 25 09:10` where the reader's date is not `today`.
     pub time: Option<String>,
+    pub reply: Option<crate::events::ReplyRef>,
 }
 
 impl Origin {
@@ -207,7 +209,7 @@ impl Origin {
                 false => at.format("%b %-d %H:%M").to_string(),
             }
         });
-        Origin { device, time }
+        Origin { device, time, reply: None }
     }
 
     /// The line the agent is given after the prompt, or `None` for an unknown device.
@@ -2860,6 +2862,7 @@ impl SessionManager {
 
         let item = get_session_index_item(session_id).await?;
         let existed = delete_session(session_id).await?;
+        crate::questions::forget_session(session_id, sink);
         let event = crate::orchestration::SessionDeletedEvent { session_id: session_id.to_string() };
         if let Err(e) = sink.emit(crate::orchestration::SESSION_DELETED, &event) {
             eprintln!("[delete emit err] {e}");
@@ -3994,6 +3997,7 @@ impl Session {
         );
 
         app.emit("agent_event", &decision)?;
+        crate::questions::note_event(&self.id, &decision, app);
 
         Ok(())
     }
@@ -4071,6 +4075,7 @@ impl Session {
         );
 
         app.emit("agent_event", &decision)?;
+        crate::questions::note_event(&self.id, &decision, app);
 
         Ok(())
     }
@@ -4337,6 +4342,14 @@ async fn deliver_prompt(
     // joins whichever turn takes it, and that turn is the one that answers.
     handover.ask = crate::bots::talk::delivered(session_id, from.as_ref());
     let given = lead_in_around(handover.text.as_deref(), &text, slash && fx);
+    // What the reader replies to goes ahead of their words and, like the tag
+    // below, is never logged: the bubble draws it from `reply_to` instead.
+    let reply = origin.as_ref().and_then(|o| o.reply.clone()).filter(|_| from.is_none() && !slash);
+    let quote = reply.as_ref().map(crate::questions::quote_for_agent);
+    let given = match &quote {
+        Some(quote) => format!("{quote}\n\n{given}"),
+        None => given,
+    };
     // After the prompt and never logged, so no transcript draws it and a resend
     // of the logged text cannot carry it twice. Not on a slash command, whose
     // arguments it would join, nor on a prompt nobody typed.
@@ -4363,6 +4376,10 @@ async fn deliver_prompt(
             if let (Some(hidden), Some(items)) = (&handover.text, input.as_array_mut()) {
                 let at = usize::from(items.first().is_some_and(|i| i["type"] != "text"));
                 items.insert(at, json!({"type": "text", "text": hidden}));
+            }
+            if let (Some(quote), Some(items)) = (&quote, input.as_array_mut()) {
+                let at = usize::from(items.first().is_some_and(|i| i["type"] != "text")) + usize::from(handover.text.is_some());
+                items.insert(at.min(items.len()), json!({"type": "text", "text": quote}));
             }
             if let (Some(tag), Some(items)) = (&tag, input.as_array_mut()) {
                 items.push(json!({"type": "text", "text": tag}));
@@ -4392,6 +4409,8 @@ async fn deliver_prompt(
     let seq = seq.fetch_add(1, Relaxed);
     let dray = crate::bots::take_dray_prompt(session_id, prompt);
     crate::bots::learn::note_prompt(session_id, prompt, from.as_ref(), dray);
+    // Only the reader's own words answer a question or leave one unanswered.
+    let typed = from.is_none() && !dray && !slash;
 
     let payload = AgentEventPayload::UserMessage {
         text: text.clone(),
@@ -4412,6 +4431,7 @@ async fn deliver_prompt(
         // message a session logs itself. Only a fork records one.
         cwd: None,
         kickoff: dray,
+        reply_to: reply.clone(),
     };
     // Nothing tracks turns yet; Claude Code opens one per `init`.
     let agent_event = AgentEvent::mint(session_id.to_string(), harness, seq, None, None, payload);
@@ -4429,7 +4449,11 @@ async fn deliver_prompt(
 
     app.emit("agent_event", &agent_event)?;
 
+    let event_id = agent_event.id.clone();
     append_session_event(session_id, agent_event).await?;
+    if typed {
+        crate::questions::after_user_message(session_id, harness, &event_id, &text, reply.as_ref(), app);
+    }
 
     // Logged, not sent: the caller holds the text and opens the turn itself.
     if !send {
@@ -4920,7 +4944,9 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
     // Questions are dropped on the same reasoning, and the "nothing is lost"
     // half holds harder there: the `AskUserQuestion` result the harness
     // writes carries both the questions and the answers, so the transcript
-    // keeps the whole exchange without this line.
+    // keeps the whole exchange without this line. What outlives the card is
+    // the open question filed here (#1937).
+    crate::questions::note_event(ctx.session_id, &agent_event, app);
     if matches!(
         agent_event.payload,
         AgentEventPayload::Delta(_)
@@ -5588,6 +5614,7 @@ pub async fn strand_queue_on_exit(
                 from: message.from.clone(),
                 cwd: None,
                 kickoff: false,
+                reply_to: message.origin.as_ref().and_then(|o| o.reply.clone()),
             },
         );
         if let Err(err) = app.emit("agent_event", &bubble) {
@@ -5848,8 +5875,8 @@ mod tests {
         let id = format!("device-tag-{}", Uuid::now_v7());
         let seq = Arc::new(AtomicU64::new(0));
         let relay = MessageSender { session_id: "t".into(), title: "T".into(), ..Default::default() };
-        let on = |device| Some(Origin { device, time: None });
-        let timed = Some(Origin { device: Device::Iphone, time: Some("14:32".into()) });
+        let on = |device| Some(Origin { device, time: None, reply: None });
+        let timed = Some(Origin { device: Device::Iphone, time: Some("14:32".into()), reply: None });
         let sends = [
             ("hi", None, on(Device::Iphone), "hi\n\n[sent from iPhone]"),
             ("hi", None, on(Device::Mac), "hi\n\n[sent from Mac app]"),
@@ -5878,9 +5905,9 @@ mod tests {
     #[test]
     fn a_device_from_a_newer_client_is_no_device() {
         assert_eq!(serde_json::from_value::<Device>(json!("iphone")).unwrap(), Device::Iphone);
-        assert_eq!(Origin { device: Device::Ipad, time: None }.tag().unwrap(), "[sent from iPad]");
+        assert_eq!(Origin { device: Device::Ipad, time: None, reply: None }.tag().unwrap(), "[sent from iPad]");
         assert_eq!(serde_json::from_value::<Device>(json!("vision_pro")).unwrap(), Device::Other);
-        assert_eq!(Origin { device: Device::Other, time: None }.tag(), None);
+        assert_eq!(Origin { device: Device::Other, time: None, reply: None }.tag(), None);
     }
 
     /// The reader's own wall clock, and their date only where it is not the

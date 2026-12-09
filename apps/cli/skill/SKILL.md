@@ -399,6 +399,21 @@ row in the "Waiting on you" card at the foot of your chat, and it clears as soon
 as the task moves.
 
 ```bash
+dray ask "Keep the 10k-row cap on CSV export, or stream exports of any size?"   # prints its id
+dray ask ls                 # this chat's open questions
+dray ask done <id>          # take one back you no longer need answered
+```
+
+Whenever you need the user to answer or decide something, ask it in your
+message and pin it with `dray ask`, one question each, written so it reads on
+its own. It stays in the "Waiting on you" card above the user's composer until
+they reply to it, answer it in a message, or dismiss it, so it is not lost when
+the chat scrolls on. Never say you pinned or filed it: the card already shows
+it. Their reply reaches you quoting the question. A task
+started by another session asks in its final message instead, for that session
+to put to the user.
+
+```bash
 dray session react 👀   # or ✅ 🎉 👍 👎 ❤️ 😂 😢; also seen, done, celebrate, like, dislike, love, laugh, sad
 ```
 
