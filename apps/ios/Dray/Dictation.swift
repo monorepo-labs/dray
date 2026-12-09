@@ -95,7 +95,11 @@ final class Dictations {
     private(set) var kept: [SessionKey: URL] = [:]
     /// What reads each draft's recording, taken at the press.
     @ObservationIgnored private var engines: [SessionKey: DictationEngine] = [:]
-    @ObservationIgnored private var recorders: [SessionKey: AVAudioRecorder] = [:]
+    /// Auto-Lock is held off while any is open: a locked phone suspends the app, and with it
+    /// the microphone, under a dock still showing a recording.
+    @ObservationIgnored private var recorders: [SessionKey: AVAudioRecorder] = [:] {
+        didSet { UIApplication.shared.isIdleTimerDisabled = !recorders.isEmpty }
+    }
     /// The transcription each draft is waiting on. Cancel clears it, so an
     /// answer landing after that is dropped rather than written in.
     @ObservationIgnored private var pending: [SessionKey: UUID] = [:]
