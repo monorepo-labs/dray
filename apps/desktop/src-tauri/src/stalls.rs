@@ -924,7 +924,7 @@ async fn pass(sink: &Sink) {
     // was down: that machine's facts still say live, and a deleted sandbox's
     // always will, so the card and its nudges read the held flag over them.
     let held: HashMap<String, crate::held_flags::Held> =
-        crate::held_flags::list().await.into_iter().map(|h| (h.session_id.clone(), h)).collect();
+        crate::held_flags::shown().await.into_iter().map(|h| (h.session_id.clone(), h)).collect();
     let mut state = STATE.lock().await;
     for item in &ours {
         let moved = state.moved_at.get(&item.session_id).is_none_or(|(m, _)| m != &item.modified);
@@ -1231,6 +1231,7 @@ mod tests {
             remove_worktree: false,
             head: None,
             at: T0.into(),
+            bot: None,
         };
         let mut settled = item("a", T0);
         hold("a", None, Some(true)).overlay(&mut settled);
@@ -1261,6 +1262,7 @@ mod tests {
             remove_worktree: false,
             head: None,
             at: "2026-01-01T00:05:00Z".into(),
+            bot: None,
         };
         back.overlay(&mut task);
         assert!(!task.aside);
