@@ -402,7 +402,8 @@ Whenever you need the user to answer or decide something, ask it in your
 message and pin it with `dray ask`, one question each, written so it reads on
 its own. It stays in the "Waiting on you" card above the user's composer until
 they reply to it, answer it in a message, or dismiss it, so it is not lost when
-the chat scrolls on. Their reply reaches you quoting the question. A task
+the chat scrolls on. Never say you pinned or filed it: the card already shows
+it. Their reply reaches you quoting the question. A task
 started by another session asks in its final message instead, for that session
 to put to the user.
 

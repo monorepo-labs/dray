@@ -260,7 +260,7 @@ pub fn quote_for_agent(reply: &ReplyRef) -> String {
         return format!("[The user is replying about your task \"{text}\" (session {task}){need}]");
     }
     let lead = match reply.question_id {
-        Some(_) => "[The user is answering your question, which this closes in Dray:]",
+        Some(_) => "[The user is answering your question:]",
         None => "[The user is replying to this message:]",
     };
     format!("{lead}\n{quoted}")
@@ -534,7 +534,7 @@ mod tests {
     #[test]
     fn quotes_a_reply_for_the_agent() {
         let reply = ReplyRef { text: "Keep it?\nOr drop it?".into(), question_id: Some("q".into()), ..Default::default() };
-        assert_eq!(quote_for_agent(&reply), "[The user is answering your question, which this closes in Dray:]\n> Keep it?\n> Or drop it?");
+        assert_eq!(quote_for_agent(&reply), "[The user is answering your question:]\n> Keep it?\n> Or drop it?");
         let task = ReplyRef { text: "Dark mode".into(), task_id: Some("t1".into()), need: Some("Pick a default".into()), ..Default::default() };
         assert_eq!(quote_for_agent(&task), "[The user is replying about your task \"Dark mode\" (session t1), which needs: Pick a default]");
     }
