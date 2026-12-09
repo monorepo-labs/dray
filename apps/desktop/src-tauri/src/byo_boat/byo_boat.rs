@@ -1236,6 +1236,7 @@ pub struct BoatHome {
 /// Whether an update of the sign-ins sandbox runs, and how the last one ended.
 static HOME_UPDATE: std::sync::Mutex<(bool, Option<String>)> = std::sync::Mutex::new((false, None));
 
+/// The sign-ins sandbox's Dray release and how its last update ended.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_home() -> BoatHome {
     let home = read_home().await;
