@@ -21,6 +21,10 @@ pub enum BotCommand {
     /// What a bot files in its Library, which the user opens from its side panel.
     #[command(subcommand)]
     Library(crate::library::LibraryCommand),
+    /// Read other bots' memory, on this machine and every machine of its org,
+    /// when your own has nothing. Read-only.
+    #[command(subcommand)]
+    Memory(crate::memory::MemoryCommand),
 }
 
 /// The colours a face can take, as the app's picker names them.
@@ -85,6 +89,7 @@ pub fn machine_refusal(command: &BotCommand) -> Option<String> {
     match command {
         BotCommand::Routine(command) => crate::routine::machine_refusal(command),
         BotCommand::Library(command) => crate::library::machine_refusal(command),
+        BotCommand::Memory(_) => Some("`bot memory` already looks on every machine of this org — drop --machine".into()),
         _ => None,
     }
 }
@@ -162,6 +167,7 @@ pub fn run(command: BotCommand) -> Result<(), String> {
         }
         BotCommand::Routine(command) => crate::routine::run(command),
         BotCommand::Library(command) => crate::library::run(command),
+        BotCommand::Memory(command) => crate::memory::run(command),
     }
 }
 
