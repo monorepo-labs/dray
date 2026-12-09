@@ -68,8 +68,8 @@ pub mod login;
 /// like success. v37 added `github_repo_token`, a bot's Cloud machine's token
 /// for one repo, which an older server reads as a broken CLI. v38 added
 /// `dray ask`, the questions an agent files for the reader (#1937). v39
-/// added `dray bot memory`, for v30's reason.
-pub const PROTOCOL_VERSION: u32 = 39;
+/// added `dray bot memory`, for v30's reason, and v40 `dray terminal`.
+pub const PROTOCOL_VERSION: u32 = 40;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -183,6 +183,7 @@ impl Request {
             Request::GithubRepoToken(_) => 37,
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
             Request::BotMemory(_) => 39,
+            Request::Terminal(_) => 40,
         }
     }
 }
@@ -277,6 +278,51 @@ pub enum Request {
     /// other machines (#1967). Never writes. This machine only, since it
     /// reaches the others through this machine's own links.
     BotMemory(BotMemory),
+    /// `dray terminal`: reads and drives the session's terminal (#1988).
+    Terminal(TerminalRequest),
+}
+
+/// A step on a session's terminal, opened first where none runs. Like the
+/// browser, the session is the address: an agent reaches its own terminals alone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalRequest {
+    pub session_id: String,
+    /// The terminal at the machine's home directory rather than the session's own.
+    #[serde(default)]
+    pub home: bool,
+    pub action: TerminalAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum TerminalAction {
+    /// The screen as drawn, or the last `lines` of scrollback and screen.
+    Read {
+        #[serde(default)]
+        lines: Option<usize>,
+    },
+    /// Keystrokes, then Enter where `enter`.
+    Type {
+        text: String,
+        #[serde(default)]
+        enter: bool,
+    },
+    /// One named key: enter, tab, esc, an arrow, ctrl-c.
+    Press { key: String },
+    /// Types a command and Enter, then answers its output once it goes quiet.
+    Run {
+        command: String,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    /// Waits for `text` on screen, or for new output to go quiet.
+    Wait {
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
 }
 
 /// What `dray bot memory` asks for. Bots on this machine are always looked
@@ -1427,6 +1473,8 @@ pub enum Response {
     /// What a browser action answers: `output` as text for the agent to
     /// read, `data` the same answer for `--json`.
     Browser { output: String, data: serde_json::Value },
+    /// What a terminal step answers: the screen or a command's output.
+    Terminal { output: String },
     /// Where a video landed, the path the chat plays.
     Video { path: String },
     /// The pull request a merge card was posted for, and the task's title.
@@ -2024,6 +2072,12 @@ mod tests {
         ];
         let memory = Request::BotMemory(Default::default());
         assert_eq!(Envelope::new(memory.clone()).v, 39);
+        let terminal = Request::Terminal(TerminalRequest {
+            session_id: "s".into(),
+            home: false,
+            action: TerminalAction::Read { lines: None },
+        });
+        assert_eq!(Envelope::new(terminal.clone()).v, 40);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2044,7 +2098,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory])
+            .chain([&memory, &terminal])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

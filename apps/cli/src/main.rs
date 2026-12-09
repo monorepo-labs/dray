@@ -18,6 +18,7 @@ mod library;
 mod memory;
 mod routine;
 mod secret;
+mod terminal;
 mod transcription;
 mod setup;
 mod upload;
@@ -83,6 +84,9 @@ enum Command {
     Secret(secret::SecretCommand),
     /// Drive this session's browser: open pages, read them, click and type.
     Browser(BrowserCommand),
+    /// Read and drive this session's terminal tab: run commands, read the screen.
+    #[command(arg_required_else_help = true)]
+    Terminal(terminal::TerminalArgs),
     /// Pin a question for the user in this chat's "Waiting on you" card until
     /// they answer it or dismiss it: `dray ask "Keep the cap or stream?"`.
     /// `dray ask ls` lists yours; `dray ask done <id>` takes one back.
@@ -602,6 +606,7 @@ fn run() -> Result<(), String> {
         Command::Secret(command) => secret::run(command),
         Command::Transcription(command) => transcription::run(command),
         Command::Browser(args) => browser(args),
+        Command::Terminal(args) => terminal::run(args),
         Command::Video(VideoCommand::Add(args)) => add_media(args.file, args.name, args.session, false),
         Command::Image(ImageCommand::Add(args)) => add_media(args.file, args.name, args.session, true),
         Command::Share(args) => share(args),
@@ -635,6 +640,7 @@ fn machine_refusal(command: &Command) -> Option<String> {
         | Command::Issue(_)
         | Command::Draft(_)
         | Command::Browser(_)
+        | Command::Terminal(_)
         | Command::Share(_)
         | Command::New(_)
         | Command::Ls(_)
@@ -642,7 +648,7 @@ fn machine_refusal(command: &Command) -> Option<String> {
         | Command::Ask(_) => None,
         Command::Bot(command) => bot::machine_refusal(command),
         // These act on this machine, or on nothing a server answers.
-        _ => Some("--machine takes session, draft, issue, browser, share and bot commands".into()),
+        _ => Some("--machine takes session, draft, issue, browser, terminal, share and bot commands".into()),
     }
 }
 

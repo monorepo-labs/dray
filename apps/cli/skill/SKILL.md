@@ -676,6 +676,25 @@ only they can answer. Say so rather than retrying.
 they cause. A local dev server is the usual page — start it in the background
 first, then open it. `--json` on any verb answers as JSON for scripting.
 
+## Driving the terminal
+
+Each session has one terminal tab, a shell in its own directory on its own
+machine, which the user sees and types in too. Every verb opens it where none
+runs. `--home` is the one at the machine's home directory instead.
+
+```bash
+dray terminal run "pnpm test"     # types it, presses Enter, prints the output once it goes quiet
+dray terminal read                # the screen as the user sees it
+dray terminal read --lines 200    # the last 200 lines, scrollback included
+dray terminal type "y" --enter    # answer a prompt
+dray terminal press ctrl-c        # stop what runs
+dray terminal wait --text "ready" --timeout 60
+```
+
+`run` waits 30s at most (`--timeout`); a command still going keeps running,
+and `read` looks again. Run your own commands in your own shell: the terminal
+is for when the user asks you to work in it, or to read what they ran there.
+
 ## Sharing a dev server
 
 ```bash

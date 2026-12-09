@@ -27,6 +27,7 @@ import PlanPanel from "@/components/PlanPanel";
 const ChangesPanel = lazy(() => import("@/components/ChangesPanel"));
 const ChangesView = lazy(() => import("@/components/changes/ChangesView"));
 const FilesView = lazy(() => import("@/components/files/FilesView"));
+const TerminalView = lazy(() => import("@/components/TerminalPane"));
 const DocsPanel = lazy(() => import("@/components/DocsPanel"));
 const SettingsPage = lazy(() => import("@/components/SettingsPage"));
 const IssuePanel = lazy(() => import("@/components/IssuePanel"));
@@ -3586,6 +3587,7 @@ function App() {
       viewTab === "changes" ||
       viewTab === "pick" ||
       viewTab === "subagent" ||
+      viewTab === "terminal" ||
       fullBrowserOpen ||
       !!strip?.lit);
   const closeTabOrPane = () => {
@@ -5242,6 +5244,18 @@ function App() {
             active={!pageOpen && viewTab === "files"}
             revision={turnRevision}
           />
+          </MountOnce>
+        </TabBody>
+      )}
+      {rowSession && (
+        // The row's terminals, on the machine each runs on (#1988).
+        <TabBody active={!pageOpen && viewTab === "terminal"}>
+          <MountOnce when={!pageOpen && viewTab === "terminal"}>
+            <TerminalView
+              row={rowSession.sessionId}
+              active={!pageOpen && viewTab === "terminal"}
+              onEmpty={() => setViewTab("chat")}
+            />
           </MountOnce>
         </TabBody>
       )}

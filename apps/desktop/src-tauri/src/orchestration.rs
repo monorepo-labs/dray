@@ -645,6 +645,7 @@ fn session_named(request: &Request) -> Option<&str> {
         Request::SetAside(r) => Some(&r.session_id),
         Request::Share(r) => Some(&r.session_id),
         Request::Browser(r) => Some(&r.session_id),
+        Request::Terminal(r) => Some(&r.session_id),
         Request::MergeCard(r) => Some(&r.session_id),
         Request::IssueCard(r) => Some(&r.session_id),
         Request::RequestSecret(r) => Some(&r.session_id),
@@ -1644,6 +1645,8 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             crate::set_session_flags(&aside.session_id, None, None, None, Some(aside.aside), app.clone()).await?;
             answer_session(&aside.session_id).await
         }
+        // The shell runs on this server whether or not a window is open.
+        Request::Terminal(step) => crate::terminal::answer_cli(step, app).await,
         mut on_screen => {
             // Resolved here, where the index lives, before the step goes to
             // the app's CEF or a headless Chromium.

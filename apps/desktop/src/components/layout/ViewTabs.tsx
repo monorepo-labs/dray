@@ -2,7 +2,7 @@ import {
   ChatBubbleOvalLeftIcon,
   DocumentPlusIcon,
 } from "@heroicons/react/16/solid";
-import { Folder, Plus, Server, X } from "lucide-react";
+import { Folder, Plus, Server, SquareTerminal, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 
 import AgentBeam from "@/components/browser/AgentBeam";
@@ -32,7 +32,7 @@ import {
 import { useDragReorder } from "@/hooks/useDragReorder";
 import { useHoverPrefetch } from "@/hooks/useHoverPrefetch";
 import { serverName, useServers } from "@/lib/servers";
-import { LOCAL, type ServerId } from "@/lib/transport";
+import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { useDigitHotkey, useHotkey } from "@/hooks/useHotkey";
 import {
   activateFile,
@@ -69,6 +69,16 @@ function pageLabel(page: BrowserTab, browser: string): string {
   return page.error ? "Can't reach page" : page.title || hostOf(page.url);
 }
 import { seededAvatar } from "@/lib/botAvatar";
+import {
+  OWN_TERMINAL,
+  closeTerminal,
+  homeTerminal,
+  isTerminalKey,
+  lightTerminal,
+  openTerminal,
+  tabOf,
+  useTerminalTabs,
+} from "@/lib/terminal";
 import { tabLabels } from "@/lib/fileTree";
 import {
   markClosedSlot,
@@ -103,7 +113,7 @@ import {
 import { cn } from "@/lib/utils";
 
 /// Which view fills the main column.
-export const VIEW_TABS = ["chat", "browser", "changes", "files"] as const;
+export const VIEW_TABS = ["chat", "browser", "changes", "files", "terminal"] as const;
 
 /// `pick` is a bot row's Diff or Files tab on a session it picked (#892);
 /// `subagent` a subagent's conversation opened from the chat.
@@ -134,7 +144,7 @@ export function closeActiveTab(): boolean {
   return closeActive?.() ?? false;
 }
 
-export type TurnKind = "changes" | "files";
+export type TurnKind = "changes" | "files" | "terminal";
 
 /// What the new-tab page may turn its blank into, set by the row since the
 /// row's order and its Diff/Files state live here. Keyed on the browser it
@@ -176,6 +186,7 @@ const added = new Map<string, Added>();
 const MARK = "size-4 shrink-0 text-muted-foreground";
 // The project picker's own folder, so a folder means one thing.
 const FOLDER = <Folder className="size-3.5 shrink-0 fill-current text-muted-foreground" />;
+const TERMINAL = <SquareTerminal className="size-4 shrink-0 text-muted-foreground" />;
 
 /// A bot's tasks open in its row, each a tab that shows the task's own chat.
 export type TaskTabsProps = {
@@ -318,6 +329,18 @@ export default function ViewTabs({
   // The page being recorded cannot be closed; every other tab stays the reader's.
   const recorded = useRecordedTab(browserId);
   const { open: files, active: activeFile } = useOpenFiles(sessionId);
+  const terminals = useTerminalTabs(sessionId);
+  // The session's own terminal runs on its machine; a home one on this
+  // desktop's, or on the task's server where that is another machine.
+  const rowServer = serverOfSession(sessionId);
+  const terminalOpened = useRef(false);
+  const addTerminal = (key: string) => {
+    const tab = tabOf(sessionId, key);
+    if (!tab) return;
+    terminalOpened.current = true;
+    openTerminal(sessionId, tab);
+    onChange("terminal");
+  };
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const fileLabels = tabLabels(files.map((f) => f.path));
   // A task lit in the row puts every view of the bot's own out of it, though
@@ -440,6 +463,20 @@ export default function ViewTabs({
       },
       close: () => closeFile(sessionId, file.path),
       keepsView: files.length === 1,
+    })),
+    ...terminals.tabs.map((t) => ({
+      key: t.key,
+      icon: TERMINAL,
+      label: t.home ? "Home" : "Terminal",
+      // A home on another machine says which; the row's own end names the task's.
+      machine: t.home && t.server !== LOCAL ? serverName(t.server) : undefined,
+      active: own === "terminal" && terminals.lit === t.key,
+      pick: () => {
+        lightTerminal(sessionId, t.key);
+        onChange("terminal");
+      },
+      close: () => closeTerminal(sessionId, t.key),
+      fixed: true,
     })),
     ...(picks?.items ?? []).flatMap((p): Item[] => {
       const lit = own === "pick" && picks?.lit === p.id;
@@ -762,6 +799,10 @@ export default function ViewTabs({
       if (!picks?.items.some((p) => p.filesKey === store)) return;
       reopenFile(store, entry.file.path);
     } else if (key === "changes" || key === "files") setShown(key, true);
+    else if (isTerminalKey(key)) {
+      const tab = tabOf(sessionId, key);
+      if (tab) openTerminal(sessionId, tab, true);
+    }
     else if (key.startsWith("file:")) reopenFile(sessionId, key.slice("file:".length));
     else if (key.startsWith("task:")) tasks?.onReopen(key.slice("task:".length));
     else if (key.startsWith("subagent:")) subagents?.onReopen(key.slice("subagent:".length));
@@ -814,7 +855,11 @@ export default function ViewTabs({
     const blank = blanks.active;
     if (blank === null) return;
     let key: TabKey | null = null;
-    if (picks) {
+    if (kind === "terminal") {
+      const fresh = !terminals.tabs.some((t) => t.key === OWN_TERMINAL);
+      addTerminal(OWN_TERMINAL);
+      if (fresh) key = OWN_TERMINAL;
+    } else if (picks) {
       const id = picks.onAdd(kind);
       if (!id) return;
       key = `pick:${id}`;
@@ -832,7 +877,7 @@ export default function ViewTabs({
     }
     bump();
   };
-  const turnKinds = picks && !picks.canDiff ? "files" : "changes,files";
+  const turnKinds = picks && !picks.canDiff ? "files,terminal" : "changes,files,terminal";
   useEffect(() => setTurnSlot({ browserId, kinds: turnKinds, turn }));
   useEffect(() => () => setTurnSlot(null), []);
 
@@ -874,6 +919,16 @@ export default function ViewTabs({
         disabled: false,
       },
   ].filter((o) => !!o);
+  // The session's own terminal while it is not open, and one at home on each
+  // machine involved: this desktop's, and the task's where that is another.
+  const termOffers = [
+    { key: OWN_TERMINAL, label: "Terminal" },
+    { key: homeTerminal(LOCAL), label: rowServer === LOCAL ? "Home terminal" : `Home terminal on ${serverName(LOCAL)}` },
+    ...(rowServer !== LOCAL ? [{ key: homeTerminal(rowServer), label: `Home terminal on ${serverName(rowServer)}` }] : []),
+  ]
+    .filter((t) => !terminals.tabs.some((open) => open.key === t.key))
+    .map((t) => ({ key: t.key, icon: TERMINAL, label: t.label, add: () => addTerminal(t.key), disabled: false }));
+  offer.push(...termOffers);
   const plusClass =
     "flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:opacity-50";
 
@@ -947,7 +1002,16 @@ export default function ViewTabs({
               <Plus className="size-3.5" />
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-auto min-w-40">
+          <DropdownMenuContent
+            align="start"
+            className="w-auto min-w-40"
+            // A terminal took focus on open; handed back to + it would turn
+            // the reader's first space into this menu again.
+            onCloseAutoFocus={(e) => {
+              if (terminalOpened.current) e.preventDefault();
+              terminalOpened.current = false;
+            }}
+          >
             {offer.map((o) => (
               <DropdownMenuItem key={o.key} disabled={o.disabled} onSelect={o.add}>
                 {o.icon}

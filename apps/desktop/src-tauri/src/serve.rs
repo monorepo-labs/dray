@@ -2354,6 +2354,11 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         ).await;
         // Open questions (#1937): every session's on this server, and the
         // reader putting one away for good.
+        // Terminals (#1988): the shell runs here, every client draws it.
+        terminal_open(session_id: String, home: bool, rows: u16, cols: u16) => crate::terminal::terminal_open(session_id, home, rows, cols, sink).await;
+        terminal_write(session_id: String, home: bool, data: String) => crate::terminal::terminal_write(session_id, home, data).await;
+        terminal_resize(session_id: String, home: bool, rows: u16, cols: u16) => crate::terminal::terminal_resize(session_id, home, rows, cols).await;
+        terminal_close(session_id: String, home: bool) => crate::terminal::terminal_close(session_id, home, sink).await;
         open_questions() => ok(crate::questions::all());
         dismiss_question(session_id: String, id: String) => crate::questions::dismiss_question(session_id, id, sink).await;
         prewarm_session(
