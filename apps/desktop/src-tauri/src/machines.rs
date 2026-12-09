@@ -96,6 +96,18 @@ impl Saved {
         self.ssh.as_ref().map(ssh::Target::line).unwrap_or_else(|| self.url.clone())
     }
 
+    /// The sandbox provider that made it: `cloud` for Dray Cloud, `boat` for a
+    /// boat sandbox or one on the reader's own Boat. `None` for a kept machine.
+    pub fn sandbox(&self) -> Option<&'static str> {
+        if self.cloud.is_some() {
+            Some("cloud")
+        } else if self.boat.is_some() || self.byo.is_some() {
+            Some("boat")
+        } else {
+            None
+        }
+    }
+
     /// The name it gets when the reader gives none.
     pub fn unnamed(&self) -> String {
         match &self.ssh {
@@ -462,8 +474,12 @@ pub fn explain(failure: ssh::Failure, login: &str) -> String {
     }
 }
 
+/// `counts`: a server that reports claims the sessions it starts on another
+/// machine, so that one must not count them too. One with no key leaves them
+/// to that machine, which may have one.
 async fn admit(url: &str, token: &str) -> Result<(Socket, Welcome), String> {
-    admit_with(url, json!({ "v": crate::serve::PROTOCOL, "token": token })).await
+    let counts = crate::analytics::reports();
+    admit_with(url, json!({ "v": crate::serve::PROTOCOL, "token": token, "counts": counts })).await
 }
 
 /// An admitted socket to `saved`. A kept login the server refuses — its token
@@ -471,17 +487,22 @@ async fn admit(url: &str, token: &str) -> Result<(Socket, Welcome), String> {
 /// and logged into afresh at once: failing the call instead made every machine
 /// read as holding nothing to a bare id's sweep after a laptop woke.
 async fn connect(saved: &Saved) -> Result<Socket, String> {
+    connect_met(saved).await.map(|(ws, _)| ws)
+}
+
+/// [`connect`], with what the server said on admitting it.
+async fn connect_met(saved: &Saved) -> Result<(Socket, Welcome), String> {
     let was_kept = saved.ssh.is_some() && kept(&saved.id).is_some();
     let (url, token) = reach(saved).await?;
     match admit(&url, &token).await {
-        Ok((ws, _)) => Ok(ws),
+        Ok(admitted) => Ok(admitted),
         Err(e) => {
             drop_login(&saved.id, &url);
             if !was_kept {
                 return Err(e);
             }
             let (url, token) = reach(saved).await?;
-            admit(&url, &token).await.map(|(ws, _)| ws).inspect_err(|_| drop_login(&saved.id, &url))
+            admit(&url, &token).await.inspect_err(|_| drop_login(&saved.id, &url))
         }
     }
 }
@@ -521,7 +542,12 @@ pub(crate) fn private_url(url: &str) -> bool {
 
 /// Runs serve command `cmd` on `saved`: connect, ask, close.
 pub async fn call(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String> {
-    let mut ws = connect(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
+    call_met(saved, cmd, args).await.map(|(answer, _)| answer)
+}
+
+/// [`call`], with the server's welcome beside its answer.
+pub async fn call_met(saved: &Saved, cmd: &str, args: Value) -> Result<(Value, Welcome), String> {
+    let (mut ws, met) = connect_met(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
     ws.send(Message::text(json!({ "id": 1, "cmd": cmd, "args": args }).to_string()))
         .await
         .map_err(|e| e.to_string())?;
@@ -544,7 +570,7 @@ pub async fn call(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String
         .await
         .unwrap_or_else(|_| Err(format!("{} did not answer in time", saved.name)));
     ws.close(None).await.ok();
-    answered
+    answered.map(|answer| (answer, met))
 }
 
 /// By name, or by id where two machines share one. An id wins outright, or a

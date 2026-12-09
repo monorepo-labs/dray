@@ -405,18 +405,34 @@ pub fn session_started(item: &SessionIndexItem) {
     });
 }
 
-/// Reports a session the reader's app just started on an external server.
-/// `os` is what the server's welcome said, `None` from one too old to say.
+/// Whether this build can report at all: a key was compiled in. A server that
+/// can says so in its hello to another machine, which then leaves the
+/// sessions it starts there to this one.
+pub fn reports() -> bool {
+    api_key().is_some()
+}
+
+/// The machine a session runs on, where that is not the one reporting.
+#[derive(Debug, Clone, Copy)]
+pub struct Remote<'a> {
+    /// What the server's welcome said, `None` from one too old to say.
+    pub os: Option<&'a str>,
+    /// The sandbox provider that made it, `boat` or `cloud`; `None` for a
+    /// machine the reader keeps.
+    pub sandbox: Option<&'static str>,
+}
+
+/// Reports a session started on another machine: by the reader's app on an
+/// external server, or by `dray session new --machine` forwarding there.
 ///
-/// The app owns this count rather than the server: a Linux `dray-serve`
+/// The asker owns this count rather than the server: a Linux `dray-serve`
 /// carries no key and sends nothing, and a remote Mac would count it under
 /// its own install as a local session of somebody else.
 ///
-/// `bot` is whether it runs in one of that server's bot folders. The app only
-/// starts a session there from the composer or New bot, neither of which has
-/// a parent, so it is never `by_bot`.
-pub fn remote_session_started(item: &SessionIndexItem, os: Option<&str>, bot: bool) {
-    track("session_started", session_properties(item, BotRole { bot, by_bot: false }, Some(os)));
+/// `bot` is whether it runs in one of that server's bot folders, `by_bot`
+/// whether a bot's session asked for it.
+pub fn remote_session_started(item: &SessionIndexItem, remote: Remote, bot: bool, by_bot: bool) {
+    track("session_started", session_properties(item, BotRole { bot, by_bot }, Some(remote)));
 }
 
 /// What a session is to bots.
@@ -428,11 +444,21 @@ struct BotRole {
     by_bot: bool,
 }
 
+/// An OS as a closed tag, since a server's welcome is its own text.
+fn os_tag(os: Option<&str>) -> &'static str {
+    match os {
+        Some("macos") => "macos",
+        Some("linux") => "linux",
+        Some("windows") => "windows",
+        Some(_) => "other",
+        None => "unknown",
+    }
+}
+
 /// `session_started`'s properties. Read off the index entry, which is what was
-/// actually written down; nothing about the prompt, the path or the server,
-/// whose OS goes out only as a closed tag since the welcome is the server's
-/// own text.
-fn session_properties(item: &SessionIndexItem, role: BotRole, remote: Option<Option<&str>>) -> Value {
+/// actually written down; nothing about the prompt, the path or the server.
+/// `machine_os` and `sandbox` say where it runs, on every start.
+fn session_properties(item: &SessionIndexItem, role: BotRole, remote: Option<Remote>) -> Value {
     let mut props = json!({
         "harness": item.harness,
         "model": item.model.as_str(),
@@ -448,16 +474,65 @@ fn session_properties(item: &SessionIndexItem, role: BotRole, remote: Option<Opt
         "routine": item.routine_run.is_some(),
         "location": if remote.is_some() { "remote" } else { "local" },
     });
-    if let Some(os) = remote {
-        props["remote_os"] = match os {
-            Some("macos") => "macos",
-            Some("linux") => "linux",
-            Some(_) => "other",
-            None => "unknown",
+    let (machine_os, sandbox) = match remote {
+        // This process's own machine: the app on the reader's computer, or a
+        // server with a key, which no sandbox image carries.
+        None => (os_tag(Some(std::env::consts::OS)), "none"),
+        Some(remote) => {
+            props["remote_os"] = os_tag(remote.os).into();
+            // Every sandbox provider runs Linux, so one too old to say is still known.
+            let os = match (remote.os, remote.sandbox) {
+                (None, Some(_)) => "linux",
+                (os, _) => os_tag(os),
+            };
+            (os, remote.sandbox.unwrap_or("none"))
         }
-        .into();
-    }
+    };
+    props["machine_os"] = machine_os.into();
+    props["sandbox"] = sandbox.into();
     props
+}
+
+/// Why connecting a sandbox provider failed: a closed set, never the
+/// provider's own words.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectFailure {
+    /// Not shaped like a key at all.
+    Malformed,
+    /// The provider turned the key down.
+    Rejected,
+    /// The provider could not be reached.
+    Unreachable,
+    /// The key works but cannot do what Dray needs of it.
+    NoAccess,
+    /// Accepted, then could not be kept on the server.
+    Save,
+    /// Anything else, a server too old to connect one included.
+    Other,
+}
+
+/// One step of a sandbox provider's connection.
+#[derive(Debug, Clone, Copy)]
+pub enum SandboxStep {
+    Connected,
+    Disconnected,
+    Failed(ConnectFailure),
+}
+
+/// Reports a sandbox provider connected, disconnected or failing to connect in
+/// Settings › Sandboxes: the provider (`boat`), never the key or the account.
+pub fn sandbox(step: SandboxStep, provider: &'static str) {
+    let (event, props) = sandbox_event(step, provider);
+    track(event, props);
+}
+
+fn sandbox_event(step: SandboxStep, provider: &'static str) -> (&'static str, Value) {
+    match step {
+        SandboxStep::Connected => ("sandbox_connected", json!({ "provider": provider })),
+        SandboxStep::Disconnected => ("sandbox_disconnected", json!({ "provider": provider })),
+        SandboxStep::Failed(why) => ("sandbox_connect_failed", json!({ "provider": provider, "error": why })),
+    }
 }
 
 /// Reports a bot made: `via` `app` from New bot (desktop or phone), `cli`
@@ -708,12 +783,47 @@ mod tests {
         assert!(local.get("remote_os").is_none());
         assert_eq!(local["harness"], json!("claude_code"));
 
-        let tag = |os| session_properties(&item(), none, Some(os))["remote_os"].clone();
+        let plain = |os| Some(Remote { os, sandbox: None });
+        let tag = |os| session_properties(&item(), none, plain(os))["remote_os"].clone();
         assert_eq!(tag(Some("linux")), json!("linux"));
         assert_eq!(tag(Some("macos")), json!("macos"));
+        assert_eq!(tag(Some("windows")), json!("windows"));
         assert_eq!(tag(Some("my-hostname")), json!("other"));
         assert_eq!(tag(None), json!("unknown"));
-        assert_eq!(session_properties(&item(), none, Some(None))["location"], json!("remote"));
+        assert_eq!(session_properties(&item(), none, plain(None))["location"], json!("remote"));
+    }
+
+    /// Every start says the OS it runs on and which sandbox, `none` for a
+    /// machine the reader keeps.
+    #[test]
+    fn a_start_says_its_machine_and_sandbox() {
+        let at = |remote| {
+            let props = session_properties(&item(), BotRole::default(), remote);
+            (props["machine_os"].clone(), props["sandbox"].clone())
+        };
+        let here = os_tag(Some(std::env::consts::OS));
+        assert_ne!(here, "unknown");
+        assert_eq!(at(None), (json!(here), json!("none")));
+        assert_eq!(at(Some(Remote { os: Some("macos"), sandbox: None })), (json!("macos"), json!("none")));
+        assert_eq!(at(Some(Remote { os: Some("linux"), sandbox: Some("boat") })), (json!("linux"), json!("boat")));
+        // A sandbox too old to say its OS is Linux all the same; a kept machine is not known.
+        assert_eq!(at(Some(Remote { os: None, sandbox: Some("cloud") })), (json!("linux"), json!("cloud")));
+        assert_eq!(at(Some(Remote { os: None, sandbox: None })), (json!("unknown"), json!("none")));
+    }
+
+    /// A sandbox connection reports its provider and, on failure, a closed
+    /// kind: never a key, an account or the provider's words.
+    #[test]
+    fn a_sandbox_connection_carries_its_provider_and_a_closed_failure() {
+        assert_eq!(sandbox_event(SandboxStep::Connected, "boat"), ("sandbox_connected", json!({ "provider": "boat" })));
+        assert_eq!(
+            sandbox_event(SandboxStep::Disconnected, "boat"),
+            ("sandbox_disconnected", json!({ "provider": "boat" }))
+        );
+        assert_eq!(
+            sandbox_event(SandboxStep::Failed(ConnectFailure::NoAccess), "boat"),
+            ("sandbox_connect_failed", json!({ "provider": "boat", "error": "no_access" }))
+        );
     }
 
     /// A bot's chat, a routine's run and a bot's task each read apart, and an
@@ -737,7 +847,8 @@ mod tests {
         let task = session_properties(&item(), BotRole { bot: false, by_bot: true }, None);
         assert_eq!(flags(task), (no.clone(), yes.clone(), no.clone()));
 
-        let remote = session_properties(&item(), BotRole { bot: true, by_bot: false }, Some(Some("linux")));
+        let linux = Remote { os: Some("linux"), sandbox: None };
+        let remote = session_properties(&item(), BotRole { bot: true, by_bot: false }, Some(linux));
         assert_eq!(remote["location"], json!("remote"));
         assert_eq!(flags(remote), (yes, no.clone(), no));
     }
