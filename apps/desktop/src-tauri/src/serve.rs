@@ -2358,8 +2358,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         dismiss_question(session_id: String, id: String) => crate::questions::dismiss_question(session_id, id, sink).await;
         prewarm_session(
             harness: Harness, model: ModelId, effort: Option<Effort>,
-            permission_mode: ApprovalPolicy, fast: bool, cwd: String,
-        ) => crate::prewarm_session(harness, model, effort, permission_mode, fast, cwd).await;
+            permission_mode: ApprovalPolicy, fast: bool, cwd: String, worktree: Option<bool>,
+        ) => crate::prewarm_session(harness, model, effort, permission_mode, fast, cwd, worktree).await;
         drop_prewarm(cwd: String) => ok(crate::drop_prewarm(cwd).await);
         start_pr_session(
             session_id: String, prompt: String, harness: Harness, model: ModelId,

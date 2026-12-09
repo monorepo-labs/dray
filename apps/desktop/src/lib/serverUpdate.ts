@@ -17,6 +17,8 @@ export const SINCE = {
   boatRelay: "0.27.0",
   /// Update Dray and weekly rebuilds on Boat bases (#1959).
   boatUpkeep: "0.27.0",
+  /// A warm agent on a Boat task machine, for a task taking its checkout in place.
+  boatWarm: "0.28.0",
 } as const;
 
 /// Whether `server` says it runs a release older than `since`. One that has
