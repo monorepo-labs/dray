@@ -211,7 +211,7 @@ ports.forEach((port, i) => {
       boat: { phase: "running", stopsAt: null, warning: false, note: null },
       cloud: true,
       cloudBot: false,
-      via: null,
+      via: null, viaMachine: null,
       kind: "cloud",
     },
     conn: connect(

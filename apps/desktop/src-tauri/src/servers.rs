@@ -122,6 +122,9 @@ pub struct ServerInfo {
     /// The server this machine is reached through (#1660), which lists it:
     /// no row in Settings, since it is that server's to add and remove.
     pub via: Option<String>,
+    /// Its id in that server's own list, which a held flag needs to be
+    /// written through it (`held_flags::Via`).
+    pub via_machine: Option<String>,
     /// What machine it is, for Settings' icon: the live welcome's word, else
     /// the last one saved, else `Server`.
     pub kind: ServerKind,
@@ -375,6 +378,7 @@ fn info(conn: &Conn) -> ServerInfo {
         cloud: conn.saved.cloud.is_some() || conn.saved.byo.is_some(),
         cloud_bot: conn.saved.cloud_bot,
         via: conn.via.as_ref().map(|v| v.parent.clone()),
+        via_machine: conn.via.as_ref().map(|v| v.machine.clone()),
         kind: kind_of(&conn.saved, conn.met.as_ref()),
     }
 }

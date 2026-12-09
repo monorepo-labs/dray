@@ -51,6 +51,19 @@ describe("serverCard", () => {
     expect(serverCard(card([stall("a"), stall("b")]), rows, "local")).toEqual([]);
   });
 
+  it("leaves out a task set aside or settled here while its machine is down", () => {
+    const at = "2026-11-12T10:06:00Z";
+    const flags = [
+      { machine: "boat", sessionId: "a", aside: true, at },
+      { machine: "boat", sessionId: "far", archived: true, at },
+      { machine: "boat", sessionId: "b", aside: false, at },
+    ];
+    const stalls = serverCard(card([stall("a"), stall("far", { machine: "boat" }), stall("b")]), [crew("a"), crew("b")], "vps", flags);
+    expect(stalls.map((s) => s.row.item.sessionId)).toEqual(["b"]);
+    // Landed, and the bot's server not yet read it again.
+    expect(serverCard(card([stall("a")]), [crew("a", {}, { aside: true })], "vps")).toEqual([]);
+  });
+
   it("keeps a ready row checking and never mergeable", () => {
     const [s] = serverCard(card([stall("a", { kind: "ready", checking: true })]), [crew("a")], "local");
     expect(s.kind).toBe("ready");

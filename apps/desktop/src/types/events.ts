@@ -2490,6 +2490,11 @@ cloudBot: boolean,
  */
 via: string | null, 
 /**
+ * Its id in that server's own list, which a held flag needs to be
+ * written through it (`held_flags::Via`).
+ */
+viaMachine: string | null, 
+/**
  * What machine it is, for Settings' icon: the live welcome's word, else
  * the last one saved, else `Server`.
  */

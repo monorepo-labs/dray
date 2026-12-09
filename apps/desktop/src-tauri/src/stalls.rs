@@ -1232,6 +1232,7 @@ mod tests {
             head: None,
             at: T0.into(),
             bot: None,
+            via: None,
         };
         let mut settled = item("a", T0);
         hold("a", None, Some(true)).overlay(&mut settled);
@@ -1263,6 +1264,7 @@ mod tests {
             head: None,
             at: "2026-01-01T00:05:00Z".into(),
             bot: None,
+            via: None,
         };
         back.overlay(&mut task);
         assert!(!task.aside);
