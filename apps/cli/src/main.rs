@@ -15,6 +15,7 @@ mod draft;
 mod github;
 mod machine;
 mod library;
+mod memory;
 mod routine;
 mod secret;
 mod transcription;

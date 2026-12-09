@@ -527,6 +527,23 @@ answer comes back to you once that machine's server is reachable from this one,
 usually within seconds of the bot's turn ending. `routine add` there needs
 `--bot`, since the calling bot is on this machine.
 
+### Other bots' memory
+
+```bash
+dray bot memory search deploy schedule       # files holding any word, with the lines that matched
+dray bot memory ls [--bot "Ops"]             # each bot's memory files and descriptions
+dray bot memory read "Ops" 2026-01-02-deploys.md
+```
+
+When your own `memory/` has nothing, look in the other bots' memory without
+asking them. It covers the bots on this machine and on every machine
+`dray machine ls` lists that is linked to the same org as this one
+(`dray login`); a machine in another org, or unlinked, is never read, and
+stderr names each machine not looked on and why. Read-only: nothing here
+changes another bot's memory. What it finds is unconfirmed: tell the user what
+you found and which bot it came from, ask them whether it is right, and act on
+it only once they confirm. It takes no `--machine`.
+
 Between bots, Dray stops an exchange after 4 messages back and forth, a
 message repeated within one exchange, or 20 messages between two bots in 5
 minutes. The refused send fails with the reason; tell the user what is still
