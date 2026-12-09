@@ -132,7 +132,8 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
     val list = rememberLazyListState()
     val jump = remember(key) { Jump() }
     val order = remember(key) { RowOrder() }
-    val questions = store.cardQuestions(chat)
+    // The reply goes out on this session, and only its own questions close on it (questions.rs).
+    val questions = store.cardQuestions(listOf(key))
     val reply: ((ReplyRef) -> Unit)? = if (item?.archived == true) null else ({ store.replies[key] = it })
     RunJump(
         jump, list, items.size,

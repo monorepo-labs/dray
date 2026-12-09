@@ -185,6 +185,9 @@ val LocalReply = staticCompositionLocalOf<((ReplyRef) -> Unit)?> { null }
 @Composable
 fun RunJump(jump: Jump, list: LazyListState, held: Any?, rowOf: (String) -> Int?, older: () -> Boolean) {
     var pages by remember { mutableStateOf(0) }
+    // The scroll and the border run here, apart from the lookup: `held` moves on every event of a
+    // live turn, and restarting with it cancelled a jump mid-scroll or left its border on for good.
+    val scope = rememberCoroutineScope()
     LaunchedEffect(jump.asked, held) {
         val id = jump.pending ?: return@LaunchedEffect
         // The list's rows are noted as it lays out, which a page just read has not yet.
@@ -197,9 +200,17 @@ fun RunJump(jump: Jump, list: LazyListState, held: Any?, rowOf: (String) -> Int?
         }
         jump.pending = null
         pages = 0
+        scope.launch { show(jump, list, id, index) }
+    }
+}
+
+/** Scrolls to row `index` and borders message `id` for a moment, clearing the border however it ends. */
+private suspend fun show(jump: Jump, list: LazyListState, id: String, index: Int) {
+    try {
         list.animateScrollToItem(index, -list.layoutInfo.viewportSize.height / 3)
         jump.lit = id
         delay(LIT_MS)
+    } finally {
         if (jump.lit == id) jump.lit = null
     }
 }
