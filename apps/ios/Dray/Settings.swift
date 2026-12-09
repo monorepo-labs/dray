@@ -141,9 +141,12 @@ private struct ServerCards: View {
     var body: some View {
         // The full page leads with Add server; Settings keeps it under its few.
         let addCard = Button { adding = true } label: { AddServerCard(first: store.servers.isEmpty) }
+        // Connected first, each group in saved order, so the few shown are the live ones.
+        let live = { (s: Server) in store.serverState[s.id] == .connected }
+        let servers = store.servers.filter(live) + store.servers.filter { !live($0) }
         VStack(spacing: Theme.Space.s) {
             if limit == nil { addCard }
-            ForEach(store.servers.prefix(limit ?? .max)) { s in
+            ForEach(servers.prefix(limit ?? .max)) { s in
                 NavigationLink(value: SettingsPage.server(s.id)) { ServerCard(server: s) }
             }
             if let limit, store.servers.count > limit {
@@ -157,7 +160,7 @@ private struct ServerCards: View {
             if limit != nil { addCard }
         }
         .buttonStyle(RowButtonStyle())
-        .sheet(isPresented: $adding) { AddServerView(link: nil) }
+        .sheet(isPresented: $adding) { AddServerView(link: nil, scanFirst: true) }
     }
 }
 
@@ -641,7 +644,8 @@ private extension String {
 
 // MARK: Adding one
 
-/// Adds a server by its QR code, or by address and token typed or pasted.
+/// Adds a server by its QR code, or by address and token typed or pasted. `scanFirst`
+/// opens on the scanner, and cancelling it lands on the form.
 struct AddServerView: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
