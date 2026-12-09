@@ -684,6 +684,7 @@ mod tests {
                 Vec::new()
             },
             last: Default::default(),
+            pause_after: None,
         }
     }
 

@@ -2337,7 +2337,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Cloud pauses an idle one by (#1800); clients say when their reader types.
         machine_idle() => ok(crate::idle::report().await);
         note_typing(session_id: String) => ok(crate::idle::note_typing(session_id));
-        note_woken() => ok(crate::idle::note_woken());
+        note_woken(brief: Option<bool>) => ok(crate::idle::note_woken(brief.unwrap_or(false)));
         // Transcription, on whatever this server holds: a phone's or a
         // desktop's upload, and the models Settings manages here (#1731).
         transcribe_upload(path: String, via: Option<String>) => crate::transcription::transcribe_upload(path, via).await;

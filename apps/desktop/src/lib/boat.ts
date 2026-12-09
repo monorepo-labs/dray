@@ -22,9 +22,11 @@ export const resumeBoat = (id: ServerId): Promise<void> => invoke("resume_boat",
 /// nothing running, a cloud machine's idle time would still count from before
 /// it slept and the control plane would pause it at its next heartbeat. A
 /// server from before `note_woken` refuses it, which changes nothing.
-export async function resumeToLook(id: ServerId): Promise<void> {
+/// `brief` asks for five minutes up rather than the plane's usual ten, unless
+/// something happens there meanwhile.
+export async function resumeToLook(id: ServerId, brief = false): Promise<void> {
   await resumeBoat(id);
-  await invoke("note_woken", {}, id).catch(() => {});
+  await invoke("note_woken", { brief }, id).catch(() => {});
 }
 
 /// Asleep as a send reads it: a sandbox stopped or on its way back, or a cloud

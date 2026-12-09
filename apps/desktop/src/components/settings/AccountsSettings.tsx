@@ -952,7 +952,8 @@ export default function AccountsSettings({
 
 /// Wakes a sleeping Cloud machine when it is picked here, then reads it again.
 /// Once per pick: left open, the page never wakes it a second time, so the
-/// machine's own idle pause takes it back, counted from the wake. Settings › Servers,
+/// machine pauses after five minutes idle from the wake (a brief wake),
+/// or the usual ten from anything done there after it. Settings › Servers,
 /// the first page, never wakes it; it keeps its Resume.
 function useCloudWake(server: ServerId, onAwake: () => unknown) {
   useServers();
@@ -967,7 +968,7 @@ function useCloudWake(server: ServerId, onAwake: () => unknown) {
     setStarting(true);
     setError(null);
     try {
-      await resumeToLook(server);
+      await resumeToLook(server, true);
       if (mine === generation.current) void onAwakeRef.current();
     } catch (e) {
       if (mine === generation.current) setError(`Couldn't start ${serverName(server)}: ${e}`);

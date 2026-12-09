@@ -17,7 +17,9 @@
 //!
 //! A client that woke the machine to look at it says so once (`note_woken`),
 //! which moves the last time and nothing else, so the control plane's usual
-//! idle pause takes it back however long the reader keeps looking.
+//! idle pause takes it back however long the reader keeps looking. A brief
+//! wake, Settings › Agents', also asks for [`BRIEF_WAKE`] instead, for as long
+//! as it stays the newest activity.
 //!
 //! Each kind also leaves a wall-clock time it was last seen, and the newest
 //! of those is what idle time counts from. Wall clock, not `Instant`: a
@@ -51,6 +53,8 @@ struct Seen {
     browser: Option<SystemTime>,
     typing: Option<SystemTime>,
     woken: Option<SystemTime>,
+    /// The last wake asked for [`BRIEF_WAKE`].
+    brief: bool,
     /// Each session's latest typing note.
     typing_in: HashMap<String, SystemTime>,
 }
@@ -63,6 +67,7 @@ static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(|| {
         browser: None,
         typing: None,
         woken: None,
+        brief: false,
         typing_in: HashMap::new(),
     })
 });
@@ -104,10 +109,17 @@ pub fn note_typing(session_id: String) {
     seen.typing_in.insert(session_id, now);
 }
 
-/// `note_woken`: a client just woke this machine to look at it, so idle
-/// counts from now rather than from before the pause.
-pub fn note_woken() {
-    touch(Kind::Woken);
+/// How long a brief wake keeps the machine up with nothing else happening
+/// (Yogesh: "Make it 5"), against the control plane's usual ten minutes.
+pub const BRIEF_WAKE: Duration = Duration::from_secs(5 * 60);
+
+/// `note_woken {brief}`: a client just woke this machine to look at it, so
+/// idle counts from now rather than from before the pause. `brief` asks the
+/// control plane to pause it after [`BRIEF_WAKE`] idle.
+pub fn note_woken(brief: bool) {
+    let mut seen = seen();
+    seen.touch_at(Kind::Woken, SystemTime::now());
+    seen.brief = brief;
 }
 
 /// One thing running now.
@@ -161,6 +173,11 @@ pub struct IdleReport {
     pub last_activity_at: String,
     pub busy: Vec<Busy>,
     pub last: LastSeen,
+    /// Seconds of idle the control plane may pause this machine after, where
+    /// shorter than its own: a brief wake that is still the newest activity.
+    /// The plane takes the shorter, so this can never keep a machine up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause_after: Option<u64>,
 }
 
 fn rfc3339(at: SystemTime) -> String {
@@ -192,6 +209,9 @@ fn compose(seen: &mut Seen, mut busy: Vec<Busy>, terminal_at: Option<SystemTime>
     let last = [seen.agent, seen.terminal, seen.browser, seen.typing, seen.woken].into_iter().flatten().max();
     let last = last.map_or(seen.started, |at| at.max(seen.started));
     let idle = busy.is_empty();
+    // Anything after the wake, a sign-in or a turn, is the reader using the
+    // machine, and the usual pause applies from it.
+    let brief = idle && seen.brief && seen.woken == Some(last);
     IdleReport {
         idle,
         idle_seconds: if idle { now.duration_since(last).map_or(0, |d| d.as_secs()) } else { 0 },
@@ -204,6 +224,7 @@ fn compose(seen: &mut Seen, mut busy: Vec<Busy>, terminal_at: Option<SystemTime>
             typing: seen.typing.map(rfc3339),
             woken: seen.woken.map(rfc3339),
         },
+        pause_after: brief.then_some(BRIEF_WAKE.as_secs()),
     }
 }
 
@@ -404,7 +425,7 @@ mod tests {
     }
 
     fn fresh() -> Seen {
-        Seen { started: at(0), agent: None, terminal: None, browser: None, typing: None, woken: None, typing_in: HashMap::new() }
+        Seen { started: at(0), agent: None, terminal: None, browser: None, typing: None, woken: None, brief: false, typing_in: HashMap::new() }
     }
 
     #[test]
@@ -483,6 +504,21 @@ mod tests {
         assert!(report.idle);
         assert_eq!(report.idle_seconds, 60, "idle counts from the wake, not from before the pause");
         assert_eq!(report.last.woken.as_deref(), Some(rfc3339(at(5000)).as_str()));
+    }
+
+    #[test]
+    fn a_brief_wake_asks_for_a_short_pause_until_something_else_happens() {
+        let mut seen = fresh();
+        seen.touch_at(Kind::Woken, at(5000));
+        let report = compose(&mut seen, Vec::new(), None, at(5060));
+        assert_eq!(report.pause_after, None, "an ordinary wake keeps the plane's own pause");
+        seen.brief = true;
+        let report = compose(&mut seen, Vec::new(), None, at(5060));
+        assert_eq!(report.pause_after, Some(BRIEF_WAKE.as_secs()));
+        assert_eq!(compose(&mut seen, vec![Busy::Login], None, at(5070)).pause_after, None, "busy is busy");
+        let report = compose(&mut seen, Vec::new(), None, at(5100));
+        assert_eq!(report.pause_after, None, "a sign-in after the wake takes the usual pause");
+        assert_eq!(report.idle_seconds, 30);
     }
 
     #[test]
