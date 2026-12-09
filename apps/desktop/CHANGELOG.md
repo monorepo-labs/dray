@@ -34,6 +34,26 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.44.0 · 2026-12-09 · notify
+
+### Improved
+
+- **Boat tasks start in about 2 seconds.** With Boat picked in New task,
+  the machine, the clone and the agent start while you type, so a sent
+  task answers in about 2s instead of 15 to 20.
+- A sleeping Cloud bot's chats show from cache, even after a restart, and
+  sending wakes the machine and delivers your message.
+- Sidebar and panel edges are easier to grab, and the resize cursor stays
+  put while you drag.
+
+### Fixed
+
+- Open questions no longer pin to Waiting on you while the question is
+  still on screen, or after you've replied or the bot asked it again.
+- Long dictations keep every word, and a recording is kept with
+  Transcribe again until its text is sent or discarded.
+- Update checks no longer fail on GitHub's rate limit.
+
 ## 0.43.0 · 2026-12-09 · notify
 
 ### New
