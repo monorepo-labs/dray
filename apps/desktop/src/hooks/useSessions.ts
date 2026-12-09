@@ -8,7 +8,7 @@ import { loginOf, seedLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptPrMark, prMarksChanged } from "@/hooks/usePrMarks";
 import { asleepById, holdThroughResume, resumeBoat } from "@/lib/boat";
 import { CLOUD_BOT, CloudError, cloudIo, isCloud, onCloud, placeTask, setCloudFailure, setPlacing } from "@/lib/cloud";
-import { boatIo, boatTarget, onBoat, useBoatAccount, useBoatPicks, useBoatSizes } from "@/lib/byoBoat";
+import { boatTarget, onBoat, providerLabel, sandboxIo, useBoatPicks, useSandboxAccounts, useSandboxSizes } from "@/lib/byoBoat";
 import { keepCloudTranscript, keptCloudTranscript } from "@/lib/cloudTranscripts";
 import { readDraft, writeDraft } from "@/hooks/useDraft";
 import { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from "react";
@@ -532,9 +532,9 @@ const fast = fastFor(fastState, harness, models, modelId);
 // a cloud project, which start elsewhere. A Boat project warms a machine of
 // its own, with the agent on it, and never one here. Typing or dictating is
 // what warms.
-useBoatAccount();
+useSandboxAccounts();
 useBoatPicks();
-useBoatSizes();
+useSandboxSizes();
 const warmBoatTarget = !selectedSessionId ? boatTarget(projects, projectPath) : null;
 const prewarmPicks =
   !selectedSessionId &&
@@ -1034,7 +1034,7 @@ const handleSendMsg = async (
       const target = boat ? boatTarget(projects, cwd) : null;
       const warm = target ? takeWarmBoat(target, setPlacing) : null;
       const where = await (boat
-        ? placeTask(remote, boatIo, setPlacing, "Boat machine", warm)
+        ? placeTask(remote, sandboxIo(target?.provider ?? "boat"), setPlacing, `${providerLabel(target?.provider ?? "boat")} machine`, warm)
         : placeTask(remote, cloudIo, setPlacing));
       setProjects((prev) => mergeFrom(prev, where.server, where.cloned, pathOfProject));
       placed = cwd = where.path;

@@ -10,6 +10,7 @@
 
 use crate::machines::{admit_with, credential_name, default_name, normalize, BoatLink, Saved, Socket, Welcome, ADMIT, REFUSED};
 use crate::releases::Releases;
+use crate::byo_boat::sandbox::Provider;
 use crate::{boat, cloud, sink::Sink, ssh, store};
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
@@ -129,6 +130,11 @@ pub struct ServerInfo {
     /// What machine it is, for Settings' icon: the live welcome's word, else
     /// the last one saved, else `Server`.
     pub kind: ServerKind,
+    /// The provider a task's sandbox is on, where it is one the reader
+    /// brought their own account for: named by it wherever a machine is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider: Option<Provider>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -227,6 +233,8 @@ struct Via {
     /// A Boat task machine the parent made with its key (#1957): drawn as a
     /// task's machine, and woken and dropped by asking the parent.
     byo: bool,
+    /// Which provider that task machine is on, as the parent says.
+    provider: Option<Provider>,
 }
 
 /// The same every run for the pair, so a relayed machine's kept rows and
@@ -292,7 +300,7 @@ impl Conn {
     }
 
     /// A connection to machine `machine` of `parent`, through `parent`.
-    fn relayed(parent: &str, machine: &str, name: &str, byo: bool) -> Self {
+    fn relayed(parent: &str, machine: &str, name: &str, byo: Option<Provider>) -> Self {
         let saved = Saved {
             id: relayed_id(parent, machine),
             name: name.into(),
@@ -310,7 +318,7 @@ impl Conn {
         };
         let mut conn = Conn::new(Saved { off: true, ..saved });
         conn.saved.off = false;
-        conn.via = Some(Via { parent: parent.into(), machine: machine.into(), byo });
+        conn.via = Some(Via { parent: parent.into(), machine: machine.into(), byo: byo.is_some(), provider: byo });
         conn.restart();
         conn
     }
@@ -388,6 +396,12 @@ fn info(conn: &Conn) -> ServerInfo {
             true => ServerKind::Boat,
             false => kind_of(&conn.saved, conn.met.as_ref()),
         },
+        provider: conn
+            .saved
+            .byo
+            .as_deref()
+            .map(|mark| Provider::of_byo(mark).0)
+            .or_else(|| conn.via.as_ref().filter(|v| v.byo).map(|v| v.provider.unwrap_or(Provider::Boat))),
     }
 }
 
@@ -612,12 +626,18 @@ fn prune(list: &mut Vec<Conn>) -> Vec<String> {
 /// Brings `parent`'s relayed machines in line with what it lists (#1660), as
 /// `share_machines` answers and `machines_shared` carries: `{on, machines:
 /// [{id, name}]}`. A machine the list no longer names goes, kept rows and all.
+/// The provider a shared task machine is on: none where the list marks no
+/// `byo`, Boat where a server from before the others names no provider.
+fn relayed_provider(machine: &Value) -> Option<Provider> {
+    machine["byo"].as_bool().unwrap_or(false).then(|| machine["provider"].as_str().and_then(Provider::parse).unwrap_or(Provider::Boat))
+}
+
 fn follow(parent: &str, sharing: &Value) {
-    let listed: Vec<(&str, &str, bool)> = sharing["machines"]
+    let listed: Vec<(&str, &str, Option<Provider>)> = sharing["machines"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|m| Some((m["id"].as_str()?, m["name"].as_str().unwrap_or_default(), m["byo"].as_bool().unwrap_or(false))))
+        .filter_map(|m| Some((m["id"].as_str()?, m["name"].as_str().unwrap_or_default(), relayed_provider(m))))
         .collect();
     let mut dropped = Vec::new();
     {
@@ -638,7 +658,8 @@ fn follow(parent: &str, sharing: &Value) {
                 Some(conn) => {
                     conn.saved.name = name.to_string();
                     if let Some(via) = conn.via.as_mut() {
-                        via.byo = byo;
+                        via.byo = byo.is_some();
+                        via.provider = byo;
                     }
                 }
                 None => list.push(Conn::relayed(parent, machine, name, byo)),
@@ -696,7 +717,7 @@ pub async fn start(sink: Sink) {
             if list.iter().any(|c| c.saved.id == relayed_id(&met.parent, &met.machine)) {
                 continue;
             }
-            let mut conn = Conn::relayed(&met.parent, &met.machine, &met.name, met.byo);
+            let mut conn = Conn::relayed(&met.parent, &met.machine, &met.name, met.byo.then(|| met.provider.unwrap_or(Provider::Boat)));
             conn.met = Some(met.welcome);
             list.push(conn);
         }
@@ -2319,6 +2340,8 @@ struct MetRelayed {
     welcome: Welcome,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     byo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<Provider>,
 }
 
 static MET_RELAYED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -2353,7 +2376,7 @@ async fn remember_relayed(id: &str, welcome: &Welcome) {
     let Some((via, name)) = conns().iter().find(|c| c.saved.id == id).and_then(|c| Some((c.via.clone()?, c.saved.name.clone()))) else {
         return;
     };
-    let met = MetRelayed { parent: via.parent, machine: via.machine, name, welcome: welcome.clone(), byo: via.byo };
+    let met = MetRelayed { parent: via.parent, machine: via.machine, name, welcome: welcome.clone(), byo: via.byo, provider: via.provider };
     edit_met_relayed(|list| {
         list.retain(|m| relayed_id(&m.parent, &m.machine) != id);
         list.push(met);
@@ -2716,6 +2739,7 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
     }
     let counted = (server != LOCAL && matches!(cmd.as_str(), "send_msg" | "start_bot" | "boat_connect" | "boat_disconnect"))
         .then(|| (cmd.clone(), args["cwd"].as_str().map(str::to_string)));
+    let provider = args["provider"].as_str().and_then(Provider::parse).unwrap_or(Provider::Boat);
     let call = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
     let (reply, answer) = oneshot::channel();
     let ticket = {
@@ -2745,7 +2769,7 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
         .unwrap_or_else(|_| Err(json!("the connection closed before the server answered")));
     drop(ticket);
     if let Some((cmd, cwd)) = counted {
-        crate::spawn(count_remote(server, cmd, cwd, answer.clone(), created));
+        crate::spawn(count_remote(server, cmd, cwd, provider, answer.clone(), created));
     }
     answer
 }
@@ -2756,7 +2780,7 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
 ///
 /// A created session answers with its snapshot, `null` otherwise. One the
 /// server wrote in a shape this build cannot read goes uncounted.
-async fn count_remote(server: String, cmd: String, cwd: Option<String>, answer: Result<Value, Value>, created: Option<String>) {
+async fn count_remote(server: String, cmd: String, cwd: Option<String>, provider: Provider, answer: Result<Value, Value>, created: Option<String>) {
     let machine = || {
         conns()
             .iter()
@@ -2769,7 +2793,7 @@ async fn count_remote(server: String, cmd: String, cwd: Option<String>, answer: 
         crate::analytics::remote_session_started(item, crate::analytics::Remote { os: os.as_deref(), sandbox }, bot, false);
     };
     if cmd == "boat_connect" || cmd == "boat_disconnect" {
-        crate::byo_boat::count_connection(&cmd, answer.as_ref().map(drop).map_err(|e| e.as_str().unwrap_or_default()));
+        crate::byo_boat::count_connection(&cmd, provider, answer.as_ref().map(drop).map_err(|e| e.as_str().unwrap_or_default()));
         return;
     }
     if cmd == "start_bot" {
@@ -3434,7 +3458,7 @@ mod tests {
     /// name; and once its server is added directly, the copy goes at once.
     #[tokio::test]
     async fn a_relayed_machine_takes_no_name_and_gives_way_to_its_direct_twin() {
-        let mut relayed = Conn::relayed("parent", "machine", "vps", false);
+        let mut relayed = Conn::relayed("parent", "machine", "vps", None);
         relayed.met = Some(Welcome { identity: Some(crate::serve::server_id("its-token")), ..Default::default() });
         relayed.status = ServerStatus::Connected;
         let mut list = vec![relayed];

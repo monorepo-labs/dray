@@ -1,0 +1,537 @@
+//! In-memory stand-ins for Boat, Instabox, Agent37 and E2B, shaped as each
+//! one's docs say its API answers, for the contract test every provider
+//! passes. A sandbox is a temporary folder: commands run there with bash as
+//! the sandbox's home, so a file written through one call is read by the
+//! next, and a snapshot or a fork is a copy of the folder.
+
+use hyper::body::{Bytes, Incoming};
+use hyper::{Request, Response, StatusCode};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub const KEY: &str = "sk_test_key";
+
+#[derive(Default)]
+struct World {
+    root: PathBuf,
+    next: u64,
+    /// Sandbox id → its state and how many reads until it runs.
+    boxes: HashMap<String, (String, u32)>,
+    /// Snapshot name → its id and the folder it copied.
+    snapshots: HashMap<String, String>,
+}
+
+#[derive(Clone)]
+pub struct Fake {
+    world: Arc<Mutex<World>>,
+    pub url: String,
+}
+
+impl Fake {
+    pub fn home(&self, id: &str) -> PathBuf {
+        self.world.lock().unwrap().root.join("boxes").join(id)
+    }
+}
+
+/// Starts the fake on a free port, every provider under its own prefix:
+/// `/boat`, `/instabox`, `/agent37`, `/agent37sb` (its command host), `/e2b`
+/// and `/envd` (E2B's in-sandbox daemon).
+pub async fn start() -> Fake {
+    let root = std::env::temp_dir().join(format!("dray-fake-sandboxes-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(root.join("boxes")).unwrap();
+    std::fs::create_dir_all(root.join("snapshots")).unwrap();
+    let world = Arc::new(Mutex::new(World { root, ..Default::default() }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let served = world.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else { return };
+            let world = served.clone();
+            tokio::spawn(async move {
+                let service = hyper::service::service_fn(move |req| {
+                    let world = world.clone();
+                    async move { Ok::<_, std::convert::Infallible>(handle(&world, req).await) }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    Fake { world, url }
+}
+
+fn answer(status: u16, body: Value) -> Response<http_body_util::Full<Bytes>> {
+    Response::builder()
+        .status(StatusCode::from_u16(status).unwrap())
+        .header("Content-Type", "application/json")
+        .body(http_body_util::Full::new(Bytes::from(body.to_string())))
+        .unwrap()
+}
+
+fn raw(body: Vec<u8>) -> Response<http_body_util::Full<Bytes>> {
+    Response::builder().status(200).body(http_body_util::Full::new(Bytes::from(body))).unwrap()
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// Runs `command` through `program` with the sandbox's folder as its home.
+async fn run(home: &Path, program: &str, args: &[String], stdin: &str, env: &Value, detached: bool) -> (i64, String) {
+    use tokio::io::AsyncWriteExt;
+    let mut command = tokio::process::Command::new(program);
+    command.args(args).env_clear().env("HOME", home).env("PATH", std::env::var("PATH").unwrap_or_default()).current_dir(home);
+    if let Some(vars) = env.as_object() {
+        for (k, v) in vars {
+            command.env(k, v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
+        }
+    }
+    command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    let mut child = command.spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(stdin.as_bytes()).await.unwrap();
+    drop(input);
+    if detached {
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        return (0, String::new());
+    }
+    let out = child.wait_with_output().await.unwrap();
+    (i64::from(out.status.code().unwrap_or(-1)), String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Makes a sandbox, from a snapshot's folder where `from` names one.
+fn make(world: &mut World, prefix: &str, from: Option<&str>) -> String {
+    world.next += 1;
+    let id = match prefix {
+        "boat" => format!("bx_{:08}", world.next),
+        "instabox" => format!("m_{:026}", world.next),
+        "agent37" => format!("{:010}", world.next),
+        _ => format!("e2bbox{:06}", world.next),
+    };
+    let home = world.root.join("boxes").join(&id);
+    match from.and_then(|name| world.snapshots.get(name).cloned()) {
+        Some(snapshot) => copy_dir(&world.root.join("snapshots").join(snapshot), &home),
+        None => std::fs::create_dir_all(&home).unwrap(),
+    }
+    // Starting for one read, then running: callers must wait for it.
+    world.boxes.insert(id.clone(), ("starting".into(), 1));
+    id
+}
+
+fn fork(world: &mut World, prefix: &str, source: &str) -> Option<String> {
+    let from = world.root.join("boxes").join(source);
+    if !from.exists() {
+        return None;
+    }
+    let id = make(world, prefix, None);
+    copy_dir(&from, &world.root.join("boxes").join(&id));
+    Some(id)
+}
+
+fn snapshot(world: &mut World, source: &str, name: &str) {
+    let id = format!("sn_{}", world.snapshots.len() + 1);
+    copy_dir(&world.root.join("boxes").join(source), &world.root.join("snapshots").join(&id));
+    world.snapshots.insert(name.into(), id);
+}
+
+/// A sandbox's state on reading it: starting turns running after its reads.
+fn state(world: &mut World, id: &str) -> Option<String> {
+    let entry = world.boxes.get_mut(id)?;
+    if entry.0 == "starting" {
+        if entry.1 == 0 {
+            entry.0 = "running".into();
+        } else {
+            entry.1 -= 1;
+        }
+    }
+    Some(entry.0.clone())
+}
+
+fn set(world: &mut World, id: &str, to: &str) -> bool {
+    match world.boxes.get_mut(id) {
+        Some(entry) => {
+            entry.0 = to.into();
+            true
+        }
+        None => false,
+    }
+}
+
+fn remove(world: &mut World, id: &str) -> bool {
+    let gone = world.boxes.remove(id).is_some();
+    let _ = std::fs::remove_dir_all(world.root.join("boxes").join(id));
+    gone
+}
+
+async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<http_body_util::Full<Bytes>> {
+    use http_body_util::BodyExt;
+    let method = req.method().as_str().to_string();
+    let path = req.uri().path().to_string();
+
+    let header = |name: &str| req.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let (bearer, api_key, a37_key, confirm_boat, confirm_ibx, idempotency) = (
+        header("authorization"),
+        header("x-api-key"),
+        header("x-agent37-key"),
+        header("x-ascii-confirm-delete"),
+        header("x-confirm-delete"),
+        header("idempotency-key"),
+    );
+    let (envd_box, envd_token) = (header("e2b-sandbox-id"), header("x-access-token"));
+    let bytes = req.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let (prefix, rest) = (parts[0], &parts[1..]);
+    let home = |id: &str| world.lock().unwrap().root.join("boxes").join(id);
+
+    match prefix {
+        "boat" => {
+            if bearer != format!("Bearer {KEY}") {
+                return answer(401, json!({ "code": "unauthorized", "message": "Bad key" }));
+            }
+            let sandbox = |w: &mut World, id: &str| {
+                state(w, id).map(|s| {
+                    let s = if s == "stopped" { "archived".to_string() } else if s == "running" { "ready".into() } else { "provisioning".into() };
+                    json!({ "sandbox": { "id": id, "state": s, "subdomain": format!("s{id}") } })
+                })
+            };
+            match (method.as_str(), rest) {
+                ("GET", ["me"]) => answer(200, json!({ "user": { "login": "reader" } })),
+                ("GET", ["limits"]) => answer(
+                    200,
+                    json!({ "machineTypes": [{ "type": "small", "available": true }, { "type": "default", "available": true }],
+                            "features": [{ "key": "savedSnapshots", "available": true }] }),
+                ),
+                ("GET", ["sandboxes"]) => answer(200, json!({ "sandboxes": [] })),
+                ("POST", ["sandboxes"]) => {
+                    let mut w = world.lock().unwrap();
+                    let id = make(&mut w, "boat", body["from"].as_str());
+                    let dir = w.root.join("boxes").join(&id);
+                    for f in body["files"].as_array().into_iter().flatten() {
+                        let path = dir.join(f["path"].as_str().unwrap());
+                        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                        std::fs::write(path, f["content"].as_str().unwrap()).unwrap();
+                    }
+                    answer(201, json!({ "sandbox": { "id": id, "state": "provisioning" } }))
+                }
+                ("GET", ["sandboxes", id]) => match sandbox(&mut world.lock().unwrap(), id) {
+                    Some(s) => answer(200, s),
+                    None => answer(404, json!({ "code": "not_found", "message": "No such sandbox" })),
+                },
+                ("PATCH", ["sandboxes", _]) | ("POST", ["sandboxes", _, "host"]) => answer(200, json!({})),
+                ("POST", ["sandboxes", id, "stop"]) => answer(if set(&mut world.lock().unwrap(), id, "stopped") { 200 } else { 404 }, json!({})),
+                ("POST", ["sandboxes", id, "resume"]) => answer(if set(&mut world.lock().unwrap(), id, "running") { 200 } else { 404 }, json!({})),
+                ("DELETE", ["sandboxes", id]) if confirm_boat != *id => answer(400, json!({ "code": "confirm", "message": "Confirm" })),
+                ("DELETE", ["sandboxes", id]) => match remove(&mut world.lock().unwrap(), id) {
+                    true => answer(200, json!({})),
+                    false => answer(404, json!({ "code": "not_found", "message": "gone" })),
+                },
+                ("POST", ["sandboxes", id, "fork"]) => match fork(&mut world.lock().unwrap(), "boat", id) {
+                    Some(new) => answer(201, json!({ "id": new })),
+                    None => answer(404, json!({ "code": "not_found", "message": "gone" })),
+                },
+                ("POST", ["sandboxes", id, "commands"]) => {
+                    let command = body["command"].as_str().unwrap_or_default().to_string();
+                    let detached = body["detached"].as_bool().unwrap_or(false);
+                    let (exit, stdout) = run(&home(id), "bash", &["-c".into(), command], body["stdin"].as_str().unwrap_or_default(), &body["env"], detached).await;
+                    answer(200, json!({ "exitCode": exit, "stdout": stdout }))
+                }
+                ("POST", ["saved-snapshots"]) => {
+                    snapshot(&mut world.lock().unwrap(), body["sandboxId"].as_str().unwrap(), body["name"].as_str().unwrap());
+                    answer(201, json!({ "snapshot": { "status": "pending" } }))
+                }
+                ("GET", ["saved-snapshots", name]) => match world.lock().unwrap().snapshots.contains_key(*name) {
+                    true => answer(200, json!({ "snapshot": { "name": name, "status": "ready" } })),
+                    false => answer(404, json!({ "code": "not_found", "message": "none" })),
+                },
+                ("DELETE", ["saved-snapshots", name]) => match world.lock().unwrap().snapshots.remove(*name) {
+                    Some(_) => answer(200, json!({})),
+                    None => answer(404, json!({ "code": "not_found", "message": "none" })),
+                },
+                _ => answer(404, json!({ "code": "not_found", "message": format!("no route {method} {path}") })),
+            }
+        }
+        "instabox" => {
+            if api_key != KEY {
+                return answer(401, json!({ "error": { "code": "invalid_key", "message": "bad key" } }));
+            }
+            if method != "GET" && idempotency.is_empty() {
+                return answer(400, json!({ "error": { "code": "missing_idempotency_key", "message": "Idempotency-Key" } }));
+            }
+            let op = |id: &str| json!({ "id": format!("op_{id}"), "machineId": id, "state": "succeeded" });
+            let machine = |w: &mut World, id: &str| {
+                state(w, id).map(|s| {
+                    let s = match s.as_str() {
+                        "stopped" => "suspended",
+                        "starting" => "starting",
+                        _ => "running",
+                    };
+                    json!({ "id": id, "state": s })
+                })
+            };
+            match (method.as_str(), rest) {
+                ("GET", ["v1", "me"]) => answer(
+                    200,
+                    json!({ "login": "reader", "allowedSpecs": [{ "vcpus": 4, "memMiB": 8192 }, { "vcpus": 2, "memMiB": 4096 }] }),
+                ),
+                ("GET", ["v1", "machines"]) => answer(200, json!({ "machines": [], "nextCursor": null })),
+                ("POST", ["v1", "machines"]) => {
+                    let mut w = world.lock().unwrap();
+                    let from = body["snapshotId"].as_str().and_then(|sid| w.snapshots.iter().find(|(_, v)| *v == sid).map(|(k, _)| k.clone()));
+                    let id = make(&mut w, "instabox", from.as_deref());
+                    answer(202, json!({ "id": format!("op_{id}"), "machineId": id, "state": "running" }))
+                }
+                ("GET", ["v1", "operations", op_id]) => answer(200, op(op_id.trim_start_matches("op_"))),
+                ("GET", ["v1", "machines", id]) => match machine(&mut world.lock().unwrap(), id) {
+                    Some(m) => answer(200, m),
+                    None => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
+                },
+                ("PATCH", ["v1", "machines", _]) => answer(200, json!({})),
+                ("POST", ["v1", "machines", id, "ports"]) => answer(201, json!({ "url": format!("https://7317-{id}.instabox.test"), "access": "public" })),
+                ("POST", ["v1", "machines", id, "suspend"]) => {
+                    set(&mut world.lock().unwrap(), id, "stopped");
+                    answer(202, op(id))
+                }
+                ("POST", ["v1", "machines", id, "start"]) => {
+                    set(&mut world.lock().unwrap(), id, "running");
+                    answer(202, op(id))
+                }
+                ("DELETE", ["v1", "machines", id]) if confirm_ibx != *id => answer(400, json!({ "error": { "code": "confirm", "message": "confirm" } })),
+                ("DELETE", ["v1", "machines", id]) => match remove(&mut world.lock().unwrap(), id) {
+                    true => answer(202, op(id)),
+                    false => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
+                },
+                ("POST", ["v1", "machines", id, "fork"]) => match fork(&mut world.lock().unwrap(), "instabox", id) {
+                    Some(new) => answer(202, json!({ "id": format!("op_{new}"), "machineId": new, "state": "queued" })),
+                    None => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
+                },
+                ("POST", ["v1", "machines", id, "exec"]) => {
+                    if body["noHistory"] != json!(true) {
+                        return answer(400, json!({ "error": { "code": "bad_request", "message": "history" } }));
+                    }
+                    let argv: Vec<String> = body["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+                    let (exit, stdout) = run(&home(id), &argv[0], &argv[1..], body["stdin"].as_str().unwrap_or_default(), &body["envs"], false).await;
+                    answer(200, json!({ "exitCode": exit, "stdout": stdout }))
+                }
+                ("PUT", ["v1", "machines", _, "activity-leases", _]) => answer(200, json!({})),
+                ("POST", ["v1", "machines", id, "snapshots"]) => {
+                    snapshot(&mut world.lock().unwrap(), id, body["name"].as_str().unwrap());
+                    answer(201, json!({ "status": "pending" }))
+                }
+                ("GET", ["v1", "snapshots"]) => {
+                    let all: Vec<Value> = world.lock().unwrap().snapshots.iter().map(|(name, id)| json!({ "id": id, "name": name, "status": "ready" })).collect();
+                    answer(200, json!({ "snapshots": all }))
+                }
+                ("DELETE", ["v1", "snapshots", sid]) if confirm_ibx != *sid => answer(400, json!({ "error": { "code": "confirm", "message": "confirm" } })),
+                ("DELETE", ["v1", "snapshots", sid]) => {
+                    world.lock().unwrap().snapshots.retain(|_, v| v != sid);
+                    answer(204, json!({}))
+                }
+                _ => answer(404, json!({ "error": { "code": "not_found", "message": format!("no route {method} {path}") } })),
+            }
+        }
+        "agent37" => {
+            if bearer != format!("Bearer {KEY}") {
+                return answer(401, json!({ "error": { "code": "invalid_api_key", "message": "bad key" } }));
+            }
+            let instance = |w: &mut World, id: &str| {
+                state(w, id).map(|s| {
+                    let s = match s.as_str() {
+                        "stopped" => "sleeping",
+                        "starting" => "provisioning",
+                        _ => "running",
+                    };
+                    json!({ "id": id, "status": s, "public_ports": [{ "port": 7317, "url": format!("https://slug{id}.agent37.test") }] })
+                })
+            };
+            match (method.as_str(), rest) {
+                ("GET", ["billing"]) => answer(200, json!({ "balance_usd": 5, "tier": "free" })),
+                ("GET", ["instances"]) => answer(200, json!({ "data": [] })),
+                ("POST", ["instances"]) => {
+                    if body["public_ports"][0]["port"] != json!(7317) || body["resources"]["cpu"].is_null() {
+                        return answer(400, json!({ "error": { "code": "invalid_request", "message": "ports and resources" } }));
+                    }
+                    let mut w = world.lock().unwrap();
+                    let from = body["template"].as_str().filter(|t| w.snapshots.contains_key(*t)).map(str::to_string);
+                    if from.is_some() && !body["type"].is_null() {
+                        return answer(400, json!({ "error": { "code": "invalid_request", "message": "type is the template's" } }));
+                    }
+                    let id = make(&mut w, "agent37", from.as_deref());
+                    answer(202, json!({ "id": id, "status": "provisioning" }))
+                }
+                ("GET", ["instances", id]) => match instance(&mut world.lock().unwrap(), id) {
+                    Some(i) => answer(200, i),
+                    None => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
+                },
+                ("POST", ["instances", id, "sleep"]) => {
+                    set(&mut world.lock().unwrap(), id, "stopped");
+                    answer(200, json!({ "id": id, "status": "sleeping" }))
+                }
+                ("POST", ["instances", id, "start"]) => {
+                    set(&mut world.lock().unwrap(), id, "running");
+                    answer(200, json!({ "id": id, "status": "running" }))
+                }
+                ("DELETE", ["instances", id]) => match remove(&mut world.lock().unwrap(), id) {
+                    true => answer(200, json!({ "id": id, "deleted": true })),
+                    false => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
+                },
+                ("POST", ["instances", id, "fork"]) => match fork(&mut world.lock().unwrap(), "agent37", id) {
+                    Some(new) => answer(201, json!({ "id": new, "status": "running" })),
+                    None => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
+                },
+                ("POST", ["instances", id, "snapshot"]) => {
+                    let name = body["name"].as_str().unwrap();
+                    if !name.chars().next().is_some_and(|c| c.is_ascii_lowercase()) || name.len() > 63 {
+                        return answer(400, json!({ "error": { "code": "invalid_request", "message": "name" } }));
+                    }
+                    snapshot(&mut world.lock().unwrap(), id, name);
+                    answer(201, json!({ "name": name, "status": "saving" }))
+                }
+                ("GET", ["templates", name]) => match world.lock().unwrap().snapshots.contains_key(*name) {
+                    true => answer(200, json!({ "name": name, "status": "ready" })),
+                    false => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
+                },
+                ("DELETE", ["templates", name]) => match world.lock().unwrap().snapshots.remove(*name) {
+                    Some(_) => answer(200, json!({ "name": name, "deleted": true })),
+                    None => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
+                },
+                _ => answer(404, json!({ "error": { "code": "not_found", "message": format!("no route {method} {path}") } })),
+            }
+        }
+        "agent37sb" => {
+            if a37_key != KEY {
+                return answer(401, json!({ "error": "invalid_api_key" }));
+            }
+            match (method.as_str(), rest) {
+                ("POST", ["instances", id, "exec"]) => {
+                    if !home(id).exists() {
+                        return answer(404, json!({ "error": "not_found" }));
+                    }
+                    let command = body["command"].as_str().unwrap_or_default().to_string();
+                    let background = body["background"].as_bool().unwrap_or(false);
+                    let (exit, stdout) = run(&home(id), "sh", &["-c".into(), command], "", &Value::Null, background).await;
+                    match background {
+                        true => answer(200, json!({ "pid": 4821 })),
+                        false => answer(200, json!({ "exit_code": exit, "stdout": stdout, "stderr": "", "truncated": false })),
+                    }
+                }
+                _ => answer(404, json!({ "error": "not_found" })),
+            }
+        }
+        "e2b" => {
+            if api_key != KEY {
+                return answer(401, json!({ "code": 401, "message": "authorization header is missing" }));
+            }
+            let detail = |w: &mut World, id: &str| {
+                state(w, id).map(|s| {
+                    let s = if s == "stopped" { "paused" } else { "running" };
+                    json!({ "sandboxID": id, "state": s, "domain": "e2b.test", "envdAccessToken": format!("tok-{id}") })
+                })
+            };
+            match (method.as_str(), rest) {
+                ("GET", ["v2", "sandboxes"]) => answer(200, json!([])),
+                ("POST", ["v2", "sandboxes"]) => {
+                    if body["network"]["allowPublicTraffic"] != json!(true) || body["autoPause"] != json!(true) {
+                        return answer(400, json!({ "code": 400, "message": "public and paused" }));
+                    }
+                    let mut w = world.lock().unwrap();
+                    let from = body["templateID"].as_str().filter(|t| w.snapshots.contains_key(*t)).map(str::to_string);
+                    let id = make(&mut w, "e2b", from.as_deref());
+                    w.boxes.insert(id.clone(), ("running".into(), 0));
+                    answer(201, json!({ "sandboxID": id, "templateID": "base", "envdAccessToken": format!("tok-{id}"), "domain": "e2b.test" }))
+                }
+                ("GET", ["sandboxes", id]) => match detail(&mut world.lock().unwrap(), id) {
+                    Some(d) => answer(200, d),
+                    None => answer(404, json!({ "code": 404, "message": "sandbox not found" })),
+                },
+                ("POST", ["sandboxes", id, "pause"]) => {
+                    let mut w = world.lock().unwrap();
+                    match state(&mut w, id).as_deref() {
+                        Some("stopped") => answer(409, json!({ "code": 409, "message": "already paused" })),
+                        Some(_) => {
+                            set(&mut w, id, "stopped");
+                            answer(204, json!({}))
+                        }
+                        None => answer(404, json!({ "code": 404, "message": "sandbox not found" })),
+                    }
+                }
+                ("POST", ["v2", "sandboxes", id, "connect"]) => {
+                    let mut w = world.lock().unwrap();
+                    match set(&mut w, id, "running") {
+                        true => answer(201, json!({ "sandboxID": id, "envdAccessToken": format!("tok-{id}") })),
+                        false => answer(404, json!({ "code": 404, "message": "sandbox not found" })),
+                    }
+                }
+                ("POST", ["sandboxes", _, "timeout"]) => answer(204, json!({})),
+                ("DELETE", ["sandboxes", id]) => match remove(&mut world.lock().unwrap(), id) {
+                    true => answer(204, json!({})),
+                    false => answer(404, json!({ "code": 404, "message": "sandbox not found" })),
+                },
+                ("POST", ["sandboxes", id, "fork"]) => {
+                    let mut w = world.lock().unwrap();
+                    if state(&mut w, id).as_deref() == Some("stopped") {
+                        return answer(409, json!({ "code": 409, "message": "paused" }));
+                    }
+                    match fork(&mut w, "e2b", id) {
+                        Some(new) => {
+                            w.boxes.insert(new.clone(), ("running".into(), 0));
+                            answer(201, json!([{ "sandbox": { "sandboxID": new, "envdAccessToken": format!("tok-{new}") } }]))
+                        }
+                        None => answer(404, json!({ "code": 404, "message": "sandbox not found" })),
+                    }
+                }
+                ("POST", ["sandboxes", id, "snapshots"]) => {
+                    let name = body["name"].as_str().unwrap().to_string();
+                    snapshot(&mut world.lock().unwrap(), id, &name);
+                    answer(201, json!({ "snapshotID": format!("team/{name}:default"), "names": [format!("team/{name}")] }))
+                }
+                ("GET", ["snapshots"]) => {
+                    let all: Vec<Value> =
+                        world.lock().unwrap().snapshots.keys().map(|name| json!({ "snapshotID": format!("team/{name}:default") })).collect();
+                    answer(200, Value::Array(all))
+                }
+                ("DELETE", ["templates", name]) => match world.lock().unwrap().snapshots.remove(*name) {
+                    Some(_) => answer(204, json!({})),
+                    None => answer(404, json!({ "code": 404, "message": "template not found" })),
+                },
+                _ => answer(404, json!({ "code": 404, "message": format!("no route {method} {path}") })),
+            }
+        }
+        "envd" if path.ends_with("/process.Process/Start") => {
+            if envd_token != format!("tok-{envd_box}") {
+                return answer(401, json!({ "code": 401, "message": "unauthorized access" }));
+            }
+            let message: Value = bytes.get(5..).and_then(|b| serde_json::from_slice(b).ok()).unwrap_or(Value::Null);
+            let process = &message["process"];
+            let args: Vec<String> = process["args"].as_array().into_iter().flatten().map(|a| a.as_str().unwrap().to_string()).collect();
+            let (exit, stdout) = run(&home(&envd_box), process["cmd"].as_str().unwrap(), &args, "", &process["envs"], false).await;
+            use base64::Engine;
+            let frame = |flags: u8, v: Value| {
+                let mut f = super::e2b::frame(&v);
+                f[0] = flags;
+                f
+            };
+            let mut out = frame(0, json!({ "event": { "start": { "pid": 1 } } }));
+            out.extend(frame(0, json!({ "event": { "data": { "stdout": base64::engine::general_purpose::STANDARD.encode(stdout) } } })));
+            let end = if exit == 0 { json!({ "exited": true }) } else { json!({ "exitCode": exit, "exited": true }) };
+            out.extend(frame(0, json!({ "event": { "end": end } })));
+            out.extend(frame(2, json!({})));
+            raw(out)
+        }
+        _ => answer(404, json!({ "code": "not_found", "message": format!("no route {method} {path}") })),
+    }
+}

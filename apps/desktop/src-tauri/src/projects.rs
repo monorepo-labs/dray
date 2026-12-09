@@ -233,7 +233,7 @@ pub async fn set_project_space(path: &str, space: Option<String>) -> Result<Vec<
 pub async fn set_project_runs_on(path: &str, runs_on: Option<String>) -> Result<Vec<Project>, Fail> {
     let runs_on = runs_on.map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m != RUNS_HERE);
     #[cfg(any(feature = "serve", feature = "desktop"))]
-    if let Some(machine) = runs_on.as_deref().filter(|m| *m != RUNS_ON_BOAT) {
+    if let Some(machine) = runs_on.as_deref().filter(|m| crate::byo_boat::sandbox::Provider::parse(m).is_none()) {
         if !crate::machines::load().await.iter().any(|s| s.id == machine) {
             return Err(anyhow!("this server lists no machine {machine}").into());
         }
@@ -256,7 +256,8 @@ pub async fn runs_on_for(path: &str) -> Option<String> {
     read_projects().await.ok()?.into_iter().find(|p| p.path == path)?.runs_on
 }
 
-/// [`Project::runs_on`]'s word for a fresh sandbox on the reader's own Boat account.
+/// [`Project::runs_on`]'s word for a fresh sandbox on the reader's own Boat account;
+/// `instabox`, `agent37` and `e2b` name theirs the same way.
 pub const RUNS_ON_BOAT: &str = "boat";
 /// `--machine`'s word for this machine, past any project default.
 pub const RUNS_HERE: &str = "here";

@@ -19,6 +19,9 @@ export const SINCE = {
   boatUpkeep: "0.27.0",
   /// A warm agent on a Boat task machine, for a task taking its checkout in place.
   boatWarm: "0.28.0",
+  /// Instabox, Agent37 and E2B beside Boat: every `boat_*` call takes a
+  /// `provider`, which an older server ignores and acts on Boat instead.
+  sandboxes: "0.29.0",
 } as const;
 
 /// Whether `server` says it runs a release older than `since`. One that has

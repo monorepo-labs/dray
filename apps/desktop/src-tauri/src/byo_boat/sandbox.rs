@@ -1,0 +1,566 @@
+//! The sandbox providers a reader brings their own account for, behind one
+//! seam: Boat, Instabox, Agent37 and E2B. [`super`] runs the same flow on
+//! each — a sign-ins sandbox, bases, a fresh sandbox per task, idle stops —
+//! through [`Conn`], and nothing outside this file and the provider modules
+//! knows whose API it is talking to. A new provider is a module answering
+//! [`Conn`]'s calls and a variant here.
+
+use crate::analytics::ConnectFailure;
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::time::Duration;
+use ts_rs::TS;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    Boat,
+    Instabox,
+    Agent37,
+    E2b,
+}
+
+/// dray-serve's port on Dray's machine image, published on a public URL.
+pub const PORT: u16 = 7317;
+/// How long a provider keeps a machine up unasked, where it takes one:
+/// [`super::watch`] moves it on while the machine is busy.
+pub const AWAKE_TTL: u64 = 1800;
+pub const QUICK: Duration = Duration::from_secs(30);
+
+/// A size as a provider starts one: its id there, vCPUs and GB of memory.
+pub type Size = (&'static str, u32, u32);
+
+impl Provider {
+    pub const ALL: [Provider; 4] = [Provider::Boat, Provider::Instabox, Provider::Agent37, Provider::E2b];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Provider::Boat => "boat",
+            Provider::Instabox => "instabox",
+            Provider::Agent37 => "agent37",
+            Provider::E2b => "e2b",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Provider::Boat => "Boat",
+            Provider::Instabox => "Instabox",
+            Provider::Agent37 => "Agent37",
+            Provider::E2b => "E2B",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Provider> {
+        Provider::ALL.into_iter().find(|p| p.id() == id)
+    }
+
+    /// A command's `provider` argument: none is Boat, as every app before
+    /// the others sends.
+    pub fn from_arg(arg: Option<String>) -> Result<Provider, String> {
+        match arg.as_deref() {
+            None | Some("") => Ok(Provider::Boat),
+            Some(id) => Provider::parse(id).ok_or_else(|| format!("{id} isn't a sandbox provider")),
+        }
+    }
+
+    /// Where the reader's key is kept, beside every other credential here.
+    pub fn key_name(self) -> String {
+        format!("{}:api_key", self.id())
+    }
+
+    /// One of this provider's files in the server's config dir: Boat's keep
+    /// the names they had before the others came.
+    pub fn file(self, what: &str) -> String {
+        format!("{}-{what}.json", self.id())
+    }
+
+    /// A task machine's `byo` mark on its saved row: Boat's sandbox id bare,
+    /// as rows from before the others carry it, else `<provider>:<id>`.
+    pub fn byo_mark(self, sandbox: &str) -> String {
+        match self {
+            Provider::Boat => sandbox.to_string(),
+            _ => format!("{}:{sandbox}", self.id()),
+        }
+    }
+
+    /// The provider and sandbox id a `byo` mark names.
+    pub fn of_byo(mark: &str) -> (Provider, &str) {
+        match mark.split_once(':') {
+            Some((p, id)) => Provider::parse(p).map_or((Provider::Boat, mark), |p| (p, id)),
+            None => (Provider::Boat, mark),
+        }
+    }
+
+    /// Sizes it starts, smallest first.
+    pub fn sizes(self) -> &'static [Size] {
+        match self {
+            Provider::Boat => super::boat_api::SIZES,
+            Provider::Instabox => super::instabox::SIZES,
+            Provider::Agent37 => super::agent37::SIZES,
+            Provider::E2b => super::e2b::SIZES,
+        }
+    }
+
+    /// The size Dray asks for where the reader picked none.
+    pub fn default_size(self) -> &'static str {
+        match self {
+            Provider::Boat => "default",
+            _ => "4cpu-8gb",
+        }
+    }
+
+    /// Sizes every plan starts, for when the provider's limits can't be read.
+    pub fn basic_sizes(self) -> &'static [&'static str] {
+        match self {
+            Provider::Boat => &["small", "default"],
+            Provider::Instabox => &["4cpu-8gb"],
+            Provider::Agent37 | Provider::E2b => &["2cpu-4gb", "4cpu-8gb"],
+        }
+    }
+
+    pub fn rank(self, size: &str) -> Option<usize> {
+        self.sizes().iter().position(|(id, ..)| *id == size)
+    }
+
+    pub fn size_spec(self, size: &str) -> Option<Size> {
+        self.sizes().iter().find(|(id, ..)| *id == size).copied()
+    }
+
+    /// Boat may drop a stopped sandbox's disk after 14 days, so a kept base
+    /// and the sign-ins sandbox are woken inside that. The others keep one.
+    pub fn drops_stopped_disks(self) -> bool {
+        self == Provider::Boat
+    }
+
+    /// Whether a create takes the server's files with it. Where it doesn't,
+    /// they are written once the sandbox runs and its server restarted.
+    pub fn files_at_create(self) -> bool {
+        self == Provider::Boat
+    }
+
+    /// The snapshot name a repo's base is saved under in the reader's account.
+    pub fn snapshot_name(self, repo: &str) -> String {
+        let flat: String =
+            repo.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let name = format!("dray-base-{flat}");
+        match self {
+            // Names before the others came stay as they were: a rebuild
+            // deletes the last one by this name.
+            Provider::Boat => name,
+            // Agent37's template names are `^[a-z][a-z0-9-]{1,62}$`, the
+            // tightest of the rest.
+            _ => name.chars().take(63).collect::<String>().trim_end_matches('-').to_string(),
+        }
+    }
+
+    /// A sandbox id as this provider spells them. Checked since one lands in
+    /// a URL path.
+    pub fn valid_id(self, id: &str) -> bool {
+        let lower = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+        match self {
+            Provider::Boat => id.len() == 11 && id.starts_with("bx_") && lower(&id[3..]),
+            Provider::Instabox => id.len() == 28 && id.starts_with("m_") && lower(&id[2..]),
+            Provider::Agent37 => id.len() == 10 && lower(id),
+            Provider::E2b => (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+        }
+    }
+}
+
+/// A provider saying no: its code, for a caller that acts on one, and its own words.
+#[derive(Debug)]
+pub struct Refusal {
+    pub who: &'static str,
+    pub code: String,
+    pub said: String,
+    /// The request never got an answer: offline, or no answer in time.
+    pub unreached: bool,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.who, self.said)
+    }
+}
+
+impl From<Refusal> for String {
+    fn from(r: Refusal) -> String {
+        r.to_string()
+    }
+}
+
+impl Refusal {
+    pub fn new(who: &'static str, said: &str) -> Refusal {
+        Refusal { who, code: String::new(), said: said.into(), unreached: false }
+    }
+
+    pub fn not_found(&self) -> bool {
+        self.code == "not_found"
+    }
+}
+
+/// One JSON call to a provider's API. `headers` carry its auth; the key is in
+/// a header alone and never in an error. Every provider puts an error's code
+/// at the top, under `error`, or as `error` itself, and its words beside it.
+pub async fn http(
+    who: &'static str,
+    method: Method,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&Value>,
+    wait: Duration,
+) -> Result<Value, Refusal> {
+    let mut request = crate::http().request(method, url).timeout(wait);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    if let Some(body) = body {
+        request = request.json(body);
+    }
+    let answer = request.send().await.map_err(|e| {
+        let said = if e.is_timeout() { "didn't answer in time." } else { "couldn't be reached." };
+        Refusal { unreached: true, ..Refusal::new(who, said) }
+    })?;
+    let status = answer.status();
+    let text = answer.text().await.unwrap_or_default();
+    let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if status.is_success() {
+        return Ok(body);
+    }
+    Err(refusal_of(who, status.as_u16(), &body))
+}
+
+/// A refusal out of an error body, whichever provider's shape it has.
+pub fn refusal_of(who: &'static str, status: u16, body: &Value) -> Refusal {
+    // E2B's `code` is the HTTP status as a number, its own word `error_code`.
+    let code = body
+        .get("error_code")
+        .or_else(|| body.get("code").filter(|c| c.is_string()))
+        .or_else(|| body.pointer("/error/code"))
+        .or_else(|| body.get("error").filter(|e| e.is_string()))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| match status {
+            404 => "not_found".into(),
+            409 => "conflict".into(),
+            _ => String::new(),
+        });
+    let said = body
+        .get("message")
+        .or_else(|| body.pointer("/error/message"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("answered {status}"));
+    Refusal { who, code, said, unreached: false }
+}
+
+/// Where a sandbox stands, in the words every provider's states map onto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Running,
+    /// Being made, started or woken.
+    Starting,
+    /// Stopped, paused or asleep: its disk kept, a resume brings it back.
+    Stopped,
+    Failed,
+    Gone,
+}
+
+#[derive(Debug, Clone)]
+pub struct Sandbox {
+    pub id: String,
+    pub state: State,
+}
+
+impl Sandbox {
+    pub fn running(&self) -> bool {
+        self.state == State::Running
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.state == State::Stopped
+    }
+
+    pub fn failed(&self) -> bool {
+        matches!(self.state, State::Failed | State::Gone)
+    }
+}
+
+/// What a new sandbox starts from.
+#[derive(Debug, Clone, Copy)]
+pub enum Source<'a> {
+    /// The provider's stock image or template, or Boat's shared image code.
+    Image(&'a str),
+    /// A snapshot saved in the reader's account, by the name Dray gave it.
+    Snapshot(&'a str),
+}
+
+/// A command's end. `stdout` is what a script printed on purpose, never a log.
+pub struct Ran {
+    pub exit: i64,
+    pub stdout: String,
+}
+
+/// Where a saved snapshot stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Snap {
+    Ready,
+    Saving,
+    Failed(String),
+    Missing,
+}
+
+/// The reader's key on one provider: every call Dray makes there.
+#[derive(Debug, Clone)]
+pub struct Conn {
+    pub provider: Provider,
+    pub key: String,
+}
+
+macro_rules! each {
+    ($self:ident, $m:ident ( $($arg:expr),* )) => {
+        match $self.provider {
+            Provider::Boat => super::boat_api::$m(&$self.key, $($arg),*).await,
+            Provider::Instabox => super::instabox::$m(&$self.key, $($arg),*).await,
+            Provider::Agent37 => super::agent37::$m(&$self.key, $($arg),*).await,
+            Provider::E2b => super::e2b::$m(&$self.key, $($arg),*).await,
+        }
+    };
+}
+
+impl Conn {
+    pub fn label(&self) -> &'static str {
+        self.provider.label()
+    }
+
+    /// Whose key it is, where the provider says, after checking it may list
+    /// sandboxes, which every machine call needs.
+    pub async fn verify(&self) -> Result<Option<String>, (ConnectFailure, String)> {
+        each!(self, verify())
+    }
+
+    /// The sizes the reader's plan starts now, smallest first.
+    pub async fn allowed_sizes(&self) -> Vec<&'static str> {
+        each!(self, allowed_sizes())
+    }
+
+    /// A new sandbox, its serve port published. Answers its id once the
+    /// provider has taken it; [`Conn::up`] waits for it to run. `files` ride
+    /// the create where [`Provider::files_at_create`].
+    pub async fn create(&self, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<String, Refusal> {
+        each!(self, create(from, name, size, files))
+    }
+
+    pub async fn get(&self, id: &str) -> Result<Sandbox, Refusal> {
+        each!(self, get(id))
+    }
+
+    /// Publishes dray-serve's port on a running sandbox, again where the
+    /// provider needs it after a start, and answers the URL it is reached at.
+    pub async fn host(&self, id: &str) -> Result<String, Refusal> {
+        each!(self, host(id))
+    }
+
+    /// Stops a sandbox, keeping its disk. Where the provider can keep its
+    /// memory for the same price (a pause, a sleep), it does.
+    pub async fn stop(&self, id: &str) -> Result<(), Refusal> {
+        each!(self, stop(id))
+    }
+
+    pub async fn resume(&self, id: &str) -> Result<(), Refusal> {
+        each!(self, resume(id))
+    }
+
+    /// Deletes a sandbox. Already gone is what a delete asks for.
+    pub async fn delete(&self, id: &str) -> Result<(), Refusal> {
+        match each!(self, delete(id)) {
+            Err(e) if e.not_found() => Ok(()),
+            done => done,
+        }
+    }
+
+    /// Runs `script` with bash as the sandbox's user in a login shell, `env`
+    /// in its environment, and waits up to `wait` seconds.
+    pub async fn exec(&self, id: &str, script: &str, env: &Value, wait: u64) -> Result<Ran, Refusal> {
+        each!(self, exec(id, script, env, wait))
+    }
+
+    /// Starts `command` on the sandbox and returns at once.
+    pub async fn exec_detached(&self, id: &str, command: &str, env: &Value) -> Result<(), Refusal> {
+        each!(self, exec_detached(id, command, env))
+    }
+
+    /// A new sandbox forked from `source` at `size`, its disk and logins with it.
+    pub async fn fork(&self, source: &str, size: &str) -> Result<String, Refusal> {
+        each!(self, fork(source, size))
+    }
+
+    /// Saves sandbox `id` as snapshot `name`. False where the reader's plan
+    /// keeps none, which leaves the sandbox to be kept stopped instead.
+    pub async fn save_snapshot(&self, id: &str, name: &str) -> Result<bool, Refusal> {
+        each!(self, save_snapshot(id, name))
+    }
+
+    pub async fn snapshot_state(&self, name: &str) -> Result<Snap, Refusal> {
+        each!(self, snapshot_state(name))
+    }
+
+    pub async fn delete_snapshot(&self, name: &str) -> Result<(), Refusal> {
+        match each!(self, delete_snapshot(name)) {
+            Err(e) if e.not_found() => Ok(()),
+            done => done,
+        }
+    }
+
+    /// Whether the reader's plan saves snapshots at all.
+    pub async fn keeps_snapshots(&self) -> bool {
+        each!(self, keeps_snapshots())
+    }
+
+    /// Moves the provider's own idle stop on, while a turn runs.
+    pub async fn keep_awake(&self, id: &str) -> Result<(), Refusal> {
+        each!(self, keep_awake(id))
+    }
+
+    /// Writes `text` to `path` under the sandbox user's home, owner-only.
+    pub async fn put_file(&self, id: &str, path: &str, text: &str) -> Result<(), String> {
+        let ran = each!(self, put_file(id, path, text));
+        match ran {
+            Ok(ran) if ran.exit == 0 => Ok(()),
+            Ok(_) => Err(format!("Couldn't write {path} on {id}.")),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Waits for a sandbox to run, up to `within`.
+    pub async fn wait_running(&self, id: &str, within: Duration) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            let sandbox = self.get(id).await?;
+            if sandbox.running() {
+                return Ok(());
+            }
+            if sandbox.failed() {
+                return Err(format!("{} couldn't start {id}.", self.label()));
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err(format!("{id} didn't start in time."));
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    }
+}
+
+/// The script every provider's file write runs, `DRAY_PATH` named in its
+/// environment and the text on stdin, or in `DRAY_TEXT` where there is none.
+pub const PUT_SH: &str = r#"set -e; p="$HOME/$DRAY_PATH"; mkdir -p "$(dirname "$p")"; umask 077
+if [ -n "${DRAY_TEXT+x}" ]; then printf %s "$DRAY_TEXT" > "$p.tmp"; else cat > "$p.tmp"; fi
+mv "$p.tmp" "$p""#;
+
+/// A script and its environment as one script, for a provider whose command
+/// API takes neither stdin nor env: each value is exported first, base64
+/// encoded so no quoting can break it.
+pub fn with_env(script: &str, env: &Value) -> String {
+    use base64::Engine;
+    let mut out = String::new();
+    if let Some(vars) = env.as_object() {
+        for (name, value) in vars {
+            if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                continue;
+            }
+            let value = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+            let b64 = base64::engine::general_purpose::STANDARD.encode(value);
+            out.push_str(&format!("export {name}=\"$(printf %s '{b64}' | base64 -d)\"\n"));
+        }
+    }
+    out.push_str(script);
+    out
+}
+
+/// A shell line that runs `script` through `bash -l -s`, the script riding
+/// the line base64 encoded, for a command API with no stdin.
+pub fn piped(script: &str) -> String {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(script);
+    format!("printf %s '{b64}' | base64 -d | bash -l -s")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byo_marks_keep_boat_bare_and_name_the_rest() {
+        assert_eq!(Provider::Boat.byo_mark("bx_78wjsmzd"), "bx_78wjsmzd");
+        assert_eq!(Provider::of_byo("bx_78wjsmzd"), (Provider::Boat, "bx_78wjsmzd"));
+        let mark = Provider::Instabox.byo_mark("m_abc");
+        assert_eq!(mark, "instabox:m_abc");
+        assert_eq!(Provider::of_byo(&mark), (Provider::Instabox, "m_abc"));
+        assert_eq!(Provider::of_byo("agent37:ab12cd34ef"), (Provider::Agent37, "ab12cd34ef"));
+        assert_eq!(Provider::of_byo("e2b:i1x2y3z4w5"), (Provider::E2b, "i1x2y3z4w5"));
+    }
+
+    #[test]
+    fn a_missing_provider_argument_is_boat() {
+        assert_eq!(Provider::from_arg(None), Ok(Provider::Boat));
+        assert_eq!(Provider::from_arg(Some("agent37".into())), Ok(Provider::Agent37));
+        assert!(Provider::from_arg(Some("vercel".into())).is_err());
+    }
+
+    #[test]
+    fn files_keep_boats_old_names() {
+        assert_eq!(Provider::Boat.file("bases"), "boat-bases.json");
+        assert_eq!(Provider::Instabox.file("home"), "instabox-home.json");
+        assert_eq!(Provider::Boat.key_name(), "boat:api_key");
+    }
+
+    #[test]
+    fn snapshot_names_fit_every_provider() {
+        assert_eq!(Provider::Boat.snapshot_name("Monorepo-Labs/dray.app"), "dray-base-monorepo-labs-dray-app");
+        let long = format!("owner/{}", "a".repeat(80));
+        assert_eq!(Provider::Boat.snapshot_name(&long).len(), 10 + 6 + 80);
+        for p in [Provider::Instabox, Provider::Agent37, Provider::E2b] {
+            let name = p.snapshot_name(&long);
+            assert!(name.len() <= 63 && !name.ends_with('-'), "{name}");
+            assert!(name.starts_with("dray-base-owner-"));
+        }
+    }
+
+    #[test]
+    fn ids_are_checked_per_provider() {
+        assert!(Provider::Boat.valid_id("bx_78wjsmzd"));
+        assert!(!Provider::Boat.valid_id("bx_78wjsmz/"));
+        assert!(Provider::Instabox.valid_id("m_abcdefghijklmnopqrstuvwxyz"));
+        assert!(!Provider::Instabox.valid_id("m_abc/../x"));
+        assert!(Provider::Agent37.valid_id("ab12cd34ef"));
+        assert!(!Provider::Agent37.valid_id("ab12cd34e/"));
+        assert!(Provider::E2b.valid_id("i1x2y3z4w5q6"));
+        assert!(!Provider::E2b.valid_id("i1x2/y3z4w5"));
+    }
+
+    #[test]
+    fn every_error_shape_reads_back() {
+        let boat = serde_json::json!({ "code": "not_found", "message": "No such sandbox", "error": { "code": "not_found" } });
+        let r = refusal_of("Boat", 404, &boat);
+        assert_eq!((r.code.as_str(), r.said.as_str()), ("not_found", "No such sandbox"));
+        let nested = serde_json::json!({ "error": { "code": "spec_not_allowed", "message": "no" } });
+        assert_eq!(refusal_of("Instabox", 403, &nested).code, "spec_not_allowed");
+        let flat = serde_json::json!({ "error": "container_unavailable" });
+        assert_eq!(refusal_of("Agent37", 502, &flat).code, "container_unavailable");
+        assert_eq!(refusal_of("E2B", 404, &Value::Null).code, "not_found");
+        assert_eq!(refusal_of("E2B", 500, &Value::Null).said, "answered 500");
+    }
+
+    #[test]
+    fn env_rides_a_script_without_quoting_trouble() {
+        let script = with_env("echo \"$A\"", &serde_json::json!({ "A": "it's $HOME \"q\"", "bad name": "x" }));
+        let out = std::process::Command::new("bash").args(["-c", &script]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "it's $HOME \"q\"\n");
+        assert!(!script.contains("bad name"));
+        let line = piped("echo hi; echo \"$0\" >/dev/null");
+        let out = std::process::Command::new("sh").args(["-c", &line]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\n");
+    }
+}

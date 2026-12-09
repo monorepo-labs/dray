@@ -101,7 +101,9 @@ impl Saved {
     pub fn sandbox(&self) -> Option<&'static str> {
         if self.cloud.is_some() {
             Some("cloud")
-        } else if self.boat.is_some() || self.byo.is_some() {
+        } else if let Some(mark) = &self.byo {
+            Some(crate::byo_boat::sandbox::Provider::of_byo(mark).0.id())
+        } else if self.boat.is_some() {
             Some("boat")
         } else {
             None
@@ -178,8 +180,11 @@ pub async fn sharing() -> Value {
     let machines: Vec<Value> = relayed(on)
         .await
         .iter()
-        .map(|s| match s.byo {
-            Some(_) => json!({ "id": s.id, "name": s.name, "byo": true }),
+        .map(|s| match &s.byo {
+            Some(mark) => {
+                let provider = crate::byo_boat::sandbox::Provider::of_byo(mark).0.id();
+                json!({ "id": s.id, "name": s.name, "byo": true, "provider": provider })
+            }
             None => json!({ "id": s.id, "name": s.name }),
         })
         .collect();
@@ -785,18 +790,18 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
     Ok(Row { saved, status: "connected", error: None })
 }
 
-/// Saves a task machine this server made on the reader's own Boat account
-/// (#1861): Boat sandbox `sandbox`, answering at `url` with `token`. Not
+/// Saves a task machine this server made on the reader's own sandbox account
+/// (#1861): the sandbox `mark` names, answering at `url` with `token`. Not
 /// admitted first, since its server is still starting; the caller waits on it.
-pub async fn add_byo(sandbox: &str, url: &str, token: &str) -> Result<Saved, String> {
+pub async fn add_byo(mark: &str, provider: &str, url: &str, token: &str) -> Result<Saved, String> {
     let url = normalize(url)?;
     let _guard = SAVE.lock().await;
     let mut list = load().await;
     let saved = Saved {
         id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
         // The sandbox's id is a name no other machine has, and the app reads
-        // the row as Boat wherever a machine is named.
-        name: format!("boat-{sandbox}"),
+        // the row as its provider wherever a machine is named.
+        name: format!("{provider}-{}", mark.rsplit(':').next().unwrap_or(mark)),
         url,
         ssh: None,
         off: false,
@@ -805,7 +810,7 @@ pub async fn add_byo(sandbox: &str, url: &str, token: &str) -> Result<Saved, Str
         boat: None,
         cloud: None,
         cloud_bot: false,
-        byo: Some(sandbox.to_string()),
+        byo: Some(mark.to_string()),
         os: Some("linux".into()),
         unknown: Default::default(),
     };
