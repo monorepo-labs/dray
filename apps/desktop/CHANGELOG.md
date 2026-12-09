@@ -38,8 +38,7 @@ reads:
 
 ### New
 
-- **Google Antigravity is now an agent in Dray.** Pick it for any task or
-  bot, with its Gemini models and effort levels. It runs on Boat too.
+- **Google Antigravity, now in Dray.**
   ![The Antigravity logo](changelog/antigravity.png)
   <!-- highlight: desktop -->
 - **Settings → Cloud walks you through setup after you buy the Bots plan.**
