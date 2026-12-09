@@ -1,9 +1,10 @@
 import { Reply, X } from "lucide-react";
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useRef, type ReactNode } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
 import QuestionGlyph from "@/components/chat/QuestionGlyph";
 import { seededAvatar } from "@/lib/botAvatar";
+import { FIRE_OFFSET, GESTURE_GAP_MS, scrollsSideways, swipeOffset, swipeTracker } from "@/lib/swipeReply";
 import { cn } from "@/lib/utils";
 import type { ReplyRef } from "@/types/events";
 
@@ -40,8 +41,10 @@ export function ReplyButton({ onClick, className }: { onClick: () => void; class
 /// on hover, so the text never moves for it.
 export function Replyable({ eventId, text, children }: { eventId: string; text: string; children: ReactNode }) {
   const reply = useContext(ReplyContext);
+  const swipe = useSwipeReply(reply && (() => reply({ eventId, text })));
   return (
-    <div className="group/react relative" data-event-id={eventId}>
+    <div ref={swipe.ref} className="group/react relative" data-event-id={eventId}>
+      {swipe.icon}
       <div data-ring className="-mx-2 -my-1 rounded-lg px-2 py-1">
         {children}
       </div>
@@ -109,4 +112,115 @@ export function ReplyQuote({ reply, onJump }: { reply: ReplyRef; onJump?: () => 
       <span className="min-w-0 flex-1 truncate">{reply.text}</span>
     </button>
   );
+}
+
+type SwipeTarget = {
+  begin(clientY: number): void;
+  move(travel: number): void;
+  fire(): void;
+  settle(): void;
+};
+
+const targets = new Map<Element, SwipeTarget>();
+const tracker = swipeTracker<Element>({
+  move: (el, travel) => targets.get(el)?.move(travel),
+  fire: (el) => targets.get(el)?.fire(),
+  settle: (el) => targets.get(el)?.settle(),
+});
+let listening = false;
+let gap = 0;
+
+/// The swipe target a gesture starting at `e` replies to, if any.
+function ownerOf(e: WheelEvent): Element | null {
+  const under = e.target instanceof Element ? e.target : null;
+  const el = under?.closest("[data-swipe-reply]");
+  const target = el && targets.get(el);
+  if (!el || !target || scrollsSideways(under, el)) return null;
+  target.begin(e.clientY);
+  return el;
+}
+
+// Passive, one for the whole window: every message is a target, and a
+// blocking wheel listener over the chat would hold every scroll on the main
+// thread mid-stream. Nothing needs preventDefault: the webview's back/forward
+// gesture is off (wry's default) and the chat never scrolls sideways.
+function onWheel(e: WheelEvent) {
+  if (e.ctrlKey) return;
+  const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
+  // Natural scrolling, a Mac's default, sends fingers moving right as a
+  // negative deltaX; WebKit says whether it is on.
+  const natural = (e as WheelEvent & { webkitDirectionInvertedFromDevice?: boolean }).webkitDirectionInvertedFromDevice;
+  const dx = (natural ? -e.deltaX : e.deltaX) * scale;
+  tracker.wheel(e.timeStamp, dx, e.deltaY * scale, () => ownerOf(e));
+  window.clearTimeout(gap);
+  gap = window.setTimeout(() => tracker.end(), GESTURE_GAP_MS);
+}
+
+const SPRING = "320ms cubic-bezier(0.34, 1.4, 0.64, 1)";
+
+/// A two-finger swipe right on the element `ref` lands on replies to it: the
+/// element slides off a reply icon held at its rest edge, and past a distance
+/// `onReply` runs and it springs back. Null turns it off. `icon` goes inside
+/// the element, which must be positioned.
+export function useSwipeReply(onReply: (() => void) | null) {
+  const reply = useRef(onReply);
+  reply.current = onReply;
+  const icon = useRef<HTMLSpanElement>(null);
+  const node = useRef<HTMLElement | null>(null);
+
+  const ref = useCallback((el: HTMLElement | null) => {
+    if (node.current) {
+      targets.delete(node.current);
+      delete node.current.dataset.swipeReply;
+    }
+    node.current = el;
+    if (!el) return;
+    if (!listening) {
+      window.addEventListener("wheel", onWheel, { capture: true, passive: true });
+      listening = true;
+    }
+    el.dataset.swipeReply = "";
+    const paint = (x: number, glyph: string, opacity: number, spring: boolean) => {
+      el.style.transition = spring ? `transform ${SPRING}` : "";
+      el.style.transform = x ? `translateX(${x}px)` : "";
+      const i = icon.current;
+      if (!i) return;
+      i.style.transition = spring ? `transform ${SPRING}, opacity 200ms` : "";
+      // Held at the rest edge while the element moves off it.
+      i.style.transform = `translate(${-x}px, -50%) ${glyph}`;
+      i.style.opacity = String(opacity);
+    };
+    targets.set(el, {
+      begin(clientY) {
+        // Beside the fingers, which on a long message may be far from its middle.
+        const box = el.getBoundingClientRect();
+        const y = Math.min(Math.max(clientY - box.top, 14), box.height - 14);
+        if (icon.current) icon.current.style.top = `${y}px`;
+      },
+      move(travel) {
+        const x = swipeOffset(travel);
+        const shown = Math.min(Math.max((x - 16) / (FIRE_OFFSET - 16), 0), 1);
+        paint(x, `scale(${0.6 + 0.4 * shown})`, shown, false);
+      },
+      fire() {
+        reply.current?.();
+      },
+      settle() {
+        paint(0, "scale(0.6)", 0, true);
+      },
+    });
+  }, []);
+
+  return {
+    ref: onReply ? ref : undefined,
+    icon: onReply ? (
+      <span
+        ref={icon}
+        aria-hidden
+        className="pointer-events-none absolute top-1/2 left-0 z-10 flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-muted text-muted-foreground opacity-0"
+      >
+        <Reply className="size-4" />
+      </span>
+    ) : null,
+  };
 }

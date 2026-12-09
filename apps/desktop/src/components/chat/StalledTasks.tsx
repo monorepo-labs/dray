@@ -6,6 +6,7 @@ import BotAvatar from "@/components/BotAvatar";
 import BotReply from "@/components/chat/BotReply";
 import { Markdown } from "@/components/chat/Markdown";
 import QuestionGlyph from "@/components/chat/QuestionGlyph";
+import { useSwipeReply } from "@/components/chat/Replies";
 import { TONE_TEXT } from "@/components/PrPanel";
 import PrStateIcon from "@/components/PrStateIcon";
 import { MergeControl } from "@/components/TasksPanel";
@@ -155,20 +156,24 @@ function QuestionRow({
   onDismiss?: (q: OpenQuestion) => void;
 }) {
   const context = question.context?.trim();
+  const reply = onReply && (() => onReply({ eventId: question.eventId, text: question.text, questionId: question.id }));
+  const swipe = useSwipeReply(reply ?? null);
   return (
     <div className={cn("flex flex-col rounded-lg", expanded && "bg-muted/30")}>
       <div
+        ref={swipe.ref}
         role="button"
         tabIndex={0}
         aria-expanded={expanded}
         onClick={onToggle}
         onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && onToggle()}
-        className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 outline-none hover:bg-[var(--fill-soft,color-mix(in_oklab,var(--muted)_50%,transparent))] focus-visible:ring-2 focus-visible:ring-ring"
+        className="group relative flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 outline-none hover:bg-[var(--fill-soft,color-mix(in_oklab,var(--muted)_50%,transparent))] focus-visible:ring-2 focus-visible:ring-ring"
       >
+        {swipe.icon}
         <QuestionGlyph className="size-8 shrink-0 scale-[1.18]" />
         <span className={cn("min-w-0 flex-1 text-ui text-foreground", !expanded && "line-clamp-2")}>{question.text}</span>
         <span className="flex shrink-0 items-center gap-0.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
-          {onReply && (
+          {reply && (
             <Button
               variant="ghost"
               size="icon-xs"
@@ -176,7 +181,7 @@ function QuestionRow({
               className="text-muted-foreground"
               onClick={(e) => {
                 e.stopPropagation();
-                onReply({ eventId: question.eventId, text: question.text, questionId: question.id });
+                reply();
               }}
             >
               <Reply />
@@ -244,11 +249,14 @@ function StalledRow({
   // A plain click opens the bot's reply, so only ⌘ held says the task is next.
   const prefetch = useHoverPrefetch(offline ? null : id, true);
   const blocked = stall.kind === "ready" && pr && !stall.checking ? mergeBlock(row, pr, stall) : null;
+  const reply = onReply && (() => onReply({ eventId: null, text: item.title, taskId: id, ...(need ? { need } : {}) }));
+  const swipe = useSwipeReply(reply ?? null);
 
   return (
     <div className={cn("flex flex-col rounded-lg", expanded && "bg-muted/30")}>
       {/* A div, since a button cannot hold Open task and Merge inside it. */}
       <div
+        ref={swipe.ref}
         role="button"
         tabIndex={0}
         aria-expanded={expanded}
@@ -264,8 +272,9 @@ function StalledRow({
           setHovered(false);
           prefetch.onPointerLeave();
         }}
-        className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 outline-none hover:bg-[var(--fill-soft,color-mix(in_oklab,var(--muted)_50%,transparent))] focus-visible:ring-2 focus-visible:ring-ring"
+        className="group relative flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 outline-none hover:bg-[var(--fill-soft,color-mix(in_oklab,var(--muted)_50%,transparent))] focus-visible:ring-2 focus-visible:ring-ring"
       >
+        {swipe.icon}
         <BotAvatar seed={id} avatar={seededAvatar(id)} follow={hovered} className="block size-8 shrink-0 scale-[1.18]" />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex items-center gap-2">
@@ -282,7 +291,7 @@ function StalledRow({
                 sits before the time, so the time ends every row. */}
             <span className="ml-auto flex shrink-0 items-center gap-2">
               {/* Full strength, unlike Open beside it: it is the row's answer. */}
-              {onReply && (
+              {reply && (
                 <Button
                   variant="ghost"
                   size="icon-xs"
@@ -290,7 +299,7 @@ function StalledRow({
                   className="text-muted-foreground opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onReply({ eventId: null, text: item.title, taskId: id, ...(need ? { need } : {}) });
+                    reply();
                   }}
                 >
                   <Reply />

@@ -1,7 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { SmilePlus } from "lucide-react";
 
-import { ReplyButton, ReplyContext } from "@/components/chat/Replies";
+import { ReplyButton, ReplyContext, useSwipeReply } from "@/components/chat/Replies";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { centring, inkOf } from "@/lib/emojiInk";
 import { REACTION_LABELS, REACTIONS } from "@/lib/reactions";
@@ -96,8 +96,14 @@ export function Reactable({ event, className, children }: { event: AgentEvent; c
   const reply = useContext(ReplyContext);
   const reaction = mine.get(event.id);
   const text = event.payload.type === "assistant_text" ? event.payload.text : "";
+  const swipe = useSwipeReply(reply && !event.subagent && text ? () => reply({ eventId: event.id, text }) : null);
   return (
-    <div className={cn("group/react flex max-w-[85%] items-center gap-1 self-start", className)} data-event-id={event.id}>
+    <div
+      ref={swipe.ref}
+      className={cn("group/react relative flex max-w-[85%] items-center gap-1 self-start", className)}
+      data-event-id={event.id}
+    >
+      {swipe.icon}
       <div className="relative min-w-0">
         {children}
         {reaction && <ReactionBadge emoji={reaction} mine className="absolute -right-6 bottom-0" />}
