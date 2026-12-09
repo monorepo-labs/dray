@@ -208,7 +208,7 @@ import type { Attachment, Bot, BotPreview, CloneProgress, Harness, IssueRef, Mer
 import { useSlashCommands } from "@/hooks/useSlashCommands";
 import { useRecorder } from "@/hooks/useTranscription";
 import { localTurnRunning, useUpdater } from "@/hooks/useUpdater";
-import { appendToDraft, onDraftWrite, readDraft, writeDraft } from "@/hooks/useDraft";
+import { appendToDraft, onDraftWrite, readDraft, replaceInDraft, writeDraft } from "@/hooks/useDraft";
 import { draftKey, useDrafts } from "@/hooks/useDrafts";
 import { setIssueOpener } from "@/lib/issue";
 import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
@@ -922,6 +922,7 @@ function App() {
       // worse than not focusing at all.
       if (session === composerKey) focusComposer();
     },
+    onReplace: (old, next, session) => replaceInDraft(session, old, next),
     onNeedsModel: () => {
       setSettingsTab("transcription");
       setSettingsOpen(true);
@@ -929,6 +930,8 @@ function App() {
     // Drawn in the composer's own error slot, which is where every other thing
     // that went wrong with a message already reports.
     onMessage: setError,
+    readDraft,
+    onDraftWrite,
   });
 
   // ⌘ only. `platformOnly` is what keeps this off ⌃D, which macOS already
@@ -4890,6 +4893,8 @@ function App() {
               onStop={() => void recorder.stop()}
               onCancel={() => void recorder.cancel()}
               onRetry={() => void recorder.retry()}
+              canAgain={recorder.kept.has(composerKey)}
+              onAgain={() => void recorder.again(composerKey)}
               // Reveals rather than opens: the reader asking for the file wants
               // to keep it, play it, or send it on, and Finder is the one place
               // all three are reachable. Same reasoning `pickFileOpener` gives.
