@@ -6,7 +6,8 @@ import { compareVersions } from "@/lib/changelog";
 import { channel } from "@/lib/channel";
 import { githubSlug, setCloudPick, type PlaceIo } from "@/lib/cloud";
 import { projectKey } from "@/lib/projectGroups";
-import { invokeNewer } from "@/lib/serverUpdate";
+import { remoteServers, serverConnected, subscribeServers } from "@/lib/servers";
+import { invokeNewer, serverOlderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import type {
   BoatAccount,
@@ -23,31 +24,51 @@ import type {
 } from "@/types/events";
 
 /// Bring your own Boat (#1861): a new task in a project picked for Boat gets
-/// a sandbox of its own on the reader's Boat account, made by This Mac's
-/// server with the key it holds. The machine is a server marked `cloud` like
-/// a Cloud task's, so it is kept, woken and dropped the same way.
+/// a sandbox of its own on the reader's Boat account, made by the server
+/// holding the key — This Mac, or one Settings › Sandboxes keeps it on. The
+/// machine is a server marked `cloud` like a Cloud task's, so it is kept,
+/// woken and dropped the same way; one another server made is reached
+/// through that server (#1957).
 
 const NONE: BoatAccount = { connected: false, login: null, error: null };
 let account: BoatAccount = NONE;
+/// The server whose key `account` is: where Boat tasks start and sizes live.
+let keyServer: ServerId = LOCAL;
 let started = false;
 const changed = channel<void>();
 
-/// Reads This Mac's Boat connection again, after a connect or a remove.
+/// The servers that could hold the key and can be asked now, the one Settings
+/// › Sandboxes names first: This Mac and every server added here, never a
+/// task's machine.
+function keyCandidates(): ServerId[] {
+  const remotes = remoteServers().filter((s) => s.on && !s.cloud && !s.via).map((s) => s.id);
+  return [...new Set([boatServer(), LOCAL, ...remotes])].filter(serverConnected);
+}
+
+/// Finds the server holding a Boat key again, after a connect, a remove or a
+/// server coming up, asking each as Settings › Projects does.
 export async function refreshBoatAccount(): Promise<BoatAccount> {
-  account = await invoke<BoatAccount>("boat_account", {}, LOCAL).catch(() => NONE);
+  const candidates = keyCandidates();
+  const read = await Promise.all(candidates.map((id) => invokeNewer<BoatAccount>("boat_account", {}, id).catch(() => null)));
+  const at = read.findIndex((a) => a?.connected);
+  account = at >= 0 ? read[at]! : NONE;
+  keyServer = at >= 0 ? candidates[at] : LOCAL;
   changed.emit();
   if (account.connected) void refreshBoatSizes();
   return account;
 }
 
-/// The sizes This Mac's Boat plan starts and the one new tasks get, or null
+/// The server holding the key the composer's Boat row starts tasks with.
+export const boatKeyServer = (): ServerId => keyServer;
+
+/// The sizes the key's Boat plan starts and the one new tasks get, or null
 /// before they are read or from a server before sizes.
 let sizes: BoatSizes | null = null;
 
 /// Reads them again: on connect, on the machine menu opening, after a start
 /// fails, since a refused size moves the saved one.
 export async function refreshBoatSizes(): Promise<void> {
-  sizes = await invoke<BoatSizes>("boat_sizes", {}, LOCAL).catch(() => sizes);
+  sizes = await invoke<BoatSizes>("boat_sizes", {}, keyServer).catch(() => sizes);
   changed.emit();
 }
 
@@ -55,18 +76,29 @@ export function useBoatSizes(): BoatSizes | null {
   return useSyncExternalStore(subscribe, () => sizes);
 }
 
-/// The size the next Boat task gets, kept by This Mac's server so its bots'
+/// The size the next Boat task gets, kept by the key's server so its bots'
 /// tasks get it too.
 export function setBoatSize(size: string) {
   if (sizes) sizes = { ...sizes, picked: size };
   changed.emit();
-  void invoke("boat_set_size", { size }, LOCAL).catch(() => refreshBoatSizes());
+  void invoke("boat_set_size", { size }, keyServer).catch(() => refreshBoatSizes());
 }
 
 function subscribe(listener: () => void): () => void {
   if (!started) {
     started = true;
-    void refreshBoatAccount();
+    // Asked again whenever the servers that can be asked change: the list
+    // loads after launch, and the one holding the key may connect late or
+    // come back.
+    let asked: string | null = null;
+    const ask = () => {
+      const now = keyCandidates().join("\n");
+      if (now === asked) return;
+      asked = now;
+      void refreshBoatAccount();
+    };
+    subscribeServers(ask);
+    ask();
   }
   return changed.subscribe(listener);
 }
@@ -98,7 +130,7 @@ export function setBoatPick(key: string, on: boolean) {
 }
 
 /// Whether a new task in `path` gets a Boat machine of its own: Boat picked
-/// for its project, on GitHub, with This Mac connected to Boat.
+/// for its project, on GitHub, with a server here holding a Boat key.
 export function onBoat(projects: Project[], path: string | null): boolean {
   const project = path ? projects.find((p) => p.path === path) : undefined;
   return !!project && !!githubSlug(project.remote) && account.connected && boatPicked(projectKey(project));
@@ -106,12 +138,46 @@ export function onBoat(projects: Project[], path: string | null): boolean {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/// How long a machine another server made may take to be relayed here: its
+/// share list moving, then the relay's first welcome.
+const RELAY_WAIT = 90_000;
+
+/// Machine `id` of `parent`, once its relayed connection here is up.
+function relayedMachine(parent: ServerId, id: string): Promise<ServerId> {
+  const find = () => remoteServers().find((s) => s.via === parent && s.viaMachine === id && s.status === "connected");
+  return new Promise((resolve, reject) => {
+    let stop = () => {};
+    const timer = setTimeout(() => finish(), RELAY_WAIT);
+    const finish = () => {
+      clearTimeout(timer);
+      stop();
+      const found = find();
+      if (found) resolve(found.id);
+      else reject(new Error("its machine never answered here"));
+    };
+    stop = subscribeServers(() => {
+      if (find()) finish();
+    });
+    if (find()) finish();
+  });
+}
+
 export const boatIo: PlaceIo = {
   start: async (slug) => {
-    const id = await invoke<string>("boat_start_machine", { repo: slug, size: sizes?.picked ?? null }, LOCAL).catch((e) => {
+    const server = keyServer;
+    // Before #1957 a server kept its Boat machines to itself: one made there
+    // would never reach this app.
+    if (server !== LOCAL && serverOlderThan(server, SINCE.boatRelay)) throw new ServerTooOld(server);
+    const id = await invokeNewer<string>("boat_start_machine", { repo: slug, size: sizes?.picked ?? null }, server).catch((e) => {
       void refreshBoatSizes();
       throw e;
     });
+    if (server !== LOCAL) {
+      return relayedMachine(server, id).catch((e) => {
+        void invoke("boat_drop", { id }, server).catch(() => {});
+        throw e;
+      });
+    }
     // The server saved the row; the app reads it on the next reload and then
     // connects, which `resume_boat` waits on.
     for (let i = 0; ; i++) {
@@ -138,6 +204,7 @@ export function boatServer(): ServerId {
 
 export function setBoatServer(server: ServerId) {
   writeLocalStorage(SERVER, server);
+  void refreshBoatAccount();
 }
 
 /// An agent Settings › Sandboxes signs in on Boat, by `login.sh`'s name.

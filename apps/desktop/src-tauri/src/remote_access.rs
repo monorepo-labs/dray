@@ -165,7 +165,8 @@ pub async fn remote_access_fix() -> Result<Option<String>, String> {
 pub async fn remote_access_qr() -> Result<String, String> {
     let address = get_remote_access().address.ok_or("Remote access has no address yet")?;
     let token = remote_access_token().await?;
-    let name = tokio::task::spawn_blocking(dray_proto::machine_name).await.map_err(|e| e.to_string())?;
+    let home = crate::store::get_home_app_dir().await.map_err(|e| e.to_string())?;
+    let name = tokio::task::spawn_blocking(move || dray_proto::pair_name(&home)).await.map_err(|e| e.to_string())?;
     let code = qrcode::QrCode::new(dray_proto::pair_link(&address, &token, &name)).map_err(|e| e.to_string())?;
     Ok(code.render::<qrcode::render::svg::Color>().min_dimensions(176, 176).build())
 }

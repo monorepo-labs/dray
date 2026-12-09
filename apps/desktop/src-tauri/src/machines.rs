@@ -168,12 +168,21 @@ async fn write(list: &[Saved]) -> Result<(), String> {
 /// What `share_machines` answers and `machines_shared` carries: whether this
 /// server shares its machines (#847), and which a client holding its token
 /// reaches through it, by id and name. Off, those are the machines holding a
-/// task of one of this server's bots (#1660): the bot reaches them already,
-/// so its reader gains no reach, and a client following this list is how the
-/// bot's Tasks tab finds a task one hop further away.
+/// task of one of this server's bots (#1660), and the Boat task machines this
+/// server made with its key (#1957): either the bot reaches them already, or
+/// the client asked for the machine itself, so its reader gains no reach, and
+/// a client following this list is how it finds a task one hop further away.
+/// `byo` marks a Boat task machine, which the client wakes and drops here.
 pub async fn sharing() -> Value {
     let on = crate::settings::read().await.share_machines;
-    let machines: Vec<Value> = relayed(on).await.iter().map(|s| json!({ "id": s.id, "name": s.name })).collect();
+    let machines: Vec<Value> = relayed(on)
+        .await
+        .iter()
+        .map(|s| match s.byo {
+            Some(_) => json!({ "id": s.id, "name": s.name, "byo": true }),
+            None => json!({ "id": s.id, "name": s.name }),
+        })
+        .collect();
     json!({ "on": on, "machines": machines })
 }
 
@@ -187,9 +196,9 @@ async fn relayed(on: bool) -> Vec<Saved> {
 }
 
 /// [`relayed`]'s rule on a list in hand: every machine on with sharing on,
-/// else the ones in `tasks`, and never one turned off.
+/// else the ones in `tasks` and the Boat task machines, and never one turned off.
 fn relayable(list: Vec<Saved>, on: bool, tasks: &std::collections::HashSet<String>) -> Vec<Saved> {
-    list.into_iter().filter(|s| !s.off && (on || tasks.contains(&s.id))).collect()
+    list.into_iter().filter(|s| !s.off && (on || s.byo.is_some() || tasks.contains(&s.id))).collect()
 }
 
 /// The switch on Settings → Servers and `dray machine share`.
@@ -915,7 +924,7 @@ mod tests {
     /// Sharing off still relays a machine holding a bot's task (#1660), or
     /// that bot's Tasks tab reads empty on every client one hop away.
     #[test]
-    fn sharing_off_relays_the_machines_holding_a_bots_task_alone() {
+    fn sharing_off_relays_bot_task_and_boat_machines_alone() {
         let saved = |id: &str, off: bool| Saved {
             id: id.into(),
             name: id.into(),
@@ -931,11 +940,12 @@ mod tests {
             os: None,
             unknown: Default::default(),
         };
-        let list = || vec![saved("task", false), saved("idle", false), saved("off-task", true)];
+        let boat = Saved { byo: Some("sbx".into()), ..saved("boat", false) };
+        let list = || vec![saved("task", false), saved("idle", false), saved("off-task", true), boat.clone()];
         let tasks = ["task".to_string(), "off-task".to_string()].into_iter().collect();
         let ids = |l: Vec<Saved>| l.into_iter().map(|s| s.id).collect::<Vec<_>>();
-        assert_eq!(ids(relayable(list(), false, &tasks)), ["task"]);
-        assert_eq!(ids(relayable(list(), true, &Default::default())), ["task", "idle"]);
+        assert_eq!(ids(relayable(list(), false, &tasks)), ["task", "boat"]);
+        assert_eq!(ids(relayable(list(), true, &Default::default())), ["task", "idle", "boat"]);
     }
 
     /// A kept login whose forward went dead — a dropped link, a restart there —

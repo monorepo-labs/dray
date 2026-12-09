@@ -55,23 +55,101 @@ pub async fn origin(cwd: &str) -> Option<String> {
     git_line(cwd, &["remote", "get-url", "origin"]).await.map(|url| repo_key(&url))
 }
 
-/// [`origin`], where it names a repository another machine could also have. A
-/// remote that is a path here says nothing about a path there, and two machines
-/// merged on `/srv/x.git` would hide a checkout.
+/// The repository a checkout names, where another machine could also have it:
+/// `origin` on GitHub, else any other remote on GitHub, else `origin` on any
+/// network host. A remote that is a path here says nothing about a path there,
+/// and two machines merged on `/srv/x.git` would hide a checkout. An SSH host
+/// alias is read through `ssh -G`, so `git@github-work:o/r` keys as GitHub.
 pub async fn shared_remote(cwd: &str) -> Option<String> {
     // Killed when a caller's timeout drops it, or a stalled checkout gathers one
     // git per list. Only here: other reads and writes must not die half way.
     let out = Command::new("git")
-        .args(["remote", "get-url", "origin"])
+        .args(["remote", "-v"])
         .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .kill_on_drop(true)
         .output()
         .await
         .ok()?;
-    let url = String::from_utf8_lossy(&out.stdout);
-    let url = url.trim();
-    (out.status.success() && is_network_url(url)).then(|| repo_key(url))
+    if !out.status.success() {
+        return None;
+    }
+    let listed = String::from_utf8_lossy(&out.stdout);
+    let (mut origin, mut github) = (None, None);
+    for (name, url) in fetch_urls(&listed) {
+        if !is_network_url(url) || (name != "origin" && github.is_some()) {
+            continue;
+        }
+        let key = resolved_key(url).await;
+        match (name == "origin", on_github(&key)) {
+            (true, true) => return Some(key),
+            (true, false) => origin = Some(key),
+            (false, true) => github = Some(key),
+            (false, false) => {}
+        }
+    }
+    github.or(origin)
+}
+
+/// `git remote -v`'s fetch URLs by remote name.
+fn fetch_urls(listed: &str) -> impl Iterator<Item = (&str, &str)> {
+    listed.lines().filter(|line| line.ends_with("(fetch)")).filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        Some((fields.next()?, fields.next()?))
+    })
+}
+
+fn on_github(key: &str) -> bool {
+    key.starts_with("github.com/")
+}
+
+/// [`repo_key`], with an SSH remote's host taken through the reader's SSH
+/// config, which is where `github-work` becomes `github.com`.
+async fn resolved_key(url: &str) -> String {
+    let key = repo_key(url);
+    let Some(alias) = ssh_host(url).filter(|_| !on_github(&key)) else { return key };
+    let path = key.split_once('/').map_or("", |(_, path)| path);
+    // Only GitHub is taken through: another alias keys as it always has.
+    match ssh_hostname(alias).await.map(|real| repo_key(&format!("{real}:{path}"))) {
+        Some(real) if on_github(&real) => real,
+        _ => key,
+    }
+}
+
+/// The host of an SSH remote, scp form or `ssh://`; `None` for any other scheme.
+fn ssh_host(url: &str) -> Option<&str> {
+    let rest = match url.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("ssh") || scheme.eq_ignore_ascii_case("git+ssh") => rest,
+        Some(_) => return None,
+        None => url,
+    };
+    let rest = rest.split_once('@').map_or(rest, |(_, rest)| rest);
+    let host = rest.split([':', '/']).next()?;
+    (!host.is_empty()).then_some(host)
+}
+
+/// What `ssh -G` resolves `alias` to, held a few minutes: every project list
+/// reads every checkout's remote, and an SSH config rarely moves.
+async fn ssh_hostname(alias: &str) -> Option<String> {
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+    static SEEN: LazyLock<Mutex<std::collections::HashMap<String, (Instant, Option<String>)>>> = LazyLock::new(Default::default);
+    const HELD: Duration = Duration::from_secs(300);
+    if let Some((at, real)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(alias) {
+        if at.elapsed() < HELD {
+            return real.clone();
+        }
+    }
+    // `-G` prints the config that applies and connects to nothing.
+    let out = Command::new("ssh").args(["-G", "--", alias]).kill_on_drop(true).output().await.ok();
+    let real = out.filter(|o| o.status.success()).and_then(|o| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix("hostname ").map(|h| h.trim().to_string()))
+            .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case(alias))
+    });
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).insert(alias.to_string(), (Instant::now(), real.clone()));
+    real
 }
 
 /// Git's own rule: a scheme, or scp form's colon ahead of any slash. A lone
@@ -87,11 +165,23 @@ fn is_network_url(url: &str) -> bool {
 }
 
 pub(crate) fn repo_key(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let (scheme, rest) = url.split_once("://").map_or((None, url), |(scheme, rest)| (Some(scheme), rest));
     let rest = rest.split_once('@').map_or(rest, |(_, rest)| rest);
-    // scp form, `host:owner/repo`.
-    let rest = rest.replacen(':', "/", 1);
-    rest.trim_end_matches('/').trim_end_matches(".git").to_lowercase()
+    let rest = match scheme {
+        // `host:port/path`: the port names no repository.
+        Some(_) => match rest.split_once('/') {
+            Some((host, path)) => format!("{}/{path}", host.split_once(':').map_or(host, |(host, _)| host)),
+            None => rest.to_string(),
+        },
+        // scp form, `host:owner/repo`.
+        None => rest.replacen(':', "/", 1),
+    };
+    let key = rest.trim_end_matches('/').trim_end_matches(".git").to_lowercase();
+    // GitHub's SSH-over-443 host and its `www` both reach github.com itself.
+    match key.split_once('/') {
+        Some(("ssh.github.com" | "www.github.com", path)) => format!("github.com/{path}"),
+        _ => key,
+    }
 }
 
 /// A `rev-list --count` answer, or `None` where git gave none.
@@ -2186,6 +2276,48 @@ mod tests {
         ] {
             assert_eq!(repo_key(url), "github.com/monorepo-labs/dray", "{url}");
         }
+    }
+
+    /// GitHub's other hosts and a port in the URL still key as github.com.
+    #[test]
+    fn github_over_443_keys_as_github() {
+        for url in [
+            "ssh://git@ssh.github.com:443/monorepo-labs/dray.git",
+            "git@ssh.github.com:monorepo-labs/dray.git",
+            "https://www.github.com/monorepo-labs/dray",
+            "https://github.com:443/monorepo-labs/dray.git",
+        ] {
+            assert_eq!(repo_key(url), "github.com/monorepo-labs/dray", "{url}");
+        }
+        assert_eq!(repo_key("ssh://git@gitlab.example:2222/a/b.git"), "gitlab.example/a/b");
+        assert_eq!(repo_key("file:///srv/x.git"), "/srv/x");
+    }
+
+    /// The host `ssh -G` is asked about: SSH remotes alone.
+    #[test]
+    fn an_ssh_remote_names_its_host() {
+        assert_eq!(ssh_host("git@github-work:a/b.git"), Some("github-work"));
+        assert_eq!(ssh_host("ssh://git@work:22/a/b"), Some("work"));
+        assert_eq!(ssh_host("git+ssh://work/a/b"), Some("work"));
+        assert_eq!(ssh_host("https://github.com/a/b"), None);
+    }
+
+    #[test]
+    fn remote_v_lists_each_fetch_url_once() {
+        let listed = "origin\tgit@work:a/b.git (fetch)\norigin\tgit@work:a/b.git (push)\nup\thttps://github.com/a/b (fetch)\nup\thttps://github.com/a/b (push)\n";
+        assert_eq!(fetch_urls(listed).collect::<Vec<_>>(), [("origin", "git@work:a/b.git"), ("up", "https://github.com/a/b")]);
+    }
+
+    /// A checkout whose only GitHub remote is not `origin` keys as GitHub.
+    #[tokio::test]
+    async fn a_github_remote_not_named_origin_is_found() {
+        let dir = scratch_repo().await;
+        let cwd = dir.to_str().unwrap();
+        assert_eq!(shared_remote(cwd).await, None);
+        git(cwd, &["remote", "add", "origin", "/srv/x.git"]).await.unwrap();
+        git(cwd, &["remote", "add", "upstream", "git@github.com:Monorepo-Labs/dray.git"]).await.unwrap();
+        assert_eq!(shared_remote(cwd).await.as_deref(), Some("github.com/monorepo-labs/dray"));
+        let _ = fs::remove_dir_all(&dir).await;
     }
 
     #[test]

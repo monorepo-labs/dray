@@ -76,6 +76,12 @@ describe("githubSlug", () => {
     expect(githubSlug("gitlab.com/octocat/app")).toBeNull();
     expect(githubSlug(null)).toBeNull();
   });
+
+  it("takes GitHub's other hosts as an older server keys them", () => {
+    expect(githubSlug("ssh.github.com/octocat/app")).toBe("octocat/app");
+    expect(githubSlug("www.github.com/octocat/app")).toBe("octocat/app");
+    expect(githubSlug("notgithub.com/octocat/app")).toBeNull();
+  });
 });
 
 describe("onCloud", () => {

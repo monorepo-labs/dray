@@ -256,9 +256,11 @@ private fun About() {
 @Composable
 private fun ServerCards(limit: Int?, open: (String) -> Unit, all: () -> Unit, add: () -> Unit) {
     val store = LocalStore.current
+    // Connected first; `sortedBy` is stable, so each group keeps the saved order.
+    val servers = store.servers.sortedBy { store.serverState[it.id] != ConnState.Connected }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (limit == null) AddServerCard(store.servers.isEmpty(), add)
-        for (s in store.servers.take(limit ?: Int.MAX_VALUE)) ServerCard(s) { open(s.id) }
+        for (s in servers.take(limit ?: Int.MAX_VALUE)) ServerCard(s) { open(s.id) }
         if (limit != null && store.servers.size > limit) RowGroup { SettingsRow("All servers", value = "${store.servers.size}", onClick = all) }
         if (limit != null) AddServerCard(store.servers.isEmpty(), add)
     }

@@ -411,13 +411,15 @@ export function MachineSizeRow({
   sizes,
   current,
   onPick,
+  title = "Machine size",
 }: {
   sizes: { id: string; name: string; allowed?: boolean }[];
   current: string | undefined;
   onPick: (id: string) => void;
+  title?: string;
 }) {
   return (
-    <CardRow icon={<IconTile><ServersIcon /></IconTile>} title="Machine size">
+    <CardRow icon={<IconTile><ServersIcon /></IconTile>} title={title}>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="outline" size="sm" className="gap-1">

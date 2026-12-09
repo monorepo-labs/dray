@@ -195,7 +195,7 @@ pub fn logout() -> Result<(), String> {
 fn pair() -> Result<(), String> {
     use qrcode::render::unicode::Dense1x2;
     let url = tunnel_address()?.ok_or("the server has no public address yet. Turn it on: dray server tunnel on")?;
-    let link = dray_proto::pair_link(&url, &serve_token()?, &dray_proto::machine_name());
+    let link = dray_proto::pair_link(&url, &serve_token()?, &dray_proto::pair_name(&dray_home()?));
     let code = qrcode::QrCode::new(link).map_err(|e| e.to_string())?;
     let art = code.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build();
     println!(
