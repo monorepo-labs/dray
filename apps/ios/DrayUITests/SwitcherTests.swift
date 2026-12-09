@@ -33,8 +33,10 @@ final class SwitcherTests: XCTestCase {
         shot(app, "2-switcher")
         // Sideways through the cards, in the list's order: Writer, Scout, then the tasks. A drag can land
         // mid-snap and move nothing, so it drags until a task's title is centred under its card.
-        let task = app.staticTexts["Bump dependencies"]
-        for _ in 0..<6 where !(task.exists && abs(task.frame.midX - app.frame.midX) < 20) {
+        // The list's row behind the switcher carries the same text, off centre.
+        let centred = { app.staticTexts.matching(identifier: "Bump dependencies").allElementsBoundByIndex
+            .contains { abs($0.frame.midX - app.frame.midX) < 20 } }
+        for _ in 0..<6 where !centred() {
             at(0.75).press(forDuration: 0.02, thenDragTo: at(0.25))
             sleep(1)
         }

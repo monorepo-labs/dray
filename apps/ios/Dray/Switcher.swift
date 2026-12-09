@@ -92,7 +92,7 @@ struct SwitcherView: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        // A name inside each card but the centred one, whose snapshot's header already shows it.
+        // A snapshot's name at its top, but the centred one's, whose header already shows it.
         .overlay(alignment: .top) {
             Text(title(k))
                 .font(.system(size: 20, weight: .semibold))
@@ -103,7 +103,7 @@ struct SwitcherView: View {
                 .padding(.bottom, 48)
                 .frame(maxWidth: .infinity)
                 .background(LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom))
-                .opacity(shrunk && (focus != k || shots[k] == nil) ? 1 : 0)
+                .opacity(shrunk && focus != k && shots[k] != nil ? 1 : 0)
         }
         .clipShape(.rect(cornerRadius: shrunk ? 26 / Self.scale : 0))
         .animation(.easeOut(duration: 0.2), value: focus)
@@ -111,15 +111,21 @@ struct SwitcherView: View {
         .onTapGesture { pick(k) }
     }
 
-    /// A chat not seen since launch, as an app with no snapshot shows its launch screen:
-    /// a bot's face or Dray's mark, large and barely there.
+    /// A chat not seen since launch, as an app with no snapshot shows its launch screen: its face
+    /// over its name, in the middle. A bot's face is its own; a task's is made from its id, and dimmed.
     private func placeholder(_ k: SessionKey) -> some View {
-        ZStack {
+        VStack(spacing: 14) {
             if let bot = store.bot(k) {
-                BotFace(bot: bot, size: 240).opacity(0.1)
+                BotFace(bot: bot, size: 88)
             } else {
-                Image("LaunchMark").resizable().scaledToFit().frame(width: 160).opacity(0.06)
+                BotFace(seed: k.id, size: 88).opacity(0.1)
             }
+            Text(title(k))
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.page)
