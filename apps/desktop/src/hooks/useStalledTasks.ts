@@ -17,6 +17,7 @@ import {
   stalledTasks,
   type Stall,
 } from "@/lib/stalled";
+import { useHeldFlags } from "@/lib/heldFlags";
 import { serverConnected } from "@/lib/servers";
 import { askStalls, listenForStalls, serverCard, useServerStalls } from "@/lib/serverStalls";
 import { invoke, serverOfPath } from "@/lib/transport";
@@ -80,6 +81,7 @@ export function useStalledTasks({
   }, [bots.length]);
 
   const served = useServerStalls();
+  const heldFlags = useHeldFlags();
   useEffect(() => listenForStalls(), []);
   const botServers = [...new Set(bots.map((b) => serverOfPath(b.path)))].join("\n");
   useEffect(() => {
@@ -107,7 +109,7 @@ export function useStalledTasks({
         const known = new Set(card?.judged ?? []);
         const rest = rows.filter((r) => !known.has(r.item.sessionId));
         const local = rest.length ? stalledTasks(rest, prOf, readySince.current, now, markFresh) : [];
-        const stalls = [...serverCard(card, rows, server), ...local].sort((a, b) => a.since - b.since);
+        const stalls = [...serverCard(card, rows, server, heldFlags), ...local].sort((a, b) => a.since - b.since);
         out.set(bot.id, { chatId, rows, stalls, card: stalls.filter(onCard), local, fixes: card?.fixes ?? [] });
         continue;
       }
@@ -119,7 +121,7 @@ export function useStalledTasks({
       out.set(bot.id, { chatId, rows, stalls, card: stalls.filter(onCard), local: stalls, fixes: [] });
     }
     return out;
-  }, [bots, items, statusBySession, askingSessions, tasksBySession, servingBySession, prOf, prReadAt, now, served]);
+  }, [bots, items, statusBySession, askingSessions, tasksBySession, servingBySession, prOf, prReadAt, now, served, heldFlags]);
 
   // Here rather than in the Tasks tab, which is on screen for one bot at most.
   useEffect(() => {

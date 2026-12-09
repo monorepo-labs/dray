@@ -51,6 +51,20 @@ pub struct Held {
     /// and phones would otherwise still read the down machine's last word.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<String>,
+    /// How to reach `machine` where it is one the app follows through another
+    /// server (#1660), a bot's task machine on that bot's server: it is in no
+    /// `servers.json` here, so the flag is written through that server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<Via>,
+}
+
+/// A machine reached through another server's relay.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Via {
+    /// The relaying server's id in `servers.json`.
+    pub parent: String,
+    /// The machine's id in the parent's own `servers.json`, which the hello names.
+    pub machine: String,
 }
 
 impl Held {
@@ -102,7 +116,14 @@ async fn edit(change: impl FnOnce(&mut Vec<Held>)) -> anyhow::Result<bool> {
 
 /// Holds `aside` (and `pinned`) for `session_id` on `machine`, replacing what
 /// was held for it: the newest press is the one the reader means.
-pub async fn hold(machine: &str, session_id: &str, aside: bool, pinned: Option<bool>, bot: Option<String>) -> anyhow::Result<Held> {
+pub async fn hold(
+    machine: &str,
+    session_id: &str,
+    aside: bool,
+    pinned: Option<bool>,
+    bot: Option<String>,
+    via: Option<Via>,
+) -> anyhow::Result<Held> {
     put(Held {
         machine: machine.into(),
         session_id: session_id.into(),
@@ -113,14 +134,21 @@ pub async fn hold(machine: &str, session_id: &str, aside: bool, pinned: Option<b
         head: None,
         at: now_rfc3339(),
         bot,
+        via,
     })
     .await
 }
 
 /// Holds a settle for `session_id` on `machine`, whose PR was merged from here
 /// while it was down.
-pub async fn hold_settle(machine: &str, session_id: &str, remove_worktree: bool, bot: Option<String>) -> anyhow::Result<Held> {
-    hold_settle_on(machine, session_id, remove_worktree, None, bot).await
+pub async fn hold_settle(
+    machine: &str,
+    session_id: &str,
+    remove_worktree: bool,
+    bot: Option<String>,
+    via: Option<Via>,
+) -> anyhow::Result<Held> {
+    hold_settle_on(machine, session_id, remove_worktree, None, bot, via).await
 }
 
 /// [`hold_settle`] checked against `head` when it lands.
@@ -130,6 +158,7 @@ pub async fn hold_settle_on(
     remove_worktree: bool,
     head: Option<&str>,
     bot: Option<String>,
+    via: Option<Via>,
 ) -> anyhow::Result<Held> {
     put(Held {
         machine: machine.into(),
@@ -141,6 +170,7 @@ pub async fn hold_settle_on(
         head: head.map(str::to_string),
         at: now_rfc3339(),
         bot,
+        via,
     })
     .await
 }
@@ -152,6 +182,10 @@ async fn put(mut held: Held) -> anyhow::Result<Held> {
         // mirror an earlier one set up.
         if held.bot.is_none() {
             held.bot = list.iter().find(|h| h.session_id == held.session_id).and_then(|h| h.bot.clone());
+        }
+        // Likewise the route to a relayed machine.
+        if held.via.is_none() {
+            held.via = list.iter().find(|h| h.session_id == held.session_id && h.machine == held.machine).and_then(|h| h.via.clone());
         }
         list.retain(|h| h.session_id != held.session_id);
         list.push(held.clone());
@@ -410,9 +444,10 @@ mod flush {
         aside: bool,
         pinned: Option<bool>,
         bot: Option<String>,
+        via: Option<Via>,
         sink: Sink,
     ) -> Result<Held, String> {
-        let held = hold(&machine, &session_id, aside, pinned, bot).await.map_err(|e| format!("{e:#}"))?;
+        let held = hold(&machine, &session_id, aside, pinned, bot, via).await.map_err(|e| format!("{e:#}"))?;
         announce(&sink, Vec::new()).await;
         Ok(held)
     }
@@ -424,9 +459,10 @@ mod flush {
         session_id: String,
         remove_worktree: bool,
         bot: Option<String>,
+        via: Option<Via>,
         sink: Sink,
     ) -> Result<Held, String> {
-        let held = hold_settle(&machine, &session_id, remove_worktree, bot).await.map_err(|e| format!("{e:#}"))?;
+        let held = hold_settle(&machine, &session_id, remove_worktree, bot, via).await.map_err(|e| format!("{e:#}"))?;
         announce(&sink, Vec::new()).await;
         Ok(held)
     }
@@ -468,12 +504,52 @@ mod flush {
         flush(&sink, Some(&machine)).await;
     }
 
-    /// Whether `session_id` on `saved` is still idle and unsettled on `head`,
+    /// How this server writes to a held flag's machine.
+    #[derive(Clone, Copy)]
+    enum Reach<'a> {
+        /// One in `servers.json` here.
+        Direct(&'a machines::Saved),
+        /// Machine `.1` of that server, which this one holds no token for.
+        Relayed(&'a machines::Saved, &'a str),
+    }
+
+    impl<'a> Reach<'a> {
+        /// The server this connects to.
+        fn server(self) -> &'a machines::Saved {
+            match self {
+                Reach::Direct(saved) | Reach::Relayed(saved, _) => saved,
+            }
+        }
+
+        async fn call(self, cmd: &str, args: Value) -> Result<Value, String> {
+            let answer = async {
+                match self {
+                    Reach::Direct(saved) => machines::call(saved, cmd, args).await,
+                    Reach::Relayed(parent, machine) => machines::call_via(parent, machine, cmd, args).await,
+                }
+            };
+            tokio::time::timeout(machines::SWEEP, answer)
+                .await
+                .unwrap_or_else(|_| Err(format!("{} did not answer in time", self.server().name)))
+        }
+    }
+
+    /// How to write to machine `id`: itself where `servers.json` lists it,
+    /// else through the server the app follows it by. A machine the app
+    /// follows is in no list here, and was once taken for one removed, so
+    /// a bot's task held on a stopped sandbox reverted at the next poll.
+    fn reach_of<'a>(machines: &'a [machines::Saved], id: &str, via: Option<&'a Via>) -> Option<Reach<'a>> {
+        if let Some(saved) = machines.iter().find(|m| m.id == id) {
+            return Some(Reach::Direct(saved));
+        }
+        let via = via?;
+        machines.iter().find(|m| m.id == via.parent).map(|parent| Reach::Relayed(parent, &via.machine))
+    }
+
+    /// Whether `session_id` on `reach` is still idle and unsettled on `head`,
     /// the branch its PR merged from. `None` where the machine does not answer.
-    async fn still_on(saved: &machines::Saved, session_id: &str, head: &str) -> Option<bool> {
-        let ask = |cmd: &'static str, args: Value| async move {
-            tokio::time::timeout(machines::SWEEP, machines::call(saved, cmd, args)).await.ok()?.ok()
-        };
+    async fn still_on(reach: Reach<'_>, session_id: &str, head: &str) -> Option<bool> {
+        let ask = |cmd: &'static str, args: Value| async move { reach.call(cmd, args).await.ok() };
         let row = ask("session_index_item", json!({ "sessionId": session_id })).await?;
         let Ok(Some(item)) = serde_json::from_value::<Option<crate::store::SessionIndexItem>>(row) else {
             return Some(false);
@@ -509,19 +585,21 @@ mod flush {
             let _writing = lock.lock().await;
             let mine: Vec<Held> = list().await.into_iter().filter(|h| h.machine == id).collect();
             let mut done: Vec<Held> = Vec::new();
-            match machines.iter().find(|m| m.id == id) {
-                // Removed, token and all: nothing will ever reach it again.
+            let via = mine.iter().find_map(|h| h.via.clone());
+            match reach_of(&machines, &id, via.as_ref()) {
+                // Removed, token and all, or the server it was reached through
+                // is: nothing will ever reach it again.
                 None => done = mine,
-                Some(saved) => {
+                Some(reach) => {
                     let now = Instant::now();
                     let waiting = BACKOFF.lock().unwrap_or_else(|e| e.into_inner()).get(&id).is_some_and(|(at, _)| now < *at);
-                    if saved.off || waiting {
+                    if reach.server().off || waiting {
                         continue;
                     }
                     for held in mine {
                         // A card merge's settle lands only on the task as it was merged.
                         if let Some(head) = &held.head {
-                            match still_on(saved, &held.session_id, head).await {
+                            match still_on(reach, &held.session_id, head).await {
                                 Some(true) => {}
                                 Some(false) => {
                                     done.push(held);
@@ -543,11 +621,7 @@ mod flush {
                             "pinned": held.pinned,
                             "archived": held.archived,
                         });
-                        let call = |cmd: &'static str, args: Value| async move {
-                            tokio::time::timeout(machines::SWEEP, machines::call(saved, cmd, args))
-                                .await
-                                .unwrap_or_else(|_| Err(format!("{} did not answer in time", saved.name)))
-                        };
+                        let call = |cmd: &'static str, args: Value| reach.call(cmd, args);
                         match call("set_session_flags", args).await {
                             Ok(mut item) => {
                                 // Tried once: the settle landed, and a refused
@@ -573,7 +647,7 @@ mod flush {
                                 let mut backoff = BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
                                 let wait = backoff.get(&id).map_or(POLL, |(_, w)| (*w * 2).min(BACKOFF_CAP));
                                 backoff.insert(id.clone(), (now + wait, wait));
-                                eprintln!("[held flags err] {}: {e}", saved.name);
+                                eprintln!("[held flags err] {}: {e}", reach.server().name);
                                 break;
                             }
                         }
@@ -592,6 +666,27 @@ mod flush {
         }
         if moved {
             announce(sink, landed).await;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn saved(id: &str) -> machines::Saved {
+            serde_json::from_value(json!({ "id": id, "name": id, "url": "ws://127.0.0.1:1" })).unwrap()
+        }
+
+        /// A bot's task machine the app follows through the bot's server is
+        /// written through that server, and dropped only once it is gone.
+        #[test]
+        fn a_relayed_machine_is_reached_through_its_server() {
+            let list = [saved("vps")];
+            let via = Via { parent: "vps".into(), machine: "box".into() };
+            assert!(matches!(reach_of(&list, "vps", None), Some(Reach::Direct(s)) if s.id == "vps"));
+            assert!(matches!(reach_of(&list, "via-1", Some(&via)), Some(Reach::Relayed(s, "box")) if s.id == "vps"));
+            assert!(reach_of(&list, "via-1", None).is_none());
+            assert!(reach_of(&[], "via-1", Some(&via)).is_none());
         }
     }
 }
@@ -617,6 +712,7 @@ mod tests {
             head: None,
             at: "2026-11-14T00:00:00Z".into(),
             bot: None,
+            via: None,
         }
     }
 

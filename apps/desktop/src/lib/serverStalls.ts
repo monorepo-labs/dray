@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import type { CrewRow } from "@/lib/crew";
+import type { HeldFlag } from "@/lib/heldFlags";
 import type { Stall } from "@/lib/stalled";
 import { prRepoSlug } from "@/lib/pr";
 import { invoke, listen, qualifyPaths, qualifyRecord, serverOfPath, type ServerId } from "@/lib/transport";
@@ -89,12 +90,22 @@ export function useServerStalls(): ReadonlyMap<ServerId, BotStalls[] | null> {
 /// has moved since the server judged it is left out, since the server is a
 /// pass behind and the card clears the moment a task moves. A task on a
 /// machine this app holds no connection to is drawn from what the bot's
-/// server said, with nothing to open.
-export function serverCard(card: BotStalls | undefined, rows: readonly CrewRow[], server: ServerId): Stall[] {
+/// server said, with nothing to open. A task set aside or settled here while
+/// its machine is down (`flags`) is left out too, and so is one its own row
+/// says is set aside: a bot's server from before #1932 is never told of the
+/// hold, and reads the landed flag a poll late.
+export function serverCard(
+  card: BotStalls | undefined,
+  rows: readonly CrewRow[],
+  server: ServerId,
+  flags: readonly HeldFlag[] = [],
+): Stall[] {
   const held = new Map(rows.map((r) => [r.item.sessionId, r]));
+  const away = new Set(flags.filter((h) => h.aside || h.archived).map((h) => h.sessionId));
   return (card?.rows ?? []).flatMap((r): Stall[] => {
+    if (away.has(r.item.sessionId)) return [];
     const own = held.get(r.item.sessionId);
-    if (own && (own.item.modified !== r.item.modified || own.busy || own.asking)) return [];
+    if (own && (own.item.modified !== r.item.modified || own.item.aside || own.busy || own.asking)) return [];
     const row = own ?? farRow(r, server);
     const machine = r.machine ?? "Its machine";
     const repo = own ? undefined : (r.repo ?? prRepoSlug(r.pr?.url));

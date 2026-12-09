@@ -1208,7 +1208,7 @@ pub(crate) mod elsewhere {
                 Err(_) => eprintln!("[set aside] holding for {}: no answer", saved.name),
             }
         }
-        let held = crate::held_flags::hold(&saved.id, &aside.session_id, aside.aside, None, None).await?;
+        let held = crate::held_flags::hold(&saved.id, &aside.session_id, aside.aside, None, None, None).await?;
         crate::held_flags::announce(app, Vec::new()).await;
         Ok(Response::Session {
             session: SessionSummary {
@@ -2145,7 +2145,7 @@ pub async fn settle_merged(id: &str, head: &str, app: &Sink) -> Result<()> {
                 // settle waits there for the machine to come back (#1178).
                 if let Some(machine) = crate::remote_reports::machine_of(id).await {
                     let tree = crate::stalls::last_known(id).await.is_some_and(|i| i.worktree_name.is_some() && !i.worktree_removed);
-                    crate::held_flags::hold_settle_on(&machine, id, tree, Some(head), None).await?;
+                    crate::held_flags::hold_settle_on(&machine, id, tree, Some(head), None, None).await?;
                     crate::held_flags::announce(app, Vec::new()).await;
                 }
                 return Ok(());

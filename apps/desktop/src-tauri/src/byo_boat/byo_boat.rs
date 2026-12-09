@@ -2258,6 +2258,32 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         assert!(LOGIN_SH.contains("Press +Enter +to +retry"));
     }
 
+    /// login.sh's own lines run over `claude setup-token`'s success screen, as
+    /// 2.1.332 draws it: the token on its line, Ink's colours around it, and
+    /// "Store this token securely" on the next. Reading the lines joined took
+    /// that sentence in as token, and every task answered 401 (#1941). GNU
+    /// sed's `\x1b` is why it runs on Linux alone, as login.sh does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn claudes_token_is_read_off_its_own_line() {
+        let line = |start: &str| LOGIN_SH.lines().map(str::trim).find(|l| l.starts_with(start)).unwrap();
+        let token = "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcdefAA";
+        let screen = format!(
+            "\x1b[32m✓\x1b[39m Long-lived authentication token created\r\n\r\n\
+             Your OAuth token (valid for 1 year):\r\n\r\n\x1b[33m{token}\x1b[39m\r\n\r\n\
+             \x1b[2mStore this token securely. You won't be able to see it again.\x1b[22m\r\n\r\n\
+             \x1b[2mUse this token by setting: export CLAUDE_CODE_OAUTH_TOKEN=<token>\x1b[22m\r\n"
+        );
+        let dir = std::env::temp_dir().join(format!("dray-login-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("log");
+        std::fs::write(&log, screen).unwrap();
+        let script = format!("log=$1\n{}\n{}\nprintf %s \"$token\"", line("plain() {"), line("token=$(plain"));
+        let out = std::process::Command::new("bash").args(["-c", &script, "_"]).arg(&log).output().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), token);
+    }
+
     #[test]
     fn snapshot_names_are_flat() {
         assert_eq!(snapshot_name("Monorepo-Labs/dray.app"), "dray-base-monorepo-labs-dray-app");

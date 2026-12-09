@@ -179,7 +179,7 @@ const SANDBOX_INFO: ServerInfo = {
   restarting: false,
   boat: null,
   cloud: false, cloudBot: false,
-  via: null,
+  via: null, viaMachine: null,
   kind: "linux",
 };
 
