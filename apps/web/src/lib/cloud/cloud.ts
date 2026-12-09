@@ -40,7 +40,7 @@ export const serveToken = (c: Cloud, id: string) => derive(c.secret, `serve-toke
 export const machineSecret = (c: Cloud, id: string) => derive(c.secret, `machine:${id}`);
 export const grantKey = (c: Cloud) => derive(c.secret, "github-grant");
 
-function same(a: string, b: string) {
+export function same(a: string, b: string) {
   const hash = (s: string) => createHash("sha256").update(s).digest();
   return timingSafeEqual(hash(a), hash(b));
 }

@@ -26,7 +26,7 @@ vi.mock("@/lib/servers", () => ({
   subscribeServers: () => () => {},
 }));
 
-const { botsOf, keepBots, readPreviews, refreshBots, serverOfBot } = await import("./bots");
+const { botsOf, keepBots, keepPreviews, previewsOf, readPreviews, refreshBots, serverOfBot } = await import("./bots");
 const { noteSession } = await import("./transport");
 
 const server = (id: string, over: Partial<ServerInfo> = {}): ServerInfo =>
@@ -72,5 +72,18 @@ describe("bot store", () => {
     const previews = await readPreviews(["local-chat", "remote-chat"]);
     expect(previews["local-chat"].text).toBe("local:local-chat");
     expect(previews["remote-chat"].text).toBe("box:remote-chat");
+  });
+
+  it("gives a stopped machine's chat the line last read, this run or kept from the last", async () => {
+    noteSession("kept-chat", "asleep");
+    keepPreviews("asleep", { "kept-chat": { text: "from disk", replies: 0 } as never });
+    answers.set("asleep", new Error("asleep is not connected"));
+    expect((await readPreviews(["kept-chat"]))["kept-chat"].text).toBe("from disk");
+
+    answers.delete("asleep");
+    expect((await readPreviews(["kept-chat"]))["kept-chat"].text).toBe("asleep:kept-chat");
+    expect(previewsOf("asleep")?.["kept-chat"].text).toBe("asleep:kept-chat");
+    answers.set("asleep", new Error("asleep is not connected"));
+    expect((await readPreviews(["kept-chat"]))["kept-chat"].text).toBe("asleep:kept-chat");
   });
 });

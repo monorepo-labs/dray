@@ -156,6 +156,7 @@ pub async fn run(port: u16) -> Result<()> {
     let beat_home = home.clone();
     tokio::spawn(async move {
         if let Some(sandbox) = crate::cloud_machine::machine_id().await {
+            crate::cloud_machine::found_machine(&sandbox);
             #[cfg(not(feature = "desktop"))]
             tokio::spawn(auto_update(beat_home.clone()));
             crate::cloud_machine::heartbeat(beat_home, sandbox).await;
@@ -1879,6 +1880,10 @@ async fn connection(
     // at connect. `transcription` is whether the models can be managed here,
     // ready or not, and `app` what `dictation` alone used to say.
     let dictation = cfg!(feature = "desktop") || crate::transcription::dictation_ready().await;
+    let wake = match store::get_home_app_dir().await {
+        Ok(home) => crate::cloud_machine::wake_route(&home).await,
+        Err(_) => None,
+    };
     let welcome = json!({
         "v": PROTOCOL,
         "version": env!("CARGO_PKG_VERSION"),
@@ -1895,6 +1900,8 @@ async fn connection(
         "stalls": true,
         // Never `id`: every client reads a frame's `id` as a call's, and a phone's fails on a string.
         "identity": server_id(token),
+        // A Dray Cloud machine's way to be woken once paused, kept by a phone for then.
+        "wake": wake,
     });
     // The welcome stays text whatever was asked: a client reads it before it
     // knows whether this server understood `deflate` at all.

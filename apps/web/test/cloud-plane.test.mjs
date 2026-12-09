@@ -308,6 +308,24 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.equal(fake.calls.filter((c) => c.op === "snapshot").length, 0);
   });
 
+  test("a paused machine wakes for a client holding its serve token, and for no other token", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Phone" });
+    const r = await row(machine.id);
+    fake.set(r.providerId, "running");
+    await beat(r.providerId, machine.id, { busy: false, idle: { idleSeconds: 600 } });
+    assert.equal((await row(machine.id)).state, "paused");
+    fake.set(r.providerId, "stopped");
+
+    await assert.rejects(plane.resumeByToken(cloud, hmac(`machine:${machine.id}`), r.providerId, "http://site"), { code: "not_found" });
+    await assert.rejects(plane.resumeByToken(cloud, machine.token, "ib_nothing", "http://site"), { code: "not_found" });
+    assert.equal((await row(machine.id)).state, "paused");
+
+    const woken = await plane.resumeByToken(cloud, machine.token, r.providerId, "http://site");
+    assert.deepEqual(Object.keys(woken), ["state"], "answers no token or address");
+    assert.equal((await row(machine.id)).state, "awake");
+    assert.equal((await runs(machine.id)).at(-1).endedAt, null, "a wake opens a run");
+  });
+
   test("a bot's routine keeps it awake when near, and wakes it from pause just before it is due", async () => {
     const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Clock" });
     const p = (await row(machine.id)).providerId;

@@ -6,8 +6,9 @@ import { signedInUser } from "./connection-routes";
 import { instaboxProvider } from "./instabox.ts";
 import type { Provider } from "./provider.ts";
 import { r2FromEnv } from "./r2.ts";
+import { origin } from "../origin.ts";
 
-import { wakeDue } from "./machines.ts";
+import { resumeByToken, wakeDue } from "./machines.ts";
 
 export { deleteMachine, listMachines, resumeMachine, startMachine } from "./machines.ts";
 
@@ -105,4 +106,14 @@ export async function wakeRoute(req: Request) {
     await wakeDue(cloud, new URL(req.url).origin);
     return new Response(null, { status: 204 });
   });
+}
+
+/// A machine's own wake for a client holding its serve token (`resumeByToken`).
+export async function tokenResumeRoute(req: Request) {
+  const cloud = cloudFromEnv();
+  if (!cloud) return new Response(null, { status: 404 });
+  const body = await req.json().catch(() => null);
+  return answer(cloud.provider.name, async () =>
+    Response.json(await resumeByToken(cloud, bearer(req), body?.sandbox, origin(req))),
+  );
 }

@@ -383,6 +383,25 @@ fn git_env(existing: Option<&str>, dray: &Path, author: Option<&Author>, bot: bo
     env
 }
 
+/// This machine's id once [`machine_id`] has found it at start.
+static MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Kept for [`wake_route`], which every connect asks.
+pub fn found_machine(id: &str) {
+    let _ = MACHINE.set(id.to_string());
+}
+
+/// How a client holding this server's token wakes the machine once it is
+/// paused: a POST to `url` naming `sandbox`, the serve token as bearer. A
+/// phone has no Dray sign-in to ask the control plane with, only this token,
+/// so it keeps this from a welcome while the machine is up. `None` off Dray Cloud.
+pub async fn wake_route(home: &Path) -> Option<serde_json::Value> {
+    let sandbox = MACHINE.get()?;
+    let cloud = read_cloud_file(&tokio::fs::read_to_string(home.join(CLOUD_FILE)).await.ok()?).ok()?;
+    let url = format!("{}/resume", cloud.url.trim_end_matches('/'));
+    Some(serde_json::json!({ "url": url, "sandbox": sandbox }))
+}
+
 /// Whether the control plane made this machine for a user's bots, read off
 /// `cloud.json` now, since one written after start counts.
 pub async fn is_bot_machine(home: &Path) -> bool {
@@ -650,6 +669,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dray-cloud-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(dir.join("sessions")).unwrap();
         dir
+    }
+
+    /// A phone keeps this from a welcome and posts to it once the machine is paused.
+    #[tokio::test]
+    async fn a_cloud_machine_names_its_wake_route() {
+        let home = temp_home();
+        found_machine("ib_rig");
+        assert!(wake_route(&home).await.is_none(), "no cloud.json, no route");
+        std::fs::write(home.join(CLOUD_FILE), r#"{"url":"https://drayhq.com/api/cloud/","secret":"s","kind":"bot"}"#).unwrap();
+        assert_eq!(
+            wake_route(&home).await,
+            Some(serde_json::json!({ "url": "https://drayhq.com/api/cloud/resume", "sandbox": "ib_rig" })),
+        );
     }
 
     #[test]

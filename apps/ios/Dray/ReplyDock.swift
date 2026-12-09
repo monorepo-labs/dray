@@ -48,6 +48,8 @@ struct ReplyDock: View {
     }
     private var open: Bool { phase != .rest }
     private var connected: Bool { store.serverState[key.server] == .connected }
+    /// A paused Cloud machine takes a send too: it is woken first (`Store.wake`).
+    private var sendable: Bool { connected || store.canWake(key.server) }
     /// Down long enough that its session says so; a quick reconnect dims nothing.
     private var away: Bool { store.lost.contains(key.server) }
     /// Settings' pick, else anything that can: the words come back to this draft whoever reads them.
@@ -94,7 +96,7 @@ struct ReplyDock: View {
                 // Dim while the server or the network is away; the banner up top says why, and typing still works.
                 if typing {
                     ChatInput(placeholder: "Message", text: Binding(get: { store.drafts[key] ?? "" }, set: { store.drafts[key] = $0 }),
-                              sending: sending, sendable: !text.isEmpty && !sending && connected, send: send, assist: assist)
+                              sending: sending, sendable: !text.isEmpty && !sending && sendable, send: send, assist: assist)
                 } else {
                     // New task's size while it listens; back to rest size once the bubble takes the room.
                     DockOrb(draft: key, size: phase == .recording || phase == .transcribing ? 120 : 76, tap: tapped)
@@ -232,7 +234,7 @@ struct ReplyDock: View {
                 if sending { ProgressView().tint(.black) } else { Label("Send", systemImage: "arrow.up").labelStyle(SendLabel()) }
             }
             .buttonStyle(DockButtonStyle(kind: .primary))
-            .disabled(phase != .ready || sending || !connected)
+            .disabled(phase != .ready || sending || !sendable)
             .accessibilityLabel("Send")
         }
     }

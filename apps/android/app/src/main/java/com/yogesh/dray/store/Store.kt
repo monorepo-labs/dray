@@ -18,6 +18,7 @@ import com.yogesh.dray.model.sessionBranch
 import com.yogesh.dray.model.stageRuns
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.net.Connection
+import com.yogesh.dray.net.http
 import com.yogesh.dray.net.Network
 import com.yogesh.dray.net.connectionFailure
 import com.yogesh.dray.net.socketUrl
@@ -39,6 +40,7 @@ import com.yogesh.dray.wire.Sharing
 import com.yogesh.dray.wire.Snapshot
 import com.yogesh.dray.wire.StatusEvent
 import com.yogesh.dray.wire.TitleEvent
+import com.yogesh.dray.wire.WakeRoute
 import com.yogesh.dray.wire.decodeList
 import com.yogesh.dray.wire.decodeOrNull
 import com.yogesh.dray.wire.get
@@ -63,6 +65,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -113,7 +118,12 @@ class Store(private val context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = context.getSharedPreferences("store", Context.MODE_PRIVATE)
     private val secrets = Secrets(context)
-    private val cache = Cache(File(context.cacheDir, "dray"))
+    // Not `cacheDir`, which the system clears under pressure: a machine asleep then has nothing to draw.
+    private val cache = Cache(File(context.noBackupFilesDir, "dray"))
+    /** Each Cloud machine's way to be woken, by server id, from its last welcome (`WakeRoute`). */
+    private val wakeRoutes = mutableMapOf<String, WakeRoute>().apply {
+        prefs.getString("wakeRoutes", null)?.let { runCatching { putAll(wireJson.decodeFromString(wakeRoutesSerializer, it)) } }
+    }
 
     var servers by mutableStateOf(listOf<Server>())
         private set
@@ -363,6 +373,7 @@ class Store(private val context: Context) {
         transcripts.keys.filter { it.server in gone }.forEach { transcripts.remove(it) }
         servers = servers.filter { it.id != id }
         gone.forEach { cache.forget(it) }
+        keepWakeRoute(id, null)
     }
 
     /** Transcripts stay: a session left open across off and on is reloaded by `connected`. */
@@ -431,6 +442,7 @@ class Store(private val context: Context) {
     /** Down long enough to say so: a paired server's copy through a Mac comes back in its place. */
     private fun failing(id: String) {
         lost = lost + id
+        for (key in waiting) if (key.server == id) unheld(key)
         if (servers.any { it.id == id && it.via == null } && unreachable.add(id)) reshare()
     }
 
@@ -587,6 +599,7 @@ class Store(private val context: Context) {
             }
         }
         if (servers.none { it.id == server }) return
+        keepWakeRoute(server, connections[server]?.welcome?.wake)
         scope.launch { loadBots(server) }
         scope.launch { loadHeld(server) }
         scope.launch { loadShared(server) }
@@ -600,6 +613,56 @@ class Store(private val context: Context) {
         // After the transcripts: a mark costs a `gh` call per repo, missed messages must not wait on it.
         loadProjects(server)
         loadMarks(server, force = false)
+        keepBotChats(server)
+    }
+
+    /** Saves the welcome's wake route, or forgets one a server no longer names. */
+    private fun keepWakeRoute(server: String, route: WakeRoute?) {
+        if (wakeRoutes[server] == route) return
+        if (route == null) wakeRoutes.remove(server) else wakeRoutes[server] = route
+        prefs.edit().putString("wakeRoutes", wireJson.encodeToString(wakeRoutesSerializer, wakeRoutes.toMap())).apply()
+    }
+
+    /**
+     * Writes each bot chat's newest turns to the cache without opening it, so a chat never opened on
+     * this phone still draws once its machine is asleep. Chats held in memory are kept by their own reads.
+     */
+    private suspend fun keepBotChats(server: String) {
+        val chats = bots[server].orEmpty().mapNotNull { botChat(server, it).lastOrNull() }
+        for (key in chats) if (transcripts[key] == null) keepChat(key)
+    }
+
+    private suspend fun keepChat(key: SessionKey) {
+        val c = connections[key.server] ?: return
+        val reply = runCatching { c.call("get_session_by_id", readArgs(key, jsonOf("sessionId" to key.id, "turns" to 8))) }.getOrNull() ?: return
+        if (reply.ok !is JsonNull) withContext(Dispatchers.IO) { cache.writeTranscript(key, reply.ok.toString()) }
+    }
+
+    /** Whether a send to `server` while it is down can wake it first. */
+    fun canWake(server: String) = server in wakeRoutes && servers.any { it.id == server && it.via == null }
+
+    /**
+     * Wakes `server`'s machine where its welcome said how, and waits for it to answer: a message to
+     * a paused Cloud machine goes once it is up. False where it can't be woken or never answered.
+     */
+    internal suspend fun wake(server: String): Boolean {
+        if (serverState[server] == ConnState.Connected) return true
+        if (!canWake(server)) return false
+        val route = wakeRoutes[server] ?: return false
+        val token = token(server) ?: return false
+        val body = jsonOf("sandbox" to route.sandbox).toString().toRequestBody("application/json".toMediaType())
+        val request = Request.Builder().url(route.url).header("Authorization", "Bearer $token").post(body).build()
+        val woken = withContext(Dispatchers.IO) { runCatching { http.newCall(request).execute().use { it.isSuccessful } }.getOrDefault(false) }
+        if (!woken) return false
+        val until = System.currentTimeMillis() + WAKE_WAIT_MS
+        while (System.currentTimeMillis() < until) {
+            if (serverState[server] == ConnState.Connected) return true
+            // Not the backoff's schedule, which grows to 30s: the machine is known to be coming up.
+            // An attempt under way is left to finish.
+            if (serverState[server] !is ConnState.Connecting) connections[server]?.retryNow()
+            delay(1_000)
+        }
+        return serverState[server] == ConnState.Connected
     }
 
     internal suspend fun loadBots(server: String) {
@@ -780,6 +843,7 @@ class Store(private val context: Context) {
         // Down, the connect reads it: a read now only fails.
         if (serverState[key.server] != ConnState.Connected) {
             waiting += key
+            if (key.server in lost) unheld(key)
             return
         }
         // In the store's scope, one per chat: a screen that leaves cancels only its wait, never the
@@ -791,6 +855,14 @@ class Store(private val context: Context) {
     }
 
     private val firstReads = mutableMapOf<SessionKey, Job>()
+
+    /**
+     * A chat opened on a server that stays down, with nothing cached of it: said, rather than a
+     * spinner waiting on a read that can't start. The connect re-reads every key holding an error.
+     */
+    private fun unheld(key: SessionKey) {
+        if (transcripts[key] == null && transcriptErrors[key] == null) transcriptErrors[key] = "Not connected"
+    }
 
     fun isLoading(key: SessionKey) = transcripts[key] == null && transcriptErrors[key] == null
 
@@ -912,6 +984,9 @@ class Store(private val context: Context) {
         stance: String? = null, fast: Boolean? = null, effortMoved: Boolean = false, harness: String? = null,
         replyTo: ReplyRef? = null,
     ): Boolean {
+        // A paused Cloud machine is woken first, and the message goes once it answers. One that
+        // can't be woken fails below as any server down does, and the dock keeps the words.
+        if (serverState[key.server] != ConnState.Connected) wake(key.server)
         val c = connections[key.server] ?: return false.also { lastError = "Not connected" }
         return try {
             var item = decodeOrNull<SessionItem>(c.call("get_session_by_id", jsonOf("sessionId" to key.id, "turns" to 0)).ok)
@@ -1106,6 +1181,8 @@ class Store(private val context: Context) {
                 if (s.status != "in_progress") strand(key)
                 // Live events reach memory alone; the turn's end re-reads it so a cold open has the reply.
                 if (ended && transcripts[key] != null) scope.launch { reload(key) }
+                // A bot chat not open here is kept too, so its machine pausing leaves the reply readable.
+                else if (ended && bot(key) != null) scope.launch { keepChat(key) }
             }
             "session_title" -> decodeOrNull<TitleEvent>(payload)?.let { t ->
                 val key = SessionKey(server, t.sessionId)
@@ -1206,13 +1283,16 @@ class Store(private val context: Context) {
         /** How long a server may stay down before a session on it says so. */
         const val LOST_AFTER_MS = 10_000L
         private val copyIdsSerializer = MapSerializer(String.serializer(), String.serializer())
+        private val wakeRoutesSerializer = MapSerializer(String.serializer(), WakeRoute.serializer())
+        /** How long a send waits for a woken machine to answer: a Cloud start is measured in tens of seconds. */
+        const val WAKE_WAIT_MS = 120_000L
     }
 }
 
 @Serializable
 data class CachedList(val items: List<SessionItem>, val projects: List<Project>, val bots: List<Bot>)
 
-/** Files under the cache dir, which the system may clear: everything here is read again from its server. */
+/** Each server's last list and transcripts, read again from it whenever it answers. */
 class Cache(private val root: File) {
     private fun folder(server: String) = File(root, server)
 

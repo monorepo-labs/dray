@@ -8,6 +8,7 @@ import {
   PLAN,
   ROW,
   type Row,
+  same,
   serveToken,
   snapshotOf,
   sweep,
@@ -323,6 +324,20 @@ async function resumeRow(cloud: Cloud, row: Row, userId: string, origin: string)
     if (run.opened) await cancelRun(run.id);
     throw e;
   }
+}
+
+/// Wakes a machine for a client holding only its serve token: a phone paired
+/// to it, which has no Dray sign-in to ask with, sending a message while it
+/// sleeps. The token already runs anything on the machine, so waking it gives
+/// nothing more; the wake is billed to whoever made it, as a routine's is.
+/// `sandbox` is the provider's id, which the machine's welcome names.
+export async function resumeByToken(cloud: Cloud, token: string, sandbox: unknown, origin: string) {
+  if (typeof sandbox !== "string" || !token) throw gone();
+  const { rows } = await pool.query<Row>(`select ${ROW} from cloud_machine where "providerId" = $1 and state <> 'deleted'`, [sandbox]);
+  const row = rows[0];
+  if (!row || !same(token, serveToken(cloud, row.id)) || !row.userId) throw gone();
+  const { machine } = await resumeRow(cloud, row, row.userId, origin);
+  return { state: machine.state };
 }
 
 /// Wakes every paused bot whose next routine is under [`WAKE_LEAD`] away, so
