@@ -6,7 +6,7 @@ import AgentIcon from "@/components/AgentIcon";
 import { BoatIcon, CheckIcon, FolderIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import AddAgentMenu, { MORE_AGENTS } from "@/components/settings/AddAgentMenu";
-import { AppRow, Field, Heading, MASK, PasteEnv } from "@/components/settings/CloudSettings";
+import { AppRow, Field, Heading, MachineSizeRow, MASK, PasteEnv } from "@/components/settings/CloudSettings";
 import { useOwnSettingsTitle } from "@/components/settings/headerAction";
 import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
@@ -17,14 +17,14 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { useCopied } from "@/hooks/useCopied";
-import { boatApi, boatServer, refreshBoatAccount, setBoatServer, signedInDetail, type BoatAgent } from "@/lib/byoBoat";
+import { boatApi, boatKeyServer, boatServer, refreshBoatAccount, refreshBoatSizes, setBoatServer, signedInDetail, type BoatAgent } from "@/lib/byoBoat";
 import { githubSlug } from "@/lib/cloud";
 import { cloudApi, withDetected, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
-import type { BoatAccount, BoatBase, BuildStep, GithubRepo, Project, SignedIn, SignInProgress, SignIns } from "@/types/events";
+import type { BoatAccount, BoatBase, BoatSizes, BuildStep, GithubRepo, Project, SignedIn, SignInProgress, SignIns } from "@/types/events";
 
 /// Settings › Sandboxes (#1861): the reader's own Boat account, its sign-ins
 /// and each project's base, on the server holding the key. Paper: "Cloud for
@@ -81,6 +81,7 @@ function Overview({
   const [account, setAccount] = useState<BoatAccount | null>(null);
   const [signIns, setSignIns] = useState<SignIns | null>(null);
   const [bases, setBases] = useState<BoatBase[]>([]);
+  const [sizes, setSizes] = useState<BoatSizes | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [signing, setSigning] = useState<BoatAgent | null>(null);
   const [picking, setPicking] = useState(false);
@@ -91,17 +92,26 @@ function Overview({
   const [refused, setRefused] = useState(false);
   const tooOld = refused || olderThan({ id: server, release: release ?? null }, SINCE.boat);
 
+  const follow = useRef(onServer);
+  follow.current = onServer;
   const read = useCallback(async () => {
     const next = await boatApi.account(server).catch((e) => {
       setRefused(e instanceof ServerTooOld);
       return null;
     });
     if (next) setRefused(false);
+    const found = await refreshBoatAccount();
+    // No key here but one on another server: show that one, as the composer
+    // starts its Boat tasks there.
+    if (next && !next.connected && found.connected && boatKeyServer() !== server) {
+      follow.current(boatKeyServer());
+      return;
+    }
     setAccount(next);
-    if (server === LOCAL) void refreshBoatAccount();
     if (!next?.connected) return;
     setSignIns(await boatApi.signIns(server).catch(() => null));
     setBases(await boatApi.bases(server).catch(() => []));
+    setSizes(await boatApi.sizes(server).catch(() => null));
   }, [server]);
   useEffect(() => void read(), [read, release]);
 
@@ -116,6 +126,14 @@ function Overview({
   const act = (work: Promise<unknown>) => {
     setError(null);
     return work.catch(setError).then(() => read());
+  };
+  const pickSize = (size: string) => {
+    setSizes((now) => now && { ...now, picked: size });
+    setError(null);
+    void boatApi
+      .setSize(server, size)
+      .then(() => refreshBoatSizes())
+      .catch(setError);
   };
 
   // GitHub's own casing is kept: the base clones to `~/dray/<name>`, where a
@@ -194,6 +212,9 @@ function Overview({
               Connect
             </Button>
           </CardRow>
+        )}
+        {account?.connected && !tooOld && !!sizes?.sizes.length && (
+          <MachineSizeRow title="Default size" sizes={sizes.sizes} current={sizes.picked} onPick={pickSize} />
         )}
       </SettingsCard>
 

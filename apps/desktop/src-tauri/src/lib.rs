@@ -78,6 +78,7 @@ pub mod orchestration;
 pub mod bots;
 pub mod drafts;
 pub mod projects;
+pub mod questions;
 pub mod push;
 pub mod remote_reports;
 pub mod remote_asks;
@@ -274,6 +275,8 @@ async fn send_msg(
     device: Option<session::Device>,
     // The client's clock with its offset, told to a bot alone.
     sent_at: Option<String>,
+    // The message or open question this replies to, from the composer's quote.
+    reply_to: Option<events::ReplyRef>,
     sink: Sink,
 ) -> Result<SendOutcome, Fail> {
     // The tolerant `Deserialize` reads a name this build doesn't know as
@@ -319,6 +322,11 @@ async fn send_msg(
             Some(session::Origin::new(device, sent_at, chrono::Local::now().date_naive()))
         }
         None => None,
+    };
+    let origin = match (origin, reply_to) {
+        (Some(origin), reply) => Some(session::Origin { reply, ..origin }),
+        (None, Some(reply)) => Some(session::Origin { device: session::Device::Other, time: None, reply: Some(reply) }),
+        (None, None) => None,
     };
 
     let outcome = manager()

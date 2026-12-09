@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { writeDraft, readDraft } from "@/hooks/useDraft";
 import { channel } from "@/lib/channel";
-import { remoteServers } from "@/lib/servers";
+import { cloudServer, remoteServers, serverConnected } from "@/lib/servers";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import type { ServerInfo } from "@/types/events";
 
@@ -17,6 +17,19 @@ export const boatAsleepById = (id: ServerId): boolean =>
 /// Resumes it, and answers once its server is up. Shared by every caller, so
 /// Resume pressed during a send runs one `boat resume`.
 export const resumeBoat = (id: ServerId): Promise<void> => invoke("resume_boat", { id }, LOCAL);
+
+/// Asleep as a send reads it: a sandbox stopped or on its way back, or a cloud
+/// machine with no connection, since the listing that would say stopped can
+/// be 30s behind.
+export const asleepById = (id: ServerId): boolean => boatAsleepById(id) || (cloudServer(id) && !serverConnected(id));
+
+/// Wakes `id` where it is asleep and answers once its server is up, so an
+/// action on it can simply wait on this. Answers whether it had to.
+export async function wakeIfAsleep(id: ServerId): Promise<boolean> {
+  if (!asleepById(id)) return false;
+  await resumeBoat(id);
+  return true;
+}
 
 /// `boat extend`: `minutes` from now, and every later resume's length. It
 /// sets the time left, never adds to it.

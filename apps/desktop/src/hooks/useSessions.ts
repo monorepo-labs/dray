@@ -6,7 +6,7 @@ import { networkOffline, offlineFailure, subscribeNetwork } from "@/lib/network"
 import { indexRow, keptRow, loadServerCaches, saveServerCache, unreachable, withKept } from "@/lib/serverCache";
 import { loginOf, seedLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptPrMark, prMarksChanged } from "@/hooks/usePrMarks";
-import { boatAsleepById, holdThroughResume, resumeBoat } from "@/lib/boat";
+import { asleepById, holdThroughResume, resumeBoat } from "@/lib/boat";
 import { CLOUD_BOT, CloudError, cloudIo, isCloud, onCloud, placeTask, setCloudFailure, setPlacing } from "@/lib/cloud";
 import { boatIo, onBoat } from "@/lib/byoBoat";
 import { keepCloudTranscript, keptCloudTranscript } from "@/lib/cloudTranscripts";
@@ -31,7 +31,7 @@ import {
 import { hiddenChildren, leftToParent } from "@/lib/crew";
 import { repoChanged } from "@/lib/prSync";
 import { dropHeld, dropHeldAsks, heldFor, holdEarlyEvent, isAsk } from "@/lib/earlyEvents";
-import { flushHeld, heldFlagFor, holdFlags, noteFlagWrite, onLanded, overlayHeld, settleAfterSend, unholdFlags, useHeldFlags } from "@/lib/heldFlags";
+import { botServerOf, flushHeld, heldFlagFor, holdFlags, noteFlagWrite, onLanded, overlayHeld, settleAfterSend, unholdFlags, useHeldFlags } from "@/lib/heldFlags";
 import { fastFor, fastNotice } from "@/lib/fastMode";
 import { isWindowFocused, onFocusChange } from "@/lib/focus";
 import { setShownChats, viewedElsewhere } from "@/lib/presence";
@@ -54,7 +54,7 @@ import { activeSpace, allowedInSpace, moveSpace, orderProjects, PROJECT_ORDER_KE
 import { FIRST_MOUNT } from "@/lib/turnWindow";
 import { forget, stopWaiting, upload, waitFor } from "@/lib/uploads";
 import type { Draft } from "./useDrafts";
-import { AgentEvent, ApprovalPolicy, Attachment, BackgroundTask, Bot, BranchList, Effort, Harness, ImageRef, IssueRef, IssuesChangedEvent, Model, ModelId, Project, QueueChangedEvent, QueuedMessage, SendOutcome, SessionIndexItem, SessionPage, SessionDeletedEvent, SessionSnapshot, SessionStatus, SessionServingEvent, SessionStatusEvent, SessionTitleEvent } from "../types/events";
+import { AgentEvent, ApprovalPolicy, Attachment, BackgroundTask, Bot, BranchList, Effort, Harness, ImageRef, IssueRef, IssuesChangedEvent, Model, ModelId, Project, QueueChangedEvent, QueuedMessage, ReplyRef, SendOutcome, SessionIndexItem, SessionPage, SessionDeletedEvent, SessionSnapshot, SessionStatus, SessionServingEvent, SessionStatusEvent, SessionTitleEvent } from "../types/events";
 
 const DEFAULT_EFFORT: Effort = "high";
 
@@ -854,6 +854,7 @@ const provisionalPrompt = (
   attachments: Attachment[],
   // A new session holds no events and starts at 0.
   seq = 0,
+  replyTo: ReplyRef | null = null,
 ): AgentEvent => ({
   id,
   sessionId,
@@ -871,6 +872,7 @@ const provisionalPrompt = (
     queued: false,
     from: null,
     cwd: null,
+    ...(replyTo ? { replyTo } : {}),
   },
 });
 
@@ -952,6 +954,8 @@ const handleSendMsg = async (
   // Where a new session's worktree starts, from a draft `dray draft new
   // --base` saved. Without one, the worktree branch picker's.
   baseRef: string | null = null,
+  // The message or open question the composer's quote strip names.
+  replyTo: ReplyRef | null = null,
 ): Promise<boolean> => {
   const attachmentPaths = attachments.map((a) => a.path);
 
@@ -1087,12 +1091,12 @@ const handleSendMsg = async (
   // cloud machine that is merely unreachable is asked back the same way: the
   // listing that would say it stopped can be 30s behind.
   const target = serverOfPath(cwd);
-  const asleep = boatAsleepById(target) || (isCloud(target) && !serverConnected(target));
+  const asleep = asleepById(target);
   const letGo = asleep ? holdThroughResume(isNewSession ? null : sessionId, message) : null;
 
   if (isNewSession) {
     const shell: SessionSnapshot = {
-      events: [provisionalPrompt(provisional, sessionId, harness, message, attachments)],
+      events: [provisionalPrompt(provisional, sessionId, harness, message, attachments, 0, replyTo)],
       olderBefore: null,
       lite: false,
       sessionId,
@@ -1102,6 +1106,7 @@ const handleSendMsg = async (
       branch: !worktree && !placed ? branch : null,
       worktreeName: null,
       worktreeRemoved: false,
+      inPlace: false,
       // Provisional. The backend truncates its own way and `session_title`
       // overwrites it again once generation lands, so this only has to be
       // better than an empty header for the seconds in between.
@@ -1142,6 +1147,7 @@ const handleSendMsg = async (
                   message,
                   attachments,
                   nextMainSeq(s.events),
+                  replyTo,
                 ),
               ],
             }
@@ -1224,6 +1230,7 @@ const handleSendMsg = async (
       isNewSession,
       device: DEVICE,
       sentAt: localNow(),
+      ...(replyTo ? { replyTo } : {}),
     });
     if (heldAtSend) {
       void settleAfterSend(heldAtSend, sentAt).catch((e) => console.error("could not settle a held flag", e));
@@ -1888,7 +1895,7 @@ const setSessionFlags = async (
   // since it stops a child only that server can reach.
   const holdable = flags.aside !== undefined && flags.archived === undefined && flags.hidden === undefined;
   const hold = async () => {
-    await holdFlags(server, sessionId, { aside: flags.aside!, pinned: flags.pinned });
+    await holdFlags(server, sessionId, { aside: flags.aside!, pinned: flags.pinned }, botServerOf(sessionIndexItemsRef.current, sessionId));
     return true;
   };
   if (holdable && server !== LOCAL && !serverConnected(server)) {

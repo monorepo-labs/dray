@@ -1,5 +1,5 @@
 import { Image } from "lucide-react";
-import type { CSSProperties } from "react";
+import { useContext, type CSSProperties } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
 import SessionAvatar from "@/components/SessionAvatar";
@@ -7,6 +7,7 @@ import ClampedBody from "@/components/chat/ClampedBody";
 import FileLink from "@/components/chat/FileLink";
 import ImageRow from "@/components/chat/ImageRow";
 import { ReactionBadge } from "@/components/chat/Reactions";
+import { JumpContext, ReplyQuote } from "@/components/chat/Replies";
 import { InlineButton, InlineLink, inlineMark } from "@/components/chat/InlineMark";
 import { useChatSession } from "@/hooks/useChatSession";
 import { absolutePath } from "@/lib/filePath";
@@ -27,7 +28,7 @@ import { commandBrand } from "@/lib/pluginBrand";
 import { stripSenderPrefix } from "@/lib/relay";
 import { useSendProgress } from "@/lib/uploads";
 import { cn } from "@/lib/utils";
-import type { Bot, ImageRef, IssueRef, MessageSender } from "@/types/events";
+import type { Bot, ImageRef, IssueRef, MessageSender, ReplyRef } from "@/types/events";
 
 /// Where a bot's reaction sits: out to the side of the top corner, in the 15% no
 /// bubble reaches and inside the bubble's own height, so it lands without
@@ -75,6 +76,7 @@ export default function UserMessage({
   from = null,
   cwd: writtenIn = null,
   reaction = null,
+  replyTo = null,
   onOpenSession,
   onOpenBot,
 }: {
@@ -96,6 +98,8 @@ export default function UserMessage({
   cwd?: string | null;
   /// A bot's emoji on this message, drawn as a badge on the bubble's corner.
   reaction?: string | null;
+  /// What this message replies to, quoted at the top of the bubble.
+  replyTo?: ReplyRef | null;
   /// Opens the sending session. Absent where nothing can navigate, which draws
   /// the attribution as a plain line rather than hiding it.
   onOpenSession?: (sessionId: string) => void;
@@ -132,9 +136,11 @@ export default function UserMessage({
   const pictured = images.length > missing.length;
   // Dimmed the way a queued prompt is: the same message a moment early.
   const uploading = useSendProgress(eventId ?? "");
+  const jump = useContext(JumpContext);
+  const jumpTo = replyTo?.eventId;
 
   return (
-    <div className={cn("flex flex-col items-end gap-1.5", uploading !== null && "opacity-55")}>
+    <div className={cn("flex flex-col items-end gap-1.5", uploading !== null && "opacity-55")} data-event-id={eventId}>
       {/* Topmost, above even the attachments: who is talking is read before
           anything they sent. The mark is generated from the session's id rather
           than fetched — a session is not an account and has no picture — so it
@@ -187,6 +193,7 @@ export default function UserMessage({
         // this sits *in* the transcript rather than floating at the window's
         // edge, and the crisper one read as an edge cut under it.
         <div
+          data-ring
           className={cn(
             "user-bubble max-w-[85%] rounded-xl bg-card px-3 py-2 text-card-foreground shadow-(--shadow-card)",
             reaction && "relative",
@@ -205,6 +212,7 @@ export default function UserMessage({
               every other message sideways. Anywhere rather than `break-words`:
               only `anywhere` shrinks min-content width, which is the part that
               sets that scroll width. */}
+          {replyTo && <ReplyQuote reply={replyTo} onJump={jump && jumpTo ? () => jump(jumpTo) : undefined} />}
           <ClampedBody className="text-chat">
             {/* Plain runs concatenate back to `text` exactly, so the spacing the
                 user typed survives — nothing here is rebuilt from a parse.

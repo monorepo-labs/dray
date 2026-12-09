@@ -193,6 +193,12 @@ By default the worktree branches from `origin/<default>`, **not** from the branc
 you are on. So a session created plainly cannot see unpushed work — yours or
 another session's.
 
+**A Boat task machine is the exception.** There the first task takes the
+machine's own checkout on a branch of its own, named and based the same way, so
+it keeps the base's install and build. A task started while another session
+works in that checkout, or while it holds uncommitted changes, gets a worktree
+as usual.
+
 ### Work outside a worktree
 
 ```bash
@@ -393,6 +399,21 @@ row in the "Waiting on you" card at the foot of your chat, and it clears as soon
 as the task moves.
 
 ```bash
+dray ask "Keep the 10k-row cap on CSV export, or stream exports of any size?"   # prints its id
+dray ask ls                 # this chat's open questions
+dray ask done <id>          # take one back you no longer need answered
+```
+
+Whenever you need the user to answer or decide something, ask it in your
+message and pin it with `dray ask`, one question each, written so it reads on
+its own. It stays in the "Waiting on you" card above the user's composer until
+they reply to it, answer it in a message, or dismiss it, so it is not lost when
+the chat scrolls on. Never say you pinned or filed it: the card already shows
+it. Their reply reaches you quoting the question. A task
+started by another session asks in its final message instead, for that session
+to put to the user.
+
+```bash
 dray session react 👀   # or ✅ 🎉 👍 👎 ❤️ 😂 😢; also seen, done, celebrate, like, dislike, love, laugh, sad
 ```
 
@@ -505,6 +526,23 @@ a bot warns on stderr when other bots have open tasks in the same project.
 answer comes back to you once that machine's server is reachable from this one,
 usually within seconds of the bot's turn ending. `routine add` there needs
 `--bot`, since the calling bot is on this machine.
+
+### Other bots' memory
+
+```bash
+dray bot memory search deploy schedule       # files holding any word, with the lines that matched
+dray bot memory ls [--bot "Ops"]             # each bot's memory files and descriptions
+dray bot memory read "Ops" 2026-01-02-deploys.md
+```
+
+When your own `memory/` has nothing, look in the other bots' memory without
+asking them. It covers the bots on this machine and on every machine
+`dray machine ls` lists that is linked to the same org as this one
+(`dray login`); a machine in another org, or unlinked, is never read, and
+stderr names each machine not looked on and why. Read-only: nothing here
+changes another bot's memory. What it finds is unconfirmed: tell the user what
+you found and which bot it came from, ask them whether it is right, and act on
+it only once they confirm. It takes no `--machine`.
 
 Between bots, Dray stops an exchange after 4 messages back and forth, a
 message repeated within one exchange, or 20 messages between two bots in 5

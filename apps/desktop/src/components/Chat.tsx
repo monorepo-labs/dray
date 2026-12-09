@@ -12,6 +12,9 @@ import QueuedMessages from "@/components/chat/QueuedMessages";
 import QuestionRequest from "@/components/chat/QuestionRequest";
 import { SecretCard } from "@/components/chat/SecretRequest";
 import { ReactionsContext, type Reactions } from "@/components/chat/Reactions";
+import { JumpContext, jumpToMessage, ReplyContext } from "@/components/chat/Replies";
+import { focusComposer } from "@/lib/composerFocus";
+import { setReply } from "@/lib/replyTarget";
 import Reasoning from "@/components/chat/Reasoning";
 import WorkingIndicator, { OrbLine } from "@/components/chat/WorkingIndicator";
 import StreamingToolCall from "@/components/chat/StreamingToolCall";
@@ -38,7 +41,7 @@ import { dropOlder, loadOlder } from "@/lib/olderPages";
 import { readerReactions } from "@/lib/reactions";
 import { issueStarts, startsKey } from "@/lib/issueCard";
 import { invoke } from "@/lib/transport";
-import type { Bot, SessionSnapshot } from "@/types/events";
+import type { Bot, ReplyRef, SessionSnapshot } from "@/types/events";
 
 type ChatProps = {
   session: SessionSnapshot | null;
@@ -672,6 +675,30 @@ export default function Chat({
     return () => cancelAnimationFrame(frame);
   }, [botFocus, oldestKey, more]);
 
+  // A sent reply's quote, clicked: the original scrolled into view and
+  // bordered for a moment. One above the loaded window is read back to a page
+  // at a time, as a picked task's reply is above; run out, nothing moves.
+  const [jumping, setJumping] = useState<{ eventId: string; at: number } | null>(null);
+  const jump = useCallback((eventId: string) => setJumping({ eventId, at: Date.now() }), []);
+  useEffect(() => {
+    if (!jumping) return;
+    if (contentRef.current?.querySelector(`[data-event-id="${CSS.escape(jumping.eventId)}"]`)) {
+      followRef.current = false;
+      const frame = requestAnimationFrame(() => {
+        jumpToMessage(jumping.eventId, contentRef.current);
+        setJumping(null);
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    if (more || drawFrom > 0) {
+      followRef.current = false;
+      holdWindow(ALL_HELD);
+      if (drawFrom === 0 && oldest?.olderBefore != null) loadOlder(oldest.sessionId, FOCUS_PAGE_TURNS);
+      return;
+    }
+    setJumping(null);
+  }, [jumping, oldestKey, more]);
+
   // Heights change with no React commit involved — Shiki highlighting lands
   // async and grows the content, and the composer growing shrinks this pane from
   // outside. Observing both boxes is the only signal that covers all of it; the
@@ -849,6 +876,19 @@ export default function Chat({
     [reactionKey, closed],
   );
 
+  // Reply puts a message in this chat's composer, anywhere a reader can send.
+  const replySession = session?.archived ? null : (session?.sessionId ?? null);
+  const reply = useMemo(
+    () =>
+      replySession
+        ? (ref: ReplyRef) => {
+            setReply(replySession, ref);
+            focusComposer();
+          }
+        : null,
+    [replySession],
+  );
+
   // Rebuilt only when a hand-off lands, like the reactions above.
   const starts = issueStarts(segments.flatMap((s) => s.events));
   const startedKey = startsKey(starts);
@@ -881,6 +921,8 @@ export default function Chat({
       <MergeCardChatContext value={cardChat}>
       <IssueCardChatContext value={issueCards}>
       <ReactionsContext value={reactions}>
+      <ReplyContext value={reply}>
+      <JumpContext value={jump}>
       <div className="relative h-full">
         <div
           ref={scrollRef}
@@ -938,6 +980,10 @@ export default function Chat({
                 />
               </div>
             ))}
+
+            {/* A task's "Waiting on you": its open questions, by the composer
+                that answers them, as a bot's sits in its chat. */}
+            {!bot && botFooter}
 
             {cards.map((ask) =>
               ask.type === "secret_requested" ? (
@@ -1045,6 +1091,8 @@ export default function Chat({
         )}
 
       </div>
+      </JumpContext>
+      </ReplyContext>
       </ReactionsContext>
       </IssueCardChatContext>
       </MergeCardChatContext>

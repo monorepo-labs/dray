@@ -32,7 +32,7 @@ const server = (name: string): ServerInfo => ({
   restarting: false,
   boat: { phase: "running", stopsAt: null, warning: true, note: null },
   cloud: false, cloudBot: false,
-  via: null,
+  via: null, viaMachine: null,
   kind: "boat",
 });
 

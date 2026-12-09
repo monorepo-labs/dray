@@ -28,9 +28,11 @@ import com.yogesh.dray.wire.DeletedEvent
 import com.yogesh.dray.wire.DrayError
 import com.yogesh.dray.wire.Payload
 import com.yogesh.dray.wire.PrMark
+import com.yogesh.dray.wire.OpenQuestion
 import com.yogesh.dray.wire.Project
 import com.yogesh.dray.wire.QueueChanged
 import com.yogesh.dray.wire.Queued
+import com.yogesh.dray.wire.ReplyRef
 import com.yogesh.dray.wire.ServingEvent
 import com.yogesh.dray.wire.SessionItem
 import com.yogesh.dray.wire.Sharing
@@ -131,6 +133,10 @@ class Store(private val context: Context) {
     val marks = mutableStateMapOf<ProjectKey, Map<String, PrMark>>()
     /** Each session's unsent reply, kept across leaving the screen. */
     val drafts = mutableStateMapOf<SessionKey, String>()
+    /** What each composer replies to, sent with its next message: Questions.kt. Not kept past a launch. */
+    val replies = mutableStateMapOf<SessionKey, ReplyRef>()
+    /** Each session's open questions (#1937), as its server last said: Questions.kt. */
+    val questions = mutableStateMapOf<SessionKey, List<OpenQuestion>>()
     private var shownError by mutableStateOf<String?>(null)
     /** An action's failure, for the toast. One being offline explains is left out: the offline line says it already. */
     var lastError: String?
@@ -371,6 +377,7 @@ class Store(private val context: Context) {
         asks.keys.filter { it.server == id }.forEach { asks.remove(it) }
         marks.keys.filter { it.server == id }.forEach { marks.remove(it) }
         marksAt.keys.removeAll { it.server == id }
+        botState.held.remove(id)
         tasks.keys.filter { it.server == id }.forEach { tasks.remove(it) }
         serving.keys.filter { it.server == id }.forEach { serving.remove(it) }
         queued.keys.filter { it.server == id }.forEach { queued.remove(it) }
@@ -581,6 +588,7 @@ class Store(private val context: Context) {
         }
         if (servers.none { it.id == server }) return
         scope.launch { loadBots(server) }
+        scope.launch { loadHeld(server) }
         scope.launch { loadShared(server) }
         onConnected.forEach { it(server) }
         // Heard on the old socket, so older than the read below; a read never moves `modified`, so a stale `completed` would win.
@@ -902,6 +910,7 @@ class Store(private val context: Context) {
     suspend fun send(
         key: SessionKey, text: String, model: String? = null, effort: String? = null,
         stance: String? = null, fast: Boolean? = null, effortMoved: Boolean = false, harness: String? = null,
+        replyTo: ReplyRef? = null,
     ): Boolean {
         val c = connections[key.server] ?: return false.also { lastError = "Not connected" }
         return try {
@@ -937,6 +946,8 @@ class Store(private val context: Context) {
                     "baseRef" to null,
                     "isNewSession" to false,
                     *sentFrom(),
+                    // A server from before #1937 reads no such argument and sends the words alone.
+                    *replyArg(replyTo),
                 ),
             ).ok
             decodeOrNull<SessionItem>(reply["snapshot"])?.let { setItem(SessionKey(key.server, it.sessionId), it) }
@@ -1051,6 +1062,7 @@ class Store(private val context: Context) {
     private fun handle(server: String, name: String, frame: JsonObject) {
         val payload = frame["payload"]
         botFrame(server, name, payload)
+        questionFrame(server, name, payload)
         when (name) {
             "agent_event" -> AgentEvent.decode(payload)?.let { apply(SessionKey(server, it.sessionId), it) }
             "live_state" -> {

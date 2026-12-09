@@ -34,12 +34,43 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.42.0 · 2026-12-09 · notify
+
+### New
+
+- **Reply to a message.** Reply sits beside React on a bot's messages and
+  a task's. The quote rides above what you send, and a click on it jumps
+  back to the original. A two-finger swipe right on a message replies too.
+- **Open questions in Waiting on you.** A question an agent asked and you
+  haven't answered shows there, in bot chats and tasks. Reply to it or
+  dismiss it.
+- **Pick a Boat task's machine size**, in the composer's Boat row and in
+  Settings → Sandboxes, as for Cloud.
+
+### Improved
+
+- A task on a Boat task machine branches in the machine's checkout instead
+  of a new worktree, so it keeps the base's install and build and gets
+  going sooner.
+
+### Fixed
+
+- Boat tasks no longer fail with a 401: Claude's sign-in saved a broken
+  token.
+- Signing in on a sleeping Cloud machine wakes it first, instead of saying
+  Cloud is not connected. Moving a bot onto or off it wakes it too.
+- A bot's task machine that is down when Dray starts still lists its
+  tasks.
+- A task set aside while its machine is down stays set aside, and Waiting
+  on you no longer lists it.
+- A bot no longer repeats a secret or sign-in card's link and steps in
+  chat.
+
 ## 0.41.0 · 2026-12-09 · notify
 
 ### New
 
-- **Google Antigravity is now an agent in Dray.** Pick it for any task or
-  bot, with its Gemini models and effort levels. It runs on Boat too.
+- **Google Antigravity, now in Dray.**
   ![The Antigravity logo](changelog/antigravity.png)
   <!-- highlight: desktop -->
 - **Settings → Cloud walks you through setup after you buy the Bots plan.**

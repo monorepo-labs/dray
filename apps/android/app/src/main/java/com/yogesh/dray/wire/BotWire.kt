@@ -19,6 +19,22 @@ data class BotPreview(
     val plain: Boolean = false,
 )
 
+/**
+ * A flag a server holds for a session on a machine that is down (#1050, #1178): This Mac's, where
+ * the desktop set a task aside, or merged its PR and settled it, while its sandbox slept.
+ * `held_session_flags` answers them, `held_flags_changed` carries them under `held`.
+ */
+@Serializable
+data class HeldFlag(
+    val sessionId: String,
+    val aside: Boolean? = null,
+    val pinned: Boolean? = null,
+    /** Set on a held settle alone. */
+    val archived: Boolean? = null,
+    /** When it was held; bringing a task back restarts its clock from here, as the desktop does. */
+    val at: String? = null,
+)
+
 /** `dray session merge-card`'s card: the task, its repo and the PR to land. */
 @Serializable
 data class MergeCard(

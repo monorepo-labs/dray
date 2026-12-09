@@ -133,7 +133,9 @@ elif [ ! -s "$dir/url" ]; then
 elif [ "$(cat "$dir/exit" 2>/dev/null)" = 0 ]; then
   case $agent in
     claude)
-      token=$(plain | tr -d ' \n' | grep -oE 'sk-ant-oat01-[A-Za-z0-9_-]{20,}' | head -n1)
+      # Read off its own line: joined to the next, it took "Store this token
+      # securely" in as token and Claude answered 401 (#1941).
+      token=$(plain | grep -oE 'sk-ant-oat01-[A-Za-z0-9_-]{20,}' | head -n1)
       if [ -n "$token" ]; then
         mkdir -p "$HOME/.config/dray"
         (umask 077; printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$token" >"$HOME/.config/dray/claude.env")

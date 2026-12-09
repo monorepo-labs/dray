@@ -34,7 +34,7 @@ export function DifferenceArt({ art }: { art: Art }) {
       );
     case "agents":
       return (
-        <div className="mx-auto grid grid-cols-3 gap-[2px]">
+        <div className="mx-auto grid grid-cols-4 gap-[2px]">
           {AGENTS.map(([name, glyph]) => (
             <div key={name} className="flex size-[72px] items-center justify-center bg-[#FFFFFF14] light:bg-white">
               <div style={{ zoom: 0.7 }}>{glyph}</div>

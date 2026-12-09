@@ -3,6 +3,7 @@ import { KeyIcon } from "@heroicons/react/16/solid";
 import AssistantMessage from "@/components/chat/AssistantMessage";
 import Reasoning from "@/components/chat/Reasoning";
 import ToolCall from "@/components/chat/ToolCall";
+import { Replyable } from "@/components/chat/Replies";
 import UserMessage from "@/components/chat/UserMessage";
 import FileEdits from "@/components/chat/FileEdits";
 import IssueCard from "@/components/chat/IssueCard";
@@ -147,13 +148,19 @@ export default function EventRow({
           issues={payload.issues}
           from={payload.from}
           cwd={payload.cwd}
+          replyTo={payload.replyTo}
           onOpenSession={onOpenSession}
           onOpenBot={onOpenBot}
         />
       );
 
     case "assistant_text":
-      return <AssistantMessage text={payload.text} />;
+      if (event.subagent) return <AssistantMessage text={payload.text} />;
+      return (
+        <Replyable eventId={event.id} text={payload.text}>
+          <AssistantMessage text={payload.text} />
+        </Replyable>
+      );
 
     case "reasoning":
       return <Reasoning text={payload.text} encrypted={payload.encrypted} />;

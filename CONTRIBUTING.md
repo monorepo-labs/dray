@@ -1,7 +1,7 @@
 # Contributing
 
 Dray is a desktop app that runs coding-agent CLIs (Claude Code, Codex, pi, fx,
-Grok, OpenCode) in a chat UI. A Rust core spawns each agent, maps its output to one event
+Grok, OpenCode, Antigravity) in a chat UI. A Rust core spawns each agent, maps its output to one event
 model and streams it to a React frontend. The same core runs headless as
 `dray-serve`, which the phone apps and remote machines talk to.
 

@@ -56,6 +56,37 @@ data class Welcome(
 @Serializable
 data class Need(val text: String, val at: String)
 
+/**
+ * What a user message replies to (#1937): a message in the chat, an open question, or a bot's
+ * waiting task, whose title is then `text` and its need line `need`. events.rs's `ReplyRef`.
+ */
+@Serializable
+data class ReplyRef(
+    val eventId: String? = null,
+    val text: String,
+    val questionId: String? = null,
+    val taskId: String? = null,
+    val need: String? = null,
+)
+
+/** A question a session waits on the reader for, pinned in Waiting on you. questions.rs's `OpenQuestion`. */
+@Serializable
+data class OpenQuestion(
+    val id: String,
+    val sessionId: String,
+    val text: String,
+    /** The whole message it was asked in, which an expanded row draws. */
+    val context: String? = null,
+    val eventId: String? = null,
+    /** Set while a harness's question card holds it: the card answers it, so the row waits. */
+    val requestId: String? = null,
+    val askedAt: String = "",
+)
+
+/** `questions_changed`: one session's whole open list, replacing what was held. */
+@Serializable
+data class QuestionsChanged(val sessionId: String, val questions: List<OpenQuestion> = emptyList())
+
 /** One index entry. Fields the phone does not read are left undecoded, so a newer server adding some costs nothing. */
 @Serializable
 data class SessionItem(
@@ -286,6 +317,7 @@ sealed interface Payload {
     data class UserMessage(
         val text: String, val fromTitle: String?, val fromId: String?, val queued: Boolean,
         val images: List<ImageRef>, val kickoff: Boolean, val fromBot: String?,
+        val replyTo: ReplyRef? = null,
     ) : Payload
     data class AssistantText(val text: String) : Payload
     data class ToolStarted(val callId: String, val name: String, val toolType: String, val input: JsonElement, val title: String?) : Payload
@@ -349,6 +381,7 @@ sealed interface Payload {
                     fromTitle = from["title"].str, fromId = from["sessionId"].str,
                     queued = o["queued"].bool ?: false, images = images(o),
                     kickoff = o["kickoff"].bool ?: false, fromBot = from["botId"].str,
+                    replyTo = decodeOrNull<ReplyRef>(o["replyTo"]),
                 )
             }
             "assistant_text" -> AssistantText(o["text"].str ?: return null)

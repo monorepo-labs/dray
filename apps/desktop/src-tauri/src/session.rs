@@ -188,12 +188,14 @@ impl Device {
 }
 
 /// Where a reader typed a prompt and, in a bot's chat, their local time then,
-/// told to the agent in one tag after the prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// told to the agent in one tag after the prompt. Also what it replies to,
+/// riding here so a message queued behind a turn keeps it.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Origin {
     pub device: Device,
     /// `14:32`, or `Nov 25 09:10` where the reader's date is not `today`.
     pub time: Option<String>,
+    pub reply: Option<crate::events::ReplyRef>,
 }
 
 impl Origin {
@@ -207,7 +209,7 @@ impl Origin {
                 false => at.format("%b %-d %H:%M").to_string(),
             }
         });
-        Origin { device, time }
+        Origin { device, time, reply: None }
     }
 
     /// The line the agent is given after the prompt, or `None` for an unknown device.
@@ -340,6 +342,31 @@ pub async fn runnable_model_spec(harness: Harness, model: &ModelId) -> Result<Op
 /// Fast mode narrowed to what `harness` and `model` can run. See `send_msg`.
 fn clamp_fast(harness: Harness, model: Option<&Model>, fast: bool) -> bool {
     fast && harness.caps().fast_mode.offered() && model.map_or(harness == Harness::Fx, |spec| spec.supports_fast)
+}
+
+/// Held by a task branching a sandbox's checkout in place from judging it free
+/// until its row is written.
+static IN_PLACE: Mutex<()> = Mutex::const_new(());
+
+/// Whether a task may move the checkout at `cwd` onto a branch of its own:
+/// nothing uncommitted there, and no unsettled session working in it or in a
+/// folder of it other than a worktree.
+async fn checkout_free(cwd: &str) -> bool {
+    let Ok(items) = crate::store::read_index().await else {
+        return false;
+    };
+    let root = canonical(cwd);
+    let trees = git::worktrees_dir(&root);
+    let busy = items.iter().filter(|i| !i.archived).any(|i| {
+        let at = canonical(&i.cwd);
+        at.starts_with(&root) && !at.starts_with(&trees)
+    });
+    !busy && git::is_clean(cwd).await
+}
+
+/// `path` with links resolved, or as written where it is gone.
+fn canonical(path: &str) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
 }
 
 /// The picks a warm spare would need to stand in for a new thread in `cwd`,
@@ -1518,15 +1545,50 @@ impl SessionManager {
                 _ => None,
             };
             let resolved_base = match (harness.caps().creates_own_worktree, use_worktree, base) {
-                (false, true, None) => Some(git::Base::Fork(default_base.unwrap_or_else(|| "HEAD".into()))),
+                (false, true, None) => Some(git::Base::Fork(default_base.clone().unwrap_or_else(|| "HEAD".into()))),
                 _ => None,
             };
             let base = base.or(resolved_base.as_ref());
+
+            // On a machine made for one task (a Boat task's, so far) the task
+            // takes the checkout itself, on the branch its tree would have had:
+            // the checkout holds the base's install and build, which a fresh
+            // tree redoes (#1927). Every other machine, a Cloud bot's included,
+            // keeps worktrees. Only where no other
+            // session runs in it and nothing is uncommitted, judged and taken
+            // under one lock held until the row is written, so a task starting
+            // alongside finds this one and gets a worktree. A branch or PR base
+            // keeps its tree, which may share that branch with another checkout.
+            let mut in_place_lock = None;
+            let in_place_from = match base {
+                None => Some(default_base.unwrap_or_else(|| "HEAD".into())),
+                Some(git::Base::Fork(from)) => Some(from.clone()),
+                Some(_) => None,
+            };
+            let in_place_from = match in_place_from {
+                Some(from) if use_worktree && crate::cloud_machine::is_task_machine().await => {
+                    let lock = IN_PLACE.lock().await;
+                    match checkout_free(cwd).await {
+                        true => {
+                            in_place_lock = Some(lock);
+                            Some(from)
+                        }
+                        false => None,
+                    }
+                }
+                _ => None,
+            };
 
             let worktree_name = if use_worktree {
                 Some(resolve_unclaimed_worktree_name(cwd, worktree_name).await?)
             } else {
                 None
+            };
+            // The name lends the branch its name, and the session is from here
+            // on one in the project itself.
+            let (worktree_name, in_place) = match (in_place_from, worktree_name) {
+                (Some(from), Some(name)) => (None, Some((git::worktree_branch(&name), from))),
+                (_, name) => (name, None),
             };
 
             let session_cwd = match &worktree_name {
@@ -1544,9 +1606,19 @@ impl SessionManager {
             // `worktree add` never moves that HEAD: it is one more fallible step
             // that would otherwise sit inside the window the rollback has to
             // cover, and the shortest window is the one least able to go wrong.
-            let branch = match branch {
-                Some(b) => Some(b.to_string()),
-                None => git::head_branch(cwd).await,
+            let branch = match (&in_place, branch) {
+                (Some((made, _)), _) => Some(made.clone()),
+                (None, Some(b)) => Some(b.to_string()),
+                (None, None) => git::head_branch(cwd).await,
+            };
+            // Where to put the checkout back should the row fail to land.
+            let in_place_back = match &in_place {
+                Some((made, from)) => {
+                    let back = git::current_place(cwd).await;
+                    git::branch_in_place(cwd, made, from).await?;
+                    back
+                }
+                None => None,
             };
 
             // A base ref is the one case Dray makes the tree itself. The harness
@@ -1563,6 +1635,7 @@ impl SessionManager {
             // The branch a tree on an existing branch is on, and for one left
             // detached, the line telling its agent how to push.
             let tree = match (base, &worktree_name) {
+                _ if in_place.is_some() => None,
                 (Some(git::Base::Pr(head)), Some(name)) => {
                     // `start_pr_session` already put the push line in the prompt.
                     git::create_worktree_on_branch(cwd, name, head).await?;
@@ -1618,6 +1691,7 @@ impl SessionManager {
             // later would be one more thing moving while the first turn starts.
             item.issues = linked_issues.clone();
             item.hidden = hidden;
+            item.in_place = in_place.is_some();
             // In the entry's first write, or a client reading the index between
             // two writes would take the run for the bot's chat.
             item.routine_run = crate::routines::pending_run(session_id);
@@ -1631,8 +1705,9 @@ impl SessionManager {
             // up on these picks, and records the id it runs under in the same
             // write. Not a worktree, which `-w` makes at spawn, nor a task, whose
             // prompt is not the one the spare was started with.
+            // Nor a task branched in place: the spare started on the old branch.
             let spare_picks = match (&worktree_name, parent_session_id) {
-                (None, None) => spare_picks(harness, model_spec.as_ref(), effort, permission_mode, fast, cwd).await,
+                (None, None) if in_place.is_none() => spare_picks(harness, model_spec.as_ref(), effort, permission_mode, fast, cwd).await,
                 _ => None,
             };
             let spare = match &spare_picks {
@@ -1665,8 +1740,14 @@ impl SessionManager {
                         eprintln!("could not roll back {session_cwd}: {undo}");
                     }
                 }
+                if let (Some((made, _)), Some(back)) = (&in_place, &in_place_back) {
+                    if let Err(undo) = git::undo_branch_in_place(cwd, made, back).await {
+                        eprintln!("could not put {cwd} back on {back}: {undo}");
+                    }
+                }
                 return Err(e);
             }
+            drop(in_place_lock);
 
             // Reported here rather than at the top of this block, where the
             // harness is already known: everything between the two can still
@@ -2781,6 +2862,7 @@ impl SessionManager {
 
         let item = get_session_index_item(session_id).await?;
         let existed = delete_session(session_id).await?;
+        crate::questions::forget_session(session_id, sink);
         let event = crate::orchestration::SessionDeletedEvent { session_id: session_id.to_string() };
         if let Err(e) = sink.emit(crate::orchestration::SESSION_DELETED, &event) {
             eprintln!("[delete emit err] {e}");
@@ -3915,6 +3997,7 @@ impl Session {
         );
 
         app.emit("agent_event", &decision)?;
+        crate::questions::note_event(&self.id, &decision, app);
 
         Ok(())
     }
@@ -3992,6 +4075,7 @@ impl Session {
         );
 
         app.emit("agent_event", &decision)?;
+        crate::questions::note_event(&self.id, &decision, app);
 
         Ok(())
     }
@@ -4258,6 +4342,14 @@ async fn deliver_prompt(
     // joins whichever turn takes it, and that turn is the one that answers.
     handover.ask = crate::bots::talk::delivered(session_id, from.as_ref());
     let given = lead_in_around(handover.text.as_deref(), &text, slash && fx);
+    // What the reader replies to goes ahead of their words and, like the tag
+    // below, is never logged: the bubble draws it from `reply_to` instead.
+    let reply = origin.as_ref().and_then(|o| o.reply.clone()).filter(|_| from.is_none() && !slash);
+    let quote = reply.as_ref().map(crate::questions::quote_for_agent);
+    let given = match &quote {
+        Some(quote) => format!("{quote}\n\n{given}"),
+        None => given,
+    };
     // After the prompt and never logged, so no transcript draws it and a resend
     // of the logged text cannot carry it twice. Not on a slash command, whose
     // arguments it would join, nor on a prompt nobody typed.
@@ -4284,6 +4376,10 @@ async fn deliver_prompt(
             if let (Some(hidden), Some(items)) = (&handover.text, input.as_array_mut()) {
                 let at = usize::from(items.first().is_some_and(|i| i["type"] != "text"));
                 items.insert(at, json!({"type": "text", "text": hidden}));
+            }
+            if let (Some(quote), Some(items)) = (&quote, input.as_array_mut()) {
+                let at = usize::from(items.first().is_some_and(|i| i["type"] != "text")) + usize::from(handover.text.is_some());
+                items.insert(at.min(items.len()), json!({"type": "text", "text": quote}));
             }
             if let (Some(tag), Some(items)) = (&tag, input.as_array_mut()) {
                 items.push(json!({"type": "text", "text": tag}));
@@ -4313,6 +4409,8 @@ async fn deliver_prompt(
     let seq = seq.fetch_add(1, Relaxed);
     let dray = crate::bots::take_dray_prompt(session_id, prompt);
     crate::bots::learn::note_prompt(session_id, prompt, from.as_ref(), dray);
+    // Only the reader's own words answer a question or leave one unanswered.
+    let typed = from.is_none() && !dray && !slash;
 
     let payload = AgentEventPayload::UserMessage {
         text: text.clone(),
@@ -4333,6 +4431,7 @@ async fn deliver_prompt(
         // message a session logs itself. Only a fork records one.
         cwd: None,
         kickoff: dray,
+        reply_to: reply.clone(),
     };
     // Nothing tracks turns yet; Claude Code opens one per `init`.
     let agent_event = AgentEvent::mint(session_id.to_string(), harness, seq, None, None, payload);
@@ -4350,7 +4449,11 @@ async fn deliver_prompt(
 
     app.emit("agent_event", &agent_event)?;
 
+    let event_id = agent_event.id.clone();
     append_session_event(session_id, agent_event).await?;
+    if typed {
+        crate::questions::after_user_message(session_id, harness, &event_id, &text, reply.as_ref(), app);
+    }
 
     // Logged, not sent: the caller holds the text and opens the turn itself.
     if !send {
@@ -4841,7 +4944,9 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
     // Questions are dropped on the same reasoning, and the "nothing is lost"
     // half holds harder there: the `AskUserQuestion` result the harness
     // writes carries both the questions and the answers, so the transcript
-    // keeps the whole exchange without this line.
+    // keeps the whole exchange without this line. What outlives the card is
+    // the open question filed here (#1937).
+    crate::questions::note_event(ctx.session_id, &agent_event, app);
     if matches!(
         agent_event.payload,
         AgentEventPayload::Delta(_)
@@ -5509,6 +5614,7 @@ pub async fn strand_queue_on_exit(
                 from: message.from.clone(),
                 cwd: None,
                 kickoff: false,
+                reply_to: message.origin.as_ref().and_then(|o| o.reply.clone()),
             },
         );
         if let Err(err) = app.emit("agent_event", &bubble) {
@@ -5769,8 +5875,8 @@ mod tests {
         let id = format!("device-tag-{}", Uuid::now_v7());
         let seq = Arc::new(AtomicU64::new(0));
         let relay = MessageSender { session_id: "t".into(), title: "T".into(), ..Default::default() };
-        let on = |device| Some(Origin { device, time: None });
-        let timed = Some(Origin { device: Device::Iphone, time: Some("14:32".into()) });
+        let on = |device| Some(Origin { device, time: None, reply: None });
+        let timed = Some(Origin { device: Device::Iphone, time: Some("14:32".into()), reply: None });
         let sends = [
             ("hi", None, on(Device::Iphone), "hi\n\n[sent from iPhone]"),
             ("hi", None, on(Device::Mac), "hi\n\n[sent from Mac app]"),
@@ -5799,9 +5905,9 @@ mod tests {
     #[test]
     fn a_device_from_a_newer_client_is_no_device() {
         assert_eq!(serde_json::from_value::<Device>(json!("iphone")).unwrap(), Device::Iphone);
-        assert_eq!(Origin { device: Device::Ipad, time: None }.tag().unwrap(), "[sent from iPad]");
+        assert_eq!(Origin { device: Device::Ipad, time: None, reply: None }.tag().unwrap(), "[sent from iPad]");
         assert_eq!(serde_json::from_value::<Device>(json!("vision_pro")).unwrap(), Device::Other);
-        assert_eq!(Origin { device: Device::Other, time: None }.tag(), None);
+        assert_eq!(Origin { device: Device::Other, time: None, reply: None }.tag(), None);
     }
 
     /// The reader's own wall clock, and their date only where it is not the

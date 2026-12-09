@@ -601,7 +601,7 @@ static POKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 /// card or take it off wakes the judge.
 pub fn poke(event: &str, payload: &Value) {
     let wakes = match event {
-        "session_status" | "session_changed" | "session_created" | "session_serving" => true,
+        "session_status" | "session_changed" | "session_created" | "session_serving" | "held_flags_changed" => true,
         "agent_event" => matches!(
             payload["payload"]["type"].as_str(),
             Some("permission_requested" | "questions_asked" | "permission_decided" | "background_tasks_changed")
@@ -920,6 +920,11 @@ async fn pass(sink: &Sink) {
     let live = crate::serve::live_flags();
     let now = now_ms();
     let ours = ours_of(&here);
+    // Set aside, or merged and settled, from a client while the task's machine
+    // was down: that machine's facts still say live, and a deleted sandbox's
+    // always will, so the card and its nudges read the held flag over them.
+    let held: HashMap<String, crate::held_flags::Held> =
+        crate::held_flags::shown().await.into_iter().map(|h| (h.session_id.clone(), h)).collect();
     let mut state = STATE.lock().await;
     for item in &ours {
         let moved = state.moved_at.get(&item.session_id).is_none_or(|(m, _)| m != &item.modified);
@@ -957,6 +962,9 @@ async fn pass(sink: &Sink) {
         let Some(machine) = &r.machine else { continue };
         for f in &r.facts {
             let mut f = f.clone();
+            if let Some(h) = held.get(&f.item.session_id) {
+                h.overlay(&mut f.item);
+            }
             if machine.offline || f.offline {
                 // Liveness is as last known; the PR is read afresh by its repo.
                 let slug = f.pr.as_ref().and_then(|p| crate::github::slug_from_pr_url(&p.url));
@@ -1208,6 +1216,62 @@ mod tests {
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].row.kind, StallKind::Waiting);
         assert_eq!(s[0].row.key, format!("a:waiting:{T0}"));
+    }
+
+    /// A held settle takes a task off the bot's crew, a held aside off its
+    /// card, though the down machine's own facts still say live.
+    #[test]
+    fn held_flags_take_a_down_machines_task_off_the_card() {
+        let hold = |id: &str, aside: Option<bool>, archived: Option<bool>| crate::held_flags::Held {
+            machine: "m".into(),
+            session_id: id.into(),
+            aside,
+            pinned: None,
+            archived,
+            remove_worktree: false,
+            head: None,
+            at: T0.into(),
+            bot: None,
+            via: None,
+        };
+        let mut settled = item("a", T0);
+        hold("a", None, Some(true)).overlay(&mut settled);
+        let mut aside = item("b", T0);
+        aside.pinned = true;
+        crate::held_flags::Held { pinned: Some(false), ..hold("b", Some(true), None) }.overlay(&mut aside);
+        assert!(aside.aside && !aside.pinned && !aside.archived);
+        let chat = item("chat", T0);
+        let items = [chat, settled, aside.clone(), item("c", T0)];
+        let ids: Vec<&str> = crew(&items, &["chat"]).iter().map(|i| i.session_id.as_str()).collect();
+        assert_eq!(ids, ["b", "c"]);
+        let t = [facts(aside, None), facts(item("c", T0), None)];
+        let rows: Vec<String> = judge(&t, &mut HashMap::new(), at(10)).into_iter().map(|s| s.row.item.session_id).collect();
+        assert_eq!(rows, ["c"]);
+    }
+
+    /// Brought back while down: its clock restarts from the held time.
+    #[test]
+    fn a_held_bring_back_restarts_the_clock() {
+        let mut task = item("a", T0);
+        task.aside = true;
+        let back = crate::held_flags::Held {
+            machine: "m".into(),
+            session_id: "a".into(),
+            aside: Some(false),
+            pinned: None,
+            archived: None,
+            remove_worktree: false,
+            head: None,
+            at: "2026-01-01T00:05:00Z".into(),
+            bot: None,
+            via: None,
+        };
+        back.overlay(&mut task);
+        assert!(!task.aside);
+        assert_eq!(task.modified, "2026-01-01T00:05:00Z");
+        let t = [facts(task, None)];
+        assert!(judge(&t, &mut HashMap::new(), at(6)).is_empty());
+        assert_eq!(judge(&t, &mut HashMap::new(), at(7)).len(), 1);
     }
 
     #[test]

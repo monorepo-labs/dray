@@ -168,12 +168,21 @@ async fn write(list: &[Saved]) -> Result<(), String> {
 /// What `share_machines` answers and `machines_shared` carries: whether this
 /// server shares its machines (#847), and which a client holding its token
 /// reaches through it, by id and name. Off, those are the machines holding a
-/// task of one of this server's bots (#1660): the bot reaches them already,
-/// so its reader gains no reach, and a client following this list is how the
-/// bot's Tasks tab finds a task one hop further away.
+/// task of one of this server's bots (#1660), and the Boat task machines this
+/// server made with its key (#1957): either the bot reaches them already, or
+/// the client asked for the machine itself, so its reader gains no reach, and
+/// a client following this list is how it finds a task one hop further away.
+/// `byo` marks a Boat task machine, which the client wakes and drops here.
 pub async fn sharing() -> Value {
     let on = crate::settings::read().await.share_machines;
-    let machines: Vec<Value> = relayed(on).await.iter().map(|s| json!({ "id": s.id, "name": s.name })).collect();
+    let machines: Vec<Value> = relayed(on)
+        .await
+        .iter()
+        .map(|s| match s.byo {
+            Some(_) => json!({ "id": s.id, "name": s.name, "byo": true }),
+            None => json!({ "id": s.id, "name": s.name }),
+        })
+        .collect();
     json!({ "on": on, "machines": machines })
 }
 
@@ -187,9 +196,9 @@ async fn relayed(on: bool) -> Vec<Saved> {
 }
 
 /// [`relayed`]'s rule on a list in hand: every machine on with sharing on,
-/// else the ones in `tasks`, and never one turned off.
+/// else the ones in `tasks` and the Boat task machines, and never one turned off.
 fn relayable(list: Vec<Saved>, on: bool, tasks: &std::collections::HashSet<String>) -> Vec<Saved> {
-    list.into_iter().filter(|s| !s.off && (on || tasks.contains(&s.id))).collect()
+    list.into_iter().filter(|s| !s.off && (on || s.byo.is_some() || tasks.contains(&s.id))).collect()
 }
 
 /// The switch on Settings → Servers and `dray machine share`.
@@ -291,7 +300,7 @@ pub type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTls
 /// The server's first frame once admitted: its core version, the CLI release
 /// it shipped in, and whether an update already landed on disk that it is not
 /// running yet. A server from before sends none of them.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Welcome {
     #[serde(default)]
     pub version: Option<String>,
@@ -477,9 +486,13 @@ pub fn explain(failure: ssh::Failure, login: &str) -> String {
 /// `counts`: a server that reports claims the sessions it starts on another
 /// machine, so that one must not count them too. One with no key leaves them
 /// to that machine, which may have one.
-async fn admit(url: &str, token: &str) -> Result<(Socket, Welcome), String> {
+async fn admit(url: &str, token: &str, via: Option<&str>) -> Result<(Socket, Welcome), String> {
     let counts = crate::analytics::reports();
-    admit_with(url, json!({ "v": crate::serve::PROTOCOL, "token": token, "counts": counts })).await
+    let mut hello = json!({ "v": crate::serve::PROTOCOL, "token": token, "counts": counts });
+    if let Some(machine) = via {
+        hello["via"] = machine.into();
+    }
+    admit_with(url, hello).await
 }
 
 /// An admitted socket to `saved`. A kept login the server refuses — its token
@@ -492,9 +505,14 @@ async fn connect(saved: &Saved) -> Result<Socket, String> {
 
 /// [`connect`], with what the server said on admitting it.
 async fn connect_met(saved: &Saved) -> Result<(Socket, Welcome), String> {
+    connect_via(saved, None).await
+}
+
+/// [`connect_met`], or with `via` its machine of that id, through its relay.
+async fn connect_via(saved: &Saved, via: Option<&str>) -> Result<(Socket, Welcome), String> {
     let was_kept = saved.ssh.is_some() && kept(&saved.id).is_some();
     let (url, token) = reach(saved).await?;
-    match admit(&url, &token).await {
+    match admit(&url, &token, via).await {
         Ok(admitted) => Ok(admitted),
         Err(e) => {
             drop_login(&saved.id, &url);
@@ -502,7 +520,7 @@ async fn connect_met(saved: &Saved) -> Result<(Socket, Welcome), String> {
                 return Err(e);
             }
             let (url, token) = reach(saved).await?;
-            admit(&url, &token).await.inspect_err(|_| drop_login(&saved.id, &url))
+            admit(&url, &token, via).await.inspect_err(|_| drop_login(&saved.id, &url))
         }
     }
 }
@@ -547,7 +565,19 @@ pub async fn call(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String
 
 /// [`call`], with the server's welcome beside its answer.
 pub async fn call_met(saved: &Saved, cmd: &str, args: Value) -> Result<(Value, Welcome), String> {
-    let (mut ws, met) = connect_met(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
+    let (ws, met) = connect_met(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
+    ask(ws, &saved.name, cmd, args).await.map(|answer| (answer, met))
+}
+
+/// [`call`] on machine `machine` of `parent`, through `parent`'s relay (#1660):
+/// one this server holds no token for, only a server that reaches it.
+pub async fn call_via(parent: &Saved, machine: &str, cmd: &str, args: Value) -> Result<Value, String> {
+    let (ws, _) = connect_via(parent, Some(machine)).await.map_err(|e| format!("{}: {e}", parent.name))?;
+    ask(ws, &parent.name, cmd, args).await
+}
+
+/// Sends `cmd` on an admitted socket, answers its reply and closes it.
+async fn ask(mut ws: Socket, name: &str, cmd: &str, args: Value) -> Result<Value, String> {
     ws.send(Message::text(json!({ "id": 1, "cmd": cmd, "args": args }).to_string()))
         .await
         .map_err(|e| e.to_string())?;
@@ -564,13 +594,13 @@ pub async fn call_met(saved: &Saved, cmd: &str, args: Value) -> Result<(Value, W
                 None => Ok(frame.get("ok").cloned().unwrap_or(Value::Null)),
             };
         }
-        Err(format!("{} closed the connection before it answered", saved.name))
+        Err(format!("{name} closed the connection before it answered"))
     };
     let answered = tokio::time::timeout(CALL, answer)
         .await
-        .unwrap_or_else(|_| Err(format!("{} did not answer in time", saved.name)));
+        .unwrap_or_else(|_| Err(format!("{name} did not answer in time")));
     ws.close(None).await.ok();
-    answered.map(|answer| (answer, met))
+    answered
 }
 
 /// By name, or by id where two machines share one. An id wins outright, or a
@@ -672,7 +702,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
             if token.is_empty() {
                 return Err("a token is required — it is in the server's serve-token file".into());
             }
-            admit(&url, &token).await?.0.close(None).await.ok();
+            admit(&url, &token, None).await?.0.close(None).await.ok();
             let saved = Saved {
                 id: String::new(),
                 name: String::new(),
@@ -694,7 +724,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
             let target = ssh::parse(&address)?;
             let tunnel = ssh::open(&target, |_| {}).await.map_err(|f| explain(f, &target.line()))?;
             let url = format!("ws://127.0.0.1:{}", tunnel.port);
-            if let Err(e) = admit(&url, &tunnel.token).await.map(|(ws, _)| drop(ws)) {
+            if let Err(e) = admit(&url, &tunnel.token, None).await.map(|(ws, _)| drop(ws)) {
                 return Err(tunnel.said().unwrap_or(e));
             }
             // The Remote access address, with the token, is the way in when a
@@ -894,7 +924,7 @@ mod tests {
     /// Sharing off still relays a machine holding a bot's task (#1660), or
     /// that bot's Tasks tab reads empty on every client one hop away.
     #[test]
-    fn sharing_off_relays_the_machines_holding_a_bots_task_alone() {
+    fn sharing_off_relays_bot_task_and_boat_machines_alone() {
         let saved = |id: &str, off: bool| Saved {
             id: id.into(),
             name: id.into(),
@@ -910,11 +940,12 @@ mod tests {
             os: None,
             unknown: Default::default(),
         };
-        let list = || vec![saved("task", false), saved("idle", false), saved("off-task", true)];
+        let boat = Saved { byo: Some("sbx".into()), ..saved("boat", false) };
+        let list = || vec![saved("task", false), saved("idle", false), saved("off-task", true), boat.clone()];
         let tasks = ["task".to_string(), "off-task".to_string()].into_iter().collect();
         let ids = |l: Vec<Saved>| l.into_iter().map(|s| s.id).collect::<Vec<_>>();
-        assert_eq!(ids(relayable(list(), false, &tasks)), ["task"]);
-        assert_eq!(ids(relayable(list(), true, &Default::default())), ["task", "idle"]);
+        assert_eq!(ids(relayable(list(), false, &tasks)), ["task", "boat"]);
+        assert_eq!(ids(relayable(list(), true, &Default::default())), ["task", "idle", "boat"]);
     }
 
     /// A kept login whose forward went dead — a dropped link, a restart there —

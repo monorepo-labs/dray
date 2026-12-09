@@ -183,8 +183,8 @@ fun App(incoming: PairLink?, consumed: () -> Unit) {
                     }
                 } ?: LaunchedEffect(Unit) { pop() }
                 is Route.Add -> AddServerScreen(route.link, route.scan, ::pop)
-                Route.Settings -> SettingsScreen(null, ::pop, { push(Route.Dictation) }, { push(Route.Notifications) }) { push(Route.Add()) }
-                is Route.ServerSettings -> SettingsScreen(route.id, ::pop, { push(Route.Dictation) }, { push(Route.Notifications) }) { push(Route.Add()) }
+                Route.Settings -> SettingsScreen(null, ::pop, { push(Route.Dictation) }, { push(Route.Notifications) }) { push(Route.Add(scan = true)) }
+                is Route.ServerSettings -> SettingsScreen(route.id, ::pop, { push(Route.Dictation) }, { push(Route.Notifications) }) { push(Route.Add(scan = true)) }
                 Route.Notifications -> NotificationSettings(::pop)
                 Route.Dictation -> DictationSettings(::pop)
                 Route.Pulls -> PullsScreen(::pop) { row ->

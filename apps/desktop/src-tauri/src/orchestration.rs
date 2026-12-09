@@ -650,6 +650,8 @@ fn session_named(request: &Request) -> Option<&str> {
         Request::RequestSecret(r) => Some(&r.session_id),
         Request::CancelSecret(r) => Some(&r.session_id),
         Request::SetNeed(r) => Some(&r.session_id),
+        Request::AskQuestion(r) => Some(&r.session_id),
+        Request::CloseQuestion(r) | Request::ListQuestions(r) => Some(&r.session_id),
         Request::React(r) => Some(&r.session_id),
         Request::SetModel(r) => Some(&r.session_id),
         // Never `AddVideo` or `AddImage`: its path is this machine's, and forwarded it would
@@ -682,6 +684,8 @@ fn this_machine_only(request: &Request) -> bool {
             | Request::ListSecrets
             | Request::GithubToken
             | Request::GithubRepoToken(_)
+            // Reaches the org's other machines itself, through this one's links.
+            | Request::BotMemory(_)
     )
 }
 
@@ -1013,7 +1017,7 @@ pub(crate) mod elsewhere {
             .and_then(|o| o.strip_prefix("github.com/"))
             .filter(|slug| slug.split('/').count() == 2)
             .ok_or_else(|| anyhow!("Boat runs projects with a GitHub remote — pass --project <repo path> for one"))?;
-        let id = crate::byo_boat::boat_start_machine(slug.to_string())
+        let id = Box::pin(crate::byo_boat::boat_start_machine(slug.to_string(), None))
             .await
             .map_err(|e| anyhow!("couldn't start a Boat machine: {e}"))?;
         let cloned = async {
@@ -1208,7 +1212,7 @@ pub(crate) mod elsewhere {
                 Err(_) => eprintln!("[set aside] holding for {}: no answer", saved.name),
             }
         }
-        let held = crate::held_flags::hold(&saved.id, &aside.session_id, aside.aside, None).await?;
+        let held = crate::held_flags::hold(&saved.id, &aside.session_id, aside.aside, None, None, None).await?;
         crate::held_flags::announce(app, Vec::new()).await;
         Ok(Response::Session {
             session: SessionSummary {
@@ -1435,6 +1439,37 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             announce_change(std::slice::from_ref(&need.session_id), app).await;
             answer_session(&need.session_id).await
         }
+        Request::AskQuestion(ask) => {
+            crate::store::get_session_index_item(&ask.session_id)
+                .await?
+                .with_context(|| format!("no session {}", ask.session_id))?;
+            let question = ask.question.trim();
+            if question.is_empty() {
+                bail!("say what you are asking: dray ask \"<question>\"");
+            }
+            let filed = crate::questions::file_question(
+                &ask.session_id,
+                question,
+                crate::questions::QuestionSource::Filed,
+                None,
+                app,
+            );
+            let mut questions = vec![filed.clone()];
+            questions.extend(crate::questions::for_session(&ask.session_id).into_iter().filter(|q| q.id != filed.id));
+            Ok(Response::Questions { questions: questions.iter().map(crate::questions::summary).collect() })
+        }
+        Request::CloseQuestion(close) => {
+            let id = close.id.as_deref().context("name the question: dray ask done <id>")?;
+            // Already gone is done too: the reader's reply or dismissal closes
+            // one before the agent thinks to, and an error there only confuses it.
+            crate::questions::close_question(&close.session_id, id, app);
+            Ok(Response::Questions {
+                questions: crate::questions::for_session(&close.session_id).iter().map(crate::questions::summary).collect(),
+            })
+        }
+        Request::ListQuestions(list) => Ok(Response::Questions {
+            questions: crate::questions::for_session(&list.session_id).iter().map(crate::questions::summary).collect(),
+        }),
         Request::Share(share) => share_port(share).await,
         Request::ListShares(list) => list_shares(list).await,
         Request::SetModel(set) => set_model(set, app).await,
@@ -1480,6 +1515,7 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             Ok(Response::Bot { bot: summary })
         }
         Request::SendToBot(send) => send_to_bot(send, None, None, app).await,
+        Request::BotMemory(ask) => bots::recall::answer(ask, app).await,
         Request::AddRoutine(add) => {
             let bot = crate::routines::bot_for(add.bot.as_deref(), add.from_session_id.as_deref())
                 .await?
@@ -2145,7 +2181,7 @@ pub async fn settle_merged(id: &str, head: &str, app: &Sink) -> Result<()> {
                 // settle waits there for the machine to come back (#1178).
                 if let Some(machine) = crate::remote_reports::machine_of(id).await {
                     let tree = crate::stalls::last_known(id).await.is_some_and(|i| i.worktree_name.is_some() && !i.worktree_removed);
-                    crate::held_flags::hold_settle_on(&machine, id, tree, Some(head)).await?;
+                    crate::held_flags::hold_settle_on(&machine, id, tree, Some(head), None, None).await?;
                     crate::held_flags::announce(app, Vec::new()).await;
                 }
                 return Ok(());

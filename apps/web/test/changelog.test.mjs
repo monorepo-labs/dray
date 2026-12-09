@@ -32,6 +32,21 @@ test("reads a highlight's apps and action, and keeps it out of the text", () => 
   assert.equal(items[2].highlight, null);
 });
 
+test("a highlight can be its title and picture alone", () => {
+  const out = parseChangelog(
+    "## 1.0.0\n### New\n- **Google Antigravity, now in Dray.**\n  ![Logo](changelog/a.png)\n  <!-- highlight: desktop -->\n- **Next.** One.\n",
+    "https://x",
+  );
+  const [item, next] = out[0].sections[0].items;
+  assert.deepEqual(item, {
+    title: "Google Antigravity, now in Dray",
+    body: "",
+    media: [{ kind: "image", url: "https://x/changelog/a.png", alt: "Logo" }],
+    highlight: { apps: ["desktop"], action: null },
+  });
+  assert.equal(next.title, "Next");
+});
+
 test("takes -> for the arrow and an https target", () => {
   const out = parseChangelog(
     "## 1.0.0\n### New\n- **X.** Y.\n  <!-- highlight: desktop · action: Read more -> https://drayhq.com/docs -->\n",

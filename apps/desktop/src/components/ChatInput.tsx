@@ -7,6 +7,8 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { ReplyStrip } from "@/components/chat/Replies";
+import { clearReply, useReply } from "@/lib/replyTarget";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { CornerDownLeft, Paperclip, X } from "lucide-react";
 import SendButton from "@/components/composer/SendButton";
@@ -288,6 +290,8 @@ export default function ChatInput({
   onRemoveWorktree,
 }: ChatInputProps) {
   const [message, setMessage] = useDraft(sessionId);
+  // What a Reply button put here, sent with the next message.
+  const reply = useReply(isNewTask ? null : sessionId);
   const suggestion = usePromptSuggestion(isNewTask ? null : sessionId);
   // Drawn in the placeholder's place while the box is empty, so typing anything
   // replaces it. A split view's target line wins: it says where a send lands.
@@ -1069,6 +1073,19 @@ export default function ChatInput({
               <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 rounded-2xl border-2 border-muted-foreground/25 bg-background/70 text-ui text-muted-foreground">
                 <Paperclip className="size-3.5" strokeWidth={2} />
                 Drop to attach
+              </div>
+            )}
+
+            {/* What this message answers, above everything it will carry. */}
+            {reply && (
+              <div className="px-2 pt-2">
+                <ReplyStrip
+                  reply={reply}
+                  onCancel={() => {
+                    clearReply(sessionId);
+                    editorRef.current?.focus();
+                  }}
+                />
               </div>
             )}
 

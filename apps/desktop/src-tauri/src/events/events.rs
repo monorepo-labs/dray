@@ -184,6 +184,12 @@ pub enum AgentEventPayload {
         /// the agent was actually given.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         kickoff: bool,
+        /// The message this one replies to, quoted, which the bubble draws
+        /// above its text and a click jumps to. The child is given the quote
+        /// ahead of `text`, never in it, as it is given the device tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        reply_to: Option<ReplyRef>,
     },
     AssistantText {
         /// `Some` only when this content was also streamed, naming the preview
@@ -961,6 +967,33 @@ pub struct LearnedFile {
     pub summary: String,
 }
 
+/// What a user message replies to: a message in the chat, an open question
+/// from the "Waiting on you" card, or both.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyRef {
+    /// The replied-to message's event, which the quote jumps to. `None` for a
+    /// question the agent filed before writing the message that holds it.
+    #[serde(default)]
+    pub event_id: Option<String>,
+    /// The quoted text, kept whole: the bubble clamps it, the child reads it.
+    pub text: String,
+    /// The open question this answers, which sending it closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub question_id: Option<String>,
+    /// A bot's task the reader replies about from its "Waiting on you" row:
+    /// `text` is then its title, and the bot is told which task it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub task_id: Option<String>,
+    /// That task's need line, as the row showed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub need: Option<String>,
+}
+
 /// Who relayed a prompt into this session, for a `user_message` the user did
 /// not type.
 ///
@@ -1250,6 +1283,7 @@ mod tests {
                 ref issues,
                 ref cwd,
                 kickoff,
+                reply_to: None,
             } if text == "hi"
                 && !kickoff
                 && images.is_empty()
