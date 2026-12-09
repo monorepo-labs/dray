@@ -22,7 +22,7 @@ final class ReactionTests: XCTestCase {
             ("r4", #"{"type":"reaction","messageId":"u","emoji":"✅"}"#),
         ]))
         XCTAssertEqual(items.count, 2)
-        guard case .user(_, _, _, let bots, _) = items[0], case .assistant(_, _, let mine, let session, _) = items[1] else {
+        guard case .user(_, _, _, let bots, _, _) = items[0], case .assistant(_, _, let mine, let session, _) = items[1] else {
             return XCTFail("not a message and its reply")
         }
         XCTAssertEqual(bots, "✅")
