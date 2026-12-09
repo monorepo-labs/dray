@@ -14,6 +14,7 @@ struct TranscriptView: View {
     @State private var subagent: SubagentRoute?
     @State private var editingBot = false
     @Environment(\.openTask) private var openTask
+    @Environment(\.enterSwitcher) private var enterSwitcher
     @Environment(\.readOnly) private var readOnly
     /// The floating banner's height, kept clear above the first row so it never sits on "Load earlier".
     @State private var bannerHeight: CGFloat = 0
@@ -155,8 +156,12 @@ struct TranscriptView: View {
             }
         }
         .page()
-        // The Tasks button is a reach to the top of the screen; a swipe in from the right edge is not.
-        .background { if bot != nil { HostPan(start: .rightEdge) { _ in showingTasks = true } } }
+        // In from the right edge enters the switcher; where there is none, a bot's Tasks, a reach to the top otherwise.
+        .background {
+            if enterSwitcher != nil || bot != nil {
+                HostPan(start: .rightEdge) { _ in if let enterSwitcher { enterSwitcher(key) } else { showingTasks = true } }
+            }
+        }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
         .environment(\.imageServer, store.connection(key.server))
         .environment(\.callSession, key)
