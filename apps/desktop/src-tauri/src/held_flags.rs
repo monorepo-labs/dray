@@ -48,6 +48,21 @@ pub struct Held {
     pub at: String,
 }
 
+impl Held {
+    /// Draws the flag over `item`, the app's `overlayHeld`. Bringing a task
+    /// back restarts its clock, which its server does with `modified` once
+    /// the flag lands, so the held time stands in until then.
+    pub fn overlay(&self, item: &mut store::SessionIndexItem) {
+        item.aside = self.aside.unwrap_or(item.aside);
+        item.pinned = self.pinned.unwrap_or(item.pinned);
+        item.archived = self.archived.unwrap_or(item.archived);
+        let ms = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok().map(|t| t.timestamp_millis());
+        if self.aside == Some(false) && ms(&self.at).is_some_and(|at| ms(&item.modified).is_none_or(|m| at > m)) {
+            item.modified = self.at.clone();
+        }
+    }
+}
+
 /// The file is rewritten whole by the app's calls, the CLI's and the flush.
 static FILE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
