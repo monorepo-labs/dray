@@ -9,7 +9,7 @@ dray-serve is the worktree's debug build: `cargo build --no-default-features --f
 --bin dray-serve` in apps/desktop/src-tauri. BOAT_ID and cloud.json make it a Cloud machine,
 so its welcome names this plane's resume route.
 
-POST /api/cloud/resume with the serve token as bearer and {"sandbox"} starts the server
+POST /api/cloud/resume with the serve token as bearer and {"machine"} (or a bare {"sandbox"}) starts the server
 after 3s, the way a real resume takes a moment; every call is logged to plane.log.
 """
 import json, os, shutil, subprocess, threading, time, uuid
@@ -21,6 +21,7 @@ HOME = f"{ROOT}/home"
 SERVE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../desktop/src-tauri/target/debug/dray-serve")
 TOKEN = "1978" * 16
 SANDBOX = "bx_pr1978test"
+MACHINE = "row-pr1978test"
 PLANE = 47199
 PORT = 47198
 now = datetime.now(timezone.utc)
@@ -73,7 +74,8 @@ def seed():
     os.chmod(f"{HOME}/serve-token", 0o600)
     json.dump([bot], open(f"{HOME}/bots.json", "w"))
     json.dump([plain], open(f"{HOME}/sessions/index.json", "w"))
-    json.dump({"url": f"http://127.0.0.1:{PLANE}/api/cloud/", "secret": "s", "kind": "bot"}, open(f"{HOME}/cloud.json", "w"))
+    json.dump({"url": f"http://127.0.0.1:{PLANE}/api/cloud/", "secret": "s", "kind": "bot", "machine": MACHINE},
+              open(f"{HOME}/cloud.json", "w"))
     log("seeded bot", bid, "plain", plain["sessionId"])
 
 
@@ -130,11 +132,13 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/cloud/resume":
             auth = self.headers.get("Authorization", "")
             try:
-                sandbox = json.loads(body or b"{}").get("sandbox")
+                named = json.loads(body or b"{}")
             except ValueError:
-                sandbox = None
-            ok = auth == f"Bearer {TOKEN}" and sandbox == SANDBOX
-            log("RESUME", "ok" if ok else "refused", sandbox, "token-match" if auth == f"Bearer {TOKEN}" else "token-mismatch")
+                named = {}
+            # The site's rule: the Cloud row's id where named, else the provider's.
+            machine = named.get("machine")
+            ok = auth == f"Bearer {TOKEN}" and (machine == MACHINE if machine else named.get("sandbox") == SANDBOX)
+            log("RESUME", "ok" if ok else "refused", machine or named.get("sandbox"), "token-match" if auth == f"Bearer {TOKEN}" else "token-mismatch")
             if not ok:
                 return self.reply(404, {"error": "gone"})
             threading.Timer(3, start).start()

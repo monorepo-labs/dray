@@ -34,9 +34,9 @@ fun shortAge(ms: Long, now: Long = System.currentTimeMillis()): String {
     }
 }
 
-/** A POST to `url` naming `sandbox`, the server's token as bearer, wakes its paused machine (`wake_route`). */
+/** A POST to `url` naming `machine` (the Cloud row) and `sandbox` (the provider's), the server's token as bearer, wakes its paused machine (`wake_route`). */
 @Serializable
-data class WakeRoute(val url: String, val sandbox: String)
+data class WakeRoute(val url: String, val machine: String? = null, val sandbox: String? = null)
 
 /** The server's first frame: what it can do and what it runs. */
 @Serializable

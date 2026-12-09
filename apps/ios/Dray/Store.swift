@@ -734,7 +734,8 @@ final class Store {
         }
         guard servers.contains(where: { $0.id == server }) else { return }
         if server == home { linksMayHaveMoved() }
-        keepWakeRoute(server, connections[server]?.welcome?.wake)
+        // A welcome without one forgets nothing: a server too old to name it says nothing either way.
+        if let wake = connections[server]?.welcome?.wake { keepWakeRoute(server, wake) }
         onConnected(server)
         Task { await loadBots(server) }
         Task { await loadHeld(server) }
@@ -757,7 +758,7 @@ final class Store {
 
     // MARK: A sleeping Cloud machine
 
-    /// Saves the welcome's wake route, or forgets one a server no longer names.
+    /// Saves a welcome's wake route; nil forgets it, with the server.
     private func keepWakeRoute(_ server: UUID, _ route: WakeRoute?) {
         guard home == nil, wakeRoutes[server] != route else { return }
         wakeRoutes[server] = route
@@ -804,7 +805,7 @@ final class Store {
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONEncoder().encode(["sandbox": route.sandbox])
+        request.httpBody = try? JSONEncoder().encode(["machine": route.machine, "sandbox": route.sandbox])
         guard let answer = try? await URLSession.shared.data(for: request),
               let http = answer.1 as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return false }
         let until = Date().addingTimeInterval(120)

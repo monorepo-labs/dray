@@ -108,6 +108,10 @@ struct CloudFile {
     /// whom a bot's commits name.
     #[serde(default)]
     github: Option<GithubGrant>,
+    /// Dray Cloud's id for this machine's row, named in [`wake_route`].
+    /// Absent from a control plane before #1977.
+    #[serde(default)]
+    machine: Option<String>,
 }
 
 impl CloudFile {
@@ -383,23 +387,33 @@ fn git_env(existing: Option<&str>, dray: &Path, author: Option<&Author>, bot: bo
     env
 }
 
-/// This machine's id once [`machine_id`] has found it at start.
-static MACHINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// [`machine_id`], looked up once per process: the heartbeat and every
+/// welcome on a cloud machine share the one answer.
+static MACHINE: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
 
-/// Kept for [`wake_route`], which every connect asks.
-pub fn found_machine(id: &str) {
-    let _ = MACHINE.set(id.to_string());
+pub async fn this_machine() -> Option<String> {
+    MACHINE.get_or_init(machine_id).await.clone()
 }
 
 /// How a client holding this server's token wakes the machine once it is
-/// paused: a POST to `url` naming `sandbox`, the serve token as bearer. A
-/// phone has no Dray sign-in to ask the control plane with, only this token,
-/// so it keeps this from a welcome while the machine is up. `None` off Dray Cloud.
+/// paused: a POST to `url` naming `machine` (Dray Cloud's row, which outlives
+/// an archive) and `sandbox` (the provider's, for a `cloud.json` from before
+/// `machine`), the serve token as bearer. A phone has no Dray sign-in to ask
+/// the control plane with, only this token, so it keeps this from a welcome
+/// while the machine is up. `None` off Dray Cloud. A welcome on a cloud
+/// machine waits for the id rather than going out without it, since a
+/// connect right after a wake lands while it is still being read.
 pub async fn wake_route(home: &Path) -> Option<serde_json::Value> {
-    let sandbox = MACHINE.get()?;
     let cloud = read_cloud_file(&tokio::fs::read_to_string(home.join(CLOUD_FILE)).await.ok()?).ok()?;
+    route_for(&cloud, this_machine().await)
+}
+
+fn route_for(cloud: &CloudFile, sandbox: Option<String>) -> Option<serde_json::Value> {
+    if cloud.machine.is_none() && sandbox.is_none() {
+        return None;
+    }
     let url = format!("{}/resume", cloud.url.trim_end_matches('/'));
-    Some(serde_json::json!({ "url": url, "sandbox": sandbox }))
+    Some(serde_json::json!({ "url": url, "machine": cloud.machine, "sandbox": sandbox }))
 }
 
 /// Whether the control plane made this machine for a user's bots, read off
@@ -674,14 +688,20 @@ mod tests {
     /// A phone keeps this from a welcome and posts to it once the machine is paused.
     #[tokio::test]
     async fn a_cloud_machine_names_its_wake_route() {
-        let home = temp_home();
-        found_machine("ib_rig");
-        assert!(wake_route(&home).await.is_none(), "no cloud.json, no route");
-        std::fs::write(home.join(CLOUD_FILE), r#"{"url":"https://drayhq.com/api/cloud/","secret":"s","kind":"bot"}"#).unwrap();
+        assert!(wake_route(&temp_home()).await.is_none(), "no cloud.json, no route");
+        let file = |machine: &str| {
+            read_cloud_file(&format!(r#"{{"url":"https://drayhq.com/api/cloud/","secret":"s","kind":"bot"{machine}}}"#)).unwrap()
+        };
         assert_eq!(
-            wake_route(&home).await,
-            Some(serde_json::json!({ "url": "https://drayhq.com/api/cloud/resume", "sandbox": "ib_rig" })),
+            route_for(&file(r#","machine":"row-1""#), Some("ib_rig".into())),
+            Some(serde_json::json!({ "url": "https://drayhq.com/api/cloud/resume", "machine": "row-1", "sandbox": "ib_rig" })),
         );
+        // A control plane from before `machine` still gets a route, by the provider's id.
+        assert_eq!(
+            route_for(&file(""), Some("ib_rig".into())),
+            Some(serde_json::json!({ "url": "https://drayhq.com/api/cloud/resume", "machine": null, "sandbox": "ib_rig" })),
+        );
+        assert_eq!(route_for(&file(""), None), None, "nothing to name it by");
     }
 
     #[test]

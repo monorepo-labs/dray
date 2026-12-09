@@ -114,6 +114,6 @@ export async function tokenResumeRoute(req: Request) {
   if (!cloud) return new Response(null, { status: 404 });
   const body = await req.json().catch(() => null);
   return answer(cloud.provider.name, async () =>
-    Response.json(await resumeByToken(cloud, bearer(req), body?.sandbox, origin(req))),
+    Response.json(await resumeByToken(cloud, bearer(req), body ?? {}, origin(req))),
   );
 }

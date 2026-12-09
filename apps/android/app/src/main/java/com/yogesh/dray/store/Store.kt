@@ -599,7 +599,8 @@ class Store(private val context: Context) {
             }
         }
         if (servers.none { it.id == server }) return
-        keepWakeRoute(server, connections[server]?.welcome?.wake)
+        // A welcome without one forgets nothing: a server too old to name it says nothing either way.
+        connections[server]?.welcome?.wake?.let { keepWakeRoute(server, it) }
         scope.launch { loadBots(server) }
         scope.launch { loadHeld(server) }
         scope.launch { loadShared(server) }
@@ -616,7 +617,7 @@ class Store(private val context: Context) {
         keepBotChats(server)
     }
 
-    /** Saves the welcome's wake route, or forgets one a server no longer names. */
+    /** Saves a welcome's wake route; null forgets it, with the server. */
     private fun keepWakeRoute(server: String, route: WakeRoute?) {
         if (wakeRoutes[server] == route) return
         if (route == null) wakeRoutes.remove(server) else wakeRoutes[server] = route
@@ -650,7 +651,7 @@ class Store(private val context: Context) {
         if (!canWake(server)) return false
         val route = wakeRoutes[server] ?: return false
         val token = token(server) ?: return false
-        val body = jsonOf("sandbox" to route.sandbox).toString().toRequestBody("application/json".toMediaType())
+        val body = jsonOf("machine" to route.machine, "sandbox" to route.sandbox).toString().toRequestBody("application/json".toMediaType())
         val request = Request.Builder().url(route.url).header("Authorization", "Bearer $token").post(body).build()
         val woken = withContext(Dispatchers.IO) { runCatching { http.newCall(request).execute().use { it.isSuccessful } }.getOrDefault(false) }
         if (!woken) return false

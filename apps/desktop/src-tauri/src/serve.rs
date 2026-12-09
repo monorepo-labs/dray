@@ -152,11 +152,10 @@ pub async fn run(port: u16) -> Result<()> {
     let sink = Sink::new(|event, payload| HUB.publish(event, &payload));
     let home = start_core(sink.clone()).await?;
     // A login shell, which a heavy profile makes slow, so not before the bind.
-    // The heartbeat is the only reader.
+    // The heartbeat reads it, and a cloud machine's welcome (`wake_route`).
     let beat_home = home.clone();
     tokio::spawn(async move {
-        if let Some(sandbox) = crate::cloud_machine::machine_id().await {
-            crate::cloud_machine::found_machine(&sandbox);
+        if let Some(sandbox) = crate::cloud_machine::this_machine().await {
             #[cfg(not(feature = "desktop"))]
             tokio::spawn(auto_update(beat_home.clone()));
             crate::cloud_machine::heartbeat(beat_home, sandbox).await;

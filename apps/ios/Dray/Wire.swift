@@ -155,10 +155,12 @@ func shortAge(_ date: Date, now: Date = .now) -> String {
     return s < 60 ? "now" : s < 3600 ? "\(s / 60)m" : s < 86400 ? "\(s / 3600)h" : "\(s / 86400)d"
 }
 
-/// A POST to `url` naming `sandbox`, the server's token as bearer, wakes its paused machine (`wake_route`).
+/// A POST to `url` naming `machine` (the Cloud row) and `sandbox` (the provider's), the server's
+/// token as bearer, wakes its paused machine (`wake_route`).
 struct WakeRoute: Codable, Equatable {
     let url: String
-    let sandbox: String
+    let machine: String?
+    let sandbox: String?
 }
 
 /// The server's first frame: what it can do and what it runs.
