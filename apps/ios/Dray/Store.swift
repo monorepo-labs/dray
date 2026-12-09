@@ -78,7 +78,15 @@ final class Store {
     private(set) var projects: [UUID: [Project]] = [:] { didSet { keepList() } }
     /// Each repo's PR marks by branch, as `pr_marks` last answered.
     private(set) var marks: [ProjectKey: [String: PrMark]] = [:]
-    var drafts: [SessionKey: String] = [:]
+    /// A draft sent or emptied takes its kept dictation recording with it.
+    /// iOS alone: Dray Island compiles this file without `Dictation.swift`.
+    var drafts: [SessionKey: String] = [:] {
+        didSet {
+            #if os(iOS)
+            Dictations.shared.release(drafts)
+            #endif
+        }
+    }
     /// What each dock replies to, sent with its next message (#1937). Not kept past a launch.
     var replies: [SessionKey: ReplyRef] = [:]
     /// Each session's open questions (#1937), as its server last said: nothing merges.

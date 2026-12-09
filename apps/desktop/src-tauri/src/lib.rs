@@ -1388,6 +1388,7 @@ pub fn run() {
             transcription::recorder::transcription_level,
             transcription::recorder::stop_transcription,
             transcription::recorder::retry_transcription,
+            transcription::recorder::discard_recording,
             transcription::recorder::cancel_transcription,
         ])
         .build(tauri::generate_context!())
