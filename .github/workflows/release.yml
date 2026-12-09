@@ -538,7 +538,7 @@ jobs:
   #
   # Restores the cache warm-cache.yml warms on `main` for each leg, as the Mac
   # build does: a tag build's own cache is unreadable to the next tag (see
-  # there). Cold, this leg took 22 (arm64) and 38 minutes (x86_64), and
+  # there). Cold, this leg took 22 (arm64) and ~28 minutes (x86_64), and
   # `manifest` waits for it, so it can be what sets the release's length.
   #
   # Held out of tag releases until the repo variable RELEASE_LINUX is `true`
@@ -747,7 +747,8 @@ jobs:
     if: (github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.linux_tag == '') || (github.event_name == 'push' && vars.RELEASE_WINDOWS == 'true')
     runs-on: windows-2025
     # `manifest` waits for this job, and release-cli's publish gate waits 45
-    # minutes for `manifest`. A cold build is ~20.
+    # minutes for `manifest`. Cold, the job took 38; warm, the app's compile
+    # is ~10 of the ~25 it was.
     timeout-minutes: 60
     defaults:
       run:
