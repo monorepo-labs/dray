@@ -202,6 +202,7 @@ export const APP_COMMANDS = new Set([
   "set_server_beta",
   "ignore_server_update",
   "check_server_update",
+  "latest_dray",
   "forward_port",
   "add_ssh_server",
   "cancel_add_server",

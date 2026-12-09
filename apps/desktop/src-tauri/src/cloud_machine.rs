@@ -158,7 +158,7 @@ fn now_unix() -> u64 {
 /// per repo, so `repo` names it.
 pub async fn github_token(repo: Option<String>) -> Result<(String, u64)> {
     let home = crate::store::get_home_app_dir().await?;
-    let bot = tokio::fs::read_to_string(home.join(CLOUD_FILE)).await.ok().and_then(|t| read_cloud_file(&t).ok()).is_some_and(|c| c.is_bot());
+    let bot = is_bot_machine(&home).await;
     if !bot {
         return token_in(&home, &HELD, now_unix()).await;
     }
@@ -381,6 +381,12 @@ fn git_env(existing: Option<&str>, dray: &Path, author: Option<&Author>, bot: bo
     }
     env.push(("GIT_CONFIG_COUNT".into(), (start + entries.len()).to_string()));
     env
+}
+
+/// Whether the control plane made this machine for a user's bots, read off
+/// `cloud.json` now, since one written after start counts.
+pub async fn is_bot_machine(home: &Path) -> bool {
+    tokio::fs::read_to_string(home.join(CLOUD_FILE)).await.ok().and_then(|t| read_cloud_file(&t).ok()).is_some_and(|c| c.is_bot())
 }
 
 /// Tells the control plane, every minute, whether this machine is working, so
@@ -678,6 +684,7 @@ mod tests {
                 Vec::new()
             },
             last: Default::default(),
+            pause_after: None,
         }
     }
 
@@ -741,7 +748,7 @@ mod tests {
                     "idleSeconds": 0,
                     "lastActivityAt": "2026-12-03T10:00:00Z",
                     "busy": [{ "kind": "turn", "sessionId": "s1", "waiting": false }],
-                    "last": { "agent": null, "terminal": null, "browser": null, "typing": null },
+                    "last": { "agent": null, "terminal": null, "browser": null, "typing": null, "woken": null },
                 },
                 "sessions": ["s1"],
                 "nextRoutineAt": "2026-12-03T10:05:00Z",

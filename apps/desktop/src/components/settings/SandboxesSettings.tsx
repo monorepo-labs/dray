@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ClipboardList, Copy, Eye, EyeOff, Lock, MoreHorizontal, Plus, Search, Trash2 } from "lucide-react";
+import { ArrowUpFromLine, ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Copy, Eye, EyeOff, Lock, Minimize2, MoreHorizontal, Plus, Repeat, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
@@ -13,23 +13,64 @@ import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/s
 import { FailureLine, ServerUpdateLine } from "@/components/ServerUpdateLine";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { useCopied } from "@/hooks/useCopied";
-import { boatApi, boatKeyServer, boatServer, refreshBoatAccount, refreshBoatSizes, setBoatServer, signedInDetail, type BoatAgent } from "@/lib/byoBoat";
+import {
+  boatApi,
+  boatKeyServer,
+  boatServer,
+  autoLabel,
+  autoToLocal,
+  autoToUtc,
+  clockTime,
+  DAYS,
+  drayBehind,
+  latestDray,
+  refreshBoatAccount,
+  refreshBoatSizes,
+  setBoatServer,
+  signedInDetail,
+  type BoatAgent,
+} from "@/lib/byoBoat";
 import { githubSlug } from "@/lib/cloud";
 import { cloudApi, withDetected, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
-import type { BoatAccount, BoatBase, BoatSizes, BuildStep, GithubRepo, Project, SignedIn, SignInProgress, SignIns } from "@/types/events";
+import type {
+  AutoRebuild,
+  BoatAccount,
+  BoatBase,
+  BoatHome,
+  BoatSizes,
+  BuildStep,
+  Every,
+  GithubRepo,
+  Project,
+  SignedIn,
+  SignInProgress,
+  SignIns,
+  UpdateChannel,
+} from "@/types/events";
 
 /// Settings › Sandboxes (#1861): the reader's own Boat account, its sign-ins
 /// and each project's base, on the server holding the key. Paper: "Cloud for
 /// bots, Sandboxes", S1 to S8.
-export default function SandboxesSettings({ projects }: { projects: Project[] }) {
+export default function SandboxesSettings({ projects, channel }: { projects: Project[]; channel: UpdateChannel }) {
   const [server, setServer] = useState<ServerId>(boatServer);
   const [editing, setEditing] = useState<string | null>(null);
   const [watching, setWatching] = useState<string | null>(null);
@@ -55,6 +96,7 @@ export default function SandboxesSettings({ projects }: { projects: Project[] })
         setServer(next);
       }}
       projects={projects}
+      channel={channel}
       watching={watching}
       onWatch={setWatching}
       onEdit={setEditing}
@@ -66,6 +108,7 @@ function Overview({
   server,
   onServer,
   projects,
+  channel,
   watching,
   onWatch,
   onEdit,
@@ -73,6 +116,7 @@ function Overview({
   server: ServerId;
   onServer: (server: ServerId) => void;
   projects: Project[];
+  channel: UpdateChannel;
   watching: string | null;
   onWatch: (repo: string | null) => void;
   onEdit: (repo: string) => void;
@@ -81,6 +125,9 @@ function Overview({
   const [account, setAccount] = useState<BoatAccount | null>(null);
   const [signIns, setSignIns] = useState<SignIns | null>(null);
   const [bases, setBases] = useState<BoatBase[]>([]);
+  const [home, setHome] = useState<BoatHome | null>(null);
+  // The newest Dray on the app's channel, which a base's is measured by.
+  const [latest, setLatest] = useState<string | null>(null);
   const [sizes, setSizes] = useState<BoatSizes | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [signing, setSigning] = useState<BoatAgent | null>(null);
@@ -91,6 +138,7 @@ function Overview({
   const release = useServers().find((s) => s.id === server)?.release;
   const [refused, setRefused] = useState(false);
   const tooOld = refused || olderThan({ id: server, release: release ?? null }, SINCE.boat);
+  const upkeep = !olderThan({ id: server, release: release ?? null }, SINCE.boatUpkeep);
 
   const follow = useRef(onServer);
   follow.current = onServer;
@@ -111,17 +159,29 @@ function Overview({
     if (!next?.connected) return;
     setSignIns(await boatApi.signIns(server).catch(() => null));
     setBases(await boatApi.bases(server).catch(() => []));
+    setHome(await boatApi.home(server).catch(() => null));
     setSizes(await boatApi.sizes(server).catch(() => null));
   }, [server]);
   useEffect(() => void read(), [read, release]);
 
-  // A build moves on at Boat; its row and dialog follow it.
-  const building = bases.some((b) => b.status === "building");
   useEffect(() => {
-    if (!building) return;
-    const timer = setInterval(() => void read(), 2000);
+    let live = true;
+    void latestDray(channel).then((v) => live && setLatest(v));
+    return () => {
+      live = false;
+    };
+  }, [channel]);
+
+  // A build moves on at Boat; its row and dialog follow it.
+  const building = bases.some((b) => b.status === "building") || !!home?.updating;
+  // An auto rebuild starts on the server unasked, so a page with one set
+  // looks again now and then to catch it.
+  const scheduled = bases.some((b) => !!b.auto);
+  useEffect(() => {
+    if (!building && !scheduled) return;
+    const timer = setInterval(() => void read(), building ? 2000 : 30_000);
     return () => clearInterval(timer);
-  }, [building, read]);
+  }, [building, scheduled, read]);
 
   const act = (work: Promise<unknown>) => {
     setError(null);
@@ -150,6 +210,17 @@ function Overview({
   const addable = MORE_AGENTS.filter((a) => !added.includes(a));
   const missing = basesNeed(signIns);
   const firstUnset = repos.find((r) => (baseOf(r)?.status ?? "setup") === "setup");
+  // Update Dray, per base and on the sign-ins sandbox new bases fork from.
+  const offerUpdate = (base: BoatBase | undefined) =>
+    upkeep && !!base && (!!base.snapshot || !!base.kept) && base.status !== "building" && drayBehind(base.dray, latest);
+  const behindBases = bases.filter(offerUpdate);
+  const homeBehind = !!home?.exists && !home.updating && drayBehind(home.dray, latest);
+  const updateBase = (repo: string) => latest && act(boatApi.updateDray(server, repo, channel, latest));
+  const updateHome = () => latest && act(boatApi.updateHomeDray(server, channel, latest));
+  const updateAll = () => {
+    for (const base of behindBases) void updateBase(base.repo);
+    if (homeBehind) void updateHome();
+  };
   const watched = watching ? baseOf(watching) : undefined;
 
   return (
@@ -222,7 +293,16 @@ function Overview({
         <>
           <SettingsSection
             title="Sign-ins"
-            action={<AddAgentMenu agents={addable} onPick={setSigning} />}
+            action={
+              <>
+                {home?.updating ? (
+                  <Spinner className="size-4" />
+                ) : (
+                  homeBehind && latest && <UpdateChip label={latest} onClick={() => void updateHome()} />
+                )}
+                <AddAgentMenu agents={addable} onPick={setSigning} />
+              </>
+            }
           >
             <SettingsCard>
               {[...BASE_AGENTS, ...added].map((agent) => {
@@ -243,7 +323,10 @@ function Overview({
             </SettingsCard>
           </SettingsSection>
 
-          <SettingsSection title="Project bases">
+          <SettingsSection
+            title="Project bases"
+            action={behindBases.length >= 2 && <UpdateChip label="Update all" onClick={updateAll} />}
+          >
             <div className="-mt-1 flex flex-col gap-1 px-1 pb-2 text-xs text-muted-foreground">
               <p>A sandbox with your project built and env set. Each task forks from it, so it starts fast and its builds and tests work.</p>
               {missing && (
@@ -263,8 +346,20 @@ function Overview({
                     base={base ?? null}
                     locked={!!missing}
                     primary={!missing && repo === firstUnset}
+                    update={offerUpdate(base) ? latest : null}
+                    upkeep={upkeep}
                     onEdit={() => onEdit(repo)}
                     onWatch={() => onWatch(repo)}
+                    onRebuild={() => {
+                      onWatch(repo);
+                      void act(boatApi.build(server, repo, true));
+                    }}
+                    onUpdate={() => void updateBase(repo)}
+                    onAuto={(local) => {
+                      const auto = local && autoToUtc(local);
+                      setBases((all) => all.map((b) => (sameRepo(b.repo, repo) ? { ...b, auto } : b)));
+                      void act(boatApi.setAuto(server, repo, auto));
+                    }}
                   />
                 );
               })}
@@ -295,7 +390,7 @@ function Overview({
           <SoonRow name="Agent 37" icon={<TerminalIcon />} />
         </SettingsCard>
       </SettingsSection>
-      <FailureLine error={error} className="px-1" />
+      <FailureLine error={error ?? home?.error} className="px-1" />
 
       <ConnectDialog
         open={connecting}
@@ -378,37 +473,65 @@ function BaseRow({
   base,
   locked,
   primary,
+  update,
+  upkeep,
   onEdit,
   onWatch,
+  onRebuild,
+  onUpdate,
+  onAuto,
 }: {
   name: string;
   base: BoatBase | null;
   /// GitHub or an agent not signed in yet: a new base can't be set up.
   locked: boolean;
   primary: boolean;
+  /// The newer Dray out, where this base's is behind it.
+  update: string | null;
+  /// The server answers Update Dray and auto rebuilds.
+  upkeep: boolean;
   onEdit: () => void;
   onWatch: () => void;
+  onRebuild: () => void;
+  onUpdate: () => void;
+  /// The reader's local schedule, none for off.
+  onAuto: (local: AutoRebuild | null) => void;
 }) {
   const ready = !!base && (!!base.snapshot || !!base.kept);
-  const detail =
-    base?.status === "building" ? (
-      "Building"
-    ) : base?.status === "failed" ? (
-      <span className="text-destructive">Failed</span>
-    ) : ready && base?.builtAt ? (
-      `Ready · ${shortDate(base.builtAt)}`
-    ) : null;
+  const building = base?.status === "building";
+  // Kept through a job on a built base: a save drops the old snapshot
+  // before the new one lands, so `ready` blinks off mid-save.
+  const built = ready || (building && !!base?.builtAt);
+  const auto = base?.auto ? autoToLocal(base.auto) : null;
+  const detail = building ? (
+    base?.job === "updateDray" ? "Updating" : "Building"
+  ) : base?.status === "failed" ? (
+    <button type="button" className="cursor-pointer text-destructive" onClick={onWatch}>
+      Failed
+    </button>
+  ) : ready && base?.builtAt ? (
+    <span className="flex items-center gap-1">
+      Ready · {shortDate(base.builtAt)}
+      {auto && (
+        <>
+          <span>·</span>
+          <Repeat className="size-3" aria-label="Auto rebuild" />
+          {autoLabel(auto)}
+        </>
+      )}
+    </span>
+  ) : null;
   return (
     <CardRow icon={<IconTile><FolderIcon /></IconTile>} title={name} detail={detail}>
-      {base?.status === "building" ? (
+      {building ? (
         <Button variant="outline" size="sm" onClick={onWatch}>
           <Spinner />
         </Button>
       ) : ready ? (
         <>
-          <CheckIcon className="size-4 shrink-0 text-accent-add" />
-          <Button variant="outline" size="sm" onClick={onEdit}>
-            Edit
+          {update && <UpdateChip label={update} onClick={onUpdate} />}
+          <Button variant="outline" size="sm" onClick={onRebuild}>
+            Rebuild
           </Button>
         </>
       ) : (
@@ -416,7 +539,119 @@ function BaseRow({
           Set up
         </Button>
       )}
+      {built && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label={`${name} base`}>
+              <MoreHorizontal />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-46">
+            <DropdownMenuItem className="text-ui" onSelect={onEdit}>
+              Edit
+            </DropdownMenuItem>
+            {upkeep && (
+              <>
+                <DropdownMenuSeparator />
+                <AutoRebuildMenu auto={auto} onChange={onAuto} />
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </CardRow>
+  );
+}
+
+/// A new schedule starts at 03:00 on a Monday, the quiet end of the week.
+const AUTO_START: AutoRebuild = { every: "daily", day: 0, minute: 3 * 60 };
+
+const HOURS = Array.from({ length: 24 }, (_, h) => h * 60);
+
+/// Auto rebuild in a base's ⋯ menu: Off, Daily or Weekly, then the day and
+/// time, all in the reader's own zone. Paper: "Cloud for bots, Sandboxes", S23.
+function AutoRebuildMenu({ auto, onChange }: { auto: AutoRebuild | null; onChange: (next: AutoRebuild | null) => void }) {
+  const every = auto?.every ?? "off";
+  // The pick sits beside the chevron, as Paper draws it, not pushed apart from it.
+  const value = (v: string) => (
+    <span className="ml-auto flex items-center gap-1.5 pl-3 text-muted-foreground">
+      {v}
+      <ChevronRight />
+    </span>
+  );
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger className="text-ui" trailingIcon={value(every === "off" ? "Off" : every === "daily" ? "Daily" : "Weekly")}>
+        Auto rebuild
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="w-42">
+        <DropdownMenuRadioGroup
+          value={every}
+          onValueChange={(next) => onChange(next === "off" ? null : { ...(auto ?? AUTO_START), every: next as Every })}
+        >
+          <DropdownMenuRadioItem className="text-ui" value="off" onSelect={(e) => e.preventDefault()}>
+            Off
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem className="text-ui" value="daily" onSelect={(e) => e.preventDefault()}>
+            Daily
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem className="text-ui" value="weekly" onSelect={(e) => e.preventDefault()}>
+            Weekly
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+        {auto && (
+          <>
+            <DropdownMenuSeparator />
+            {auto.every === "weekly" && (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger className="text-ui" trailingIcon={value(DAYS[auto.day])}>
+                  Day
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  <DropdownMenuRadioGroup value={String(auto.day)} onValueChange={(d) => onChange({ ...auto, day: Number(d) })}>
+                    {DAYS.map((day, i) => (
+                      <DropdownMenuRadioItem key={day} className="text-ui" value={String(i)}>
+                        {day}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="text-ui" trailingIcon={value(clockTime(auto.minute))}>
+                At
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="max-h-80 overflow-y-auto">
+                <DropdownMenuRadioGroup value={String(auto.minute)} onValueChange={(m) => onChange({ ...auto, minute: Number(m) })}>
+                  {HOURS.map((minute) => (
+                    <DropdownMenuRadioItem key={minute} className="text-ui" value={String(minute)}>
+                      {clockTime(minute)}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          </>
+        )}
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
+}
+
+/// Update Dray, as Settings › Servers' row offers a newer release.
+function UpdateChip({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={onClick}
+      aria-label={label.startsWith("Update") ? label : `Update Dray to ${label}`}
+      className="bg-accent-mention/15 pl-2 text-accent-mention hover:bg-accent-mention/25 hover:text-accent-mention dark:hover:bg-accent-mention/25"
+    >
+      <ArrowUpFromLine />
+      {label}
+    </Button>
   );
 }
 
@@ -873,9 +1108,9 @@ function BuildDialog({
   const failed = base.status === "failed";
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-120">
+      <DialogContent className="sm:max-w-120" showClose={failed}>
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 pr-8 [&>svg]:size-4">
+          <DialogTitle className={cn("flex items-center gap-2 [&>svg]:size-4", failed && "pr-8")}>
             <FolderIcon />
             <span className="flex-1">{name} base</span>
             <span className="flex h-5 items-center gap-1 rounded-md bg-(--veil-raised) px-1.5 text-xs font-medium text-muted-foreground [&>svg]:size-3">
@@ -905,9 +1140,15 @@ function BuildDialog({
               Close
             </Button>
           ) : (
-            <Button variant="outline" size="sm" onClick={onCancel}>
-              Cancel
-            </Button>
+            <>
+              <Button variant="outline" size="sm" onClick={onCancel}>
+                Cancel
+              </Button>
+              <Button size="sm" className="pl-2" onClick={onClose}>
+                <Minimize2 />
+                Run in background
+              </Button>
+            </>
           )}
         </div>
       </DialogContent>

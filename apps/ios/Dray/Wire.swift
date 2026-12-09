@@ -190,14 +190,14 @@ struct SessionItem: Codable, Hashable {
     let fast: Bool?
     var status: String
     var modified: String
-    let archived: Bool?
+    var archived: Bool?
     let branch: String?
     let worktreeName: String?
     let worktreeRemoved: Bool?
     let hidden: Bool?
-    let pinned: Bool?
+    var pinned: Bool?
     /// Set aside by the reader: started, not wanted now.
-    let aside: Bool?
+    var aside: Bool?
     let parentSessionId: String?
     let created: String?
     /// A bot task's one line to the reader, written by its bot (`dray session need`).
@@ -456,6 +456,21 @@ struct QueueChanged: Decodable {
 struct ServingEvent: Decodable {
     let sessionId: String
     let ports: [Int]
+}
+
+/// A flag a server holds for a session on a machine that is down (#1050, #1178):
+/// This Mac's, where the desktop set a task aside, or merged its PR and settled
+/// it, while its sandbox slept. `held_session_flags` answers them, `held_flags_changed` carries them.
+struct HeldFlag: Decodable, Equatable {
+    let sessionId: String
+    let aside: Bool?
+    let pinned: Bool?
+    /// Set on a held settle alone.
+    let archived: Bool?
+}
+
+struct HeldChanged: Decodable {
+    let held: [HeldFlag]
 }
 
 struct StatusEvent: Decodable {

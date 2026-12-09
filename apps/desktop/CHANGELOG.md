@@ -34,6 +34,35 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.43.0 · 2026-12-09 · notify
+
+### New
+
+- **Rebuild and update project bases.** In Settings → Sandboxes each ready
+  base has Rebuild, and Update Dray when its Dray is behind, with Update
+  all once two or more are. Auto rebuild in a base's ⋯ menu rebuilds it
+  daily or weekly.
+- **Bots read other bots' memory.** When a bot's own memory has nothing,
+  it looks through the other bots' memory on its machine, and on your
+  other machines linked to the same org. It asks you about what it finds
+  before acting on it or saving it.
+
+### Improved
+
+- The Cloud bots machine updates itself to the newest Dray when idle,
+  never mid-turn or mid-task.
+- Settings → Agents with Cloud picked wakes a sleeping Cloud machine and
+  shows its accounts.
+
+### Fixed
+
+- Boat shows in the composer's machine picker when the Boat key is kept
+  on another server, and the task starts there.
+- A project whose GitHub remote is an SSH host alias, or isn't named
+  `origin`, counts as GitHub.
+- Onboarding's agent cards wrap long names like Claude Code instead of
+  cutting them off, now that Antigravity is listed there too.
+
 ## 0.42.0 · 2026-12-09 · notify
 
 ### New

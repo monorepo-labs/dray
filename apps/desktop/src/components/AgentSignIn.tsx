@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
-import { asleepById, resumeBoat } from "@/lib/boat";
+import { asleepById, resumeToLook } from "@/lib/boat";
 import { agentLogin, harnessOfSignIn, signInLabel, type SignInAgent } from "@/lib/cloudBots";
 import { serverName } from "@/lib/servers";
 import { ServerTooOld } from "@/lib/serverUpdate";
@@ -56,7 +56,7 @@ export default function AgentSignIn({
         if (asleepById(server)) {
           setStep("Starting");
           try {
-            await resumeBoat(server);
+            await resumeToLook(server);
           } catch (e) {
             throw `Couldn't start ${serverName(server)}: ${e}`;
           } finally {

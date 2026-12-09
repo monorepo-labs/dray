@@ -125,6 +125,11 @@ final class Store {
     /// Each server's "Waiting on you" cards by bot id, where it judges them
     /// (#1259). A server absent here is too old to, and the phone judges its bots.
     private(set) var stallCards: [UUID: [String: BotStalls]] = [:]
+    /// Flags each server holds for sessions on machines that are down, by session id
+    /// (`HeldFlag`). The desktop draws This Mac's over every row (`overlayHeld`), and a
+    /// sandbox deleted after its PR merged never takes the write, so without them a task
+    /// the desktop settled long ago stays on the phone's list for good.
+    private(set) var held: [UUID: [String: HeldFlag]] = [:]
     /// Each server's bots: any server can hold them (#887).
     private(set) var bots: [UUID: [Bot]] = [:] { didSet { keepList() } }
     /// Servers whose index was read since this launch: before that, an empty list
@@ -401,6 +406,7 @@ final class Store {
         for key in asks.keys where key.server == id { asks[key] = nil }
         for key in secretAsks.keys where key.server == id { secretAsks[key] = nil }
         for key in marks.keys where key.server == id { marks[key] = nil }
+        held[id] = nil
         // Or a reconnect inside the poll's gap skips the read that would bring them back.
         for key in marksAt.keys where key.server == id { marksAt[key] = nil }
         for key in tasks.keys where key.server == id { tasks[key] = nil }
@@ -716,6 +722,7 @@ final class Store {
         if server == home { linksMayHaveMoved() }
         onConnected(server)
         Task { await loadBots(server) }
+        Task { await loadHeld(server) }
         // Its own task: a sandbox's sessions need not wait on this server's.
         Task { await loadShared(server) }
         // Heard on the old socket, so older than the read below — and a read
@@ -731,6 +738,31 @@ final class Store {
         await loadProjects(server)
         await loadMarks(server, force: false)
     }
+
+    private func loadHeld(_ server: UUID) async {
+        // A server from before #1050 answers `unknown command`, and holds nothing.
+        guard let list: [HeldFlag] = try? await connections[server]?.call("held_session_flags") else { return }
+        keepHeld(server, list)
+    }
+
+    private func keepHeld(_ server: UUID, _ list: [HeldFlag]) {
+        let next = Dictionary(list.map { ($0.sessionId, $0) }, uniquingKeysWith: { _, last in last })
+        if held[server] ?? [:] != next { held[server] = next.isEmpty ? nil : next }
+    }
+
+    /// `item` with any held flag drawn over it, the desktop's `overlayHeld`: keyed by
+    /// session id alone, since the server holding it is never the one the row is on.
+    func overlaid(_ item: SessionItem) -> SessionItem {
+        guard let h = held.values.lazy.compactMap({ $0[item.sessionId] }).first else { return item }
+        var item = item
+        item.aside = h.aside ?? item.aside
+        item.pinned = h.pinned ?? item.pinned
+        item.archived = h.archived ?? item.archived
+        return item
+    }
+
+    /// The row a bot's Tasks list draws for `key`, held flags over it.
+    func task(_ key: SessionKey) -> SessionItem? { items[key].map(overlaid) }
 
     func loadBots(_ server: UUID) async {
         // A server from before bots answers `unknown command`, and holds none.
@@ -794,7 +826,7 @@ final class Store {
     }
 
     /// A bot's tasks at any depth under any of its chat's sessions, newest
-    /// created first at each level; settled ones drop, and a sub-task of one
+    /// created first at each level; settled ones drop, held settles included, and a sub-task of one
     /// hangs under the session that adopted it (`crewRows`).
     /// Every live server's, since `--machine` puts a task on another one, which
     /// still names the bot's session as its parent; ids are UUIDs, so they join across servers.
@@ -802,13 +834,14 @@ final class Store {
         // One copy per id: a machine paired directly and shared too lists a task twice,
         // and the one to open is the one whose connection is up.
         var copies: [String: (key: SessionKey, item: SessionItem)] = [:]
+        let shown = held.isEmpty ? items : items.mapValues(overlaid)
         // A routine's run is the bot's own scheduled work, never a task to list.
-        for (key, item) in items
+        for (key, item) in shown
         where item.archived != true && item.routineRun == nil && item.parentSessionId.map({ $0 != item.sessionId }) == true {
-            if let held = copies[item.sessionId], serverState[held.key.server] == .connected { continue }
+            if let kept = copies[item.sessionId], serverState[kept.key.server] == .connected { continue }
             copies[item.sessionId] = (key, item)
         }
-        let live = Set(items.filter { $0.value.archived != true }.map(\.key.id))
+        let live = Set(shown.filter { $0.value.archived != true }.map(\.key.id))
         var kids: [String: [(key: SessionKey, item: SessionItem)]] = [:]
         for copy in copies.values {
             let parent = copy.item.parentSessionId
@@ -1576,6 +1609,9 @@ final class Store {
             guard let c = try? decoder.decode(EventFrame<QuestionsChanged>.self, from: data).payload else { return }
             let list = c.questions.compactMap(\.value)
             questions[SessionKey(server: server, id: c.sessionId)] = list.isEmpty ? nil : list
+        case "held_flags_changed":
+            guard let changed = try? decoder.decode(EventFrame<HeldChanged>.self, from: data).payload else { return }
+            keepHeld(server, changed.held)
         case "bot_stalls_changed":
             // Only from a server that judges stalls, whose `live_state` already said so.
             guard let card = try? decoder.decode(EventFrame<BotStalls>.self, from: data).payload else { return }

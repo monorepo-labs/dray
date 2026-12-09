@@ -1293,6 +1293,7 @@ pub fn run() {
             servers::set_server_beta,
             servers::ignore_server_update,
             servers::check_server_update,
+            servers::latest_dray,
             servers::forward_port,
             servers::add_ssh_server,
             servers::cancel_add_server,
