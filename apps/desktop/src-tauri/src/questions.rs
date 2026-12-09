@@ -107,24 +107,41 @@ pub async fn init() {
     state.path = Some(path);
 }
 
+/// Held across an edit and its events, so two edits' lists reach clients in
+/// the order they were made, a list replacing whatever came before it.
+static EMITTING: Mutex<()> = Mutex::new(());
+
 /// Changes the list, writes it and tells every client about each session
 /// whose list moved. `edit` answers the sessions it touched.
 fn edit<R>(app: &Sink, edit: impl FnOnce(&mut Vec<OpenQuestion>) -> (R, Vec<String>)) -> R {
-    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let (out, touched) = edit(&mut state.kept.open);
-    if touched.is_empty() {
-        return out;
-    }
-    if let Some(path) = &state.path {
-        // Synchronous and under the lock, so two writes can never land out of
-        // order. The file is a few kilobytes.
-        if let Err(e) = write(path, &state.kept) {
-            eprintln!("[questions err] {e:#}");
+    let _order = EMITTING.lock().unwrap_or_else(|e| e.into_inner());
+    let (out, changed) = {
+        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let (out, touched) = edit(&mut state.kept.open);
+        if touched.is_empty() {
+            return out;
         }
-    }
-    for session_id in dedup(touched) {
-        let questions = state.kept.open.iter().filter(|q| q.session_id == session_id).cloned().collect();
-        let _ = app.emit("questions_changed", &QuestionsChanged { session_id, questions });
+        if let Some(path) = &state.path {
+            // Synchronous and under the lock, so two writes can never land out
+            // of order. The file is a few kilobytes.
+            if let Err(e) = write(path, &state.kept) {
+                eprintln!("[questions err] {e:#}");
+            }
+        }
+        let changed: Vec<QuestionsChanged> = dedup(touched)
+            .into_iter()
+            .map(|session_id| {
+                let questions = state.kept.open.iter().filter(|q| q.session_id == session_id).cloned().collect();
+                QuestionsChanged { session_id, questions }
+            })
+            .collect();
+        (out, changed)
+    };
+    // Emitted with `STATE` let go: on the server an emit takes the hub's live
+    // state, and a client connecting holds that while it reads `all()` here,
+    // so emitting under `STATE` took the two locks in opposite orders.
+    for event in changed {
+        let _ = app.emit("questions_changed", &event);
     }
     out
 }
