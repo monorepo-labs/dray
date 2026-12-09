@@ -155,6 +155,14 @@ func shortAge(_ date: Date, now: Date = .now) -> String {
     return s < 60 ? "now" : s < 3600 ? "\(s / 60)m" : s < 86400 ? "\(s / 3600)h" : "\(s / 86400)d"
 }
 
+/// A POST to `url` naming `machine` (the Cloud row) and `sandbox` (the provider's), the server's
+/// token as bearer, wakes its paused machine (`wake_route`).
+struct WakeRoute: Codable, Equatable {
+    let url: String
+    let machine: String?
+    let sandbox: String?
+}
+
 /// The server's first frame: what it can do and what it runs.
 struct Welcome: Decodable {
     let dictation: Bool?
@@ -167,6 +175,8 @@ struct Welcome: Decodable {
     let identity: String?
     /// Dray.app's own server, not a `dray-serve`. Absent before #1731, when `dictation` alone said so.
     let app: Bool?
+    /// A Dray Cloud machine's way to be woken once paused: kept, since a paused one sends no welcome.
+    let wake: WakeRoute?
 
     /// The desktop app's server, whose `gh` and keys are the reader's: a `dray-serve` with a model says `dictation` too.
     var isApp: Bool { app ?? (dictation == true) }

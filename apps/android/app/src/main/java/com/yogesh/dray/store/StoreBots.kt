@@ -315,6 +315,8 @@ suspend fun Store.botSend(
     if (harness == null || harness == item.harness) {
         return if (send(key, text, model, effort, stance, fast, effortMoved = effort != null, replyTo = replyTo)) key.also { botState.unsent.remove(key) } else null
     }
+    // An agent switch on a paused Cloud machine wakes it as a plain send does.
+    wake(key.server)
     return try {
         val fresh = decodeOrNull<SessionItem>(call(key.server, "get_session_by_id", jsonOf("sessionId" to key.id, "turns" to 0)))
             ?: throw DrayError("Session not found")
