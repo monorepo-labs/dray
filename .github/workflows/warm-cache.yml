@@ -55,7 +55,7 @@ jobs:
     # `cef` minutes later, so it is no compile signal; it would hold a macOS
     # runner while the release wants three, and the cache it wrote would
     # differ from the last one by `dray`'s version alone.
-    if: false # TEMP-TEST
+    if: ${{ !startsWith(github.event.head_commit.message, 'chore(release):') }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -82,15 +82,17 @@ jobs:
       # the version moves — and each build of it lands in a directory of its
       # own under `build/dray/<hash>`. Restored by prefix and saved again,
       # they piled up: 59 of them, 6.4 GB a target, most of a 6.2 GB entry
-      # that was crowding everything else out of GitHub's 10 GB. The lipo'd
-      # binary goes too: the release lipos its own.
+      # that was crowding everything else out of GitHub's 10 GB; pruned, it is
+      # ~0.9 GB. The lipo'd binary goes too, since the release lipos its own,
+      # and CEF's downloaded archives: `cef-dll-sys` reads only the folder it
+      # extracted them into.
       - name: Drop what a release always rebuilds
         if: steps.setup.outputs.cache-hit != 'true'
         working-directory: apps/desktop/src-tauri
         run: |
           cargo clean --release -p dray
           for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo clean --release --target "$t" -p dray; done
-          rm -rf target/universal-apple-darwin
+          rm -rf target/universal-apple-darwin ~/.cache/cef/*/*.tar.bz2
 
       # The setup action only restores; this is the one job that writes.
       - if: steps.setup.outputs.cache-hit != 'true'
@@ -149,6 +151,10 @@ jobs:
       matrix:
         os: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      # To delete the entry a save replaces.
+      actions: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -166,22 +172,38 @@ jobs:
 
       # The app's and the CLI's own crates rebuild on every tag whatever the
       # cache holds — the version moves — so their artifacts, binaries
-      # included, are weight with no hit behind them.
+      # included, are weight with no hit behind them. CEF's archives as on the
+      # Mac: 324 MB on x86_64 Linux and 415 MB on arm64, already compressed.
       - name: Drop what a release always rebuilds
         shell: bash
         run: |
           (cd apps/desktop/src-tauri && cargo clean --release -p dray)
           t="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
           (cd apps/cli && cargo clean --release --target "$t" -p dray)
+          rm -f ~/.cache/cef/*/*.tar.bz2
 
-      # TEMP-TEST: measure instead of save, so a branch run evicts nothing.
-      - name: Measure
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ steps.setup.outputs.cache-path }}
+          key: ${{ steps.setup.outputs.cache-key }}
+          enableCrossOsArchive: true
+
+      # The three entries are ~5.8 GB of the repo's 10, so the one this
+      # replaces goes now rather than whenever GitHub's eviction gets to it,
+      # which takes the least recently used entry first: the Mac's or the
+      # CLI's as likely as this one.
+      - name: Delete the entry this replaces
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.setup.outputs.cache-key }}
+          PREFIX: desktop-cargo-${{ matrix.os }}-
+        # Matched whole, since `ubuntu-22.04-` is also how the arm runner's
+        # keys begin.
         run: |
-          cd ~ && du -sh .cargo/registry .cache/cef "$GITHUB_WORKSPACE"/apps/*/target "$GITHUB_WORKSPACE"/apps/desktop/src-tauri/target || true
-          cd "$GITHUB_WORKSPACE"
-          command -v zstd || echo no zstd
-          tar -cf - -C ~ .cargo/registry/index .cargo/registry/cache .cargo/registry/src .cache/cef $( [ -d ~/.cargo/git/db ] && echo .cargo/git/db ) \
-            | zstd -T0 --long=30 -3 -c | wc -c | awk '{printf "home part: %.0f MB\n", $1/1048576}'
-          tar -cf - apps/cli/target apps/island-linux/target apps/desktop/src-tauri/target \
-            | zstd -T0 --long=30 -3 -c | wc -c | awk '{printf "target part: %.0f MB\n", $1/1048576}'
+          gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$PREFIX" --limit 100 --json id,key \
+            | jq -r --arg key "$KEY" --arg prefix "$PREFIX" \
+              '.[] | select(.key != $key and (.key | startswith($prefix)) and (.key | ltrimstr($prefix) | test("^[^-]+-[^-]+$"))) | .id' \
+            | while read -r id; do
+            gh cache delete --repo "$GITHUB_REPOSITORY" "$id"
+          done
