@@ -126,6 +126,14 @@ describe("sessionBranch", () => {
     ).toBe("worktree-calm-owl");
   });
 
+  // A sandbox task branched in its checkout reads HEAD while live, and once
+  // settled leaves that checkout to the next task's branch.
+  it("believes a settled in-place task's record over the checkout's HEAD", () => {
+    const task = { branch: "worktree-calm-owl", worktreeName: null, inPlace: true };
+    expect(sessionBranch({ ...task, archived: false }, "my-fix")).toBe("my-fix");
+    expect(sessionBranch({ ...task, archived: true }, "worktree-next-task")).toBe("worktree-calm-owl");
+  });
+
   // The read is per-session and lands a frame late, and a non-repo has no
   // branch at all — so both fall back rather than drawing nothing.
   it("falls back while there is no reading to use", () => {

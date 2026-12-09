@@ -39,10 +39,13 @@ export function sessionBranch(
     branch: string | null;
     worktreeName: string | null;
     worktreeRemoved?: boolean;
+    inPlace?: boolean;
+    archived?: boolean;
   },
   observed?: string | null,
 ): string | null {
-  if (session.worktreeRemoved) return session.branch;
+  // A settled sandbox task's checkout is the next task's to move (#1927).
+  if (session.worktreeRemoved || (session.inPlace && session.archived)) return session.branch;
   const own = session.worktreeName ? `worktree-${session.worktreeName}` : null;
   // A tree still on its own branch whose record names another pushed its work
   // there, and the server recorded that branch for its PR (#1838).

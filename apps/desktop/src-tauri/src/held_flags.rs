@@ -46,6 +46,26 @@ pub struct Held {
     /// When it was held. Bringing one back restarts the sidebar's three-day
     /// clock, so the app reads this as the row's `modified` until it lands.
     pub at: String,
+    /// The machine the task's bot is on, where that is another server: the
+    /// flag is mirrored there (`mirror_held_flags`), whose card, Tasks count
+    /// and phones would otherwise still read the down machine's last word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+}
+
+impl Held {
+    /// Draws the flag over `item`, the app's `overlayHeld`. Bringing a task
+    /// back restarts its clock, which its server does with `modified` once
+    /// the flag lands, so the held time stands in until then.
+    pub fn overlay(&self, item: &mut store::SessionIndexItem) {
+        item.aside = self.aside.unwrap_or(item.aside);
+        item.pinned = self.pinned.unwrap_or(item.pinned);
+        item.archived = self.archived.unwrap_or(item.archived);
+        let ms = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok().map(|t| t.timestamp_millis());
+        if self.aside == Some(false) && ms(&self.at).is_some_and(|at| ms(&item.modified).is_none_or(|m| at > m)) {
+            item.modified = self.at.clone();
+        }
+    }
 }
 
 /// The file is rewritten whole by the app's calls, the CLI's and the flush.
@@ -82,7 +102,7 @@ async fn edit(change: impl FnOnce(&mut Vec<Held>)) -> anyhow::Result<bool> {
 
 /// Holds `aside` (and `pinned`) for `session_id` on `machine`, replacing what
 /// was held for it: the newest press is the one the reader means.
-pub async fn hold(machine: &str, session_id: &str, aside: bool, pinned: Option<bool>) -> anyhow::Result<Held> {
+pub async fn hold(machine: &str, session_id: &str, aside: bool, pinned: Option<bool>, bot: Option<String>) -> anyhow::Result<Held> {
     put(Held {
         machine: machine.into(),
         session_id: session_id.into(),
@@ -92,18 +112,25 @@ pub async fn hold(machine: &str, session_id: &str, aside: bool, pinned: Option<b
         remove_worktree: false,
         head: None,
         at: now_rfc3339(),
+        bot,
     })
     .await
 }
 
 /// Holds a settle for `session_id` on `machine`, whose PR was merged from here
 /// while it was down.
-pub async fn hold_settle(machine: &str, session_id: &str, remove_worktree: bool) -> anyhow::Result<Held> {
-    hold_settle_on(machine, session_id, remove_worktree, None).await
+pub async fn hold_settle(machine: &str, session_id: &str, remove_worktree: bool, bot: Option<String>) -> anyhow::Result<Held> {
+    hold_settle_on(machine, session_id, remove_worktree, None, bot).await
 }
 
 /// [`hold_settle`] checked against `head` when it lands.
-pub async fn hold_settle_on(machine: &str, session_id: &str, remove_worktree: bool, head: Option<&str>) -> anyhow::Result<Held> {
+pub async fn hold_settle_on(
+    machine: &str,
+    session_id: &str,
+    remove_worktree: bool,
+    head: Option<&str>,
+    bot: Option<String>,
+) -> anyhow::Result<Held> {
     put(Held {
         machine: machine.into(),
         session_id: session_id.into(),
@@ -113,19 +140,65 @@ pub async fn hold_settle_on(machine: &str, session_id: &str, remove_worktree: bo
         remove_worktree,
         head: head.map(str::to_string),
         at: now_rfc3339(),
+        bot,
     })
     .await
 }
 
-async fn put(held: Held) -> anyhow::Result<Held> {
-    let session_id = held.session_id.clone();
-    let entry = held.clone();
+async fn put(mut held: Held) -> anyhow::Result<Held> {
+    let mut stored = None;
     edit(|list| {
-        list.retain(|h| h.session_id != session_id);
-        list.push(entry);
+        // A press that cannot say where the bot is (the CLI's) keeps the
+        // mirror an earlier one set up.
+        if held.bot.is_none() {
+            held.bot = list.iter().find(|h| h.session_id == held.session_id).and_then(|h| h.bot.clone());
+        }
+        list.retain(|h| h.session_id != held.session_id);
+        list.push(held.clone());
+        stored = Some(held);
     })
     .await?;
-    Ok(held)
+    Ok(stored.expect("edit runs its change"))
+}
+
+async fn mirrors_path() -> anyhow::Result<PathBuf> {
+    Ok(store::get_home_app_dir().await?.join("held-mirrors.json"))
+}
+
+/// Flags other servers hold for this one's bots' tasks, by the holding
+/// server's id. Shown and judged, never flushed: their holder writes them.
+async fn mirrors() -> HashMap<String, Vec<Held>> {
+    let Ok(path) = mirrors_path().await else { return HashMap::new() };
+    store::read_json(&path).await.unwrap_or_default()
+}
+
+/// Replaces what `source` mirrors here, answering whether it moved.
+pub async fn take_mirror(source: &str, held: Vec<Held>) -> anyhow::Result<bool> {
+    let _guard = FILE.lock().await;
+    let path = mirrors_path().await?;
+    let mut all: HashMap<String, Vec<Held>> = store::read_json(&path).await?;
+    let before = all.get(source).cloned().unwrap_or_default();
+    if before == held {
+        return Ok(false);
+    }
+    if held.is_empty() {
+        all.remove(source);
+    } else {
+        all.insert(source.to_string(), held);
+    }
+    store::write_atomic(&path, serde_json::to_string_pretty(&all)?).await?;
+    Ok(true)
+}
+
+/// What every client and the stalls judge draw: this server's own flags,
+/// then those mirrored here for its bots, its own winning on a clash.
+pub async fn shown() -> Vec<Held> {
+    let mut out = list().await;
+    let own: std::collections::HashSet<String> = out.iter().map(|h| h.session_id.clone()).collect();
+    let mut mirrored: Vec<Held> = mirrors().await.into_values().flatten().filter(|h| !own.contains(&h.session_id)).collect();
+    mirrored.sort_by(|a, b| a.at.cmp(&b.at));
+    out.extend(mirrored);
+    out
 }
 
 /// Held for as long as a flush is writing to that machine, so a change made
@@ -241,10 +314,92 @@ mod flush {
 
     /// Tells every client what is held now.
     pub async fn announce(sink: &Sink, landed: Vec<Landed>) {
-        let changed = Changed { held: list().await, landed };
+        let changed = Changed { held: shown().await, landed };
         if let Err(e) = sink.emit("held_flags_changed", &changed) {
             eprintln!("[held flags emit err] {e}");
         }
+        // Off the caller: a bot's server can be slow to answer, or down.
+        tokio::spawn(mirror());
+    }
+
+    /// What each bot's server last took from here, kept across restarts so a
+    /// flag dropped while this server was down is still taken back there.
+    async fn sent_path() -> anyhow::Result<std::path::PathBuf> {
+        Ok(store::get_home_app_dir().await?.join("held-mirrored.json"))
+    }
+
+    /// One mirror round at a time, so an older list never lands after a newer.
+    static MIRRORING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Sends each bot's server the flags held here for its tasks, where they
+    /// moved since it last took them; an empty list takes them back. Retried
+    /// on every poll until it answers.
+    async fn mirror() {
+        let _round = MIRRORING.lock().await;
+        let Ok(path) = sent_path().await else { return };
+        let mut sent: HashMap<String, Vec<Held>> = store::read_json(&path).await.unwrap_or_default();
+        let mut want: HashMap<String, Vec<Held>> = HashMap::new();
+        for h in list().await {
+            if let Some(bot) = h.bot.clone() {
+                want.entry(bot).or_default().push(h);
+            }
+        }
+        let mut bots: Vec<String> = want.keys().chain(sent.keys()).cloned().collect();
+        bots.sort();
+        bots.dedup();
+        if bots.is_empty() {
+            return;
+        }
+        let Ok((token, _)) = crate::serve::mint_token().await else { return };
+        let source = crate::serve::server_id(&token);
+        let machines = machines::load().await;
+        let mut moved = false;
+        for bot in bots {
+            let held = want.remove(&bot).unwrap_or_default();
+            if sent.get(&bot).cloned().unwrap_or_default() == held {
+                continue;
+            }
+            let Some(saved) = machines.iter().find(|m| m.id == bot) else {
+                // Removed: nothing will reach it again, so nothing is owed it.
+                sent.remove(&bot);
+                moved = true;
+                continue;
+            };
+            if saved.off {
+                continue;
+            }
+            let args = json!({ "source": source, "held": held });
+            match tokio::time::timeout(machines::SWEEP, machines::call(saved, "mirror_held_flags", args)).await {
+                Ok(Ok(_)) => {}
+                // A server from before #1932 cannot take them; asking again changes nothing.
+                Ok(Err(e)) if e.contains("unknown command") => {}
+                Ok(Err(e)) => {
+                    eprintln!("[held mirror err] {}: {e}", saved.name);
+                    continue;
+                }
+                Err(_) => continue,
+            }
+            if held.is_empty() {
+                sent.remove(&bot);
+            } else {
+                sent.insert(bot, held);
+            }
+            moved = true;
+        }
+        if moved {
+            if let Err(e) = async { store::write_atomic(&path, serde_json::to_string_pretty(&sent)?).await }.await {
+                eprintln!("[held mirror err] {e:#}");
+            }
+        }
+    }
+
+    /// The serve command `mirror_held_flags`: another server's flags for this
+    /// one's bots' tasks.
+    pub async fn take_mirror_and_announce(source: String, held: Vec<Held>, sink: Sink) -> Result<(), String> {
+        if take_mirror(&source, held).await.map_err(|e| format!("{e:#}"))? {
+            announce(&sink, Vec::new()).await;
+        }
+        Ok(())
     }
 
     /// The serve command `hold_session_flags`: the app's Set aside on a row
@@ -254,9 +409,10 @@ mod flush {
         session_id: String,
         aside: bool,
         pinned: Option<bool>,
+        bot: Option<String>,
         sink: Sink,
     ) -> Result<Held, String> {
-        let held = hold(&machine, &session_id, aside, pinned).await.map_err(|e| format!("{e:#}"))?;
+        let held = hold(&machine, &session_id, aside, pinned, bot).await.map_err(|e| format!("{e:#}"))?;
         announce(&sink, Vec::new()).await;
         Ok(held)
     }
@@ -267,9 +423,10 @@ mod flush {
         machine: String,
         session_id: String,
         remove_worktree: bool,
+        bot: Option<String>,
         sink: Sink,
     ) -> Result<Held, String> {
-        let held = hold_settle(&machine, &session_id, remove_worktree).await.map_err(|e| format!("{e:#}"))?;
+        let held = hold_settle(&machine, &session_id, remove_worktree, bot).await.map_err(|e| format!("{e:#}"))?;
         announce(&sink, Vec::new()).await;
         Ok(held)
     }
@@ -300,6 +457,7 @@ mod flush {
         loop {
             tick.tick().await;
             flush(&sink, None).await;
+            mirror().await;
         }
     }
 
@@ -440,7 +598,8 @@ mod flush {
 
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub use flush::{
-    announce, flush_now, hold_and_announce, hold_settle_and_announce, release_and_announce, run, unhold_and_announce,
+    announce, flush_now, hold_and_announce, hold_settle_and_announce, release_and_announce, run, take_mirror_and_announce,
+    unhold_and_announce,
 };
 
 #[cfg(test)]
@@ -457,6 +616,7 @@ mod tests {
             remove_worktree: false,
             head: None,
             at: "2026-11-14T00:00:00Z".into(),
+            bot: None,
         }
     }
 

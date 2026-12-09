@@ -2089,6 +2089,15 @@ fn ok<T>(value: T) -> Result<T, ()> {
     Ok(value)
 }
 
+/// Builds an arm's future in a frame of its own and hands it back on the heap
+/// (#1880). An unoptimized build gives every arm's temporaries their own stack
+/// slot, so built inline the table's ~300 arms made `dispatch` a 1.2 MB frame,
+/// and a forwarded create on top of it overflowed the 2 MiB worker stack.
+#[inline(never)]
+fn boxed<F: std::future::Future>(make: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+    Box::pin(make())
+}
+
 /// One arm per command: its name, its arguments as `invoke` names them, the
 /// call. Rust cannot read a function's parameter names back, which is why the
 /// arguments are stated here a second time.
@@ -2104,7 +2113,7 @@ macro_rules! table {
                 #[allow(unused_variables)]
                 let Args { $($arg),* } = serde_json::from_value(args)
                     .map_err(|e| Json::text(format!("invalid arguments to {}: {e}", $cmd)))?;
-                IntoReply::into_reply($call)
+                IntoReply::into_reply(boxed(move || async move { $call }).await)
             })*
             // How a desktop-only command looks from here.
             _ => Err(Json::text(format!("unknown command {}", $cmd))),
@@ -2270,12 +2279,15 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
                 crate::set_session_flags(&session_id, archived, pinned, hidden, aside, sink),
             ).await;
         // Set aside on a row whose own server is down (#1050).
-        held_session_flags() => ok(crate::held_flags::list().await);
-        hold_session_flags(machine: String, session_id: String, aside: bool, pinned: Option<bool>) =>
-            crate::held_flags::hold_and_announce(machine, session_id, aside, pinned, sink).await;
+        held_session_flags() => ok(crate::held_flags::shown().await);
+        // `bot`: the server the task's bot is on, which is shown the flag too (#1932).
+        hold_session_flags(machine: String, session_id: String, aside: bool, pinned: Option<bool>, bot: Option<String>) =>
+            crate::held_flags::hold_and_announce(machine, session_id, aside, pinned, bot, sink).await;
         // A bot task's PR merged from here while its server is down (#1178).
-        hold_session_settle(machine: String, session_id: String, remove_worktree: bool) =>
-            crate::held_flags::hold_settle_and_announce(machine, session_id, remove_worktree, sink).await;
+        hold_session_settle(machine: String, session_id: String, remove_worktree: bool, bot: Option<String>) =>
+            crate::held_flags::hold_settle_and_announce(machine, session_id, remove_worktree, bot, sink).await;
+        mirror_held_flags(source: String, held: Vec<crate::held_flags::Held>) =>
+            crate::held_flags::take_mirror_and_announce(source, held, sink).await;
         unhold_session_flags(session_id: String) => crate::held_flags::unhold_and_announce(session_id, sink).await;
         release_held_flag(session_id: String, at: String) =>
             crate::held_flags::release_and_announce(session_id, at, sink).await;
@@ -2478,7 +2490,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_base_build(repo: String, current: bool) => crate::byo_boat::boat_base_build(repo, current).await;
         boat_base_cancel(repo: String) => crate::byo_boat::boat_base_cancel(repo).await;
         boat_base_delete(repo: String) => crate::byo_boat::boat_base_delete(repo).await;
-        boat_start_machine(repo: String) => crate::byo_boat::boat_start_machine(repo).await;
+        boat_start_machine(repo: String, size: Option<String>) => Box::pin(crate::byo_boat::boat_start_machine(repo, size)).await;
+        boat_sizes() => crate::byo_boat::boat_sizes().await;
+        boat_set_size(size: String) => crate::byo_boat::boat_set_size(size).await;
         boat_wake(id: String) => crate::byo_boat::boat_wake(id).await;
         boat_drop(id: String) => crate::byo_boat::boat_drop(id).await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
@@ -2916,6 +2930,23 @@ mod tests {
         let err = dispatch("stop_task", json!({ "sessionId": 1 }), sink).await.unwrap_err();
         let err: Value = serde_json::from_str(&err.0).unwrap();
         assert!(err.as_str().unwrap().starts_with("invalid arguments to stop_task"));
+    }
+
+    /// `dispatch` sits under every call, a forwarded create's deep stack
+    /// included (#1880), so its own frame must stay small in a debug build.
+    /// Before the arms were boxed it was 1.2 MB and this overflowed.
+    #[test]
+    fn dispatch_runs_on_a_small_stack() {
+        let answered = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+                runtime.block_on(dispatch("stop_task", json!({ "sessionId": 1 }), Sink::new(|_, _| {})))
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(answered.is_err());
     }
 
     /// Replies are serialized off the typed result; the JSON must read the same

@@ -553,6 +553,12 @@ shareMachines: boolean,
  */
 cloudBotSize: string | null, 
 /**
+ * The Boat size this server's task machines get where a start names
+ * none, and the composer's pick (`small`, `default`, `large`, `xlarge`);
+ * `None` is `default`. Kept by the server holding the Boat key.
+ */
+boatSize: string | null, 
+/**
  * Whether Claude Code is asked for its guess at the next prompt after
  * each turn (#1894). Here because the server spawns the child, turns no
  * client sent included.
@@ -743,6 +749,16 @@ builtAt: string | null, error: string | null, };
  * Where a boat sandbox is, as far as the reader is concerned.
  */
 export type BoatPhase = "running" | "stopped" | "resuming";
+
+/**
+ * A size as the composer and Settings draw it, named by spec as Cloud's are.
+ */
+export type BoatSize = { id: string, name: string, vcpu: number, memoryGb: number, };
+
+/**
+ * The sizes the reader's Boat plan starts, and the one new tasks get.
+ */
+export type BoatSizes = { sizes: Array<BoatSize>, picked: string, };
 
 /**
  * What boat says about a server. Absent from a machine that is no sandbox, and
@@ -2577,7 +2593,13 @@ worktreeName: string | null,
  * keeps `branch` above authoritative: the shared checkout's HEAD describes
  * whatever else is going on in it, not this session's work.
  */
-worktreeRemoved: boolean, title: string, 
+worktreeRemoved: boolean, 
+/**
+ * A task on a machine made for it, given its branch in the checkout itself
+ * rather than a worktree (#1927). Once settled, the next task may move that
+ * checkout, so from then on `branch` is believed over its HEAD.
+ */
+inPlace: boolean, title: string, 
 /**
  * The reader renamed this session, so no generated title may replace it —
  * neither `title.rs`'s nor one a harness sends of its own (grok's
@@ -2773,7 +2795,13 @@ worktreeName: string | null,
  * keeps `branch` above authoritative: the shared checkout's HEAD describes
  * whatever else is going on in it, not this session's work.
  */
-worktreeRemoved: boolean, title: string, 
+worktreeRemoved: boolean, 
+/**
+ * A task on a machine made for it, given its branch in the checkout itself
+ * rather than a worktree (#1927). Once settled, the next task may move that
+ * checkout, so from then on `branch` is believed over its HEAD.
+ */
+inPlace: boolean, title: string, 
 /**
  * The reader renamed this session, so no generated title may replace it —
  * neither `title.rs`'s nor one a harness sends of its own (grok's

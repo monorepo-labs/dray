@@ -371,6 +371,7 @@ class Store(private val context: Context) {
         asks.keys.filter { it.server == id }.forEach { asks.remove(it) }
         marks.keys.filter { it.server == id }.forEach { marks.remove(it) }
         marksAt.keys.removeAll { it.server == id }
+        botState.held.remove(id)
         tasks.keys.filter { it.server == id }.forEach { tasks.remove(it) }
         serving.keys.filter { it.server == id }.forEach { serving.remove(it) }
         queued.keys.filter { it.server == id }.forEach { queued.remove(it) }
@@ -581,6 +582,7 @@ class Store(private val context: Context) {
         }
         if (servers.none { it.id == server }) return
         scope.launch { loadBots(server) }
+        scope.launch { loadHeld(server) }
         scope.launch { loadShared(server) }
         onConnected.forEach { it(server) }
         // Heard on the old socket, so older than the read below; a read never moves `modified`, so a stale `completed` would win.

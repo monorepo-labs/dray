@@ -344,6 +344,31 @@ fn clamp_fast(harness: Harness, model: Option<&Model>, fast: bool) -> bool {
     fast && harness.caps().fast_mode.offered() && model.map_or(harness == Harness::Fx, |spec| spec.supports_fast)
 }
 
+/// Held by a task branching a sandbox's checkout in place from judging it free
+/// until its row is written.
+static IN_PLACE: Mutex<()> = Mutex::const_new(());
+
+/// Whether a task may move the checkout at `cwd` onto a branch of its own:
+/// nothing uncommitted there, and no unsettled session working in it or in a
+/// folder of it other than a worktree.
+async fn checkout_free(cwd: &str) -> bool {
+    let Ok(items) = crate::store::read_index().await else {
+        return false;
+    };
+    let root = canonical(cwd);
+    let trees = git::worktrees_dir(&root);
+    let busy = items.iter().filter(|i| !i.archived).any(|i| {
+        let at = canonical(&i.cwd);
+        at.starts_with(&root) && !at.starts_with(&trees)
+    });
+    !busy && git::is_clean(cwd).await
+}
+
+/// `path` with links resolved, or as written where it is gone.
+fn canonical(path: &str) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
+}
+
 /// The picks a warm spare would need to stand in for a new thread in `cwd`,
 /// where one can: a harness with a warm start, and not a bot's folder, whose
 /// agent is spawned with tools of its own.
@@ -1520,15 +1545,50 @@ impl SessionManager {
                 _ => None,
             };
             let resolved_base = match (harness.caps().creates_own_worktree, use_worktree, base) {
-                (false, true, None) => Some(git::Base::Fork(default_base.unwrap_or_else(|| "HEAD".into()))),
+                (false, true, None) => Some(git::Base::Fork(default_base.clone().unwrap_or_else(|| "HEAD".into()))),
                 _ => None,
             };
             let base = base.or(resolved_base.as_ref());
+
+            // On a machine made for one task (a Boat task's, so far) the task
+            // takes the checkout itself, on the branch its tree would have had:
+            // the checkout holds the base's install and build, which a fresh
+            // tree redoes (#1927). Every other machine, a Cloud bot's included,
+            // keeps worktrees. Only where no other
+            // session runs in it and nothing is uncommitted, judged and taken
+            // under one lock held until the row is written, so a task starting
+            // alongside finds this one and gets a worktree. A branch or PR base
+            // keeps its tree, which may share that branch with another checkout.
+            let mut in_place_lock = None;
+            let in_place_from = match base {
+                None => Some(default_base.unwrap_or_else(|| "HEAD".into())),
+                Some(git::Base::Fork(from)) => Some(from.clone()),
+                Some(_) => None,
+            };
+            let in_place_from = match in_place_from {
+                Some(from) if use_worktree && crate::cloud_machine::is_task_machine().await => {
+                    let lock = IN_PLACE.lock().await;
+                    match checkout_free(cwd).await {
+                        true => {
+                            in_place_lock = Some(lock);
+                            Some(from)
+                        }
+                        false => None,
+                    }
+                }
+                _ => None,
+            };
 
             let worktree_name = if use_worktree {
                 Some(resolve_unclaimed_worktree_name(cwd, worktree_name).await?)
             } else {
                 None
+            };
+            // The name lends the branch its name, and the session is from here
+            // on one in the project itself.
+            let (worktree_name, in_place) = match (in_place_from, worktree_name) {
+                (Some(from), Some(name)) => (None, Some((git::worktree_branch(&name), from))),
+                (_, name) => (name, None),
             };
 
             let session_cwd = match &worktree_name {
@@ -1546,9 +1606,19 @@ impl SessionManager {
             // `worktree add` never moves that HEAD: it is one more fallible step
             // that would otherwise sit inside the window the rollback has to
             // cover, and the shortest window is the one least able to go wrong.
-            let branch = match branch {
-                Some(b) => Some(b.to_string()),
-                None => git::head_branch(cwd).await,
+            let branch = match (&in_place, branch) {
+                (Some((made, _)), _) => Some(made.clone()),
+                (None, Some(b)) => Some(b.to_string()),
+                (None, None) => git::head_branch(cwd).await,
+            };
+            // Where to put the checkout back should the row fail to land.
+            let in_place_back = match &in_place {
+                Some((made, from)) => {
+                    let back = git::current_place(cwd).await;
+                    git::branch_in_place(cwd, made, from).await?;
+                    back
+                }
+                None => None,
             };
 
             // A base ref is the one case Dray makes the tree itself. The harness
@@ -1565,6 +1635,7 @@ impl SessionManager {
             // The branch a tree on an existing branch is on, and for one left
             // detached, the line telling its agent how to push.
             let tree = match (base, &worktree_name) {
+                _ if in_place.is_some() => None,
                 (Some(git::Base::Pr(head)), Some(name)) => {
                     // `start_pr_session` already put the push line in the prompt.
                     git::create_worktree_on_branch(cwd, name, head).await?;
@@ -1620,6 +1691,7 @@ impl SessionManager {
             // later would be one more thing moving while the first turn starts.
             item.issues = linked_issues.clone();
             item.hidden = hidden;
+            item.in_place = in_place.is_some();
             // In the entry's first write, or a client reading the index between
             // two writes would take the run for the bot's chat.
             item.routine_run = crate::routines::pending_run(session_id);
@@ -1633,8 +1705,9 @@ impl SessionManager {
             // up on these picks, and records the id it runs under in the same
             // write. Not a worktree, which `-w` makes at spawn, nor a task, whose
             // prompt is not the one the spare was started with.
+            // Nor a task branched in place: the spare started on the old branch.
             let spare_picks = match (&worktree_name, parent_session_id) {
-                (None, None) => spare_picks(harness, model_spec.as_ref(), effort, permission_mode, fast, cwd).await,
+                (None, None) if in_place.is_none() => spare_picks(harness, model_spec.as_ref(), effort, permission_mode, fast, cwd).await,
                 _ => None,
             };
             let spare = match &spare_picks {
@@ -1667,8 +1740,14 @@ impl SessionManager {
                         eprintln!("could not roll back {session_cwd}: {undo}");
                     }
                 }
+                if let (Some((made, _)), Some(back)) = (&in_place, &in_place_back) {
+                    if let Err(undo) = git::undo_branch_in_place(cwd, made, back).await {
+                        eprintln!("could not put {cwd} back on {back}: {undo}");
+                    }
+                }
                 return Err(e);
             }
+            drop(in_place_lock);
 
             // Reported here rather than at the top of this block, where the
             // harness is already known: everything between the two can still

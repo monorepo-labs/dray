@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -93,6 +94,9 @@ import com.yogesh.dray.store.judgedStalls
 import com.yogesh.dray.store.marksRead
 import com.yogesh.dray.store.mergeTask
 import com.yogesh.dray.store.stalls
+import com.yogesh.dray.store.TaskState
+import com.yogesh.dray.store.task
+import com.yogesh.dray.store.taskGroups
 import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.ImageRef
 import com.yogesh.dray.wire.MergeCard
@@ -922,7 +926,7 @@ fun BotReplySheet(chat: SessionKey, task: SessionKey, title: String, text: Strin
 // Tasks
 
 /**
- * A bot's tasks, which the list leaves out, grouped as the desktop Tasks tab does: pinned, then
+ * A bot's tasks, which the list leaves out, grouped and labelled as the desktop Tasks tab does (#1889): pinned, then
  * waiting on the reader, a PR ready to merge, one about to be, idle, working, set-aside ones last
  * and faded. A tap opens one over the bot's chat.
  */
@@ -940,38 +944,18 @@ fun BotTasksSheet(
     }
 
     /** The state a task files under, the desktop's `rowState`: the PR wins over working, since merging is what the reader came for. */
-    fun rank(key: SessionKey, item: SessionItem): Int {
-        if (store.isAsking(key)) return 0
+    fun state(key: SessionKey, item: SessionItem): TaskState {
+        if (store.isAsking(key)) return TaskState.Asking
         val pr = store.prMark(key, item)
         if (pr != null && pr.state == "OPEN" && !pr.isDraft) {
-            if (verdictOf(pr) == BotVerdict.Ready) return 1
-            if (prStatus(pr) in setOf("checksRunning", "needsReview", "unknown")) return 2
+            if (verdictOf(pr) == BotVerdict.Ready) return TaskState.Ready
+            if (prStatus(pr) in setOf("checksRunning", "needsReview", "unknown")) return TaskState.Soon
         }
-        if (item.busy || store.inBackground(key)) return 4
-        return 3
+        if (item.busy || store.inBackground(key)) return TaskState.Busy
+        return TaskState.Idle
     }
 
-    val ranked = tasks.mapIndexedNotNull { i, k -> store.items[k]?.let { Triple(k, it, rank(k, it) to i) } }
-        .sortedWith(compareBy({ it.third.first }, { it.third.second }))
-    // Setting aside unpins, so the two never meet.
-    val pinned = ranked.filter { it.second.pinned == true && it.second.aside != true }.map { it.first }
-    val aside = ranked.filter { it.second.aside == true }.map { it.first }
-    val rest = ranked.filter { it.second.aside != true && it.second.pinned != true }
-    val runs = mutableListOf<List<SessionKey>>()
-    if (rest.size < 3) {
-        if (rest.isNotEmpty()) runs += rest.map { it.first }
-    } else {
-        // A run of one between two breaks reads as a heading, so single neighbours share one.
-        var into: Int? = null
-        for (state in 0..4) {
-            val rows = rest.filter { it.third.first == state }.map { it.first }
-            if (rows.isEmpty()) continue
-            if (rows.size > 1) { runs += rows; into = null }
-            else if (into != null) runs[into] = runs[into] + rows
-            else { runs += rows; into = runs.lastIndex }
-        }
-    }
-    if (aside.isNotEmpty()) runs += aside
+    val groups = taskGroups(tasks.mapNotNull { k -> store.task(k)?.let { k to it } }, ::state)
 
     val routines = rememberBotRoutines(server, bot.id)
     var openRoutine by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1016,19 +1000,17 @@ fun BotTasksSheet(
         }
         Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 24.dp).verticalScroll(rememberScrollState())) {
             // Set-aside tasks are listed but not counted, as the desktop's Tasks tab counts.
-            CountTitle("Tasks", tasks.count { store.items[it]?.aside != true }, Modifier.padding(start = 12.dp, bottom = 12.dp))
+            CountTitle("Tasks", tasks.count { store.task(it)?.aside != true }, Modifier.padding(start = 12.dp, bottom = 12.dp))
             if (tasks.isEmpty()) Text(
                 "Nothing handed off yet. Work this bot starts shows up here.",
                 Modifier.fillMaxWidth().padding(vertical = 32.dp).wrapContentWidth().widthIn(max = 280.dp),
                 style = Dray.Font.subhead.copy(color = Dray.secondary), textAlign = TextAlign.Center,
             )
-            if (pinned.isNotEmpty()) {
-                Text("Pinned", Modifier.padding(start = 12.dp, bottom = 4.dp), style = Dray.Font.footnote.copy(color = Dray.secondary))
-                for (k in pinned) TaskRow(server, k) { dismiss(); open(k) }
-            }
-            runs.forEachIndexed { i, run ->
-                if (i > 0 || pinned.isNotEmpty()) Spacer(Modifier.height(16.dp))
-                for (k in run) TaskRow(server, k) { dismiss(); open(k) }
+            // The desktop Tasks tab's break between groups, each under its label.
+            groups.forEachIndexed { i, group ->
+                if (i > 0) Spacer(Modifier.height(16.dp))
+                group.state.label?.let { TaskGroupLabel(it, group.rows.size) }
+                for (k in group.rows) TaskRow(server, k) { dismiss(); open(k) }
             }
             // The desktop More tab's order: Library, attachments, routines.
             BotLibrary(library, opener::open)
@@ -1038,10 +1020,19 @@ fun BotTasksSheet(
     }
 }
 
+/** A group's heading, the desktop's `GroupLabel` in the Pinned heading's style: its count beside it only at two or more. */
+@Composable
+private fun TaskGroupLabel(label: String, count: Int) {
+    Row(Modifier.padding(start = 12.dp, bottom = 4.dp).semantics(mergeDescendants = true) { heading() }, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, style = Dray.Font.footnote.copy(color = Dray.secondary))
+        if (count > 1) Text("$count", style = Dray.Font.footnote.copy(color = Dray.tertiary, fontFeatureSettings = "tnum"))
+    }
+}
+
 @Composable
 private fun TaskRow(server: String, key: SessionKey, onClick: () -> Unit) {
     val store = LocalStore.current
-    val item = store.items[key] ?: return
+    val item = store.task(key) ?: return
     val asking = store.isAsking(key)
     val pr = store.prMark(key, item)
     Row(

@@ -400,26 +400,41 @@ function BotsSection({ org }: { org: CloudOrg }) {
   return (
     <SettingsSection title="Bots">
       <SettingsCard>
-        <CardRow icon={<IconTile><ServersIcon /></IconTile>} title="Machine size">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="gap-1">
-                {current?.name}
-                <ChevronDown className="size-3.5" strokeWidth={2.4} />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-52">
-              {sizes.map((z) => (
-                <DropdownMenuItem key={z.id} disabled={!z.allowed} className="gap-3 text-ui" onSelect={() => pick(z.id)}>
-                  <span className="flex-1">{z.name}</span>
-                  <CheckIcon className={cn("size-3.5", z.id !== current?.id && "invisible")} />
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </CardRow>
+        <MachineSizeRow sizes={sizes} current={current?.id} onPick={pick} />
       </SettingsCard>
     </SettingsSection>
+  );
+}
+
+/// The Machine size row: Cloud's for its bots, Sandboxes' for Boat tasks.
+export function MachineSizeRow({
+  sizes,
+  current,
+  onPick,
+}: {
+  sizes: { id: string; name: string; allowed?: boolean }[];
+  current: string | undefined;
+  onPick: (id: string) => void;
+}) {
+  return (
+    <CardRow icon={<IconTile><ServersIcon /></IconTile>} title="Machine size">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" size="sm" className="gap-1">
+            {sizes.find((z) => z.id === current)?.name}
+            <ChevronDown className="size-3.5" strokeWidth={2.4} />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-52">
+          {sizes.map((z) => (
+            <DropdownMenuItem key={z.id} disabled={z.allowed === false} className="gap-3 text-ui" onSelect={() => onPick(z.id)}>
+              <span className="flex-1">{z.name}</span>
+              <CheckIcon className={cn("size-3.5", z.id !== current && "invisible")} />
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </CardRow>
   );
 }
 
