@@ -7,15 +7,20 @@
 //! holds, so one stays open after its card is gone with the child. And a check
 //! on the harness's cheapest model reads the agent's last message against the
 //! reader's next one, filing a question that went unanswered and closing open
-//! ones the reader settled.
+//! ones the reader settled. A second check at each turn's end closes the ones
+//! the agent's newest message asks again or replaces.
+//!
+//! A question still in the agent's latest message is on screen, so it is kept
+//! back from clients (`in_view`) until a turn ends on a newer one.
 //!
 //! Kept on disk in `<home>/questions.json` rather than in the session log: a
 //! transcript is paged from its end, so a question far up is exactly the one a
 //! client has not loaded. Dismissing deletes the entry here, which is what
 //! makes it final on every device.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -61,6 +66,17 @@ pub struct OpenQuestion {
     pub request_id: Option<String>,
     pub source: QuestionSource,
     pub asked_at: String,
+    /// Asked in the agent's latest message, so the reader is looking at it and
+    /// no client is sent it. False on entries from before this existed, which
+    /// were already on the card.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(skip)]
+    pub in_view: bool,
+}
+
+/// Whether a client is sent `q`.
+fn shown(q: &OpenQuestion) -> bool {
+    !q.in_view
 }
 
 /// Emitted as `questions_changed` with a session's whole open list, so a client
@@ -131,7 +147,8 @@ fn edit<R>(app: &Sink, edit: impl FnOnce(&mut Vec<OpenQuestion>) -> (R, Vec<Stri
         let changed: Vec<QuestionsChanged> = dedup(touched)
             .into_iter()
             .map(|session_id| {
-                let questions = state.kept.open.iter().filter(|q| q.session_id == session_id).cloned().collect();
+                let questions =
+                    state.kept.open.iter().filter(|q| q.session_id == session_id && shown(q)).cloned().collect();
                 QuestionsChanged { session_id, questions }
             })
             .collect();
@@ -159,12 +176,12 @@ fn dedup(mut ids: Vec<String>) -> Vec<String> {
     ids
 }
 
-/// Every open question on this server, for a client's first read.
+/// Every open question a client is sent, for its first read.
 pub fn all() -> Vec<OpenQuestion> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner()).kept.open.clone()
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).kept.open.iter().filter(|q| shown(q)).cloned().collect()
 }
 
-/// One session's open questions, oldest first.
+/// One session's open questions, oldest first, those still in view included.
 pub fn for_session(session_id: &str) -> Vec<OpenQuestion> {
     STATE
         .lock()
@@ -196,20 +213,37 @@ pub fn file_question(
     request_id: Option<String>,
     app: &Sink,
 ) -> OpenQuestion {
+    file(session_id, text, source, request_id, None, app)
+}
+
+/// [`file_question`], with the message it was asked in where known. A tool's
+/// question lives in its card, not a message, so it is never in view; any
+/// other is until the end of a turn whose last message is a newer one
+/// ([`settle_turn`]).
+fn file(
+    session_id: &str,
+    text: &str,
+    source: QuestionSource,
+    request_id: Option<String>,
+    asked_in: Option<(String, String)>,
+    app: &Sink,
+) -> OpenQuestion {
     let text = text.trim().to_string();
     edit(app, |open| {
         if let Some(same) = open.iter().find(|q| q.session_id == session_id && same_question(&q.text, &text)) {
             return (same.clone(), vec![]);
         }
+        let in_view = source != QuestionSource::Tool;
         let q = OpenQuestion {
             id: uuid::Uuid::now_v7().to_string(),
             session_id: session_id.to_string(),
             text,
-            context: None,
-            event_id: None,
+            context: asked_in.as_ref().map(|(_, text)| capped(text)),
+            event_id: asked_in.map(|(event, _)| event),
             request_id,
             source,
             asked_at: chrono::Utc::now().to_rfc3339(),
+            in_view,
         };
         open.push(q.clone());
         (q, vec![session_id.to_string()])
@@ -261,6 +295,15 @@ pub async fn open_questions() -> Result<Vec<OpenQuestion>, Fail> {
 /// Drops a deleted session's questions, so no card outlives its chat.
 pub fn forget_session(session_id: &str, app: &Sink) {
     close_where(session_id, app, |_| true);
+    CHECKS.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+}
+
+/// One check at a time per session, so the turn-end check sees the question
+/// the check on the reader's message filed, however long that one took.
+static CHECKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
+
+fn checks(session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    CHECKS.lock().unwrap_or_else(|e| e.into_inner()).entry(session_id.to_string()).or_default().clone()
 }
 
 /// What the agent is told ahead of the reader's words when they reply. One
@@ -314,28 +357,59 @@ pub fn note_event(session_id: &str, event: &AgentEvent, app: &Sink) {
                 ((), touched)
             });
         }
+        // Even with nothing open: the check on the reader's message may be
+        // about to file one, and this waits for it.
         AgentEventPayload::TurnCompleted { .. } => {
-            let needs = STATE
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .kept
-                .open
-                .iter()
-                .any(|q| q.session_id == session_id && q.event_id.is_none());
-            if needs {
-                let (session_id, app) = (session_id.to_string(), app.clone());
-                tokio::spawn(async move {
-                    if let Some((event_id, text)) = last_said(&session_id, None).await {
-                        attach_context(&session_id, &event_id, &text, &app);
-                    }
-                });
-            }
+            let (session_id, harness, app) = (session_id.to_string(), event.harness, app.clone());
+            tokio::spawn(async move {
+                if let Err(e) = settle_turn(&session_id, harness, &app).await {
+                    eprintln!("[questions] {session_id}: {e:#}");
+                }
+            });
         }
         _ => {}
     }
 }
 
-/// Gives questions with no message yet the one they were asked in.
+/// A turn's end: questions filed in it get the message they were asked in, the
+/// ones its last message asks again or replaces close, and what is left from
+/// an earlier message goes on the card. All here and in that order, so a
+/// question the agent re-asks never shows for the seconds the check takes.
+/// After any check on the reader's message, which may file one.
+async fn settle_turn(session_id: &str, harness: Harness, app: &Sink) -> Result<()> {
+    let _one = checks(session_id).lock_owned().await;
+    if for_session(session_id).is_empty() {
+        return Ok(());
+    }
+    if for_session(session_id).iter().any(|q| q.event_id.is_none()) {
+        match last_said(session_id, None).await {
+            Some((event_id, text)) => attach_context(session_id, &event_id, &text, app),
+            None => out_of_view(session_id, app),
+        }
+    }
+    let Some((newest, text)) = latest_said(session_id).await else { return Ok(()) };
+    let reasked = check_reasked(session_id, harness, &newest, &text, app).await;
+    off_screen(session_id, &newest, app);
+    reasked
+}
+
+/// Shows the questions asked before `newest`, the agent's latest message.
+fn off_screen(session_id: &str, newest: &str, app: &Sink) {
+    edit(app, |open| {
+        let mut touched = vec![];
+        for q in open.iter_mut() {
+            let earlier = q.event_id.as_ref().is_some_and(|e| e != newest);
+            if q.session_id == session_id && q.in_view && earlier {
+                q.in_view = false;
+                touched.push(session_id.to_string());
+            }
+        }
+        ((), touched)
+    });
+}
+
+/// Gives questions with no message yet the one they were asked in, which is
+/// the agent's latest and so keeps them in view.
 fn attach_context(session_id: &str, event_id: &str, text: &str, app: &Sink) {
     edit(app, |open| {
         let mut touched = vec![];
@@ -346,6 +420,76 @@ fn attach_context(session_id: &str, event_id: &str, text: &str, app: &Sink) {
         }
         ((), touched)
     });
+}
+
+/// A turn that said nothing after the reader's message: questions filed in it
+/// are in no message, so nothing on screen shows them.
+fn out_of_view(session_id: &str, app: &Sink) {
+    edit(app, |open| {
+        let mut touched = vec![];
+        for q in open.iter_mut().filter(|q| q.session_id == session_id && q.event_id.is_none() && q.in_view) {
+            q.in_view = false;
+            touched.push(session_id.to_string());
+        }
+        ((), touched)
+    });
+}
+
+/// A question the agent's own later message can close by asking it again or
+/// replacing it. A tool's question lives in its card, which answers it.
+fn reaskable(q: &OpenQuestion) -> bool {
+    q.source != QuestionSource::Tool && q.request_id.is_none()
+}
+
+/// The agent's newest main-thread message, whoever spoke after it.
+async fn latest_said(session_id: &str) -> Option<(String, String)> {
+    crate::store::find_newest(session_id, |events| {
+        events.iter().rev().find_map(|e| match &e.payload {
+            AgentEventPayload::AssistantText { text, .. } if e.subagent.is_none() && !text.trim().is_empty() => {
+                Some((e.id.clone(), text.clone()))
+            }
+            _ => None,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Closes the open questions the agent's newest message asks again, replaces,
+/// settles itself or makes moot. Skipped, at no cost, where none was asked
+/// before it.
+async fn check_reasked(session_id: &str, harness: Harness, newest: &str, text: &str, app: &Sink) -> Result<()> {
+    let open: Vec<OpenQuestion> = for_session(session_id)
+        .into_iter()
+        .filter(|q| reaskable(q) && q.event_id.as_ref().is_some_and(|e| e != newest))
+        .collect();
+    if open.is_empty() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let answer = ask_cheap(harness, &reask_prompt(&open, text), "checking for re-asked questions").await?;
+    let closed = numbers(&answer, "closed").with_context(|| format!("no verdict in {answer:?}"))?;
+    eprintln!("[questions] {session_id}: re-asked {closed:?} on {} in {}ms", harness.label(), started.elapsed().as_millis());
+    let ids: Vec<&str> =
+        closed.iter().filter_map(|n| n.checked_sub(1).and_then(|i| open.get(i))).map(|q| q.id.as_str()).collect();
+    if !ids.is_empty() {
+        close_where(session_id, app, |q| ids.contains(&q.id.as_str()));
+    }
+    Ok(())
+}
+
+fn reask_prompt(open: &[OpenQuestion], newest: &str) -> String {
+    format!(
+        "A coding agent asked its user these questions earlier. They are still open, numbered:\n{}\n\n\
+         The agent's newest message:\n<<<\n{}\n>>>\n\n\
+         Which numbered questions does the newest message close? It closes one it asks again in any words \
+         (\"What should I work on?\" and \"What's on your mind?\" ask the same thing), one it replaces with a different question, \
+         one it answers or decides itself, and one it makes moot. A message about other things closes none.\n\n\
+         Reply with only this JSON: {{\"closed\": [numbers]}}",
+        numbered(open),
+        clip(newest, 3000)
+    )
 }
 
 /// A message kept as a question's context, cut where it would bloat the file.
@@ -431,6 +575,7 @@ const DEADLINE: Duration = Duration::from_secs(40);
 /// unanswered. Skipped, at no cost, where there is nothing open and the last
 /// message asked nothing.
 async fn check(session_id: &str, harness: Harness, event_id: &str, reply: &str, app: &Sink) -> Result<()> {
+    let _one = checks(session_id).lock_owned().await;
     let open: Vec<OpenQuestion> = for_session(session_id).into_iter().filter(|q| q.request_id.is_none()).collect();
     let last = last_said(session_id, Some(event_id)).await;
     let asked = last.as_ref().is_some_and(|(_, text)| text.contains('?'));
@@ -441,16 +586,8 @@ async fn check(session_id: &str, harness: Harness, event_id: &str, reply: &str, 
         bail!("DRAY_DEBUG_QUESTIONS=fail");
     }
     let prompt = prompt(&open, last.as_ref().map(|(_, t)| t.as_str()).filter(|_| asked), reply);
-    let mut cmd = crate::title::cheap_command(harness, &prompt, SYSTEM).await?;
-    if harness == Harness::ClaudeCode {
-        cmd.args(["--output-format", "json"]);
-    }
     let started = Instant::now();
-    let ran = crate::title::run_cheap(cmd, harness, DEADLINE, "checking for open questions").await?;
-    let answer = match harness {
-        Harness::ClaudeCode => claude_result(&ran.stdout)?,
-        _ => ran.stdout,
-    };
+    let answer = ask_cheap(harness, &prompt, "checking for open questions").await?;
     let verdict = verdict(&answer).with_context(|| format!("no verdict in {answer:?}"))?;
     eprintln!(
         "[questions] {session_id}: settled {:?}, unanswered {:?} on {} in {}ms",
@@ -464,27 +601,33 @@ async fn check(session_id: &str, harness: Harness, event_id: &str, reply: &str, 
     if !settled.is_empty() {
         close_where(session_id, app, |q| settled.contains(&q.id.as_str()));
     }
-    if let (Some(question), Some((event, text))) = (verdict.unanswered, last) {
-        let q = file_question(session_id, &question, QuestionSource::Detected, None, app);
-        if q.event_id.is_none() {
-            edit(app, |open| {
-                let mut touched = vec![];
-                if let Some(q) = open.iter_mut().find(|o| o.id == q.id) {
-                    q.event_id = Some(event);
-                    q.context = Some(capped(&text));
-                    touched.push(session_id.to_string());
-                }
-                ((), touched)
-            });
-        }
+    if let (Some(question), Some(asked_in)) = (verdict.unanswered, last) {
+        file(session_id, &question, QuestionSource::Detected, None, Some(asked_in), app);
     }
     Ok(())
+}
+
+/// One prompt on the harness's cheapest model, answering its text.
+async fn ask_cheap(harness: Harness, prompt: &str, what: &str) -> Result<String> {
+    let mut cmd = crate::title::cheap_command(harness, prompt, SYSTEM).await?;
+    if harness == Harness::ClaudeCode {
+        cmd.args(["--output-format", "json"]);
+    }
+    let ran = crate::title::run_cheap(cmd, harness, DEADLINE, what).await?;
+    match harness {
+        Harness::ClaudeCode => claude_result(&ran.stdout),
+        _ => Ok(ran.stdout),
+    }
+}
+
+fn numbered(open: &[OpenQuestion]) -> String {
+    open.iter().enumerate().map(|(i, q)| format!("{}. {}", i + 1, q.text)).collect::<Vec<_>>().join("\n")
 }
 
 fn prompt(open: &[OpenQuestion], last: Option<&str>, reply: &str) -> String {
     let open = match open.is_empty() {
         true => "(none)".to_string(),
-        false => open.iter().enumerate().map(|(i, q)| format!("{}. {}", i + 1, q.text)).collect::<Vec<_>>().join("\n"),
+        false => numbered(open),
     };
     let last = last.map(|t| clip(t, 3000)).unwrap_or_else(|| "(it asked nothing)".into());
     format!(
@@ -492,8 +635,12 @@ fn prompt(open: &[OpenQuestion], last: Option<&str>, reply: &str) -> String {
          Questions the agent asked earlier that are still open, numbered:\n{open}\n\n\
          The agent's last message:\n<<<\n{last}\n>>>\n\n\
          The user's reply:\n<<<\n{}\n>>>\n\n\
-         1. Which numbered open questions does the reply answer or settle? Deciding, declining, or making one moot settles it.\n\
-         2. Did the agent's last message ask the user something they must answer or decide before the work can go the right way, which the reply leaves unanswered? Ignore questions the reply answers, questions already in the open list, rhetorical questions, and offers like \"Anything else?\" that need no decision. If so, write that question in the agent's own words, as one sentence ending with \"?\".\n\n\
+         A reply settles a question when it takes the question up in any way, not only by a yes, a no or one of the offered options: \
+         deciding, declining, a counter-proposal, a change to what was proposed, a different idea instead, \
+         or a fact that makes the question or its options moot. Only a reply that ignores the question, \
+         like a greeting or a request about something else, leaves it unanswered.\n\n\
+         1. Which numbered open questions does the reply settle?\n\
+         2. Did the agent's last message ask the user something they must answer or decide before the work can go the right way, which the reply does not settle? Ignore questions the reply settles, questions already in the open list, rhetorical questions, and offers like \"Anything else?\" that need no decision. If so, write that question in the agent's own words, as one sentence ending with \"?\".\n\n\
          Reply with only this JSON: {{\"answered\": [numbers], \"unanswered\": \"the question, or an empty string\"}}",
         clip(reply, 2000)
     )
@@ -522,10 +669,22 @@ struct Verdict {
 }
 
 /// The model's JSON, read leniently: it may wrap it in a fence or prose.
-fn verdict(answer: &str) -> Option<Verdict> {
+fn json(answer: &str) -> Option<serde_json::Value> {
     let (start, end) = (answer.find('{')?, answer.rfind('}')?);
-    let v: serde_json::Value = serde_json::from_str(answer.get(start..=end)?).ok()?;
-    let answered = v["answered"].as_array().map(|a| a.iter().filter_map(|n| n.as_u64()).map(|n| n as usize).collect()).unwrap_or_default();
+    serde_json::from_str(answer.get(start..=end)?).ok()
+}
+
+fn list(v: &serde_json::Value, key: &str) -> Vec<usize> {
+    v[key].as_array().map(|a| a.iter().filter_map(|n| n.as_u64()).map(|n| n as usize).collect()).unwrap_or_default()
+}
+
+fn numbers(answer: &str, key: &str) -> Option<Vec<usize>> {
+    json(answer).map(|v| list(&v, key))
+}
+
+fn verdict(answer: &str) -> Option<Verdict> {
+    let v = json(answer)?;
+    let answered = list(&v, "answered");
     let unanswered = v["unanswered"].as_str().map(str::trim).filter(|q| q.len() > 3).map(String::from);
     Some(Verdict { answered, unanswered })
 }
@@ -540,6 +699,57 @@ mod tests {
         assert_eq!(v, Verdict { answered: vec![2], unanswered: Some("Keep the cap?".into()) });
         assert_eq!(verdict("{\"answered\": [], \"unanswered\": \"\"}").unwrap(), Verdict::default());
         assert!(verdict("no idea").is_none());
+    }
+
+    fn sent(session: &str) -> Vec<String> {
+        all().into_iter().filter(|q| q.session_id == session).map(|q| q.text).collect()
+    }
+
+    #[test]
+    fn a_question_waits_for_a_turn_ending_on_a_newer_message() {
+        let sink = Sink::new(|_, _| {});
+        let s = "held-back-session";
+        file(s, "Which one?", QuestionSource::Detected, None, Some(("asked".into(), "Which one?".into())), &sink);
+        assert!(sent(s).is_empty(), "still on screen");
+        off_screen(s, "asked", &sink);
+        assert!(sent(s).is_empty(), "still the latest message");
+        off_screen(s, "a-later-message", &sink);
+        assert_eq!(sent(s), ["Which one?"]);
+    }
+
+    #[test]
+    fn a_filed_question_takes_its_turns_last_message() {
+        let sink = Sink::new(|_, _| {});
+        let s = "filed-session";
+        file_question(s, "Keep the cap?", QuestionSource::Filed, None, &sink);
+        attach_context(s, "asked", "Keep the cap?", &sink);
+        off_screen(s, "asked", &sink);
+        assert!(sent(s).is_empty());
+        off_screen(s, "a-later-message", &sink);
+        assert_eq!(sent(s), ["Keep the cap?"]);
+    }
+
+    #[test]
+    fn a_filed_question_in_no_message_shows() {
+        let sink = Sink::new(|_, _| {});
+        let s = "silent-session";
+        file_question(s, "Keep the cap?", QuestionSource::Filed, None, &sink);
+        out_of_view(s, &sink);
+        assert_eq!(sent(s), ["Keep the cap?"]);
+    }
+
+    #[test]
+    fn a_tool_question_is_never_held_back() {
+        let sink = Sink::new(|_, _| {});
+        let s = "tool-session";
+        file_question(s, "Pick a colour?", QuestionSource::Tool, Some("r1".into()), &sink);
+        assert_eq!(sent(s), ["Pick a colour?"]);
+    }
+
+    #[test]
+    fn reads_closed_numbers() {
+        assert_eq!(numbers("Sure: {\"closed\": [1, 3]}", "closed"), Some(vec![1, 3]));
+        assert_eq!(numbers("{\"closed\": []}", "closed"), Some(vec![]));
     }
 
     #[test]
