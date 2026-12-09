@@ -46,6 +46,10 @@ jobs:
           rm -f ~/.cache/cef/*/*.tar.bz2
           ls apps/desktop/src-tauri/target/release/build | grep -c '^dray' || true
 
+      - name: Backdate the CEF SDK (warm-cache.yml's)
+        shell: bash
+        run: find ~/.cache/cef -exec touch -d 2000-01-01T00:00:00Z {} +
+
       - name: Save, wipe, restore
         shell: bash
         run: |
@@ -71,8 +75,11 @@ jobs:
       - name: Warm build (release.yml's, less bundling)
         shell: bash
         working-directory: apps/desktop
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: |
           set -o pipefail
           pnpm tauri build --no-bundle ${{ steps.warm.outputs.build-args }} 2>&1 | tee "$RUNNER_TEMP/warm.log"
-          echo "Recompiled: $(grep -c 'Compiling ' "$RUNNER_TEMP/warm.log")"
-          grep 'Compiling ' "$RUNNER_TEMP/warm.log" | sed 's/\x1b\[[0-9;]*m//g' | head -30
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/warm.log" > "$RUNNER_TEMP/plain.log"
+          echo "Recompiled: $(grep -c '^ *Compiling ' "$RUNNER_TEMP/plain.log" || true)"
+          grep '^ *Compiling \|dirty\|stale' "$RUNNER_TEMP/plain.log" | head -40 || true

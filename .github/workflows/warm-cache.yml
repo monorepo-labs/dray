@@ -182,6 +182,15 @@ jobs:
           (cd apps/cli && cargo clean --release --target "$t" -p dray)
           rm -f ~/.cache/cef/*/*.tar.bz2
 
+      # `cef-dll-sys` extracts the SDK into the folder it names in
+      # `rerun-if-changed`, while it runs, so on a cold build every file there
+      # is newer than cargo's record of that run, and the next build — the
+      # release — reran it and rebuilt `cef` and `dray` behind it. Measured:
+      # 5m35s against ~4 on arm64. Older than any build, the folder is fresh.
+      - name: Backdate the CEF SDK
+        shell: bash
+        run: find ~/.cache/cef -exec touch -d 2000-01-01T00:00:00Z {} +
+
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.setup.outputs.cache-path }}
