@@ -2923,6 +2923,14 @@ pub async fn check_server_update(id: String) -> Result<Option<String>, String> {
     Ok(conns().iter().find(|c| c.saved.id == id).and_then(latest))
 }
 
+/// The newest Dray CLI release on a channel, read as a server row's is: what
+/// Settings › Sandboxes measures a Boat base's Dray against.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn latest_dray(beta: bool) -> Option<String> {
+    let _ = refresh_releases(RELEASES_FRESH).await;
+    releases().newest(beta, false).map(ToString::to_string)
+}
+
 /// Puts a server on beta or back on stable. Leaving beta keeps the build it
 /// has until a stable release passes it.
 #[cfg_attr(feature = "desktop", tauri::command)]

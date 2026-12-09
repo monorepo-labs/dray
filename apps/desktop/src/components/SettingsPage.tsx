@@ -272,7 +272,7 @@ export default function SettingsPage({
           />
         ),
         servers: <ServersSettings />,
-        sandboxes: <SandboxesSettings projects={projects} />,
+        sandboxes: <SandboxesSettings projects={projects} channel={updateChannel} />,
         projects: <ProjectsSettings projects={projects} onSetRunsOn={onSetProjectRunsOn} />,
         accounts: <AccountsSettings cwd={cwd} />,
         // Cloud is for bots alone while Cloud for tasks is on hold (#1862).

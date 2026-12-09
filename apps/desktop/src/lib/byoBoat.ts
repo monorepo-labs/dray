@@ -2,12 +2,25 @@ import { useSyncExternalStore } from "react";
 
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { resumeBoat } from "@/lib/boat";
+import { compareVersions } from "@/lib/changelog";
 import { channel } from "@/lib/channel";
 import { githubSlug, setCloudPick, type PlaceIo } from "@/lib/cloud";
 import { projectKey } from "@/lib/projectGroups";
 import { invokeNewer } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
-import type { BoatAccount, BoatBase, BoatSizes, GithubRepo, Project, SetupSave, SignedIn, SignInProgress, SignIns } from "@/types/events";
+import type {
+  BoatAccount,
+  BoatBase,
+  BoatHome,
+  BoatSizes,
+  GithubRepo,
+  Project,
+  SetupSave,
+  SignedIn,
+  SignInProgress,
+  SignIns,
+  UpdateChannel,
+} from "@/types/events";
 
 /// Bring your own Boat (#1861): a new task in a project picked for Boat gets
 /// a sandbox of its own on the reader's Boat account, made by This Mac's
@@ -159,4 +172,22 @@ export const boatApi = {
   remove: (server: ServerId, repo: string) => invokeNewer<null>("boat_base_delete", { repo }, server),
   sizes: (server: ServerId) => invokeNewer<BoatSizes>("boat_sizes", {}, server),
   setSize: (server: ServerId, size: string) => invokeNewer<null>("boat_set_size", { size }, server),
+  updateDray: (server: ServerId, repo: string, channel: UpdateChannel, atLeast: string) =>
+    invokeNewer<BoatBase>("boat_base_update_dray", { repo, channel, atLeast }, server),
+  setWeekly: (server: ServerId, repo: string, on: boolean) => invokeNewer<BoatBase>("boat_base_set_weekly", { repo, on }, server),
+  home: (server: ServerId) => invokeNewer<BoatHome>("boat_home", {}, server),
+  updateHomeDray: (server: ServerId, channel: UpdateChannel, atLeast: string) =>
+    invokeNewer<BoatHome>("boat_home_update_dray", { channel, atLeast }, server),
 };
+
+/// The newest Dray release on the app's channel, read by the app as a
+/// server row's is. Null where GitHub couldn't be read.
+export const latestDray = (channel: UpdateChannel) =>
+  invoke<string | null>("latest_dray", { beta: channel === "beta" }, LOCAL).catch(() => null);
+
+/// Whether a sandbox's Dray is older than `latest`. One that says none
+/// predates saying, so is behind anything out.
+export function drayBehind(have: string | null | undefined, latest: string | null): boolean {
+  if (!latest) return false;
+  return !have || compareVersions(have, latest) < 0;
+}

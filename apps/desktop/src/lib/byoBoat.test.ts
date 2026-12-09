@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { signedInDetail } from "./byoBoat";
+import { drayBehind, signedInDetail } from "./byoBoat";
 
 describe("signedInDetail", () => {
   const at = "2026-12-07T10:00:00Z";
@@ -16,5 +16,22 @@ describe("signedInDetail", () => {
     expect(signedInDetail({ who: "octocat", plan: null, at })).toBe("octocat");
     expect(signedInDetail({ who: null, plan: null, at })).toBe("Signed in");
     expect(signedInDetail(null)).toBe("Not signed in");
+  });
+});
+
+describe("drayBehind", () => {
+  it("offers an update only below the newest release", () => {
+    expect(drayBehind("0.26.0", "0.27.0")).toBe(true);
+    expect(drayBehind("0.27.0", "0.27.0")).toBe(false);
+    expect(drayBehind("0.28.0-beta.1", "0.27.0")).toBe(false);
+  });
+
+  it("takes a sandbox that never said its Dray for behind", () => {
+    expect(drayBehind(null, "0.27.0")).toBe(true);
+    expect(drayBehind(undefined, "0.27.0")).toBe(true);
+  });
+
+  it("offers nothing when the releases couldn't be read", () => {
+    expect(drayBehind("0.1.0", null)).toBe(false);
   });
 });

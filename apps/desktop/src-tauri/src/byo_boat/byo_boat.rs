@@ -571,6 +571,9 @@ struct Home {
     kept_at: Option<String>,
     #[serde(default)]
     signed_in: SignIns,
+    /// The Dray release on it, read when it was made or last updated.
+    #[serde(default)]
+    dray: Option<String>,
 }
 
 /// What the home sandbox is signed in to, as each sign-in last finished there.
@@ -729,6 +732,8 @@ async fn home_up(key: &str, step: &(impl Fn(&str) + Sync)) -> Result<String, Str
     let (sandbox, _) = create(key, &image(), "Dray sign-ins", &mint_token(), SIZE, false).await?;
     edit_home(|h| *h = Home { sandbox: Some(sandbox.id.clone()), ..Default::default() }).await?;
     wait_running(key, &sandbox.id).await?;
+    let dray = dray_on(key, &sandbox.id).await;
+    edit_home(|h| h.dray = dray).await?;
     Ok(sandbox.id)
 }
 
@@ -1214,6 +1219,64 @@ pub async fn boat_github_repos() -> Result<Vec<crate::projects::GithubRepo>, Str
     Ok(repos)
 }
 
+/// The sign-ins sandbox's Dray, for Settings to offer an update: every new
+/// base starts as a fork of it, so a base is born on whatever it runs.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BoatHome {
+    /// None where there is no sandbox yet, or one from before Dray read it.
+    pub dray: Option<String>,
+    pub exists: bool,
+    pub updating: bool,
+    /// Why the last update failed.
+    pub error: Option<String>,
+}
+
+/// Whether an update of the sign-ins sandbox runs, and how the last one ended.
+static HOME_UPDATE: std::sync::Mutex<(bool, Option<String>)> = std::sync::Mutex::new((false, None));
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_home() -> BoatHome {
+    let home = read_home().await;
+    let (updating, error) = HOME_UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    BoatHome { dray: home.dray, exists: home.sandbox.is_some(), updating, error }
+}
+
+/// Updates Dray on the sign-ins sandbox in the background, as on a base:
+/// woken, `dray update`, its server restarted and checked, stopped again.
+/// Its logins stay where they are.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_home_update_dray(channel: String, at_least: Option<String>) -> Result<BoatHome, String> {
+    let key = key().await?;
+    let channel = valid_channel(channel)?;
+    if read_home().await.sandbox.is_none() {
+        return Err("Sign in on Boat first.".into());
+    }
+    let running = {
+        let mut held = HOME_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *held, (true, None)).0
+    };
+    if running {
+        return Ok(boat_home().await);
+    }
+    tokio::spawn(async move {
+        let done = async {
+            let id = {
+                let _one = OPENING.lock().await;
+                home_up(&key, &|_: &str| {}).await?
+            };
+            let ran = update_dray_on(&key, &id, &channel, at_least.as_deref()).await;
+            rest_home(&key, &id).await;
+            let version = ran?;
+            edit_home(|h| h.dray = Some(version)).await
+        }
+        .await;
+        *HOME_UPDATE.lock().unwrap_or_else(|e| e.into_inner()) = (false, done.err());
+    });
+    Ok(boat_home().await)
+}
+
 // Bases.
 
 /// One app of a project, as the setup page lists it.
@@ -1324,6 +1387,39 @@ pub struct BoatBase {
     pub built_at: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// The Dray release on the saved base, read at its save. None for a base
+    /// saved before Dray read it, which the app takes for behind.
+    #[serde(default)]
+    pub dray: Option<String>,
+    /// What runs on it now, while `status` is building.
+    #[serde(default)]
+    pub job: Option<BaseJob>,
+    /// Rebuilt every week by [`watch`] (Yogesh: "weekly auto rebuild but per base").
+    #[serde(default)]
+    pub weekly: bool,
+    #[serde(default)]
+    pub weekly_last: Option<WeeklyRun>,
+}
+
+/// What a base's sandbox is doing: a build, or Dray alone updated on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub enum BaseJob {
+    Build,
+    Weekly,
+    UpdateDray,
+}
+
+/// How the last weekly rebuild ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyRun {
+    pub at: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 impl BoatBase {
@@ -1385,6 +1481,10 @@ async fn edit_base(repo: &str, change: impl FnOnce(&mut BoatBase)) -> Result<Boa
                     kept_at: None,
                     built_at: None,
                     error: None,
+                    dray: None,
+                    job: None,
+                    weekly: false,
+                    weekly_last: None,
                 });
                 bases.sort_by(|a, b| a.repo.cmp(&b.repo));
                 bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)).unwrap_or_default()
@@ -1439,6 +1539,7 @@ pub async fn boat_bases() -> Result<Vec<BoatBase>, String> {
     for repo in orphans {
         edit_base(&repo, |b| {
             b.status = BaseStatus::Failed;
+            b.job = None;
             b.error = Some("The build stopped with its server.".into());
             for step in &mut b.steps {
                 if step.state == StepState::Running {
@@ -1517,17 +1618,63 @@ fn plan(repo: &str, install: &str) -> Vec<BuildStep> {
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_base_build(repo: String, current: bool) -> Result<BoatBase, String> {
     let key = key().await?;
-    if building_here(&repo) {
-        return Err("That base is building already.".into());
-    }
     if !read_home().await.signed_in.ready_for_bases() {
         return Err("Sign in to GitHub and an agent first.".into());
     }
+    start(key, repo, BaseJob::Build, Work::Build { current }).await
+}
+
+/// Updates Dray alone on `repo`'s base and saves it again, the project left
+/// as it was built. `channel` is the app's; `at_least` the release it saw
+/// out there, which the update must reach.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_base_update_dray(repo: String, channel: String, at_least: Option<String>) -> Result<BoatBase, String> {
+    let key = key().await?;
+    start(key, repo, BaseJob::UpdateDray, Work::Dray { channel: valid_channel(channel)?, at_least }).await
+}
+
+/// Turns `repo`'s weekly rebuild on or off.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_base_set_weekly(repo: String, on: bool) -> Result<BoatBase, String> {
+    if base_of(&read_bases().await, &repo).is_none() {
+        return Err("That project has no base.".into());
+    }
+    edit_base(&repo, |b| b.weekly = on).await
+}
+
+fn valid_channel(channel: String) -> Result<String, String> {
+    match channel.as_str() {
+        "stable" | "beta" => Ok(channel),
+        _ => Err(format!("{channel} isn't a Dray channel")),
+    }
+}
+
+enum Work {
+    Build { current: bool },
+    Dray { channel: String, at_least: Option<String> },
+}
+
+/// Held from the check that no job runs on a base to that job's handle
+/// landing in [`BUILDS`], so two starts can't both pass it.
+static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Starts `work` on `repo`'s base in the background, one job per base.
+async fn start(key: String, repo: String, job: BaseJob, work: Work) -> Result<BoatBase, String> {
+    let _one = STARTING.lock().await;
+    if building_here(&repo) {
+        return Err("That base is building already.".into());
+    }
     let base = base_of(&read_bases().await, &repo).cloned().ok_or("Save the setup first.")?;
     let setup = base.setup.clone().ok_or("Save the setup first.")?;
+    let steps = match &work {
+        Work::Build { .. } => plan(&repo, &setup.install),
+        Work::Dray { .. } if base.ready() => dray_plan(),
+        Work::Dray { .. } => return Err("Build the base first.".into()),
+    };
     let started = edit_base(&repo, |b| {
         b.status = BaseStatus::Building;
-        b.steps = plan(&repo, &setup.install);
+        b.job = Some(job);
+        b.steps = steps;
         b.sandbox = None;
         b.error = None;
     })
@@ -1535,23 +1682,35 @@ pub async fn boat_base_build(repo: String, current: bool) -> Result<BoatBase, St
     let task = tokio::spawn({
         let repo = repo.clone();
         async move {
-            if let Err(e) = build(&key, &repo, &setup, current && base.ready()).await {
-                let sandbox = read_bases().await.into_iter().find(|b| b.repo.eq_ignore_ascii_case(&repo)).and_then(|b| b.sandbox);
+            let done = match &work {
+                Work::Build { current } => build(&key, &repo, &setup, *current && base.ready()).await,
+                Work::Dray { channel, at_least } => update_base_dray(&key, &repo, channel, at_least.as_deref()).await,
+            };
+            if done.is_err() {
+                let sandbox = base_of(&read_bases().await, &repo).and_then(|b| b.sandbox.clone());
                 if let Some(id) = sandbox {
                     delete_soon(&key, &id).await;
                 }
-                let _ = edit_base(&repo, |b| {
-                    b.status = BaseStatus::Failed;
-                    b.sandbox = None;
-                    b.error = Some(e);
-                    for step in &mut b.steps {
-                        if step.state == StepState::Running {
-                            step.state = StepState::Failed;
-                        }
-                    }
-                })
-                .await;
             }
+            let at = now_rfc3339();
+            let _ = edit_base(&repo, |b| {
+                b.job = None;
+                if job == BaseJob::Weekly {
+                    b.weekly_last = Some(WeeklyRun { at, ok: done.is_ok(), error: done.as_ref().err().cloned() });
+                }
+                let Err(e) = done else { return };
+                // A weekly run nobody watched leaves the base as it was,
+                // its failure on the row's mark alone.
+                b.status = if job == BaseJob::Weekly && b.ready() { BaseStatus::Ready } else { BaseStatus::Failed };
+                b.sandbox = None;
+                b.error = Some(e);
+                for step in &mut b.steps {
+                    if step.state == StepState::Running {
+                        step.state = StepState::Failed;
+                    }
+                }
+            })
+            .await;
         }
     });
     builds().push((repo, task.abort_handle()));
@@ -1572,13 +1731,12 @@ async fn step_to(repo: &str, at: usize, state: StepState, detail: Option<String>
     .map(drop)
 }
 
-async fn build(key: &str, repo: &str, setup: &BaseSetup, current: bool) -> Result<(), String> {
-    let base = base_of(&read_bases().await, repo).cloned().ok_or("That base is gone.")?;
+/// A running sandbox to build `repo`'s base on, and where it came from: the
+/// base there is where `current`, else the reader's sign-ins, else Dray's
+/// bare image. Noted on the base, so a failure deletes it.
+async fn base_sandbox(key: &str, repo: &str, base: &BoatBase, current: bool) -> Result<(String, &'static str), String> {
     let home = read_home().await.sandbox;
-
-    step_to(repo, 0, StepState::Running, None).await?;
     let size = base_size().await;
-    // Built on the base there is, the reader's sign-ins, or Dray's bare image.
     let made = if current && base.kept.is_some() {
         fork_raw(key, base.kept.as_deref().unwrap_or_default(), &size).await.map(|id| (id, "From base"))
     } else if current && base.snapshot.is_some() {
@@ -1595,6 +1753,14 @@ async fn build(key: &str, repo: &str, setup: &BaseSetup, current: bool) -> Resul
     };
     edit_base(repo, |b| b.sandbox = Some(id.clone())).await?;
     wait_running(key, &id).await?;
+    Ok((id, from))
+}
+
+async fn build(key: &str, repo: &str, setup: &BaseSetup, current: bool) -> Result<(), String> {
+    let base = base_of(&read_bases().await, repo).cloned().ok_or("That base is gone.")?;
+
+    step_to(repo, 0, StepState::Running, None).await?;
+    let (id, from) = base_sandbox(key, repo, &base, current).await?;
     step_to(repo, 0, StepState::Done, None).await?;
 
     step_to(repo, 1, StepState::Running, None).await?;
@@ -1617,7 +1783,91 @@ async fn build(key: &str, repo: &str, setup: &BaseSetup, current: bool) -> Resul
     step_to(repo, 3, StepState::Done, None).await?;
 
     step_to(repo, 4, StepState::Running, None).await?;
-    let sealed = exec(key, &id, SEAL_SH, json!({}), 120).await?;
+    save(key, repo, &base, &id).await
+}
+
+/// The steps an Update Dray shows, in order.
+fn dray_plan() -> Vec<BuildStep> {
+    let step = |name: &str| BuildStep { name: name.into(), detail: None, state: StepState::Waiting };
+    vec![step("Sandbox"), step("Update Dray"), step("Save base")]
+}
+
+/// Updates Dray on a copy of `repo`'s base and saves that as the base, with
+/// no clone or install: the project stays as it was built.
+async fn update_base_dray(key: &str, repo: &str, channel: &str, at_least: Option<&str>) -> Result<(), String> {
+    let base = base_of(&read_bases().await, repo).cloned().ok_or("That base is gone.")?;
+    step_to(repo, 0, StepState::Running, None).await?;
+    let (id, from) = base_sandbox(key, repo, &base, true).await?;
+    step_to(repo, 0, StepState::Done, Some(from.to_string())).await?;
+
+    step_to(repo, 1, StepState::Running, None).await?;
+    // A fork of a kept base carries the sealed disk with no serve token, and
+    // the image's server waits for one before it starts. Seal takes it again.
+    put_file(key, &id, ".dray/serve-token", &mint_token()).await?;
+    put_file(key, &id, ".dray/cloud.json", "{}").await?;
+    let version = update_dray_on(key, &id, channel, at_least).await?;
+    step_to(repo, 1, StepState::Done, Some(version)).await?;
+
+    step_to(repo, 2, StepState::Running, None).await?;
+    save(key, repo, &base, &id).await
+}
+
+/// Runs `dray update` on a sandbox, restarts its server onto the new binary
+/// and waits for it, then prints the release now there. A server writes
+/// `serve-port` once it listens, so its coming back is the check that the
+/// new one started.
+const UPDATE_SH: &str = r#"export PATH="$HOME/.local/bin:$PATH"
+log=$(mktemp)
+dray update --channel "$DRAY_CHANNEL" >"$log" 2>&1 || { tail -n 3 "$log"; rm -f "$log"; exit 1; }
+rm -f "$log" "$HOME/.dray/serve-port"
+systemctl --user daemon-reload 2>/dev/null
+systemctl --user restart dray 2>/dev/null || { dray server stop; dray server start; } >/dev/null 2>&1
+for _ in $(seq 90); do [ -s "$HOME/.dray/serve-port" ] && break; sleep 1; done
+[ -s "$HOME/.dray/serve-port" ] || { echo "Dray's server didn't start after the update."; exit 2; }
+dray-serve --version"#;
+
+/// Updates Dray on sandbox `id` on `channel` and answers the release it
+/// landed, which must reach `at_least` where one is named.
+async fn update_dray_on(key: &str, id: &str, channel: &str, at_least: Option<&str>) -> Result<String, String> {
+    let ran = exec(key, id, UPDATE_SH, json!({ "DRAY_CHANNEL": channel }), 420).await?;
+    let said = ran.stdout.trim();
+    if ran.exit != 0 {
+        return Err(if said.is_empty() { "Couldn't update Dray.".into() } else { format!("Couldn't update Dray: {said}") });
+    }
+    let version = said.lines().last().and_then(release_of).ok_or("Dray's server didn't say its version.")?;
+    if let Some(want) = at_least.filter(|want| behind(&version, want)) {
+        return Err(format!("Dray is still {version} after the update, not {want}."));
+    }
+    Ok(version)
+}
+
+/// The release out of `dray-serve --version`'s line. A local build says
+/// `dev`, which is no release.
+fn release_of(line: &str) -> Option<String> {
+    let version = line.trim().strip_prefix("dray-serve ")?.trim();
+    semver::Version::parse(version).ok().map(|_| version.to_string())
+}
+
+/// Whether release `have` is older than `want`. Unreadable reads as not.
+fn behind(have: &str, want: &str) -> bool {
+    match (semver::Version::parse(have), semver::Version::parse(want)) {
+        (Ok(have), Ok(want)) => have < want,
+        _ => false,
+    }
+}
+
+/// The Dray release on sandbox `id`, where it says one.
+async fn dray_on(key: &str, id: &str) -> Option<String> {
+    let ran = exec(key, id, "\"$HOME/.local/bin/dray-serve\" --version 2>/dev/null", json!({}), 30).await.ok()?;
+    ran.stdout.lines().last().and_then(release_of)
+}
+
+/// Seals sandbox `id` and saves it as `repo`'s base: a saved snapshot where
+/// the plan keeps them, else the sandbox itself, stopped. The base before it
+/// goes once the new one is saved.
+async fn save(key: &str, repo: &str, base: &BoatBase, id: &str) -> Result<(), String> {
+    let dray = dray_on(key, id).await;
+    let sealed = exec(key, id, SEAL_SH, json!({}), 120).await?;
     if !sealed.stdout.contains("sealed") {
         return Err("Couldn't ready the base to save.".into());
     }
@@ -1645,21 +1895,24 @@ async fn build(key: &str, repo: &str, setup: &BaseSetup, current: bool) -> Resul
     }
     let old_kept = base.kept.clone();
     match &snapshot {
-        Some(_) => delete_sandbox(key, &id).await?,
-        None => stop_sandbox(key, &id).await?,
+        Some(_) => delete_sandbox(key, id).await?,
+        None => stop_sandbox(key, id).await?,
     }
-    if let Some(old) = old_kept.filter(|old| *old != id) {
+    if let Some(old) = old_kept.filter(|old| old != id) {
         let _ = delete_sandbox(key, &old).await;
     }
     let now = now_rfc3339();
     edit_base(repo, |b| {
         b.status = BaseStatus::Ready;
         b.sandbox = None;
-        b.kept = snapshot.is_none().then(|| id.clone());
+        b.kept = snapshot.is_none().then(|| id.to_string());
         b.kept_at = snapshot.is_none().then(|| now.clone());
         b.snapshot = snapshot.clone();
         b.built_at = Some(now.clone());
         b.error = None;
+        if dray.is_some() {
+            b.dray = dray.clone();
+        }
         for step in &mut b.steps {
             step.state = StepState::Done;
         }
@@ -1740,6 +1993,7 @@ pub async fn boat_base_cancel(repo: String) -> Result<BoatBase, String> {
     }
     edit_base(&repo, |b| {
         b.status = if b.ready() { BaseStatus::Ready } else { BaseStatus::Setup };
+        b.job = None;
         b.sandbox = None;
         b.steps.clear();
         b.error = None;
@@ -1968,6 +2222,72 @@ async fn refresh_bases(key: &str) {
     }
 }
 
+/// How often a base set to weekly is rebuilt. `DRAY_BOAT_REBUILD_EVERY`, in
+/// seconds, shortens it for a test.
+fn rebuild_every() -> chrono::TimeDelta {
+    std::env::var("DRAY_BOAT_REBUILD_EVERY")
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|s| *s > 0)
+        .map_or(chrono::TimeDelta::days(7), chrono::TimeDelta::seconds)
+}
+
+/// Whether a weekly base is due: a week since it was last built, by hand or
+/// not, or since its last weekly run, which a failure moves on too.
+fn weekly_due(base: &BoatBase, now: chrono::DateTime<chrono::Utc>, every: chrono::TimeDelta) -> bool {
+    let at = |s: &Option<String>| s.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+    let last = [at(&base.built_at), at(&base.weekly_last.as_ref().map(|w| w.at.clone()))].into_iter().flatten().max();
+    last.is_none_or(|at| now - at.with_timezone(&chrono::Utc) >= every)
+}
+
+/// Whether a turn runs on a task machine cloned from `repo`, read off its
+/// sessions' project folder, `~/dray/<name>`. A machine stopped or not
+/// answering runs none.
+async fn task_running(key: &str, repo: &str) -> bool {
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    for saved in byo_machines().await {
+        let Some(sandbox) = saved.byo.clone() else { continue };
+        if !get(key, &sandbox).await.is_ok_and(|s| s.running()) {
+            continue;
+        }
+        let Some(live) = rows(&saved, false).await else { continue };
+        let busy = live.iter().any(|row| {
+            let project = row.get("projectPath").and_then(Value::as_str).unwrap_or_default();
+            row.get("status").and_then(Value::as_str) == Some("in_progress")
+                && project.trim_end_matches('/').rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case(name))
+        });
+        if busy {
+            return true;
+        }
+    }
+    false
+}
+
+/// Starts the first weekly rebuild due, if no job runs on any base here and
+/// no task from that base is mid-turn. One at a time: the next pass after
+/// it ends takes the next.
+async fn rebuild_weekly(key: &str) {
+    if builds().iter().any(|(_, h)| !h.is_finished()) || !read_home().await.signed_in.ready_for_bases() {
+        return;
+    }
+    let (now, every) = (chrono::Utc::now(), rebuild_every());
+    let due: Vec<BoatBase> = read_bases()
+        .await
+        .into_iter()
+        .filter(|b| b.weekly && b.status != BaseStatus::Building && b.ready() && b.setup.is_some())
+        .filter(|b| weekly_due(b, now, every))
+        .collect();
+    for base in due {
+        if task_running(key, &base.repo).await {
+            continue;
+        }
+        match start(key.to_string(), base.repo.clone(), BaseJob::Weekly, Work::Build { current: true }).await {
+            Ok(_) => return,
+            Err(e) => eprintln!("[byo boat] could not start {}'s weekly rebuild: {e}", base.repo),
+        }
+    }
+}
+
 /// Waits for dray-serve on a new or woken machine to take its token. The
 /// image's server waits up to a minute for the files a create writes. Asked
 /// something every released server knows: the image's is often older than
@@ -2158,6 +2478,7 @@ pub async fn watch() {
         if let Ok(key) = key().await {
             tend(&key).await;
             refresh_bases(&key).await;
+            rebuild_weekly(&key).await;
         }
     }
 }
@@ -2320,5 +2641,50 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         assert!(rank("huge").is_none());
         assert!(plan_refused(&Refusal { code: "machine_class_plan_required".into(), ..refused("") }));
         assert!(!plan_refused(&refused("")));
+    }
+
+    #[test]
+    fn a_release_reads_off_dray_serve_version() {
+        assert_eq!(release_of("dray-serve 0.26.0\n").as_deref(), Some("0.26.0"));
+        assert_eq!(release_of("dray-serve 0.27.0-beta.2").as_deref(), Some("0.27.0-beta.2"));
+        assert_eq!(release_of("dray-serve dev"), None, "a local build is no release");
+        assert_eq!(release_of("command not found"), None);
+        assert!(behind("0.26.0", "0.27.0"));
+        assert!(behind("0.27.0-beta.2", "0.27.0"), "a beta sorts below its release");
+        assert!(!behind("0.27.0", "0.27.0"));
+        assert!(!behind("0.28.0", "0.27.0"), "ahead of the channel is not behind");
+    }
+
+    #[test]
+    fn a_weekly_base_is_due_a_week_after_its_last_build_or_run() {
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        let week = chrono::TimeDelta::days(7);
+        let mut base = BoatBase {
+            repo: "o/r".into(),
+            status: BaseStatus::Ready,
+            setup: None,
+            steps: Vec::new(),
+            sandbox: None,
+            snapshot: Some("s".into()),
+            kept: None,
+            kept_at: None,
+            built_at: Some("2026-12-01T00:00:00Z".into()),
+            error: None,
+            dray: None,
+            job: None,
+            weekly: true,
+            weekly_last: None,
+        };
+        assert!(!weekly_due(&base, at("2026-12-07T23:00:00Z"), week));
+        assert!(weekly_due(&base, at("2026-12-08T00:00:00Z"), week));
+        // A failed run moves the clock on too, so it isn't retried every minute.
+        base.weekly_last = Some(WeeklyRun { at: "2026-12-08T00:00:00Z".into(), ok: false, error: Some("no".into()) });
+        assert!(!weekly_due(&base, at("2026-12-09T00:00:00Z"), week));
+        // A rebuild by hand counts as the week's.
+        base.weekly_last = None;
+        base.built_at = Some("2026-12-06T00:00:00Z".into());
+        assert!(!weekly_due(&base, at("2026-12-08T00:00:00Z"), week));
+        base.built_at = None;
+        assert!(weekly_due(&base, at("2026-12-08T00:00:00Z"), week), "never built here is due");
     }
 }

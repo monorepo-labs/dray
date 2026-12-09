@@ -669,6 +669,11 @@ taskType: string, description: string, };
 export type BaseApp = { name: string, path: string, enabled: boolean, build: string, test: string, };
 
 /**
+ * What a base's sandbox is doing: a build, or Dray alone updated on it.
+ */
+export type BaseJob = "build" | "weekly" | "updateDray";
+
+/**
  * A project's base setup as saved: the fields of Cloud's, env by name alone.
  * The values live in this server's credentials, never beside the setup.
  */
@@ -743,7 +748,34 @@ keptAt: string | null,
 /**
  * When the base task machines start from was saved.
  */
-builtAt: string | null, error: string | null, };
+builtAt: string | null, error: string | null, 
+/**
+ * The Dray release on the saved base, read at its save. None for a base
+ * saved before Dray read it, which the app takes for behind.
+ */
+dray: string | null, 
+/**
+ * What runs on it now, while `status` is building.
+ */
+job: BaseJob | null, 
+/**
+ * Rebuilt every week by [`watch`] (Yogesh: "weekly auto rebuild but per base").
+ */
+weekly: boolean, weeklyLast: WeeklyRun | null, };
+
+/**
+ * The sign-ins sandbox's Dray, for Settings to offer an update: every new
+ * base starts as a fork of it, so a base is born on whatever it runs.
+ */
+export type BoatHome = { 
+/**
+ * None where there is no sandbox yet, or one from before Dray read it.
+ */
+dray: string | null, exists: boolean, updating: boolean, 
+/**
+ * Why the last update failed.
+ */
+error: string | null, };
 
 /**
  * Where a boat sandbox is, as far as the reader is concerned.
@@ -3436,6 +3468,11 @@ reasoningTokens: number | null, totalTokens: number | null, costUsd: number | nu
  * and every event that doesn't report one. See [`ModelUsage`].
  */
 perModel: Array<ModelUsage>, };
+
+/**
+ * How the last weekly rebuild ended.
+ */
+export type WeeklyRun = { at: string, ok: boolean, error: string | null, };
 
 /**
  * What the composer's action row needs to decide which buttons it has, in one

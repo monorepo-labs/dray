@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ClipboardList, Copy, Eye, EyeOff, Lock, MoreHorizontal, Plus, Search, Trash2 } from "lucide-react";
+import { ArrowUpFromLine, ArrowUpRight, CalendarCheck, CalendarX, Check, ChevronDown, ChevronLeft, ClipboardList, Copy, Eye, EyeOff, Lock, MoreHorizontal, Plus, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
@@ -16,20 +16,44 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCopied } from "@/hooks/useCopied";
-import { boatApi, boatServer, refreshBoatAccount, refreshBoatSizes, setBoatServer, signedInDetail, type BoatAgent } from "@/lib/byoBoat";
+import {
+  boatApi,
+  boatServer,
+  drayBehind,
+  latestDray,
+  refreshBoatAccount,
+  refreshBoatSizes,
+  setBoatServer,
+  signedInDetail,
+  type BoatAgent,
+} from "@/lib/byoBoat";
 import { githubSlug } from "@/lib/cloud";
 import { cloudApi, withDetected, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
-import type { BoatAccount, BoatBase, BoatSizes, BuildStep, GithubRepo, Project, SignedIn, SignInProgress, SignIns } from "@/types/events";
+import type {
+  BoatAccount,
+  BoatBase,
+  BoatHome,
+  BoatSizes,
+  BuildStep,
+  GithubRepo,
+  Project,
+  SignedIn,
+  SignInProgress,
+  SignIns,
+  UpdateChannel,
+} from "@/types/events";
 
 /// Settings › Sandboxes (#1861): the reader's own Boat account, its sign-ins
 /// and each project's base, on the server holding the key. Paper: "Cloud for
 /// bots, Sandboxes", S1 to S8.
-export default function SandboxesSettings({ projects }: { projects: Project[] }) {
+export default function SandboxesSettings({ projects, channel }: { projects: Project[]; channel: UpdateChannel }) {
   const [server, setServer] = useState<ServerId>(boatServer);
   const [editing, setEditing] = useState<string | null>(null);
   const [watching, setWatching] = useState<string | null>(null);
@@ -55,6 +79,7 @@ export default function SandboxesSettings({ projects }: { projects: Project[] })
         setServer(next);
       }}
       projects={projects}
+      channel={channel}
       watching={watching}
       onWatch={setWatching}
       onEdit={setEditing}
@@ -66,6 +91,7 @@ function Overview({
   server,
   onServer,
   projects,
+  channel,
   watching,
   onWatch,
   onEdit,
@@ -73,6 +99,7 @@ function Overview({
   server: ServerId;
   onServer: (server: ServerId) => void;
   projects: Project[];
+  channel: UpdateChannel;
   watching: string | null;
   onWatch: (repo: string | null) => void;
   onEdit: (repo: string) => void;
@@ -81,6 +108,9 @@ function Overview({
   const [account, setAccount] = useState<BoatAccount | null>(null);
   const [signIns, setSignIns] = useState<SignIns | null>(null);
   const [bases, setBases] = useState<BoatBase[]>([]);
+  const [home, setHome] = useState<BoatHome | null>(null);
+  // The newest Dray on the app's channel, which a base's is measured by.
+  const [latest, setLatest] = useState<string | null>(null);
   const [sizes, setSizes] = useState<BoatSizes | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [signing, setSigning] = useState<BoatAgent | null>(null);
@@ -91,6 +121,7 @@ function Overview({
   const release = useServers().find((s) => s.id === server)?.release;
   const [refused, setRefused] = useState(false);
   const tooOld = refused || olderThan({ id: server, release: release ?? null }, SINCE.boat);
+  const upkeep = !olderThan({ id: server, release: release ?? null }, SINCE.boatUpkeep);
 
   const read = useCallback(async () => {
     const next = await boatApi.account(server).catch((e) => {
@@ -103,12 +134,21 @@ function Overview({
     if (!next?.connected) return;
     setSignIns(await boatApi.signIns(server).catch(() => null));
     setBases(await boatApi.bases(server).catch(() => []));
+    setHome(await boatApi.home(server).catch(() => null));
     setSizes(await boatApi.sizes(server).catch(() => null));
   }, [server]);
   useEffect(() => void read(), [read, release]);
 
+  useEffect(() => {
+    let live = true;
+    void latestDray(channel).then((v) => live && setLatest(v));
+    return () => {
+      live = false;
+    };
+  }, [channel]);
+
   // A build moves on at Boat; its row and dialog follow it.
-  const building = bases.some((b) => b.status === "building");
+  const building = bases.some((b) => b.status === "building") || !!home?.updating;
   useEffect(() => {
     if (!building) return;
     const timer = setInterval(() => void read(), 2000);
@@ -144,6 +184,17 @@ function Overview({
   const addable = MORE_AGENTS.filter((a) => !added.includes(a));
   const missing = basesNeed(signIns);
   const firstUnset = repos.find((r) => (baseOf(r)?.status ?? "setup") === "setup");
+  // Update Dray, per base and on the sign-ins sandbox new bases fork from.
+  const offerUpdate = (base: BoatBase | undefined) =>
+    upkeep && !!base && (!!base.snapshot || !!base.kept) && base.status !== "building" && drayBehind(base.dray, latest);
+  const behindBases = bases.filter(offerUpdate);
+  const homeBehind = !!home?.exists && !home.updating && drayBehind(home.dray, latest);
+  const updateBase = (repo: string) => latest && act(boatApi.updateDray(server, repo, channel, latest));
+  const updateHome = () => latest && act(boatApi.updateHomeDray(server, channel, latest));
+  const updateAll = () => {
+    for (const base of behindBases) void updateBase(base.repo);
+    if (homeBehind) void updateHome();
+  };
   const watched = watching ? baseOf(watching) : undefined;
 
   return (
@@ -216,7 +267,16 @@ function Overview({
         <>
           <SettingsSection
             title="Sign-ins"
-            action={<AddAgentMenu agents={addable} onPick={setSigning} />}
+            action={
+              <>
+                {home?.updating ? (
+                  <Spinner className="size-4" />
+                ) : (
+                  homeBehind && latest && <UpdateChip label={latest} onClick={() => void updateHome()} />
+                )}
+                <AddAgentMenu agents={addable} onPick={setSigning} />
+              </>
+            }
           >
             <SettingsCard>
               {[...BASE_AGENTS, ...added].map((agent) => {
@@ -237,7 +297,10 @@ function Overview({
             </SettingsCard>
           </SettingsSection>
 
-          <SettingsSection title="Project bases">
+          <SettingsSection
+            title="Project bases"
+            action={behindBases.length >= 2 && <UpdateChip label="Update all" onClick={updateAll} />}
+          >
             <div className="-mt-1 flex flex-col gap-1 px-1 pb-2 text-xs text-muted-foreground">
               <p>A sandbox with your project built and env set. Each task forks from it, so it starts fast and its builds and tests work.</p>
               {missing && (
@@ -257,8 +320,19 @@ function Overview({
                     base={base ?? null}
                     locked={!!missing}
                     primary={!missing && repo === firstUnset}
+                    update={offerUpdate(base) ? latest : null}
+                    upkeep={upkeep}
                     onEdit={() => onEdit(repo)}
                     onWatch={() => onWatch(repo)}
+                    onRebuild={() => {
+                      onWatch(repo);
+                      void act(boatApi.build(server, repo, true));
+                    }}
+                    onUpdate={() => void updateBase(repo)}
+                    onWeekly={(on) => {
+                      setBases((all) => all.map((b) => (sameRepo(b.repo, repo) ? { ...b, weekly: on } : b)));
+                      void act(boatApi.setWeekly(server, repo, on));
+                    }}
                   />
                 );
               })}
@@ -289,7 +363,7 @@ function Overview({
           <SoonRow name="Agent 37" icon={<TerminalIcon />} />
         </SettingsCard>
       </SettingsSection>
-      <FailureLine error={error} className="px-1" />
+      <FailureLine error={error ?? home?.error} className="px-1" />
 
       <ConnectDialog
         open={connecting}
@@ -372,35 +446,53 @@ function BaseRow({
   base,
   locked,
   primary,
+  update,
+  upkeep,
   onEdit,
   onWatch,
+  onRebuild,
+  onUpdate,
+  onWeekly,
 }: {
   name: string;
   base: BoatBase | null;
   /// GitHub or an agent not signed in yet: a new base can't be set up.
   locked: boolean;
   primary: boolean;
+  /// The newer Dray out, where this base's is behind it.
+  update: string | null;
+  /// The server answers Update Dray and weekly rebuilds.
+  upkeep: boolean;
   onEdit: () => void;
   onWatch: () => void;
+  onRebuild: () => void;
+  onUpdate: () => void;
+  onWeekly: (on: boolean) => void;
 }) {
   const ready = !!base && (!!base.snapshot || !!base.kept);
-  const detail =
-    base?.status === "building" ? (
-      "Building"
-    ) : base?.status === "failed" ? (
-      <span className="text-destructive">Failed</span>
-    ) : ready && base?.builtAt ? (
-      `Ready · ${shortDate(base.builtAt)}`
-    ) : null;
+  const building = base?.status === "building";
+  const detail = building ? (
+    base?.job === "updateDray" ? "Updating" : "Building"
+  ) : base?.status === "failed" ? (
+    <button type="button" className="cursor-pointer text-destructive" onClick={onWatch}>
+      Failed
+    </button>
+  ) : ready && base?.builtAt ? (
+    `Ready · ${shortDate(base.builtAt)}`
+  ) : null;
   return (
     <CardRow icon={<IconTile><FolderIcon /></IconTile>} title={name} detail={detail}>
-      {base?.status === "building" ? (
+      {building ? (
         <Button variant="outline" size="sm" onClick={onWatch}>
           <Spinner />
         </Button>
       ) : ready ? (
         <>
           <CheckIcon className="size-4 shrink-0 text-accent-add" />
+          {update && <UpdateChip label={update} onClick={onUpdate} />}
+          <Button variant="outline" size="sm" onClick={onRebuild}>
+            Rebuild
+          </Button>
           <Button variant="outline" size="sm" onClick={onEdit}>
             Edit
           </Button>
@@ -410,7 +502,56 @@ function BaseRow({
           Set up
         </Button>
       )}
+      {/* Kept through a job on a built base: a save drops the old snapshot
+          before the new one lands, so `ready` blinks off mid-save. */}
+      {(ready || (building && !!base?.builtAt)) && upkeep && base && <Weekly base={base} onChange={onWeekly} />}
     </CardRow>
+  );
+}
+
+/// A base's weekly rebuild: its switch, and how the last one went as a mark
+/// in a slot every row keeps, so the buttons beside it line up.
+function Weekly({ base, onChange }: { base: BoatBase; onChange: (on: boolean) => void }) {
+  const last = base.weekly ? base.weeklyLast : null;
+  const id = `weekly-${base.repo}`;
+  return (
+    <span className="flex shrink-0 items-center gap-2 pl-1">
+      <span className="flex size-4 shrink-0">
+        {last && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="flex" aria-label={last.ok ? "Last weekly rebuild worked" : "Last weekly rebuild failed"}>
+                {last.ok ? <CalendarCheck className="size-4 text-accent-add" /> : <CalendarX className="size-4 text-destructive" />}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-72">
+              {shortDate(last.at)}
+              {last.error && ` · ${last.error}`}
+            </TooltipContent>
+          </Tooltip>
+        )}
+      </span>
+      <label htmlFor={id} className="cursor-pointer text-ui font-medium">
+        Weekly
+      </label>
+      <Switch id={id} checked={base.weekly} onCheckedChange={onChange} />
+    </span>
+  );
+}
+
+/// Update Dray, as Settings › Servers' row offers a newer release.
+function UpdateChip({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={onClick}
+      aria-label={label.startsWith("Update") ? label : `Update Dray to ${label}`}
+      className="bg-accent-mention/15 pl-2 text-accent-mention hover:bg-accent-mention/25 hover:text-accent-mention dark:hover:bg-accent-mention/25"
+    >
+      <ArrowUpFromLine />
+      {label}
+    </Button>
   );
 }
 

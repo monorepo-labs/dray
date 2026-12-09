@@ -2491,6 +2491,10 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_base_build(repo: String, current: bool) => crate::byo_boat::boat_base_build(repo, current).await;
         boat_base_cancel(repo: String) => crate::byo_boat::boat_base_cancel(repo).await;
         boat_base_delete(repo: String) => crate::byo_boat::boat_base_delete(repo).await;
+        boat_base_update_dray(repo: String, channel: String, at_least: Option<String>) => crate::byo_boat::boat_base_update_dray(repo, channel, at_least).await;
+        boat_base_set_weekly(repo: String, on: bool) => crate::byo_boat::boat_base_set_weekly(repo, on).await;
+        boat_home() => ok(crate::byo_boat::boat_home().await);
+        boat_home_update_dray(channel: String, at_least: Option<String>) => crate::byo_boat::boat_home_update_dray(channel, at_least).await;
         boat_start_machine(repo: String, size: Option<String>) => Box::pin(crate::byo_boat::boat_start_machine(repo, size)).await;
         boat_sizes() => crate::byo_boat::boat_sizes().await;
         boat_set_size(size: String) => crate::byo_boat::boat_set_size(size).await;
