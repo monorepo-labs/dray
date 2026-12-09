@@ -58,6 +58,7 @@ import com.yogesh.dray.model.unreadStart
 import com.yogesh.dray.store.botChat
 import com.yogesh.dray.store.botTasks
 import com.yogesh.dray.store.hiddenAsks
+import com.yogesh.dray.store.task
 import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.ImageRef
 import com.yogesh.dray.wire.Payload
@@ -81,7 +82,7 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
     val transcript = store.transcripts[key]
     val tasks = store.botTasks(chat)
     // Set-aside tasks are listed but not counted, as on the Tasks sheet and the desktop.
-    val taskCount = tasks.count { store.items[it]?.aside != true }
+    val taskCount = tasks.count { store.task(it)?.aside != true }
     val asks = store.asks[key].orEmpty()
     val taskAsks = store.hiddenAsks(tasks)
     val queued = store.queued[key].orEmpty()
