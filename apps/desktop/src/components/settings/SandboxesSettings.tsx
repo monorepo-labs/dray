@@ -17,7 +17,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { useCopied } from "@/hooks/useCopied";
-import { boatApi, boatServer, refreshBoatAccount, refreshBoatSizes, setBoatServer, signedInDetail, type BoatAgent } from "@/lib/byoBoat";
+import { boatApi, boatKeyServer, boatServer, refreshBoatAccount, refreshBoatSizes, setBoatServer, signedInDetail, type BoatAgent } from "@/lib/byoBoat";
 import { githubSlug } from "@/lib/cloud";
 import { cloudApi, withDetected, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { serverName, useServers } from "@/lib/servers";
@@ -92,14 +92,22 @@ function Overview({
   const [refused, setRefused] = useState(false);
   const tooOld = refused || olderThan({ id: server, release: release ?? null }, SINCE.boat);
 
+  const follow = useRef(onServer);
+  follow.current = onServer;
   const read = useCallback(async () => {
     const next = await boatApi.account(server).catch((e) => {
       setRefused(e instanceof ServerTooOld);
       return null;
     });
     if (next) setRefused(false);
+    const found = await refreshBoatAccount();
+    // No key here but one on another server: show that one, as the composer
+    // starts its Boat tasks there.
+    if (next && !next.connected && found.connected && boatKeyServer() !== server) {
+      follow.current(boatKeyServer());
+      return;
+    }
     setAccount(next);
-    if (server === LOCAL) void refreshBoatAccount();
     if (!next?.connected) return;
     setSignIns(await boatApi.signIns(server).catch(() => null));
     setBases(await boatApi.bases(server).catch(() => []));
@@ -124,9 +132,7 @@ function Overview({
     setError(null);
     void boatApi
       .setSize(server, size)
-      .then(() => {
-        if (server === LOCAL) void refreshBoatSizes();
-      })
+      .then(() => refreshBoatSizes())
       .catch(setError);
   };
 
@@ -208,7 +214,7 @@ function Overview({
           </CardRow>
         )}
         {account?.connected && !tooOld && !!sizes?.sizes.length && (
-          <MachineSizeRow sizes={sizes.sizes} current={sizes.picked} onPick={pickSize} />
+          <MachineSizeRow title="Default size" sizes={sizes.sizes} current={sizes.picked} onPick={pickSize} />
         )}
       </SettingsCard>
 
