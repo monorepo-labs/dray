@@ -57,6 +57,21 @@ import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.previewLine
 import com.yogesh.dray.wire.ReplyRef
 import kotlinx.coroutines.delay
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 // Replies (#1937), the desktop's Replies.tsx: the composer's quote strip, the quote in a sent
 // bubble, and the jump back to the original with its border for a moment.
@@ -253,4 +268,57 @@ fun Modifier.bleed(x: Dp, y: Dp): Modifier = layout { measurable, constraints ->
     val py = y.roundToPx()
     val placeable = measurable.measure(constraints.offset(2 * px, 2 * py))
     layout(placeable.width - 2 * px, placeable.height - 2 * py) { placeable.place(-px, -py) }
+}
+
+/** How far a message is swiped before letting go replies to it. */
+private val SWIPE_REPLY = 64.dp
+
+/**
+ * A messenger's swipe to reply, the phone's one way to: `content` follows the finger right, the
+ * reply icon fades in behind it, a light tick marks the threshold, and letting go past it runs
+ * `onReply`. Only a horizontal drag is taken, so the list still scrolls and a code block still
+ * pans. Plain where `onReply` is null, a settled chat.
+ */
+@Composable
+fun SwipeToReply(onReply: (() -> Unit)?, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    if (onReply == null) return Box(modifier) { content() }
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val shift = remember { Animatable(0f) }
+    val reply by rememberUpdatedState(onReply)
+    val threshold = with(LocalDensity.current) { SWIPE_REPLY.toPx() }
+    var armed by remember { mutableStateOf(false) }
+    fun settle() = scope.launch { shift.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+    Box(
+        modifier.pointerInput(Unit) {
+            detectHorizontalDragGestures(
+                onDragEnd = {
+                    if (armed) reply()
+                    armed = false
+                    settle()
+                },
+                onDragCancel = { armed = false; settle() },
+            ) { change, dx ->
+                change.consume()
+                // Past the threshold the drag gives, so the message never runs far off.
+                val damp = if (shift.value > threshold) 0.3f else 0.8f
+                val next = (shift.value + dx * damp).coerceIn(0f, threshold * 1.6f)
+                scope.launch { shift.snapTo(next) }
+                val past = next >= threshold
+                if (past && !armed) haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                armed = past
+            }
+        },
+    ) {
+        val progress = (shift.value / threshold).coerceIn(0f, 1f)
+        Box(
+            Modifier.align(Alignment.CenterStart).size(32.dp).graphicsLayer {
+                alpha = progress
+                scaleX = 0.6f + 0.4f * progress
+                scaleY = 0.6f + 0.4f * progress
+            }.clip(CircleShape).background(if (armed) Dray.raised else Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.AutoMirrored.Filled.Reply, null, Modifier.size(18.dp), tint = Dray.secondary) }
+        Box(Modifier.offset { IntOffset(shift.value.roundToInt(), 0) }) { content() }
+    }
 }

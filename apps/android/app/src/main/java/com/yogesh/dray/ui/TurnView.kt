@@ -158,14 +158,14 @@ fun FailureRow(text: String) {
 }
 
 /**
- * The agent's words, which a long press offers to reply to where the chat takes a reply, and which
- * a quote's jump borders for a moment.
+ * The agent's words, which a swipe replies to where the chat takes a reply, and which a quote's
+ * jump borders for a moment. A long press still selects them.
  */
 @Composable
 fun AgentWords(id: String?, text: String) {
     val reply = LocalReply.current
-    Replyable(text, if (reply != null && id != null) ({ reply(ReplyRef(id, text)) }) else null) { press ->
-        MarkdownText(text, modifier = press.ringWhenLit(id, Dray.Radius.md, RING_X, RING_Y))
+    SwipeToReply(if (reply != null && id != null) ({ reply(ReplyRef(id, text)) }) else null) {
+        MarkdownText(text, modifier = Modifier.ringWhenLit(id, Dray.Radius.md, RING_X, RING_Y))
     }
 }
 

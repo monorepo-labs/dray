@@ -67,10 +67,12 @@ reads and drives it over the same WebSocket the desktop and iOS use
   (`continueAt`, `set_auto_continue`), the desktop's `AutoContinueNotice`.
 - **Permission and question cards**, answered in place, in the transcript and
   under the row in the list.
-- **Replies and open questions** (#1937, the desktop's #1944): a long press on
-  the agent's words offers Reply, under the reaction set in a bot's chat and
-  with Copy in a task's, since it takes the press from text selection. Reply
-  puts a quote strip over the dock, sent as `send_msg`'s `replyTo`; the sent
+- **Replies and open questions** (#1937, the desktop's #1944): swiping the
+  agent's words left to right replies, as a messenger's does: the reply icon
+  fades in behind them and a light tick marks the threshold. It is the one way
+  to reply on the phone, so the long press stays the reaction set in a bot's
+  chat and text selection in a task's. Waiting on you rows swipe the same way.
+  Reply puts a quote strip over the dock, sent as `send_msg`'s `replyTo`; the sent
   bubble's quote jumps to the original, read back a page at a time, and
   borders it for a second (`ui/Replies.kt`). Waiting on you lists the
   server's open questions (`live_state`'s `questions`, `questions_changed`)

@@ -428,11 +428,10 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, openTask: (S
         }
         is BotRow.One -> when (val item = row.item) {
             is BotItem.User -> BotUserBubble(item.text, item.images, item.reaction, item.replyTo, item.id)
-            is BotItem.Assistant -> Reactable(
-                SessionKey(key.server, item.sessionId ?: key.id), item.id, item.reaction,
-                reply = LocalReply.current?.let { r -> { r(ReplyRef(item.id, item.text)) } },
-            ) {
-                ReplyBubble(item.text, item.reaction, it, item.id)
+            is BotItem.Assistant -> SwipeToReply(LocalReply.current?.let { r -> { r(ReplyRef(item.id, item.text)) } }) {
+                Reactable(SessionKey(key.server, item.sessionId ?: key.id), item.id, item.reaction) {
+                    ReplyBubble(item.text, item.reaction, it, item.id)
+                }
             }
             is BotItem.Notice -> FailureRow(item.text)
             is BotItem.Card -> MergeCardView(key.server, item.card, late, openTask, owner = store.bot(key))
@@ -878,6 +877,7 @@ fun StalledCard(
 private fun QuestionRowView(server: String, q: OpenQuestion, open: Boolean, toggle: () -> Unit, reply: ((ReplyRef) -> Unit)?) {
     val store = LocalStore.current
     val context = q.context?.trim()?.takeIf { it.isNotEmpty() && it != q.text.trim() }
+    SwipeToReply(reply?.let { r -> { r(ReplyRef(q.eventId, q.text, questionId = q.id)) } }) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).background(if (open) Dray.card else Color.Transparent)) {
         Row(
             Modifier.fillMaxWidth().clickable(onClick = toggle).padding(horizontal = 8.dp, vertical = 6.dp),
@@ -896,6 +896,7 @@ private fun QuestionRowView(server: String, q: OpenQuestion, open: Boolean, togg
             }
         }
     }
+    }
 }
 
 @Composable
@@ -905,6 +906,8 @@ private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, reply: ((
         val moved = parseDate(s.item.modified)
         if (at != null && moved != null && at >= moved) n.text else null
     }
+    val replyHere = reply?.let { r -> { r(ReplyRef(null, s.item.title.ifEmpty { "Untitled" }, taskId = s.task.id, need = need)) } }
+    SwipeToReply(replyHere) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -941,13 +944,13 @@ private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, reply: ((
             else if (!s.ready) Text("Waiting for your reply", style = Dray.Font.subhead.copy(color = Dray.secondary))
         }
         // The bot is told which task the reply is about.
-        reply?.let { r ->
+        replyHere?.let { r ->
             Box(
-                Modifier.size(32.dp).clip(CircleShape).clickable { r(ReplyRef(null, s.item.title.ifEmpty { "Untitled" }, taskId = s.task.id, need = need)) }
-                    .semantics { contentDescription = "Reply" },
+                Modifier.size(32.dp).clip(CircleShape).clickable(onClick = r).semantics { contentDescription = "Reply" },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.AutoMirrored.Filled.Reply, null, Modifier.size(16.dp), tint = Dray.secondary) }
         }
+    }
     }
 }
 
