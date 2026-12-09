@@ -19,8 +19,10 @@ import {
   manageBots,
   refreshCloudBots,
   SIGN_IN_AGENTS,
+  keptSignIns,
   signedIn,
   type SignInAgent,
+  type SignIns,
   signInLabel,
   subscribe,
   useCloudBots,
@@ -172,15 +174,17 @@ function HoursSection({ bots }: { bots: CloudBots }) {
 function MachineSection() {
   const machine = useServers().find((s) => s.cloudBot);
   const server = machine?.id ?? null;
-  const [who, setWho] = useState<Record<SignInAgent, string | null> | null>(null);
+  const [who, setWho] = useState<SignIns | null>(() => (server ? keptSignIns(server) : null));
   const [open, setOpen] = useState<SignInAgent | null>(null);
-  const read = useCallback(() => {
-    if (server) void signedIn(server).then(setWho);
-  }, [server]);
-  // Asleep, every read fails and reads as signed out; a sign-in wakes it, and
-  // the rows catch up as it connects.
   const connected = machine?.status === "connected";
-  useEffect(read, [read, connected]);
+  // Asleep, it answers nothing, so the rows keep what it last said; reading
+  // never wakes it. They catch up as it connects, which a sign-in brings about.
+  const read = useCallback(() => {
+    if (!server) return;
+    if (!connected) setWho(keptSignIns(server));
+    else void signedIn(server).then(setWho);
+  }, [server, connected]);
+  useEffect(read, [read]);
   if (!machine) return null;
   const added = MORE_AGENTS.filter((a) => who?.[a.id]);
   const rows: SignInAgent[] = [...SIGN_IN_AGENTS.map((a) => a.agent), ...added.map((a) => a.id)];
@@ -192,21 +196,24 @@ function MachineSection() {
       <SettingsCard>
         <CardRow icon={<IconTile><ServersIcon /></IconTile>} title={machine.name} detail="2 vCPU · 4 GB · 20 GB" />
       </SettingsCard>
-      <SignIns server={machine.id} who={who} rows={rows} open={open} setOpen={setOpen} onSignedIn={read} />
+      <SignInRows server={machine.id} who={who} reading={connected} rows={rows} open={open} setOpen={setOpen} onSignedIn={read} />
     </SettingsSection>
   );
 }
 
-function SignIns({
+function SignInRows({
   server,
   who,
+  reading,
   rows,
   open,
   setOpen,
   onSignedIn,
 }: {
   server: ServerId;
-  who: Record<SignInAgent, string | null> | null;
+  who: SignIns | null;
+  /// A read is coming: false while asleep, where nothing known means nothing shown.
+  reading: boolean;
   rows: SignInAgent[];
   open: SignInAgent | null;
   setOpen: (agent: SignInAgent | null) => void;
@@ -223,7 +230,7 @@ function SignIns({
             </IconTile>
           }
           title={signInLabel(agent)}
-          detail={who === null ? <Spinner className="size-3" /> : (who[agent] ?? "Not signed in")}
+          detail={who === null ? reading && <Spinner className="size-3" /> : (who[agent] ?? "Not signed in")}
         >
           <Button variant="outline" size="sm" onClick={() => setOpen(agent)}>
             {who?.[agent] ? "Sign in again" : "Sign in"}
