@@ -11,7 +11,13 @@
 //!   foreground (Linux; an idle prompt is not activity, typing at it is);
 //! - **browser**: a `dray browser` verb running, or a recording;
 //! - **typing**: a client said its reader typed into a chat here within
-//!   [`TYPING_LEASE`].
+//!   [`TYPING_LEASE`];
+//! - **login**: an agent's own sign-in running here, for at most [`LOGIN_HOLD`];
+//! - **update**: this server installing a new release of itself.
+//!
+//! A client that woke the machine to look at it says so once (`note_woken`),
+//! which moves the last time and nothing else, so the control plane's usual
+//! idle pause takes it back however long the reader keeps looking.
 //!
 //! Each kind also leaves a wall-clock time it was last seen, and the newest
 //! of those is what idle time counts from. Wall clock, not `Instant`: a
@@ -33,6 +39,7 @@ pub enum Kind {
     Terminal,
     Browser,
     Typing,
+    Woken,
 }
 
 /// When each kind was last seen, and when this process started: a machine
@@ -43,6 +50,7 @@ struct Seen {
     terminal: Option<SystemTime>,
     browser: Option<SystemTime>,
     typing: Option<SystemTime>,
+    woken: Option<SystemTime>,
     /// Each session's latest typing note.
     typing_in: HashMap<String, SystemTime>,
 }
@@ -54,6 +62,7 @@ static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(|| {
         terminal: None,
         browser: None,
         typing: None,
+        woken: None,
         typing_in: HashMap::new(),
     })
 });
@@ -69,6 +78,7 @@ impl Seen {
             Kind::Terminal => &mut self.terminal,
             Kind::Browser => &mut self.browser,
             Kind::Typing => &mut self.typing,
+            Kind::Woken => &mut self.woken,
         }
     }
 
@@ -94,6 +104,12 @@ pub fn note_typing(session_id: String) {
     seen.typing_in.insert(session_id, now);
 }
 
+/// `note_woken`: a client just woke this machine to look at it, so idle
+/// counts from now rather than from before the pause.
+pub fn note_woken() {
+    touch(Kind::Woken);
+}
+
 /// One thing running now.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
@@ -106,6 +122,21 @@ pub enum Busy {
     Terminal { tty: String, command: String },
     Browser { session_id: String, recording: bool },
     Typing { session_id: String },
+    /// An agent's sign-in, which a pause would kill under the reader.
+    Login,
+    /// `dray update` running for this server's own auto-update.
+    Update,
+}
+
+/// A sign-in left open holds the machine no longer than this: an app that quit
+/// mid-sign-in never cancels it.
+pub const LOGIN_HOLD: Duration = Duration::from_secs(15 * 60);
+
+static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says this server is installing an update of itself, or has stopped.
+pub fn set_updating(on: bool) {
+    UPDATING.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// When each kind was last seen, as RFC 3339.
@@ -115,6 +146,7 @@ pub struct LastSeen {
     pub terminal: Option<String>,
     pub browser: Option<String>,
     pub typing: Option<String>,
+    pub woken: Option<String>,
 }
 
 /// `machine_idle`'s answer.
@@ -147,7 +179,8 @@ fn compose(seen: &mut Seen, mut busy: Vec<Busy>, terminal_at: Option<SystemTime>
     typing.sort();
     busy.extend(typing.into_iter().map(|s| Busy::Typing { session_id: s.clone() }));
     // Running work is activity as of now, so it carries the last time with it.
-    if busy.iter().any(|b| matches!(b, Busy::Turn { .. } | Busy::Task { .. })) {
+    // A sign-in is the reader at this machine's agent, counted as the agent's.
+    if busy.iter().any(|b| matches!(b, Busy::Turn { .. } | Busy::Task { .. } | Busy::Login)) {
         seen.touch_at(Kind::Agent, now);
     }
     if busy.iter().any(|b| matches!(b, Busy::Terminal { .. })) {
@@ -156,7 +189,7 @@ fn compose(seen: &mut Seen, mut busy: Vec<Busy>, terminal_at: Option<SystemTime>
     if busy.iter().any(|b| matches!(b, Busy::Browser { .. })) {
         seen.touch_at(Kind::Browser, now);
     }
-    let last = [seen.agent, seen.terminal, seen.browser, seen.typing].into_iter().flatten().max();
+    let last = [seen.agent, seen.terminal, seen.browser, seen.typing, seen.woken].into_iter().flatten().max();
     let last = last.map_or(seen.started, |at| at.max(seen.started));
     let idle = busy.is_empty();
     IdleReport {
@@ -169,6 +202,7 @@ fn compose(seen: &mut Seen, mut busy: Vec<Busy>, terminal_at: Option<SystemTime>
             terminal: seen.terminal.map(rfc3339),
             browser: seen.browser.map(rfc3339),
             typing: seen.typing.map(rfc3339),
+            woken: seen.woken.map(rfc3339),
         },
     }
 }
@@ -208,6 +242,27 @@ fn browser_busy() -> Vec<Busy> {
     Vec::new()
 }
 
+/// A sign-in started at `started` still holds the machine at `now`. A clock
+/// stepped back reads as just started.
+fn login_holds(started: Option<SystemTime>, now: SystemTime) -> bool {
+    started.is_some_and(|at| now.duration_since(at).map_or(true, |d| d < LOGIN_HOLD))
+}
+
+/// A sign-in under way and an update installing.
+fn work_busy(now: SystemTime) -> Vec<Busy> {
+    let mut busy = Vec::new();
+    #[cfg(any(feature = "serve", feature = "desktop"))]
+    if login_holds(crate::agent_login::running_since(), now) {
+        busy.push(Busy::Login);
+    }
+    #[cfg(not(any(feature = "serve", feature = "desktop")))]
+    let _ = now;
+    if UPDATING.load(std::sync::atomic::Ordering::Relaxed) {
+        busy.push(Busy::Update);
+    }
+    busy
+}
+
 /// What `machine_idle` answers: whether anything runs here, and how long
 /// since anything did.
 pub async fn report() -> IdleReport {
@@ -215,6 +270,7 @@ pub async fn report() -> IdleReport {
     let (terminals, terminal_at) = tokio::task::spawn_blocking(terminal::scan).await.unwrap_or_default();
     busy.extend(terminals);
     busy.extend(browser_busy());
+    busy.extend(work_busy(SystemTime::now()));
     compose(&mut seen(), busy, terminal_at, SystemTime::now())
 }
 
@@ -348,7 +404,7 @@ mod tests {
     }
 
     fn fresh() -> Seen {
-        Seen { started: at(0), agent: None, terminal: None, browser: None, typing: None, typing_in: HashMap::new() }
+        Seen { started: at(0), agent: None, terminal: None, browser: None, typing: None, woken: None, typing_in: HashMap::new() }
     }
 
     #[test]
@@ -403,6 +459,40 @@ mod tests {
         let report = compose(&mut seen, Vec::new(), None, at(25));
         assert_eq!((report.idle, report.idle_seconds), (true, 15));
         assert_eq!(report.last.browser, Some(rfc3339(at(10))));
+    }
+
+    #[test]
+    fn a_sign_in_holds_the_machine_for_a_while_only() {
+        assert!(!login_holds(None, at(100)));
+        assert!(login_holds(Some(at(100)), at(100) + LOGIN_HOLD - Duration::from_secs(1)));
+        assert!(!login_holds(Some(at(100)), at(100) + LOGIN_HOLD));
+        let mut seen = fresh();
+        let report = compose(&mut seen, vec![Busy::Login], None, at(200));
+        assert!(!report.idle);
+        assert_eq!(seen.agent, Some(at(200)), "a sign-in is the agent's activity");
+        let report = compose(&mut seen, Vec::new(), None, at(260));
+        assert_eq!(report.idle_seconds, 60, "idle counts from the sign-in");
+    }
+
+    #[test]
+    fn a_wake_moves_the_last_time_and_holds_nothing() {
+        let mut seen = fresh();
+        seen.touch_at(Kind::Agent, at(10));
+        seen.touch_at(Kind::Woken, at(5000));
+        let report = compose(&mut seen, Vec::new(), None, at(5060));
+        assert!(report.idle);
+        assert_eq!(report.idle_seconds, 60, "idle counts from the wake, not from before the pause");
+        assert_eq!(report.last.woken.as_deref(), Some(rfc3339(at(5000)).as_str()));
+    }
+
+    #[test]
+    fn login_and_update_say_their_kind() {
+        assert_eq!(serde_json::to_value(Busy::Login).unwrap(), serde_json::json!({ "kind": "login" }));
+        assert_eq!(serde_json::to_value(Busy::Update).unwrap(), serde_json::json!({ "kind": "update" }));
+        set_updating(true);
+        assert!(work_busy(at(0)).contains(&Busy::Update));
+        set_updating(false);
+        assert!(!work_busy(at(0)).contains(&Busy::Update));
     }
 
     #[test]

@@ -18,6 +18,15 @@ export const boatAsleepById = (id: ServerId): boolean =>
 /// Resume pressed during a send runs one `boat resume`.
 export const resumeBoat = (id: ServerId): Promise<void> => invoke("resume_boat", { id }, LOCAL);
 
+/// Resumes it for the reader to look at, then tells its server so: woken with
+/// nothing running, a cloud machine's idle time would still count from before
+/// it slept and the control plane would pause it at its next heartbeat. A
+/// server from before `note_woken` refuses it, which changes nothing.
+export async function resumeToLook(id: ServerId): Promise<void> {
+  await resumeBoat(id);
+  await invoke("note_woken", {}, id).catch(() => {});
+}
+
 /// Asleep as a send reads it: a sandbox stopped or on its way back, or a cloud
 /// machine with no connection, since the listing that would say stopped can
 /// be 30s behind.
