@@ -2,13 +2,27 @@ import { useSyncExternalStore } from "react";
 
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { resumeBoat } from "@/lib/boat";
+import { compareVersions } from "@/lib/changelog";
 import { channel } from "@/lib/channel";
 import { githubSlug, setCloudPick, type PlaceIo } from "@/lib/cloud";
 import { projectKey } from "@/lib/projectGroups";
 import { remoteServers, serverConnected, subscribeServers } from "@/lib/servers";
 import { invokeNewer, serverOlderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
-import type { BoatAccount, BoatBase, BoatSizes, GithubRepo, Project, SetupSave, SignedIn, SignInProgress, SignIns } from "@/types/events";
+import type {
+  AutoRebuild,
+  BoatAccount,
+  BoatBase,
+  BoatHome,
+  BoatSizes,
+  GithubRepo,
+  Project,
+  SetupSave,
+  SignedIn,
+  SignInProgress,
+  SignIns,
+  UpdateChannel,
+} from "@/types/events";
 
 /// Bring your own Boat (#1861): a new task in a project picked for Boat gets
 /// a sandbox of its own on the reader's Boat account, made by the server
@@ -226,4 +240,53 @@ export const boatApi = {
   remove: (server: ServerId, repo: string) => invokeNewer<null>("boat_base_delete", { repo }, server),
   sizes: (server: ServerId) => invokeNewer<BoatSizes>("boat_sizes", {}, server),
   setSize: (server: ServerId, size: string) => invokeNewer<null>("boat_set_size", { size }, server),
+  updateDray: (server: ServerId, repo: string, channel: UpdateChannel, atLeast: string) =>
+    invokeNewer<BoatBase>("boat_base_update_dray", { repo, channel, atLeast }, server),
+  setAuto: (server: ServerId, repo: string, auto: AutoRebuild | null) =>
+    invokeNewer<BoatBase>("boat_base_set_auto", { repo, auto }, server),
+  home: (server: ServerId) => invokeNewer<BoatHome>("boat_home", {}, server),
+  updateHomeDray: (server: ServerId, channel: UpdateChannel, atLeast: string) =>
+    invokeNewer<BoatHome>("boat_home_update_dray", { channel, atLeast }, server),
 };
+
+/// The newest Dray release on the app's channel, read by the app as a
+/// server row's is. Null where GitHub couldn't be read.
+export const latestDray = (channel: UpdateChannel) =>
+  invoke<string | null>("latest_dray", { beta: channel === "beta" }, LOCAL).catch(() => null);
+
+/// Whether a sandbox's Dray is older than `latest`. One that says none
+/// predates saying, so is behind anything out.
+export function drayBehind(have: string | null | undefined, latest: string | null): boolean {
+  if (!latest) return false;
+  return !have || compareVersions(have, latest) < 0;
+}
+
+/// A base's auto rebuild schedule, server side in UTC and here in the
+/// reader's own day and time; `day` is Monday 0 to Sunday 6 either way.
+const monday0 = (sunday0: number) => (sunday0 + 6) % 7;
+
+/// The reader's local day and time as the server's UTC schedule, measured on
+/// this week's dates, so a time crossing midnight moves the day with it.
+export function autoToUtc(local: AutoRebuild, now = new Date()): AutoRebuild {
+  const d = new Date(now);
+  d.setHours(Math.floor(local.minute / 60), local.minute % 60, 0, 0);
+  d.setDate(d.getDate() + local.day - monday0(d.getDay()));
+  return { every: local.every, day: monday0(d.getUTCDay()), minute: d.getUTCHours() * 60 + d.getUTCMinutes() };
+}
+
+/// The server's UTC schedule as the reader's local day and time.
+export function autoToLocal(utc: AutoRebuild, now = new Date()): AutoRebuild {
+  const d = new Date(now);
+  d.setUTCHours(Math.floor(utc.minute / 60), utc.minute % 60, 0, 0);
+  d.setUTCDate(d.getUTCDate() + utc.day - monday0(d.getUTCDay()));
+  return { every: utc.every, day: monday0(d.getDay()), minute: d.getHours() * 60 + d.getMinutes() };
+}
+
+export const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+export const clockTime = (minute: number) =>
+  `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+
+/// A local schedule as a base row's subtitle says it: "Daily 03:00", "Mon 03:00".
+export const autoLabel = (local: AutoRebuild) =>
+  `${local.every === "daily" ? "Daily" : DAYS[local.day].slice(0, 3)} ${clockTime(local.minute)}`;
