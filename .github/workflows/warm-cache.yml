@@ -55,7 +55,7 @@ jobs:
     # `cef` minutes later, so it is no compile signal; it would hold a macOS
     # runner while the release wants three, and the cache it wrote would
     # differ from the last one by `dray`'s version alone.
-    if: ${{ !startsWith(github.event.head_commit.message, 'chore(release):') }}
+    if: false # TEMP-TEST
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -160,8 +160,14 @@ jobs:
           t="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
           (cd apps/cli && cargo clean --release --target "$t" -p dray)
 
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ steps.setup.outputs.cache-path }}
-          key: ${{ steps.setup.outputs.cache-key }}
-          enableCrossOsArchive: true
+      # TEMP-TEST: measure instead of save, so a branch run evicts nothing.
+      - name: Measure
+        shell: bash
+        run: |
+          cd ~ && du -sh .cargo/registry .cache/cef "$GITHUB_WORKSPACE"/apps/*/target "$GITHUB_WORKSPACE"/apps/desktop/src-tauri/target || true
+          cd "$GITHUB_WORKSPACE"
+          command -v zstd || echo no zstd
+          tar -cf - -C ~ .cargo/registry/index .cargo/registry/cache .cargo/registry/src .cache/cef $( [ -d ~/.cargo/git/db ] && echo .cargo/git/db ) \
+            | zstd -T0 --long=30 -3 -c | wc -c | awk '{printf "home part: %.0f MB\n", $1/1048576}'
+          tar -cf - apps/cli/target apps/island-linux/target apps/desktop/src-tauri/target \
+            | zstd -T0 --long=30 -3 -c | wc -c | awk '{printf "target part: %.0f MB\n", $1/1048576}'
