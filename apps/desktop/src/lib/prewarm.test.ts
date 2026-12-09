@@ -150,6 +150,17 @@ describe("prewarm", () => {
       expect(boatCalls.at(-1)).toBe("drop");
     });
 
+    it("moves to another project picked after typing, with no keystroke after", () => {
+      setPrewarmPicks(onBoat);
+      prewarmTyped();
+      setPrewarmPicks({ ...onBoat, cwd: "/q", boat: { ...boat, cwd: "/q", size: "small" } });
+      expect(boatCalls).toEqual(["warm large haiku", "drop", "warm small haiku"]);
+
+      // Still dropped two minutes after the last keystroke, not after the switch.
+      vi.advanceTimersByTime(BOAT_COOL_AFTER_MS);
+      expect(boatCalls.at(-1)).toBe("drop");
+    });
+
     it("leaves a machine the send took alone", async () => {
       setPrewarmPicks(onBoat);
       prewarmTyped();
