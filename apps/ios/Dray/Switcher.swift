@@ -12,19 +12,12 @@ extension EnvironmentValues {
 }
 
 extension Store {
-    /// The switcher's cards in the list's order: each bot's chat with its tasks after it, then the list's task rows.
-    /// A bot's tasks are hidden from the list, yet they are what a bot chat switches between most.
-    func switcherKeys() -> [SessionKey] {
-        var seen = Set<SessionKey>()
-        var out: [SessionKey] = []
-        for b in allBots {
-            let chat = botChat(b.server, b.bot)
-            guard let last = chat.last else { continue }
-            for k in [last] + botTasks(chat) where seen.insert(k).inserted { out.append(k) }
-        }
-        for run in runs(project: nil) {
-            for row in run.rows where seen.insert(row.key).inserted { out.append(row.key) }
-        }
+    /// The switcher's cards: what the list shows, bots' chats then its task rows. A bot's task the
+    /// switcher is opened from joins after `bot`, the chat it was opened over, being its card to leave on.
+    func switcherKeys(from: SessionKey, bot: SessionKey?) -> [SessionKey] {
+        var out = allBots.compactMap { botChat($0.server, $0.bot).last }
+        out += runs(project: nil).flatMap { $0.rows.map(\.key) }
+        if !out.contains(from) { out.insert(from, at: bot.flatMap { out.firstIndex(of: $0) }.map { $0 + 1 } ?? 0) }
         return out
     }
 }
@@ -42,7 +35,8 @@ enum Switcher {
 }
 
 /// The app switcher for chats: the open one shrinks into a card among the others, swiped through sideways.
-/// Cards are laid out at full screen size and the whole strip scaled, so the open card starts as the screen itself.
+/// Cards are laid out at full screen size and the whole strip scaled, so the open card starts as the screen itself
+/// and no card moves in the strip as it grows or shrinks.
 struct SwitcherView: View {
     @Environment(Store.self) private var store
     let from: SessionKey
@@ -54,7 +48,7 @@ struct SwitcherView: View {
     @State private var focus: SessionKey?
     @State private var leaving = false
 
-    private static let scale: CGFloat = 0.62
+    private static let scale: CGFloat = 0.76
 
     var body: some View {
         GeometryReader { g in
@@ -62,7 +56,7 @@ struct SwitcherView: View {
             let wide = size.width / Self.scale
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: size.width * 0.08) {
+                    LazyHStack(spacing: size.width * 0.06) {
                         ForEach(keys, id: \.self) { k in card(k, size).id(k) }
                     }
                     .scrollTargetLayout()
@@ -75,6 +69,8 @@ struct SwitcherView: View {
                 .scrollDisabled(!shrunk || leaving)
                 .frame(width: wide, height: size.height)
                 .scaleEffect(shrunk ? Self.scale : 1)
+                // Up by half the label, so card and label together sit centred.
+                .offset(y: shrunk ? -30 : 0)
                 .frame(width: size.width, height: size.height)
                 .onAppear {
                     proxy.scrollTo(from, anchor: .center)
@@ -99,31 +95,31 @@ struct SwitcherView: View {
         }
         .frame(width: size.width, height: size.height)
         .clipShape(.rect(cornerRadius: shrunk ? 26 / Self.scale : 0))
-        .overlay(alignment: .topLeading) {
+        .overlay(alignment: .bottom) {
             label(k)
-                .offset(y: -64)
+                .frame(width: size.width * 0.9)
+                .alignmentGuide(.bottom) { $0[.top] - 16 }
                 .opacity(shrunk ? 1 : 0)
         }
         .contentShape(.rect)
         .onTapGesture { pick(k) }
     }
 
-    /// A chat not seen since launch: its face on a blank page, as an app with no snapshot shows its launch screen.
+    /// A chat not seen since launch, as an app with no snapshot shows its launch screen: a bot's face, a task's blank page.
     private func placeholder(_ k: SessionKey) -> some View {
-        Group {
-            if let bot = store.bot(k) { BotFace(bot: bot, size: 120) } else { BotFace(seed: k.id, size: 120) }
-        }
+        // A ZStack, not a Group: a Group's modifiers go to its children, and a task's has none, so its card vanished.
+        ZStack { if let bot = store.bot(k) { BotFace(bot: bot, size: 120) } }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.page)
     }
 
-    /// The icon and name over each card, sized for the strip's scale.
+    /// Centred below each card, sized for the strip's scale: a bot's face over its name, a task's title alone.
     private func label(_ k: SessionKey) -> some View {
         let bot = store.bot(k)
-        return HStack(spacing: 14) {
-            if let bot { BotFace(bot: bot, size: 40) } else { BotFace(seed: k.id, size: 40) }
+        return VStack(spacing: 8) {
+            if let bot { BotFace(bot: bot, size: 40) }
             Text(bot?.name ?? store.items[k]?.title ?? "Untitled")
-                .font(.system(size: 26, weight: .semibold))
+                .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
         }

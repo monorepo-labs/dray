@@ -31,18 +31,18 @@ final class SwitcherTests: XCTestCase {
         sleep(2)
         XCTAssertFalse(app.navigationBars["Tasks"].exists, "the swipe opened the Tasks sheet")
         shot(app, "2-switcher")
-        // Sideways through the cards: Ops' tasks lie to its right.
-        at(0.75).press(forDuration: 0.02, thenDragTo: at(0.25))
-        sleep(1)
-        at(0.75).press(forDuration: 0.02, thenDragTo: at(0.25))
-        sleep(1)
+        // Sideways through the cards, in the list's order: Writer, Scout, then the tasks. A drag can land
+        // mid-snap and move nothing, so it drags until a task's title is centred under its card.
+        let task = app.staticTexts["Bump dependencies"]
+        for _ in 0..<6 where !(task.exists && abs(task.frame.midX - app.frame.midX) < 20) {
+            at(0.75).press(forDuration: 0.02, thenDragTo: at(0.25))
+            sleep(1)
+        }
         shot(app, "3-scrolled")
-        at(0.25).press(forDuration: 0.02, thenDragTo: at(0.75))
-        sleep(1)
         // The centred card opens full screen.
         at(0.5).tap()
         sleep(3)
-        XCTAssertFalse(app.buttons["Tasks"].exists && app.staticTexts["Ops"].isHittable, "still on Ops")
+        XCTAssertFalse(app.buttons["Tasks"].exists, "still on a bot")
         shot(app, "4-opened")
 
         // Tapping the current card leaves the switcher where it was.
