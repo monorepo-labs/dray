@@ -167,7 +167,7 @@ function SetupCard({
   const Tag = actionable ? "button" : "div";
   const text = (
     <span className="flex min-w-0 flex-col gap-0.5">
-      <span className="truncate text-[17px] leading-6 tracking-[-0.01em] text-white/80">{label}</span>
+      <span className="text-[17px] leading-6 tracking-[-0.01em] break-words text-white/80">{label}</span>
       <span className={cn("text-[13px] leading-[18px]", actionable ? "text-white/70" : "text-white/40")}>{DETAIL[state]}</span>
     </span>
   );
