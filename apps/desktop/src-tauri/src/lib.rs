@@ -100,6 +100,8 @@ pub mod remote_access;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod relay;
 #[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod releases;
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod tailscale;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod stalls;
