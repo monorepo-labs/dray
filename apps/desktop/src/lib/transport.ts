@@ -278,6 +278,7 @@ export const APP_COMMANDS = new Set([
   "transcription_level",
   "stop_transcription",
   "retry_transcription",
+  "discard_recording",
   "cancel_transcription",
 ]);
 

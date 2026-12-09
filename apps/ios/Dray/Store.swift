@@ -78,7 +78,8 @@ final class Store {
     private(set) var projects: [UUID: [Project]] = [:] { didSet { keepList() } }
     /// Each repo's PR marks by branch, as `pr_marks` last answered.
     private(set) var marks: [ProjectKey: [String: PrMark]] = [:]
-    var drafts: [SessionKey: String] = [:]
+    /// A draft sent or emptied takes its kept dictation recording with it.
+    var drafts: [SessionKey: String] = [:] { didSet { Dictations.shared.release(drafts) } }
     /// A bot chat's agent and model for its next message, picked in its sheet: the desktop's
     /// `unsentPicks`. Another agent moves the chat to a new session on that send.
     var unsent: [SessionKey: AgentPick] = [:]
