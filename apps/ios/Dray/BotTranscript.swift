@@ -3,8 +3,8 @@ import Foundation
 /// One thing a bot's chat draws: the conversation, not the work. The desktop's
 /// `botItems` in `botTranscript.ts`; keep the two in step.
 enum BotItem: Identifiable {
-    /// `reaction`: the bot's emoji on it, the newest where it reacted twice.
-    case user(id: String, text: String, images: [ImageRef], reaction: String?, ts: String?)
+    /// `reaction`: the bot's emoji on it, the newest where it reacted twice. `replyTo`: what it answers.
+    case user(id: String, text: String, images: [ImageRef], reaction: String?, ts: String?, replyTo: ReplyRef? = nil)
     /// `reaction`: the reader's emoji on it. `sessionId`: the session of the chat it was said in, which a reaction names.
     case assistant(id: String, text: String, reaction: String?, sessionId: String, ts: String?)
     /// A failed turn's sentence, or an error the harness raised.
@@ -28,7 +28,7 @@ enum BotItem: Identifiable {
 
     var id: String {
         switch self {
-        case .user(let id, _, _, _, _), .assistant(let id, _, _, _, _), .notice(let id, _, _), .card(let id, _, _),
+        case .user(let id, _, _, _, _, _), .assistant(let id, _, _, _, _), .notice(let id, _, _), .card(let id, _, _),
              .issues(let id, _, _, _, _), .task(let id, _, _, _), .sent(let id, _, _), .botMessage(let id, _, _, _, _), .botSent(let id, _, _, _),
              .learned(let id, _, _, _, _, _): id
         case .secret(let e): e.id
@@ -37,7 +37,7 @@ enum BotItem: Identifiable {
 
     var ts: String? {
         switch self {
-        case .user(_, _, _, _, let ts), .assistant(_, _, _, _, let ts), .notice(_, _, let ts), .card(_, _, let ts),
+        case .user(_, _, _, _, let ts, _), .assistant(_, _, _, _, let ts), .notice(_, _, let ts), .card(_, _, let ts),
              .issues(_, _, _, _, let ts), .task(_, _, _, let ts), .sent(_, _, let ts), .botMessage(_, _, _, _, let ts), .botSent(_, _, _, let ts),
              .learned(_, _, _, _, _, let ts): ts
         case .secret(let e): e.ts
@@ -91,7 +91,7 @@ func botItems(_ events: [AgentEvent]) -> [BotItem] {
     var review = false
     for e in main {
         switch e.payload {
-        case .userMessage(let text, let fromTitle, let fromId, _, let images, let kickoff, let fromBot):
+        case .userMessage(let text, let fromTitle, let fromId, _, let images, let kickoff, let fromBot, let replyTo):
             review = kickoff && text.hasPrefix("Review:")
             if let fromBot {
                 items.append(.botMessage(id: e.id, botId: fromBot, title: fromTitle ?? "",
@@ -99,7 +99,7 @@ func botItems(_ events: [AgentEvent]) -> [BotItem] {
             } else if fromId != nil {
                 continue
             } else if !kickoff {
-                items.append(.user(id: e.id, text: text, images: images, reaction: reactions[e.id], ts: e.ts))
+                items.append(.user(id: e.id, text: text, images: images, reaction: reactions[e.id], ts: e.ts, replyTo: replyTo))
             }
         case .assistantText(let text):
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !review {
@@ -217,7 +217,7 @@ func currentTool(_ events: [AgentEvent]) -> String? {
 /// Whether the newest prompt is Dray's hidden review, whose reply never draws.
 func inReviewTurn(_ events: [AgentEvent]) -> Bool {
     for e in events.reversed() where e.subagent == nil {
-        if case .userMessage(let text, _, _, _, _, let kickoff, _) = e.payload { return kickoff && text.hasPrefix("Review:") }
+        if case .userMessage(let text, _, _, _, _, let kickoff, _, _) = e.payload { return kickoff && text.hasPrefix("Review:") }
     }
     return false
 }

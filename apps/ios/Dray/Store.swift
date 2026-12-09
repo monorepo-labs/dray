@@ -79,6 +79,10 @@ final class Store {
     /// Each repo's PR marks by branch, as `pr_marks` last answered.
     private(set) var marks: [ProjectKey: [String: PrMark]] = [:]
     var drafts: [SessionKey: String] = [:]
+    /// What each dock replies to, sent with its next message (#1937). Not kept past a launch.
+    var replies: [SessionKey: ReplyRef] = [:]
+    /// Each session's open questions (#1937), as its server last said: nothing merges.
+    private(set) var questions: [SessionKey: [OpenQuestion]] = [:]
     /// A bot chat's agent and model for its next message, picked in its sheet: the desktop's
     /// `unsentPicks`. Another agent moves the chat to a new session on that send.
     var unsent: [SessionKey: AgentPick] = [:]
@@ -1067,6 +1071,28 @@ final class Store {
         return open.checksState == "RUNNING" ? .checks : .pr
     }
 
+    /// The card's questions across `sessions`, newest first. One a harness's question card
+    /// still holds waits while that card is up, since the card answers it.
+    func cardQuestions(_ sessions: [SessionKey]) -> [OpenQuestion] {
+        sessions.flatMap { key in
+            let carded = asks[key]?.contains { if case .questionsAsked = $0.payload { true } else { false } } ?? false
+            return (questions[key] ?? []).filter { $0.requestId == nil || !carded }
+        }
+        .sorted { $0.askedAt > $1.askedAt }
+    }
+
+    /// Takes `q` off every device's card for good, on the server that keeps it. Gone here at once.
+    func dismissQuestion(_ server: UUID, _ q: OpenQuestion) async {
+        let key = SessionKey(server: server, id: q.sessionId)
+        let left = (questions[key] ?? []).filter { $0.id != q.id }
+        questions[key] = left.isEmpty ? nil : left
+        do {
+            _ = try await call(server, "dismiss_question", ["sessionId": .string(q.sessionId), "id": .string(q.id)], as: JSON.self)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     func isAsking(_ key: SessionKey) -> Bool { !(asks[key]?.isEmpty ?? true) || !(secretAsks[key]?.isEmpty ?? true) }
 
     /// Background work the agent waits on: tasks, unless they are only a
@@ -1350,7 +1376,8 @@ final class Store {
     /// the server handing the new agent the conversation so far either way.
     @discardableResult
     func send(_ key: SessionKey, _ text: String, attachments: [String] = [], harness: String? = nil,
-              model: String? = nil, effort: String? = nil, stance: String? = nil, fast: Bool? = nil) async -> SessionKey? {
+              model: String? = nil, effort: String? = nil, stance: String? = nil, fast: Bool? = nil,
+              replyTo: ReplyRef? = nil) async -> SessionKey? {
         guard let c = connections[key.server] else { return nil }
         do {
             let fresh: SessionItem? = try await c.call("get_session_by_id", ["sessionId": .string(key.id), "turns": 0])
@@ -1406,7 +1433,7 @@ final class Store {
                     throw DrayError("Update this server to switch a task to \(label).")
                 }
             }
-            let outcome: SendOutcome = try await c.call("send_msg", picks.merging([
+            var args: [String: JSON] = [
                 "sessionId": .string(to.id),
                 "prompt": .string(text),
                 "attachmentPaths": .array(attachments.map { .string($0) }),
@@ -1418,7 +1445,10 @@ final class Store {
                 "isNewSession": .bool(isNew),
                 "device": .string(sendingDevice),
                 "sentAt": sentAt(),
-            ]) { $1 })
+            ]
+            // Left out with none: a server from before #1937 knows no such argument.
+            if let replyTo { args["replyTo"] = replyTo.json }
+            let outcome: SendOutcome = try await c.call("send_msg", picks.merging(args) { $1 })
             if let snapshot = outcome.snapshot { created(key.server, snapshot) }
             // The send wrote its picks to the index and announced nothing, and the dock falls back to
             // this entry once its own pick clears: held as read before the send, it showed the old model.
@@ -1568,9 +1598,17 @@ final class Store {
             }
             for key in serving.keys where key.server == server { serving[key] = nil }
             for s in live.serving ?? [] where !s.ports.isEmpty { serving[SessionKey(server: server, id: s.sessionId)] = s.ports }
+            for key in questions.keys where key.server == server { questions[key] = nil }
+            for q in (live.questions ?? []).compactMap(\.value) {
+                questions[SessionKey(server: server, id: q.sessionId), default: []].append(q)
+            }
             stallCards[server] = live.stalls.map { list in
                 Dictionary(list.compactMap(\.value).map { card in (card.botId, card) }, uniquingKeysWith: { _, last in last })
             }
+        case "questions_changed":
+            guard let c = try? decoder.decode(EventFrame<QuestionsChanged>.self, from: data).payload else { return }
+            let list = c.questions.compactMap(\.value)
+            questions[SessionKey(server: server, id: c.sessionId)] = list.isEmpty ? nil : list
         case "held_flags_changed":
             guard let changed = try? decoder.decode(EventFrame<HeldChanged>.self, from: data).payload else { return }
             keepHeld(server, changed.held)
@@ -1678,7 +1716,7 @@ final class Store {
             tasks[key] = list
             serving[key] = nil
             if list.isEmpty && items[key]?.busy != true { strand(key) }
-        case .userMessage(let text, _, _, _, _, _, _):
+        case .userMessage(let text, _, _, _, _, _, _, _):
             queued[key]?.removeAll { $0.text == text }
         case .agentSwitched(let to):
             // A move made anywhere, even where its `session_changed` was missed: the picker follows it.
