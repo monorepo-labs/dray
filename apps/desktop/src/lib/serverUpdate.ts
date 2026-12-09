@@ -13,6 +13,8 @@ export const SINCE = {
   /// Boat keys, sign-ins and bases; and a project's bot tasks on a machine (#1861).
   boat: "0.24.0",
   botTasks: "0.24.0",
+  /// A server's Boat task machines relayed to the app that asked for one (#1957).
+  boatRelay: "0.27.0",
 } as const;
 
 /// Whether `server` says it runs a release older than `since`. One that has

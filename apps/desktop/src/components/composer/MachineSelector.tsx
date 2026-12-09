@@ -103,7 +103,7 @@ export default function MachineSelector({
   const pick = slug && orgs ? orgForRepo(orgs, slug, chosenOrg(slug)) : { kind: "none" as const };
   const open = cloudOpen(pick);
   const picked = open && cloudPicked(projectKey(current));
-  // The reader's own Boat account, where This Mac holds a key for it (#1861).
+  // The reader's own Boat account, where any server here holds its key (#1861, #1957).
   const offersBoat = !!slug && boat.connected;
   const boatOn = offersBoat && boatPicked(projectKey(current));
   const only = !stranded && checkouts.length === 1 && !offersCloud && !offersBoat;
