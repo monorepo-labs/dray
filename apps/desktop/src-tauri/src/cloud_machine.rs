@@ -27,6 +27,20 @@ const GITHUB: &str = "https://github.com";
 /// Instabox writes its sandbox's id there, bare, at every boot.
 const ID_FILES: &[&str] = &["/etc/instabox/identity"];
 
+/// Written into the home by a provider making a machine for one task, and the
+/// opt-in for any provider to come (#1927): that machine's tasks branch in its
+/// checkout, which holds the base's install and build a fresh worktree would
+/// redo. Its contents are not read.
+pub const TASK_MACHINE_FILE: &str = "task-machine.json";
+
+/// Whether this server runs on a machine made for one task.
+pub async fn is_task_machine() -> bool {
+    let Ok(home) = crate::store::get_home_app_dir().await else {
+        return false;
+    };
+    tokio::fs::try_exists(home.join(TASK_MACHINE_FILE)).await.unwrap_or(false)
+}
+
 /// This machine's id, as its provider names it, or `None` off Dray Cloud.
 /// `BOAT_ID` is set for a login alone, and the systemd unit that runs
 /// `dray-serve` is not one, so it is read through a login shell, once, at

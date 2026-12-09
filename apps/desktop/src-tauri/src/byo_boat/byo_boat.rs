@@ -182,11 +182,23 @@ fn mint_token() -> String {
     format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
 }
 
+/// [`crate::cloud_machine::TASK_MACHINE_FILE`] under the sandbox's home.
+const TASK_MARK: &str = ".dray/task-machine.json";
+const TASK_MARK_BODY: &str = r#"{"provider":"boat"}"#;
+
 /// A new sandbox from `from`, its serve port hosted, with `token` as the
 /// server's. Answers it with its subdomain. `cloud.json` is written empty:
 /// the image waits for both files before it starts the server, and an empty
-/// one names no control plane, so the machine heartbeats nowhere.
-async fn create(key: &str, from: &str, name: &str, token: &str) -> Result<(Sandbox, String), String> {
+/// one names no control plane, so the machine heartbeats nowhere. A `task`
+/// machine is marked one, so its tasks branch in its checkout.
+async fn create(key: &str, from: &str, name: &str, token: &str, task: bool) -> Result<(Sandbox, String), String> {
+    let mut files = vec![
+        json!({ "path": ".dray/serve-token", "content": token }),
+        json!({ "path": ".dray/cloud.json", "content": "{}" }),
+    ];
+    if task {
+        files.push(json!({ "path": TASK_MARK, "content": TASK_MARK_BODY }));
+    }
     let body = json!({
         "from": from,
         "noEnv": true,
@@ -198,10 +210,7 @@ async fn create(key: &str, from: &str, name: &str, token: &str) -> Result<(Sandb
         "labels": { "dray": "byo" },
         "ttlSeconds": AWAKE_TTL,
         "hostedPorts": [{ "port": PORT, "public": true, "localhost": true }],
-        "files": [
-            { "path": ".dray/serve-token", "content": token },
-            { "path": ".dray/cloud.json", "content": "{}" },
-        ],
+        "files": files,
     });
     let answer = call(key, Method::POST, "/sandboxes", Some(body), Duration::from_secs(120)).await?;
     let sandbox = sandbox_of(&answer)?;
@@ -599,7 +608,7 @@ async fn home_up(key: &str, step: &(impl Fn(&str) + Sync)) -> Result<String, Str
         }
     }
     step("Creating sandbox");
-    let (sandbox, _) = create(key, &image(), "Dray sign-ins", &mint_token()).await?;
+    let (sandbox, _) = create(key, &image(), "Dray sign-ins", &mint_token(), false).await?;
     edit_home(|h| *h = Home { sandbox: Some(sandbox.id.clone()), ..Default::default() }).await?;
     wait_running(key, &sandbox.id).await?;
     Ok(sandbox.id)
@@ -1454,11 +1463,11 @@ async fn build(key: &str, repo: &str, setup: &BaseSetup, current: bool) -> Resul
     let (id, from) = if current && base.kept.is_some() {
         (fork_sandbox(key, base.kept.as_deref().unwrap_or_default()).await?, "From base")
     } else if current && base.snapshot.is_some() {
-        (create(key, base.snapshot.as_deref().unwrap_or_default(), &format!("{repo} base"), &mint_token()).await?.0.id, "From base")
+        (create(key, base.snapshot.as_deref().unwrap_or_default(), &format!("{repo} base"), &mint_token(), false).await?.0.id, "From base")
     } else if let Some(home) = home {
         (fork_sandbox(key, &home).await?, "From Boat")
     } else {
-        (create(key, &image(), &format!("{repo} base"), &mint_token()).await?.0.id, "None")
+        (create(key, &image(), &format!("{repo} base"), &mint_token(), false).await?.0.id, "None")
     };
     edit_base(repo, |b| b.sandbox = Some(id.clone())).await?;
     wait_running(key, &id).await?;
@@ -1678,7 +1687,7 @@ pub async fn boat_start_machine(repo: String) -> Result<String, String> {
         None => {
             let snapshot = base.and_then(|b| b.snapshot);
             let bare = snapshot.is_none();
-            let (sandbox, subdomain) = create(&key, &snapshot.unwrap_or_else(image), &format!("{repo} task"), &token).await?;
+            let (sandbox, subdomain) = create(&key, &snapshot.unwrap_or_else(image), &format!("{repo} task"), &token, true).await?;
             (sandbox, Some(subdomain), bare)
         }
     };
@@ -1695,6 +1704,7 @@ pub async fn boat_start_machine(repo: String) -> Result<String, String> {
         if forked {
             put_file(&key, &sandbox.id, ".dray/serve-token", &token).await?;
             put_file(&key, &sandbox.id, ".dray/cloud.json", "{}").await?;
+            put_file(&key, &sandbox.id, TASK_MARK, TASK_MARK_BODY).await?;
             let restart = "systemctl --user restart dray 2>/dev/null || { dray server stop; dray server start; }";
             exec(&key, &sandbox.id, restart, json!({}), 120).await?;
         }

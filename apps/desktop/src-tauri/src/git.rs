@@ -1695,6 +1695,46 @@ pub async fn create_worktree(project_path: &str, name: &str, base: &str) -> Resu
     Ok(path)
 }
 
+/// Whether `cwd` holds nothing uncommitted, untracked files included. Any git
+/// failure reads as dirty, since the answer is what lets a branch switch run.
+/// Our own worktrees are no change: a repo that ignores no `.claude` would
+/// otherwise read dirty for good after its first worktree.
+pub async fn is_clean(cwd: &str) -> bool {
+    git(cwd, &["status", "--porcelain", "--", ".", ":(exclude).claude/worktrees"])
+        .await
+        .is_some_and(|s| s.trim().is_empty())
+}
+
+/// Where the checkout at `cwd` is now, to come back to: its branch, else the
+/// commit it is detached on.
+pub async fn current_place(cwd: &str) -> Option<String> {
+    match head_branch(cwd).await {
+        Some(branch) => Some(branch),
+        None => resolve_commit(cwd, "HEAD").await,
+    }
+}
+
+/// Moves the checkout at `cwd` itself onto a new branch `branch` from `base`:
+/// [`create_worktree`] for a sandbox task, whose checkout already holds the
+/// base's install and build that a fresh tree would redo. `-c`, never `-C`,
+/// since the name resolver already refused a name whose branch exists.
+pub async fn branch_in_place(cwd: &str, branch: &str, base: &str) -> Result<()> {
+    let Some(commit) = resolve_commit(cwd, base).await else {
+        bail!("{base} is not a branch, tag or commit in this repository");
+    };
+    run(cwd, &["switch", "--no-track", "-c", branch, &commit]).await
+}
+
+/// Undoes [`branch_in_place`]: back to `place`, and the branch it made gone.
+pub async fn undo_branch_in_place(cwd: &str, branch: &str, place: &str) -> Result<()> {
+    let local = format!("refs/heads/{place}");
+    match git(cwd, &["show-ref", "--verify", "-q", &local]).await {
+        Some(_) => run(cwd, &["switch", place]).await?,
+        None => run(cwd, &["switch", "--detach", place]).await?,
+    }
+    run(cwd, &["branch", "-D", branch]).await
+}
+
 /// A pull request's head as the pull requests page names it, for a session
 /// started on it: the branch, and the repository as [`repo_key`] spells it.
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -2808,6 +2848,36 @@ mod tests {
 
         assert!(dir.join("keep.txt").exists(), "the checkout was deleted");
 
+        fs::remove_dir_all(&dir).await.ok();
+    }
+
+    /// A task machine's checkout moves onto the task's branch and keeps its
+    /// ignored build output, and a failed start puts it back where it was.
+    #[tokio::test]
+    async fn branches_a_checkout_in_place_and_back() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let home = head_branch(at).await.unwrap();
+        fs::write(dir.join(".gitignore"), "node_modules/\n").await.unwrap();
+        run(at, &["add", "-A"]).await.unwrap();
+        run(at, &["commit", "-qm", "ignore"]).await.unwrap();
+        fs::create_dir_all(dir.join("node_modules/x")).await.unwrap();
+        assert!(is_clean(at).await, "ignored output is no change");
+        create_worktree(at, "other-task", "HEAD").await.unwrap();
+        assert!(is_clean(at).await, "another task's worktree is no change");
+
+        branch_in_place(at, "worktree-calm-owl", "HEAD~1").await.unwrap();
+        assert_eq!(head_branch(at).await.as_deref(), Some("worktree-calm-owl"));
+        assert!(dir.join("node_modules/x").exists(), "the base's install stays");
+        assert!(branch_in_place(at, "worktree-calm-owl", "HEAD").await.is_err(), "never resets a branch");
+
+        undo_branch_in_place(at, "worktree-calm-owl", &home).await.unwrap();
+        assert_eq!(head_branch(at).await.as_deref(), Some(home.as_str()));
+        assert!(git(at, &["rev-parse", "--verify", "-q", "worktree-calm-owl"]).await.is_none());
+
+        fs::write(dir.join("keep.txt"), "edited\n").await.unwrap();
+        assert!(!is_clean(at).await);
+        assert!(!is_clean(dir.join("nowhere").to_str().unwrap()).await, "a failed read is not clean");
         fs::remove_dir_all(&dir).await.ok();
     }
 

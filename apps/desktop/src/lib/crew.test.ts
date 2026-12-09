@@ -15,6 +15,7 @@ const item = (
   branch: null,
   worktreeName: null,
   worktreeRemoved: false,
+  inPlace: false,
   title: sessionId,
   titleLocked: false,
   model: "opus",
