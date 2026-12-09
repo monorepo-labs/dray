@@ -2264,11 +2264,12 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Set aside on a row whose own server is down (#1050).
         held_session_flags() => ok(crate::held_flags::shown().await);
         // `bot`: the server the task's bot is on, which is shown the flag too (#1932).
-        hold_session_flags(machine: String, session_id: String, aside: bool, pinned: Option<bool>, bot: Option<String>) =>
-            crate::held_flags::hold_and_announce(machine, session_id, aside, pinned, bot, sink).await;
+        // `via`: how to reach a machine the app follows through another server.
+        hold_session_flags(machine: String, session_id: String, aside: bool, pinned: Option<bool>, bot: Option<String>, via: Option<crate::held_flags::Via>) =>
+            crate::held_flags::hold_and_announce(machine, session_id, aside, pinned, bot, via, sink).await;
         // A bot task's PR merged from here while its server is down (#1178).
-        hold_session_settle(machine: String, session_id: String, remove_worktree: bool, bot: Option<String>) =>
-            crate::held_flags::hold_settle_and_announce(machine, session_id, remove_worktree, bot, sink).await;
+        hold_session_settle(machine: String, session_id: String, remove_worktree: bool, bot: Option<String>, via: Option<crate::held_flags::Via>) =>
+            crate::held_flags::hold_settle_and_announce(machine, session_id, remove_worktree, bot, via, sink).await;
         mirror_held_flags(source: String, held: Vec<crate::held_flags::Held>) =>
             crate::held_flags::take_mirror_and_announce(source, held, sink).await;
         unhold_session_flags(session_id: String) => crate::held_flags::unhold_and_announce(session_id, sink).await;

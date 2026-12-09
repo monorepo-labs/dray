@@ -114,6 +114,13 @@ export const cloudBotServer = (id: ServerId): boolean => servers.some((s) => s.i
 /// Whether `id` should read as unreachable: not connected, and no cloud machine.
 export const shownOffline = (id: ServerId): boolean => !serverConnected(id) && !cloudServer(id);
 
+/// How to reach `id` through the server the app follows it by (#1660), a
+/// bot's task machine on that bot's server; null for any server added here.
+export function relayOf(id: ServerId): { parent: ServerId; machine: string } | null {
+  const s = servers.find((s) => s.id === id);
+  return s?.via && s.viaMachine ? { parent: s.via, machine: s.viaMachine } : null;
+}
+
 /// A remote's connection state; `undefined` for This Mac and a server no
 /// longer listed.
 export const serverStatus = (id: ServerId) => servers.find((s) => s.id === id)?.status;

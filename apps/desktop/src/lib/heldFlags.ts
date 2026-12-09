@@ -8,6 +8,7 @@
 import { useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
+import { relayOf } from "@/lib/servers";
 import { invoke, listen, LOCAL, qualifyRecord, serverOfSession, type ServerId } from "@/lib/transport";
 import type { SessionIndexItem } from "@/types/events";
 
@@ -111,7 +112,9 @@ export function botServerOf(items: SessionIndexItem[], sessionId: string): Serve
   return server === LOCAL || server === serverOfSession(sessionId) ? null : server;
 }
 
-/// Holds `aside` (and `pinned`) for a session on `server`, which is down.
+/// Holds `aside` (and `pinned`) for a session on `server`, which is down. A
+/// server the app follows through another is in no list This Mac's server
+/// keeps, so the hold says how to reach it, or it is dropped as one removed.
 export async function holdFlags(
   server: ServerId,
   sessionId: string,
@@ -120,7 +123,7 @@ export async function holdFlags(
 ): Promise<void> {
   await invoke(
     "hold_session_flags",
-    { machine: server, sessionId, aside: flags.aside, pinned: flags.pinned ?? null, bot },
+    { machine: server, sessionId, aside: flags.aside, pinned: flags.pinned ?? null, bot, via: relayOf(server) },
     LOCAL,
   );
 }
@@ -129,7 +132,7 @@ export async function holdFlags(
 /// merged through GitHub from here: the work has landed, and only that server
 /// can stop the task's child and remove its worktree.
 export async function holdSettle(server: ServerId, sessionId: string, removeWorktree: boolean, bot: ServerId | null): Promise<void> {
-  await invoke("hold_session_settle", { machine: server, sessionId, removeWorktree, bot }, LOCAL);
+  await invoke("hold_session_settle", { machine: server, sessionId, removeWorktree, bot, via: relayOf(server) }, LOCAL);
 }
 
 /// Drops a held flag before a newer write goes to its server. Answers once
