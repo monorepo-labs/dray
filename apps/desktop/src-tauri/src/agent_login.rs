@@ -273,6 +273,12 @@ fn take() -> Option<(Agent, Run)> {
     Some((agent, run))
 }
 
+/// When the sign-in still open here started, which holds the machine awake
+/// ([`crate::idle`]). Read without waiting: a poll holding the lock reads as none.
+pub fn running_since() -> Option<std::time::SystemTime> {
+    RUN.try_lock().ok()?.as_ref().map(|run| run.started)
+}
+
 fn put(agent: Agent, run: Run) {
     *RUN.lock().unwrap() = Some(run);
     *AGENT.lock().unwrap() = Some(agent);
