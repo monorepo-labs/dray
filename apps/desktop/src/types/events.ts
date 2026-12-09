@@ -3047,15 +3047,15 @@ export type SignInMethod = "github" | "google" | "email";
 /**
  * One sign-in as its dialog draws it, read with [`boat_sign_in_progress`].
  */
-export type SignInProgress = { agent: string,
+export type SignInProgress = { agent: string, 
 /**
  * The step it is on, labelled for the dialog: "Creating sandbox".
  */
-step: string, state: SignInState, url: string | null, code: string | null,
+step: string, state: SignInState, url: string | null, code: string | null, 
 /**
  * Whether the page gives back a code to paste here.
  */
-paste: boolean,
+paste: boolean, 
 /**
  * Why it failed: Boat's words, or the login's own.
  */
@@ -3071,7 +3071,7 @@ export type SignInState = "working" | "waiting" | "checking" | "done" | "failed"
 /**
  * What the home sandbox is signed in to, as each sign-in last finished there.
  */
-export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github: SignedIn | null, grok: SignedIn | null, fx: SignedIn | null, pi: SignedIn | null, opencode: SignedIn | null, antigravity: SignedIn | null,
+export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github: SignedIn | null, grok: SignedIn | null, fx: SignedIn | null, pi: SignedIn | null, opencode: SignedIn | null, antigravity: SignedIn | null, 
 /**
  * The agents beyond Claude, Codex and GitHub the reader added, by
  * [`login.sh`]'s name for each, in the order added. Each is on the
