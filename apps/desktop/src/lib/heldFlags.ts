@@ -94,20 +94,42 @@ export function onLanded(listener: (landed: Landed) => void): () => void {
 export const heldFlagFor = (sessionId: string): HeldFlag | undefined =>
   held.find((h) => h.sessionId === sessionId);
 
+/// The server a task's bot is on: its topmost ancestor this app holds a row
+/// for. Null where that is This Mac or the task's own server, which see the
+/// flag already; any other is shown it by This Mac's server (#1932), or its
+/// card and phones keep reading the down machine's last word.
+export function botServerOf(items: SessionIndexItem[], sessionId: string): ServerId | null {
+  const byId = new Map(items.map((i) => [i.sessionId, i]));
+  const seen = new Set([sessionId]);
+  let top: string | null = null;
+  for (let id = byId.get(sessionId)?.parentSessionId; id && byId.has(id) && !seen.has(id); id = byId.get(id)?.parentSessionId) {
+    seen.add(id);
+    top = id;
+  }
+  if (!top) return null;
+  const server = serverOfSession(top);
+  return server === LOCAL || server === serverOfSession(sessionId) ? null : server;
+}
+
 /// Holds `aside` (and `pinned`) for a session on `server`, which is down.
 export async function holdFlags(
   server: ServerId,
   sessionId: string,
   flags: { aside: boolean; pinned?: boolean },
+  bot: ServerId | null,
 ): Promise<void> {
-  await invoke("hold_session_flags", { machine: server, sessionId, aside: flags.aside, pinned: flags.pinned ?? null }, LOCAL);
+  await invoke(
+    "hold_session_flags",
+    { machine: server, sessionId, aside: flags.aside, pinned: flags.pinned ?? null, bot },
+    LOCAL,
+  );
 }
 
 /// Holds a settle for a bot task on `server`, which is down, after its PR was
 /// merged through GitHub from here: the work has landed, and only that server
 /// can stop the task's child and remove its worktree.
-export async function holdSettle(server: ServerId, sessionId: string, removeWorktree: boolean): Promise<void> {
-  await invoke("hold_session_settle", { machine: server, sessionId, removeWorktree }, LOCAL);
+export async function holdSettle(server: ServerId, sessionId: string, removeWorktree: boolean, bot: ServerId | null): Promise<void> {
+  await invoke("hold_session_settle", { machine: server, sessionId, removeWorktree, bot }, LOCAL);
 }
 
 /// Drops a held flag before a newer write goes to its server. Answers once

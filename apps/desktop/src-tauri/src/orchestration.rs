@@ -1013,7 +1013,7 @@ pub(crate) mod elsewhere {
             .and_then(|o| o.strip_prefix("github.com/"))
             .filter(|slug| slug.split('/').count() == 2)
             .ok_or_else(|| anyhow!("Boat runs projects with a GitHub remote — pass --project <repo path> for one"))?;
-        let id = crate::byo_boat::boat_start_machine(slug.to_string())
+        let id = Box::pin(crate::byo_boat::boat_start_machine(slug.to_string(), None))
             .await
             .map_err(|e| anyhow!("couldn't start a Boat machine: {e}"))?;
         let cloned = async {
@@ -1208,7 +1208,7 @@ pub(crate) mod elsewhere {
                 Err(_) => eprintln!("[set aside] holding for {}: no answer", saved.name),
             }
         }
-        let held = crate::held_flags::hold(&saved.id, &aside.session_id, aside.aside, None).await?;
+        let held = crate::held_flags::hold(&saved.id, &aside.session_id, aside.aside, None, None).await?;
         crate::held_flags::announce(app, Vec::new()).await;
         Ok(Response::Session {
             session: SessionSummary {
@@ -2145,7 +2145,7 @@ pub async fn settle_merged(id: &str, head: &str, app: &Sink) -> Result<()> {
                 // settle waits there for the machine to come back (#1178).
                 if let Some(machine) = crate::remote_reports::machine_of(id).await {
                     let tree = crate::stalls::last_known(id).await.is_some_and(|i| i.worktree_name.is_some() && !i.worktree_removed);
-                    crate::held_flags::hold_settle_on(&machine, id, tree, Some(head)).await?;
+                    crate::held_flags::hold_settle_on(&machine, id, tree, Some(head), None).await?;
                     crate::held_flags::announce(app, Vec::new()).await;
                 }
                 return Ok(());

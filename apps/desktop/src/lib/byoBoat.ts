@@ -7,7 +7,7 @@ import { githubSlug, setCloudPick, type PlaceIo } from "@/lib/cloud";
 import { projectKey } from "@/lib/projectGroups";
 import { invokeNewer } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
-import type { BoatAccount, BoatBase, GithubRepo, Project, SetupSave, SignedIn, SignInProgress, SignIns } from "@/types/events";
+import type { BoatAccount, BoatBase, BoatSizes, GithubRepo, Project, SetupSave, SignedIn, SignInProgress, SignIns } from "@/types/events";
 
 /// Bring your own Boat (#1861): a new task in a project picked for Boat gets
 /// a sandbox of its own on the reader's Boat account, made by This Mac's
@@ -23,7 +23,31 @@ const changed = channel<void>();
 export async function refreshBoatAccount(): Promise<BoatAccount> {
   account = await invoke<BoatAccount>("boat_account", {}, LOCAL).catch(() => NONE);
   changed.emit();
+  if (account.connected) void refreshBoatSizes();
   return account;
+}
+
+/// The sizes This Mac's Boat plan starts and the one new tasks get, or null
+/// before they are read or from a server before sizes.
+let sizes: BoatSizes | null = null;
+
+/// Reads them again: on connect, on the machine menu opening, after a start
+/// fails, since a refused size moves the saved one.
+export async function refreshBoatSizes(): Promise<void> {
+  sizes = await invoke<BoatSizes>("boat_sizes", {}, LOCAL).catch(() => sizes);
+  changed.emit();
+}
+
+export function useBoatSizes(): BoatSizes | null {
+  return useSyncExternalStore(subscribe, () => sizes);
+}
+
+/// The size the next Boat task gets, kept by This Mac's server so its bots'
+/// tasks get it too.
+export function setBoatSize(size: string) {
+  if (sizes) sizes = { ...sizes, picked: size };
+  changed.emit();
+  void invoke("boat_set_size", { size }, LOCAL).catch(() => refreshBoatSizes());
 }
 
 function subscribe(listener: () => void): () => void {
@@ -71,7 +95,10 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export const boatIo: PlaceIo = {
   start: async (slug) => {
-    const id = await invoke<string>("boat_start_machine", { repo: slug }, LOCAL);
+    const id = await invoke<string>("boat_start_machine", { repo: slug, size: sizes?.picked ?? null }, LOCAL).catch((e) => {
+      void refreshBoatSizes();
+      throw e;
+    });
     // The server saved the row; the app reads it on the next reload and then
     // connects, which `resume_boat` waits on.
     for (let i = 0; ; i++) {
@@ -130,4 +157,6 @@ export const boatApi = {
   build: (server: ServerId, repo: string, current: boolean) => invokeNewer<BoatBase>("boat_base_build", { repo, current }, server),
   cancel: (server: ServerId, repo: string) => invokeNewer<BoatBase>("boat_base_cancel", { repo }, server),
   remove: (server: ServerId, repo: string) => invokeNewer<null>("boat_base_delete", { repo }, server),
+  sizes: (server: ServerId) => invokeNewer<BoatSizes>("boat_sizes", {}, server),
+  setSize: (server: ServerId, size: string) => invokeNewer<null>("boat_set_size", { size }, server),
 };

@@ -547,6 +547,12 @@ shareMachines: boolean,
  */
 cloudBotSize: string | null, 
 /**
+ * The Boat size this server's task machines get where a start names
+ * none, and the composer's pick (`small`, `default`, `large`, `xlarge`);
+ * `None` is `default`. Kept by the server holding the Boat key.
+ */
+boatSize: string | null, 
+/**
  * Whether Claude Code is asked for its guess at the next prompt after
  * each turn (#1894). Here because the server spawns the child, turns no
  * client sent included.
@@ -737,6 +743,16 @@ builtAt: string | null, error: string | null, };
  * Where a boat sandbox is, as far as the reader is concerned.
  */
 export type BoatPhase = "running" | "stopped" | "resuming";
+
+/**
+ * A size as the composer and Settings draw it, named by spec as Cloud's are.
+ */
+export type BoatSize = { id: string, name: string, vcpu: number, memoryGb: number, };
+
+/**
+ * The sizes the reader's Boat plan starts, and the one new tasks get.
+ */
+export type BoatSizes = { sizes: Array<BoatSize>, picked: string, };
 
 /**
  * What boat says about a server. Absent from a machine that is no sandbox, and

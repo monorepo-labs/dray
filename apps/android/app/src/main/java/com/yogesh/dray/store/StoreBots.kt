@@ -12,6 +12,7 @@ import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.BotPreview
 import com.yogesh.dray.wire.BotStalls
 import com.yogesh.dray.wire.DrayError
+import com.yogesh.dray.wire.HeldFlag
 import com.yogesh.dray.wire.Library
 import com.yogesh.dray.wire.Payload
 import com.yogesh.dray.wire.PrMark
@@ -47,6 +48,12 @@ class BotState {
     val previews = mutableStateMapOf<SessionKey, BotPreview>()
     /** Each server's "Waiting on you" cards by bot id, where it judges them (#1259); absent is a server too old to. */
     val stallCards = mutableStateMapOf<String, Map<String, BotStalls>>()
+    /**
+     * Flags each server holds for sessions on machines that are down, by session id. The desktop
+     * draws This Mac's over every row (`overlayHeld`), and a sandbox deleted after its PR merged
+     * never takes the write, so without them a task the desktop settled stays on the phone's list for good.
+     */
+    val held = mutableStateMapOf<String, Map<String, HeldFlag>>()
     /** A chat's agent and model for its next message, a bot's or a task's: the desktop's `unsentPicks`. */
     val unsent = mutableStateMapOf<SessionKey, AgentPick>()
     /** The session an agent switch goes to, minted once and kept until it lands. */
@@ -147,20 +154,52 @@ fun Store.botChat(server: String, bot: Bot): List<SessionKey> =
         .entries.sortedBy { it.value.created ?: it.value.modified }.map { it.key }
 
 /**
+ * `item` with `flag` drawn over it, the desktop's `overlayHeld`. Bringing a task back restarts its
+ * clock, which its server does with `modified` once the flag lands, so the held time stands in until then.
+ */
+fun overlayHeld(item: SessionItem, flag: HeldFlag?): SessionItem {
+    if (flag == null) return item
+    val at = parseDate(flag.at)
+    val modified = if (flag.aside == false && at != null && at > (parseDate(item.modified) ?: 0)) flag.at!! else item.modified
+    return item.copy(aside = flag.aside ?: item.aside, pinned = flag.pinned ?: item.pinned, archived = flag.archived ?: item.archived, modified = modified)
+}
+
+/** `item` with any server's held flag over it: keyed by session id alone, since the server holding one is never the row's. */
+fun Store.overlaid(item: SessionItem): SessionItem =
+    if (botState.held.isEmpty()) item else overlayHeld(item, botState.held.values.firstNotNullOfOrNull { it[item.sessionId] })
+
+/** The row a bot's Tasks list draws for `key`, held flags over it. */
+fun Store.task(key: SessionKey): SessionItem? = items[key]?.let(::overlaid)
+
+internal suspend fun Store.loadHeld(server: String) {
+    // A server from before #1050 answers `unknown command`, and holds nothing.
+    val list = runCatching { decodeList<HeldFlag>(call(server, "held_session_flags")) }.getOrNull() ?: return
+    keepHeld(server, list)
+}
+
+private fun Store.keepHeld(server: String, list: List<HeldFlag>) {
+    val next = list.associateBy { it.sessionId }
+    if (botState.held[server].orEmpty() == next) return
+    if (next.isEmpty()) botState.held.remove(server) else botState.held[server] = next
+}
+
+/**
  * A bot's tasks at any depth under any of its chat's sessions, newest created first at each level;
- * settled ones drop, and a sub-task of one hangs under the session that adopted it. Every live
- * server's, since `--machine` puts a task on another one that still names the bot's session as its parent.
+ * settled ones drop, held settles included, and a sub-task of one hangs under the session that
+ * adopted it. Every live server's, since `--machine` puts a task on another one that still names
+ * the bot's session as its parent.
  */
 fun Store.botTasks(chat: List<SessionKey>): List<SessionKey> {
+    val shown = if (botState.held.isEmpty()) items else items.mapValues { overlaid(it.value) }
     // One copy per id: a machine paired directly and shared too lists a task twice.
     val copies = mutableMapOf<String, Pair<SessionKey, SessionItem>>()
-    for ((key, item) in items) {
+    for ((key, item) in shown) {
         if (item.archived == true || item.routineRun != null || item.parentSessionId == null || item.parentSessionId == item.sessionId) continue
-        val held = copies[item.sessionId]
-        if (held != null && serverState[held.first.server] == ConnState.Connected) continue
+        val kept = copies[item.sessionId]
+        if (kept != null && serverState[kept.first.server] == ConnState.Connected) continue
         copies[item.sessionId] = key to item
     }
-    val live = items.filter { it.value.archived != true }.keys.map { it.id }.toSet()
+    val live = shown.filter { it.value.archived != true }.keys.map { it.id }.toSet()
     val kids = mutableMapOf<String, MutableList<Pair<SessionKey, SessionItem>>>()
     for (copy in copies.values) {
         val parent = copy.second.parentSessionId
@@ -178,6 +217,31 @@ fun Store.botTasks(chat: List<SessionKey>): List<SessionKey> {
     }
     walk(chat.reversed().map { it.id })
     return out
+}
+
+/** A group in a bot's Tasks sheet, in the order drawn: what the reader acts on first. Set aside takes no label, its faded rows already say it. */
+enum class TaskState(val label: String?) {
+    Pinned("Pinned"), Asking("Needs you"), Ready("Ready to merge"), Soon("Almost ready"), Idle("Idle"), Busy("Working"), Aside(null),
+}
+
+data class TaskGroup(val state: TaskState, val rows: List<SessionKey>)
+
+/**
+ * The desktop's `taskRuns` (#1889): pinned, then one group per state that has rows, set aside last.
+ * A short list and lone rows still split, since the label is the heading a lone row used to read as.
+ * `state` is the row's `rowState`, never Pinned or Aside; `tasks` keep their order within a group.
+ */
+fun taskGroups(tasks: List<Pair<SessionKey, SessionItem>>, state: (SessionKey, SessionItem) -> TaskState): List<TaskGroup> {
+    val ranked = tasks.map { (k, item) -> Triple(k, item, state(k, item)) }
+    // Setting aside unpins, so the two never meet.
+    val pinned = ranked.filter { it.second.pinned == true && it.second.aside != true }
+    val aside = ranked.filter { it.second.aside == true }
+    val rest = ranked.filter { it.second.aside != true && it.second.pinned != true }
+    return (listOf(TaskGroup(TaskState.Pinned, pinned.sortedBy { it.third }.map { it.first })) +
+        TaskState.entries.filter { it != TaskState.Pinned && it != TaskState.Aside }
+            .map { s -> TaskGroup(s, rest.filter { it.third == s }.map { it.first }) } +
+        TaskGroup(TaskState.Aside, aside.sortedBy { it.third }.map { it.first }))
+        .filter { it.rows.isNotEmpty() }
 }
 
 /** The first card each hidden one of `tasks` is stopped on, drawn in the chat that started it. */
@@ -319,7 +383,7 @@ fun Store.judgedStalls(server: String, botId: String, tasks: List<SessionKey>, n
 /** The phone's own judgement, for a server too old to send one. */
 fun Store.stalls(tasks: List<SessionKey>, now: Long = System.currentTimeMillis()): List<Stall> =
     tasks.mapNotNull { key ->
-        val item = items[key] ?: return@mapNotNull null
+        val item = task(key) ?: return@mapNotNull null
         if (item.busy || isAsking(key) || inBackground(key) || item.aside == true) return@mapNotNull null
         val touched = parseDate(item.modified) ?: return@mapNotNull null
         if (now - touched < STALL_AFTER_MS) return@mapNotNull null
@@ -345,6 +409,7 @@ internal fun Store.botFrame(server: String, name: String, payload: JsonElement?)
         }
         "routines_changed" -> botState.routinesRevision[server] = (botState.routinesRevision[server] ?: 0) + 1
         "library_changed" -> botState.libraryRevision[server] = (botState.libraryRevision[server] ?: 0) + 1
+        "held_flags_changed" -> keepHeld(server, decodeList(payload["held"]))
         // Only from a server that judges stalls, whose `live_state` already said so.
         "bot_stalls_changed" -> BotStalls.decode(payload)?.let { card ->
             botState.stallCards[server] = botState.stallCards[server].orEmpty() + (card.botId to card)

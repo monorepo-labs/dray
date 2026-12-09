@@ -74,6 +74,11 @@ pub struct AppSettings {
     /// machine id (`4cpu-8gb`); `None` is the site's default.
     #[serde(default)]
     pub cloud_bot_size: Option<String>,
+    /// The Boat size this server's task machines get where a start names
+    /// none, and the composer's pick (`small`, `default`, `large`, `xlarge`);
+    /// `None` is `default`. Kept by the server holding the Boat key.
+    #[serde(default)]
+    pub boat_size: Option<String>,
     /// Whether Claude Code is asked for its guess at the next prompt after
     /// each turn (#1894). Here because the server spawns the child, turns no
     /// client sent included.
@@ -134,6 +139,7 @@ impl Default for AppSettings {
             remote_tailscale: false,
             share_machines: false,
             cloud_bot_size: None,
+            boat_size: None,
             prompt_suggestions: enabled_by_default(),
         }
     }
@@ -303,6 +309,7 @@ mod tests {
             remote_tailscale: true,
             share_machines: true,
             cloud_bot_size: Some("8cpu-16gb".into()),
+            boat_size: Some("large".into()),
             prompt_suggestions: false,
         };
 
