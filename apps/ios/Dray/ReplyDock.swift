@@ -74,6 +74,10 @@ struct ReplyDock: View {
 
     var body: some View {
         VStack(spacing: 14) {
+            if let reply = store.replies[key] {
+                ReplyStrip(reply: reply) { store.replies[key] = nil }
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
             if phase == .ready { bubble.transition(.opacity) }
             if moving, !open {
                 HStack(spacing: 6) {
@@ -134,6 +138,7 @@ struct ReplyDock: View {
         .animation(Theme.motion, value: confirming)
         .animation(Theme.motion, value: hint)
         .animation(Theme.motion, value: connected)
+        .animation(Theme.motion, value: store.replies[key])
         .onChange(of: phase) { confirming = false }
         // The bot sheet's pick is the newer word on model and effort; the dock's own would override it.
         .onChange(of: pick) {
@@ -444,10 +449,13 @@ struct ReplyDock: View {
         Haptic.tap()
         // Only what the reader moved; a new model takes an effort it offers.
         let level = model != nil || effort != nil || pick != nil ? current.flatMap { Picks.usableEffort($0, effortNow) } ?? effortNow : nil
+        let reply = store.replies[key]
         Task {
             let to = await store.send(key, words, harness: pick?.harness, model: model ?? pick?.model, effort: level, stance: stance,
-                                      fast: moving ? fastNow && Picks.offersFast(harness, current) : fast)
+                                      fast: moving ? fastNow && Picks.offersFast(harness, current) : fast, replyTo: reply)
             if let to {
+                // Only the one sent: a new pick made while the send was out stays.
+                if store.replies[key] == reply { store.replies[key] = nil }
                 // Only if untouched meanwhile: words added while the send was out were never sent.
                 if store.drafts[key]?.trimmingCharacters(in: .whitespacesAndNewlines) == words { store.drafts[key] = nil }
                 model = nil
