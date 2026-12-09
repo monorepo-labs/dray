@@ -490,29 +490,15 @@ async fn quiet_now() -> bool {
     IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) == 0 && crate::idle::report().await.idle
 }
 
-/// The newest `cli-v*` release a server on this channel would install, from
-/// GitHub's tags as install.sh reads them. Beta takes stable ones too.
-#[cfg(not(feature = "desktop"))]
-fn newest_release<'a>(tags: impl Iterator<Item = &'a str>, beta: bool) -> Option<semver::Version> {
-    tags.filter_map(|t| semver::Version::parse(t.strip_prefix("cli-v")?).ok())
-        .filter(|v| beta || v.pre.is_empty())
-        .max()
-}
-
+/// The newest CLI release a server on this channel would install, the one
+/// install.sh resolves. Beta takes stable ones too.
 #[cfg(not(feature = "desktop"))]
 async fn read_newest_release(beta: bool) -> Result<Option<semver::Version>, String> {
-    let list: Vec<Value> = crate::http()
-        .get("https://api.github.com/repos/monorepo-labs/dray/releases?per_page=100")
-        .header("User-Agent", "dray")
-        .timeout(std::time::Duration::from_secs(10))
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(newest_release(list.iter().filter_map(|r| r["tag_name"].as_str()), beta))
+    let (found, failed) = crate::releases::read().await;
+    match (found.newest(beta, false), failed) {
+        (None, Some(e)) => Err(e),
+        (newest, _) => Ok(newest.cloned()),
+    }
 }
 
 /// Keeps a Cloud bots machine on the newest release of its channel. Nothing
@@ -3142,14 +3128,5 @@ mod tests {
         let payload = json!({ "sessionId": "s", "seq": 4, "payload": { "text": "a\"b", "z": null } });
         let old = json!({ "event": "agent_event", "payload": payload }).to_string();
         assert_eq!(super::event_frame("agent_event", &payload), old);
-    }
-
-    #[cfg(not(feature = "desktop"))]
-    #[test]
-    fn the_newest_release_is_the_channels_own() {
-        let tags = ["cli-v0.25.0", "cli-v0.26.0", "cli-v0.27.0-beta.2", "v0.42.0", "cli-vnope"];
-        assert_eq!(newest_release(tags.into_iter(), false), Some(semver::Version::new(0, 26, 0)));
-        assert_eq!(newest_release(tags.into_iter(), true), Some("0.27.0-beta.2".parse().unwrap()));
-        assert_eq!(newest_release(["v0.42.0"].into_iter(), true), None, "an app release is no server's");
     }
 }

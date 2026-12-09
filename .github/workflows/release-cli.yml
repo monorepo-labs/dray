@@ -3,8 +3,8 @@
 # Separate from the app's release for a reason, not just tidiness: the two ship
 # on their own schedules and the CLI has to run on linux, where there is no Dray
 # app at all. `cli-v*` tags keep them from colliding — the app's pipeline reads
-# `v*` and writes the updater manifests on the `updates` branch, none of which
-# this touches.
+# `v*` and writes stable.json and beta.json on the `updates` branch; this writes
+# only cli-stable.json and cli-beta.json beside them.
 #
 # Third-party actions are pinned to commit SHAs, not tags. A tag is mutable and
 # a branch more so — `dtolnay/rust-toolchain@stable` moves by design — so a tag
@@ -256,3 +256,43 @@ jobs:
           # here cannot reach the wrong channel.
           prerelease: ${{ steps.channel.outputs.prerelease }}
           generate_release_notes: true
+
+      # After the release, never before: a manifest naming a version is what
+      # offers it, and install.sh then downloads its assets. See the script.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: .github/scripts
+          path: src
+          fetch-depth: 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: updates
+          path: updates
+          fetch-depth: 1
+
+      # The app's `manifest` job pushes to the same branch, often in the same
+      # minutes, so a lost push starts again from the branch as it now is.
+      - name: Write the CLI's channel manifests
+        working-directory: updates
+        run: |
+          set -euo pipefail
+          npm install --global semver
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for try in 1 2 3 4 5; do
+            git fetch --depth 1 origin updates
+            git reset --hard origin/updates
+            "$GITHUB_WORKSPACE/src/.github/scripts/cli-manifest.sh" "$GITHUB_REF_NAME" .
+            git add -A
+            if git diff --cached --quiet; then
+              echo "no manifest moved"
+              exit 0
+            fi
+            git commit -m "release ${GITHUB_REF_NAME}"
+            if git push origin HEAD:updates; then
+              exit 0
+            fi
+            sleep $((try * 5))
+          done
+          echo "could not push the CLI manifests" >&2
+          exit 1
