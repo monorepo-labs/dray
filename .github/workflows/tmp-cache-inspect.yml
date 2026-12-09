@@ -27,8 +27,10 @@ jobs:
           fail-on-cache-miss: true
       - run: |
           set +e
-          cd "$GITHUB_WORKSPACE/apps/desktop/src-tauri/target/aarch64-apple-darwin/release"
-          ls build/dray | head; ls build/dray | wc -l
-          du -sh build/dray/* | sort -h | tail -40
-          ls -la build/dray/$(ls build/dray | head -1) | head
-          ls
+          cd "$GITHUB_WORKSPACE/apps/desktop/src-tauri/target"
+          rm -rf */release/build/dray universal-apple-darwin */release/dray */release/dray-helper ~/.cache/cef/*/*.tar.bz2
+          du -sh . ~/.cache/cef ~/.cargo/registry
+          cd "$GITHUB_WORKSPACE"
+          tar -cf - -C ~ .cargo/registry/index .cargo/registry/cache .cargo/registry/src .cache/cef \
+            | zstd -T0 --long=30 -3 -c | wc -c | awk '{printf "home part: %.0f MB\n", $1/1048576}'
+          tar -cf - apps/desktop/src-tauri/target | zstd -T0 --long=30 -3 -c | wc -c | awk '{printf "target part: %.0f MB\n", $1/1048576}'
