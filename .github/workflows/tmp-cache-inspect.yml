@@ -1,0 +1,41 @@
+name: TEMP cache inspect
+
+# TEMP-TEST: deleted before the PR leaves draft. Restores the Mac's cargo
+# cache on Linux to see what fills it. Saves nothing.
+on:
+  push:
+    branches: [worktree-bold-sage-lantern]
+    paths: [".github/workflows/tmp-cache-inspect.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            ~/.cargo/git/db
+            ~/.cache/cef
+            apps/desktop/src-tauri/target
+          key: darwin-cargo-2026112520dd-8d63f5034a692889845aa8885a6580d0191a40aa604670f51d4593ddeef7946a
+          fail-on-cache-miss: true
+      - run: |
+          cd ~ && du -sh .cargo/registry/* .cargo/git/db .cache/cef/* 2>/dev/null
+          cd "$GITHUB_WORKSPACE/apps/desktop/src-tauri/target"
+          du -sh * */release/* 2>/dev/null | sort -h | tail -25
+          for t in aarch64-apple-darwin x86_64-apple-darwin release; do
+            d=$t/release; [ "$t" = release ] && d=release
+            echo "== $d: dray artifacts"; du -ch $d/deps/*ade_lib* $d/deps/dray-* $d/dray* 2>/dev/null | tail -1
+            ls $d/deps/ 2>/dev/null | grep -c 'ade_lib.*rlib'
+            echo "== $d: stale crate versions (names with >1 rlib)"
+            ls $d/deps/*.rlib 2>/dev/null | sed -E 's#.*/lib(.*)-[0-9a-f]{16}\.rlib#\1#' | sort | uniq -c | awk '$1>1' | wc -l
+            ls -1 $d/deps/*.rlib 2>/dev/null | wc -l
+            du -sh $d/build $d/deps $d/.fingerprint 2>/dev/null
+            du -sh $d/build/* 2>/dev/null | sort -h | tail -6
+          done
