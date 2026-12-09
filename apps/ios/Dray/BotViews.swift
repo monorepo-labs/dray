@@ -927,7 +927,7 @@ extension Store {
     // when it turned ready as the desktop tracks; a PR that goes green late shows sooner.
     func stalls(_ tasks: [SessionKey], now: Date = .now) -> [Stall] {
         tasks.compactMap { key -> Stall? in
-            guard let item = items[key], !item.busy, !isAsking(key), !inBackground(key), item.aside != true,
+            guard let item = task(key), !item.busy, !isAsking(key), !inBackground(key), item.aside != true,
                   let touched = parseDate(item.modified), now.timeIntervalSince(touched) >= stallAfter else { return nil }
             let pr = prMark(key, item)
             // A draft's red check is stale by design, so it waits on the reader like any draft.
@@ -1240,8 +1240,44 @@ struct BotReplySheet: View {
 
 // MARK: Tasks
 
-/// A bot's tasks, which the list leaves out, grouped as the desktop Tasks tab
-/// does: pinned, then waiting on the reader, a PR ready to merge, one about to
+/// A group in a bot's Tasks sheet, in the order drawn: what the reader acts on first.
+private enum TaskState: Int, CaseIterable {
+    case pinned = -1, asking, ready, soon, idle, busy, aside
+
+    /// The desktop's `GROUP_LABEL`. Set aside takes none, its faded rows already say it.
+    var label: String? {
+        switch self {
+        case .pinned: "Pinned"
+        case .asking: "Needs you"
+        case .ready: "Ready to merge"
+        case .soon: "Almost ready"
+        case .idle: "Idle"
+        case .busy: "Working"
+        case .aside: nil
+        }
+    }
+}
+
+/// A group's heading, the desktop's `GroupLabel` in the Pinned heading's style: its count beside it only at two or more.
+private struct TaskGroupLabel: View {
+    let label: String
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label)
+            if count > 1 { Text("\(count)").monospacedDigit().foregroundStyle(Theme.tertiary) }
+        }
+        .font(Theme.Font.footnote).foregroundStyle(Theme.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.Space.m).padding(.bottom, Theme.Space.xs)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A bot's tasks, which the list leaves out, grouped and labelled as the desktop Tasks tab
+/// does (#1889): pinned, then waiting on the reader, a PR ready to merge, one about to
 /// be, idle, working, set-aside ones last and faded. A tap opens one over the bot's chat.
 struct BotTasksSheet: View {
     @Environment(Store.self) private var store
@@ -1265,17 +1301,11 @@ struct BotTasksSheet: View {
                             .multilineTextAlignment(.center).frame(maxWidth: 280)
                             .padding(.vertical, Theme.Space.xxl)
                     }
-                    let (pinned, groups) = taskRuns
-                    if !pinned.isEmpty {
-                        Text("Pinned").font(Theme.Font.footnote).foregroundStyle(Theme.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, Theme.Space.m).padding(.bottom, Theme.Space.xs)
-                        ForEach(pinned, id: \.self, content: draw)
-                    }
-                    // The desktop Tasks tab's break between runs.
-                    ForEach(Array(groups.enumerated()), id: \.offset) { i, run in
-                        if i > 0 || !pinned.isEmpty { Color.clear.frame(height: 16) }
-                        ForEach(run, id: \.self, content: draw)
+                    // The desktop Tasks tab's break between groups, each under its label.
+                    ForEach(Array(taskGroups.enumerated()), id: \.offset) { i, group in
+                        if i > 0 { Color.clear.frame(height: 16) }
+                        if let label = group.state.label { TaskGroupLabel(label: label, count: group.rows.count) }
+                        ForEach(group.rows, id: \.self, content: draw)
                     }
                     // The desktop More tab's order: runs, Library, attachments, routines.
                     if !runs.isEmpty { RunsSections(keys: runs) }
@@ -1291,7 +1321,7 @@ struct BotTasksSheet: View {
             .toolbar {
                 // Set-aside tasks are listed but not counted, as the desktop's Tasks tab counts.
                 ToolbarItem(placement: .principal) {
-                    CountTitle(title: "Tasks", count: tasks.filter { store.items[$0]?.aside != true }.count)
+                    CountTitle(title: "Tasks", count: tasks.filter { store.task($0)?.aside != true }.count)
                 }
                 ToolbarItem(placement: .primaryAction) { Button("Done") { dismiss() } }
             }
@@ -1309,46 +1339,35 @@ struct BotTasksSheet: View {
     }
 
     @ViewBuilder private func draw(_ key: SessionKey) -> some View {
-        if let item = store.items[key] { row(key, item) }
+        if let item = store.task(key) { row(key, item) }
     }
 
     /// The state a task files under, the desktop's `rowState`: asking, ready to merge,
     /// about to be, idle, working. The PR wins over working, since merging is what the reader came for.
-    private func rank(_ key: SessionKey, _ item: SessionItem) -> Int {
-        if store.isAsking(key) { return 0 }
+    private func state(_ key: SessionKey, _ item: SessionItem) -> TaskState {
+        if store.isAsking(key) { return .asking }
         if let pr = store.prMark(key, item), pr.state == "OPEN", !pr.isDraft {
-            if verdictOf(pr) == .ready { return 1 }
-            if ["checksRunning", "needsReview", "unknown"].contains(prStatus(pr)) { return 2 }
+            if verdictOf(pr) == .ready { return .ready }
+            if ["checksRunning", "needsReview", "unknown"].contains(prStatus(pr)) { return .soon }
         }
-        if item.busy || store.inBackground(key) { return 4 }
-        return 3
+        if item.busy || store.inBackground(key) { return .busy }
+        return .idle
     }
 
-    /// The desktop's `taskRuns`: pinned under their own heading, then a run per state with
-    /// neighbouring single rows sharing one, then set aside. Fewer than three draw as one run.
-    private var taskRuns: (pinned: [SessionKey], runs: [[SessionKey]]) {
-        let ranked = tasks.enumerated().compactMap { i, key in store.items[key].map { (key, $0, rank(key, $0), i) } }
-            .sorted { ($0.2, $0.3) < ($1.2, $1.3) }
+    /// The desktop's `taskRuns`: pinned under their own heading, then one group per state
+    /// that has rows, set aside last. A short list and lone rows still split, as the
+    /// desktop's tab does since #1889: the label is the heading a lone row used to read as.
+    private var taskGroups: [(state: TaskState, rows: [SessionKey])] {
+        let ranked = tasks.enumerated().compactMap { i, key in store.task(key).map { (key: key, item: $0, state: state(key, $0), at: i) } }
+            .sorted { ($0.state.rawValue, $0.at) < ($1.state.rawValue, $1.at) }
         // Setting aside unpins, so the two never meet.
-        let pinned = ranked.filter { $0.1.pinned == true && $0.1.aside != true }.map(\.0)
-        let aside = ranked.filter { $0.1.aside == true }.map(\.0)
-        let rest = ranked.filter { $0.1.aside != true && $0.1.pinned != true }
-        var runs: [[SessionKey]] = []
-        if rest.count < 3 {
-            if !rest.isEmpty { runs.append(rest.map(\.0)) }
-        } else {
-            // A run of one between two breaks reads as a heading, so single neighbours share one.
-            var into: Int?
-            for state in 0...4 {
-                let rows = rest.filter { $0.2 == state }.map(\.0)
-                if rows.isEmpty { continue }
-                if rows.count > 1 { runs.append(rows); into = nil }
-                else if let i = into { runs[i] += rows }
-                else { runs.append(rows); into = runs.count - 1 }
-            }
-        }
-        if !aside.isEmpty { runs.append(aside) }
-        return (pinned, runs)
+        let pinned = ranked.filter { $0.item.pinned == true && $0.item.aside != true }.map(\.key)
+        let aside = ranked.filter { $0.item.aside == true }.map(\.key)
+        let rest = ranked.filter { $0.item.aside != true && $0.item.pinned != true }
+        let groups: [(state: TaskState, rows: [SessionKey])] = [(.pinned, pinned)]
+            + TaskState.allCases.filter { $0.rawValue >= 0 && $0 != .aside }.map { s in (s, rest.filter { $0.state == s }.map(\.key)) }
+            + [(.aside, aside)]
+        return groups.filter { !$0.rows.isEmpty }
     }
 
     private func row(_ key: SessionKey, _ item: SessionItem) -> some View {
