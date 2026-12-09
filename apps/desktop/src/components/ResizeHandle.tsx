@@ -268,6 +268,7 @@ export function useResizable({
     const start = from.current;
     if (!start) return;
     from.current = null;
+    document.body.classList.remove("col-resize");
     // A press with no move is not a drag, and must not pull a saved width in.
     if (start.raw === undefined) return;
     setDrag(null);
@@ -275,6 +276,15 @@ export function useResizable({
     setStored(next);
     writeLocalStorage(storageKey, next);
   };
+
+  // A pane unmounted mid-drag — the sidebar toggled by its chord — never sees
+  // the release, and would leave every cursor in the window pinned.
+  useEffect(
+    () => () => {
+      if (from.current) document.body.classList.remove("col-resize");
+    },
+    [],
+  );
 
   // Arrows widen and narrow, Home resets: the pointer's three verbs, since a
   // separator nothing can focus leaves every pane here unresizable without a
@@ -307,6 +317,7 @@ export function useResizable({
         // same cure a session-row drag takes.
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
+        document.body.classList.add("col-resize");
         from.current = { x: e.clientX, width };
       }}
       onPointerMove={(e) => {
@@ -332,9 +343,10 @@ export function useResizable({
       className={cn(
         // No hover fill: the pane already draws a border here, and lighting a
         // second one beside it reads as the edge thickening. The cursor is the
-        // affordance, and the focus ring is its keyboard twin.
-        "absolute inset-y-0 z-10 w-1 cursor-col-resize focus-visible:bg-ring focus-visible:outline-none",
-        edge === "right" ? "-right-0.5" : "-left-0.5",
+        // affordance, and the focus ring is its keyboard twin. 10px straddling
+        // the edge, since a 4px strip was too thin to find.
+        "absolute inset-y-0 z-10 w-2.5 cursor-col-resize focus-visible:bg-ring focus-visible:outline-none",
+        edge === "right" ? "-right-[5px]" : "-left-[5px]",
       )}
     />
   );
