@@ -2526,7 +2526,13 @@ worktreeName: string | null,
  * keeps `branch` above authoritative: the shared checkout's HEAD describes
  * whatever else is going on in it, not this session's work.
  */
-worktreeRemoved: boolean, title: string, 
+worktreeRemoved: boolean, 
+/**
+ * A task on a machine made for it, given its branch in the checkout itself
+ * rather than a worktree (#1927). Once settled, the next task may move that
+ * checkout, so from then on `branch` is believed over its HEAD.
+ */
+inPlace: boolean, title: string, 
 /**
  * The reader renamed this session, so no generated title may replace it —
  * neither `title.rs`'s nor one a harness sends of its own (grok's
@@ -2722,7 +2728,13 @@ worktreeName: string | null,
  * keeps `branch` above authoritative: the shared checkout's HEAD describes
  * whatever else is going on in it, not this session's work.
  */
-worktreeRemoved: boolean, title: string, 
+worktreeRemoved: boolean, 
+/**
+ * A task on a machine made for it, given its branch in the checkout itself
+ * rather than a worktree (#1927). Once settled, the next task may move that
+ * checkout, so from then on `branch` is believed over its HEAD.
+ */
+inPlace: boolean, title: string, 
 /**
  * The reader renamed this session, so no generated title may replace it —
  * neither `title.rs`'s nor one a harness sends of its own (grok's

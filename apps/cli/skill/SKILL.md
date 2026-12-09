@@ -193,6 +193,12 @@ By default the worktree branches from `origin/<default>`, **not** from the branc
 you are on. So a session created plainly cannot see unpushed work — yours or
 another session's.
 
+**A Boat task machine is the exception.** There the first task takes the
+machine's own checkout on a branch of its own, named and based the same way, so
+it keeps the base's install and build. A task started while another session
+works in that checkout, or while it holds uncommitted changes, gets a worktree
+as usual.
+
 ### Work outside a worktree
 
 ```bash

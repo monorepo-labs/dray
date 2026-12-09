@@ -720,6 +720,11 @@ fn new(args: New) -> Result<(), String> {
                 on_machine(&session),
                 match &session.worktree_name {
                     Some(name) => format!(" in worktree {name}"),
+                    // A machine made for one task branches in its checkout (#1927).
+                    None if !args.no_worktree => match &session.branch {
+                        Some(branch) => format!(" in {} on branch {branch}", session.cwd),
+                        None => format!(" in {}", session.cwd),
+                    },
                     None => format!(" in {}, no worktree", session.cwd),
                 },
                 // `--base <session-id>` names a session, so the branch it

@@ -1031,6 +1031,7 @@ function App() {
   const { status: workStatus, refresh: refreshWorkStatus } = useWorkStatus(
     inBotFolder ? "" : selectedSession?.cwd ?? "",
     busy,
+    selectedSession?.sessionId,
   );
   const handoffConfig = useHandoffConfig();
 

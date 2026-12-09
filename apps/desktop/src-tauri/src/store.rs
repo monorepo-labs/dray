@@ -54,6 +54,11 @@ pub struct SessionIndexItem {
     /// whatever else is going on in it, not this session's work.
     #[serde(default)]
     pub worktree_removed: bool,
+    /// A task on a machine made for it, given its branch in the checkout itself
+    /// rather than a worktree (#1927). Once settled, the next task may move that
+    /// checkout, so from then on `branch` is believed over its HEAD.
+    #[serde(default)]
+    pub in_place: bool,
     pub title: String,
     /// The reader renamed this session, so no generated title may replace it —
     /// neither `title.rs`'s nor one a harness sends of its own (grok's
@@ -753,6 +758,7 @@ impl SessionIndexItem {
             },
             worktree_name: worktree_name.map(str::to_string),
             worktree_removed: false,
+            in_place: false,
             title: title_from_prompt(first_prompt),
             title_locked: false,
             model,
@@ -832,6 +838,7 @@ impl SessionIndexItem {
             // same reason the parent carries the flag. A fork into a new tree
             // has one of its own and reads HEAD straight.
             worktree_removed: worktree_name.is_none() && self.worktree_removed,
+            in_place: worktree_name.is_none() && self.in_place,
             title: fork_title(&self.title),
             // Inherited: a name the reader gave the conversation still names it.
             title_locked: self.title_locked,
@@ -3718,6 +3725,7 @@ mod tests {
             "branch": "worktree-calm-owl",
             "worktreeName": "calm-owl",
             "worktreeRemoved": true,
+            "inPlace": true,
             "title": "Add the issue panel (fork)",
             "titleLocked": true,
             "model": "gpt56_sol",
