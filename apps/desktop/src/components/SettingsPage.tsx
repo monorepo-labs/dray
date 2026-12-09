@@ -80,6 +80,7 @@ import {
 } from "@/lib/openWith";
 import AccountCard from "@/components/settings/AccountCard";
 import AccountsSettings from "@/components/settings/AccountsSettings";
+import BrowserSettings from "@/components/settings/BrowserSettings";
 import CloudBotsSettings from "@/components/settings/CloudBotsSettings";
 import AppShell from "@/components/layout/AppShell";
 import WindowControls from "@/components/layout/WindowControls";
@@ -278,6 +279,7 @@ export default function SettingsPage({
         // Cloud is for bots alone while Cloud for tasks is on hold (#1862).
         cloud: <CloudBotsSettings onOpenChat={onOpenChat} />,
         secrets: <SecretsSettings />,
+        browser: <BrowserSettings />,
         transcription: (
           <TranscriptionSettings t={transcription} />
         ),
@@ -1529,6 +1531,7 @@ const TAB_LOOKS: Record<SettingsTab, { label: string; Icon: typeof PaletteIcon }
   secrets: { label: "Vault", Icon: VaultIcon },
   transcription: { label: "Transcription", Icon: MicrophoneIcon },
   integrations: { label: "Integrations", Icon: IntegrationsIcon },
+  browser: { label: "Browser", Icon: GlobeIcon },
   shortcuts: { label: "Shortcuts", Icon: BoltIcon },
   island: { label: "Island", Icon: ToggleIcon },
   composer: { label: "Composer", Icon: ChatIcon },
