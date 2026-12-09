@@ -225,7 +225,7 @@ import { usePrSearch } from "@/hooks/usePrSearch";
 import { inboxRows, pullsReads, sessionsForPr, type InboxRow, type PrCheckout, type PrMachines, type PrPicks } from "@/lib/prInbox";
 import type { PullsScope } from "@/components/PullsView";
 import type { PeopleFilter } from "@/lib/prInbox";
-import { holdSettle } from "@/lib/heldFlags";
+import { botServerOf, holdSettle } from "@/lib/heldFlags";
 import { confirmMerge, mergeBlock, readLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptRepo } from "@/lib/serverCache";
 import { botAt, botBrowser, botChat, botEntries, botOf, botSession, greetingOf, inBotTree, listenForBots, readPreviews, refreshBots, serverOfBot, useBots } from "@/lib/bots";
@@ -3967,7 +3967,9 @@ function App() {
     // Its machine is down, so the settle waits for it there and lands on reconnect.
     const server = serverOfPath(item.cwd);
     if (shownOffline(server)) {
-      await holdSettle(server, item.sessionId, removeTree).catch((e) => console.error("[held settle]", e));
+      await holdSettle(server, item.sessionId, removeTree, botServerOf(sessionIndexItems, item.sessionId)).catch((e) =>
+        console.error("[held settle]", e),
+      );
       return;
     }
     if (!(await setSessionFlags(item.sessionId, { archived: true }))) return;
