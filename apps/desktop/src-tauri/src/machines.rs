@@ -291,7 +291,7 @@ pub type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTls
 /// The server's first frame once admitted: its core version, the CLI release
 /// it shipped in, and whether an update already landed on disk that it is not
 /// running yet. A server from before sends none of them.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Welcome {
     #[serde(default)]
     pub version: Option<String>,
