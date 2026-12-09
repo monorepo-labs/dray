@@ -216,6 +216,8 @@ import { readIssueTracker, setIssueRepo, setIssueTracker } from "@/lib/issueTrac
 import { authFailedTurn } from "@/lib/auth";
 import { basename } from "@/lib/format";
 import { focusComposer } from "@/lib/composerFocus";
+import { askQuestions, cardQuestions, dismissQuestion, listenForQuestions, useQuestions } from "@/lib/questions";
+import { clearReply, readReply, setReply } from "@/lib/replyTarget";
 import { changeRange, lastToolResult, writingTurns } from "@/lib/changes";
 import { useOlderWrites } from "@/hooks/useOlderWrites";
 import { usePlan } from "@/lib/plan";
@@ -494,13 +496,17 @@ function App() {
     const id = openDraftRef.current;
     if (!id || selectedSessionId) {
       const trayKey = attachmentKey(selectedSessionId, composerCwd);
-      const sending = handleSendMsg(message, attachments);
+      // Taken with the text, and put back with it if the send fails.
+      const reply = readReply(selectedSessionId);
+      clearReply(selectedSessionId);
+      const sending = handleSendMsg(message, attachments, null, reply);
       const nav = navGen.current;
       // The composer cleared both on handing them over, and a failed upload
       // is no reason to type the message or pick the files again.
       if (!(await sending) && nav === navGen.current) {
         if (!readDraft(selectedSessionId)) writeDraft(selectedSessionId, message);
         restoreAttachments(trayKey, attachments);
+        if (reply && selectedSessionId && !readReply(selectedSessionId)) setReply(selectedSessionId, reply);
       }
       return;
     }
@@ -1634,6 +1640,15 @@ function App() {
     prReadAt: taskPrReadAt,
   });
   const stalls = (selectedBot && stalled.byBot.get(selectedBot.id)?.card) || NO_STALLS;
+  // This chat's open questions (#1937), on its card with any stalled tasks.
+  useEffect(() => listenForQuestions(), []);
+  const heldQuestions = useQuestions(selectedSessionId);
+  const askingHere = !!selectedSessionId && askingSessions.has(selectedSessionId);
+  const questions = useMemo(() => cardQuestions(heldQuestions, askingHere), [heldQuestions, askingHere]);
+  const selectedServer = selectedSession ? serverOfPath(selectedSession.cwd) : null;
+  useEffect(() => {
+    if (selectedServer) void askQuestions(selectedServer);
+  }, [selectedServer]);
   const routines = useRoutines(selectedBot);
   const library = useLibrary(selectedBot, busy);
 
@@ -5149,6 +5164,13 @@ function App() {
             botFooter={
               <StalledTasks
                 stalls={stalls}
+                questions={questions}
+                onReply={(reply) => {
+                  if (!selectedSessionId) return;
+                  setReply(selectedSessionId, reply);
+                  focusComposer();
+                }}
+                onDismissQuestion={(q) => void dismissQuestion(q).catch((e) => console.error("[dismiss question]", e))}
                 now={stalled.now}
                 onOpen={(id, alone) => void openTask(id, alone)}
                 onMerge={(row, pr, method, stall) =>

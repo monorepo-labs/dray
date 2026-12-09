@@ -269,6 +269,7 @@ const ChatRow = memo(function ChatRow({ item, time, tight, isNew, bots, taskOf, 
           images={item.event.payload.images}
           issues={item.event.payload.issues}
           cwd={item.event.payload.cwd}
+          replyTo={item.event.payload.replyTo}
           reaction={item.reaction}
           onOpenSession={onOpenSession}
           onOpenBot={onOpenBot}
@@ -412,6 +413,7 @@ export function BotBubble({
 }) {
   return (
     <div
+      data-ring
       className={cn(
         "bot-bubble max-w-[85%] self-start rounded-xl bg-muted/50 px-3 py-2",
         tight && "-mt-2.5",

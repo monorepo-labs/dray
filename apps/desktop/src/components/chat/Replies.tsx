@@ -1,0 +1,112 @@
+import { Reply, X } from "lucide-react";
+import { createContext, useContext, type ReactNode } from "react";
+
+import BotAvatar from "@/components/BotAvatar";
+import QuestionGlyph from "@/components/chat/QuestionGlyph";
+import { seededAvatar } from "@/lib/botAvatar";
+import { cn } from "@/lib/utils";
+import type { ReplyRef } from "@/types/events";
+
+/// How long a jumped-to message keeps its border before it fades.
+const LIT_MS = 1000;
+
+/// What a chat does with a reply: put it in its composer. `null` where nothing
+/// can be sent, a settled chat.
+export const ReplyContext = createContext<((reply: ReplyRef) => void) | null>(null);
+
+/// Scrolls the chat to a message and borders it for a moment, for a sent
+/// reply's quote. Provided by the chat, which knows its own scroller.
+export const JumpContext = createContext<((eventId: string) => void) | null>(null);
+
+/// The hover button beside a message's React: puts the message in the
+/// composer's reply strip.
+export function ReplyButton({ onClick, className }: { onClick: () => void; className?: string }) {
+  return (
+    <button
+      type="button"
+      aria-label="Reply"
+      onClick={onClick}
+      className={cn(
+        "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 transition-[opacity,color] outline-none group-hover/react:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50",
+        className,
+      )}
+    >
+      <Reply className="size-4" />
+    </button>
+  );
+}
+
+/// A task chat's message, which has no bubble: Reply rides out to its right
+/// on hover, so the text never moves for it.
+export function Replyable({ eventId, text, children }: { eventId: string; text: string; children: ReactNode }) {
+  const reply = useContext(ReplyContext);
+  return (
+    <div className="group/react relative" data-event-id={eventId}>
+      <div data-ring className="-mx-2 -my-1 rounded-lg px-2 py-1">
+        {children}
+      </div>
+      {reply && <ReplyButton className="absolute top-0 -right-9" onClick={() => reply({ eventId, text })} />}
+    </div>
+  );
+}
+
+/// Scrolls `root`'s copy of the message `eventId` into view and borders it for
+/// a moment. False where it is not drawn: above the loaded window, or inside a
+/// task's folded work.
+export function jumpToMessage(eventId: string, root: ParentNode | null | undefined): boolean {
+  const node = root?.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(eventId)}"]`);
+  if (!node) return false;
+  node.scrollIntoView({ block: "center", behavior: "smooth" });
+  const ring = node.matches("[data-ring]") ? node : (node.querySelector<HTMLElement>("[data-ring]") ?? node);
+  ring.dataset.lit = "";
+  window.setTimeout(() => delete ring.dataset.lit, LIT_MS);
+  return true;
+}
+
+/// Who or what a reply points at, drawn small ahead of its text: the triangle
+/// for a question, the task's face for a task, nothing for a message.
+function Mark({ reply, className }: { reply: ReplyRef; className?: string }) {
+  if (reply.questionId) return <QuestionGlyph className={cn("shrink-0 scale-[1.18]", className)} />;
+  if (reply.taskId) {
+    return (
+      <BotAvatar seed={reply.taskId} avatar={seededAvatar(reply.taskId)} still className={cn("block shrink-0 scale-[1.18]", className)} />
+    );
+  }
+  return null;
+}
+
+/// The composer's strip while it replies: what to, and × to stop replying.
+export function ReplyStrip({ reply, onCancel }: { reply: ReplyRef; onCancel: () => void }) {
+  return (
+    <div className="flex h-8 items-center gap-2 rounded-xl bg-muted/50 pr-1 pl-2 text-ui">
+      <Reply className="size-3.5 shrink-0 text-muted-foreground" />
+      <Mark reply={reply} className="size-5" />
+      <span className={cn("min-w-0 truncate text-foreground/70", reply.need && "shrink-0 text-foreground/85")}>{reply.text}</span>
+      {reply.need && <span className="min-w-0 flex-1 truncate text-muted-foreground">{reply.need}</span>}
+      <button
+        type="button"
+        aria-label="Stop replying"
+        onClick={onCancel}
+        className="ml-auto flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+      >
+        <X className="size-3" />
+      </button>
+    </div>
+  );
+}
+
+/// The quote at the top of a sent reply's bubble. A click jumps to the
+/// original where it is drawn.
+export function ReplyQuote({ reply, onJump }: { reply: ReplyRef; onJump?: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onJump}
+      disabled={!onJump}
+      className="mb-1.5 -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[color-mix(in_oklab,currentColor_10%,transparent)] px-2 py-1 text-left text-ui opacity-85 transition-colors enabled:hover:bg-[color-mix(in_oklab,currentColor_16%,transparent)] enabled:hover:opacity-100 disabled:cursor-default"
+    >
+      <Mark reply={reply} className="size-4" />
+      <span className="min-w-0 flex-1 truncate">{reply.text}</span>
+    </button>
+  );
+}

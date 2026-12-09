@@ -628,6 +628,7 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
 
     crate::remote_asks::forget_unanswered().await;
     crate::secrets::start().await;
+    crate::questions::init().await;
     tokio::spawn(crate::remote_reports::run(sink.clone()));
     tokio::spawn(crate::remote_asks::run(sink.clone()));
     tokio::spawn(crate::stalls::run(sink.clone()));
@@ -1100,7 +1101,9 @@ impl Live {
         // transcript: these are already there, and only mark who is waiting.
         let secrets = crate::secrets::open_cards();
         let suggestions: Vec<&Value> = self.suggestions.values().collect();
-        json!({ "asks": self.asks, "tasks": tasks, "queued": queued, "serving": serving, "boat": self.boat, "stalls": stalls, "secrets": secrets, "suggestions": suggestions })
+        // Kept on disk, so read here rather than noted off events.
+        let questions = crate::questions::all();
+        json!({ "asks": self.asks, "tasks": tasks, "queued": queued, "serving": serving, "boat": self.boat, "stalls": stalls, "secrets": secrets, "suggestions": suggestions, "questions": questions })
     }
 
     fn flags(&self) -> LiveFlags {
@@ -2199,11 +2202,16 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
             branch: Option<String>, use_worktree: bool, worktree_name: Option<String>,
             base_ref: Option<String>, is_new_session: bool, issue_ids: Option<Vec<String>>,
             device: Option<crate::session::Device>, sent_at: Option<String>,
+            reply_to: Option<crate::events::ReplyRef>,
         ) => crate::send_msg(
             &session_id, &prompt, attachment_paths, harness, model, effort,
             permission_mode, fast, &cwd, branch.as_deref(), use_worktree,
-            worktree_name.as_deref(), base_ref.as_deref(), is_new_session, issue_ids, device, sent_at, sink,
+            worktree_name.as_deref(), base_ref.as_deref(), is_new_session, issue_ids, device, sent_at, reply_to, sink,
         ).await;
+        // Open questions (#1937): every session's on this server, and the
+        // reader putting one away for good.
+        open_questions() => ok(crate::questions::all());
+        dismiss_question(session_id: String, id: String) => crate::questions::dismiss_question(session_id, id, sink).await;
         prewarm_session(
             harness: Harness, model: ModelId, effort: Option<Effort>,
             permission_mode: ApprovalPolicy, fast: bool, cwd: String,

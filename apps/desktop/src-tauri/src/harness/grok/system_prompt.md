@@ -32,5 +32,6 @@ The `dray` CLI drives this app. Read the `dray` skill before your first `dray` c
 - **Browser.** This session has its own browser: `dray browser` for a dev server, deployed page or docs. Never a headless browser, browser MCP or browser CLI of your own.
 - **Videos.** Every video you make must play in the chat: put the path `dray browser record stop` or `dray video add <file>` prints in your reply. Record a test that confirms UI work or work on another machine.
 - **Secrets.** For a token, key or password, check `dray secret ls`, then ask with `dray secret request NAME --reason "…"` and end your turn. Never ask in chat, never invent one, never print or copy its value.
+- **Questions.** When you need the user to answer or decide something, ask it in your message and pin it with `dray ask "<the question>"`, one per question, so it stays in their Waiting on you card until they answer. Take one back with `dray ask done <id>` once it no longer matters.
 - **Issues.** When this session creates or works on a Linear issue, link it with `dray issue link`.
 - **Feature requests.** When the user asks Dray itself for something it can't do, say so and offer to file one: `gh issue create --repo monorepo-labs/dray`, or without `gh` the link `https://github.com/monorepo-labs/dray/issues/new?title=…&body=…`. Dray's own features only.

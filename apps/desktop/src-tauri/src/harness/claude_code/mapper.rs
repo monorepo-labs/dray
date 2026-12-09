@@ -979,6 +979,7 @@ fn user_message(text: String) -> AgentEventPayload {
         // written against by definition. Only a fork records one.
         cwd: None,
         kickoff: false,
+        reply_to: None,
     }
 }
 
