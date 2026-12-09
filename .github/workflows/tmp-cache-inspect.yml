@@ -27,16 +27,8 @@ jobs:
           fail-on-cache-miss: true
       - run: |
           set +e
-          cd ~ && du -sh .cargo/registry/* .cargo/git/db .cache/cef/* 2>/dev/null
-          cd "$GITHUB_WORKSPACE/apps/desktop/src-tauri/target"
-          du -sh * */release/* 2>/dev/null | sort -h | tail -25; ls .cache/cef/*/ ~/.cache/cef/*/ 2>/dev/null; du -sh ~/.cache/cef/*/* 2>/dev/null
-          for t in aarch64-apple-darwin x86_64-apple-darwin release; do
-            d=$t/release; [ "$t" = release ] && d=release
-            echo "== $d: dray artifacts"; du -ch $d/deps/*ade_lib* $d/deps/dray-* $d/dray* 2>/dev/null | tail -1
-            ls $d/deps/ 2>/dev/null | grep -c 'ade_lib.*rlib'
-            echo "== $d: stale crate versions (names with >1 rlib)"
-            ls $d/deps/*.rlib 2>/dev/null | sed -E 's#.*/lib(.*)-[0-9a-f]{16}\.rlib#\1#' | sort | uniq -c | awk '$1>1' | wc -l
-            ls -1 $d/deps/*.rlib 2>/dev/null | wc -l
-            du -sh $d/build $d/deps $d/.fingerprint 2>/dev/null
-            du -sh $d/build/* 2>/dev/null | sort -h | tail -6
-          done
+          cd "$GITHUB_WORKSPACE/apps/desktop/src-tauri/target/aarch64-apple-darwin/release"
+          ls build/dray | head; ls build/dray | wc -l
+          du -sh build/dray/* | sort -h | tail -40
+          ls -la build/dray/$(ls build/dray | head -1) | head
+          ls
