@@ -1,6 +1,8 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useSyncExternalStore } from "react";
 
+import { wakeIfAsleep } from "@/lib/boat";
+import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { channel } from "@/lib/channel";
 import { invokeNewer } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
@@ -119,17 +121,29 @@ export const agentLogin = {
   cancel: (server: ServerId) => invokeNewer<null>("agent_login_cancel", {}, server).catch(() => null),
 };
 
+export type SignIns = Record<SignInAgent, string | null>;
+
+const KEPT = "dray.cloudSignIns";
+
+/// `server`'s sign-ins as last read in full, kept across launches: a machine
+/// asleep answers nothing, and is no less signed in for it.
+export const keptSignIns = (server: ServerId): SignIns | null =>
+  readLocalStorage<Record<string, SignIns>>(KEPT, {})[server] ?? null;
+
 /// Who each agent on `server` is signed in as, by agent; null where signed out.
-export async function signedIn(server: ServerId): Promise<Record<SignInAgent, string | null>> {
+/// A read that fails answers what was last read in full, where there is one.
+export async function signedIn(server: ServerId): Promise<SignIns> {
+  let failed = false;
+  const fail = <T>(fallback: T) => () => ((failed = true), fallback);
   const [accounts, integrations] = await Promise.all([
-    invoke<AgentAccounts[]>("agent_accounts", { cwd: "" }, server).catch(() => [] as AgentAccounts[]),
-    invoke<IntegrationsView>("get_integrations", {}, server).catch(() => null),
+    invoke<AgentAccounts[]>("agent_accounts", { cwd: "" }, server).catch(fail([] as AgentAccounts[])),
+    invoke<IntegrationsView>("get_integrations", {}, server).catch(fail(null)),
   ]);
   const who = (harness: string) => {
     const account = accounts.find((a) => a.harness === harness)?.accounts.find((a) => a.state === "logged_in");
     return account ? (account.detail ?? account.label) : null;
   };
-  return {
+  const read: SignIns = {
     claude: who("claude_code"),
     codex: who("codex"),
     gh: integrations?.github?.userName ?? null,
@@ -139,12 +153,17 @@ export async function signedIn(server: ServerId): Promise<Record<SignInAgent, st
     opencode: who("opencode"),
     antigravity: who("antigravity"),
   };
+  if (failed) return keptSignIns(server) ?? read;
+  writeLocalStorage(KEPT, { ...readLocalStorage<Record<string, SignIns>>(KEPT, {}), [server]: read });
+  return read;
 }
 
 /// Moves `bot` from its server to `to`: packed there, carried by this app,
 /// made anew on `to`. The old one is deleted where it has no unsettled task,
 /// and otherwise stays for them with its routines paused.
 export async function moveBot(bot: Bot, from: ServerId, to: ServerId): Promise<{ bot: Bot; left: BotLeft }> {
+  // Both ends do work, so a sleeping cloud machine on either is woken first.
+  await Promise.all([wakeIfAsleep(from), wakeIfAsleep(to)]);
   const packed = await invokeNewer<BotExport>("export_bot", { id: bot.id }, from);
   let landed: string;
   try {
