@@ -143,11 +143,10 @@ pub enum ServerKind {
 /// [`ServerInfo::kind`]: what the reader made it outranks what it says, since
 /// a boat sandbox and a Cloud machine are both Linux underneath.
 fn kind_of(saved: &Saved, met: Option<&Welcome>) -> ServerKind {
-    if saved.cloud.is_some() {
-        return ServerKind::Cloud;
-    }
-    if saved.boat.is_some() || saved.byo.is_some() {
-        return ServerKind::Boat;
+    match saved.sandbox() {
+        Some("cloud") => return ServerKind::Cloud,
+        Some(_) => return ServerKind::Boat,
+        None => {}
     }
     let os = met.and_then(|w| w.os.as_deref()).or(saved.os.as_deref());
     match os {
@@ -2635,7 +2634,7 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
     if counts {
         crate::analytics::track_active_day();
     }
-    let counted = (server != LOCAL && (cmd == "send_msg" || cmd == "start_bot"))
+    let counted = (server != LOCAL && matches!(cmd.as_str(), "send_msg" | "start_bot" | "boat_connect" | "boat_disconnect"))
         .then(|| (cmd.clone(), args["cwd"].as_str().map(str::to_string)));
     let call = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
     let (reply, answer) = oneshot::channel();
@@ -2678,11 +2677,25 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
 /// A created session answers with its snapshot, `null` otherwise. One the
 /// server wrote in a shape this build cannot read goes uncounted.
 async fn count_remote(server: String, cmd: String, cwd: Option<String>, answer: Result<Value, Value>, created: Option<String>) {
-    let os = || conns().iter().find(|c| c.saved.id == server).and_then(|c| c.met.as_ref()?.os.clone());
+    let machine = || {
+        conns()
+            .iter()
+            .find(|c| c.saved.id == server)
+            .map(|c| (c.met.as_ref().and_then(|met| met.os.clone()), c.saved.sandbox()))
+            .unwrap_or_default()
+    };
+    let started = |item: &store::SessionIndexItem, bot: bool| {
+        let (os, sandbox) = machine();
+        crate::analytics::remote_session_started(item, crate::analytics::Remote { os: os.as_deref(), sandbox }, bot, false);
+    };
+    if cmd == "boat_connect" || cmd == "boat_disconnect" {
+        crate::byo_boat::count_connection(&cmd, answer.as_ref().map(drop).map_err(|e| e.as_str().unwrap_or_default()));
+        return;
+    }
     if cmd == "start_bot" {
         if let Some(item) = answer.ok().and_then(|ok| store::SessionIndexItem::deserialize(&ok).ok()) {
             crate::analytics::bot_created(Some(item.harness), "app");
-            crate::analytics::remote_session_started(&item, os().as_deref(), true);
+            started(&item, true);
         }
         return;
     }
@@ -2704,7 +2717,7 @@ async fn count_remote(server: String, cmd: String, cwd: Option<String>, answer: 
             .and_then(|row| store::SessionIndexItem::deserialize(&row).ok()),
     };
     if let Some(item) = item {
-        crate::analytics::remote_session_started(&item, os().as_deref(), to_bot);
+        started(&item, to_bot);
     }
 }
 

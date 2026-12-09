@@ -782,6 +782,14 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
         }
     }
     let response = response?;
+    // Ours to count: the hello told that machine to leave it to us, where
+    // this build reports. Spawned, since the row is one more call there.
+    if let (true, Response::Created { session, .. }) = (starts, &response) {
+        if !crate::analytics::client_counts() {
+            let by_bot = forward.caller.as_ref().is_some_and(|c| c.bot_tree);
+            crate::spawn(elsewhere::count_started(machine.to_string(), session.session_id.clone(), by_bot));
+        }
+    }
     // The task's server keeps its reports, and this server holds the link to
     // collect them by; the other way round usually does not exist.
     if let (true, Some(caller), Response::Created { session, .. }) = (starts, &forward.caller, &response) {
@@ -1027,6 +1035,18 @@ pub(crate) mod elsewhere {
             Some(Err(e)) => bail!("couldn't start a cloud machine: {}", e.as_str().unwrap_or(&e.to_string())),
             None => bail!("Dray Cloud starts machines through the Dray app — open it and try again"),
         }
+    }
+
+    /// Reports session `id`, which a forward just started on `machine`, with
+    /// that machine's OS and sandbox. A row it cannot give goes uncounted.
+    pub async fn count_started(machine: String, id: String, by_bot: bool) {
+        let Ok(saved) = machines::on(&machine).await else { return };
+        let Ok((row, met)) = machines::call_met(&saved, "session_index_item", json!({ "sessionId": id })).await else {
+            return;
+        };
+        let Ok(item) = serde_json::from_value::<SessionIndexItem>(row) else { return };
+        let remote = crate::analytics::Remote { os: met.os.as_deref(), sandbox: saved.sandbox() };
+        crate::analytics::remote_session_started(&item, remote, false, by_bot);
     }
 
     /// Whether machine `id` answers with no sessions at all. One that does not

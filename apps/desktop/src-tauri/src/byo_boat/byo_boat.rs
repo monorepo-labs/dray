@@ -16,6 +16,7 @@
 //! stopped one stays until then. Boat's own auto-stop is the backstop while
 //! this server is down.
 
+use crate::analytics::{ConnectFailure, SandboxStep};
 use crate::harness::Harness;
 use crate::machines::{self, Saved};
 use crate::store;
@@ -74,6 +75,8 @@ async fn key() -> Result<String, String> {
 struct Refusal {
     code: String,
     said: String,
+    /// The request never got an answer: offline, or no answer in time.
+    unreached: bool,
 }
 
 impl std::fmt::Display for Refusal {
@@ -89,7 +92,7 @@ impl From<Refusal> for String {
 }
 
 fn refused(said: &str) -> Refusal {
-    Refusal { code: String::new(), said: said.into() }
+    Refusal { code: String::new(), said: said.into(), unreached: false }
 }
 
 /// One Boat call. Its refusal comes back in Boat's own words; the key is in a
@@ -105,7 +108,8 @@ async fn call(key: &str, method: Method, path: &str, body: Option<Value>, wait: 
         request = request.json(&body);
     }
     let answer = request.send().await.map_err(|e| {
-        if e.is_timeout() { refused("didn't answer in time.") } else { refused("couldn't be reached.") }
+        let said = if e.is_timeout() { "didn't answer in time." } else { "couldn't be reached." };
+        Refusal { unreached: true, ..refused(said) }
     })?;
     let status = answer.status();
     let body: Value = answer.json().await.unwrap_or(Value::Null);
@@ -120,7 +124,7 @@ async fn call(key: &str, method: Method, path: &str, body: Option<Value>, wait: 
         .unwrap_or_default()
         .to_string();
     let said = body.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("answered {status}"));
-    Err(Refusal { code, said })
+    Err(Refusal { code, said, unreached: false })
 }
 
 const QUICK: Duration = Duration::from_secs(30);
@@ -327,11 +331,54 @@ pub struct BoatAccount {
 /// Checks a key: whose it is, and that it may list sandboxes, which every
 /// machine call needs.
 async fn check(key: &str) -> Result<Option<String>, String> {
-    let me = call(key, Method::GET, "/me", None, QUICK).await.map_err(|_| "Boat didn't accept that key.".to_string())?;
+    verify(key).await.map_err(|(_, e)| e)
+}
+
+const NOT_A_KEY: &str = "That isn't a Boat API key.";
+const KEY_REFUSED: &str = "Boat didn't accept that key.";
+const CANT_LIST: &str = "That key can't list sandboxes.";
+
+/// [`check`], saying why it failed as analytics counts it.
+async fn verify(key: &str) -> Result<Option<String>, (ConnectFailure, String)> {
+    let unless_unreached = |r: &Refusal, why| if r.unreached { ConnectFailure::Unreachable } else { why };
+    let me = call(key, Method::GET, "/me", None, QUICK)
+        .await
+        .map_err(|r| (unless_unreached(&r, ConnectFailure::Rejected), KEY_REFUSED.to_string()))?;
     call(key, Method::GET, "/sandboxes?label=dray%3Dbyo&limit=1", None, QUICK)
         .await
-        .map_err(|e| format!("That key can't list sandboxes. {e}"))?;
+        .map_err(|r| (unless_unreached(&r, ConnectFailure::NoAccess), format!("{CANT_LIST} {r}")))?;
     Ok(me.pointer("/user/login").and_then(Value::as_str).map(str::to_string))
+}
+
+/// The provider analytics names Bring your own Boat by.
+const PROVIDER: &str = "boat";
+
+/// Counts a connect or disconnect `cmd` the app asked another server for,
+/// whose refusal reaches it as text alone; that server leaves the count to
+/// the app. A failed disconnect is no event.
+pub fn count_connection(cmd: &str, answer: Result<(), &str>) {
+    let step = match (cmd, answer) {
+        ("boat_disconnect", Ok(())) => SandboxStep::Disconnected,
+        ("boat_disconnect", Err(_)) => return,
+        (_, Ok(())) => SandboxStep::Connected,
+        (_, Err(e)) => SandboxStep::Failed(failure_of(e)),
+    };
+    crate::analytics::sandbox(step, PROVIDER);
+}
+
+/// A connect's refusal, read back off [`boat_connect`]'s own sentences.
+fn failure_of(message: &str) -> ConnectFailure {
+    if message.ends_with("couldn't be reached.") || message.ends_with("didn't answer in time.") {
+        ConnectFailure::Unreachable
+    } else if message == NOT_A_KEY {
+        ConnectFailure::Malformed
+    } else if message == KEY_REFUSED {
+        ConnectFailure::Rejected
+    } else if message.starts_with(CANT_LIST) {
+        ConnectFailure::NoAccess
+    } else {
+        ConnectFailure::Other
+    }
 }
 
 /// This server's Boat connection, checked with Boat.
@@ -349,19 +396,36 @@ pub async fn boat_account() -> BoatAccount {
 /// Keeps `key` here once Boat accepts it, replacing any before.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_connect(key: String) -> Result<BoatAccount, String> {
+    let connected = connect(key).await;
+    // A remote reader's app counts it instead, as it does a session.
+    if !crate::analytics::client_counts() {
+        let step = match &connected {
+            Ok(_) => SandboxStep::Connected,
+            Err((why, _)) => SandboxStep::Failed(*why),
+        };
+        crate::analytics::sandbox(step, PROVIDER);
+    }
+    connected.map_err(|(_, e)| e)
+}
+
+async fn connect(key: String) -> Result<BoatAccount, (ConnectFailure, String)> {
     let key = key.trim().to_string();
     if key.is_empty() || key.contains(char::is_whitespace) {
-        return Err("That isn't a Boat API key.".into());
+        return Err((ConnectFailure::Malformed, NOT_A_KEY.into()));
     }
-    let login = check(&key).await?;
-    crate::issues::set_credential(KEY, Some(&key)).await?;
+    let login = verify(&key).await?;
+    crate::issues::set_credential(KEY, Some(&key)).await.map_err(|e| (ConnectFailure::Save, e))?;
     Ok(BoatAccount { connected: true, login, error: None })
 }
 
 /// Forgets the key. Machines and bases already made stay in the account.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_disconnect() -> Result<(), String> {
-    crate::issues::set_credential(KEY, None).await
+    crate::issues::set_credential(KEY, None).await?;
+    if !crate::analytics::client_counts() {
+        crate::analytics::sandbox(SandboxStep::Disconnected, PROVIDER);
+    }
+    Ok(())
 }
 
 // Sign-ins.
@@ -1963,6 +2027,19 @@ pub async fn watch() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The app reads a remote connect's failure off its sentence alone, so
+    /// each of `boat_connect`'s own refusals must read back as its kind.
+    #[test]
+    fn a_connect_refusal_reads_back_as_its_kind() {
+        assert_eq!(failure_of(NOT_A_KEY), ConnectFailure::Malformed);
+        assert_eq!(failure_of(KEY_REFUSED), ConnectFailure::Rejected);
+        let cant_list = format!("{CANT_LIST} {}", refused("answered 403 Forbidden"));
+        assert_eq!(failure_of(&cant_list), ConnectFailure::NoAccess);
+        let offline = format!("{CANT_LIST} {}", refused("couldn't be reached."));
+        assert_eq!(failure_of(&offline), ConnectFailure::Unreachable);
+        assert_eq!(failure_of("unknown command boat_connect"), ConnectFailure::Other);
+    }
 
     #[test]
     fn codex_account_reads_email_and_plan_off_account_read() {
