@@ -1013,7 +1013,7 @@ pub(crate) mod elsewhere {
             .and_then(|o| o.strip_prefix("github.com/"))
             .filter(|slug| slug.split('/').count() == 2)
             .ok_or_else(|| anyhow!("Boat runs projects with a GitHub remote — pass --project <repo path> for one"))?;
-        let id = crate::byo_boat::boat_start_machine(slug.to_string())
+        let id = Box::pin(crate::byo_boat::boat_start_machine(slug.to_string(), None))
             .await
             .map_err(|e| anyhow!("couldn't start a Boat machine: {e}"))?;
         let cloned = async {

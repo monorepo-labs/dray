@@ -166,10 +166,121 @@ async fn get(key: &str, id: &str) -> Result<Sandbox, String> {
     sandbox_of(&call(key, Method::GET, &format!("/sandboxes/{id}"), None, QUICK).await?)
 }
 
-/// The one size Dray asks for. Omitted, a fork takes its source's size and a
-/// resume keeps the sandbox's own; `large` and up need a dearer plan than
-/// many readers have, and a task never needs one.
+/// The size Dray asks for where the reader picked none. Every create and fork
+/// names one: omitted, a fork takes its source's size.
 const SIZE: &str = "default";
+
+/// Boat's sizes, smallest first: its name, vCPUs and GB of memory.
+const SIZES: &[(&str, u32, u32)] = &[("small", 2, 4), ("default", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)];
+
+/// Sizes every plan starts, for when Boat's limits can't be read.
+const BASIC_SIZES: &[&str] = &["small", "default"];
+
+fn rank(size: &str) -> Option<usize> {
+    SIZES.iter().position(|(id, ..)| *id == size)
+}
+
+/// A size as the composer and Settings draw it, named by spec as Cloud's are.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BoatSize {
+    pub id: String,
+    pub name: String,
+    pub vcpu: u32,
+    pub memory_gb: u32,
+}
+
+/// The sizes the reader's Boat plan starts, and the one new tasks get.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BoatSizes {
+    pub sizes: Vec<BoatSize>,
+    pub picked: String,
+}
+
+fn boat_size(id: &str) -> Option<BoatSize> {
+    SIZES.iter().find(|(s, ..)| *s == id).map(|&(id, vcpu, memory_gb)| BoatSize {
+        id: id.into(),
+        name: format!("{vcpu} vCPU · {memory_gb} GB"),
+        vcpu,
+        memory_gb,
+    })
+}
+
+/// The sizes `machineTypes` in `GET /limits` says the plan starts now,
+/// smallest first. Unreadable, the two every plan has.
+async fn allowed_sizes(key: &str) -> Vec<&'static str> {
+    let types = call(key, Method::GET, "/limits", None, QUICK)
+        .await
+        .ok()
+        .and_then(|limits| limits.get("machineTypes").and_then(Value::as_array).cloned());
+    let Some(types) = types else { return BASIC_SIZES.to_vec() };
+    allowed_of(&types)
+}
+
+fn allowed_of(types: &[Value]) -> Vec<&'static str> {
+    SIZES
+        .iter()
+        .map(|(id, ..)| *id)
+        .filter(|id| {
+            types.iter().any(|t| {
+                t.get("type").and_then(Value::as_str) == Some(id) && t.get("available").and_then(Value::as_bool) == Some(true)
+            })
+        })
+        .collect()
+}
+
+/// The size new tasks get, as Settings or the composer last picked it.
+async fn saved_size() -> String {
+    crate::settings::read().await.boat_size.filter(|s| rank(s).is_some()).unwrap_or_else(|| SIZE.into())
+}
+
+/// What a base is built at: `default`, or the reader's size where that is
+/// larger, since its install runs the same build the tasks will.
+async fn base_size() -> String {
+    let picked = saved_size().await;
+    if rank(&picked) > rank(SIZE) { picked } else { SIZE.into() }
+}
+
+/// Boat refusing a size the plan doesn't start: `machine_class_plan_required`,
+/// or the general `plan_required`.
+fn plan_refused(e: &Refusal) -> bool {
+    matches!(e.code.as_str(), "machine_class_plan_required" | "plan_required")
+}
+
+/// Turns a refusal into the reader's sentence. A size the plan doesn't start
+/// moves the saved size to the largest one it does, so trying again works.
+async fn size_refusal(key: &str, size: &str, e: Refusal) -> String {
+    if !plan_refused(&e) {
+        return e.into();
+    }
+    let largest = allowed_sizes(key).await.last().copied().unwrap_or(SIZE);
+    let _ = crate::settings::update(|s| s.boat_size = Some(largest.into())).await;
+    let name = |id: &str| boat_size(id).map_or_else(|| id.to_string(), |z| z.name);
+    format!("Your Boat plan doesn't start {}. Switched to {}; try again.", name(size), name(largest))
+}
+
+/// The sizes the plan starts and the one new tasks get. A saved size the
+/// plan no longer starts reads as the largest it does.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sizes() -> Result<BoatSizes, String> {
+    let key = key().await?;
+    let allowed = allowed_sizes(&key).await;
+    let saved = saved_size().await;
+    let picked = if allowed.contains(&saved.as_str()) { saved } else { allowed.last().copied().unwrap_or(SIZE).into() };
+    Ok(BoatSizes { sizes: allowed.iter().filter_map(|id| boat_size(id)).collect(), picked })
+}
+
+/// Saves the size new tasks get, from Settings or a pick in the composer.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_set_size(size: String) -> Result<(), String> {
+    if rank(&size).is_none() {
+        return Err(format!("{size} isn't a Boat size"));
+    }
+    crate::settings::update(|s| s.boat_size = Some(size)).await.map(drop).map_err(|e| format!("{e:#}"))
+}
 
 /// dray-serve's address on a sandbox: its hosted port, by its subdomain.
 fn serve_url(subdomain: &str) -> String {
@@ -186,14 +297,14 @@ fn mint_token() -> String {
 /// server's. Answers it with its subdomain. `cloud.json` is written empty:
 /// the image waits for both files before it starts the server, and an empty
 /// one names no control plane, so the machine heartbeats nowhere.
-async fn create(key: &str, from: &str, name: &str, token: &str) -> Result<(Sandbox, String), String> {
+async fn create(key: &str, from: &str, name: &str, token: &str, size: &str) -> Result<(Sandbox, String), Refusal> {
     let body = json!({
         "from": from,
         "noEnv": true,
         // A base's own logins are what it is for: without this Boat strips
         // credential files a saved snapshot holds. Ignored for a share code.
         "keepFiles": true,
-        "type": SIZE,
+        "type": size,
         "name": name,
         "labels": { "dray": "byo" },
         "ttlSeconds": AWAKE_TTL,
@@ -204,7 +315,7 @@ async fn create(key: &str, from: &str, name: &str, token: &str) -> Result<(Sandb
         ],
     });
     let answer = call(key, Method::POST, "/sandboxes", Some(body), Duration::from_secs(120)).await?;
-    let sandbox = sandbox_of(&answer)?;
+    let sandbox = sandbox_of(&answer).map_err(|_| refused("answered without the sandbox."))?;
     // A fresh create can answer before its subdomain is set; the hosted
     // port's URL already carries it.
     let from_url = answer
@@ -213,7 +324,7 @@ async fn create(key: &str, from: &str, name: &str, token: &str) -> Result<(Sandb
         .and_then(|u| u.strip_prefix("https://"))
         .and_then(|u| u.split_once(&format!("-{PORT}.")))
         .map(|(sub, _)| sub.to_string());
-    let subdomain = sandbox.subdomain.clone().or(from_url).ok_or("Boat gave the sandbox no address.")?;
+    let subdomain = sandbox.subdomain.clone().or(from_url).ok_or_else(|| refused("gave the sandbox no address."))?;
     Ok((sandbox, subdomain))
 }
 
@@ -599,7 +710,7 @@ async fn home_up(key: &str, step: &(impl Fn(&str) + Sync)) -> Result<String, Str
         }
     }
     step("Creating sandbox");
-    let (sandbox, _) = create(key, &image(), "Dray sign-ins", &mint_token()).await?;
+    let (sandbox, _) = create(key, &image(), "Dray sign-ins", &mint_token(), SIZE).await?;
     edit_home(|h| *h = Home { sandbox: Some(sandbox.id.clone()), ..Default::default() }).await?;
     wait_running(key, &sandbox.id).await?;
     Ok(sandbox.id)
@@ -1450,15 +1561,21 @@ async fn build(key: &str, repo: &str, setup: &BaseSetup, current: bool) -> Resul
     let home = read_home().await.sandbox;
 
     step_to(repo, 0, StepState::Running, None).await?;
+    let size = base_size().await;
     // Built on the base there is, the reader's sign-ins, or Dray's bare image.
-    let (id, from) = if current && base.kept.is_some() {
-        (fork_sandbox(key, base.kept.as_deref().unwrap_or_default()).await?, "From base")
+    let made = if current && base.kept.is_some() {
+        fork_raw(key, base.kept.as_deref().unwrap_or_default(), &size).await.map(|id| (id, "From base"))
     } else if current && base.snapshot.is_some() {
-        (create(key, base.snapshot.as_deref().unwrap_or_default(), &format!("{repo} base"), &mint_token()).await?.0.id, "From base")
+        let snapshot = base.snapshot.as_deref().unwrap_or_default();
+        create(key, snapshot, &format!("{repo} base"), &mint_token(), &size).await.map(|made| (made.0.id, "From base"))
     } else if let Some(home) = home {
-        (fork_sandbox(key, &home).await?, "From Boat")
+        fork_raw(key, &home, &size).await.map(|id| (id, "From Boat"))
     } else {
-        (create(key, &image(), &format!("{repo} base"), &mint_token()).await?.0.id, "None")
+        create(key, &image(), &format!("{repo} base"), &mint_token(), &size).await.map(|made| (made.0.id, "None"))
+    };
+    let (id, from) = match made {
+        Ok(made) => made,
+        Err(e) => return Err(Box::pin(size_refusal(key, &size, e)).await),
     };
     edit_base(repo, |b| b.sandbox = Some(id.clone())).await?;
     wait_running(key, &id).await?;
@@ -1665,20 +1782,29 @@ pub async fn boat_base_delete(repo: String) -> Result<(), String> {
 /// answers, so the task can clone onto it straight away. A machine that never
 /// answers is deleted, so a retry starts clean.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn boat_start_machine(repo: String) -> Result<String, String> {
+pub async fn boat_start_machine(repo: String, size: Option<String>) -> Result<String, String> {
     if !valid_repo(&repo) {
         return Err("That isn't a GitHub repo.".into());
     }
+    let size = match size {
+        Some(size) if rank(&size).is_none() => return Err(format!("{size} isn't a Boat size")),
+        Some(size) => size,
+        None => saved_size().await,
+    };
     let key = key().await?;
     let base = base_of(&read_bases().await, &repo).filter(|b| b.ready()).cloned();
     let token = mint_token();
     let kept = base.as_ref().and_then(|b| b.kept.clone()).filter(|_| base.as_ref().is_some_and(|b| b.snapshot.is_none()));
     let (sandbox, subdomain, bare) = match kept {
-        Some(kept) => (fork(&key, &kept, &repo).await?, None, false),
+        Some(kept) => (fork(&key, &kept, &repo, &size).await?, None, false),
         None => {
             let snapshot = base.and_then(|b| b.snapshot);
             let bare = snapshot.is_none();
-            let (sandbox, subdomain) = create(&key, &snapshot.unwrap_or_else(image), &format!("{repo} task"), &token).await?;
+            let made = create(&key, &snapshot.unwrap_or_else(image), &format!("{repo} task"), &token, &size).await;
+            let (sandbox, subdomain) = match made {
+                Ok(made) => made,
+                Err(e) => return Err(Box::pin(size_refusal(&key, &size, e)).await),
+            };
             (sandbox, Some(subdomain), bare)
         }
     };
@@ -1724,9 +1850,8 @@ pub async fn boat_start_machine(repo: String) -> Result<String, String> {
     }
 }
 
-/// A new sandbox forked from `source`, at Dray's one size, keeping the
-/// logins on its disk.
-async fn fork_raw(key: &str, source: &str) -> Result<String, Refusal> {
+/// A new sandbox forked from `source` at `size`, keeping the logins on its disk.
+async fn fork_raw(key: &str, source: &str, size: &str) -> Result<String, Refusal> {
     let body = json!({
         "labels": { "dray": "byo" },
         "ttlSeconds": AWAKE_TTL,
@@ -1734,7 +1859,7 @@ async fn fork_raw(key: &str, source: &str) -> Result<String, Refusal> {
         // The source's logins are the point of forking it: without this Boat
         // strips credential files from a no-env fork.
         "keepFiles": true,
-        "type": SIZE,
+        "type": size,
     });
     let answer = call(key, Method::POST, &format!("/sandboxes/{source}/fork"), Some(body), Duration::from_secs(120)).await?;
     answer
@@ -1745,14 +1870,10 @@ async fn fork_raw(key: &str, source: &str) -> Result<String, Refusal> {
         .ok_or_else(|| refused("answered the fork without its id."))
 }
 
-async fn fork_sandbox(key: &str, source: &str) -> Result<String, String> {
-    fork_raw(key, source).await.map_err(String::from)
-}
-
 /// A task's machine forked from a kept base. A base Boat has dropped for age
 /// says so, rather than leaving a failed fork unexplained.
-async fn fork(key: &str, base: &str, repo: &str) -> Result<Sandbox, String> {
-    match fork_raw(key, base).await {
+async fn fork(key: &str, base: &str, repo: &str, size: &str) -> Result<Sandbox, String> {
+    match fork_raw(key, base, size).await {
         Ok(id) => Ok(Sandbox { id, ..Default::default() }),
         Err(e) if e.code == "snapshot_data_expired" => {
             let _ = edit_base(repo, |b| {
@@ -1764,7 +1885,7 @@ async fn fork(key: &str, base: &str, repo: &str) -> Result<Sandbox, String> {
             .await;
             Err(format!("{repo}'s base on Boat has expired. Build it again in Settings › Sandboxes."))
         }
-        Err(e) => Err(e.into()),
+        Err(e) => Err(Box::pin(size_refusal(key, size, e)).await),
     }
 }
 
@@ -2140,5 +2261,21 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         let token = mint_token();
         assert_eq!(token.len(), 64);
         assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn sizes_follow_machine_types() {
+        // As `GET /limits` answered a $20 plan from before December 2026.
+        let types = json!([
+            { "type": "small", "available": true, "reason": null },
+            { "type": "default", "available": true, "reason": null },
+            { "type": "large", "available": true, "reason": null },
+            { "type": "xlarge", "available": false, "reason": "needs the $100/month plan or higher" },
+        ]);
+        assert_eq!(allowed_of(types.as_array().unwrap()), ["small", "default", "large"]);
+        assert_eq!(boat_size("large").unwrap().name, "8 vCPU · 16 GB");
+        assert!(rank("huge").is_none());
+        assert!(plan_refused(&Refusal { code: "machine_class_plan_required".into(), ..refused("") }));
+        assert!(!plan_refused(&refused("")));
     }
 }

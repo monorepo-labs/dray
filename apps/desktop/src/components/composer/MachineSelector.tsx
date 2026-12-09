@@ -16,9 +16,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Check, Cpu, MemoryStick } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
-import { boatPicked, setBoatPick, useBoatAccount, useBoatPicks } from "@/lib/byoBoat";
+import { boatPicked, refreshBoatSizes, setBoatPick, setBoatSize, useBoatAccount, useBoatPicks, useBoatSizes } from "@/lib/byoBoat";
 import { CLOUD_TASKS, cloudPicked, cloudSizeFor, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
 import {
   chooseOrg,
@@ -85,6 +85,7 @@ export default function MachineSelector({
   useCloudSize();
   useBoatPicks();
   const boat = useBoatAccount();
+  const boatSizes = useBoatSizes();
   const [menuOpen, setMenuOpen] = useState(false);
   const all = value ? checkoutsOf(projects, value) : [];
   const current = all.find((p) => p.path === value);
@@ -113,6 +114,7 @@ export default function MachineSelector({
   const sizes = org?.sizes ?? [];
   const size = slug ? cloudSizeFor(slug) : null;
   const pickedSize = sizes.find((z) => z.id === size);
+  const boatSize = boatSizes?.sizes.find((z) => z.id === boatSizes.picked);
 
   const choose = (next: string) => {
     setCloudPick(projectKey(current), next === CLOUD);
@@ -131,6 +133,7 @@ export default function MachineSelector({
       onOpenChange={(opened) => {
         setMenuOpen(opened);
         if (opened && offersCloud) void refreshCloudAccount();
+        if (opened && offersBoat) void refreshBoatSizes();
       }}
     >
       <Tooltip>
@@ -151,21 +154,9 @@ export default function MachineSelector({
                 machineIcon(serverOfPath(current.path))
               )}
               {boatOn ? (
-                <span className="truncate">Boat</span>
+                <SizeLabel label="Boat" size={boatSize} />
               ) : picked ? (
-                // The size, short: its vCPUs and GB beside their icons. The
-                // menu names it in full.
-                <span className="flex items-center gap-1 truncate">
-                  Cloud
-                  {pickedSize && (
-                    <>
-                      <Cpu className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
-                      {pickedSize.vcpu}
-                      <MemoryStick className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
-                      {pickedSize.memoryGb}
-                    </>
-                  )}
-                </span>
+                <SizeLabel label="Cloud" size={pickedSize} />
               ) : (
                 <span className="truncate">{checkoutLabel(current, stranded ? all : checkouts, offersCloud || offersBoat, basename)}</span>
               )}
@@ -193,43 +184,20 @@ export default function MachineSelector({
               </span>
             </DropdownMenuRadioItem>
           )}
-          {/* One row: hover opens the sizes, click picks Cloud at the last size,
-              as the model row opens its efforts. A size picked becomes the
-              next task's default. */}
           {sole && hasPlan(sole) && sizes.length > 0 && (
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger
-                className="cursor-pointer gap-2 text-ui"
-                trailingIcon={picked ? <Check className="ml-auto size-3.5" /> : undefined}
-                onClick={() => {
-                  choose(CLOUD);
-                  setMenuOpen(false);
-                }}
-              >
-                <CloudIcon className="size-3.5 text-foreground" />
-                <span className="flex-1">Cloud</span>
-                <span className="shrink-0 pl-3 text-xs text-muted-foreground">
-                  {[sole.slug, left !== null && `${left} h`].filter(Boolean).join(" · ")}
-                </span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-52">
-                {sizes.map((z) => (
-                  <DropdownMenuItem
-                    key={z.id}
-                    disabled={!z.allowed}
-                    className="gap-3 text-ui"
-                    onSelect={() => {
-                      setCloudSize(z.id);
-                      choose(CLOUD);
-                      setMenuOpen(false);
-                    }}
-                  >
-                    <span className="flex-1">{z.name}</span>
-                    <Check className={`size-3.5 ${picked && z.id === size ? "" : "invisible"}`} />
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
+            <SizedRow
+              icon={<CloudIcon className="size-3.5 text-foreground" />}
+              label="Cloud"
+              detail={[sole.slug, left !== null && `${left} h`].filter(Boolean).join(" · ")}
+              sizes={sizes}
+              size={size}
+              picked={picked}
+              onPick={(next) => {
+                if (next) setCloudSize(next);
+                choose(CLOUD);
+                setMenuOpen(false);
+              }}
+            />
           )}
           {/* A repo two orgs claim: the org first, then Cloud at the last size. */}
           {claimants.length > 1 && (
@@ -276,7 +244,22 @@ export default function MachineSelector({
               </DropdownMenuRadioItem>
             );
           })}
-          {offersBoat && (
+          {/* Boat sizes as Cloud's: the plan's own, the pick kept by This Mac's server. */}
+          {offersBoat && !!boatSizes?.sizes.length && (
+            <SizedRow
+              icon={<BoatIcon className="size-3.5 text-muted-foreground" />}
+              label="Boat"
+              sizes={boatSizes.sizes}
+              size={boatSizes.picked}
+              picked={boatOn}
+              onPick={(next) => {
+                if (next) setBoatSize(next);
+                choose(BOAT);
+                setMenuOpen(false);
+              }}
+            />
+          )}
+          {offersBoat && !boatSizes?.sizes.length && (
             <DropdownMenuRadioItem value={BOAT} className="gap-2 text-ui">
               <BoatIcon className="size-3.5 text-muted-foreground" />
               <span className="flex-1">Boat</span>
@@ -285,6 +268,69 @@ export default function MachineSelector({
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+type Size = { id: string; name: string; vcpu: number; memoryGb: number; allowed?: boolean };
+
+/// A machine picked at a size, short in the button: its vCPUs and GB beside
+/// their icons. The menu names it in full.
+function SizeLabel({ label, size }: { label: string; size: Size | undefined }) {
+  return (
+    <span className="flex items-center gap-1 truncate">
+      {label}
+      {size && (
+        <>
+          <Cpu className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
+          {size.vcpu}
+          <MemoryStick className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
+          {size.memoryGb}
+        </>
+      )}
+    </span>
+  );
+}
+
+/// One row: hover opens the sizes, click picks the machine at the last size,
+/// as the model row opens its efforts. `onPick` hears the size where one was
+/// picked, which becomes the next task's default.
+function SizedRow({
+  icon,
+  label,
+  detail,
+  sizes,
+  size,
+  picked,
+  onPick,
+}: {
+  icon: ReactNode;
+  label: string;
+  detail?: string;
+  sizes: Size[];
+  size: string | null;
+  picked: boolean;
+  onPick: (size: string | null) => void;
+}) {
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger
+        className="cursor-pointer gap-2 text-ui"
+        trailingIcon={picked ? <Check className="ml-auto size-3.5" /> : undefined}
+        onClick={() => onPick(null)}
+      >
+        {icon}
+        <span className="flex-1">{label}</span>
+        {detail !== undefined && <span className="shrink-0 pl-3 text-xs text-muted-foreground">{detail}</span>}
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="min-w-52">
+        {sizes.map((z) => (
+          <DropdownMenuItem key={z.id} disabled={z.allowed === false} className="gap-3 text-ui" onSelect={() => onPick(z.id)}>
+            <span className="flex-1">{z.name}</span>
+            <Check className={`size-3.5 ${picked && z.id === size ? "" : "invisible"}`} />
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
   );
 }
 
