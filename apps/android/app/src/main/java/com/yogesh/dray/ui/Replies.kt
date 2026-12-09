@@ -277,10 +277,11 @@ private val SWIPE_REPLY = 64.dp
  * A messenger's swipe to reply, the phone's one way to: `content` follows the finger right, the
  * reply icon fades in behind it, a light tick marks the threshold, and letting go past it runs
  * `onReply`. Only a horizontal drag is taken, so the list still scrolls and a code block still
- * pans. Plain where `onReply` is null, a settled chat.
+ * pans. Plain where `onReply` is null, a settled chat. `iconStart` sets the icon in by a row's own
+ * inset, so in a card it sits where the row's face rests rather than on the card's border.
  */
 @Composable
-fun SwipeToReply(onReply: (() -> Unit)?, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun SwipeToReply(onReply: (() -> Unit)?, modifier: Modifier = Modifier, iconStart: Dp = 0.dp, content: @Composable () -> Unit) {
     if (onReply == null) return Box(modifier) { content() }
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -312,7 +313,7 @@ fun SwipeToReply(onReply: (() -> Unit)?, modifier: Modifier = Modifier, content:
     ) {
         val progress = (shift.value / threshold).coerceIn(0f, 1f)
         Box(
-            Modifier.align(Alignment.CenterStart).size(32.dp).graphicsLayer {
+            Modifier.align(Alignment.CenterStart).padding(start = iconStart).size(32.dp).graphicsLayer {
                 alpha = progress
                 scaleX = 0.6f + 0.4f * progress
                 scaleY = 0.6f + 0.4f * progress

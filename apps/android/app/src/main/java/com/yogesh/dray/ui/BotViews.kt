@@ -877,7 +877,7 @@ fun StalledCard(
 private fun QuestionRowView(server: String, q: OpenQuestion, open: Boolean, toggle: () -> Unit, reply: ((ReplyRef) -> Unit)?) {
     val store = LocalStore.current
     val context = q.context?.trim()?.takeIf { it.isNotEmpty() && it != q.text.trim() }
-    SwipeToReply(reply?.let { r -> { r(ReplyRef(q.eventId, q.text, questionId = q.id)) } }) {
+    SwipeToReply(reply?.let { r -> { r(ReplyRef(q.eventId, q.text, questionId = q.id)) } }, iconStart = 8.dp) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).background(if (open) Dray.card else Color.Transparent)) {
         Row(
             Modifier.fillMaxWidth().clickable(onClick = toggle).padding(horizontal = 8.dp, vertical = 6.dp),
@@ -907,7 +907,7 @@ private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, reply: ((
         if (at != null && moved != null && at >= moved) n.text else null
     }
     val replyHere = reply?.let { r -> { r(ReplyRef(null, s.item.title.ifEmpty { "Untitled" }, taskId = s.task.id, need = need)) } }
-    SwipeToReply(replyHere) {
+    SwipeToReply(replyHere, iconStart = 8.dp) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
