@@ -179,14 +179,24 @@ const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /// `remote`, and clones the repo there. A machine whose clone failed is
 /// deleted, so a retry starts clean and nothing is left running for nothing.
 /// `noun` names the machine in a failure: Cloud's, or the reader's own Boat.
+/// `warm` is a placement already started for this task, taken where it lands
+/// and placed afresh where it failed.
 export async function placeTask(
   remote: string,
   io: PlaceIo,
   onStep: (step: PlaceStep) => void = () => {},
   noun = "cloud machine",
+  warm: Promise<Placed> | null = null,
 ): Promise<Placed> {
   const slug = githubSlug(remote);
   if (!slug) throw new CloudError(`A ${noun} runs projects with a GitHub remote.`);
+  if (warm) {
+    try {
+      return await warm;
+    } catch (e) {
+      console.warn(`a warm ${noun} failed, starting another`, e);
+    }
+  }
   onStep("starting");
   let server: ServerId;
   try {

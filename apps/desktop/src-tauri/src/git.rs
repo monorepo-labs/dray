@@ -1825,6 +1825,11 @@ pub async fn undo_branch_in_place(cwd: &str, branch: &str, place: &str) -> Resul
     run(cwd, &["branch", "-D", branch]).await
 }
 
+/// Deletes local branch `branch`, committed work and all.
+pub async fn delete_branch(cwd: &str, branch: &str) -> Result<()> {
+    run(cwd, &["branch", "-D", "--end-of-options", branch]).await
+}
+
 /// A pull request's head as the pull requests page names it, for a session
 /// started on it: the branch, and the repository as [`repo_key`] spells it.
 #[derive(Debug, Clone, Deserialize, TS)]

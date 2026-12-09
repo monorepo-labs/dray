@@ -1,3 +1,5 @@
+import { dropBoatWarm, sameTarget, takeBoatWarm, warmBoat, type BoatTarget } from "@/lib/boatWarm";
+import type { Placed, PlaceStep } from "@/lib/cloud";
 import { invoke } from "@/lib/transport";
 import type { ApprovalPolicy, Effort, Harness, ModelId } from "@/types/events";
 
@@ -9,12 +11,20 @@ export type PrewarmPicks = {
   permissionMode: ApprovalPolicy;
   fast: boolean;
   cwd: string;
+  /// Set where the task gets a Boat machine of its own: the machine is what
+  /// warms, and the agent then warms on it.
+  boat?: BoatTarget | null;
 };
 
 /// How long a warm agent outlives the reader's last keystroke, or the end of
 /// their dictation. Each costs ~200MB, so it is held only while a thread is
 /// plainly being written.
 export const COOL_AFTER_MS = 60_000;
+
+/// How long a warm Boat machine does (Yogesh's call). It bills while it runs,
+/// and the server's own reaper deletes one never given a task at ten minutes
+/// idle, should this app go away first.
+export const BOAT_COOL_AFTER_MS = 120_000;
 
 /// How often a reader still typing, or dictating, tells the server so. Its own
 /// drop comes at 90s unasked, which covers an app that went away mid-sentence.
@@ -23,45 +33,82 @@ export const REFRESH_MS = 30_000;
 let picks: PrewarmPicks | null = null;
 let warm: PrewarmPicks | null = null;
 let askedAt = 0;
+let typedAt = -Infinity;
 let dictating = false;
 let cool: ReturnType<typeof setTimeout> | null = null;
 let beat: ReturnType<typeof setInterval> | null = null;
 
 const same = (a: PrewarmPicks | null, b: PrewarmPicks | null) => JSON.stringify(a) === JSON.stringify(b);
 
+const agentOf = ({ harness, model, effort, permissionMode, fast }: PrewarmPicks) => ({
+  harness,
+  model,
+  effort,
+  permissionMode,
+  fast,
+});
+
 /// A server from before either command answers `unknown command`; nothing is
 /// lost but the head start.
 function ask(force = false) {
   if (!picks) return;
+  if (picks.boat) {
+    warm = picks;
+    warmBoat(picks.boat, agentOf(picks));
+    return;
+  }
   if (!force && same(warm, picks) && Date.now() - askedAt < REFRESH_MS) return;
   warm = picks;
   askedAt = Date.now();
   void invoke("prewarm_session", picks).catch(() => {});
 }
 
+/// Lets go of what `held` warmed: its machine, or its agent here.
+function release(held: PrewarmPicks) {
+  if (held.boat) dropBoatWarm();
+  else void invoke("drop_prewarm", { cwd: held.cwd }).catch(() => {});
+}
+
 function coolLater() {
   if (cool) clearTimeout(cool);
-  cool = setTimeout(() => {
-    cool = null;
-    if (dictating || !warm) return;
-    const { cwd } = warm;
-    warm = null;
-    void invoke("drop_prewarm", { cwd }).catch(() => {});
-  }, COOL_AFTER_MS);
+  cool = setTimeout(
+    () => {
+      cool = null;
+      if (dictating || !warm) return;
+      release(warm);
+      warm = null;
+    },
+    warm?.boat ? BOAT_COOL_AFTER_MS : COOL_AFTER_MS,
+  );
 }
 
 /// The picks the New task composer would send on, or `null` where it is not
 /// up or cannot start warm. A change never warms by itself: only a warm agent
-/// already held moves onto the new picks, so it still matches the send.
+/// already held moves onto the new picks, so it still matches the send. Boat
+/// is the exception, since its machine is the long wait: picked while the
+/// reader is writing, it starts at once. A machine for other picks, or none,
+/// is dropped.
 export function setPrewarmPicks(next: PrewarmPicks | null) {
   if (same(picks, next)) return;
   picks = next;
-  if (warm && picks) ask(true);
+  if (warm && !!warm.boat !== !!next?.boat) {
+    release(warm);
+    warm = null;
+  } else if (warm?.boat && !sameTarget(warm.boat, next?.boat)) {
+    dropBoatWarm();
+    warm = null;
+  }
+  const writing = dictating || Date.now() - typedAt < BOAT_COOL_AFTER_MS;
+  if (picks && (warm || (picks.boat && writing))) {
+    ask(true);
+    if (!dictating && !cool) coolLater();
+  }
 }
 
 /// A keystroke in the New task composer: warms an agent, and keeps it for
 /// [`COOL_AFTER_MS`] after the last one.
 export function prewarmTyped() {
+  typedAt = Date.now();
   if (!picks) return;
   ask();
   if (!dictating) coolLater();
@@ -80,9 +127,22 @@ export function prewarmDictating(on: boolean) {
     cool = null;
     ask();
     beat = setInterval(() => ask(true), REFRESH_MS);
-  } else if (warm) {
-    coolLater();
+  } else {
+    typedAt = Date.now();
+    if (warm) coolLater();
   }
+}
+
+/// The warm Boat machine for a send to `target`, which nothing here drops
+/// from now on, or null where none is held for it. See [`takeBoatWarm`].
+export function takeWarmBoat(target: BoatTarget, onStep: (step: PlaceStep) => void): Promise<Placed> | null {
+  const taken = takeBoatWarm(target, onStep);
+  if (taken && warm?.boat) {
+    if (cool) clearTimeout(cool);
+    cool = null;
+    warm = null;
+  }
+  return taken;
 }
 
 /// Forgets everything, for tests.
@@ -92,5 +152,6 @@ export function resetPrewarm() {
   picks = warm = null;
   cool = beat = null;
   askedAt = 0;
+  typedAt = -Infinity;
   dictating = false;
 }

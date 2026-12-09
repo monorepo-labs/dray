@@ -379,11 +379,44 @@ async fn spare_picks(
     permission_mode: ApprovalPolicy,
     fast: bool,
     cwd: &str,
+    in_place: bool,
 ) -> Option<warm::Picks> {
     if !warm::warms(harness) || crate::bots::bot_at(cwd).await.is_some() {
         return None;
     }
-    Some(warm::Picks { harness, model: model.cloned(), effort, permission_mode, fast, cwd: cwd.to_string() })
+    Some(warm::Picks { harness, model: model.cloned(), effort, permission_mode, fast, cwd: cwd.to_string(), in_place })
+}
+
+/// Moves a one-task machine's checkout onto the branch the next task there
+/// would make, for a spare to start on, where a task could take it in place
+/// now. `None` where it couldn't, or git failed.
+pub(crate) async fn branch_for_spare(cwd: &str) -> Option<warm::Branched> {
+    let from = git::fetched_default_base(cwd).await.unwrap_or_else(|| "HEAD".into());
+    let _judged = IN_PLACE.lock().await;
+    if !checkout_free(cwd).await {
+        return None;
+    }
+    let name = crate::store::resolve_unclaimed_worktree_name(cwd, None).await.ok()?;
+    let branch = git::worktree_branch(&name);
+    let back = git::current_place(cwd).await?;
+    if let Err(e) = git::branch_in_place(cwd, &branch, &from).await {
+        eprintln!("[warm] couldn't branch {cwd} for a spare: {e:#}");
+        return None;
+    }
+    Some(warm::Branched { branch, back })
+}
+
+/// Puts the checkout back where an unused in-place spare found it or, where
+/// a task has moved it on since, deletes the spare's branch alone.
+pub(crate) async fn unbranch_spare(cwd: &str, branched: &warm::Branched) {
+    let _judged = IN_PLACE.lock().await;
+    let done = match git::head_branch(cwd).await.as_deref() == Some(branched.branch.as_str()) {
+        true => git::undo_branch_in_place(cwd, &branched.branch, &branched.back).await,
+        false => git::delete_branch(cwd, &branched.branch).await,
+    };
+    if let Err(e) = done {
+        eprintln!("[warm] couldn't put {cwd} back after a spare: {e:#}");
+    }
 }
 
 /// Has a warm agent ready for a new thread on these picks, so its first word
@@ -396,14 +429,20 @@ pub async fn prewarm(
     permission_mode: ApprovalPolicy,
     fast: bool,
     cwd: &str,
+    worktree: bool,
 ) -> Result<()> {
     if !warm::warms(harness) || !crate::binpath::agent_available(harness).await {
+        return Ok(());
+    }
+    // A task wanting a tree is warmed only where it will take the checkout in
+    // place instead: a tree is made at spawn, after any spare.
+    if worktree && !crate::cloud_machine::is_task_machine().await {
         return Ok(());
     }
     let model_spec = runnable_model_spec(harness, model).await?;
     let effort = model_spec.as_ref().and_then(|spec| resolve_effort(spec, effort));
     let fast = clamp_fast(harness, model_spec.as_ref(), fast);
-    if let Some(picks) = spare_picks(harness, model_spec.as_ref(), effort, permission_mode, fast, cwd).await {
+    if let Some(picks) = spare_picks(harness, model_spec.as_ref(), effort, permission_mode, fast, cwd, worktree).await {
         warm::want(picks);
     }
     Ok(())
@@ -1559,7 +1598,10 @@ impl SessionManager {
             // under one lock held until the row is written, so a task starting
             // alongside finds this one and gets a worktree. A branch or PR base
             // keeps its tree, which may share that branch with another checkout.
+            // A spare warmed for the task already made its branch, and the task
+            // takes both.
             let mut in_place_lock = None;
+            let mut in_place_spare = None;
             let in_place_from = match base {
                 None => Some(default_base.unwrap_or_else(|| "HEAD".into())),
                 Some(git::Base::Fork(from)) => Some(from.clone()),
@@ -1568,7 +1610,12 @@ impl SessionManager {
             let in_place_from = match in_place_from {
                 Some(from) if use_worktree && crate::cloud_machine::is_task_machine().await => {
                     let lock = IN_PLACE.lock().await;
-                    match checkout_free(cwd).await {
+                    let picks = match parent_session_id {
+                        None => spare_picks(harness, model_spec.as_ref(), effort, permission_mode, fast, cwd, true).await,
+                        Some(_) => None,
+                    };
+                    in_place_spare = warm::take_in_place(picks.as_ref(), cwd).await;
+                    match in_place_spare.is_some() || checkout_free(cwd).await {
                         true => {
                             in_place_lock = Some(lock);
                             Some(from)
@@ -1586,9 +1633,11 @@ impl SessionManager {
             };
             // The name lends the branch its name, and the session is from here
             // on one in the project itself.
-            let (worktree_name, in_place) = match (in_place_from, worktree_name) {
-                (Some(from), Some(name)) => (None, Some((git::worktree_branch(&name), from))),
-                (_, name) => (name, None),
+            let pre_branched = in_place_spare.as_ref().and_then(|s| s.branched.clone());
+            let (worktree_name, in_place) = match (in_place_from, worktree_name, &pre_branched) {
+                (Some(from), Some(_), Some(spare)) => (None, Some((spare.branch.clone(), from))),
+                (Some(from), Some(name), None) => (None, Some((git::worktree_branch(&name), from))),
+                (_, name, _) => (name, None),
             };
 
             let session_cwd = match &worktree_name {
@@ -1613,6 +1662,7 @@ impl SessionManager {
             };
             // Where to put the checkout back should the row fail to land.
             let in_place_back = match &in_place {
+                Some(_) if pre_branched.is_some() => pre_branched.as_ref().map(|b| b.back.clone()),
                 Some((made, from)) => {
                     let back = git::current_place(cwd).await;
                     git::branch_in_place(cwd, made, from).await?;
@@ -1705,14 +1755,18 @@ impl SessionManager {
             // up on these picks, and records the id it runs under in the same
             // write. Not a worktree, which `-w` makes at spawn, nor a task, whose
             // prompt is not the one the spare was started with.
-            // Nor a task branched in place: the spare started on the old branch.
+            // A task branched in place takes only a spare warmed for one, taken
+            // above, which made the branch before it spawned.
             let spare_picks = match (&worktree_name, parent_session_id) {
-                (None, None) if in_place.is_none() => spare_picks(harness, model_spec.as_ref(), effort, permission_mode, fast, cwd).await,
+                (None, None) if in_place.is_none() => {
+                    spare_picks(harness, model_spec.as_ref(), effort, permission_mode, fast, cwd, false).await
+                }
                 _ => None,
             };
-            let spare = match &spare_picks {
-                Some(picks) => warm::take(picks).await,
-                None => None,
+            let spare = match (in_place_spare, &spare_picks) {
+                (Some(spare), _) => Some(spare),
+                (None, Some(picks)) => warm::take(picks).await,
+                (None, None) => None,
             };
             item.claude_id = spare.as_ref().and_then(|s| s.claude_id());
 
@@ -1726,7 +1780,9 @@ impl SessionManager {
             // Only a tree Dray made. A `-w` one does not exist yet, and the
             // failed create above left nothing to undo.
             if let Err(e) = append_session_index_item(item.clone()).await {
-                if let Some(spare) = spare {
+                if let Some(mut spare) = spare {
+                    // Its branch is the task's now, put back with it below.
+                    spare.branched = None;
                     spare.discard();
                 }
                 if owned_worktree {

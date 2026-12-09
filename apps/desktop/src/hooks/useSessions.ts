@@ -8,7 +8,7 @@ import { loginOf, seedLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptPrMark, prMarksChanged } from "@/hooks/usePrMarks";
 import { asleepById, holdThroughResume, resumeBoat } from "@/lib/boat";
 import { CLOUD_BOT, CloudError, cloudIo, isCloud, onCloud, placeTask, setCloudFailure, setPlacing } from "@/lib/cloud";
-import { boatIo, onBoat } from "@/lib/byoBoat";
+import { boatIo, boatTarget, onBoat, useBoatAccount, useBoatPicks, useBoatSizes } from "@/lib/byoBoat";
 import { keepCloudTranscript, keptCloudTranscript } from "@/lib/cloudTranscripts";
 import { readDraft, writeDraft } from "@/hooks/useDraft";
 import { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from "react";
@@ -44,7 +44,7 @@ import { DEVICE, localNow } from "@/lib/platform";
 import { setCallReader, setOlderDropper, setOlderLoader } from "@/lib/olderPages";
 import { EMPTY_TASKS } from "@/lib/transcript";
 import { stanceFor, taskStance } from "@/lib/permission";
-import { setPrewarmPicks } from "@/lib/prewarm";
+import { setPrewarmPicks, takeWarmBoat } from "@/lib/prewarm";
 import { carryImages, isProvisional, takeOver, nextMainSeq, provisionalId } from "@/lib/provisional";
 import { questionDrafts } from "@/lib/questionDrafts";
 import { appendLive, mergeMissed, missedEvents, type LiveState } from "@/lib/resync";
@@ -529,10 +529,19 @@ const fast = fastFor(fastState, harness, models, modelId);
 
 // What a warm agent for the New task composer's thread would start on. Not
 // into a worktree, which the agent makes as it starts, nor a bot's folder or
-// a cloud project, which start elsewhere. Typing or dictating is what warms.
+// a cloud project, which start elsewhere. A Boat project warms a machine of
+// its own, with the agent on it, and never one here. Typing or dictating is
+// what warms.
+useBoatAccount();
+useBoatPicks();
+useBoatSizes();
+const warmBoatTarget = !selectedSessionId ? boatTarget(projects, projectPath) : null;
 const prewarmPicks =
-  !selectedSessionId && projectPath && !useWorktree && !isBotPath(projectPath) && !onCloud(projects, projectPath)
-    ? { harness, model: modelId, effort, permissionMode: stanceFor(harness, permissionMode), fast, cwd: projectPath }
+  !selectedSessionId &&
+  projectPath &&
+  !isBotPath(projectPath) &&
+  (warmBoatTarget || (!useWorktree && !onCloud(projects, projectPath)))
+    ? { harness, model: modelId, effort, permissionMode: stanceFor(harness, permissionMode), fast, cwd: projectPath, boat: warmBoatTarget }
     : null;
 useEffect(() => setPrewarmPicks(prewarmPicks), [JSON.stringify(prewarmPicks)]);
 
@@ -1022,7 +1031,11 @@ const handleSendMsg = async (
   if (isNewSession && remote && (boat || onCloud(projects, cwd))) {
     const letGo = holdThroughResume(null, message);
     try {
-      const where = await (boat ? placeTask(remote, boatIo, setPlacing, "Boat machine") : placeTask(remote, cloudIo, setPlacing));
+      const target = boat ? boatTarget(projects, cwd) : null;
+      const warm = target ? takeWarmBoat(target, setPlacing) : null;
+      const where = await (boat
+        ? placeTask(remote, boatIo, setPlacing, "Boat machine", warm)
+        : placeTask(remote, cloudIo, setPlacing));
       setProjects((prev) => mergeFrom(prev, where.server, where.cloned, pathOfProject));
       placed = cwd = where.path;
     } catch (e) {

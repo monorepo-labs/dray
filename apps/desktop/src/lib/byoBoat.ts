@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { resumeBoat } from "@/lib/boat";
 import { compareVersions } from "@/lib/changelog";
+import type { BoatTarget } from "@/lib/boatWarm";
 import { channel } from "@/lib/channel";
 import { githubSlug, setCloudPick, type PlaceIo } from "@/lib/cloud";
 import { projectKey } from "@/lib/projectGroups";
@@ -135,6 +136,14 @@ export function setBoatPick(key: string, on: boolean) {
 export function onBoat(projects: Project[], path: string | null): boolean {
   const project = path ? projects.find((p) => p.path === path) : undefined;
   return !!project && !!githubSlug(project.remote) && account.connected && boatPicked(projectKey(project));
+}
+
+/// The machine a new task in `path` would start on Boat, or null where it
+/// starts elsewhere.
+export function boatTarget(projects: Project[], path: string | null): BoatTarget | null {
+  const remote = path ? projects.find((p) => p.path === path)?.remote : undefined;
+  if (!path || !remote || !onBoat(projects, path)) return null;
+  return { cwd: path, remote, size: sizes?.picked ?? null, key: keyServer };
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
