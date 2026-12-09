@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
@@ -28,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.WifiOff
@@ -94,6 +96,7 @@ import com.yogesh.dray.store.judgedStalls
 import com.yogesh.dray.store.marksRead
 import com.yogesh.dray.store.mergeTask
 import com.yogesh.dray.store.stalls
+import com.yogesh.dray.store.dismissQuestion
 import com.yogesh.dray.store.TaskState
 import com.yogesh.dray.store.task
 import com.yogesh.dray.store.taskGroups
@@ -101,6 +104,8 @@ import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.ImageRef
 import com.yogesh.dray.wire.MergeCard
 import com.yogesh.dray.wire.PrMark
+import com.yogesh.dray.wire.ReplyRef
+import com.yogesh.dray.wire.OpenQuestion
 import com.yogesh.dray.wire.SessionItem
 import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.parseDate
@@ -303,9 +308,9 @@ fun BotChatRow(key: SessionKey, rows: List<BotRow>, i: Int, items: List<BotItem>
  * jumped. It laps the bubble by its padding less the ring, so no text is under it.
  */
 @Composable
-fun ReplyBubble(text: String, reaction: String? = null, modifier: Modifier = Modifier) {
+fun ReplyBubble(text: String, reaction: String? = null, modifier: Modifier = Modifier, eventId: String? = null) {
     Box(Modifier.padding(end = 32.dp)) {
-        Box(modifier.clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.card).padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Box(modifier.ringWhenLit(eventId, Dray.Radius.xl).clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.card).padding(horizontal = 12.dp, vertical = 10.dp)) {
             MarkdownText(text)
         }
         reaction?.let { Box(Modifier.align(Alignment.BottomEnd).hung(x = (-8).dp, y = (-40).dp)) { ReactionBadge(it, mine = true) } }
@@ -333,7 +338,7 @@ fun NewDivider() {
  * its top corner, where it lands without moving anything — see [ReplyBubble].
  */
 @Composable
-fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: String? = null) {
+fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: String? = null, replyTo: ReplyRef? = null, eventId: String? = null) {
     Column(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         // A message of pictures alone has no bubble, so the badge sits on the first one's corner.
         if (images.isNotEmpty()) BoxWithConstraints {
@@ -343,11 +348,13 @@ fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: 
         }
         if (text.isNotEmpty()) {
             Box {
-                ClampedText(
-                    text,
-                    Dray.Font.body.copy(color = Dray.onSent),
-                    Modifier.clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.sent).padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+                Column(
+                    Modifier.ringWhenLit(eventId, Dray.Radius.xl).clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.sent)
+                        .padding(horizontal = 14.dp, vertical = 10.dp).width(IntrinsicSize.Max),
+                ) {
+                    replyTo?.let { ReplyQuote(it) }
+                    ClampedText(text, Dray.Font.body.copy(color = Dray.onSent))
+                }
                 reaction?.let { Box(Modifier.align(Alignment.TopStart).hung(x = (-32).dp)) { ReactionBadge(it) } }
             }
         } else if (images.isEmpty()) reaction?.let { ReactionBadge(it) }
@@ -420,9 +427,11 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, openTask: (S
             }
         }
         is BotRow.One -> when (val item = row.item) {
-            is BotItem.User -> BotUserBubble(item.text, item.images, item.reaction)
-            is BotItem.Assistant -> Reactable(SessionKey(key.server, item.sessionId ?: key.id), item.id, item.reaction) {
-                ReplyBubble(item.text, item.reaction, it)
+            is BotItem.User -> BotUserBubble(item.text, item.images, item.reaction, item.replyTo, item.id)
+            is BotItem.Assistant -> SwipeToReply(LocalReply.current?.let { r -> { r(ReplyRef(item.id, item.text)) } }) {
+                Reactable(SessionKey(key.server, item.sessionId ?: key.id), item.id, item.reaction) {
+                    ReplyBubble(item.text, item.reaction, it, item.id)
+                }
             }
             is BotItem.Notice -> FailureRow(item.text)
             is BotItem.Card -> MergeCardView(key.server, item.card, late, openTask, owner = store.bot(key))
@@ -756,14 +765,20 @@ fun MergeTaskButton(server: String, taskId: String, cwd: String, number: Int, br
 private const val STALL_ROWS_SHOWN = 2
 
 /**
- * The card at the foot of a bot's chat: its tasks that wait on the reader. A tap opens in a sheet
- * what the bot said about the task (`bot_task_reply`); with none, the tap opens the task. X puts
- * the card away until one of them moves and stalls again.
+ * The card at the foot of a chat: its open questions (#1937), then, in a bot's chat, its tasks that
+ * wait on the reader. A question opens in place, whole, with Reply and Dismiss. A task's tap opens
+ * in a sheet what the bot said about it (`bot_task_reply`); with none, the tap opens the task. X
+ * dismisses the questions for good and puts the tasks away until one moves and stalls again.
+ * `reply` puts a question or a task in the chat's composer.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StalledCard(chat: SessionKey, botId: String, tasks: List<SessionKey>, openTask: (SessionKey) -> Unit) {
+fun StalledCard(
+    chat: SessionKey, botId: String?, tasks: List<SessionKey>, openTask: (SessionKey) -> Unit,
+    questions: List<OpenQuestion> = emptyList(), reply: ((ReplyRef) -> Unit)? = null,
+) {
     val store = LocalStore.current
+    var opened by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var dismissed by remember { mutableStateOf(context.botPrefs().getString("dismissedStalls", "").orEmpty()) }
@@ -779,6 +794,7 @@ fun StalledCard(chat: SessionKey, botId: String, tasks: List<SessionKey>, openTa
     }
 
     fun visible(): List<Stall> {
+        if (botId == null) return emptyList()
         val gone = dismissed.split("\n").toSet()
         val card = store.judgedStalls(chat.server, botId, tasks, now) ?: store.stalls(tasks, now)
         return card.filter { it.id !in gone }
@@ -799,25 +815,38 @@ fun StalledCard(chat: SessionKey, botId: String, tasks: List<SessionKey>, openTa
     }
 
     val rows = visible()
-    if (rows.isNotEmpty()) {
+    val count = questions.size + rows.size
+    // A reply closes what it came from: the sheet over the composer, and the row it opened.
+    val answer = reply?.let { r -> { ref: ReplyRef -> all = false; opened = null; r(ref) } }
+
+    @Composable
+    fun question(q: OpenQuestion) = QuestionRowView(chat.server, q, opened == q.id, { opened = if (opened == q.id) null else q.id }, answer)
+
+    if (count > 0) {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.lg)).border(1.dp, Dray.border, RoundedCornerShape(Dray.Radius.lg)).padding(4.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.lg)).border(1.dp, Dray.border, RoundedCornerShape(Dray.Radius.lg)).padding(4.dp)
+                .animateContentSize(),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Waiting on you", Modifier.weight(1f), style = Dray.Font.footnote.copy(color = Dray.secondary))
+                Text("Waiting on you", style = Dray.Font.footnote.copy(color = Dray.secondary))
+                if (count > 1) Text("$count", Modifier.padding(start = 6.dp), style = Dray.Font.footnote.copy(color = Dray.tertiary))
+                Spacer(Modifier.weight(1f))
                 Box(
                     Modifier.size(28.dp).clip(CircleShape).clickable {
                         // Capped, so years of dismissals never grow without end.
                         dismissed = (dismissed.split("\n").filter { it.isNotEmpty() } + rows.map { it.id }).takeLast(200).joinToString("\n")
                         context.botPrefs().edit().putString("dismissedStalls", dismissed).apply()
+                        questions.forEach { store.dismissQuestion(chat.server, it) }
                     }.semantics { contentDescription = "Dismiss" },
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Filled.Close, null, Modifier.size(14.dp), tint = Dray.tertiary) }
             }
-            for (s in rows.take(STALL_ROWS_SHOWN)) StallRowView(chat, s, reading == s.id) { pick(s) }
-            if (rows.size > STALL_ROWS_SHOWN) Text(
-                "Show ${rows.size - STALL_ROWS_SHOWN} more",
+            // Questions first, then tasks, under the one cap.
+            for (q in questions.take(STALL_ROWS_SHOWN)) question(q)
+            for (s in rows.take((STALL_ROWS_SHOWN - questions.size).coerceAtLeast(0))) StallRowView(chat, s, reading == s.id, answer) { pick(s) }
+            if (count > STALL_ROWS_SHOWN) Text(
+                "Show ${count - STALL_ROWS_SHOWN} more",
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).clickable { all = true }.padding(vertical = 8.dp),
                 style = Dray.Font.footnote.copy(color = Dray.secondary), textAlign = TextAlign.Center,
             )
@@ -826,8 +855,9 @@ fun StalledCard(chat: SessionKey, botId: String, tasks: List<SessionKey>, openTa
 
     if (all) ModalBottomSheet({ all = false }, containerColor = Dray.page) {
         Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 24.dp).verticalScroll(rememberScrollState())) {
-            CountTitle("Waiting on you", rows.size, Modifier.padding(start = 12.dp, bottom = 8.dp))
-            for (s in rows) StallRowView(chat, s, reading == s.id) { pick(s) }
+            CountTitle("Waiting on you", count, Modifier.padding(start = 12.dp, bottom = 8.dp))
+            for (q in questions) question(q)
+            for (s in rows) StallRowView(chat, s, reading == s.id, answer) { pick(s) }
         }
     }
     picked?.let { (s, text) ->
@@ -839,13 +869,45 @@ fun StalledCard(chat: SessionKey, botId: String, tasks: List<SessionKey>, openTa
     }
 }
 
+/**
+ * An open question as a row: the triangle in a face's place, the question clamped to two lines, and
+ * its age. A tap opens it in place, whole, with the message it was asked in, Reply and Dismiss.
+ */
 @Composable
-private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, onClick: () -> Unit) {
+private fun QuestionRowView(server: String, q: OpenQuestion, open: Boolean, toggle: () -> Unit, reply: ((ReplyRef) -> Unit)?) {
+    val store = LocalStore.current
+    val context = q.context?.trim()?.takeIf { it.isNotEmpty() && it != q.text.trim() }
+    SwipeToReply(reply?.let { r -> { r(ReplyRef(q.eventId, q.text, questionId = q.id)) } }, iconStart = 8.dp) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).background(if (open) Dray.card else Color.Transparent)) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = toggle).padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            QuestionGlyph(32.dp)
+            Text(q.text, Modifier.weight(1f), style = Dray.Font.subhead, maxLines = if (open) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+            parseDate(q.askedAt)?.let { Text(shortAge(it), style = Dray.Font.footnote.copy(color = Dray.tertiary)) }
+        }
+        if (open) Column(Modifier.padding(start = 50.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            context?.let { MarkdownText(it, Dray.Font.subhead.copy(color = Dray.text.copy(alpha = 0.8f))) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                reply?.let { r -> CardPill("Reply", Icons.AutoMirrored.Filled.Reply) { r(ReplyRef(q.eventId, q.text, questionId = q.id)) } }
+                CardPill("Dismiss", Icons.Filled.Close) { store.dismissQuestion(server, q) }
+            }
+        }
+    }
+    }
+}
+
+@Composable
+private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, reply: ((ReplyRef) -> Unit)?, onClick: () -> Unit) {
     val need = s.judged?.need ?: s.item.need?.let { n ->
         val at = parseDate(n.at)
         val moved = parseDate(s.item.modified)
         if (at != null && moved != null && at >= moved) n.text else null
     }
+    val replyHere = reply?.let { r -> { r(ReplyRef(null, s.item.title.ifEmpty { "Untitled" }, taskId = s.task.id, need = need)) } }
+    SwipeToReply(replyHere, iconStart = 8.dp) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -853,12 +915,15 @@ private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, onClick: 
         BotFace(s.task.id, size = 32.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(s.item.title.ifEmpty { "Untitled" }, Modifier.weight(1f, fill = false), style = Dray.Font.subhead, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                s.pr?.let {
-                    PrGlyph(it, 13.dp)
-                    Text("#${it.number}", style = Dray.Font.footnote.copy(color = if (s.ready) Dray.add else Dray.secondary))
+                // The title and its PR take every free width, so the title is cut only where the rest
+                // needs the room; a spacer weighted beside it held the title to half the row.
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(s.item.title.ifEmpty { "Untitled" }, Modifier.weight(1f, fill = false), style = Dray.Font.subhead, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    s.pr?.let {
+                        PrGlyph(it, 13.dp)
+                        Text("#${it.number}", style = Dray.Font.footnote.copy(color = if (s.ready) Dray.add else Dray.secondary))
+                    }
                 }
-                Spacer(Modifier.weight(1f))
                 if (s.ready && s.pr != null) {
                     val repo = s.judged?.repo
                     when {
@@ -878,6 +943,14 @@ private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, onClick: 
             // A need may never come (bot asleep, nothing to add), so no skeleton waits on one.
             else if (!s.ready) Text("Waiting for your reply", style = Dray.Font.subhead.copy(color = Dray.secondary))
         }
+        // The bot is told which task the reply is about.
+        replyHere?.let { r ->
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).clickable(onClick = r).semantics { contentDescription = "Reply" },
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.AutoMirrored.Filled.Reply, null, Modifier.size(16.dp), tint = Dray.secondary) }
+        }
+    }
     }
 }
 
