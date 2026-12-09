@@ -20,6 +20,7 @@ import com.yogesh.dray.wire.Queued
 import com.yogesh.dray.wire.Routine
 import com.yogesh.dray.wire.SessionItem
 import com.yogesh.dray.wire.Snapshot
+import com.yogesh.dray.wire.ReplyRef
 import com.yogesh.dray.wire.StallRow
 import com.yogesh.dray.wire.StatusEvent
 import com.yogesh.dray.wire.arr
@@ -308,10 +309,11 @@ suspend fun Store.approveIssue(key: SessionKey, cardId: String, number: Int): St
  */
 suspend fun Store.botSend(
     key: SessionKey, text: String, harness: String?, model: String?, effort: String?, stance: String?, fast: Boolean?,
+    replyTo: ReplyRef? = null,
 ): SessionKey? {
     val item = items[key] ?: return null
     if (harness == null || harness == item.harness) {
-        return if (send(key, text, model, effort, stance, fast, effortMoved = effort != null)) key.also { botState.unsent.remove(key) } else null
+        return if (send(key, text, model, effort, stance, fast, effortMoved = effort != null, replyTo = replyTo)) key.also { botState.unsent.remove(key) } else null
     }
     return try {
         val fresh = decodeOrNull<SessionItem>(call(key.server, "get_session_by_id", jsonOf("sessionId" to key.id, "turns" to 0)))
@@ -344,7 +346,7 @@ suspend fun Store.botSend(
                 "harness" to harness, "model" to (model ?: Picks.defaultModel[harness] ?: ""), "effort" to effort,
                 "permissionMode" to Picks.stanceFor(harness, stance ?: fresh.permissionMode), "fast" to (fast ?: false),
                 "cwd" to fresh.cwd, "branch" to null, "useWorktree" to false, "worktreeName" to null, "baseRef" to null,
-                "isNewSession" to true, *sentFrom(),
+                "isNewSession" to true, *sentFrom(), *replyArg(replyTo),
             ),
         )
         decodeOrNull<SessionItem>(reply["snapshot"])?.let { created(key.server, it) }

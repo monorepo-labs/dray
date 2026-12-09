@@ -55,6 +55,8 @@ import com.yogesh.dray.model.TurnPrompt
 import com.yogesh.dray.model.buildTurns
 import com.yogesh.dray.model.plural
 import com.yogesh.dray.wire.ImageRef
+import com.yogesh.dray.wire.ReplyRef
+import com.yogesh.dray.store.cardQuestions
 import com.yogesh.dray.store.cancelQueued
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -82,6 +84,15 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
     LaunchedEffect(key) { store.open(key) }
 
     val list = rememberLazyListState()
+    val jump = remember(key) { Jump() }
+    val order = remember(key) { RowOrder() }
+    val questions = store.cardQuestions(listOf(key))
+    val reply: ((ReplyRef) -> Unit)? = if (item?.archived == true) null else ({ store.replies[key] = it })
+    RunJump(
+        jump, list, transcript,
+        rowOf = { id -> turns.firstOrNull { t -> t.id == id || t.finalId == id || t.work.any { it.id == id } }?.let { order.indexOf(it.id) } },
+        older = { (transcript?.olderBefore != null).also { if (it) store.loadOlder(key) } },
+    )
     // Pinned while within 40dp of the end; only the reader's own scroll moves it.
     var follow by remember { mutableStateOf(true) }
     val slack = with(LocalDensity.current) { 40.dp.toPx() }
@@ -106,6 +117,8 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
         LocalImageServer provides key.server,
         LocalCallSession provides key,
         LocalChatList provides list,
+        LocalJump provides jump,
+        LocalReply provides reply,
         LocalOpenRun provides { id: String ->
             val run = store.runsOf(key).firstOrNull { it.id == id }
             when {
@@ -132,8 +145,13 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
                         verticalArrangement = Arrangement.spacedBy(28.dp, Alignment.Bottom),
                     ) {
                         // Built bottom up: the list is reversed, so it rests on its newest row.
-                        cardAsks(asks).forEach { ask -> item("ask-${ask.id}") { MaxWidth { AskCard(key, ask) } } }
-                        item("status") {
+                        order.start()
+                        // By the composer that answers it, as a bot's card sits in its chat.
+                        if (questions.isNotEmpty()) row(order, "questions") {
+                            MaxWidth { StalledCard(key, null, emptyList(), {}, questions, reply) }
+                        }
+                        cardAsks(asks).forEach { ask -> row(order, "ask-${ask.id}") { MaxWidth { AskCard(key, ask) } } }
+                        row(order, "status") {
                             MaxWidth {
                                 when {
                                     store.checking(key) -> CheckingLine()
@@ -144,7 +162,7 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
                             }
                         }
                         if (transcript != null) store.transcriptErrors[key]?.let { err ->
-                            item("refresh-error") { MaxWidth { RefreshError(err) { store.retryLoad(key) } } }
+                            row(order, "refresh-error") { MaxWidth { RefreshError(err) { store.retryLoad(key) } } }
                         }
                         queued.reversed().forEach { q ->
                             val cancel = if (q != queued.last() || cancelling) null else ({
@@ -152,9 +170,9 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
                                 scope.launch { store.cancelQueued(key); cancelling = false }
                                 Unit
                             })
-                            item("queued-${q.id}") { MaxWidth { UserBubble(TurnPrompt(q.text, null, emptyList()), queued = true, cancel = cancel) } }
+                            row(order, "queued-${q.id}") { MaxWidth { UserBubble(TurnPrompt(q.text, null, emptyList()), queued = true, cancel = cancel) } }
                         }
-                        turns.reversed().forEach { t -> item(t.id) { MaxWidth { TurnView(t) } } }
+                        turns.reversed().forEach { t -> row(order, t.id) { MaxWidth { TurnView(t) } } }
                         if (!store.checking(key)) placeholder(key, transcript == null, turns.isEmpty() && !busy && queued.isEmpty())
                         if (transcript?.olderBefore != null) item("older") { MaxWidth { Older(key) } }
                     }

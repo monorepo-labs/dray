@@ -12,6 +12,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -59,6 +60,7 @@ import com.yogesh.dray.model.mcpSummary
 import com.yogesh.dray.model.summaryLabel
 import com.yogesh.dray.model.toolLabel
 import com.yogesh.dray.wire.ImageRef
+import com.yogesh.dray.wire.ReplyRef
 import androidx.compose.runtime.staticCompositionLocalOf
 
 /** The session a tool row's whole body is read from. */
@@ -75,8 +77,12 @@ private const val LIVE_ROWS = 5
 fun TurnView(turn: Turn) {
     // Per segment index, so a fold opened mid-turn stays open as the turn finishes.
     val open = remember(turn.id) { mutableStateMapOf<Int, Boolean>() }
-    Column(Modifier.fillMaxWidth().animateContentSize(tween(280)), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        turn.prompt?.let { UserBubble(it) }
+    // Bled past its edges so a lit message's border, drawn outside the text, survives the size animation's clip.
+    Column(
+        Modifier.fillMaxWidth().bleed(RING_X, RING_Y).animateContentSize(tween(280)).padding(horizontal = RING_X, vertical = RING_Y),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        turn.prompt?.let { UserBubble(it, eventId = turn.id) }
         val collapsible = turn.completed && turn.rows >= 3
         val segments = turn.segments
         var finalShown = turn.finalLifted
@@ -97,12 +103,12 @@ fun TurnView(turn: Turn) {
                     if (!turn.finalLifted && collapsible && i == segments.lastIndex && !isOpen) finalShown = true
                 }
                 seg.cards.forEach { ItemRow(it) }
-                seg.prompt?.let { UserBubble(TurnPrompt(it.text, it.from, it.images), queued = false) }
+                seg.prompt?.let { UserBubble(TurnPrompt(it.text, it.from, it.images, it.replyTo), queued = false, eventId = it.id) }
             }
         } else {
             turn.work.forEach { ItemRow(it) }
         }
-        if (finalShown) turn.finalText?.let { MarkdownText(it) }
+        if (finalShown) turn.finalText?.let { AgentWords(turn.finalId, it) }
         turn.failure?.let { FailureRow(it) }
     }
 }
@@ -119,10 +125,10 @@ private fun LiveWork(items: List<Item>, open: Boolean, toggle: () -> Unit) {
 @Composable
 fun ItemRow(item: Item) {
     when (item) {
-        is Item.Text -> MarkdownText(item.text)
+        is Item.Text -> AgentWords(item.id, item.text)
         is Item.Tool -> ToolRow(item.call)
         is Item.Group -> GroupRow(item)
-        is Item.Prompt -> UserBubble(TurnPrompt(item.text, item.from, item.images))
+        is Item.Prompt -> UserBubble(TurnPrompt(item.text, item.from, item.images, item.replyTo), eventId = item.id)
         is Item.Failure -> FailureRow(item.text)
         is Item.Secret -> SecretItemLine(item)
     }
@@ -151,9 +157,21 @@ fun FailureRow(text: String) {
     }
 }
 
-/** The reader's own words: right-aligned in the sent blue. A relayed one names its sender above. */
+/**
+ * The agent's words, which a long press offers to reply to where the chat takes a reply, and which
+ * a quote's jump borders for a moment.
+ */
 @Composable
-fun UserBubble(prompt: TurnPrompt, queued: Boolean = false, cancel: (() -> Unit)? = null) {
+fun AgentWords(id: String?, text: String) {
+    val reply = LocalReply.current
+    Replyable(text, if (reply != null && id != null) ({ reply(ReplyRef(id, text)) }) else null) { press ->
+        MarkdownText(text, modifier = press.ringWhenLit(id, Dray.Radius.md, RING_X, RING_Y))
+    }
+}
+
+/** The reader's own words: right-aligned in the sent blue. A relayed one names its sender above, a reply quotes what it answers. */
+@Composable
+fun UserBubble(prompt: TurnPrompt, queued: Boolean = false, cancel: (() -> Unit)? = null, eventId: String? = null) {
     Column(
         Modifier.fillMaxWidth().padding(start = 48.dp),
         horizontalAlignment = Alignment.End,
@@ -169,11 +187,13 @@ fun UserBubble(prompt: TurnPrompt, queued: Boolean = false, cancel: (() -> Unit)
             }
             Thumbnails(prompt.images, end = true, sent = true)
             if (prompt.text.isNotBlank()) {
-                ClampedText(
-                    prompt.text,
-                    Dray.Font.body.copy(color = Dray.onSent),
-                    Modifier.clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.sent).padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+                Column(
+                    Modifier.ringWhenLit(eventId, Dray.Radius.xl).clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.sent)
+                        .padding(horizontal = 14.dp, vertical = 10.dp).width(IntrinsicSize.Max),
+                ) {
+                    prompt.replyTo?.let { ReplyQuote(it) }
+                    ClampedText(prompt.text, Dray.Font.body.copy(color = Dray.onSent))
+                }
             }
         }
         if (queued) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

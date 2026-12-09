@@ -61,6 +61,9 @@ import com.yogesh.dray.store.hiddenAsks
 import com.yogesh.dray.store.task
 import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.ImageRef
+import com.yogesh.dray.wire.ReplyRef
+import com.yogesh.dray.store.cardQuestions
+import com.yogesh.dray.model.BotRow
 import com.yogesh.dray.wire.Payload
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -127,6 +130,22 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
     }
 
     val list = rememberLazyListState()
+    val jump = remember(key) { Jump() }
+    val order = remember(key) { RowOrder() }
+    val questions = store.cardQuestions(chat)
+    val reply: ((ReplyRef) -> Unit)? = if (item?.archived == true) null else ({ store.replies[key] = it })
+    RunJump(
+        jump, list, items.size,
+        rowOf = { id -> rows.firstOrNull { it is BotRow.One && it.item.id == id }?.let { order.indexOf(it.id) } },
+        older = {
+            val top = segments[0]
+            when {
+                store.transcripts[top]?.olderBefore != null -> true.also { store.loadOlder(top) }
+                hidden != null -> true.also { scope.launch { store.load(hidden) } }
+                else -> false
+            }
+        },
+    )
     var follow by remember { mutableStateOf(true) }
     val slack = with(LocalDensity.current) { 40.dp.toPx() }
     LaunchedEffect(list) {
@@ -148,6 +167,8 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
         LocalImageServer provides key.server,
         LocalCallSession provides key,
         LocalChatList provides list,
+        LocalJump provides jump,
+        LocalReply provides reply,
         LocalOpenImage provides { ref: ImageRef ->
             val shots = botShots(items, ref) ?: listOf(Shot(ref, "Image", ref.path ?: ref.url))
             gallery = shots to shots.indexOfFirst { it.ref == ref }.coerceAtLeast(0)
@@ -178,10 +199,11 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
                             verticalArrangement = Arrangement.spacedBy(28.dp, Alignment.Bottom),
                         ) {
                             // Built bottom up: the list is reversed, so it rests on its newest row.
-                            item("stalls") { MaxWidth { StalledCard(key, bot.id, tasks, openTask) } }
+                            order.start()
+                            row(order, "stalls") { MaxWidth { StalledCard(key, bot.id, tasks, openTask, questions, reply) } }
                             // Answered by the task's own key, so the reply reaches its server, not this chat's.
                             taskAsks.reversed().forEach { (k, e) ->
-                                item("task-ask-${e.id}") {
+                                row(order, "task-ask-${e.id}") {
                                     MaxWidth {
                                         // A secret card names its task inside it, on its asker row.
                                         if (e.payload is Payload.SecretRequested) AskCard(k, e, asker = store.secretSessionParty(k))
@@ -192,8 +214,8 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
                                     }
                                 }
                             }
-                            cardAsks(asks).reversed().forEach { ask -> item("ask-${ask.id}") { MaxWidth { AskCard(key, ask) } } }
-                            item("status") {
+                            cardAsks(asks).reversed().forEach { ask -> row(order, "ask-${ask.id}") { MaxWidth { AskCard(key, ask) } } }
+                            row(order, "status") {
                                 MaxWidth {
                                     val events = transcript?.events.orEmpty()
                                     when {
@@ -209,14 +231,14 @@ fun BotChatScreen(opened: SessionKey, bot: Bot, back: () -> Unit, openTask: (Ses
                                 }
                             }
                             if (transcript != null) store.transcriptErrors[key]?.let { err ->
-                                item("refresh-error") {
+                                row(order, "refresh-error") {
                                     MaxWidth {
                                         Text("Couldn't load new messages. ${sentence(err)}", Modifier.clickable { store.retryLoad(key) }, style = Dray.Font.footnote.copy(color = Dray.secondary))
                                     }
                                 }
                             }
-                            queued.reversed().forEach { q -> item("queued-${q.id}") { MaxWidth { BotUserBubble(q.text) } } }
-                            for (i in rows.indices.reversed()) item(rows[i].id) {
+                            queued.reversed().forEach { q -> row(order, "queued-${q.id}") { MaxWidth { BotUserBubble(q.text) } } }
+                            for (i in rows.indices.reversed()) row(order, rows[i].id) {
                                 MaxWidth { BotChatRow(key, rows, i, items, newFrom?.at, openTask, openSession) }
                             }
                             if (transcript == null && !store.checking(key)) item("placeholder") {

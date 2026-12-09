@@ -13,12 +13,21 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,6 +41,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
@@ -127,13 +139,14 @@ private fun inkOf(emoji: String, px: Float): RectF? = measured.getOrPut(emoji to
 }
 
 /**
- * A bot's message, which a long press reacts to, as a messenger does: the set opens over it, and
- * nothing else with it, a reaction and a copy being two different things. `content` takes the
- * press on the modifier it is handed. Nothing reacts where `key` is null or the chat is settled.
+ * A bot's message, which a long press reacts to, as a messenger does: the set opens over it, with
+ * Reply under it, and a copy is no part of it. `content` takes the press on the modifier it is
+ * handed. Nothing reacts where `key` is null or the chat is settled; `reply` puts the message in
+ * the composer, and is null where nothing can be sent.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Reactable(key: SessionKey?, messageId: String, current: String?, content: @Composable (Modifier) -> Unit) {
+fun Reactable(key: SessionKey?, messageId: String, current: String?, reply: (() -> Unit)? = null, content: @Composable (Modifier) -> Unit) {
     val store = LocalStore.current
     val haptic = LocalHapticFeedback.current
     var picking by remember { mutableStateOf(false) }
@@ -152,20 +165,76 @@ fun Reactable(key: SessionKey?, messageId: String, current: String?, content: @C
         // selection measuring across the two throws "layouts are not part of the same hierarchy".
         if (picking && key != null) Popup(OverOrUnder, onDismissRequest = { picking = false }, properties = PopupProperties(focusable = true)) {
             val shape = RoundedCornerShape(percent = 50)
-            DisableSelection { Row(
-                Modifier.shadow(12.dp, shape).clip(shape).background(Dray.raised).border(0.5.dp, Color.White.copy(alpha = 0.14f), shape)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                for (emoji in reactions) Box(
-                    Modifier.size(42.dp).clip(CircleShape).background(if (emoji == current) Dray.tile else Color.Transparent)
-                        .clickable(onClickLabel = reactionLabels[emoji]) {
-                            if (emoji != current) store.react(key, messageId, emoji)
-                            picking = false
-                        },
-                    contentAlignment = Alignment.Center,
-                ) { Text(emoji, style = Dray.Font.body.copy(fontSize = 24.sp, lineHeight = 28.sp)) }
+            DisableSelection { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.shadow(12.dp, shape).clip(shape).background(Dray.raised).border(0.5.dp, Color.White.copy(alpha = 0.14f), shape)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    for (emoji in reactions) Box(
+                        Modifier.size(42.dp).clip(CircleShape).background(if (emoji == current) Dray.tile else Color.Transparent)
+                            .clickable(onClickLabel = reactionLabels[emoji]) {
+                                if (emoji != current) store.react(key, messageId, emoji)
+                                picking = false
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) { Text(emoji, style = Dray.Font.body.copy(fontSize = 24.sp, lineHeight = 28.sp)) }
+                }
+                reply?.let { MessageActions(listOf(MessageAction("Reply", Icons.AutoMirrored.Filled.Reply) { picking = false; it() })) }
             } }
+        }
+    }
+}
+
+/** One line of a message's long-press menu. */
+class MessageAction(val label: String, val icon: ImageVector, val run: () -> Unit)
+
+/** A message's long-press menu, under the reaction set where there is one: an icon and a label a line. */
+@Composable
+fun MessageActions(actions: List<MessageAction>) {
+    val shape = RoundedCornerShape(Dray.Radius.lg)
+    Column(
+        Modifier.width(IntrinsicSize.Max).widthIn(min = 160.dp).shadow(12.dp, shape).clip(shape).background(Dray.raised)
+            .border(0.5.dp, Color.White.copy(alpha = 0.14f), shape),
+    ) {
+        for (a in actions) Row(
+            Modifier.fillMaxWidth().clickable(onClick = a.run).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(a.icon, null, Modifier.size(18.dp), tint = Dray.text)
+            Text(a.label, style = Dray.Font.body)
+        }
+    }
+}
+
+/**
+ * The agent's words in a task's chat, which a long press offers to reply to. It takes the press
+ * from the chat's selection, so Copy comes with Reply. Nothing where `reply` is null, a settled chat.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Replyable(text: String, reply: (() -> Unit)?, content: @Composable (Modifier) -> Unit) {
+    if (reply == null) return content(Modifier)
+    val haptic = LocalHapticFeedback.current
+    val clipboard = LocalClipboardManager.current
+    var menu by remember { mutableStateOf(false) }
+    val press = Modifier.combinedClickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = null,
+        onLongClickLabel = "Message actions",
+        onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true },
+        onClick = {},
+    )
+    Box {
+        DisableSelection { content(press) }
+        if (menu) Popup(OverOrUnder, onDismissRequest = { menu = false }, properties = PopupProperties(focusable = true)) {
+            DisableSelection {
+                MessageActions(listOf(
+                    MessageAction("Reply", Icons.AutoMirrored.Filled.Reply) { menu = false; reply() },
+                    MessageAction("Copy", Icons.Outlined.ContentCopy) { menu = false; clipboard.setText(AnnotatedString(text)) },
+                ))
+            }
         }
     }
 }

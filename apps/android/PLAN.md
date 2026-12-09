@@ -67,6 +67,16 @@ reads and drives it over the same WebSocket the desktop and iOS use
   (`continueAt`, `set_auto_continue`), the desktop's `AutoContinueNotice`.
 - **Permission and question cards**, answered in place, in the transcript and
   under the row in the list.
+- **Replies and open questions** (#1937, the desktop's #1944): a long press on
+  the agent's words offers Reply, under the reaction set in a bot's chat and
+  with Copy in a task's, since it takes the press from text selection. Reply
+  puts a quote strip over the dock, sent as `send_msg`'s `replyTo`; the sent
+  bubble's quote jumps to the original, read back a page at a time, and
+  borders it for a second (`ui/Replies.kt`). Waiting on you lists the
+  server's open questions (`live_state`'s `questions`, `questions_changed`)
+  above a bot's waiting tasks, and in a task's chat on its own; a question
+  opens in place with Reply and Dismiss (`dismiss_question`, final on every
+  device), and a task row has Reply.
 - **Servers** in Settings: state, on/off, Fix, remove, add.
 - **Open bot at launch** in Settings (#1517), Off unless a bot is picked: the
   app opens on that bot's chat at launch (the first bot where the picked one
