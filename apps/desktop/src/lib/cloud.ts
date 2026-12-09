@@ -56,7 +56,7 @@ export { cloudServer as isCloud } from "@/lib/servers";
 /// The `owner/repo` a project's remote names on GitHub, which is what a cloud
 /// machine clones. Any other remote has nothing to clone from there.
 export function githubSlug(remote: string | null | undefined): string | null {
-  return remote?.match(/^github\.com\/([^/]+\/[^/]+)$/)?.[1] ?? null;
+  return remote?.match(/^(?:www\.|ssh\.)?github\.com\/([^/]+\/[^/]+)$/)?.[1] ?? null;
 }
 
 /// Which projects send new tasks to Cloud, by project key: the composer's

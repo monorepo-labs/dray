@@ -223,6 +223,9 @@ struct Via {
     parent: String,
     /// Its id in the parent's `servers.json`, which the hello names.
     machine: String,
+    /// A Boat task machine the parent made with its key (#1957): drawn as a
+    /// task's machine, and woken and dropped by asking the parent.
+    byo: bool,
 }
 
 /// The same every run for the pair, so a relayed machine's kept rows and
@@ -288,7 +291,7 @@ impl Conn {
     }
 
     /// A connection to machine `machine` of `parent`, through `parent`.
-    fn relayed(parent: &str, machine: &str, name: &str) -> Self {
+    fn relayed(parent: &str, machine: &str, name: &str, byo: bool) -> Self {
         let saved = Saved {
             id: relayed_id(parent, machine),
             name: name.into(),
@@ -306,7 +309,7 @@ impl Conn {
         };
         let mut conn = Conn::new(Saved { off: true, ..saved });
         conn.saved.off = false;
-        conn.via = Some(Via { parent: parent.into(), machine: machine.into() });
+        conn.via = Some(Via { parent: parent.into(), machine: machine.into(), byo });
         conn.restart();
         conn
     }
@@ -375,11 +378,15 @@ fn info(conn: &Conn) -> ServerInfo {
             note: row.note.clone(),
         }),
         // A Boat task machine is one task's as a Cloud one is, and drawn alike.
-        cloud: conn.saved.cloud.is_some() || conn.saved.byo.is_some(),
+        cloud: conn.saved.cloud.is_some() || conn.saved.byo.is_some() || conn.via.as_ref().is_some_and(|v| v.byo),
         cloud_bot: conn.saved.cloud_bot,
         via: conn.via.as_ref().map(|v| v.parent.clone()),
         via_machine: conn.via.as_ref().map(|v| v.machine.clone()),
-        kind: kind_of(&conn.saved, conn.met.as_ref()),
+        // Another server's Boat machine carries no `byo` of its own here.
+        kind: match conn.via.as_ref().is_some_and(|v| v.byo) {
+            true => ServerKind::Boat,
+            false => kind_of(&conn.saved, conn.met.as_ref()),
+        },
     }
 }
 
@@ -657,17 +664,17 @@ fn prune(list: &mut Vec<Conn>) -> Vec<String> {
 /// `share_machines` answers and `machines_shared` carries: `{on, machines:
 /// [{id, name}]}`. A machine the list no longer names goes, kept rows and all.
 fn follow(parent: &str, sharing: &Value) {
-    let listed: Vec<(&str, &str)> = sharing["machines"]
+    let listed: Vec<(&str, &str, bool)> = sharing["machines"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|m| Some((m["id"].as_str()?, m["name"].as_str().unwrap_or_default())))
+        .filter_map(|m| Some((m["id"].as_str()?, m["name"].as_str().unwrap_or_default(), m["byo"].as_bool().unwrap_or(false))))
         .collect();
     let mut dropped = Vec::new();
     {
         let mut list = conns();
         list.retain_mut(|conn| {
-            let gone = conn.via.as_ref().is_some_and(|v| v.parent == parent && !listed.iter().any(|(m, _)| *m == v.machine));
+            let gone = conn.via.as_ref().is_some_and(|v| v.parent == parent && !listed.iter().any(|(m, ..)| *m == v.machine));
             if gone {
                 if let Some(task) = conn.task.take() {
                     task.abort();
@@ -676,11 +683,16 @@ fn follow(parent: &str, sharing: &Value) {
             }
             !gone
         });
-        for (machine, name) in listed {
+        for (machine, name, byo) in listed {
             let id = relayed_id(parent, machine);
             match list.iter_mut().find(|c| c.saved.id == id) {
-                Some(conn) => conn.saved.name = name.to_string(),
-                None => list.push(Conn::relayed(parent, machine, name)),
+                Some(conn) => {
+                    conn.saved.name = name.to_string();
+                    if let Some(via) = conn.via.as_mut() {
+                        via.byo = byo;
+                    }
+                }
+                None => list.push(Conn::relayed(parent, machine, name, byo)),
             }
         }
     }
@@ -735,7 +747,7 @@ pub async fn start(sink: Sink) {
             if list.iter().any(|c| c.saved.id == relayed_id(&met.parent, &met.machine)) {
                 continue;
             }
-            let mut conn = Conn::relayed(&met.parent, &met.machine, &met.name);
+            let mut conn = Conn::relayed(&met.parent, &met.machine, &met.name, met.byo);
             conn.met = Some(met.welcome);
             list.push(conn);
         }
@@ -1345,6 +1357,9 @@ enum Sleeper {
     /// A task machine on the reader's own Boat account (#1861), resumed with
     /// the key this machine's server holds.
     Byo(String),
+    /// One another server made with the key it holds (#1957), which that
+    /// server resumes: `parent` and the machine's id there.
+    RelayedByo { parent: String, machine: String },
 }
 
 /// Resumes a stopped sandbox or cloud machine and returns once the server on
@@ -1363,11 +1378,12 @@ async fn wake(id: String, started: bool) -> Result<(), String> {
         if conn.status == ServerStatus::Connected {
             return Ok(());
         }
-        let sleeper = match (&conn.saved.boat, &conn.saved.cloud, &conn.saved.byo) {
-            (_, Some(sandbox), _) => Sleeper::Cloud { sandbox: sandbox.clone(), started },
-            (_, None, Some(sandbox)) => Sleeper::Byo(sandbox.clone()),
-            (Some(link), None, None) => Sleeper::Boat(link.clone()),
-            (None, None, None) => return Err("This server is not a boat sandbox.".into()),
+        let sleeper = match (&conn.saved.boat, &conn.saved.cloud, &conn.saved.byo, &conn.via) {
+            (_, Some(sandbox), ..) => Sleeper::Cloud { sandbox: sandbox.clone(), started },
+            (_, None, Some(sandbox), _) => Sleeper::Byo(sandbox.clone()),
+            (Some(link), None, None, _) => Sleeper::Boat(link.clone()),
+            (None, None, None, Some(via)) if via.byo => Sleeper::RelayedByo { parent: via.parent.clone(), machine: via.machine.clone() },
+            (None, None, None, _) => return Err("This server is not a boat sandbox.".into()),
         };
         // Asking for the sandbox back is asking to reach it: a connection left
         // off would never come up, and a send waiting on it would time out.
@@ -1452,6 +1468,12 @@ async fn wake_boat(id: String, sleeper: Sleeper) {
         Sleeper::Byo(sandbox) => {
             if let Err(why) = crate::byo_boat::resume(sandbox).await {
                 settle(BoatPhase::Stopped, Some(why), true);
+                return;
+            }
+        }
+        Sleeper::RelayedByo { parent, machine } => {
+            if let Err(why) = server_invoke(parent.clone(), "boat_wake".into(), json!({ "id": machine }), None).await {
+                settle(BoatPhase::Stopped, Some(why.as_str().map_or_else(|| why.to_string(), str::to_string)), true);
                 return;
             }
         }
@@ -1855,6 +1877,15 @@ pub async fn drop_cloud_machine(id: String) -> Result<(), String> {
     // settle leaves it holding no live session just as it does a task's, which
     // read as done and deleted it with every agent's sign-in on it.
     if conns().iter().any(|c| c.saved.id == id && c.saved.cloud_bot) {
+        return Ok(());
+    }
+    // Another server's Boat machine is that server's to delete; its share list
+    // then drops this connection.
+    let relayed = conns().iter().find(|c| c.saved.id == id).and_then(|c| c.via.clone()).filter(|v| v.byo);
+    if let Some(via) = relayed {
+        server_invoke(via.parent, "boat_drop".into(), json!({ "id": via.machine }), None)
+            .await
+            .map_err(|e| e.as_str().map_or_else(|| e.to_string(), str::to_string))?;
         return Ok(());
     }
     let byo = conns().iter().find(|c| c.saved.id == id).and_then(|c| c.saved.byo.clone());
@@ -2337,6 +2368,8 @@ struct MetRelayed {
     machine: String,
     name: String,
     welcome: Welcome,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    byo: bool,
 }
 
 static MET_RELAYED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -2371,7 +2404,7 @@ async fn remember_relayed(id: &str, welcome: &Welcome) {
     let Some((via, name)) = conns().iter().find(|c| c.saved.id == id).and_then(|c| Some((c.via.clone()?, c.saved.name.clone()))) else {
         return;
     };
-    let met = MetRelayed { parent: via.parent, machine: via.machine, name, welcome: welcome.clone() };
+    let met = MetRelayed { parent: via.parent, machine: via.machine, name, welcome: welcome.clone(), byo: via.byo };
     edit_met_relayed(|list| {
         list.retain(|m| relayed_id(&m.parent, &m.machine) != id);
         list.push(met);
@@ -3437,7 +3470,7 @@ mod tests {
     /// name; and once its server is added directly, the copy goes at once.
     #[tokio::test]
     async fn a_relayed_machine_takes_no_name_and_gives_way_to_its_direct_twin() {
-        let mut relayed = Conn::relayed("parent", "machine", "vps");
+        let mut relayed = Conn::relayed("parent", "machine", "vps", false);
         relayed.met = Some(Welcome { identity: Some(crate::serve::server_id("its-token")), ..Default::default() });
         relayed.status = ServerStatus::Connected;
         let mut list = vec![relayed];
