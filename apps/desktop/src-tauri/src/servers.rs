@@ -722,6 +722,20 @@ pub async fn start(sink: Sink) {
         list.push(Conn::new(this_mac));
         list.extend(saved.into_iter().map(Conn::new));
     }
+    let relayed = relayed_at_start().await;
+    {
+        // Pushed under the lock they are made in: a relayed connection's loop
+        // ends at once where its id is not on the list yet.
+        let mut list = conns();
+        for met in relayed {
+            if list.iter().any(|c| c.saved.id == relayed_id(&met.parent, &met.machine)) {
+                continue;
+            }
+            let mut conn = Conn::relayed(&met.parent, &met.machine, &met.name);
+            conn.met = Some(met.welcome);
+            list.push(conn);
+        }
+    }
     announce();
     tokio::spawn(watch_boats());
     tokio::spawn(watch_cloud());
@@ -1007,6 +1021,7 @@ async fn run_relayed(id: String, via: Via) {
             Ok((ws, welcome)) => {
                 if is_twin(&welcome).await {
                     drop(ws);
+                    forget_cache(&id).await;
                     if let Some(conn) = conns().iter_mut().find(|c| c.saved.id == id) {
                         conn.twin = true;
                         conn.met = Some(welcome);
@@ -1016,6 +1031,7 @@ async fn run_relayed(id: String, via: Via) {
                     return;
                 }
                 backoff = Duration::from_secs(1);
+                remember_relayed(&id, &welcome).await;
                 if let Some(conn) = conns().iter_mut().find(|c| c.saved.id == id) {
                     conn.live = Some((url, token));
                     conn.met = Some(welcome);
@@ -2295,10 +2311,83 @@ async fn cache_path(id: &str) -> Option<std::path::PathBuf> {
     safe.then(|| dir.join(format!("{id}.json")))
 }
 
+/// Every path that drops a server or a relayed machine comes through here, so
+/// a relayed one is forgotten (`relayed.json`) along with its rows.
 async fn forget_cache(id: &str) {
     if let Some(path) = cache_path(id).await {
         let _ = tokio::fs::remove_file(path).await;
     }
+    if id.starts_with("via-") {
+        edit_met_relayed(|list| list.retain(|m| relayed_id(&m.parent, &m.machine) != id)).await;
+    }
+}
+
+/// A relayed machine that welcomed this app as itself, not a twin (#1942). A
+/// relayed connection is otherwise rebuilt only from its parent's share list
+/// and hidden until it welcomes us, so one down at launch drew no rows at all,
+/// and `server_caches` deleted the rows it had kept. Kept per home, beside
+/// `server-cache`; the parent's share list still decides when it goes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct MetRelayed {
+    parent: String,
+    machine: String,
+    name: String,
+    welcome: Welcome,
+}
+
+static MET_RELAYED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn met_relayed_path() -> Option<std::path::PathBuf> {
+    store::get_home_app_dir().await.ok().map(|dir| dir.join("relayed.json"))
+}
+
+async fn met_relayed() -> Vec<MetRelayed> {
+    let Some(path) = met_relayed_path().await else { return Vec::new() };
+    store::read_json(&path).await.unwrap_or_default()
+}
+
+/// Rewrites `relayed.json` through `change`, only where it moved.
+async fn edit_met_relayed(change: impl FnOnce(&mut Vec<MetRelayed>)) {
+    let _guard = MET_RELAYED.lock().await;
+    let Some(path) = met_relayed_path().await else { return };
+    let mut list: Vec<MetRelayed> = store::read_json(&path).await.unwrap_or_default();
+    let before = list.clone();
+    change(&mut list);
+    if list == before {
+        return;
+    }
+    let written = async { store::write_atomic(&path, serde_json::to_string_pretty(&list)?).await };
+    if let Err(e) = written.await {
+        eprintln!("[relayed write err] {e:#}");
+    }
+}
+
+/// Notes that relayed machine `id` welcomed this app as `welcome`.
+async fn remember_relayed(id: &str, welcome: &Welcome) {
+    let Some((via, name)) = conns().iter().find(|c| c.saved.id == id).and_then(|c| Some((c.via.clone()?, c.saved.name.clone()))) else {
+        return;
+    };
+    let met = MetRelayed { parent: via.parent, machine: via.machine, name, welcome: welcome.clone() };
+    edit_met_relayed(|list| {
+        list.retain(|m| relayed_id(&m.parent, &m.machine) != id);
+        list.push(met);
+    })
+    .await;
+}
+
+/// The relayed machines met before, to open at launch: each shown at once
+/// from what it last said, so its kept rows stand in while it or its parent is
+/// down. A parent no longer listed, or a machine since added directly (a
+/// twin), is skipped.
+async fn relayed_at_start() -> Vec<MetRelayed> {
+    let parents: Vec<String> = conns().iter().filter(|c| c.via.is_none() && !c.saved.off).map(|c| c.saved.id.clone()).collect();
+    let mut out = Vec::new();
+    for met in met_relayed().await {
+        if parents.contains(&met.parent) && !is_twin(&met.welcome).await {
+            out.push(met);
+        }
+    }
+    out
 }
 
 /// Keeps `cache` as `server`'s last known lists. A server no longer on the
@@ -2324,7 +2413,12 @@ pub async fn server_caches() -> HashMap<String, Value> {
     // A file that failed to read must not count as "all removed".
     let read = crate::machines::try_load().await;
     let prune = read.is_ok();
-    let listed: Vec<String> = read.unwrap_or_default().into_iter().map(|s| s.id).collect();
+    let mut listed: Vec<String> = read.unwrap_or_default().into_iter().map(|s| s.id).collect();
+    // A relayed machine is in no `servers.json`; its parent being there is
+    // what keeps its rows (#1942).
+    let relayed = met_relayed().await.into_iter().filter(|m| listed.contains(&m.parent));
+    let relayed: Vec<String> = relayed.map(|m| relayed_id(&m.parent, &m.machine)).collect();
+    listed.extend(relayed);
     let mut out = HashMap::new();
     let Ok(dir) = store::app_subdir("server-cache").await else { return out };
     let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { return out };
