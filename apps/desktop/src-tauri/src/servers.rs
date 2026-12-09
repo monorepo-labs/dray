@@ -9,6 +9,7 @@
 //! struct the frontend is handed.
 
 use crate::machines::{admit_with, credential_name, default_name, normalize, BoatLink, Saved, Socket, Welcome, ADMIT, REFUSED};
+use crate::releases::Releases;
 use crate::{boat, cloud, sink::Sink, ssh, store};
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
@@ -400,52 +401,6 @@ fn latest(conn: &Conn) -> Option<String> {
     (behind && conn.saved.ignored.as_ref() != Some(&newest)).then_some(newest)
 }
 
-/// The newest releases out, each channel's: CLI ones, which a `dray-serve`
-/// ships in, and app ones, which another Mac's Dray.app serves from.
-#[derive(Debug, Clone, Default)]
-struct Releases {
-    stable: Option<semver::Version>,
-    beta: Option<semver::Version>,
-    app_stable: Option<semver::Version>,
-    app_beta: Option<semver::Version>,
-}
-
-impl Releases {
-    /// From GitHub's tags, the way install.sh reads them: `cli-v` or `v` and a
-    /// version, a prerelease one being a beta. Newest by semver, so a beta
-    /// sorts below its own release.
-    fn from_tags<'a>(tags: impl Iterator<Item = &'a str>) -> Self {
-        let mut out = Releases::default();
-        for tag in tags {
-            let (cli, rest) = match tag.strip_prefix("cli-v") {
-                Some(rest) => (true, rest),
-                None => match tag.strip_prefix('v') {
-                    Some(rest) => (false, rest),
-                    None => continue,
-                },
-            };
-            let Ok(v) = semver::Version::parse(rest) else { continue };
-            let slot = match (cli, v.pre.is_empty()) {
-                (true, true) => &mut out.stable,
-                (true, false) => &mut out.beta,
-                (false, true) => &mut out.app_stable,
-                (false, false) => &mut out.app_beta,
-            };
-            if slot.as_ref().is_none_or(|have| v > *have) {
-                *slot = Some(v);
-            }
-        }
-        out
-    }
-
-    /// The newest a server on this channel would install. Beta takes stable
-    /// releases too, so whichever is newer.
-    fn newest(&self, beta: bool, app: bool) -> Option<&semver::Version> {
-        let (stable, pre) = if app { (&self.app_stable, &self.app_beta) } else { (&self.stable, &self.beta) };
-        if beta { stable.as_ref().max(pre.as_ref()) } else { stable.as_ref() }
-    }
-}
-
 /// Whether a newer release than the one a server runs is out on its channel.
 /// One that says no version predates saying, so anything out is newer; one
 /// with a version and no release is a local build and is never offered one.
@@ -462,8 +417,7 @@ fn behind(met: &Welcome, beta: bool, releases: &Releases) -> bool {
     running.and_then(|r| semver::Version::parse(r).ok()).is_some_and(|r| r < *newest)
 }
 
-/// How long one reading of GitHub's releases stands. Unauthenticated, the API
-/// allows 60 reads an hour from one address, shared with the installer.
+/// How long one reading of the releases stands.
 const RELEASES_FRESH: Duration = Duration::from_secs(60 * 60);
 
 static RELEASES: Mutex<Option<(std::time::Instant, Releases)>> = Mutex::new(None);
@@ -472,33 +426,28 @@ fn releases() -> Releases {
     RELEASES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, r)| r.clone()).unwrap_or_default()
 }
 
-/// Reads GitHub's releases again where the last reading is older than
-/// `fresh`, then redraws the rows. A failed read keeps the last reading, and
-/// says why for a caller the reader is waiting on.
+/// Reads the releases again where the last reading is older than `fresh`,
+/// then redraws the rows. A slot that failed keeps the last reading's, and
+/// the failure is said for a caller the reader is waiting on.
 async fn refresh_releases(fresh: Duration) -> Result<(), String> {
-    let held = RELEASES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(at, _)| at.elapsed() < fresh);
+    // One read at a time: launch and every server connecting ask at once, and
+    // the ones behind find the reading fresh.
+    static READING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = READING.lock().await;
+    let held =RELEASES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(at, _)| at.elapsed() < fresh);
     if held {
         return Ok(());
     }
-    let read = async {
-        let list: Vec<Value> = crate::http()
-            .get("https://api.github.com/repos/monorepo-labs/dray/releases?per_page=100")
-            .header("User-Agent", "dray")
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        Ok::<_, reqwest::Error>(Releases::from_tags(list.iter().filter_map(|r| r["tag_name"].as_str())))
-    };
-    match read.await {
-        Ok(found) => {
-            *RELEASES.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), found));
-            announce();
-            Ok(())
-        }
-        Err(e) => {
+    let (found, failed) = crate::releases::read().await;
+    if found != Releases::default() {
+        let mut held = RELEASES.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = held.take().map(|(_, r)| r).unwrap_or_default();
+        *held = Some((std::time::Instant::now(), found.or(kept)));
+    }
+    announce();
+    match failed {
+        None => Ok(()),
+        Some(e) => {
             eprintln!("[servers] could not read releases: {e}");
             Err(format!("Couldn't check for updates: {e}"))
         }
@@ -2952,8 +2901,15 @@ pub async fn check_server_update(id: String) -> Result<Option<String>, String> {
         save().await?;
     }
     announce();
-    refresh_releases(Duration::ZERO).await?;
-    Ok(conns().iter().find(|c| c.saved.id == id).and_then(latest))
+    let read = refresh_releases(Duration::ZERO).await;
+    let list = conns();
+    let conn = list.iter().find(|c| c.saved.id == id);
+    // A channel still unknown after a failed read is no answer, not "up to date".
+    let app = conn.and_then(|c| c.met.as_ref()).is_some_and(Welcome::is_mac_app);
+    if releases().newest(conn.is_some_and(|c| c.saved.beta), app).is_none() {
+        read?;
+    }
+    Ok(conn.and_then(latest))
 }
 
 /// The newest Dray CLI release on a channel, read as a server row's is: what

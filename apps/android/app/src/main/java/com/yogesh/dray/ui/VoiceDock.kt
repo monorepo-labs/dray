@@ -246,6 +246,9 @@ private fun DockActions(
                     Text("Discard", Modifier.clickable { Dictations.dismiss(draft) }, style = Dray.Font.subhead.copy(color = Dray.destructive))
                 }
             }
+        } else if (phase == DockPhase.Ready && Dictations.heard[draft] != null) {
+            // The last recording is kept until these words are sent or discarded.
+            Text("Transcribe again", Modifier.clickable { Dictations.again(store, draft) }, style = Dray.Font.subhead.copy(color = Dray.secondary))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (confirming) {

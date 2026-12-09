@@ -40,12 +40,12 @@ enum Item: Identifiable {
     case group(id: String, name: String, calls: [ToolCall], targets: Int, target: String?)
     /// A prompt typed into the running turn: the reader's own words, kept on
     /// screen through a collapse.
-    case prompt(id: String, text: String, from: String?, images: [ImageRef])
+    case prompt(id: String, text: String, from: String?, images: [ImageRef], replyTo: ReplyRef? = nil)
     case failure(id: String, text: String)
 
     var id: String {
         switch self {
-        case .text(let id, _), .group(let id, _, _, _, _), .prompt(let id, _, _, _), .failure(let id, _): id
+        case .text(let id, _), .group(let id, _, _, _, _), .prompt(let id, _, _, _, _), .failure(let id, _): id
         case .tool(let call): call.id
         }
     }
@@ -62,7 +62,7 @@ enum Item: Identifiable {
 /// A user prompt to the `turn_completed` that closes it.
 struct Turn: Identifiable {
     let id: String
-    var prompt: (text: String, from: String?, images: [ImageRef])?
+    var prompt: (text: String, from: String?, images: [ImageRef], replyTo: ReplyRef?)?
     var work: [Item] = []
     var completed = false
     /// The red row a failed turn closes on.
@@ -72,6 +72,8 @@ struct Turn: Identifiable {
     /// `finalText` was the last row of `work` and is dropped from it, so it
     /// draws in the same place whether the fold is open or not.
     var finalLifted = false
+    /// The event `finalText` came from, which a reply quotes and a quote jumps to.
+    var finalId: String?
     /// Where a secret went, or that a bot was asked for one: always in view, never folded.
     var secrets: [AgentEvent] = []
     /// The same, for a card answered before this turn began: drawn first.
@@ -142,7 +144,7 @@ extension Turn {
             switch item {
             case .tool(let call): out += calls([call])
             case .group(_, _, let c, _, _): out += calls(c)
-            case .prompt(_, _, _, let images): out += attached(images)
+            case .prompt(_, _, _, let images, _): out += attached(images)
             case .text(_, let text): out += messageShots(text)
             case .failure: break
             }
@@ -212,7 +214,7 @@ func buildTurns(_ events: [AgentEvent], busy: Bool) -> [Turn] {
     for e in main {
         switch e.payload {
         case .toolStarted(let callId, _, _, _, _) where results[callId] == nil: open.append(callId)
-        case .userMessage(_, _, _, false, _, _, _): abandoned.formUnion(open); open = []
+        case .userMessage(_, _, _, false, _, _, _, _): abandoned.formUnion(open); open = []
         default: break
         }
     }
@@ -244,13 +246,14 @@ func buildTurns(_ events: [AgentEvent], busy: Bool) -> [Turn] {
            last.trimmingCharacters(in: .whitespacesAndNewlines) == failure.trimmingCharacters(in: .whitespacesAndNewlines) {
             turn.work.removeLast()
         }
-        if turn.completed, case .text(_, let last)? = turn.work.last {
+        if turn.completed, case .text(let id, let last)? = turn.work.last {
             turn.finalText = last
+            turn.finalId = id
             turn.finalLifted = true
             turn.work.removeLast()
         } else if turn.completed {
             // Cut short with a call after its last message: that message still ends the fold.
-            for case .text(_, let text) in turn.work.reversed() { turn.finalText = text; break }
+            for case .text(let id, let text) in turn.work.reversed() { turn.finalText = text; turn.finalId = id; break }
         }
         turns.append(turn)
     }
@@ -272,18 +275,18 @@ func buildTurns(_ events: [AgentEvent], busy: Bool) -> [Turn] {
 
     for e in main {
         switch e.payload {
-        case .userMessage(let text, let fromTitle, let fromId, let queued, let images, let kickoff, let fromBot):
+        case .userMessage(let text, let fromTitle, let fromId, let queued, let images, let kickoff, let fromBot, let replyTo):
             let shown = stripSender(text, title: fromTitle, id: fromId, bot: fromBot != nil)
             // Dray's own prompt, a secret's path among them, is the desktop's `isKickoff`: no
             // bubble, queued into a running turn or opening one.
             if queued, current != nil {
                 if !kickoff {
                     flushCalls()
-                    current?.work.append(.prompt(id: e.id, text: shown, from: fromTitle, images: images))
+                    current?.work.append(.prompt(id: e.id, text: shown, from: fromTitle, images: images, replyTo: replyTo))
                 }
             } else {
                 close()
-                begin(Turn(id: e.id, prompt: kickoff ? nil : (shown, fromTitle, images)))
+                begin(Turn(id: e.id, prompt: kickoff ? nil : (shown, fromTitle, images, replyTo)))
             }
         case .assistantText(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
             if current == nil { begin(Turn(id: "head-\(e.id)")) }

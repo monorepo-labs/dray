@@ -124,7 +124,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     // Starter takes up to 8 vCPU · 16 GB, but the provider here makes no 8 vCPU · 16 GB.
     assert.deepEqual(org.sizes.map((z) => [z.id, z.allowed]), [["2cpu-4gb", true], ["4cpu-8gb", true], ["8cpu-16gb", false], ["16cpu-32gb", false]]);
     assert.equal(fileOf(r.providerId, ".dray/serve-token"), machine.token);
-    assert.deepEqual(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")), { url: "http://site/api/cloud", secret: hmac(`machine:${machine.id}`), kind: "task" });
+    assert.deepEqual(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")), { url: "http://site/api/cloud", secret: hmac(`machine:${machine.id}`), kind: "task", machine: machine.id });
     const [run] = await runs(machine.id);
     assert.equal(run.perHourCents, 5);
     assert.equal(run.endedAt, null);
@@ -306,6 +306,47 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.equal((await row(machine.id)).state, "paused");
     assert.ok(fake.held(r.providerId), "never deleted for idleness");
     assert.equal(fake.calls.filter((c) => c.op === "snapshot").length, 0);
+  });
+
+  test("a paused machine wakes for a client holding its serve token, and for no other token", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Phone" });
+    const r = await row(machine.id);
+    fake.set(r.providerId, "running");
+    await beat(r.providerId, machine.id, { busy: false, idle: { idleSeconds: 600 } });
+    assert.equal((await row(machine.id)).state, "paused");
+    fake.set(r.providerId, "stopped");
+
+    assert.equal(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")).machine, machine.id, "the machine names its row");
+
+    const wrongToken = hmac(`machine:${machine.id}`);
+    await assert.rejects(plane.resumeByToken(cloud, wrongToken, { machine: machine.id }, "http://site"), { code: "not_found" });
+    await assert.rejects(plane.resumeByToken(cloud, machine.token, { sandbox: "ib_nothing" }, "http://site"), { code: "not_found" });
+    assert.equal((await row(machine.id)).state, "paused");
+
+    // A cloud.json from before `machine` names the provider's id alone.
+    const woken = await plane.resumeByToken(cloud, machine.token, { sandbox: r.providerId }, "http://site");
+    assert.deepEqual(Object.keys(woken), ["state"], "answers no token or address");
+    assert.equal((await row(machine.id)).state, "awake");
+    assert.equal((await runs(machine.id)).at(-1).endedAt, null, "a wake opens a run");
+  });
+
+  test("a phone wakes an archived task by its row, whose provider machine is gone", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    const first = (await row(machine.id)).providerId;
+    fake.set(first, "running");
+    await beat(first, machine.id, { busy: false, idle: { idleSeconds: 600 } });
+    fake.set(first, "stopped");
+    await db.query(`update cloud_machine set "idleSince" = now() - interval '25 hours' where id = $1`, [machine.id]);
+    await cloudMod.sweep(cloud);
+    await cloudMod.sweep(cloud);
+    assert.equal((await row(machine.id)).state, "archived");
+    assert.equal((await row(machine.id)).providerId, null);
+
+    await assert.rejects(plane.resumeByToken(cloud, machine.token, { sandbox: first }, "http://site"), { code: "not_found" });
+    await plane.resumeByToken(cloud, machine.token, { machine: machine.id, sandbox: first }, "http://site");
+    const r = await row(machine.id);
+    assert.equal(r.state, "awake");
+    assert.notEqual(r.providerId, first, "restored onto a new machine");
   });
 
   test("a bot's routine keeps it awake when near, and wakes it from pause just before it is due", async () => {

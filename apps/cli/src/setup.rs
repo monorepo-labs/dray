@@ -647,10 +647,11 @@ fn as_admin(cmd: &str, stdin: Stdio) -> Result<(), InstallError> {
 
 /// gh's own release tarball into ~/.local/bin, checked against the checksums
 /// file published beside it. No package manager: a distro's gh is often years
-/// old, and adding GitHub's apt repo wants root.
+/// old, and adding GitHub's apt repo wants root. The version comes off the
+/// `/releases/latest` redirect, never the API's 60 reads an hour an address.
 const GH_LINUX: &str = r#"set -eu
 case $(uname -m) in x86_64|amd64) a=amd64 ;; aarch64|arm64) a=arm64 ;; *) echo "no gh build for $(uname -m)" >&2; exit 1 ;; esac
-v=$(curl -fsSL https://api.github.com/repos/cli/cli/releases/latest | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\([^"]*\)".*/\1/p' | head -n 1)
+v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/cli/cli/releases/latest | sed -n 's#.*/tag/v##p')
 [ -n "$v" ] || { echo "could not find the latest gh release" >&2; exit 1; }
 n=gh_${v}_linux_$a
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT

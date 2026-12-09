@@ -1605,6 +1605,15 @@ body.session-drag * {
   cursor: grabbing !important;
 }
 
+/* A pane edge being dragged. The handle is a thin strip the pointer outruns on
+   the first fast move, and WebKit draws the cursor of whatever is under the
+   pointer, capture or not, so the arrow came back mid-drag. */
+body.col-resize,
+body.col-resize * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
 /* A tab in the titlebar strip, drawn the way a browser draws its own. At rest
    it is flat on the frame, and hover lays the sidebar row's hover fill behind
    it as a pill, inset off the strip's floor so it never reads as lit.

@@ -601,32 +601,51 @@ private fun StatusBox(title: String, needsYou: Boolean, detail: @Composable () -
 }
 
 /**
- * The newest stable releases on GitHub, read as the desktop's `servers.rs` reads them: `cli-v`
- * tags for a `dray-serve`, `v` tags for Dray on a Mac.
+ * The newest stable releases, read as the desktop's `releases.rs` reads them: the stable manifests
+ * on GitHub Pages, `cli-stable.json` for a `dray-serve` and `stable.json` for Dray on a Mac.
+ * GitHub's releases API is the fallback for a manifest that failed, since it allows 60 reads an
+ * hour per address.
  */
 object Releases {
     var cli by mutableStateOf<String?>(null)
         private set
     var app by mutableStateOf<String?>(null)
         private set
-    private var read = 0L
+    private var next = 0L
 
-    /** At most hourly: unauthenticated, GitHub allows 60 reads an hour per address. */
+    /** Hourly after a read, ten minutes after a failed one. */
     suspend fun refresh() {
-        if (System.currentTimeMillis() - read < 3_600_000) return
-        val tags = withContext(Dispatchers.IO) {
-            runCatching {
-                val request = Request.Builder().url("https://api.github.com/repos/monorepo-labs/dray/releases?per_page=100").build()
-                http.newCall(request).execute().use { r ->
-                    if (!r.isSuccessful) return@use null
-                    wireJson.parseToJsonElement(r.body?.string() ?: return@use null).arr.mapNotNull { it["tag_name"].str }
+        if (System.currentTimeMillis() < next) return
+        val (a, c) = withContext(Dispatchers.IO) {
+            var a = manifest("stable.json")
+            var c = manifest("cli-stable.json")
+            if (a == null || c == null) {
+                apiTags()?.let { tags ->
+                    a = a ?: newest(tags, "v")
+                    c = c ?: newest(tags, "cli-v")
                 }
-            }.getOrNull()
-        } ?: return
-        read = System.currentTimeMillis()
-        cli = newest(tags, "cli-v")
-        app = newest(tags, "v")
+            }
+            a to c
+        }
+        next = System.currentTimeMillis() + if (a == null || c == null) 600_000 else 3_600_000
+        a?.let { app = it }
+        c?.let { cli = it }
     }
+
+    /** One manifest's `version`, or null. Called off the main thread. */
+    private fun manifest(file: String): String? = get("https://monorepo-labs.github.io/dray/$file") {
+        wireJson.parseToJsonElement(it)["version"].str
+    }
+
+    private fun apiTags(): List<String>? = get("https://api.github.com/repos/monorepo-labs/dray/releases?per_page=100") {
+        wireJson.parseToJsonElement(it).arr.mapNotNull { r -> r["tag_name"].str }
+    }
+
+    private fun <T> get(url: String, parse: (String) -> T?): T? = runCatching {
+        http.newCall(Request.Builder().url(url).build()).execute().use { r ->
+            if (!r.isSuccessful) null else parse(r.body?.string() ?: return@use null)
+        }
+    }.getOrNull()
 
     /** The newest stable tag under `prefix`: a prerelease's `-` past the prefix rules it out, not `cli-v`'s. */
     fun newest(tags: List<String>, prefix: String): String? =

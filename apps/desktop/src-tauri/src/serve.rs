@@ -152,10 +152,10 @@ pub async fn run(port: u16) -> Result<()> {
     let sink = Sink::new(|event, payload| HUB.publish(event, &payload));
     let home = start_core(sink.clone()).await?;
     // A login shell, which a heavy profile makes slow, so not before the bind.
-    // The heartbeat is the only reader.
+    // The heartbeat reads it, and a cloud machine's welcome (`wake_route`).
     let beat_home = home.clone();
     tokio::spawn(async move {
-        if let Some(sandbox) = crate::cloud_machine::machine_id().await {
+        if let Some(sandbox) = crate::cloud_machine::this_machine().await {
             #[cfg(not(feature = "desktop"))]
             tokio::spawn(auto_update(beat_home.clone()));
             crate::cloud_machine::heartbeat(beat_home, sandbox).await;
@@ -490,29 +490,15 @@ async fn quiet_now() -> bool {
     IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) == 0 && crate::idle::report().await.idle
 }
 
-/// The newest `cli-v*` release a server on this channel would install, from
-/// GitHub's tags as install.sh reads them. Beta takes stable ones too.
-#[cfg(not(feature = "desktop"))]
-fn newest_release<'a>(tags: impl Iterator<Item = &'a str>, beta: bool) -> Option<semver::Version> {
-    tags.filter_map(|t| semver::Version::parse(t.strip_prefix("cli-v")?).ok())
-        .filter(|v| beta || v.pre.is_empty())
-        .max()
-}
-
+/// The newest CLI release a server on this channel would install, the one
+/// install.sh resolves. Beta takes stable ones too.
 #[cfg(not(feature = "desktop"))]
 async fn read_newest_release(beta: bool) -> Result<Option<semver::Version>, String> {
-    let list: Vec<Value> = crate::http()
-        .get("https://api.github.com/repos/monorepo-labs/dray/releases?per_page=100")
-        .header("User-Agent", "dray")
-        .timeout(std::time::Duration::from_secs(10))
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(newest_release(list.iter().filter_map(|r| r["tag_name"].as_str()), beta))
+    let (found, failed) = crate::releases::read().await;
+    match (found.newest(beta, false), failed) {
+        (None, Some(e)) => Err(e),
+        (newest, _) => Ok(newest.cloned()),
+    }
 }
 
 /// Keeps a Cloud bots machine on the newest release of its channel. Nothing
@@ -1879,6 +1865,10 @@ async fn connection(
     // at connect. `transcription` is whether the models can be managed here,
     // ready or not, and `app` what `dictation` alone used to say.
     let dictation = cfg!(feature = "desktop") || crate::transcription::dictation_ready().await;
+    let wake = match store::get_home_app_dir().await {
+        Ok(home) => crate::cloud_machine::wake_route(&home).await,
+        Err(_) => None,
+    };
     let welcome = json!({
         "v": PROTOCOL,
         "version": env!("CARGO_PKG_VERSION"),
@@ -1895,6 +1885,8 @@ async fn connection(
         "stalls": true,
         // Never `id`: every client reads a frame's `id` as a call's, and a phone's fails on a string.
         "identity": server_id(token),
+        // A Dray Cloud machine's way to be woken once paused, kept by a phone for then.
+        "wake": wake,
     });
     // The welcome stays text whatever was asked: a client reads it before it
     // knows whether this server understood `deflate` at all.
@@ -3136,14 +3128,5 @@ mod tests {
         let payload = json!({ "sessionId": "s", "seq": 4, "payload": { "text": "a\"b", "z": null } });
         let old = json!({ "event": "agent_event", "payload": payload }).to_string();
         assert_eq!(super::event_frame("agent_event", &payload), old);
-    }
-
-    #[cfg(not(feature = "desktop"))]
-    #[test]
-    fn the_newest_release_is_the_channels_own() {
-        let tags = ["cli-v0.25.0", "cli-v0.26.0", "cli-v0.27.0-beta.2", "v0.42.0", "cli-vnope"];
-        assert_eq!(newest_release(tags.into_iter(), false), Some(semver::Version::new(0, 26, 0)));
-        assert_eq!(newest_release(tags.into_iter(), true), Some("0.27.0-beta.2".parse().unwrap()));
-        assert_eq!(newest_release(["v0.42.0"].into_iter(), true), None, "an app release is no server's");
     }
 }

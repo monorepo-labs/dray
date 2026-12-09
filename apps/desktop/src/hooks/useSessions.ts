@@ -1,6 +1,6 @@
 import { CANCELLED, invoke, listen, LOCAL, noteSession, qualify, serverOfPath, serverOfSession, type ServerId } from "@/lib/transport";
 import { inheritSpaces, keyOfPath, projectKey } from "@/lib/projectGroups";
-import { botsOf, isBotPath, keepBots, refreshBots, useBots } from "@/lib/bots";
+import { botsOf, isBotPath, keepBots, keepPreviews, previewsOf, previewsSeen, refreshBots, subscribePreviews, useBots } from "@/lib/bots";
 import { mergeFrom, remoteServers, serverConnected, serverName, subscribeServers } from "@/lib/servers";
 import { networkOffline, offlineFailure, subscribeNetwork } from "@/lib/network";
 import { indexRow, keptRow, loadServerCaches, saveServerCache, unreachable, withKept } from "@/lib/serverCache";
@@ -11,7 +11,7 @@ import { CLOUD_BOT, CloudError, cloudIo, isCloud, onCloud, placeTask, setCloudFa
 import { boatIo, onBoat } from "@/lib/byoBoat";
 import { keepCloudTranscript, keptCloudTranscript } from "@/lib/cloudTranscripts";
 import { readDraft, writeDraft } from "@/hooks/useDraft";
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { restoreAttachments } from "@/hooks/useAttachments";
 import { appendStreamingText, peekStreamingBlock, retireStreamingBlock, startStreamingBlock, type StreamingBlock } from "@/hooks/useStreamingBlock";
@@ -2472,6 +2472,7 @@ useEffect(() => {
       // A read that already landed this run is newer.
       if (!lastProjects.has(id) && cache.projects) lastProjects.set(id, cache.projects);
       if (cache.bots) keepBots(id, cache.bots);
+      if (cache.previews) keepPreviews(id, cache.previews);
       seedLogin(id, cache.ghLogin);
       for (const item of cache.sessions ?? []) keptBefore.set(item.sessionId, item);
       for (const [side, items] of [[false, cache.sessions], [true, cache.archived]] as const) {
@@ -2499,6 +2500,8 @@ useEffect(() => {
 const [prMarksSeen, setPrMarksSeen] = useState(0);
 // A machine's `gh` login is kept with its rows too.
 const loginsSeen = useMergeAccess();
+// A bot chat's last line is kept with its rows, for a machine asleep at the next launch.
+const previewsKept = useSyncExternalStore(subscribePreviews, previewsSeen);
 useEffect(() => prMarksChanged.subscribe(() => setPrMarksSeen((n) => n + 1)), []);
 useEffect(() => {
   const live = !showArchivedRef.current && indexSide === false;
@@ -2524,12 +2527,13 @@ useEffect(() => {
         archived: lastIndex.get(`${id}:true`),
         projects: lastProjects.get(id),
         bots: botsOf(id),
+        previews: previewsOf(id),
         ghLogin: loginOf(id),
       });
     }
   }, 1000);
   return () => clearTimeout(timer);
-}, [sessionIndexItems, projects, indexSide, bots, prMarksSeen, statusBySession, loginsSeen])
+}, [sessionIndexItems, projects, indexSide, bots, prMarksSeen, statusBySession, loginsSeen, previewsKept])
 
 // Refetched per project rather than cached: branches change outside the app.
 // The guard matters because switching projects quickly would otherwise let a
@@ -3559,9 +3563,35 @@ const evictSessions = (force?: { sessionId: string; status?: SessionStatus }) =>
 useEffect(() => {
   for (const s of sessions) {
     const server = serverOfSession(s.sessionId);
-    if (isCloud(server) && statusBySession[s.sessionId] !== "in_progress") keepCloudTranscript(server, s);
+    if (isCloud(server) && statusBySession[s.sessionId] !== "in_progress") {
+      keepCloudTranscript(server, s, isBotPath(s.cwd) ? { bot: true } : {});
+    }
   }
 }, [sessions, statusBySession]);
+// A cloud bot's chat is kept before it is ever opened here, and again after
+// each turn: a launch with the machine asleep has nothing else to draw it from.
+const keptChats = useRef(new Map<string, string>());
+const cloudUp = useSyncExternalStore(subscribeServers, () =>
+  remoteServers()
+    .filter((s) => isCloud(s.id) && serverConnected(s.id))
+    .map((s) => s.id)
+    .join(","),
+);
+useEffect(() => {
+  const up = new Set(cloudUp.split(",").filter(Boolean));
+  if (up.size === 0) return;
+  const loaded = new Set(sessions.map((s) => s.sessionId));
+  for (const item of sessionIndexItems) {
+    const server = serverOfPath(item.cwd);
+    if (!up.has(server) || item.archived || !isBotPath(item.cwd) || loaded.has(item.sessionId)) continue;
+    if ((statusBySession[item.sessionId] ?? item.status) === "in_progress") continue;
+    if (keptChats.current.get(item.sessionId) === item.modified) continue;
+    keptChats.current.set(item.sessionId, item.modified);
+    void invoke<SessionSnapshot | null>("get_session_by_id", { sessionId: item.sessionId, turns: FIRST_MOUNT, bot: true }, server)
+      .then((snap) => snap && keepCloudTranscript(server, snap, { bot: true }))
+      .catch(() => keptChats.current.delete(item.sessionId));
+  }
+}, [cloudUp, sessionIndexItems, sessions, statusBySession]);
 const evictSessionsRef = useRef(evictSessions);
 evictSessionsRef.current = evictSessions;
 useEffect(() => {

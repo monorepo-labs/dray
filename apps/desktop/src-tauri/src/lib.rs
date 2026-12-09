@@ -100,6 +100,8 @@ pub mod remote_access;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod relay;
 #[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod releases;
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod tailscale;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod stalls;
@@ -1388,6 +1390,7 @@ pub fn run() {
             transcription::recorder::transcription_level,
             transcription::recorder::stop_transcription,
             transcription::recorder::retry_transcription,
+            transcription::recorder::discard_recording,
             transcription::recorder::cancel_transcription,
         ])
         .build(tauri::generate_context!())

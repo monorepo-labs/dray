@@ -78,10 +78,12 @@ final class Connection {
     private var generation = 0
     private var retry: Double = 1
     private var nextId = 1
-    /// Pings sent, the newest one ponged, and the newest one a frame came in after.
+    /// Probes sent, the newest one answered, and the newest one a frame came in after.
     private var pinged = 0
     private var ponged = 0
     private var framed = 0
+    /// Probe calls out, by call id, to the probe each answers.
+    private var probes: [Int: Int] = [:]
     private var waiting: [Int: CheckedContinuation<Data, Error>] = [:]
 
     init(serverId: UUID, url: String, token: String) {
@@ -193,24 +195,29 @@ final class Connection {
         }
     }
 
-    /// Pings, and cancels the task where no pong comes back in time, which ends the
-    /// receive loop and reconnects. A socket whose far end is gone without a close
-    /// never fails the ping: its pong just never comes. `frames` lets any frame
-    /// answer instead, for a pong queued behind a long tail on a slow link; never
-    /// back from the background, where frames the OS held all night arrive first.
+    /// Asks for `live_state`, and cancels the task where no reply comes back in time,
+    /// which ends the receive loop and reconnects. A socket whose far end is gone
+    /// without a close fails nothing: its answers just never come. A command rather
+    /// than a WebSocket ping, which a proxy answers itself for a machine behind it
+    /// that is asleep (Android's probe, #1639). `frames` lets any frame answer
+    /// instead, for a reply queued behind a long tail on a slow link; never back from
+    /// the background, where frames the OS held all night arrive first.
     private func probe(within: Duration, frames: Bool) {
-        guard let t = task else { return }
+        guard let t = task, connected else { return }
         let gen = generation
         pinged += 1
         let n = pinged
-        t.sendPing { error in
-            Task { @MainActor in
-                guard gen == self.generation else { return }
-                if error == nil { self.ponged = max(self.ponged, n) } else { t.cancel(with: .goingAway, reason: nil) }
-            }
+        let id = nextId
+        nextId += 1
+        probes[id] = n
+        let frame = (try? JSONEncoder().encode(Call(id: id, cmd: "live_state", args: [:]))) ?? Data()
+        t.send(.string(String(decoding: frame, as: UTF8.self))) { error in
+            guard error != nil else { return }
+            Task { @MainActor in if gen == self.generation { t.cancel(with: .goingAway, reason: nil) } }
         }
         Task {
             try? await Task.sleep(for: within)
+            probes[id] = nil
             if gen == generation && connected && max(ponged, frames ? framed : 0) < n { t.cancel(with: .goingAway, reason: nil) }
         }
     }
@@ -226,6 +233,11 @@ final class Connection {
     private func route(_ data: Data) {
         guard let head = try? JSONDecoder().decode(Head.self, from: data) else { return }
         if let id = head.id {
+            // Any reply answers a probe, an error included: a server that knows no such command still heard it.
+            if let n = probes.removeValue(forKey: id) {
+                ponged = max(ponged, n)
+                return
+            }
             waiting.removeValue(forKey: id)?.resume(returning: data)
         } else if let event = head.event {
             onEvent(event, data)
@@ -235,6 +247,7 @@ final class Connection {
     /// Fails every call waiting on a socket that is gone, so nothing hangs.
     private func drop(_ reason: String) {
         connected = false
+        probes = [:]
         let pending = waiting
         waiting = [:]
         for (_, c) in pending { c.resume(throwing: DrayError(reason)) }

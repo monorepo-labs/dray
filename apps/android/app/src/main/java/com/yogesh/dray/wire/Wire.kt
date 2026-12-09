@@ -34,6 +34,10 @@ fun shortAge(ms: Long, now: Long = System.currentTimeMillis()): String {
     }
 }
 
+/** A POST to `url` naming `machine` (the Cloud row) and `sandbox` (the provider's), the server's token as bearer, wakes its paused machine (`wake_route`). */
+@Serializable
+data class WakeRoute(val url: String, val machine: String? = null, val sandbox: String? = null)
+
 /** The server's first frame: what it can do and what it runs. */
 @Serializable
 data class Welcome(
@@ -45,6 +49,8 @@ data class Welcome(
     val identity: String? = null,
     /** Dray.app's own server, not a `dray-serve`. Absent before #1731, when `dictation` alone said so. */
     val app: Boolean? = null,
+    /** A Dray Cloud machine's way to be woken once paused: kept, since a paused one sends no welcome. */
+    val wake: WakeRoute? = null,
 ) {
     /** The desktop app's server, whose `gh` and keys are the reader's: a `dray-serve` with a model says `dictation` too. */
     val isApp: Boolean get() = app ?: (dictation == true)

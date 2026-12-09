@@ -59,7 +59,9 @@ final class AppleSpeech {
             throw DrayError("Apple's speech model doesn't support \(Locale.current.localizedString(forIdentifier: Locale.current.identifier) ?? "this language") yet")
         }
         try await install(module)
-        // The analyzer takes its own format, never the file's: read the WAV, convert, feed one buffer.
+        // The analyzer takes its own format, never the file's: read the WAV, convert, then feed it
+        // a second at a time. Handed an 11-minute recording as one buffer it gave back only the
+        // last minute or two; recordings to about 3.5 minutes came back whole.
         let file = try AVAudioFile(forReading: wav)
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module], considering: file.processingFormat),
               let read = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length))
@@ -70,7 +72,7 @@ final class AppleSpeech {
         let words = Self.words(module)
         let analyzer = SpeechAnalyzer(modules: [module])
         let (input, feed) = AsyncStream.makeStream(of: AnalyzerInput.self)
-        feed.yield(AnalyzerInput(buffer: buffer))
+        for piece in try Self.pieces(of: buffer) { feed.yield(AnalyzerInput(buffer: piece)) }
         feed.finish()
         do {
             _ = try await analyzer.analyzeSequence(input)
@@ -104,6 +106,31 @@ final class AppleSpeech {
         return out
     }
 
+    /// `buffer` cut into one-second buffers, the size a microphone tap hands the analyzer.
+    /// The stream is read a buffer at a time, so the analyzer takes audio as it gets to it.
+    private static func pieces(of buffer: AVAudioPCMBuffer, seconds: Double = 1) throws -> [AVAudioPCMBuffer] {
+        let step = max(1, AVAudioFrameCount(buffer.format.sampleRate * seconds))
+        // Per buffer in the list: all channels when interleaved, one when not.
+        let stride = Int(buffer.format.streamDescription.pointee.mBytesPerFrame)
+        let source = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        var out: [AVAudioPCMBuffer] = []
+        var at: AVAudioFrameCount = 0
+        while at < buffer.frameLength {
+            let n = min(step, buffer.frameLength - at)
+            guard let piece = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: n) else {
+                throw DrayError("Couldn't read the recording")
+            }
+            piece.frameLength = n
+            for (from, to) in zip(source, UnsafeMutableAudioBufferListPointer(piece.mutableAudioBufferList)) {
+                guard let src = from.mData, let dst = to.mData else { continue }
+                dst.copyMemory(from: src.advanced(by: Int(at) * stride), byteCount: Int(n) * stride)
+            }
+            out.append(piece)
+            at += n
+        }
+        return out
+    }
+
     /// The newer model where the phone runs it; otherwise the one behind the
     /// keyboard's own dictation, which runs on more phones and the simulator.
     @available(iOS 26, *)
@@ -117,8 +144,9 @@ final class AppleSpeech {
 
     @available(iOS 26, *)
     private static func words(_ module: any SpeechModule) -> Task<String, Error> {
-        func collect<S: AsyncSequence>(_ results: S, _ text: @escaping (S.Element) -> AttributedString) -> Task<String, Error> {
-            Task { try await results.reduce(into: "") { $0 += String(text($1).characters) } }
+        // Detached: inherited, the collector ran on the main actor, behind whatever the UI was doing.
+        func collect<S: AsyncSequence & Sendable>(_ results: S, _ text: @escaping @Sendable (S.Element) -> AttributedString) -> Task<String, Error> {
+            Task.detached { try await results.reduce(into: "") { $0 += String(text($1).characters) } }
         }
         if let m = module as? SpeechTranscriber { return collect(m.results) { $0.text } }
         return collect((module as! DictationTranscriber).results) { $0.text }

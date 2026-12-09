@@ -8,6 +8,7 @@ import {
   PLAN,
   ROW,
   type Row,
+  same,
   serveToken,
   snapshotOf,
   sweep,
@@ -167,6 +168,8 @@ async function filesFor(
         url: callback(origin),
         secret: machineSecret(cloud, row.id),
         kind: row.kind,
+        // What a phone wakes it by (`resumeByToken`): the row outlives the provider's machine.
+        machine: row.id,
         ...(github && { github: { grant: github.grant, author: github.author } }),
         // A bot's machine asks a token per repo, so carries no grant.
         ...(author && { github: { author } }),
@@ -323,6 +326,27 @@ async function resumeRow(cloud: Cloud, row: Row, userId: string, origin: string)
     if (run.opened) await cancelRun(run.id);
     throw e;
   }
+}
+
+/// Wakes a machine for a client holding only its serve token: a phone paired
+/// to it, which has no Dray sign-in to ask with, sending a message while it
+/// sleeps. The token already runs anything on the machine, so waking it gives
+/// nothing more; the wake is billed to whoever made it, as a routine's is.
+/// The machine's welcome names it by `machine`, this row's id, which an archive
+/// and its restore keep; a `cloud.json` from before that names only `sandbox`,
+/// the provider's id, which an archive clears.
+export async function resumeByToken(cloud: Cloud, token: string, by: { machine?: unknown; sandbox?: unknown }, origin: string) {
+  if (!token) throw gone();
+  const { rows } =
+    typeof by.machine === "string"
+      ? await pool.query<Row>(`select ${ROW} from cloud_machine where id = $1 and state <> 'deleted'`, [by.machine])
+      : typeof by.sandbox === "string"
+        ? await pool.query<Row>(`select ${ROW} from cloud_machine where "providerId" = $1 and state <> 'deleted'`, [by.sandbox])
+        : { rows: [] };
+  const row = rows[0];
+  if (!row || !same(token, serveToken(cloud, row.id)) || !row.userId) throw gone();
+  const { machine } = await resumeRow(cloud, row, row.userId, origin);
+  return { state: machine.state };
 }
 
 /// Wakes every paused bot whose next routine is under [`WAKE_LEAD`] away, so

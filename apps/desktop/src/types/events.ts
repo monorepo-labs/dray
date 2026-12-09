@@ -3325,7 +3325,7 @@ export type TrackerAccount = { tracker: IssueTracker, userId: string, userName: 
  * `Deserialize` too: a desktop dictating on a server reads the server's answer
  * back into one.
  */
-export type TranscribeOutcome = { "kind": "text", "value": string } | { "kind": "needsModel", "value": { audioPath: string | null, } } | { "kind": "noAudio" } | { "kind": "empty" } | { "kind": "failed", "value": { message: string, audioPath: string | null, } };
+export type TranscribeOutcome = { "kind": "text", "value": string } | { "kind": "textKept", "value": { text: string, audioPath: string, } } | { "kind": "needsModel", "value": { audioPath: string | null, } } | { "kind": "noAudio" } | { "kind": "empty" } | { "kind": "failed", "value": { message: string, audioPath: string | null, } };
 
 /**
  * One downloadable model.

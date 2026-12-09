@@ -57,6 +57,19 @@ phone reads and drives it over the same WebSocket the desktop uses
   copied there while the chat is open (`react_to_message`). The pick is a badge
   beside the bubble's bottom corner; the bot's own sits beside the top corner
   of the reader's. Both are overlays, so neither moves a row.
+- **Replies and open questions** (#1971, the desktop's #1944): swiping the
+  agent's words left to right replies, as a messenger's does: the reply icon
+  fades in behind them and a light tick marks the threshold. The swipe is a
+  UIKit pan the chat's scroll waits on (`Replies.swift`), since a SwiftUI drag
+  in the scroll view was cancelled by the scroll's own pan. It is the one way to
+  reply, so the long press stays the reactions. The dock shows a quote strip
+  with ×, sent as `send_msg`'s `replyTo`; the sent bubble's quote jumps to the
+  original, reading earlier pages in, and borders it for a second. Waiting on
+  you lists the server's open questions (`live_state`'s `questions`,
+  `questions_changed`) above a bot's waiting tasks, and in a task's chat on its
+  own; a tap opens one in place with Reply and Dismiss (`dismiss_question`,
+  final on every device). Questions and task rows swipe to reply too, and a task
+  row has Reply.
 - **A bot's Library** (#1753) in its Tasks sheet, the desktop's: its `docs/`
   files and what it filed (`list_library`), pinned first, search, filter and
   Load more past ten. A long press pins, copies or removes. A link opens in

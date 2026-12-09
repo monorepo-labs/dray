@@ -78,7 +78,19 @@ final class Store {
     private(set) var projects: [UUID: [Project]] = [:] { didSet { keepList() } }
     /// Each repo's PR marks by branch, as `pr_marks` last answered.
     private(set) var marks: [ProjectKey: [String: PrMark]] = [:]
-    var drafts: [SessionKey: String] = [:]
+    /// A draft sent or emptied takes its kept dictation recording with it.
+    /// iOS alone: Dray Island compiles this file without `Dictation.swift`.
+    var drafts: [SessionKey: String] = [:] {
+        didSet {
+            #if os(iOS)
+            Dictations.shared.release(drafts)
+            #endif
+        }
+    }
+    /// What each dock replies to, sent with its next message (#1937). Not kept past a launch.
+    var replies: [SessionKey: ReplyRef] = [:]
+    /// Each session's open questions (#1937), as its server last said: nothing merges.
+    private(set) var questions: [SessionKey: [OpenQuestion]] = [:]
     /// A bot chat's agent and model for its next message, picked in its sheet: the desktop's
     /// `unsentPicks`. Another agent moves the chat to a new session on that send.
     var unsent: [SessionKey: AgentPick] = [:]
@@ -192,6 +204,8 @@ final class Store {
     /// Transcripts opened while their server was down, read once it connects.
     @ObservationIgnored private var waiting: Set<SessionKey> = []
     @ObservationIgnored private var listSaving = false
+    /// Each Cloud machine's way to be woken, from its last welcome (`WakeRoute`).
+    @ObservationIgnored private var wakeRoutes: [UUID: WakeRoute] = Store.savedWakeRoutes()
 
     init() {
         if let data = UserDefaults.standard.data(forKey: "servers"),
@@ -385,6 +399,7 @@ final class Store {
         serverRead = serverRead.filter { !gone.contains($0.server) }
         servers.removeAll { $0.id == id }
         for server in gone { try? FileManager.default.removeItem(at: Cache.folder(server)) }
+        keepWakeRoute(id, nil)
     }
 
     /// Transcripts stay: a session left open across off and on is reloaded by `connected`,
@@ -484,20 +499,23 @@ final class Store {
             reshare()
         case .failed:
             // Waiting cannot fix a refused token or a version apart.
-            lost.insert(id)
-            reshare()
+            losing(id)
         case .connecting, .waiting:
             guard downSince[id] == nil else { return }
             let since = Date()
             downSince[id] = since
             Task {
                 try? await Task.sleep(for: Self.lostAfter)
-                if downSince[id] == since {
-                    lost.insert(id)
-                    reshare()
-                }
+                if downSince[id] == since { losing(id) }
             }
         }
+    }
+
+    /// Down long enough to say so: a chat opened on it with nothing held says so too.
+    private func losing(_ id: UUID) {
+        lost.insert(id)
+        for key in waiting where key.server == id { unheld(key) }
+        reshare()
     }
 
     /// One server's Retry: reconnect where it is down, re-read where it is up.
@@ -716,6 +734,8 @@ final class Store {
         }
         guard servers.contains(where: { $0.id == server }) else { return }
         if server == home { linksMayHaveMoved() }
+        // A welcome without one forgets nothing: a server too old to name it says nothing either way.
+        if let wake = connections[server]?.welcome?.wake { keepWakeRoute(server, wake) }
         onConnected(server)
         Task { await loadBots(server) }
         Task { await loadHeld(server) }
@@ -733,6 +753,70 @@ final class Store {
         // After the transcripts: a mark costs a `gh` call per repo, missed messages must not wait on it.
         await loadProjects(server)
         await loadMarks(server, force: false)
+        await keepBotChats(server)
+    }
+
+    // MARK: A sleeping Cloud machine
+
+    /// Saves a welcome's wake route; nil forgets it, with the server.
+    private func keepWakeRoute(_ server: UUID, _ route: WakeRoute?) {
+        guard home == nil, wakeRoutes[server] != route else { return }
+        wakeRoutes[server] = route
+        let saved = Dictionary(uniqueKeysWithValues: wakeRoutes.map { ($0.key.uuidString, $0.value) })
+        UserDefaults.standard.set(try? JSONEncoder().encode(saved), forKey: "wakeRoutes")
+    }
+
+    private static func savedWakeRoutes() -> [UUID: WakeRoute] {
+        guard let data = UserDefaults.standard.data(forKey: "wakeRoutes"),
+              let saved = try? JSONDecoder().decode([String: WakeRoute].self, from: data) else { return [:] }
+        return Dictionary(uniqueKeysWithValues: saved.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } })
+    }
+
+    /// Writes each bot chat's newest turns to the cache without opening it, so a chat never
+    /// opened on this phone still draws once its machine is asleep. Held chats keep themselves.
+    private func keepBotChats(_ server: UUID) async {
+        guard home == nil else { return }
+        for bot in bots[server] ?? [] {
+            guard let key = botChat(server, bot).last, transcripts[key] == nil else { continue }
+            await keepChat(key)
+        }
+    }
+
+    private func keepChat(_ key: SessionKey) async {
+        guard home == nil, let c = connections[key.server],
+              let raw = try? await c.callRaw("get_session_by_id", ["sessionId": .string(key.id), "turns": 8, "bot": true]),
+              let _ = try? await decodeReply(raw, as: Snapshot?.self) else { return }
+        Cache.write(Cache.transcript(key)) { raw }
+    }
+
+    /// Whether a send to `server` while it is down can wake it first.
+    func canWake(_ server: UUID) -> Bool {
+        wakeRoutes[server] != nil && servers.contains { $0.id == server && $0.via == nil }
+    }
+
+    /// Wakes `server`'s machine where its welcome said how, and waits for it to answer: a
+    /// message to a paused Cloud machine goes once it is up. False where it can't be woken
+    /// or never answered.
+    func wake(_ server: UUID) async -> Bool {
+        if serverState[server] == .connected { return true }
+        guard canWake(server), let route = wakeRoutes[server], let url = URL(string: route.url),
+              let token = Keychain.get(server.uuidString) else { return false }
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(["machine": route.machine, "sandbox": route.sandbox])
+        guard let answer = try? await URLSession.shared.data(for: request),
+              let http = answer.1 as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return false }
+        let until = Date().addingTimeInterval(120)
+        while Date() < until {
+            if serverState[server] == .connected { return true }
+            // Not the backoff's schedule, which grows to 30s: the machine is known to be coming up.
+            // An attempt under way is left to finish.
+            if case .connecting? = serverState[server] {} else { connections[server]?.retryNow() }
+            try? await Task.sleep(for: .seconds(1))
+        }
+        return serverState[server] == .connected
     }
 
     private func loadHeld(_ server: UUID) async {
@@ -1067,6 +1151,28 @@ final class Store {
         return open.checksState == "RUNNING" ? .checks : .pr
     }
 
+    /// The card's questions across `sessions`, newest first. One a harness's question card
+    /// still holds waits while that card is up, since the card answers it.
+    func cardQuestions(_ sessions: [SessionKey]) -> [OpenQuestion] {
+        sessions.flatMap { key in
+            let carded = asks[key]?.contains { if case .questionsAsked = $0.payload { true } else { false } } ?? false
+            return (questions[key] ?? []).filter { $0.requestId == nil || !carded }
+        }
+        .sorted { $0.askedAt > $1.askedAt }
+    }
+
+    /// Takes `q` off every device's card for good, on the server that keeps it. Gone here at once.
+    func dismissQuestion(_ server: UUID, _ q: OpenQuestion) async {
+        let key = SessionKey(server: server, id: q.sessionId)
+        let left = (questions[key] ?? []).filter { $0.id != q.id }
+        questions[key] = left.isEmpty ? nil : left
+        do {
+            _ = try await call(server, "dismiss_question", ["sessionId": .string(q.sessionId), "id": .string(q.id)], as: JSON.self)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     func isAsking(_ key: SessionKey) -> Bool { !(asks[key]?.isEmpty ?? true) || !(secretAsks[key]?.isEmpty ?? true) }
 
     /// Background work the agent waits on: tasks, unless they are only a
@@ -1212,9 +1318,16 @@ final class Store {
         // Down, the connect reads it: a read now only fails, and says so under what the cache drew.
         guard serverState[key.server] == .connected else {
             waiting.insert(key)
+            if lost.contains(key.server) { unheld(key) }
             return
         }
         await reload(key)
+    }
+
+    /// A transcript opened on a server that stays down, with nothing cached of it: said, rather
+    /// than a skeleton waiting on a read that can't start. The connect re-reads every key holding an error.
+    private func unheld(_ key: SessionKey) {
+        if transcripts[key] == nil, transcriptErrors[key] == nil { transcriptErrors[key] = "Not connected" }
     }
 
     /// Whether a transcript read is out with nothing held to show: the skeleton's cue.
@@ -1350,7 +1463,11 @@ final class Store {
     /// the server handing the new agent the conversation so far either way.
     @discardableResult
     func send(_ key: SessionKey, _ text: String, attachments: [String] = [], harness: String? = nil,
-              model: String? = nil, effort: String? = nil, stance: String? = nil, fast: Bool? = nil) async -> SessionKey? {
+              model: String? = nil, effort: String? = nil, stance: String? = nil, fast: Bool? = nil,
+              replyTo: ReplyRef? = nil) async -> SessionKey? {
+        // A paused Cloud machine is woken first, and the message goes once it answers. One that
+        // can't be woken fails below as any server down does, and the dock keeps the words.
+        if serverState[key.server] != .connected { _ = await wake(key.server) }
         guard let c = connections[key.server] else { return nil }
         do {
             let fresh: SessionItem? = try await c.call("get_session_by_id", ["sessionId": .string(key.id), "turns": 0])
@@ -1406,7 +1523,7 @@ final class Store {
                     throw DrayError("Update this server to switch a task to \(label).")
                 }
             }
-            let outcome: SendOutcome = try await c.call("send_msg", picks.merging([
+            var args: [String: JSON] = [
                 "sessionId": .string(to.id),
                 "prompt": .string(text),
                 "attachmentPaths": .array(attachments.map { .string($0) }),
@@ -1418,7 +1535,10 @@ final class Store {
                 "isNewSession": .bool(isNew),
                 "device": .string(sendingDevice),
                 "sentAt": sentAt(),
-            ]) { $1 })
+            ]
+            // Left out with none: a server from before #1937 knows no such argument.
+            if let replyTo { args["replyTo"] = replyTo.json }
+            let outcome: SendOutcome = try await c.call("send_msg", picks.merging(args) { $1 })
             if let snapshot = outcome.snapshot { created(key.server, snapshot) }
             // The send wrote its picks to the index and announced nothing, and the dock falls back to
             // this entry once its own pick clears: held as read before the send, it showed the old model.
@@ -1568,9 +1688,17 @@ final class Store {
             }
             for key in serving.keys where key.server == server { serving[key] = nil }
             for s in live.serving ?? [] where !s.ports.isEmpty { serving[SessionKey(server: server, id: s.sessionId)] = s.ports }
+            for key in questions.keys where key.server == server { questions[key] = nil }
+            for q in (live.questions ?? []).compactMap(\.value) {
+                questions[SessionKey(server: server, id: q.sessionId), default: []].append(q)
+            }
             stallCards[server] = live.stalls.map { list in
                 Dictionary(list.compactMap(\.value).map { card in (card.botId, card) }, uniquingKeysWith: { _, last in last })
             }
+        case "questions_changed":
+            guard let c = try? decoder.decode(EventFrame<QuestionsChanged>.self, from: data).payload else { return }
+            let list = c.questions.compactMap(\.value)
+            questions[SessionKey(server: server, id: c.sessionId)] = list.isEmpty ? nil : list
         case "held_flags_changed":
             guard let changed = try? decoder.decode(EventFrame<HeldChanged>.self, from: data).payload else { return }
             keepHeld(server, changed.held)
@@ -1605,6 +1733,8 @@ final class Store {
             if s.status != "in_progress" { strand(key) }
             // Live events reach memory alone; the turn's end re-reads it so a cold open has the reply.
             if ended, home == nil, transcripts[key] != nil { Task { await reload(key) } }
+            // A bot chat not open here is kept too, so its machine pausing leaves the reply readable.
+            else if ended, home == nil, bot(key) != nil { Task { await keepChat(key) } }
             // A bot's row shows its newest reply, which only its server can read.
             if s.status != "in_progress", bot(key) != nil { Task { await loadPreviews(server) } }
         case "session_title":
@@ -1678,7 +1808,7 @@ final class Store {
             tasks[key] = list
             serving[key] = nil
             if list.isEmpty && items[key]?.busy != true { strand(key) }
-        case .userMessage(let text, _, _, _, _, _, _):
+        case .userMessage(let text, _, _, _, _, _, _, _):
             queued[key]?.removeAll { $0.text == text }
         case .agentSwitched(let to):
             // A move made anywhere, even where its `session_changed` was missed: the picker follows it.
@@ -1736,10 +1866,19 @@ enum Keychain {
     }
 }
 
-/// Files under Caches, which the system may clear: everything here is read again from its server.
+/// Each server's last list and transcripts, read again from it whenever it answers. Under
+/// Application Support, not Caches, which iOS clears under pressure: a machine asleep then has
+/// nothing to draw. Kept out of backups, since every server holds it again.
 enum Cache {
-    static let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appending(path: "dray", directoryHint: .isDirectory)
+    static let root: URL = {
+        var url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appending(path: "dray", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+        return url
+    }()
     static func folder(_ server: UUID) -> URL { root.appending(path: server.uuidString, directoryHint: .isDirectory) }
     static func list(_ server: UUID) -> URL { folder(server).appending(path: "list.json") }
     /// The id is the server's to pick, so it is encoded down to one name that cannot leave the folder.

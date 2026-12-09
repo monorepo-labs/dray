@@ -155,6 +155,14 @@ func shortAge(_ date: Date, now: Date = .now) -> String {
     return s < 60 ? "now" : s < 3600 ? "\(s / 60)m" : s < 86400 ? "\(s / 3600)h" : "\(s / 86400)d"
 }
 
+/// A POST to `url` naming `machine` (the Cloud row) and `sandbox` (the provider's), the server's
+/// token as bearer, wakes its paused machine (`wake_route`).
+struct WakeRoute: Codable, Equatable {
+    let url: String
+    let machine: String?
+    let sandbox: String?
+}
+
 /// The server's first frame: what it can do and what it runs.
 struct Welcome: Decodable {
     let dictation: Bool?
@@ -167,6 +175,8 @@ struct Welcome: Decodable {
     let identity: String?
     /// Dray.app's own server, not a `dray-serve`. Absent before #1731, when `dictation` alone said so.
     let app: Bool?
+    /// A Dray Cloud machine's way to be woken once paused: kept, since a paused one sends no welcome.
+    let wake: WakeRoute?
 
     /// The desktop app's server, whose `gh` and keys are the reader's: a `dray-serve` with a model says `dictation` too.
     var isApp: Bool { app ?? (dictation == true) }
@@ -301,6 +311,51 @@ struct LiveState: Decodable {
     /// Open secret cards (#1578), apart from `asks`: logged, so no turn ending strands them.
     /// Absent from a server that predates them.
     let secrets: [AgentEvent]?
+    /// Every session's open questions (#1937), kept on disk by the server. Absent
+    /// from a server that predates them, which keeps none.
+    let questions: [Lenient<OpenQuestion>]?
+}
+
+/// What a sent message replies to (#1937): a message in the chat, an open
+/// question, or a bot's waiting task. `send_msg`'s `replyTo`, and a
+/// `user_message`'s, whose bubble quotes `text`.
+struct ReplyRef: Codable, Hashable {
+    /// The message the quote jumps to; nil for a task, or a question filed before its message.
+    var eventId: String?
+    var text: String
+    /// The open question this answers, which sending it closes.
+    var questionId: String?
+    /// A bot's task the reader replies about: `text` is then its title.
+    var taskId: String?
+    /// That task's need line, as its row showed it.
+    var need: String?
+
+    var json: JSON {
+        var o: [String: JSON] = ["eventId": JSON(eventId), "text": .string(text)]
+        if let questionId { o["questionId"] = .string(questionId) }
+        if let taskId { o["taskId"] = .string(taskId) }
+        if let need { o["need"] = .string(need) }
+        return .object(o)
+    }
+}
+
+/// A question a session waits on the reader for (#1937), pinned in Waiting on you.
+struct OpenQuestion: Decodable, Hashable, Identifiable {
+    let id: String
+    let sessionId: String
+    let text: String
+    /// The whole message it was asked in, which an expanded row draws.
+    let context: String?
+    let eventId: String?
+    /// Set while a harness's question card holds it: the card answers it, so the row waits.
+    let requestId: String?
+    let askedAt: String
+}
+
+/// `questions_changed`: a session's whole open list, replacing what is held.
+struct QuestionsChanged: Decodable {
+    let sessionId: String
+    let questions: [Lenient<OpenQuestion>]
 }
 
 /// One entry that may fail alone, so a bad one costs itself and not its list.
@@ -617,8 +672,9 @@ enum Payload: Decodable {
     case turnCompleted(failed: Bool, finalText: String?)
     /// `queued` is a prompt typed into a running turn, which answers it inside that turn.
     /// `kickoff` is Dray's own prompt (a bot's greeting or review), drawn as nothing; `fromBot` names a bot that sent it.
+    /// `replyTo`: what it answers, quoted at the top of its bubble.
     case userMessage(text: String, fromTitle: String?, fromId: String?, queued: Bool, images: [ImageRef],
-                     kickoff: Bool = false, fromBot: String? = nil)
+                     kickoff: Bool = false, fromBot: String? = nil, replyTo: ReplyRef? = nil)
     case assistantText(String)
     case toolStarted(callId: String, name: String, toolType: String, input: JSON, title: String?)
     case toolCompleted(callId: String, result: ToolResult)
@@ -674,7 +730,8 @@ enum Payload: Decodable {
                     queued: (try? c.decode(Bool.self, forKey: "queued")) ?? false,
                     images: decodeImages(c),
                     kickoff: (try? c.decode(Bool.self, forKey: "kickoff")) ?? false,
-                    fromBot: from?.botId)
+                    fromBot: from?.botId,
+                    replyTo: try? c.decodeIfPresent(ReplyRef.self, forKey: "replyTo"))
             case "assistant_text":
                 self = .assistantText(try c.decode(String.self, forKey: "text"))
             case "tool_call_started":

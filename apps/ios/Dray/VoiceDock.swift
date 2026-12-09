@@ -169,6 +169,10 @@ struct VoiceDock: View {
                             .font(Theme.Font.subhead).foregroundStyle(Theme.destructive)
                     }
                 }
+            } else if phase == .ready, Dictations.shared.heard[draft] != nil {
+                // The last recording is kept until this task is started or discarded.
+                Button("Transcribe again") { Task { await Dictations.shared.again(store, draft: draft) } }
+                    .font(Theme.Font.subhead).foregroundStyle(Theme.secondary)
             }
             HStack(spacing: Theme.Space.m) {
                 if confirming { confirmButtons } else { mainButtons }

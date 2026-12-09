@@ -31,6 +31,8 @@ struct TranscriptView: View {
     @State private var unreadUpTo: String?
     /// The reply unread ones begin at; settled once, so reading the chat never moves it.
     @State private var newFrom: String?? = nil
+    /// The message a reply's quote just jumped to, bordered for a second.
+    @State private var lit: String?
 
     private var item: SessionItem? { store.items[key] }
     private var busy: Bool { item?.busy ?? false }
@@ -126,7 +128,8 @@ struct TranscriptView: View {
                     // One child with what a scroll to the end lands on, so the stack's spacing above it is the
                     // whole gap to the dock: the card draws nothing with no stalls, yet as a child of its own took spacing.
                     VStack(alignment: .leading, spacing: 0) {
-                        if let bot { StalledCard(chat: key, botId: bot.id, tasks: botTasks) }
+                        // A task's chat has the card too, for its open questions alone.
+                        StalledCard(chat: key, botId: bot?.id, tasks: botTasks)
                         Color.clear.frame(height: 0).id("bottom")
                     }
                 }
@@ -154,7 +157,11 @@ struct TranscriptView: View {
                 following = true
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
+            .environment(\.jumpTo) { id in Task { await jump(to: id, proxy) } }
         }
+        .environment(\.litMessage, lit)
+        // A settled chat takes no message, and so no reply.
+        .environment(\.reply, readOnly || item?.archived == true ? nil : { store.replies[key] = $0 })
         .page()
         // In from the right edge enters the switcher, from what the list shows: never a bot's task, which it hides.
         // Where there is no switcher, a bot's Tasks, a reach to the top otherwise.
@@ -305,6 +312,28 @@ struct TranscriptView: View {
 
     private func chat(_ bot: Bot?) -> [BotItem] { bot == nil ? [] : chatItems(segments(bot)) }
 
+    /// Scrolls to the message `id` and borders it for a second, reading earlier pages in first
+    /// where it is above what is loaded. Nothing where it is not drawn, inside a folded turn.
+    private func jump(to id: String, _ proxy: ScrollViewProxy) async {
+        let bot = store.bot(key)
+        // ponytail: twenty pages at most; a quote further up than that stays put.
+        for _ in 0..<20 {
+            let shown = segments(bot)
+            if shown.contains(where: { store.transcripts[$0]?.ids.contains(id) == true }) { break }
+            guard store.transcripts[shown[0]]?.olderBefore != nil || hidden(bot, shown) != nil else { return }
+            await loadEarlier(bot, shown, first: nil)
+            // A failed page would be asked for again at once.
+            if store.olderErrors[shown[0]] != nil { return }
+            // Drawn before it is scrolled to.
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        following = false
+        withAnimation(Theme.motion) { proxy.scrollTo(id, anchor: .center) }
+        lit = id
+        try? await Task.sleep(for: .seconds(1))
+        if lit == id { lit = nil }
+    }
+
     /// Marks the session read, noting first whether a bot chat opened unread.
     private func open() async {
         let unread = store.bot(key) != nil && store.items[key]?.status == "completed"
@@ -403,6 +432,7 @@ struct TranscriptView: View {
 /// One turn: the prompt, its work folded behind a summary line once the
 /// turn has finished, and the final answer. The desktop's `TurnBlock`.
 struct TurnView: View {
+    @Environment(\.reply) private var reply
     let key: SessionKey
     let turn: Turn
     /// Per stretch between queued prompts, by index: a running turn only appends.
@@ -421,7 +451,7 @@ struct TurnView: View {
             $0.items.contains { if case .text(_, let t) = $0 { t == turn.finalText } else { false } }
         }.map(open.contains) ?? false
         VStack(alignment: .leading, spacing: 14) {
-            if let prompt = turn.prompt { UserBubble(text: prompt.text, from: prompt.from, images: prompt.images) }
+            if let prompt = turn.prompt { UserBubble(text: prompt.text, from: prompt.from, images: prompt.images, replyTo: prompt.replyTo) }
             ForEach(turn.lead) { SecretLine(key: key, event: $0) }
             if collapsible || turn.running {
                 ForEach(Array(segments.enumerated()), id: \.offset) { i, segment in
@@ -447,6 +477,8 @@ struct TurnView: View {
             // Collapsed, the last message stands in for the work; open, it already drew in place.
             if let text = turn.finalText, turn.finalLifted || (collapsible && !answerOpen) {
                 MarkdownText(text: text)
+                    .jumpTarget(turn.finalId, radius: Theme.Radius.lg, outset: 6)
+                    .swipeToReply(reply.map { r in { r(ReplyRef(eventId: turn.finalId, text: text)) } })
             }
             if let failure = turn.failure { FailureRow(text: failure) }
             ForEach(turn.secrets) { SecretLine(key: key, event: $0) }
@@ -557,18 +589,21 @@ struct Chevron: View {
 }
 
 struct ItemView: View {
+    @Environment(\.reply) private var reply
     let item: Item
 
     var body: some View {
         switch item {
-        case .text(_, let text):
+        case .text(let id, let text):
             MarkdownText(text: text)
+                .jumpTarget(id, radius: Theme.Radius.lg, outset: 6)
+                .swipeToReply(reply.map { r in { r(ReplyRef(eventId: id, text: text)) } })
         case .tool(let call):
             ToolRow(call: call)
         case .group(_, let name, let calls, let targets, let target):
             GroupRow(name: name, calls: calls, targets: targets, target: target)
-        case .prompt(_, let text, let from, let images):
-            UserBubble(text: text, from: from, images: images)
+        case .prompt(_, let text, let from, let images, let replyTo):
+            UserBubble(text: text, from: from, images: images, replyTo: replyTo)
         case .failure(_, let text):
             FailureRow(text: text)
         }
@@ -616,6 +651,8 @@ struct UserBubble: View {
     var reaction: String? = nil
     /// Takes a queued prompt back into the reply; set on the newest alone.
     var cancel: (() -> Void)? = nil
+    /// What it replies to, quoted at the top of the bubble.
+    var replyTo: ReplyRef? = nil
 
     var body: some View {
         VStack(alignment: .trailing, spacing: Theme.Space.xs) {
@@ -645,7 +682,10 @@ struct UserBubble: View {
             // A message of pictures alone has no bubble, so the badge rides the first one.
             if !images.isEmpty { Thumbnails(images: images, reaction: text.isEmpty ? reaction : nil) }
             if !text.isEmpty {
-                ClampedText(text: text)
+                VStack(alignment: .leading, spacing: 6) {
+                    if let replyTo { ReplyQuote(reply: replyTo) }
+                    ClampedText(text: text)
+                }
                     .font(Theme.Font.body)
                     .foregroundStyle(Theme.onSent)
                     .padding(.horizontal, 14)
