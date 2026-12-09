@@ -130,6 +130,11 @@ final class Dictations {
     @ObservationIgnored private var leaves = 0
 
     init() {
+        // `heard` and `kept` live in memory, so a recording left by a killed app belongs to nothing now.
+        let tmp = FileManager.default.temporaryDirectory
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: tmp.path)) ?? [] where name.hasPrefix("dictation-") {
+            try? FileManager.default.removeItem(at: tmp.appending(path: name))
+        }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.leaves += 1 }
         }
