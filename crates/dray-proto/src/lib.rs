@@ -1698,6 +1698,22 @@ pub fn machine_name() -> String {
         .unwrap_or_else(|| "Dray server".into())
 }
 
+/// The name a pairing link offers for the server whose home is `home`:
+/// "Cloud" on the Dray Cloud bots machine, which the apps list by that name
+/// and whose host name means nothing to the reader, else [`machine_name`].
+/// The control plane marks that machine with `kind: "bot"` in `cloud.json`.
+pub fn pair_name(home: &std::path::Path) -> String {
+    let bot = std::fs::read_to_string(home.join("cloud.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .is_some_and(|c| c.get("kind").and_then(|k| k.as_str()) == Some("bot"));
+    if bot {
+        "Cloud".into()
+    } else {
+        machine_name()
+    }
+}
+
 /// Percent-encodes everything but RFC 3986's unreserved set.
 fn encode(s: &str) -> String {
     s.bytes()
@@ -1730,6 +1746,18 @@ mod tests {
             pair_link("https://a.example.com", "ab12", "Yogesh's Mac"),
             "dray://connect?url=wss%3A%2F%2Fa.example.com&token=ab12&name=Yogesh%27s%20Mac"
         );
+    }
+
+    #[test]
+    fn pair_name_says_cloud_on_the_bots_machine() {
+        let home = std::env::temp_dir().join(format!("dray-pair-name-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        assert_eq!(pair_name(&home), machine_name(), "no cloud.json");
+        std::fs::write(home.join("cloud.json"), r#"{"url":"u","secret":"s","kind":"task"}"#).unwrap();
+        assert_eq!(pair_name(&home), machine_name(), "a task's machine");
+        std::fs::write(home.join("cloud.json"), r#"{"url":"u","secret":"s","kind":"bot"}"#).unwrap();
+        assert_eq!(pair_name(&home), "Cloud");
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     /// Deliberately a v1 line, and that is half the point: an envelope from a

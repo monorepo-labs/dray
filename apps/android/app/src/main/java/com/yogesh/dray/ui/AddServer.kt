@@ -73,8 +73,9 @@ import com.yogesh.dray.net.socketUrl
 import java.util.concurrent.Executors
 
 /**
- * Add server: scan the pairing QR, or paste the address and token. A link from anywhere fills
- * this in but never adds a server unasked; Add does.
+ * Add server: scan the pairing QR, or paste the address and token. `scanFirst` opens on the
+ * scanner, and leaving it lands on the form. A link from anywhere fills this in but never adds a
+ * server unasked; Add does.
  */
 @Composable
 fun AddServerScreen(link: PairLink?, scanFirst: Boolean, done: () -> Unit) {
