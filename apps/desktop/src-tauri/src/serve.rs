@@ -2473,7 +2473,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_base_build(repo: String, current: bool) => crate::byo_boat::boat_base_build(repo, current).await;
         boat_base_cancel(repo: String) => crate::byo_boat::boat_base_cancel(repo).await;
         boat_base_delete(repo: String) => crate::byo_boat::boat_base_delete(repo).await;
-        boat_start_machine(repo: String) => crate::byo_boat::boat_start_machine(repo).await;
+        boat_start_machine(repo: String, size: Option<String>) => Box::pin(crate::byo_boat::boat_start_machine(repo, size)).await;
+        boat_sizes() => crate::byo_boat::boat_sizes().await;
+        boat_set_size(size: String) => crate::byo_boat::boat_set_size(size).await;
         boat_wake(id: String) => crate::byo_boat::boat_wake(id).await;
         boat_drop(id: String) => crate::byo_boat::boat_drop(id).await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
