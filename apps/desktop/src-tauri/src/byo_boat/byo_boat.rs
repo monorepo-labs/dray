@@ -1394,11 +1394,14 @@ pub struct BoatBase {
     /// What runs on it now, while `status` is building.
     #[serde(default)]
     pub job: Option<BaseJob>,
-    /// Rebuilt every week by [`watch`] (Yogesh: "weekly auto rebuild but per base").
+    /// When [`watch`] rebuilds it on its own, none for never (Yogesh: "I
+    /// might even want to rebuild it every day. At a certain time").
     #[serde(default)]
-    pub weekly: bool,
+    pub auto: Option<AutoRebuild>,
+    /// When an auto rebuild last started, or the schedule was set: only a
+    /// slot after it is due, so setting one never rebuilds at once.
     #[serde(default)]
-    pub weekly_last: Option<WeeklyRun>,
+    pub auto_from: Option<String>,
 }
 
 /// What a base's sandbox is doing: a build, or Dray alone updated on it.
@@ -1407,19 +1410,52 @@ pub struct BoatBase {
 #[serde(rename_all = "camelCase")]
 pub enum BaseJob {
     Build,
-    Weekly,
+    Auto,
     UpdateDray,
 }
 
-/// How the last weekly rebuild ended.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+/// A base's rebuild schedule, in UTC: the app turns the reader's local day
+/// and time into these and back, since the server may sit in any zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
-pub struct WeeklyRun {
-    pub at: String,
-    pub ok: bool,
-    #[serde(default)]
-    pub error: Option<String>,
+pub struct AutoRebuild {
+    pub every: Every,
+    /// Monday 0 to Sunday 6, read for a weekly one alone.
+    pub day: u8,
+    /// Minutes after midnight.
+    pub minute: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub enum Every {
+    Daily,
+    Weekly,
+}
+
+impl AutoRebuild {
+    /// The newest slot at or before `now`.
+    fn last_slot(&self, now: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
+        use chrono::{Datelike, Duration as D, Timelike};
+        let midnight = now - D::seconds(i64::from(now.num_seconds_from_midnight())) - D::nanoseconds(i64::from(now.nanosecond()));
+        let mut slot = midnight + D::minutes(i64::from(self.minute));
+        let period = match self.every {
+            Every::Daily => D::days(1),
+            Every::Weekly => {
+                slot -= D::days(i64::from(now.weekday().num_days_from_monday()) - i64::from(self.day));
+                D::days(7)
+            }
+        };
+        while slot > now {
+            slot -= period;
+        }
+        while slot + period <= now {
+            slot += period;
+        }
+        slot
+    }
 }
 
 impl BoatBase {
@@ -1483,8 +1519,8 @@ async fn edit_base(repo: &str, change: impl FnOnce(&mut BoatBase)) -> Result<Boa
                     error: None,
                     dray: None,
                     job: None,
-                    weekly: false,
-                    weekly_last: None,
+                    auto: None,
+                    auto_from: None,
                 });
                 bases.sort_by(|a, b| a.repo.cmp(&b.repo));
                 bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)).unwrap_or_default()
@@ -1633,13 +1669,22 @@ pub async fn boat_base_update_dray(repo: String, channel: String, at_least: Opti
     start(key, repo, BaseJob::UpdateDray, Work::Dray { channel: valid_channel(channel)?, at_least }).await
 }
 
-/// Turns `repo`'s weekly rebuild on or off.
+/// Sets `repo`'s auto rebuild, or turns it off with none. Only slots from
+/// now on count, so a time already past today waits for the next one.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn boat_base_set_weekly(repo: String, on: bool) -> Result<BoatBase, String> {
+pub async fn boat_base_set_auto(repo: String, auto: Option<AutoRebuild>) -> Result<BoatBase, String> {
     if base_of(&read_bases().await, &repo).is_none() {
         return Err("That project has no base.".into());
     }
-    edit_base(&repo, |b| b.weekly = on).await
+    if auto.is_some_and(|a| a.day > 6 || a.minute >= 24 * 60) {
+        return Err("That isn't a time of the week.".into());
+    }
+    let now = now_rfc3339();
+    edit_base(&repo, |b| {
+        b.auto = auto;
+        b.auto_from = Some(now);
+    })
+    .await
 }
 
 fn valid_channel(channel: String) -> Result<String, String> {
@@ -1692,16 +1737,10 @@ async fn start(key: String, repo: String, job: BaseJob, work: Work) -> Result<Bo
                     delete_soon(&key, &id).await;
                 }
             }
-            let at = now_rfc3339();
             let _ = edit_base(&repo, |b| {
                 b.job = None;
-                if job == BaseJob::Weekly {
-                    b.weekly_last = Some(WeeklyRun { at, ok: done.is_ok(), error: done.as_ref().err().cloned() });
-                }
                 let Err(e) = done else { return };
-                // A weekly run nobody watched leaves the base as it was,
-                // its failure on the row's mark alone.
-                b.status = if job == BaseJob::Weekly && b.ready() { BaseStatus::Ready } else { BaseStatus::Failed };
+                b.status = BaseStatus::Failed;
                 b.sandbox = None;
                 b.error = Some(e);
                 for step in &mut b.steps {
@@ -2222,22 +2261,15 @@ async fn refresh_bases(key: &str) {
     }
 }
 
-/// How often a base set to weekly is rebuilt. `DRAY_BOAT_REBUILD_EVERY`, in
-/// seconds, shortens it for a test.
-fn rebuild_every() -> chrono::TimeDelta {
-    std::env::var("DRAY_BOAT_REBUILD_EVERY")
-        .ok()
-        .and_then(|s| s.parse::<i64>().ok())
-        .filter(|s| *s > 0)
-        .map_or(chrono::TimeDelta::days(7), chrono::TimeDelta::seconds)
-}
-
-/// Whether a weekly base is due: a week since it was last built, by hand or
-/// not, or since its last weekly run, which a failure moves on too.
-fn weekly_due(base: &BoatBase, now: chrono::DateTime<chrono::Utc>, every: chrono::TimeDelta) -> bool {
+/// Whether a base's auto rebuild is due: its newest slot came after the
+/// schedule was set, the last auto run started and the last build saved, so
+/// a rebuild by hand since the slot counts as that slot's. A slot missed
+/// while the server was down runs once it is back, and only once.
+fn auto_due(base: &BoatBase, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let Some(auto) = base.auto else { return false };
     let at = |s: &Option<String>| s.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
-    let last = [at(&base.built_at), at(&base.weekly_last.as_ref().map(|w| w.at.clone()))].into_iter().flatten().max();
-    last.is_none_or(|at| now - at.with_timezone(&chrono::Utc) >= every)
+    let since = [at(&base.auto_from), at(&base.built_at)].into_iter().flatten().max();
+    since.is_none_or(|since| auto.last_slot(now) > since.with_timezone(&chrono::Utc))
 }
 
 /// Whether a turn runs on a task machine cloned from `repo`, read off its
@@ -2263,27 +2295,29 @@ async fn task_running(key: &str, repo: &str) -> bool {
     false
 }
 
-/// Starts the first weekly rebuild due, if no job runs on any base here and
+/// Starts the first auto rebuild due, if no job runs on any base here and
 /// no task from that base is mid-turn. One at a time: the next pass after
 /// it ends takes the next.
-async fn rebuild_weekly(key: &str) {
+async fn rebuild_due(key: &str) {
     if builds().iter().any(|(_, h)| !h.is_finished()) || !read_home().await.signed_in.ready_for_bases() {
         return;
     }
-    let (now, every) = (chrono::Utc::now(), rebuild_every());
+    let now = chrono::Utc::now();
     let due: Vec<BoatBase> = read_bases()
         .await
         .into_iter()
-        .filter(|b| b.weekly && b.status != BaseStatus::Building && b.ready() && b.setup.is_some())
-        .filter(|b| weekly_due(b, now, every))
+        .filter(|b| b.status != BaseStatus::Building && b.ready() && b.setup.is_some() && auto_due(b, now))
         .collect();
     for base in due {
         if task_running(key, &base.repo).await {
             continue;
         }
-        match start(key.to_string(), base.repo.clone(), BaseJob::Weekly, Work::Build { current: true }).await {
+        // Taken before the start, so a run cut off by a restart waits for
+        // the next slot rather than starting again every minute.
+        let _ = edit_base(&base.repo, |b| b.auto_from = Some(now_rfc3339())).await;
+        match start(key.to_string(), base.repo.clone(), BaseJob::Auto, Work::Build { current: true }).await {
             Ok(_) => return,
-            Err(e) => eprintln!("[byo boat] could not start {}'s weekly rebuild: {e}", base.repo),
+            Err(e) => eprintln!("[byo boat] could not start {}'s auto rebuild: {e}", base.repo),
         }
     }
 }
@@ -2478,7 +2512,7 @@ pub async fn watch() {
         if let Ok(key) = key().await {
             tend(&key).await;
             refresh_bases(&key).await;
-            rebuild_weekly(&key).await;
+            rebuild_due(&key).await;
         }
     }
 }
@@ -2655,10 +2689,25 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         assert!(!behind("0.28.0", "0.27.0"), "ahead of the channel is not behind");
     }
 
+    fn at(s: &str) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc)
+    }
+
     #[test]
-    fn a_weekly_base_is_due_a_week_after_its_last_build_or_run() {
-        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
-        let week = chrono::TimeDelta::days(7);
+    fn a_slot_is_the_newest_time_of_day_or_week_passed() {
+        // 2026-12-09 is a Wednesday.
+        let daily = AutoRebuild { every: Every::Daily, day: 0, minute: 3 * 60 };
+        assert_eq!(daily.last_slot(at("2026-12-09T03:00:00Z")), at("2026-12-09T03:00:00Z"));
+        assert_eq!(daily.last_slot(at("2026-12-09T02:59:59Z")), at("2026-12-08T03:00:00Z"));
+        let monday = AutoRebuild { every: Every::Weekly, day: 0, minute: 3 * 60 };
+        assert_eq!(monday.last_slot(at("2026-12-09T12:00:00Z")), at("2026-12-07T03:00:00Z"));
+        assert_eq!(monday.last_slot(at("2026-12-07T02:00:00Z")), at("2026-11-30T03:00:00Z"));
+        let sunday = AutoRebuild { every: Every::Weekly, day: 6, minute: 23 * 60 + 30 };
+        assert_eq!(sunday.last_slot(at("2026-12-09T12:00:00Z")), at("2026-12-06T23:30:00Z"));
+    }
+
+    #[test]
+    fn an_auto_rebuild_is_due_once_per_slot_after_it_was_set() {
         let mut base = BoatBase {
             repo: "o/r".into(),
             status: BaseStatus::Ready,
@@ -2672,19 +2721,23 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             error: None,
             dray: None,
             job: None,
-            weekly: true,
-            weekly_last: None,
+            auto: None,
+            auto_from: None,
         };
-        assert!(!weekly_due(&base, at("2026-12-07T23:00:00Z"), week));
-        assert!(weekly_due(&base, at("2026-12-08T00:00:00Z"), week));
-        // A failed run moves the clock on too, so it isn't retried every minute.
-        base.weekly_last = Some(WeeklyRun { at: "2026-12-08T00:00:00Z".into(), ok: false, error: Some("no".into()) });
-        assert!(!weekly_due(&base, at("2026-12-09T00:00:00Z"), week));
-        // A rebuild by hand counts as the week's.
-        base.weekly_last = None;
-        base.built_at = Some("2026-12-06T00:00:00Z".into());
-        assert!(!weekly_due(&base, at("2026-12-08T00:00:00Z"), week));
-        base.built_at = None;
-        assert!(weekly_due(&base, at("2026-12-08T00:00:00Z"), week), "never built here is due");
+        assert!(!auto_due(&base, at("2026-12-09T12:00:00Z")), "off is never due");
+        base.auto = Some(AutoRebuild { every: Every::Daily, day: 0, minute: 3 * 60 });
+        // Set at 11:00 for 03:00: today's slot has passed, so nothing until tomorrow's.
+        base.auto_from = Some("2026-12-09T11:00:00Z".into());
+        assert!(!auto_due(&base, at("2026-12-09T12:00:00Z")));
+        assert!(auto_due(&base, at("2026-12-10T03:00:00Z")));
+        // A started run takes its slot, failed or not.
+        base.auto_from = Some("2026-12-10T03:00:30Z".into());
+        assert!(!auto_due(&base, at("2026-12-10T09:00:00Z")));
+        // A rebuild by hand after the slot counts as that slot's.
+        base.auto_from = Some("2026-12-09T11:00:00Z".into());
+        base.built_at = Some("2026-12-10T04:00:00Z".into());
+        assert!(!auto_due(&base, at("2026-12-10T09:00:00Z")));
+        // A slot missed while the server was down still runs, once.
+        assert!(auto_due(&base, at("2026-12-12T08:00:00Z")));
     }
 }

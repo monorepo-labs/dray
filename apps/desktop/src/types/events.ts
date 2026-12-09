@@ -653,6 +653,20 @@ command: string | null,
 hint: string | null, };
 
 /**
+ * A base's rebuild schedule, in UTC: the app turns the reader's local day
+ * and time into these and back, since the server may sit in any zone.
+ */
+export type AutoRebuild = { every: Every, 
+/**
+ * Monday 0 to Sunday 6, read for a weekly one alone.
+ */
+day: number, 
+/**
+ * Minutes after midnight.
+ */
+minute: number, };
+
+/**
  * One outstanding background task. The harness's wire shape is snake_case, so
  * the parser keeps its own struct and the mapper converts — sharing this one
  * would break on `task_id` vs `taskId`.
@@ -671,7 +685,7 @@ export type BaseApp = { name: string, path: string, enabled: boolean, build: str
 /**
  * What a base's sandbox is doing: a build, or Dray alone updated on it.
  */
-export type BaseJob = "build" | "weekly" | "updateDray";
+export type BaseJob = "build" | "auto" | "updateDray";
 
 /**
  * A project's base setup as saved: the fields of Cloud's, env by name alone.
@@ -759,9 +773,15 @@ dray: string | null,
  */
 job: BaseJob | null, 
 /**
- * Rebuilt every week by [`watch`] (Yogesh: "weekly auto rebuild but per base").
+ * When [`watch`] rebuilds it on its own, none for never (Yogesh: "I
+ * might even want to rebuild it every day. At a certain time").
  */
-weekly: boolean, weeklyLast: WeeklyRun | null, };
+auto: AutoRebuild | null, 
+/**
+ * When an auto rebuild last started, or the schedule was set: only a
+ * slot after it is due, so setting one never rebuilds at once.
+ */
+autoFrom: string | null, };
 
 /**
  * The sign-ins sandbox's Dray, for Settings to offer an update: every new
@@ -1141,6 +1161,8 @@ export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 export type EnvSave = { name: string, value: string | null, };
 
 export type ErrorSource = "harness" | "parser" | "process";
+
+export type Every = "daily" | "weekly";
 
 /**
  * An installed app a path can be handed to.
@@ -3468,11 +3490,6 @@ reasoningTokens: number | null, totalTokens: number | null, costUsd: number | nu
  * and every event that doesn't report one. See [`ModelUsage`].
  */
 perModel: Array<ModelUsage>, };
-
-/**
- * How the last weekly rebuild ended.
- */
-export type WeeklyRun = { at: string, ok: boolean, error: string | null, };
 
 /**
  * What the composer's action row needs to decide which buttons it has, in one

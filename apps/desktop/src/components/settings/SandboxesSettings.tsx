@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpFromLine, ArrowUpRight, CalendarCheck, CalendarX, Check, ChevronDown, ChevronLeft, ClipboardList, Copy, Eye, EyeOff, Lock, MoreHorizontal, Plus, Search, Trash2 } from "lucide-react";
+import { ArrowUpFromLine, ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Copy, Eye, EyeOff, Lock, Minimize2, MoreHorizontal, Plus, Repeat, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
@@ -13,16 +13,30 @@ import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/s
 import { FailureLine, ServerUpdateLine } from "@/components/ServerUpdateLine";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
-import { Switch } from "@/components/ui/switch";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCopied } from "@/hooks/useCopied";
 import {
   boatApi,
   boatKeyServer,
   boatServer,
+  autoLabel,
+  autoToLocal,
+  autoToUtc,
+  clockTime,
+  DAYS,
   drayBehind,
   latestDray,
   refreshBoatAccount,
@@ -38,11 +52,13 @@ import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type {
+  AutoRebuild,
   BoatAccount,
   BoatBase,
   BoatHome,
   BoatSizes,
   BuildStep,
+  Every,
   GithubRepo,
   Project,
   SignedIn,
@@ -158,11 +174,14 @@ function Overview({
 
   // A build moves on at Boat; its row and dialog follow it.
   const building = bases.some((b) => b.status === "building") || !!home?.updating;
+  // An auto rebuild starts on the server unasked, so a page with one set
+  // looks again now and then to catch it.
+  const scheduled = bases.some((b) => !!b.auto);
   useEffect(() => {
-    if (!building) return;
-    const timer = setInterval(() => void read(), 2000);
+    if (!building && !scheduled) return;
+    const timer = setInterval(() => void read(), building ? 2000 : 30_000);
     return () => clearInterval(timer);
-  }, [building, read]);
+  }, [building, scheduled, read]);
 
   const act = (work: Promise<unknown>) => {
     setError(null);
@@ -336,9 +355,10 @@ function Overview({
                       void act(boatApi.build(server, repo, true));
                     }}
                     onUpdate={() => void updateBase(repo)}
-                    onWeekly={(on) => {
-                      setBases((all) => all.map((b) => (sameRepo(b.repo, repo) ? { ...b, weekly: on } : b)));
-                      void act(boatApi.setWeekly(server, repo, on));
+                    onAuto={(local) => {
+                      const auto = local && autoToUtc(local);
+                      setBases((all) => all.map((b) => (sameRepo(b.repo, repo) ? { ...b, auto } : b)));
+                      void act(boatApi.setAuto(server, repo, auto));
                     }}
                   />
                 );
@@ -459,7 +479,7 @@ function BaseRow({
   onWatch,
   onRebuild,
   onUpdate,
-  onWeekly,
+  onAuto,
 }: {
   name: string;
   base: BoatBase | null;
@@ -468,16 +488,21 @@ function BaseRow({
   primary: boolean;
   /// The newer Dray out, where this base's is behind it.
   update: string | null;
-  /// The server answers Update Dray and weekly rebuilds.
+  /// The server answers Update Dray and auto rebuilds.
   upkeep: boolean;
   onEdit: () => void;
   onWatch: () => void;
   onRebuild: () => void;
   onUpdate: () => void;
-  onWeekly: (on: boolean) => void;
+  /// The reader's local schedule, none for off.
+  onAuto: (local: AutoRebuild | null) => void;
 }) {
   const ready = !!base && (!!base.snapshot || !!base.kept);
   const building = base?.status === "building";
+  // Kept through a job on a built base: a save drops the old snapshot
+  // before the new one lands, so `ready` blinks off mid-save.
+  const built = ready || (building && !!base?.builtAt);
+  const auto = base?.auto ? autoToLocal(base.auto) : null;
   const detail = building ? (
     base?.job === "updateDray" ? "Updating" : "Building"
   ) : base?.status === "failed" ? (
@@ -485,7 +510,16 @@ function BaseRow({
       Failed
     </button>
   ) : ready && base?.builtAt ? (
-    `Ready · ${shortDate(base.builtAt)}`
+    <span className="flex items-center gap-1">
+      Ready · {shortDate(base.builtAt)}
+      {auto && (
+        <>
+          <span>·</span>
+          <Repeat className="size-3" aria-label="Auto rebuild" />
+          {autoLabel(auto)}
+        </>
+      )}
+    </span>
   ) : null;
   return (
     <CardRow icon={<IconTile><FolderIcon /></IconTile>} title={name} detail={detail}>
@@ -495,13 +529,9 @@ function BaseRow({
         </Button>
       ) : ready ? (
         <>
-          <CheckIcon className="size-4 shrink-0 text-accent-add" />
           {update && <UpdateChip label={update} onClick={onUpdate} />}
           <Button variant="outline" size="sm" onClick={onRebuild}>
             Rebuild
-          </Button>
-          <Button variant="outline" size="sm" onClick={onEdit}>
-            Edit
           </Button>
         </>
       ) : (
@@ -509,40 +539,103 @@ function BaseRow({
           Set up
         </Button>
       )}
-      {/* Kept through a job on a built base: a save drops the old snapshot
-          before the new one lands, so `ready` blinks off mid-save. */}
-      {(ready || (building && !!base?.builtAt)) && upkeep && base && <Weekly base={base} onChange={onWeekly} />}
+      {built && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label={`${name} base`}>
+              <MoreHorizontal />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-46">
+            <DropdownMenuItem className="text-ui" onSelect={onEdit}>
+              Edit
+            </DropdownMenuItem>
+            {upkeep && (
+              <>
+                <DropdownMenuSeparator />
+                <AutoRebuildMenu auto={auto} onChange={onAuto} />
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </CardRow>
   );
 }
 
-/// A base's weekly rebuild: its switch, and how the last one went as a mark
-/// in a slot every row keeps, so the buttons beside it line up.
-function Weekly({ base, onChange }: { base: BoatBase; onChange: (on: boolean) => void }) {
-  const last = base.weekly ? base.weeklyLast : null;
-  const id = `weekly-${base.repo}`;
-  return (
-    <span className="flex shrink-0 items-center gap-2 pl-1">
-      <span className="flex size-4 shrink-0">
-        {last && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="flex" aria-label={last.ok ? "Last weekly rebuild worked" : "Last weekly rebuild failed"}>
-                {last.ok ? <CalendarCheck className="size-4 text-accent-add" /> : <CalendarX className="size-4 text-destructive" />}
-              </span>
-            </TooltipTrigger>
-            <TooltipContent className="max-w-72">
-              {shortDate(last.at)}
-              {last.error && ` · ${last.error}`}
-            </TooltipContent>
-          </Tooltip>
-        )}
-      </span>
-      <label htmlFor={id} className="cursor-pointer text-ui font-medium">
-        Weekly
-      </label>
-      <Switch id={id} checked={base.weekly} onCheckedChange={onChange} />
+/// A new schedule starts at 03:00 on a Monday, the quiet end of the week.
+const AUTO_START: AutoRebuild = { every: "daily", day: 0, minute: 3 * 60 };
+
+const HOURS = Array.from({ length: 24 }, (_, h) => h * 60);
+
+/// Auto rebuild in a base's ⋯ menu: Off, Daily or Weekly, then the day and
+/// time, all in the reader's own zone. Paper: "Cloud for bots, Sandboxes", S23.
+function AutoRebuildMenu({ auto, onChange }: { auto: AutoRebuild | null; onChange: (next: AutoRebuild | null) => void }) {
+  const every = auto?.every ?? "off";
+  // The pick sits beside the chevron, as Paper draws it, not pushed apart from it.
+  const value = (v: string) => (
+    <span className="ml-auto flex items-center gap-1.5 pl-3 text-muted-foreground">
+      {v}
+      <ChevronRight />
     </span>
+  );
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger className="text-ui" trailingIcon={value(every === "off" ? "Off" : every === "daily" ? "Daily" : "Weekly")}>
+        Auto rebuild
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="w-42">
+        <DropdownMenuRadioGroup
+          value={every}
+          onValueChange={(next) => onChange(next === "off" ? null : { ...(auto ?? AUTO_START), every: next as Every })}
+        >
+          <DropdownMenuRadioItem className="text-ui" value="off" onSelect={(e) => e.preventDefault()}>
+            Off
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem className="text-ui" value="daily" onSelect={(e) => e.preventDefault()}>
+            Daily
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem className="text-ui" value="weekly" onSelect={(e) => e.preventDefault()}>
+            Weekly
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+        {auto && (
+          <>
+            <DropdownMenuSeparator />
+            {auto.every === "weekly" && (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger className="text-ui" trailingIcon={value(DAYS[auto.day])}>
+                  Day
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  <DropdownMenuRadioGroup value={String(auto.day)} onValueChange={(d) => onChange({ ...auto, day: Number(d) })}>
+                    {DAYS.map((day, i) => (
+                      <DropdownMenuRadioItem key={day} className="text-ui" value={String(i)}>
+                        {day}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="text-ui" trailingIcon={value(clockTime(auto.minute))}>
+                At
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="max-h-80 overflow-y-auto">
+                <DropdownMenuRadioGroup value={String(auto.minute)} onValueChange={(m) => onChange({ ...auto, minute: Number(m) })}>
+                  {HOURS.map((minute) => (
+                    <DropdownMenuRadioItem key={minute} className="text-ui" value={String(minute)}>
+                      {clockTime(minute)}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          </>
+        )}
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
   );
 }
 
@@ -1015,9 +1108,9 @@ function BuildDialog({
   const failed = base.status === "failed";
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-120">
+      <DialogContent className="sm:max-w-120" showClose={failed}>
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 pr-8 [&>svg]:size-4">
+          <DialogTitle className={cn("flex items-center gap-2 [&>svg]:size-4", failed && "pr-8")}>
             <FolderIcon />
             <span className="flex-1">{name} base</span>
             <span className="flex h-5 items-center gap-1 rounded-md bg-(--veil-raised) px-1.5 text-xs font-medium text-muted-foreground [&>svg]:size-3">
@@ -1047,9 +1140,15 @@ function BuildDialog({
               Close
             </Button>
           ) : (
-            <Button variant="outline" size="sm" onClick={onCancel}>
-              Cancel
-            </Button>
+            <>
+              <Button variant="outline" size="sm" onClick={onCancel}>
+                Cancel
+              </Button>
+              <Button size="sm" className="pl-2" onClick={onClose}>
+                <Minimize2 />
+                Run in background
+              </Button>
+            </>
           )}
         </div>
       </DialogContent>

@@ -10,6 +10,7 @@ import { remoteServers, serverConnected, subscribeServers } from "@/lib/servers"
 import { invokeNewer, serverOlderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import type {
+  AutoRebuild,
   BoatAccount,
   BoatBase,
   BoatHome,
@@ -241,7 +242,8 @@ export const boatApi = {
   setSize: (server: ServerId, size: string) => invokeNewer<null>("boat_set_size", { size }, server),
   updateDray: (server: ServerId, repo: string, channel: UpdateChannel, atLeast: string) =>
     invokeNewer<BoatBase>("boat_base_update_dray", { repo, channel, atLeast }, server),
-  setWeekly: (server: ServerId, repo: string, on: boolean) => invokeNewer<BoatBase>("boat_base_set_weekly", { repo, on }, server),
+  setAuto: (server: ServerId, repo: string, auto: AutoRebuild | null) =>
+    invokeNewer<BoatBase>("boat_base_set_auto", { repo, auto }, server),
   home: (server: ServerId) => invokeNewer<BoatHome>("boat_home", {}, server),
   updateHomeDray: (server: ServerId, channel: UpdateChannel, atLeast: string) =>
     invokeNewer<BoatHome>("boat_home_update_dray", { channel, atLeast }, server),
@@ -258,3 +260,33 @@ export function drayBehind(have: string | null | undefined, latest: string | nul
   if (!latest) return false;
   return !have || compareVersions(have, latest) < 0;
 }
+
+/// A base's auto rebuild schedule, server side in UTC and here in the
+/// reader's own day and time; `day` is Monday 0 to Sunday 6 either way.
+const monday0 = (sunday0: number) => (sunday0 + 6) % 7;
+
+/// The reader's local day and time as the server's UTC schedule, measured on
+/// this week's dates, so a time crossing midnight moves the day with it.
+export function autoToUtc(local: AutoRebuild, now = new Date()): AutoRebuild {
+  const d = new Date(now);
+  d.setHours(Math.floor(local.minute / 60), local.minute % 60, 0, 0);
+  d.setDate(d.getDate() + local.day - monday0(d.getDay()));
+  return { every: local.every, day: monday0(d.getUTCDay()), minute: d.getUTCHours() * 60 + d.getUTCMinutes() };
+}
+
+/// The server's UTC schedule as the reader's local day and time.
+export function autoToLocal(utc: AutoRebuild, now = new Date()): AutoRebuild {
+  const d = new Date(now);
+  d.setUTCHours(Math.floor(utc.minute / 60), utc.minute % 60, 0, 0);
+  d.setUTCDate(d.getUTCDate() + utc.day - monday0(d.getUTCDay()));
+  return { every: utc.every, day: monday0(d.getDay()), minute: d.getHours() * 60 + d.getMinutes() };
+}
+
+export const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+export const clockTime = (minute: number) =>
+  `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+
+/// A local schedule as a base row's subtitle says it: "Daily 03:00", "Mon 03:00".
+export const autoLabel = (local: AutoRebuild) =>
+  `${local.every === "daily" ? "Daily" : DAYS[local.day].slice(0, 3)} ${clockTime(local.minute)}`;
