@@ -281,8 +281,12 @@ fun Modifier.bleed(x: Dp, y: Dp): Modifier = layout { measurable, constraints ->
     layout(placeable.width - 2 * px, placeable.height - 2 * py) { placeable.place(-px, -py) }
 }
 
-/** How far a message is swiped before letting go replies to it. */
+/** How far the finger travels before letting go replies. */
 private val SWIPE_REPLY = 64.dp
+
+/** The reply icon's circle, and the room it leaves between itself and the row it is revealed beside. */
+private val REPLY_ICON = 32.dp
+private val REPLY_GAP = 4.dp
 
 /**
  * A messenger's swipe to reply, the phone's one way to: `content` follows the finger right, the
@@ -290,6 +294,10 @@ private val SWIPE_REPLY = 64.dp
  * `onReply`. Only a horizontal drag is taken, so the list still scrolls and a code block still
  * pans. Plain where `onReply` is null, a settled chat. `iconStart` sets the icon in by a row's own
  * inset, so in a card it sits where the row's face rests rather than on the card's border.
+ *
+ * The row slides only as far as the icon needs, to [REPLY_GAP] past its edge, and stops there: the
+ * finger's [SWIPE_REPLY] is geared down onto that, so the threshold still takes a deliberate drag.
+ * Sliding by the finger's own distance left a wide empty gap between the icon and the row.
  */
 @Composable
 fun SwipeToReply(onReply: (() -> Unit)?, modifier: Modifier = Modifier, iconStart: Dp = 0.dp, content: @Composable () -> Unit) {
@@ -298,7 +306,9 @@ fun SwipeToReply(onReply: (() -> Unit)?, modifier: Modifier = Modifier, iconStar
     val scope = rememberCoroutineScope()
     val shift = remember { Animatable(0f) }
     val reply by rememberUpdatedState(onReply)
-    val threshold = with(LocalDensity.current) { SWIPE_REPLY.toPx() }
+    // `iconStart` is the row's inset too, so the row's ink begins there and the reach is the same everywhere.
+    val reach = with(LocalDensity.current) { (REPLY_ICON + REPLY_GAP).toPx() }
+    val gear = reach / with(LocalDensity.current) { SWIPE_REPLY.toPx() }
     var armed by remember { mutableStateOf(false) }
     fun settle() = scope.launch { shift.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
     Box(
@@ -312,19 +322,17 @@ fun SwipeToReply(onReply: (() -> Unit)?, modifier: Modifier = Modifier, iconStar
                 onDragCancel = { armed = false; settle() },
             ) { change, dx ->
                 change.consume()
-                // Past the threshold the drag gives, so the message never runs far off.
-                val damp = if (shift.value > threshold) 0.3f else 0.8f
-                val next = (shift.value + dx * damp).coerceIn(0f, threshold * 1.6f)
+                val next = (shift.value + dx * gear).coerceIn(0f, reach)
                 scope.launch { shift.snapTo(next) }
-                val past = next >= threshold
+                val past = next >= reach
                 if (past && !armed) haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
                 armed = past
             }
         },
     ) {
-        val progress = (shift.value / threshold).coerceIn(0f, 1f)
+        val progress = (shift.value / reach).coerceIn(0f, 1f)
         Box(
-            Modifier.align(Alignment.CenterStart).padding(start = iconStart).size(32.dp).graphicsLayer {
+            Modifier.align(Alignment.CenterStart).padding(start = iconStart).size(REPLY_ICON).graphicsLayer {
                 alpha = progress
                 scaleX = 0.6f + 0.4f * progress
                 scaleY = 0.6f + 0.4f * progress

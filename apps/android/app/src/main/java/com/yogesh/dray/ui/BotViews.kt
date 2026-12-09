@@ -906,8 +906,8 @@ private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, reply: ((
         val moved = parseDate(s.item.modified)
         if (at != null && moved != null && at >= moved) n.text else null
     }
-    val replyHere = reply?.let { r -> { r(ReplyRef(null, s.item.title.ifEmpty { "Untitled" }, taskId = s.task.id, need = need)) } }
-    SwipeToReply(replyHere, iconStart = 8.dp) {
+    // A swipe is the reply, as on a question; the bot is told which task it is about.
+    SwipeToReply(reply?.let { r -> { r(ReplyRef(null, s.item.title.ifEmpty { "Untitled" }, taskId = s.task.id, need = need)) } }, iconStart = 8.dp) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -942,13 +942,6 @@ private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, reply: ((
             if (need != null) Text(need, style = Dray.Font.subhead.copy(color = Dray.text.copy(alpha = 0.7f)))
             // A need may never come (bot asleep, nothing to add), so no skeleton waits on one.
             else if (!s.ready) Text("Waiting for your reply", style = Dray.Font.subhead.copy(color = Dray.secondary))
-        }
-        // The bot is told which task the reply is about.
-        replyHere?.let { r ->
-            Box(
-                Modifier.size(32.dp).clip(CircleShape).clickable(onClick = r).semantics { contentDescription = "Reply" },
-                contentAlignment = Alignment.Center,
-            ) { Icon(Icons.AutoMirrored.Filled.Reply, null, Modifier.size(16.dp), tint = Dray.secondary) }
         }
     }
     }
