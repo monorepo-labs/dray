@@ -80,14 +80,15 @@ notify-rust = { version = "4.19", features = ["preview-macos-un"], optional = tr
 reqwest = { version = "0.13", default-features = false, features = [
   "json",
   "query",
-  # Not `rustls`, which brings aws-lc-rs: ring is already the provider under
-  # opentunnel and the updater, so `http()` in lib.rs installs that one.
+  # The provider is the process default `install_tls` in lib.rs sets.
   "rustls-no-provider",
   # A remote session's attachment uploads as it is read, reporting progress.
   "stream",
 ] }
-# Only to install ring as the process's provider for `reqwest` (`http()`).
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+# aws-lc-rs as the process's TLS provider (`install_tls`), for its hybrid
+# post-quantum key exchange; ring has no ML-KEM. `prefer-post-quantum` offers
+# X25519MLKEM768 first, or a server taking the X25519 share never sees it.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
 
 # Local speech-to-text. The engine is `transcribe-cpp` (MIT, "The transcribe.cpp
 # authors") — its own repo, not the Handy app's; `cpal` captures the microphone
@@ -111,11 +112,11 @@ sha2 = "0.11"
 opentunnel = "0.7.0"
 # Dray's own relay in place of opentunnel, while one is configured (relay.rs,
 # #1669). Its wire, then what ends TLS here: every crate below is already in
-# the tree under opentunnel.
+# the tree under opentunnel, which still runs its own TLS on ring.
 dray-relay = { path = "../../../crates/dray-relay" }
 ring = "0.17"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 x509-parser = "0.18"
 # The Host-rewriting proxy in front of a shared dev server. Both already in the
 # tree under `reqwest`.
