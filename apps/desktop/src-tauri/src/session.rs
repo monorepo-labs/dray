@@ -2938,6 +2938,7 @@ static SWEEPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// served no longer exists to fail.
 async fn sweep_deleted(session_id: &str, item: Option<SessionIndexItem>) {
     let _one_at_a_time = SWEEPS.lock().await;
+    crate::share::forget(session_id).await;
     // Best-effort for the same reason the attachments below are, and with
     // one cost worth naming: a removal that fails here orphans the tree
     // with no UI left to retry from, since the row it hung off has gone.

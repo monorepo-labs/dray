@@ -1,9 +1,18 @@
 # Dray relay
 
-Remote access for every Dray server, in place of opentunnel (#1669). A phone
-or another Mac reaches a `dray-serve` at a stable address, through one small
-service of ours, which sees nothing but ciphertext. It runs on a VPS, at
-`relay.drayhq.com`, and every server uses it unless told otherwise.
+Remote access and public links for every Dray server, in place of opentunnel
+(#1669). A phone or another Mac reaches a `dray-serve` at a stable address,
+through one small service of ours, which sees nothing but ciphertext. It runs
+on a VPS, at `relay.drayhq.com`, and every server uses it unless told
+otherwise.
+
+**A public link (`dray share`) is one more server to the relay**: its own
+Ed25519 key in `<DRAY_HOME>/share-links/<session>-<port>/`, its own bridge
+and certificate, its own `<id>.relay.drayhq.com`, so nothing here tells it
+from Remote access. Its name is in CT logs like any other, so `dray-serve`
+checks a key the link carries (`?dray=…`, then a cookie) inside the TLS it
+ends, and the host alone reaches nothing. A server keeps one spare link
+certified once it has shared, so a new link waits on no certificate.
 
 ## How it works
 
@@ -188,12 +197,12 @@ one with a named key, is named by either:
   for a release, which is the way for a Mac, whose launchd server gets no
   environment of yours.
 
-The word `opentunnel` in either goes back to opentunnel, by hand. Nothing
-falls back to it on its own: it is a different address, which no paired phone
-knows, so a fallback would only trade "reconnecting" for "can't reach".
 Then Remote access off and on (`dray server tunnel off && dray server tunnel
-on`), or restart the server. Deleting `<DRAY_HOME>/relay/` gives the server a
-new id, and a new address. Public links (`dray share`) stay on opentunnel.
+on`), or restart the server. Public links take the relay named when each is
+made. Deleting `<DRAY_HOME>/relay/` gives the server a new id, and a new
+address; deleting `<DRAY_HOME>/share-links/` does that for its links. The word
+`opentunnel`, once the way back to it, now means this relay: OpenTunnel is
+gone from Dray.
 
 ## Switching everyone over
 

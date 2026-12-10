@@ -248,3 +248,30 @@ opentunnel.
 - **A visitor arriving mid-reconnect is held** up to 10s, so a phone's retry
   lands as the bridge returns rather than reading as Can't reach.
 
+
+## Stage 10: share links on the relay, OpenTunnel gone (#1999)
+
+**Share links were the last thing on opentunnel**, so they moved to the relay
+and the crate went. A link is one more server to the relay: its own key, bridge
+and certificate in `<home>/share-links/<session>-<port>` ([share.rs](src-tauri/src/share.rs),
+`relay::Bridge`), so sharing a port again is the same address and the relay
+needed no change. The `opentunnel` word in `relay-url` now means ours, and
+`<home>/opentunnel` is deleted at start.
+
+- **The relay issues no wildcards, so a link's name is in CT logs**, where
+  opentunnel's route labels never were. A link carries a key instead,
+  `?dray=<128 bits>`, checked by the Host-rewriting proxy inside the TLS
+  `dray-serve` ends; the visitor gets a host-only cookie and later requests
+  need nothing. Without either, a 404 that never reaches the dev server.
+- **A new link waits ~20s on its certificate** (ZeroSSL, measured 22s), where
+  opentunnel's wildcard made every route after the first instant. So a home
+  that has shared keeps one spare certified in `share-links/spare`, renamed
+  into a new link's place. Only after a first share: one at every server's
+  start would have ordered a certificate for every server on release day.
+- **One bridge per link**: a stopped link drops its bridge, which ends every
+  visitor, and resets the bridge's streams on the way (a dropped bridge used
+  to leave each visitor's pump waiting forever).
+
+Measured: a link through a local relay and through relay.drayhq.com, the
+Host-echoing server reached only with the key, the link ending when its bridge
+dropped and coming back the same, 0.2s on a reshare.

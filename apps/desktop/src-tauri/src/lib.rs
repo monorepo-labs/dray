@@ -139,7 +139,6 @@ pub mod presence;
 pub mod servers;
 pub mod session;
 pub mod share;
-pub mod tunnel;
 mod netwatch;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod ssh;
@@ -230,8 +229,7 @@ impl serde::Serialize for Fail {
 
 /// Makes aws-lc-rs the process's rustls provider, for X25519MLKEM768 on
 /// every connection that takes the default: reqwest, the updater, `wss://`.
-/// Called first thing in `main`, since opentunnel installs ring as the default
-/// when it starts and the first install wins.
+/// Called first thing in `main`, since the first install wins.
 pub fn install_tls() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }

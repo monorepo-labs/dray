@@ -4006,7 +4006,7 @@ mod tests {
         start(Sink::new(|_, _| {})).await;
         let token = on_server("cat ~/.dray/serve-token");
         let first = address();
-        assert!(first.ends_with(".opentunnel.xyz"), "is the tunnel on? {first}");
+        assert!(first.contains(".relay.drayhq.com"), "is the tunnel on? {first}");
 
         // By address alone, as another Mac with no SSH would add it.
         let added = add_server(first.clone(), token.clone(), Some("tunnel".into()), None).await.unwrap();

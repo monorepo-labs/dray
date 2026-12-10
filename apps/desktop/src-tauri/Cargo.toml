@@ -107,12 +107,9 @@ futures-util = "0.3"
 # Verifies a downloaded model against the catalog's hash. A partial file left by
 # a killed process is otherwise indistinguishable from a whole one.
 sha2 = "0.11"
-# Public addresses for Remote access and shared dev servers (tunnel.rs). TLS
-# ends in this process, so the relay sees no plaintext, and the address is kept.
-opentunnel = "0.7.0"
-# Dray's own relay in place of opentunnel, while one is configured (relay.rs,
-# #1669). Its wire, then what ends TLS here: every crate below is already in
-# the tree under opentunnel, which still runs its own TLS on ring.
+# Public addresses for Remote access and shared dev servers through Dray's own
+# relay (relay.rs, #1669): its wire, then what ends TLS here, so the relay
+# sees no plaintext. ring for the bridge's Ed25519 identity and rcgen's CSRs.
 dray-relay = { path = "../../../crates/dray-relay" }
 ring = "0.17"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
