@@ -143,12 +143,18 @@ dray issue unlink DRA-54
 dray issue link DRA-53 --session <session-id> --title "Add the issue panel"
 
 dray issue link owner/repo#12 --title "Paste images into the composer" --url https://github.com/owner/repo/issues/12
+dray issue link group/subgroup/project#12 --title "Fix the export" --url https://gitlab.example.com/group/subgroup/project/-/issues/12
 ```
 
 A GitHub issue is named `owner/repo#12`, GitHub's own cross-repo spelling, and
 **never a bare `#12`** — a number alone means nothing without a repository, so
 it is refused rather than guessed at. That shape is also what tells the trackers
 apart, since nothing here asks one which issue this is.
+
+A GitLab issue or work item is named by GitLab's own reference with its full
+path, nested groups and all: `group/subgroup/project#12`. A project sitting
+straight under a group or user has only two segments, which reads as GitHub, so
+put its host in front: `gitlab.example.com/group/project#12`.
 
 `link` and `unlink` tag **your own session** when you do not name one, so you
 never have to write `$DRAY_SESSION_ID` — and you must not, because Claude Code
@@ -167,7 +173,7 @@ describe one issue, so name one issue when you use them.
 That line is deliberately thin. **Read the issue yourself** through the tracker's
 own MCP server — `linear-server` for Linear — which is where the description,
 the comments, the links and the current status live. For GitHub the `gh` CLI is
-the same answer: `gh issue view owner/repo#12`. The line in the prompt is an
+the same answer: `gh issue view owner/repo#12`, and `glab issue view` for GitLab. The line in the prompt is an
 address, not a briefing.
 
 If that MCP server is not connected, say so rather than guessing: you have the
@@ -367,21 +373,27 @@ session started with `--no-worktree` has none, and refuses the flag.
 dray session merge-card <task-id>   # a card in your chat for that task's open PR
 ```
 
-Dray posts this card in your chat on its own once GitHub says a task you started
-has a pull request ready to merge, on this machine or another. So don't post one
+Dray posts this card in your chat on its own once GitHub (or GitLab, for a
+merge request) says a task you started has a pull request ready to merge, on
+this machine or another. So don't post one
 yourself; run the command only when the user asks for a card. It lands in your own chat with the task's
 title, its live status, a Merge button (Fix conflicts when the branch
 conflicts) and the PR number, which opens the PR. It is refused when the task's branch has no open pull request, and while
 the task is still mid-turn.
 
-## Showing the user GitHub issues
+## Showing the user GitHub or GitLab issues
 
 ```bash
 dray session issue-card owner/repo 12              # one issue
 dray session issue-card owner/repo 12 15 18
+dray session issue-card group/subgroup/project 7   # GitLab, read through glab
+dray session issue-card gitlab.example.com/group/project 7
 ```
 
-Whenever you show the user GitHub issues, one or several, post them as a card
+A GitLab project is named as in `dray issue link`: its full path, with its host
+in front where the path has only two segments.
+
+Whenever you show the user GitHub or GitLab issues, one or several, post them as a card
 instead of writing them out. It lands in your own chat: each issue's number,
 purple once closed, its title and its labels, in the order given, 20 at
 most. The user opens an issue in Dray from the card, or presses Work on it,

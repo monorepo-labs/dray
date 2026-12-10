@@ -15,6 +15,8 @@ import {
   prBadgeCount,
   prRepoSlug,
   prStatus,
+  slugKey,
+  slugOf,
   readyToMerge,
   sessionBranch,
   stripBotMarkers,
@@ -62,8 +64,19 @@ describe("prRepoSlug", () => {
     expect(prRepoSlug("https://git.corp.example/acme/app/pull/7")).toBe("git.corp.example/acme/app");
   });
 
+  it("names a GitLab merge request's project as its whole key, nested groups and all", () => {
+    const url = "https://GitLab.example.com/acme/platform/app/-/merge_requests/1732";
+    expect(prRepoSlug(url)).toBe("gitlab:gitlab.example.com/acme/platform/app");
+    expect(slugKey(prRepoSlug(url)!)).toBe("gitlab:gitlab.example.com/acme/platform/app");
+    expect(slugOf("gitlab:gitlab.example.com/acme/app")).toBe("gitlab:gitlab.example.com/acme/app");
+    expect(slugKey("acme/app")).toBe("github:acme/app");
+    expect(slugOf("github:acme/app")).toBe("acme/app");
+    expect(slugOf("/home/me/app")).toBeNull();
+  });
+
   it("names nothing for a URL that is no pull request", () => {
     expect(prRepoSlug("https://github.com/acme/app/issues/7")).toBeUndefined();
+    expect(prRepoSlug("https://gitlab.example.com/acme/app/-/issues/7")).toBeUndefined();
     expect(prRepoSlug(undefined)).toBeUndefined();
   });
 });
@@ -691,6 +704,12 @@ describe("marksRepo", () => {
     expect(marksRepo([at("https://github.com/Monorepo-Labs/dray/pull/1075")])).toBe("github.com/monorepo-labs/dray");
   });
 
+  it("reads a GitLab project off a merge request", () => {
+    expect(marksRepo([at("https://gitlab.example.com/Acme/platform/app/-/merge_requests/9")])).toBe(
+      "gitlab.example.com/acme/platform/app",
+    );
+  });
+
   it("knows nothing for a repo with no PRs or an odd URL", () => {
     expect(marksRepo([])).toBeUndefined();
     expect(marksRepo([at("https://github.com/monorepo-labs/dray/issues/3")])).toBeUndefined();
@@ -710,6 +729,8 @@ describe("marksGaveUp", () => {
     expect(marksGaveUp({ kind: "no_cli" })).toBe(true);
     expect(marksGaveUp({ kind: "no_remote" })).toBe(true);
     expect(marksGaveUp({ kind: "not_authenticated" })).toBe(false);
+    expect(marksGaveUp({ kind: "no_glab" })).toBe(true);
+    expect(marksGaveUp({ kind: "glab_not_authenticated", detail: "gitlab.example.com" })).toBe(false);
     expect(marksGaveUp({ kind: "other", detail: "API rate limit exceeded" })).toBe(false);
     expect(marksGaveUp(new Error("not connected"))).toBe(false);
     expect(marksGaveUp(null)).toBe(false);

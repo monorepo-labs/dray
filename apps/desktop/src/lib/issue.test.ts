@@ -138,6 +138,13 @@ describe("trackerOf", () => {
   it("reads the tracker off the spelling alone", () => {
     expect(trackerOf("monorepo-labs/dray#121")).toBe("github");
     expect(trackerOf("DRA-53")).toBe("linear");
+    expect(trackerOf("acme/platform/app#307")).toBe("gitlab");
+    expect(trackerOf("gitlab.example.com/someone/app#3")).toBe("gitlab");
+  });
+
+  it("parses a GitLab reference with its nested groups", () => {
+    expect(parseIdentifier("acme/platform/app#307).")).toBe("acme/platform/app#307");
+    expect(parseIdentifier("acme//app#3")).toBeNull();
   });
 });
 

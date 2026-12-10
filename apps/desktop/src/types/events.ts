@@ -1625,7 +1625,7 @@ export type IssueStateKind = "triage" | "backlog" | "unstarted" | "started" | "c
  * Who tracks the issue. On the wire and on disk, which is what kept a session
  * linked to a Linear issue readable when the second variant landed.
  */
-export type IssueTracker = "linear" | "github";
+export type IssueTracker = "linear" | "github" | "gitlab";
 
 /**
  * Why there is nothing to show.
@@ -2173,7 +2173,7 @@ orgs: Array<string>, prs: Array<SearchedPr>, };
  * logged out keeps it and names the command that cures it — the reader is in
  * a GitHub repo, and the tab is the only place the app can say so.
  */
-export type PrUnavailable = { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_remote" } | { "kind": "other", "detail": string };
+export type PrUnavailable = { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_remote" } | { "kind": "no_glab" } | { "kind": "glab_not_authenticated", "detail": string } | { "kind": "other", "detail": string };
 
 /**
  * A directory the user attached, and the root a session runs in. Distinct from

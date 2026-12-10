@@ -11,7 +11,9 @@
 //! [`IssueTracker::of`]: `owner/repo#123` is GitHub's own cross-repo spelling
 //! and a `#` cannot appear in a Linear one, so no caller has to be told. A bare
 //! `#123` is deliberately refused — a number alone means nothing without a
-//! repository beside it, and a prompt is full of them.
+//! repository beside it, and a prompt is full of them. GitLab's reference,
+//! `group/subgroup/project#123`, is told from GitHub's by its depth: see
+//! [`gitlab`].
 //!
 //! Two halves, and they answer different questions. The **connection** is the
 //! account: Linear's is a personal API key in `credentials.json`, GitHub's is
@@ -25,6 +27,8 @@
 pub mod card;
 #[path = "github.rs"]
 pub mod github;
+#[path = "gitlab.rs"]
+pub mod gitlab;
 #[path = "linear.rs"]
 pub mod linear;
 
@@ -47,6 +51,8 @@ pub enum IssueTracker {
     #[default]
     Linear,
     Github,
+    /// Read only: issue cards, tags and the opened issue's pane (#2007).
+    Gitlab,
 }
 
 impl IssueTracker {
@@ -63,10 +69,10 @@ impl IssueTracker {
     /// not know is better tried against the tracker it might belong to than
     /// refused outright.
     pub fn of(identifier: &str) -> Self {
-        if identifier.contains('#') {
-            Self::Github
-        } else {
-            Self::Linear
+        match identifier.rsplit_once('#') {
+            Some((repo, _)) if gitlab::is_gitlab_repo(repo) => Self::Gitlab,
+            Some(_) => Self::Github,
+            None => Self::Linear,
         }
     }
 }
@@ -695,7 +701,10 @@ fn parse_github_identifier(text: &str) -> Option<String> {
     if !owner.chars().next()?.is_ascii_alphanumeric() {
         return None;
     }
-    if !owner.chars().all(is_slug_char) || name.is_empty() || !name.chars().all(is_slug_char) {
+    // GitLab's nested groups put more slashes in `name`, each segment named
+    // like an owner — `group/sub/project#12`.
+    let segment = |s: &str| !s.is_empty() && s.chars().all(is_slug_char);
+    if !owner.chars().all(is_slug_char) || !name.split('/').all(segment) {
         return None;
     }
 
@@ -795,6 +804,7 @@ pub async fn expand_tags(prompt: &str, named: &[String]) -> ExpandedTags {
                 None => Err(IssueUnavailable::NotConnected),
             },
             IssueTracker::Github => github::get_issue(tag).await,
+            IssueTracker::Gitlab => gitlab::get_issue(tag).await,
         };
 
         resolved.push(match found {
@@ -1034,6 +1044,7 @@ pub async fn list_issues(query: IssueQuery, limit: usize) -> Result<Vec<Issue>, 
             Some(repo) => github::list_issues(repo, &query, limit).await,
             None => Err(IssueUnavailable::Other("Pick a repository".into())),
         },
+        IssueTracker::Gitlab => Err(IssueUnavailable::Other("GitLab issues are not listed here".into())),
     }
 }
 
@@ -1057,6 +1068,7 @@ pub async fn get_issue(
         // `id` goes unread: GitHub redirects a transferred issue on its own
         // side, so the identifier keeps working where a Linear one renumbers.
         IssueTracker::Github => github::get_issue(&identifier).await,
+        IssueTracker::Gitlab => gitlab::get_issue(&identifier).await,
     }
 }
 
@@ -1084,6 +1096,10 @@ pub async fn update_issue(
     state_id: Option<String>,
     priority: Option<IssuePriority>,
 ) -> Result<IssueDetail, IssueUnavailable> {
+    // Read only: the pane draws no status menu for one, as `states` is empty.
+    if let IssueTracker::Gitlab = IssueTracker::of(&identifier) {
+        return Err(IssueUnavailable::Other("Dray does not change GitLab issues".into()));
+    }
     if let IssueTracker::Github = IssueTracker::of(&identifier) {
         // **GitHub has no priority field at all**, so this is a refusal rather
         // than a write that quietly does nothing. The menu is not drawn for a
@@ -1158,6 +1174,7 @@ pub async fn list_issue_filters(
         // The repository decides the labels, so this read moves with the pick
         // rather than being made once per connection the way Linear's is.
         IssueTracker::Github => github::list_filters(repo.as_deref()).await,
+        IssueTracker::Gitlab => Err(IssueUnavailable::Other("GitLab issues are not listed here".into())),
     }
 }
 
@@ -1365,6 +1382,10 @@ mod tests {
     fn the_tracker_is_read_off_the_spelling() {
         assert_eq!(IssueTracker::of("owner/repo#12"), IssueTracker::Github);
         assert_eq!(IssueTracker::of("DRA-53"), IssueTracker::Linear);
+        assert_eq!(IssueTracker::of("group/sub/project#12"), IssueTracker::Gitlab);
+        assert_eq!(IssueTracker::of("gitlab.example.com/group/project#12"), IssueTracker::Gitlab);
+        assert_eq!(parse_identifier("group/sub/project#12).").as_deref(), Some("group/sub/project#12"));
+        assert_eq!(parse_identifier("group//project#12"), None);
         // A bare link records the identifier in both fields, so this is the
         // path that decides which tracker an unresolved tag is filed under.
         assert_eq!(bare_ref("a/b#1".into()).tracker, IssueTracker::Github);

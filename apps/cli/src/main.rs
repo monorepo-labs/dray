@@ -209,7 +209,7 @@ struct ReactArgs {
 
 #[derive(Args)]
 struct IssueCardArgs {
-    /// The repository, as owner/name.
+    /// The repository, as owner/name, or a GitLab project as group/subgroup/project.
     repo: String,
     /// Issue numbers, in the order to list them: 12 15 #18.
     #[arg(required = true, value_parser = issue_number)]
@@ -393,7 +393,7 @@ enum IssueCommand {
 
 #[derive(Args)]
 struct IssueLinkArgs {
-    /// Issue identifiers, like DRA-53 or owner/repo#12.
+    /// Issue identifiers, like DRA-53, owner/repo#12 or group/subgroup/project#12.
     #[arg(required = true, value_name = "ISSUE")]
     session_and_issues: Vec<String>,
 

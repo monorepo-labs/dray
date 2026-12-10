@@ -770,7 +770,7 @@ pub async fn last_known(id: &str) -> Option<SessionIndexItem> {
 /// as a `github:` key, as their machines last described them: merged through
 /// that key, they are in no index here to match by branch.
 pub async fn remote_with_pr(cwd: &str, number: u64) -> Vec<SessionIndexItem> {
-    let Some(slug) = crate::github::slug_of(cwd) else { return Vec::new() };
+    let Some(slug) = crate::github::key_slug(cwd) else { return Vec::new() };
     let mut state = STATE.lock().await;
     load_remote(&mut state).await;
     state
@@ -779,7 +779,7 @@ pub async fn remote_with_pr(cwd: &str, number: u64) -> Vec<SessionIndexItem> {
         .flat_map(|r| &r.facts)
         .filter(|f| {
             f.pr.as_ref().is_some_and(|p| {
-                p.number == number && crate::github::slug_from_pr_url(&p.url).as_deref() == Some(slug)
+                p.number == number && crate::github::slug_from_pr_url(&p.url).as_deref() == Some(slug.as_str())
             })
         })
         .map(|f| f.item.clone())
@@ -968,12 +968,12 @@ async fn pass(sink: &Sink) {
         let down = remote.machine.as_ref().is_some_and(|m| m.offline);
         for f in remote.facts.iter().filter(|f| down || f.offline) {
             if let Some(slug) = f.pr.as_ref().and_then(|p| crate::github::slug_from_pr_url(&p.url)) {
-                repos.insert(format!("{}{slug}", crate::github::SLUG_PREFIX));
+                repos.insert(crate::github::slug_key(&slug));
             }
         }
         for f in &remote.facts {
             if let Some(slug) = f.pr.as_ref().and_then(|p| crate::github::slug_from_pr_url(&p.url)) {
-                kept.insert(format!("{}{slug}", crate::github::SLUG_PREFIX));
+                kept.insert(crate::github::slug_key(&slug));
             }
         }
     }
@@ -1021,7 +1021,10 @@ async fn pass(sink: &Sink) {
             // Only one no retry can mend answers "no PR" outright; any other
             // leaves an unread repo unread, its tasks unjudged until one lands.
             Ok(Err(e)) => {
-                let gave_up = matches!(e, crate::github::PrUnavailable::NoCli | crate::github::PrUnavailable::NoRemote);
+                let gave_up = matches!(
+                    e,
+                    crate::github::PrUnavailable::NoCli | crate::github::PrUnavailable::NoGlab | crate::github::PrUnavailable::NoRemote
+                );
                 marks.due = issued + if gave_up { MARKS_GAVE_UP } else { MARKS_RETRY };
                 marks.known |= gave_up;
             }
@@ -1042,7 +1045,7 @@ async fn pass(sink: &Sink) {
                 // Liveness is as last known; the PR is read afresh by its repo.
                 let slug = f.pr.as_ref().and_then(|p| crate::github::slug_from_pr_url(&p.url));
                 if let (Some(slug), Some(old)) = (slug, f.pr.clone()) {
-                    if let Some(m) = state.marks.get(&format!("{}{slug}", crate::github::SLUG_PREFIX)).filter(|m| m.read_at > 0) {
+                    if let Some(m) = state.marks.get(&crate::github::slug_key(&slug)).filter(|m| m.read_at > 0) {
                         f.pr = pick_mark(m.prs.iter().filter(|p| p.head_ref_name == old.head_ref_name)).cloned().or(Some(old));
                     }
                 }

@@ -661,7 +661,7 @@ pub async fn note_seen_merge(task: &SessionIndexItem, number: u64, url: &str, si
         return true;
     }
     let Some(slug) = crate::github::slug_from_pr_url(url) else { return true };
-    let repo = format!("{}{slug}", crate::github::SLUG_PREFIX);
+    let repo = crate::github::slug_key(&slug);
     let head = match crate::github::pr_head_read(&repo, number).await {
         Ok(Some(head)) => head,
         Ok(None) => return true,

@@ -27,6 +27,7 @@ const SCENARIOS = {
   bot: "a bot whose tasks are working, idle, done, waiting on you, asking a question and set aside, with replies",
   machines: "an unreachable machine, one turned off and a stopped Boat sandbox",
   pr: "a merge card in the bot's chat for the newest merged PR on monorepo-labs/dray (needs gh)",
+  gitlab: "a merge card in the bot's chat for an open MR on --gitlab <host>/<group>/<project> (needs glab)",
 };
 
 // ── arguments ────────────────────────────────────────────────────────────────
@@ -48,6 +49,7 @@ const option = (name) => {
 const home = path.resolve(option("--home") ?? defaultHome());
 const noRestart = flag("--no-restart");
 const wipeAll = flag("--all");
+const gitlabProject = option("--gitlab");
 const command = argv[0];
 
 if (!command || command === "ls" || command === "help" || command === "--help") {
@@ -67,6 +69,10 @@ function defaultHome() {
   const root = gitTop(DESKTOP);
   const m = root.match(/[/\\]\.claude[/\\]worktrees[/\\]([^/\\]+)$/);
   return m ? path.join(HOME, ".dray-worktrees", m[1]) : path.join(HOME, ".dray-dev");
+}
+
+function sharesConfig(dir) {
+  return dir === path.join(HOME, ".dray-dev") || dir.startsWith(path.join(HOME, ".dray-worktrees") + path.sep);
 }
 
 function gitTop(dir) {
@@ -90,8 +96,9 @@ const P = {
   servers: path.join(home, "servers.json"),
   attachments: (id) => path.join(home, "attachments", id),
   seed: path.join(home, "seed"),
-  // Projects live in the shared dev config dir (`store::config_dir`).
-  projects: path.join(home === path.join(HOME, ".dray") ? home : path.join(HOME, ".dray-dev"), "projects.json"),
+  // Projects live in the shared dev config dir (`store::config_dir`), which
+  // only a dev build's own home shares; any other `--home` keeps its own.
+  projects: path.join(sharesConfig(home) ? path.join(HOME, ".dray-dev") : home, "projects.json"),
 };
 
 const readJson = (file, fallback) => {
@@ -519,21 +526,61 @@ function seedPr() {
     id: sid(4, 1), title: pr.title, cwd: repo, minutesAgo: 15, parentSessionId: CHAT_ID, hidden: true, branch: pr.headRefName,
     turns: [{ user: `Land ${pr.title}.` }, { say: `PR #${pr.number} is up.` }, { done: true }],
   });
+  const card = { type: "merge_card", taskId: task.item.sessionId, title: pr.title, projectPath: repo, branch: pr.headRefName, number: pr.number, url: pr.url };
+  postCard(task, card, `PR #${pr.number} is ready to land.`);
+  return `pr: merge card for #${pr.number} (${pr.title}) in Seed Bot's chat`;
+}
+
+/** Puts `card` for `task` in Seed Bot's chat, replacing one seeded for it before. */
+function postCard(task, card, said) {
   const chatLog = fs.readFileSync(P.log(CHAT_ID), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   const index = readJson(P.index, []);
   const chat = { item: index.find((x) => x.sessionId === CHAT_ID), events: chatLog };
-  const card = { type: "merge_card", taskId: task.item.sessionId, title: pr.title, projectPath: repo, branch: pr.headRefName, number: pr.number, url: pr.url };
-  chat.events = chat.events.filter((e) => !(e.payload.type === "merge_card" && isSeed(e.payload.taskId)) && !(e.payload.type === "task_started" && e.payload.taskId === task.item.sessionId));
-  chat.events.push(ev(chat, { type: "task_started", taskId: task.item.sessionId, title: pr.title }));
-  chat.events.push(ev(chat, { type: "assistant_text", block: null, text: `PR #${pr.number} is ready to land.` }));
+  const ours = (e) => ["merge_card", "task_started"].includes(e.payload.type) && e.payload.taskId === task.item.sessionId;
+  chat.events = chat.events.filter((e) => !ours(e));
+  chat.events.push(ev(chat, { type: "task_started", taskId: task.item.sessionId, title: card.title }));
+  chat.events.push(ev(chat, { type: "assistant_text", block: null, text: said }));
   chat.events.push(ev(chat, card));
   chat.item.modified = chat.events.at(-1).ts;
   writeSessions([chat, task]);
   markNudged([task.item]);
-  return `pr: merge card for #${pr.number} (${pr.title}) in Seed Bot's chat`;
 }
 
-const RUN = { projects: seedProjects, bot: seedBot, machines: seedMachines, pr: seedPr };
+/**
+ * An open merge request's card, read live through `glab` like a PR's through
+ * `gh`. Open, not merged: GitLab support is what it tests, and a merged MR
+ * draws no status. Its Merge merges for real, so leave it alone.
+ */
+function seedGitlab() {
+  if (!gitlabProject) return "gitlab: skipped (name a project: --gitlab <host>/<group>/<project>)";
+  const [host, ...rest] = gitlabProject.split("/");
+  if (!host || rest.length < 2) fail("--gitlab takes <host>/<group>/<project>");
+  const fullPath = rest.join("/");
+  if (!readJson(P.bots, []).some((b) => b.id === BOT_ID)) seedBot();
+  const route = `projects/${encodeURIComponent(fullPath)}/merge_requests?state=opened&order_by=updated_at&per_page=1`;
+  const glab = spawnSync("glab", ["api", "--hostname", host, route], { encoding: "utf8" });
+  if (glab.status !== 0) {
+    console.warn(`seed: gitlab skipped, glab could not read ${gitlabProject}: ${glab.stderr.trim()}`);
+    return "gitlab: skipped (glab unavailable)";
+  }
+  const [mr] = JSON.parse(glab.stdout);
+  if (!mr) return `gitlab: skipped (${gitlabProject} has no open merge request)`;
+  const name = rest.at(-1);
+  const repo = ensureRepo(`gitlab-${name}`, { "README.md": `# ${name}\n\nA stand-in checkout whose origin is ${gitlabProject}, for its merge requests.\n` }, `https://${host}/${fullPath}.git`);
+  // On the MR's branch, so the tree's own HEAD names it as the row does.
+  git(repo, "checkout", "-q", "-B", mr.source_branch);
+  attachProjects([repo]);
+
+  const task = session({
+    id: sid(5, 1), title: mr.title, cwd: repo, minutesAgo: 10, parentSessionId: CHAT_ID, hidden: true, branch: mr.source_branch,
+    turns: [{ user: `Land ${mr.title}.` }, { say: `MR !${mr.iid} is up.` }, { done: true }],
+  });
+  const card = { type: "merge_card", taskId: task.item.sessionId, title: mr.title, projectPath: repo, branch: mr.source_branch, number: mr.iid, url: mr.web_url };
+  postCard(task, card, `MR !${mr.iid} is up for review.`);
+  return `gitlab: merge card for !${mr.iid} (${mr.title}) in Seed Bot's chat`;
+}
+
+const RUN = { projects: seedProjects, bot: seedBot, machines: seedMachines, pr: seedPr, gitlab: seedGitlab };
 
 // ── reset ────────────────────────────────────────────────────────────────────
 

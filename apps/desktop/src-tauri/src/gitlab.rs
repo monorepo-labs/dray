@@ -1,0 +1,1213 @@
+//! A GitLab project's merge requests, read and acted on through `glab` (#2007).
+//!
+//! **Answered in GitHub's own shapes.** Every command in [`github`] asks
+//! [`project_of`] first and hands a GitLab checkout here, so the panel, the
+//! sidebar marks, the merge card, the stall nudges and the settle-on-merge
+//! flow read a merge request exactly as they read a pull request and none of
+//! them learn a second vocabulary. What GitLab says is folded into GitHub's
+//! words on the way out: `opened` is `OPEN`, a `detailedMergeStatus` becomes
+//! the `mergeable`/`mergeStateStatus` pair `mergeVerdict` reads, a pipeline's
+//! jobs are the checks.
+//!
+//! `glab`, not the REST API by hand, for `gh`'s reason: it holds the reader's
+//! token for every host they signed in to, self-hosted ones included, and
+//! [`hosts`] is how a checkout on one of those is recognised at all — a
+//! self-hosted GitLab's name is the reader's own, so no fixed list can.
+//!
+//! Every call is `glab api --hostname <host>`, run from home, never a `glab
+//! mr` subcommand: those read the repo off the directory and the host off
+//! glab's own default, where a `gitlab:` key has no directory and a checkout
+//! may sit on a host that is not the default.
+
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use tokio::process::Command;
+
+use crate::binpath;
+use crate::github::{
+    CheckState, CommentKind, MergeAccess, MergeMethod, PrCheck, PrChecksState, PrComment, PrDetail, PrListing, PrMark,
+    PrMarkState, PrReviewer, PullRequest, ReviewerState,
+};
+
+/// Where a `cwd` names a GitLab project by host and path rather than by
+/// checkout: `gitlab:gitlab.example.com/group/sub/project`. The `github:`
+/// slug's twin, for a merge card whose task's checkout is elsewhere.
+pub const KEY_PREFIX: &str = "gitlab:";
+
+/// `glab` isn't installed. Ours, like `github::NO_CLI`, and read back the same
+/// way.
+pub(crate) const NO_CLI: &str = "GitLab CLI (glab) not found.";
+
+/// Prefix of the sentence a logged-out host answers with, the host after it.
+pub(crate) const LOGGED_OUT: &str = "glab is not logged in to ";
+
+/// One GitLab project: the host it lives on and its full path, nested groups
+/// and all.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Project {
+    pub host: String,
+    pub path: String,
+}
+
+impl Project {
+    /// The `gitlab:` key that names it.
+    pub fn key(&self) -> String {
+        format!("{KEY_PREFIX}{}/{}", self.host, self.path)
+    }
+
+    /// The path as the REST API's `projects/:id` takes it.
+    fn id(&self) -> String {
+        encode(&self.path)
+    }
+
+    /// A path GitLab answered with, relative to the host, made absolute. Avatars
+    /// and job links come back as `/uploads/…` and `/group/p/-/jobs/1`.
+    fn absolute(&self, path: &str) -> String {
+        if path.starts_with("http://") || path.starts_with("https://") {
+            path.to_string()
+        } else {
+            format!("https://{}{path}", self.host)
+        }
+    }
+}
+
+/// Percent-encodes everything but GitLab's own path characters, so
+/// `group/sub/project` is one `projects/:id` segment and a branch is one ref.
+fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The project a `gitlab:` key names. A leading `/` is taken too, as
+/// `github::slug_of` takes one: a remote server's key arrives as a path.
+pub(crate) fn key_of(cwd: &str) -> Option<Project> {
+    let cwd = cwd.strip_prefix('/').unwrap_or(cwd);
+    let (host, path) = cwd.strip_prefix(KEY_PREFIX)?.split_once('/')?;
+    (!host.is_empty() && path.contains(|c| c != '/')).then(|| Project { host: host.to_string(), path: path.trim_matches('/').to_string() })
+}
+
+/// The project a merge request's URL names:
+/// `https://host/group/sub/project/-/merge_requests/7`.
+pub fn project_from_mr_url(url: &str) -> Option<Project> {
+    let (_, rest) = url.split_once("://")?;
+    let (host, path) = rest.split_once('/')?;
+    let (path, tail) = path.split_once("/-/merge_requests/")?;
+    let digits = tail.split(['/', '#', '?']).next()?;
+    (!host.is_empty() && !path.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| Project { host: host.to_lowercase(), path: path.to_string() })
+}
+
+// ── which hosts are GitLab ───────────────────────────────────────────────────
+
+/// What `glab auth status` lists: every host glab has config for, and those it
+/// is signed in to.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Hosts {
+    known: Vec<String>,
+    signed_in: Vec<String>,
+}
+
+static HOSTS: Mutex<Option<(Instant, Hosts)>> = Mutex::new(None);
+
+/// How long a reading of `glab auth status` stands. It asks every host's API,
+/// a second or more, and a sign-in is what `recheck_gh` is pressed after.
+const HOSTS_FOR: Duration = Duration::from_secs(600);
+
+/// The hosts glab is set up for, read from `glab auth status` and held a few
+/// minutes. Empty where glab is not installed.
+async fn hosts() -> Hosts {
+    if let Some((at, hosts)) = HOSTS.lock().unwrap().as_ref() {
+        if at.elapsed() < HOSTS_FOR {
+            return hosts.clone();
+        }
+    }
+    let Some(bin) = binpath::glab().await else { return Hosts::default() };
+    // It reports to stderr, and exits non-zero when any one host fails, which
+    // is the ordinary case beside an unused gitlab.com.
+    let out = Command::new(bin)
+        .args(["auth", "status"])
+        .env("NO_PROMPT", "1")
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let hosts = match tokio::time::timeout(Duration::from_secs(20), out).await {
+        Ok(Ok(out)) => {
+            let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            parse_auth_status(&text)
+        }
+        _ => Hosts::default(),
+    };
+    *HOSTS.lock().unwrap() = Some((Instant::now(), hosts.clone()));
+    hosts
+}
+
+/// Reads `glab auth status`: each host on a line of its own at the margin, its
+/// findings indented under it, "Logged in to <host> as …" where it is signed
+/// in. Captured live from glab 1.116.
+fn parse_auth_status(text: &str) -> Hosts {
+    let mut hosts = Hosts::default();
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        let bare = line.trim();
+        if bare.is_empty() {
+            continue;
+        }
+        if !line.starts_with([' ', '\t']) {
+            current = (bare.contains('.') && !bare.contains(char::is_whitespace)).then(|| bare.to_lowercase());
+            if let Some(host) = &current {
+                if !hosts.known.contains(host) {
+                    hosts.known.push(host.clone());
+                }
+            }
+            continue;
+        }
+        if let Some(host) = &current {
+            if bare.contains("Logged in to ") && !hosts.signed_in.contains(host) {
+                hosts.signed_in.push(host.clone());
+            }
+        }
+    }
+    hosts
+}
+
+/// The hosts glab is signed in to, for a GitLab issue named without one.
+pub(crate) async fn signed_in_hosts() -> Vec<String> {
+    hosts().await.signed_in
+}
+
+/// Forgets the hosts and every checkout's forge, for `recheck_gh`: a reader
+/// pressing it has usually just installed glab or signed in.
+pub fn forget() {
+    *HOSTS.lock().unwrap() = None;
+    FORGES.lock().unwrap().clear();
+    binpath::forget_glab();
+}
+
+/// Whether `host` is GitLab by its name alone: gitlab.com, or a host named
+/// `gitlab.` like most self-hosted ones. Anything else needs glab to say so.
+fn named_gitlab(host: &str) -> bool {
+    host == "gitlab.com" || host.starts_with("gitlab.")
+}
+
+/// Each checkout's answer from [`project_of`], for the process: a remote does
+/// not move while the app runs, `repo_slug`'s own bargain.
+static FORGES: LazyLock<Mutex<HashMap<String, Option<Project>>>> = LazyLock::new(Default::default);
+
+/// The GitLab project `cwd` names — a `gitlab:` key, or a checkout whose
+/// remote is on a GitLab host — or `None`, which is GitHub as it always was.
+///
+/// **A github.com remote settles it for GitHub**, whatever else the checkout
+/// has, so a GitHub repo mirrored to GitLab is read exactly as before. Hosts
+/// are recognised by name first and through `glab auth status` only where the
+/// name says nothing, so a GitHub checkout never spawns glab.
+pub(crate) async fn project_of(cwd: &str) -> Option<Project> {
+    if let Some(project) = key_of(cwd) {
+        return Some(project);
+    }
+    if crate::github::slug_of(cwd).is_some() {
+        return None;
+    }
+    if let Some(known) = FORGES.lock().unwrap().get(cwd) {
+        return known.clone();
+    }
+    let keys = crate::git::remote_keys(cwd).await;
+    let found = pick_project(&keys, None).or(if keys.iter().any(|k| crate::git::on_github(k)) {
+        None
+    } else {
+        let hosts = hosts().await;
+        pick_project(&keys, Some(&hosts.known))
+    });
+    FORGES.lock().unwrap().insert(cwd.to_string(), found.clone());
+    found
+}
+
+/// The first remote key on a GitLab host, origin first, where no remote is on
+/// github.com. `known` is glab's host list, `None` before it is read.
+fn pick_project(keys: &[String], known: Option<&[String]>) -> Option<Project> {
+    if keys.iter().any(|k| crate::git::on_github(k)) {
+        return None;
+    }
+    keys.iter().find_map(|key| {
+        let (host, path) = key.split_once('/')?;
+        let gitlab = named_gitlab(host) || known.is_some_and(|k| k.iter().any(|h| h == host));
+        (gitlab && path.contains('/')).then(|| Project { host: host.to_string(), path: path.to_string() })
+    })
+}
+
+// ── running it ───────────────────────────────────────────────────────────────
+
+/// `glab api --hostname <host> …`, from home. `Err` is the sentence to show:
+/// [`NO_CLI`] with no glab, [`LOGGED_OUT`] and the host on a 401, glab's own
+/// line otherwise.
+pub(crate) async fn api(host: &str, args: &[&str]) -> Result<String, String> {
+    let bin = binpath::glab().await.ok_or(NO_CLI)?;
+    let home = std::env::home_dir().ok_or("no home directory")?;
+    let out = Command::new(bin)
+        .args(["api", "--hostname", host])
+        .args(args)
+        .current_dir(home)
+        // glab prompts where it cannot decide, and a prompt on a pipe nobody
+        // reads is a call that never returns.
+        .env("NO_PROMPT", "1")
+        .env("GLAB_CHECK_UPDATE", "false")
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| format!("could not run glab: {e}"))?;
+    if !out.status.success() {
+        let said = crate::git::stderr_or(&out, || "glab exited with an error".to_string());
+        return Err(classify(host, said));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// glab's stderr, with a logged-out host told apart. Matched on what glab
+/// prints, captured live: "glab: 401 Unauthorized (HTTP 401)", and "has not
+/// been authenticated" for a host with no token at all.
+fn classify(host: &str, said: String) -> String {
+    let lower = said.to_lowercase();
+    if lower.contains("http 401") || lower.contains("401 unauthorized") || lower.contains("not been authenticated") || lower.contains("no token") {
+        format!("{LOGGED_OUT}{host}")
+    } else {
+        // glab writes "glab: " ahead of the API's own words.
+        said.lines().map(str::trim).filter(|l| !l.is_empty() && *l != "ERROR").last().unwrap_or("glab exited with an error").trim_start_matches("glab: ").to_string()
+    }
+}
+
+/// GraphQL against `host`, with `vars` as `-f name=value` pairs. GitLab answers
+/// a bad query with `errors` and glab exits non-zero on it, but a partial
+/// answer can carry both, so `errors` is read before `data` all the same.
+async fn graphql<T: DeserializeOwned>(host: &str, query: &str, vars: &[(&str, &str)]) -> Result<T, String> {
+    let mut args = vec!["graphql".to_string(), "-f".to_string(), format!("query={query}")];
+    for (name, value) in vars {
+        args.extend(["-f".to_string(), format!("{name}={value}")]);
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    read_graphql(&api(host, &args).await?)
+}
+
+fn read_graphql<T: DeserializeOwned>(out: &str) -> Result<T, String> {
+    #[derive(Deserialize)]
+    struct Answer<T> {
+        data: Option<T>,
+        #[serde(default)]
+        errors: Vec<Message>,
+    }
+    #[derive(Deserialize)]
+    struct Message {
+        message: String,
+    }
+    let answer: Answer<T> = serde_json::from_str(out).map_err(|e| format!("could not read GitLab's answer: {e}"))?;
+    if let Some(first) = answer.errors.first() {
+        return Err(first.message.clone());
+    }
+    answer.data.ok_or_else(|| "GitLab answered with nothing".to_string())
+}
+
+// ── the wire ─────────────────────────────────────────────────────────────────
+
+/// Every merge request opened from `$branch`: open ones, and the two newest of
+/// each settled state, as `github::QUERY`'s two connections are. Notes are
+/// asked with `ONLY_COMMENTS`, since system notes ("added 3 commits") are most
+/// of a busy MR's discussions and would push every real comment out of the page.
+/// GitLab refuses a query above 250 complexity; notes at 100 measured 253.
+const QUERY: &str = r#"
+query($path:ID!,$branch:String!){
+ project(fullPath:$path){
+  open: mergeRequests(sourceBranches:[$branch],state:opened,first:5,sort:CREATED_DESC){nodes{...mr}}
+  merged: mergeRequests(sourceBranches:[$branch],state:merged,first:2,sort:CREATED_DESC){nodes{...mr}}
+  closed: mergeRequests(sourceBranches:[$branch],state:closed,first:2,sort:CREATED_DESC){nodes{...mr}}
+ }}
+fragment mr on MergeRequest{
+ iid title webUrl state draft targetBranch sourceBranch sourceBranchExists projectId sourceProjectId
+ conflicts detailedMergeStatus approved approvalsLeft updatedAt
+ diffStatsSummary{additions deletions fileCount}
+ author{username avatarUrl}
+ reviewers{nodes{mergeRequestInteraction{reviewState}}}
+ headPipeline{status jobs(first:50){nodes{name status webPath stage{name}}}}
+ notes(filter:ONLY_COMMENTS,first:50){nodes{id body createdAt url author{username avatarUrl} position{filePath newLine oldLine} discussion{id resolved}}}
+}
+"#;
+
+/// Every merge request a sidebar row can be marked with, `github::QUERY_MARKS`'s
+/// two halves. `currentUser` rides along for the listing's "mine".
+const QUERY_MARKS: &str = r#"
+query($path:ID!){
+ currentUser{username}
+ project(fullPath:$path){
+  open: mergeRequests(state:opened,first:100,sort:UPDATED_DESC){nodes{
+   iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus conflicts approved approvalsLeft
+   reviewers{nodes{username mergeRequestInteraction{reviewState}}} headPipeline{status jobs{count}} $LISTING
+  }}
+  merged: mergeRequests(state:merged,first:100,sort:UPDATED_DESC){nodes{iid webUrl sourceBranch draft}}
+ }}
+"#;
+
+/// What the pull requests page draws on a row, spliced in only while it lists
+/// the project — the same bargain as `github::LISTING`.
+const LISTING: &str =
+    "title updatedAt projectId sourceProjectId userNotesCount author{username avatarUrl} diffStatsSummary{additions deletions}";
+
+/// One merge request's description, labels and reviewers, for the pull
+/// requests page's pane.
+const QUERY_DETAIL: &str = r#"
+query($path:ID!,$iid:String!){
+ project(fullPath:$path){mergeRequest(iid:$iid){
+  description createdAt author{username avatarUrl}
+  labels(first:20){nodes{title color}}
+  reviewers(first:20){nodes{username avatarUrl mergeRequestInteraction{reviewState approved}}}
+  approvedBy(first:20){nodes{username avatarUrl}}
+ }}}
+"#;
+
+#[derive(Deserialize)]
+struct Nodes<T> {
+    nodes: Option<Vec<T>>,
+    #[serde(default)]
+    count: Option<u32>,
+}
+
+fn take<T>(nodes: Option<Nodes<T>>) -> Vec<T> {
+    nodes.and_then(|n| n.nodes).unwrap_or_default()
+}
+
+#[derive(Deserialize)]
+struct ProjectData<P> {
+    project: Option<P>,
+    #[serde(default, rename = "currentUser")]
+    current_user: Option<RawUser>,
+}
+
+#[derive(Deserialize)]
+struct PanelProject {
+    open: Option<Nodes<RawMr>>,
+    merged: Option<Nodes<RawMr>>,
+    closed: Option<Nodes<RawMr>>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct RawUser {
+    #[serde(default)]
+    username: String,
+    avatar_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawStats {
+    #[serde(default)]
+    additions: u32,
+    #[serde(default)]
+    deletions: u32,
+    #[serde(default)]
+    file_count: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReviewer {
+    #[serde(default)]
+    username: String,
+    avatar_url: Option<String>,
+    merge_request_interaction: Option<RawInteraction>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawInteraction {
+    review_state: Option<String>,
+    #[serde(default)]
+    approved: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPipeline {
+    status: Option<String>,
+    jobs: Option<Nodes<RawJob>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawJob {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    status: String,
+    web_path: Option<String>,
+    stage: Option<RawStage>,
+}
+
+#[derive(Deserialize)]
+struct RawStage {
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawNote {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    url: String,
+    author: Option<RawUser>,
+    position: Option<RawPosition>,
+    discussion: Option<RawDiscussion>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPosition {
+    file_path: Option<String>,
+    new_line: Option<u32>,
+    old_line: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct RawDiscussion {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    resolved: bool,
+}
+
+/// The fields every read asks for, optional where a query leaves one out.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMr {
+    iid: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    web_url: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    target_branch: String,
+    #[serde(default)]
+    source_branch: String,
+    source_branch_exists: Option<bool>,
+    project_id: Option<u64>,
+    source_project_id: Option<u64>,
+    #[serde(default)]
+    conflicts: bool,
+    detailed_merge_status: Option<String>,
+    #[serde(default)]
+    approved: bool,
+    approvals_left: Option<u32>,
+    #[serde(default)]
+    updated_at: String,
+    diff_head_sha: Option<String>,
+    diff_stats_summary: Option<RawStats>,
+    author: Option<RawUser>,
+    reviewers: Option<Nodes<RawReviewer>>,
+    head_pipeline: Option<RawPipeline>,
+    notes: Option<Nodes<RawNote>>,
+    user_notes_count: Option<u32>,
+}
+
+impl RawMr {
+    fn number(&self) -> u64 {
+        self.iid.parse().unwrap_or(0)
+    }
+
+    /// Unknown reads as a fork, `PullRequest::is_cross_repository`'s rule.
+    fn cross(&self) -> bool {
+        match (self.project_id, self.source_project_id) {
+            (Some(a), Some(b)) => a != b,
+            _ => true,
+        }
+    }
+
+    /// GitLab's verdict on whether it can land, in GitHub's two fields — see
+    /// [`merge_fields`].
+    fn merge_fields(&self) -> (String, String) {
+        merge_fields(self.detailed_merge_status.as_deref(), self.conflicts, self.pipeline_failed())
+    }
+
+    fn pipeline_failed(&self) -> bool {
+        self.head_pipeline.as_ref().and_then(|p| p.status.as_deref()) == Some("FAILED")
+    }
+
+    /// GitHub's `reviewDecision`: changes asked by any reviewer, else approvals
+    /// still owed, else approved; `None` where the project asks for none.
+    fn review_decision(&self) -> Option<String> {
+        let reviewers = self.reviewers.as_ref().and_then(|r| r.nodes.as_ref());
+        let changes = reviewers.is_some_and(|r| {
+            r.iter().any(|r| {
+                r.merge_request_interaction.as_ref().and_then(|i| i.review_state.as_deref()) == Some("REQUESTED_CHANGES")
+            })
+        });
+        if changes {
+            Some("CHANGES_REQUESTED".into())
+        } else if self.approvals_left.is_some_and(|left| left > 0) {
+            Some("REVIEW_REQUIRED".into())
+        } else if self.approved {
+            Some("APPROVED".into())
+        } else {
+            None
+        }
+    }
+}
+
+/// GitHub's word for an MR's state.
+fn pr_state(state: &str) -> String {
+    match state {
+        "opened" => "OPEN",
+        "merged" => "MERGED",
+        _ => "CLOSED",
+    }
+    .to_string()
+}
+
+/// `detailedMergeStatus` read into GitHub's `mergeable` and
+/// `mergeStateStatus`, the pair `mergeVerdict` turns on.
+///
+/// Checking and unchecked are `UNKNOWN`, as GitHub's lazy recompute is. A
+/// word this build does not know is `BLOCKED`, not `UNKNOWN`: unknown draws
+/// "Checking mergeability…" forever, where blocked says only that it cannot
+/// land, which is true of every status but `MERGEABLE`. A failed pipeline on
+/// an otherwise mergeable MR is `UNSTABLE`, GitHub's word for merging past red.
+fn merge_fields(status: Option<&str>, conflicts: bool, pipeline_failed: bool) -> (String, String) {
+    let (mergeable, state) = match status {
+        _ if conflicts => ("CONFLICTING", "DIRTY"),
+        Some("MERGEABLE") if pipeline_failed => ("MERGEABLE", "UNSTABLE"),
+        Some("MERGEABLE") => ("MERGEABLE", "CLEAN"),
+        Some("CONFLICT") => ("CONFLICTING", "DIRTY"),
+        Some("NEED_REBASE") => ("MERGEABLE", "BEHIND"),
+        Some("DRAFT_STATUS") => ("MERGEABLE", "DRAFT"),
+        None | Some("CHECKING" | "UNCHECKED" | "PREPARING" | "APPROVALS_SYNCING") => ("UNKNOWN", "UNKNOWN"),
+        Some(_) => ("MERGEABLE", "BLOCKED"),
+    };
+    (mergeable.to_string(), state.to_string())
+}
+
+/// A pipeline's state, cut to the three a row draws.
+fn checks_state(status: Option<&str>) -> PrChecksState {
+    match status {
+        Some("CREATED" | "WAITING_FOR_RESOURCE" | "PREPARING" | "PENDING" | "RUNNING" | "WAITING_FOR_CALLBACK" | "SCHEDULED") => {
+            PrChecksState::Running
+        }
+        Some("FAILED") => PrChecksState::Failing,
+        _ => PrChecksState::Clear,
+    }
+}
+
+/// A job's state, in the panel's six. Manual is neutral: a job waiting for
+/// somebody to press play is no check standing in the way.
+fn job_state(status: &str) -> CheckState {
+    match status {
+        "SUCCESS" => CheckState::Success,
+        "FAILED" => CheckState::Failure,
+        "CANCELED" | "CANCELING" => CheckState::Cancelled,
+        "SKIPPED" => CheckState::Skipped,
+        "MANUAL" => CheckState::Neutral,
+        _ => CheckState::Pending,
+    }
+}
+
+fn person(project: &Project, user: &Option<RawUser>) -> (String, Option<String>) {
+    match user {
+        Some(u) => (u.username.clone(), u.avatar_url.as_deref().map(|a| project.absolute(a))),
+        None => (String::new(), None),
+    }
+}
+
+/// The notes as the panel's timeline: one row per discussion, its first note
+/// carrying the rest as replies, a diff note's file and line as `path`.
+fn timeline(project: &Project, notes: Vec<RawNote>) -> Vec<PrComment> {
+    let mut rows: Vec<PrComment> = Vec::new();
+    let mut by_discussion: HashMap<String, usize> = HashMap::new();
+    for note in notes {
+        let (author, avatar) = person(project, &note.author);
+        let path = note.position.as_ref().and_then(|p| {
+            let file = p.file_path.clone()?;
+            Some(match p.new_line.or(p.old_line) {
+                Some(line) => format!("{file}:{line}"),
+                None => file,
+            })
+        });
+        let (discussion, resolved) = note.discussion.map_or((String::new(), false), |d| (d.id, d.resolved));
+        let row = PrComment {
+            id: note.id,
+            author,
+            avatar,
+            body: note.body,
+            created_at: note.created_at,
+            url: note.url,
+            kind: CommentKind::Comment,
+            path,
+            resolved,
+            replies: Vec::new(),
+        };
+        match by_discussion.get(&discussion).filter(|_| !discussion.is_empty()) {
+            Some(&at) => rows[at].replies.push(row),
+            None => {
+                by_discussion.insert(discussion, rows.len());
+                rows.push(row);
+            }
+        }
+    }
+    for row in &mut rows {
+        row.replies.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    }
+    rows.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    rows
+}
+
+fn pull_request(project: &Project, mr: RawMr) -> PullRequest {
+    let (mergeable, merge_state_status) = mr.merge_fields();
+    let review_decision = mr.review_decision();
+    let number = mr.number();
+    let cross = mr.cross();
+    let (author, _) = person(project, &mr.author);
+    let stats = mr.diff_stats_summary.unwrap_or(RawStats { additions: 0, deletions: 0, file_count: 0 });
+    let checks = mr
+        .head_pipeline
+        .map(|p| take(p.jobs))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|job| PrCheck {
+            name: job.name,
+            state: job_state(&job.status),
+            url: job.web_path.map(|p| project.absolute(&p)),
+            // A stage is the nearest GitLab has to a workflow: what groups jobs.
+            workflow: job.stage.and_then(|s| s.name).filter(|n| !n.is_empty()),
+            avatar: None,
+        })
+        .collect();
+    PullRequest {
+        number,
+        title: mr.title.unwrap_or_default(),
+        url: mr.web_url,
+        state: pr_state(&mr.state),
+        is_draft: mr.draft,
+        author,
+        base_ref_name: mr.target_branch,
+        head_ref_name: mr.source_branch,
+        head_ref_exists: mr.source_branch_exists.unwrap_or(false),
+        is_cross_repository: cross,
+        mergeable,
+        merge_state_status,
+        review_decision,
+        checks,
+        comments: timeline(project, take(mr.notes)),
+        additions: stats.additions,
+        deletions: stats.deletions,
+        changed_files: stats.file_count,
+        updated_at: mr.updated_at,
+    }
+}
+
+fn read_prs(project: &Project, out: &str) -> Result<Vec<PullRequest>, String> {
+    let data: ProjectData<PanelProject> = read_graphql(out)?;
+    let Some(found) = data.project else { return Err(not_found(project)) };
+    let open = take(found.open);
+    let mut settled: Vec<RawMr> = take(found.merged).into_iter().chain(take(found.closed)).collect();
+    settled.sort_by_key(|mr| std::cmp::Reverse(mr.number()));
+    settled.truncate(2);
+    recheck_unchecked(project, &open);
+    Ok(open.into_iter().chain(settled).map(|mr| pull_request(project, mr)).collect())
+}
+
+fn not_found(project: &Project) -> String {
+    format!("GitLab could not find {} on {}.", project.path, project.host)
+}
+
+#[derive(Deserialize)]
+struct MarksProject {
+    open: Option<Nodes<RawMr>>,
+    merged: Option<Nodes<RawMr>>,
+}
+
+fn read_marks(project: &Project, out: &str) -> Result<Vec<PrMark>, String> {
+    let data: ProjectData<MarksProject> = read_graphql(out)?;
+    let viewer = data.current_user.map(|u| u.username).unwrap_or_default();
+    let Some(found) = data.project else { return Err(not_found(project)) };
+    let open = take(found.open);
+    recheck_unchecked(project, &open);
+    let open = open.into_iter().map(|mr| {
+        let (mergeable, merge_state_status) = mr.merge_fields();
+        let review_decision = mr.review_decision();
+        let pipeline = mr.head_pipeline.as_ref();
+        let checks_state = checks_state(pipeline.and_then(|p| p.status.as_deref()));
+        let check_count = Some(pipeline.and_then(|p| p.jobs.as_ref()).and_then(|j| j.count).unwrap_or(0));
+        let listing = mr.title.clone().map(|title| {
+            let (author, author_avatar) = person(project, &mr.author);
+            let stats = mr.diff_stats_summary.as_ref();
+            let asked = mr.reviewers.as_ref().and_then(|r| r.nodes.as_ref()).is_some_and(|r| {
+                r.iter().any(|r| {
+                    r.username == viewer
+                        && r.merge_request_interaction.as_ref().and_then(|i| i.review_state.as_deref()) != Some("APPROVED")
+                })
+            });
+            PrListing {
+                title,
+                viewer_did_author: !viewer.is_empty() && author == viewer,
+                author,
+                author_avatar,
+                updated_at: mr.updated_at.clone(),
+                additions: stats.map_or(0, |s| s.additions),
+                deletions: stats.map_or(0, |s| s.deletions),
+                comment_count: mr.user_notes_count.unwrap_or(0),
+                is_cross_repository: mr.cross(),
+                review_requested: !viewer.is_empty() && asked,
+            }
+        });
+        PrMark {
+            number: mr.number(),
+            url: mr.web_url,
+            head_ref_name: mr.source_branch,
+            head_oid: mr.diff_head_sha.filter(|s| !s.is_empty()),
+            is_draft: mr.draft,
+            state: PrMarkState::Open,
+            checks_state,
+            check_count,
+            mergeable: Some(mergeable),
+            merge_state_status: Some(merge_state_status),
+            review_decision,
+            listing,
+        }
+    });
+    let merged = take(found.merged).into_iter().map(|mr| PrMark {
+        number: mr.number(),
+        url: mr.web_url,
+        head_ref_name: mr.source_branch,
+        head_oid: None,
+        is_draft: mr.draft,
+        state: PrMarkState::Merged,
+        checks_state: PrChecksState::Clear,
+        check_count: None,
+        mergeable: None,
+        merge_state_status: None,
+        review_decision: None,
+        listing: None,
+    });
+    Ok(open.chain(merged).collect())
+}
+
+/// When each MR was last asked to recheck, so a poll asks once a minute at most.
+static RECHECKED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+
+/// Asks GitLab to work out mergeability for open MRs still `UNCHECKED`.
+///
+/// GitLab computes it lazily, on the MR page being opened or on this REST
+/// read, and GraphQL alone never prompts it: measured, an MR read `UNCHECKED`
+/// for hours over GraphQL and `need_rebase` four seconds after this. A read,
+/// not a write — it changes nothing on the MR — off the reply, since its
+/// answer is the next poll's.
+fn recheck_unchecked(project: &Project, open: &[RawMr]) {
+    let due: Vec<u64> = open
+        .iter()
+        .filter(|mr| matches!(mr.detailed_merge_status.as_deref(), None | Some("UNCHECKED")))
+        .map(RawMr::number)
+        .filter(|n| {
+            let key = format!("{}#{n}", project.key());
+            let mut seen = RECHECKED.lock().unwrap();
+            let fresh = seen.get(&key).is_none_or(|at| at.elapsed() > Duration::from_secs(60));
+            if fresh {
+                seen.insert(key, Instant::now());
+            }
+            fresh
+        })
+        .collect();
+    if due.is_empty() {
+        return;
+    }
+    let project = project.clone();
+    tokio::spawn(async move {
+        for n in due {
+            let path = format!("projects/{}/merge_requests/{n}?with_merge_status_recheck=true", project.id());
+            let _ = api(&project.host, &[&path]).await;
+        }
+    });
+}
+
+// ── what github.rs hands over ────────────────────────────────────────────────
+
+/// `github::prs_for_branch` for a GitLab project.
+pub(crate) async fn prs_for_branch(project: &Project, branch: &str) -> Result<Vec<PullRequest>, String> {
+    let out = api(&project.host, &["graphql", "-f", &format!("query={QUERY}"), "-f", &format!("path={}", project.path), "-f", &format!("branch={branch}")]).await?;
+    read_prs(project, &out)
+}
+
+/// `github::pr_marks` for a GitLab project.
+pub(crate) async fn marks(project: &Project, listing: bool) -> Result<Vec<PrMark>, String> {
+    let query = QUERY_MARKS.replace("$LISTING", if listing { LISTING } else { "" });
+    let out = api(&project.host, &["graphql", "-f", &format!("query={query}"), "-f", &format!("path={}", project.path)]).await?;
+    read_marks(project, &out)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DetailProject {
+    merge_request: Option<RawDetail>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawDetail {
+    description: Option<String>,
+    #[serde(default)]
+    created_at: String,
+    author: Option<RawUser>,
+    labels: Option<Nodes<RawLabel>>,
+    reviewers: Option<Nodes<RawReviewer>>,
+    approved_by: Option<Nodes<RawUser>>,
+}
+
+#[derive(Deserialize)]
+struct RawLabel {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    color: String,
+}
+
+/// `github::pr_detail` for a GitLab project.
+pub(crate) async fn detail(project: &Project, number: u64) -> Result<PrDetail, String> {
+    let data: ProjectData<DetailProject> =
+        graphql(&project.host, QUERY_DETAIL, &[("path", &project.path), ("iid", &number.to_string())]).await?;
+    read_detail(project, data)
+}
+
+fn read_detail(project: &Project, data: ProjectData<DetailProject>) -> Result<PrDetail, String> {
+    let raw = data.project.and_then(|p| p.merge_request).ok_or("GitLab did not find this merge request.")?;
+    let mut reviewers: Vec<PrReviewer> = take(raw.approved_by)
+        .into_iter()
+        .map(|u| PrReviewer { name: u.username, avatar: u.avatar_url.map(|a| project.absolute(&a)), state: ReviewerState::Approved })
+        .collect();
+    for r in take(raw.reviewers) {
+        if r.username.is_empty() || reviewers.iter().any(|known| known.name == r.username) {
+            continue;
+        }
+        let interaction = r.merge_request_interaction.as_ref();
+        let state = match interaction.and_then(|i| i.review_state.as_deref()) {
+            _ if interaction.is_some_and(|i| i.approved) => ReviewerState::Approved,
+            Some("REQUESTED_CHANGES") => ReviewerState::ChangesRequested,
+            Some("REVIEWED") => ReviewerState::Commented,
+            _ => ReviewerState::Requested,
+        };
+        reviewers.push(PrReviewer { name: r.username, avatar: r.avatar_url.map(|a| project.absolute(&a)), state });
+    }
+    Ok(PrDetail {
+        body: raw.description.unwrap_or_default(),
+        created_at: raw.created_at,
+        author_avatar: person(project, &raw.author).1,
+        labels: take(raw.labels).into_iter().map(|l| crate::issues::IssueLabel { name: l.title, color: l.color }).collect(),
+        reviewers,
+    })
+}
+
+/// One MR as the REST API answers it, cut to what the actions below read.
+#[derive(Deserialize)]
+struct RestMr {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    source_branch: String,
+    sha: Option<String>,
+    project_id: Option<u64>,
+    source_project_id: Option<u64>,
+}
+
+async fn rest_mr(project: &Project, number: u64) -> Result<RestMr, String> {
+    let out = api(&project.host, &[&format!("projects/{}/merge_requests/{number}", project.id())]).await?;
+    serde_json::from_str(&out).map_err(|e| format!("could not read GitLab's answer: {e}"))
+}
+
+/// The MR's source branch, where it is this project's own, or `None` for a
+/// fork's — the guard `github::pr_head_read` keeps. `Err` where GitLab could
+/// not be asked.
+pub(crate) async fn head_read(project: &Project, number: u64) -> Result<Option<String>, String> {
+    let mr = rest_mr(project, number).await?;
+    Ok(own_head(&mr).map(str::to_string))
+}
+
+fn own_head(mr: &RestMr) -> Option<&str> {
+    let own = matches!((mr.project_id, mr.source_project_id), (Some(a), Some(b)) if a == b);
+    (own && !mr.source_branch.is_empty()).then_some(mr.source_branch.as_str())
+}
+
+/// The source branch of the MR at `url`, where it is this project's and its
+/// tip is in `cwd`'s tree: `task_pr`'s check after a `glab mr create`.
+pub(crate) async fn created_head(cwd: &str, url: &str) -> Option<String> {
+    let project = project_from_mr_url(url)?;
+    let number: u64 = url.rsplit("/-/merge_requests/").next()?.split(['/', '#', '?']).next()?.parse().ok()?;
+    let mr = rest_mr(&project, number).await.ok()?;
+    let head = own_head(&mr)?.to_string();
+    crate::git::has_commit(cwd, mr.sha.as_deref()?).await.then_some(head)
+}
+
+/// Merges it with GitLab's merge API, and checks a failure against the MR
+/// before reporting it, as `github::merge_pr` does.
+///
+/// GitLab merges by the project's own method — merge commit, semi-linear or
+/// fast-forward — so the only choice a merge makes here is whether to squash.
+/// Rebase is read as a plain merge: on a fast-forward project that already is
+/// one, and GitLab's rebase endpoint moves the branch without landing it.
+pub(crate) async fn merge(project: &Project, number: u64, method: MergeMethod) -> Result<(), String> {
+    let path = format!("projects/{}/merge_requests/{number}/merge", project.id());
+    let mut args = vec!["-X", "PUT", path.as_str()];
+    if matches!(method, MergeMethod::Squash) {
+        args.extend(["-F", "squash=true"]);
+    }
+    if let Err(e) = api(&project.host, &args).await {
+        if rest_mr(project, number).await.map(|mr| mr.state == "merged").unwrap_or(false) {
+            return Ok(());
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Deletes a merged or closed MR's source branch from the project, read back
+/// off the MR behind the fork guard `github::delete_branch` keeps.
+pub(crate) async fn delete_branch(project: &Project, number: u64) -> Result<(), String> {
+    let mr = rest_mr(project, number).await?;
+    let branch = own_head(&mr).ok_or("that branch lives in a fork, so it is not this project's to delete")?;
+    let path = format!("projects/{}/repository/branches/{}", project.id(), encode(branch));
+    api(&project.host, &["-X", "DELETE", &path]).await.map(|_| ())
+}
+
+/// Reopens an MR closed elsewhere.
+pub(crate) async fn reopen(project: &Project, number: u64) -> Result<(), String> {
+    let path = format!("projects/{}/merge_requests/{number}", project.id());
+    api(&project.host, &["-X", "PUT", &path, "-f", "state_event=reopen"]).await.map(|_| ())
+}
+
+/// Takes a draft out of draft, through the mutation GitLab has for it rather
+/// than by editing a "Draft:" prefix off the title.
+pub(crate) async fn mark_ready(project: &Project, number: u64) -> Result<(), String> {
+    const MUTATION: &str = "mutation($path:ID!,$iid:String!){mergeRequestSetDraft(input:{projectPath:$path,iid:$iid,draft:false}){errors}}";
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Data {
+        merge_request_set_draft: Option<Errors>,
+    }
+    #[derive(Deserialize)]
+    struct Errors {
+        #[serde(default)]
+        errors: Vec<String>,
+    }
+    let data: Data = graphql(&project.host, MUTATION, &[("path", &project.path), ("iid", &number.to_string())]).await?;
+    match data.merge_request_set_draft.and_then(|d| d.errors.into_iter().next()) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Whether the MR is merged, `None` where asking failed.
+pub(crate) async fn merged_state(project: &Project, number: u64) -> Option<bool> {
+    rest_mr(project, number).await.ok().map(|mr| mr.state == "merged")
+}
+
+/// [`MergeAccess`] for a GitLab project: who glab is on its host, and whether
+/// they hold Developer or above there, which merging takes. A protected
+/// target branch can ask for more, and GitLab says so at merge time.
+pub(crate) async fn merge_access(project: &Project) -> MergeAccess {
+    let login = api(&project.host, &["user"])
+        .await
+        .ok()
+        .and_then(|out| serde_json::from_str::<serde_json::Value>(&out).ok())
+        .and_then(|v| v["username"].as_str().map(str::to_string))
+        .filter(|l| !l.is_empty());
+    if login.is_none() {
+        return MergeAccess::default();
+    }
+    let can_merge = match api(&project.host, &[&format!("projects/{}", project.id())]).await {
+        Ok(out) => access_from(&out),
+        Err(e) if e.contains("404") => Some(false),
+        Err(_) => None,
+    };
+    MergeAccess { login, can_merge }
+}
+
+/// Reads `projects/:id`'s `permissions`: the higher of project and group
+/// access, Developer (30) and up.
+fn access_from(project: &str) -> Option<bool> {
+    let value: serde_json::Value = serde_json::from_str(project).ok()?;
+    let permissions = value.get("permissions")?;
+    let level = ["project_access", "group_access"]
+        .iter()
+        .filter_map(|k| permissions.get(*k)?.get("access_level")?.as_u64())
+        .max()
+        .unwrap_or(0);
+    Some(level >= 30)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project() -> Project {
+        Project { host: "gitlab.example.com".into(), path: "acme/platform/app".into() }
+    }
+
+    #[test]
+    fn keys_and_urls_name_the_project_with_its_nested_groups() {
+        let p = project();
+        assert_eq!(p.key(), "gitlab:gitlab.example.com/acme/platform/app");
+        assert_eq!(key_of(&p.key()), Some(p.clone()));
+        assert_eq!(key_of(&format!("/{}", p.key())), Some(p.clone()));
+        assert_eq!(key_of("gitlab:gitlab.example.com"), None);
+        assert_eq!(key_of("github:o/r"), None);
+        assert_eq!(p.id(), "acme%2Fplatform%2Fapp");
+        let url = "https://gitlab.example.com/acme/platform/app/-/merge_requests/1732";
+        assert_eq!(project_from_mr_url(url), Some(p.clone()));
+        assert_eq!(project_from_mr_url(&format!("{url}#note_1")), Some(p));
+        assert_eq!(project_from_mr_url("https://gitlab.example.com/acme/app/-/issues/3"), None);
+        assert_eq!(project_from_mr_url("https://github.com/o/r/pull/7"), None);
+    }
+
+    #[test]
+    fn auth_status_lists_every_host_and_the_signed_in_ones() {
+        // Captured from glab 1.116, gitlab.com configured with no token.
+        let said = "gitlab.com\n  x gitlab.com: API call failed: GET https://gitlab.com/api/v4/user: 401 {message: 401 Unauthorized}\n  ✓ Git operations for gitlab.com configured to use ssh protocol.\n  ! No token found (checked config file, keyring, and environment variables).\ngitlab.example.com\n  ✓ Logged in to gitlab.example.com as someone (/Users/x/Library/Application Support/glab-cli/config.yml)\n  ✓ Token found in configuration file (plaintext): ****\n          \n   ERROR  \n          \n  X could not authenticate to one or more of the configured GitLab instances.\n";
+        let hosts = parse_auth_status(said);
+        assert_eq!(hosts.known, ["gitlab.com", "gitlab.example.com"]);
+        assert_eq!(hosts.signed_in, ["gitlab.example.com"]);
+    }
+
+    #[test]
+    fn a_github_remote_wins_and_a_gitlab_host_is_known_by_name_or_by_glab() {
+        let keys = |k: &[&str]| k.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            pick_project(&keys(&["gitlab.com/acme/sub/app"]), None),
+            Some(Project { host: "gitlab.com".into(), path: "acme/sub/app".into() })
+        );
+        assert_eq!(pick_project(&keys(&["gitlab.com/acme/app", "github.com/acme/app"]), None), None);
+        assert_eq!(pick_project(&keys(&["code.corp.dev/team/app"]), None), None);
+        let known = ["code.corp.dev".to_string()];
+        assert_eq!(
+            pick_project(&keys(&["code.corp.dev/team/app"]), Some(&known)),
+            Some(Project { host: "code.corp.dev".into(), path: "team/app".into() })
+        );
+        // A host alone names no project.
+        assert_eq!(pick_project(&keys(&["gitlab.com/app"]), None), None);
+    }
+
+    #[test]
+    fn a_logged_out_host_is_told_apart() {
+        assert_eq!(classify("gitlab.com", "glab: 401 Unauthorized (HTTP 401)".into()), format!("{LOGGED_OUT}gitlab.com"));
+        assert_eq!(classify("h", "glab: 404 Project Not Found (HTTP 404)".into()), "404 Project Not Found (HTTP 404)");
+    }
+
+    #[test]
+    fn merge_status_reads_as_githubs_pair() {
+        let read = |s: Option<&str>, conflicts, failed| merge_fields(s, conflicts, failed);
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(read(Some("MERGEABLE"), false, false), pair("MERGEABLE", "CLEAN"));
+        assert_eq!(read(Some("MERGEABLE"), false, true), pair("MERGEABLE", "UNSTABLE"));
+        assert_eq!(read(Some("MERGEABLE"), true, false), pair("CONFLICTING", "DIRTY"));
+        assert_eq!(read(Some("NEED_REBASE"), false, false), pair("MERGEABLE", "BEHIND"));
+        assert_eq!(read(Some("UNCHECKED"), false, false), pair("UNKNOWN", "UNKNOWN"));
+        assert_eq!(read(None, false, false), pair("UNKNOWN", "UNKNOWN"));
+        assert_eq!(read(Some("NOT_APPROVED"), false, false), pair("MERGEABLE", "BLOCKED"));
+        assert_eq!(read(Some("CI_STILL_RUNNING"), false, false), pair("MERGEABLE", "BLOCKED"));
+        assert_eq!(read(Some("SOMETHING_NEW"), false, false), pair("MERGEABLE", "BLOCKED"));
+    }
+
+    #[test]
+    fn reads_the_panel_fixture() {
+        let prs = read_prs(&project(), include_str!("fixtures/gitlab_mrs.json")).unwrap();
+        assert_eq!(prs.len(), 2, "open first, then the newest settled one");
+        let open = &prs[0];
+        assert_eq!((open.number, open.state.as_str()), (1732, "OPEN"));
+        assert_eq!(open.url, "https://gitlab.example.com/acme/platform/app/-/merge_requests/1732");
+        assert_eq!((open.base_ref_name.as_str(), open.head_ref_name.as_str()), ("dev", "fix/worker-count"));
+        assert!(open.head_ref_exists && !open.is_cross_repository && !open.is_draft);
+        assert_eq!((open.mergeable.as_str(), open.merge_state_status.as_str()), ("MERGEABLE", "BEHIND"));
+        assert_eq!(open.review_decision.as_deref(), Some("REVIEW_REQUIRED"));
+        assert_eq!((open.additions, open.deletions, open.changed_files), (102, 139, 9));
+        assert_eq!(open.checks.len(), 3);
+        assert_eq!(open.checks[0].state, CheckState::Neutral, "a manual job stands in nobody's way");
+        assert_eq!(open.checks[1].state, CheckState::Success);
+        assert_eq!(open.checks[1].workflow.as_deref(), Some("test"));
+        assert_eq!(open.checks[1].url.as_deref(), Some("https://gitlab.example.com/acme/platform/app/-/jobs/12"));
+        assert_eq!(open.checks[2].state, CheckState::Failure);
+        // One row per discussion: the coverage note alone, the diff thread
+        // with its reply under it.
+        assert_eq!(open.comments.len(), 2);
+        assert_eq!(open.comments[0].author, "coverage-bot");
+        assert_eq!(open.comments[0].avatar.as_deref(), Some("https://gitlab.example.com/uploads/-/system/user/avatar/9/a.png"));
+        let thread = &open.comments[1];
+        assert_eq!(thread.path.as_deref(), Some("src/workers.ts:42"));
+        assert!(thread.resolved);
+        assert_eq!(thread.replies.len(), 1);
+        assert_eq!(thread.replies[0].author, "alice");
+        let merged = &prs[1];
+        assert_eq!((merged.number, merged.state.as_str()), (1700, "MERGED"));
+        assert!(!merged.head_ref_exists);
+    }
+
+    #[test]
+    fn reads_the_marks_fixture() {
+        let marks = read_marks(&project(), include_str!("fixtures/gitlab_marks.json")).unwrap();
+        assert_eq!(marks.len(), 3);
+        let ready = &marks[0];
+        assert_eq!((ready.number, ready.state), (1676, PrMarkState::Open));
+        assert_eq!(ready.head_ref_name, "feat/drawer");
+        assert_eq!(ready.head_oid.as_deref(), Some("565ab60dd65afa128c6edbf79e8ec9c4539619be"));
+        assert_eq!(ready.checks_state, PrChecksState::Running);
+        assert_eq!(ready.check_count, Some(11));
+        assert_eq!(ready.mergeable.as_deref(), Some("MERGEABLE"));
+        assert_eq!(ready.merge_state_status.as_deref(), Some("CLEAN"));
+        let listing = ready.listing.as_ref().expect("listing asked for");
+        assert!(listing.viewer_did_author && !listing.review_requested);
+        assert_eq!((listing.additions, listing.deletions, listing.comment_count), (118, 63, 3));
+        let draft = &marks[1];
+        assert!(draft.is_draft);
+        assert_eq!(draft.checks_state, PrChecksState::Failing);
+        assert_eq!(draft.check_count, Some(0), "no pipeline is no checks");
+        assert!(draft.listing.as_ref().unwrap().review_requested);
+        let merged = &marks[2];
+        assert_eq!((merged.number, merged.state), (1600, PrMarkState::Merged));
+        assert_eq!(merged.mergeable, None);
+    }
+
+    #[test]
+    fn reads_the_detail_fixture() {
+        let data = read_graphql(include_str!("fixtures/gitlab_mr_detail.json")).unwrap();
+        let detail = read_detail(&project(), data).unwrap();
+        assert!(detail.body.starts_with("Moves the drawer"));
+        assert_eq!(detail.labels.len(), 2);
+        assert_eq!(detail.labels[0].color, "#ECECEF");
+        let states: Vec<_> = detail.reviewers.iter().map(|r| (r.name.as_str(), r.state)).collect();
+        assert_eq!(states, [("bob", ReviewerState::Approved), ("carol", ReviewerState::Requested)]);
+    }
+
+    #[test]
+    fn only_a_projects_own_branch_is_its_head() {
+        let mr = |a, b| RestMr { state: "opened".into(), source_branch: "fix".into(), sha: None, project_id: a, source_project_id: b };
+        assert_eq!(own_head(&mr(Some(1), Some(1))), Some("fix"));
+        assert_eq!(own_head(&mr(Some(1), Some(2))), None);
+        assert_eq!(own_head(&mr(Some(1), None)), None);
+    }
+
+    #[test]
+    fn developer_access_can_merge() {
+        assert_eq!(access_from(r#"{"permissions":{"project_access":null,"group_access":{"access_level":30}}}"#), Some(true));
+        assert_eq!(access_from(r#"{"permissions":{"project_access":{"access_level":20},"group_access":null}}"#), Some(false));
+        assert_eq!(access_from(r#"{"id":1}"#), None);
+    }
+}

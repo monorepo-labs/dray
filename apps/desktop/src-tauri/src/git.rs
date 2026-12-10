@@ -93,7 +93,8 @@ pub async fn shared_remote(cwd: &str) -> Option<String> {
 
 /// Every network remote's [`repo_key`], `origin` first, an SSH host alias
 /// taken through `ssh -G` to the host it names. What GitLab is recognised by:
-/// its hosts are the reader's own, so no fixed name can stand in for one.
+/// its hosts are the reader's own, so no fixed name can stand in for one. A
+/// github.com remote is taken as it is, since it settles the question.
 pub(crate) async fn remote_keys(cwd: &str) -> Vec<String> {
     let Some(listed) = git(cwd, &["remote", "-v"]).await else { return Vec::new() };
     let mut remotes: Vec<(&str, &str)> = fetch_urls(&listed).filter(|(_, url)| is_network_url(url)).collect();
@@ -101,8 +102,8 @@ pub(crate) async fn remote_keys(cwd: &str) -> Vec<String> {
     let mut keys = Vec::with_capacity(remotes.len());
     for (_, url) in remotes {
         let key = repo_key(url);
-        let real = match ssh_host(url) {
-            Some(alias) => ssh_hostname(alias).await.filter(|real| !real.eq_ignore_ascii_case(alias)),
+        let real = match ssh_host(url).filter(|_| !on_github(&key)) {
+            Some(alias) => ssh_hostname(alias).await,
             None => None,
         };
         let path = key.split_once('/').map_or("", |(_, path)| path);
@@ -122,7 +123,7 @@ fn fetch_urls(listed: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-fn on_github(key: &str) -> bool {
+pub(crate) fn on_github(key: &str) -> bool {
     key.starts_with("github.com/")
 }
 
