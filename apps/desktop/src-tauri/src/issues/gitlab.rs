@@ -9,7 +9,8 @@
 //! cannot be GitHub, whose repos are `owner/name`; a project sitting straight
 //! under a group or user has two, and takes its host in front to stay apart
 //! from GitHub's shape: `gitlab.example.com/group/project#12`. A GitHub owner
-//! has no dot in it, so a first segment holding one is a host.
+//! has no dot or colon in it, so a first segment holding one is a host, its port
+//! kept: `localhost:8929/group/project#12`.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -34,7 +35,7 @@ pub fn split_identifier(identifier: &str) -> Option<(Option<String>, String, u64
         return None;
     }
     let (first, rest) = repo.split_once('/')?;
-    Some(match first.contains('.') {
+    Some(match first.contains(['.', ':']) {
         true => (Some(first.to_lowercase()), rest.to_string(), number),
         false => (None, repo.to_string(), number),
     })

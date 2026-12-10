@@ -14,7 +14,7 @@
 //! [`hosts`] is how a checkout on one of those is recognised at all — a
 //! self-hosted GitLab's name is the reader's own, so no fixed list can.
 //!
-//! Every call is `glab api --hostname <host>`, run from home, never a `glab
+//! Every call is `glab api` with `GITLAB_HOST=<host>`, run from home, never a `glab
 //! mr` subcommand: those read the repo off the directory and the host off
 //! glab's own default, where a `gitlab:` key has no directory and a checkout
 //! may sit on a host that is not the default.
@@ -71,7 +71,7 @@ impl Project {
         if path.starts_with("http://") || path.starts_with("https://") {
             path.to_string()
         } else {
-            format!("https://{}{path}", self.host)
+            format!("{}://{}{path}", scheme(&self.host), self.host)
         }
     }
 }
@@ -116,6 +116,8 @@ pub fn project_from_mr_url(url: &str) -> Option<Project> {
 struct Hosts {
     known: Vec<String>,
     signed_in: Vec<String>,
+    /// Hosts glab calls over plain http, a test instance on this machine.
+    http: Vec<String>,
     /// Whether `glab auth status` answered. A failed read knows no host, and
     /// is never taken as "this remote is not GitLab".
     read: bool,
@@ -167,7 +169,8 @@ fn parse_auth_status(text: &str) -> Hosts {
             continue;
         }
         if !line.starts_with([' ', '\t']) {
-            current = (bare.contains('.') && !bare.contains(char::is_whitespace)).then(|| bare.to_lowercase());
+            // A host has a dot, or a port where it has none: `localhost:8929`.
+            current = (bare.contains(['.', ':']) && !bare.contains(char::is_whitespace)).then(|| bare.to_lowercase());
             if let Some(host) = &current {
                 if !hosts.known.contains(host) {
                     hosts.known.push(host.clone());
@@ -179,9 +182,32 @@ fn parse_auth_status(text: &str) -> Hosts {
             if bare.contains("Logged in to ") && !hosts.signed_in.contains(host) {
                 hosts.signed_in.push(host.clone());
             }
+            if bare.contains("are made over http protocol") && !hosts.http.contains(host) {
+                hosts.http.push(host.clone());
+            }
         }
     }
     hosts
+}
+
+/// `http` for a host glab calls over plain http, else `https`, off the last
+/// reading of `glab auth status`; a link GitLab answers host-relative takes it.
+fn scheme(host: &str) -> &'static str {
+    let http = HOSTS.lock().unwrap().as_ref().is_some_and(|(_, hosts)| hosts.http.iter().any(|h| h == host));
+    if http { "http" } else { "https" }
+}
+
+/// Whether a remote's key names `project`. A key carries no port, since git's
+/// `repo_key` drops it, where glab names a host by it: `localhost:8929`.
+pub(crate) fn names_project(key: &str, project: &Project) -> bool {
+    key.split_once('/').is_some_and(|(host, path)| {
+        same_host(host, &project.host) && path.eq_ignore_ascii_case(&project.path)
+    })
+}
+
+/// A remote key's host against glab's, the port aside.
+fn same_host(key_host: &str, glab_host: &str) -> bool {
+    key_host.eq_ignore_ascii_case(glab_host.split_once(':').map_or(glab_host, |(name, _)| name))
 }
 
 /// The hosts glab is signed in to, for a GitLab issue named without one.
@@ -192,7 +218,7 @@ pub(crate) async fn signed_in_hosts() -> Vec<String> {
 /// Whether glab may be pointed at `host`: only one it is signed in to.
 ///
 /// A host's name comes from a remote or a prompt's tag, so anyone can write
-/// one, and glab sends `GITLAB_TOKEN` to whatever `--hostname` names, signed
+/// one, and glab sends `GITLAB_TOKEN` to whatever `GITLAB_HOST` names, signed
 /// in there or not. Measured against a local listener. So a host glab holds
 /// no sign-in for is answered as logged out without glab ever reaching it.
 fn trusted(host: &str, signed_in: &[String]) -> bool {
@@ -200,9 +226,10 @@ fn trusted(host: &str, signed_in: &[String]) -> bool {
 }
 
 /// The environment every glab run gets: never a prompt, never an update
-/// check. `NO_PROMPT` is the name glab read before 1.116, `GLAB_NO_PROMPT` since.
+/// check. Not `NO_PROMPT`, which glab 1.116 answers with a deprecation line
+/// on every call.
 fn quiet(command: &mut Command) {
-    command.env("GLAB_NO_PROMPT", "1").env("NO_PROMPT", "1").env("GLAB_CHECK_UPDATE", "false");
+    command.env("GLAB_NO_PROMPT", "1").env("GLAB_CHECK_UPDATE", "false");
 }
 
 /// Forgets the hosts and every checkout's forge, for `recheck_gh`: a reader
@@ -268,14 +295,19 @@ fn pick_project(keys: &[String], known: Option<&[String]>) -> Option<Project> {
     }
     keys.iter().find_map(|key| {
         let (host, path) = key.split_once('/')?;
-        let gitlab = named_gitlab(host) || known.is_some_and(|k| k.iter().any(|h| h == host));
-        (gitlab && path.contains('/')).then(|| Project { host: host.to_string(), path: path.to_string() })
+        if !path.contains('/') {
+            return None;
+        }
+        // glab's own name for the host wins, since it carries the port a
+        // remote's key has dropped and is the name `GITLAB_HOST` takes.
+        let host = known.and_then(|k| k.iter().find(|h| same_host(host, h)).cloned()).or_else(|| named_gitlab(host).then(|| host.to_string()))?;
+        Some(Project { host, path: path.to_string() })
     })
 }
 
 // ── running it ───────────────────────────────────────────────────────────────
 
-/// `glab api --hostname <host> …`, from home. `Err` is the sentence to show:
+/// `glab api …` against `host`, from home. `Err` is the sentence to show:
 /// [`NO_CLI`] with no glab, [`LOGGED_OUT`] and the host on a 401, glab's own
 /// line otherwise.
 ///
@@ -286,7 +318,9 @@ pub(crate) async fn api(host: &str, args: &[&str]) -> Result<String, String> {
     gate(host).await?;
     let home = std::env::home_dir().ok_or("no home directory")?;
     let mut command = Command::new(bin);
-    command.args(["api", "--hostname", host]).args(args).current_dir(home).stdin(Stdio::null()).kill_on_drop(true);
+    // The host rides `GITLAB_HOST`, never `--hostname`, which glab 1.116
+    // refuses for a host with a port ("invalid hostname"): `localhost:8929`.
+    command.args(["api"]).args(args).env("GITLAB_HOST", host).current_dir(home).stdin(Stdio::null()).kill_on_drop(true);
     // glab prompts where it cannot decide, and a prompt on a pipe nobody
     // reads is a call that never returns.
     quiet(&mut command);
@@ -399,7 +433,7 @@ query($path:ID!,$branch:String!){
  }}
 fragment mr on MergeRequest{
  iid title webUrl state draft targetBranch sourceBranch sourceBranchExists projectId sourceProjectId
- conflicts detailedMergeStatus approved approvalsLeft updatedAt
+ conflicts detailedMergeStatus approved updatedAt
  diffStatsSummary{additions deletions fileCount}
  author{username avatarUrl}
  reviewers{nodes{mergeRequestInteraction{reviewState}}}
@@ -415,7 +449,7 @@ query($path:ID!){
  currentUser{username}
  project(fullPath:$path){
   open: mergeRequests(state:opened,first:100,sort:UPDATED_DESC){nodes{
-   iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus conflicts approved approvalsLeft author{username}
+   iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus conflicts approved author{username}
    reviewers{nodes{username mergeRequestInteraction{reviewState}}} headPipeline{status jobs(retried:false){count}} $LISTING
   }}
   merged: mergeRequests(state:merged,first:100,sort:UPDATED_DESC){nodes{iid webUrl sourceBranch draft}}
@@ -580,7 +614,6 @@ struct RawMr {
     detailed_merge_status: Option<String>,
     #[serde(default)]
     approved: bool,
-    approvals_left: Option<u32>,
     #[serde(default)]
     updated_at: String,
     diff_head_sha: Option<String>,
@@ -626,7 +659,10 @@ impl RawMr {
         });
         if changes {
             Some("CHANGES_REQUESTED".into())
-        } else if self.approvals_left.is_some_and(|left| left > 0) {
+        } else if self.detailed_merge_status.as_deref() == Some("NOT_APPROVED") {
+            // Approvals still owed. Read off the merge status, not
+            // `approvalsLeft`: that field is a paid tier's, and on GitLab CE
+            // asking for it fails the whole query.
             Some("REVIEW_REQUIRED".into())
         } else if self.approved {
             Some("APPROVED".into())
@@ -1220,6 +1256,10 @@ mod tests {
         let hosts = parse_auth_status(said);
         assert_eq!(hosts.known, ["gitlab.com", "gitlab.example.com"]);
         assert_eq!(hosts.signed_in, ["gitlab.example.com"]);
+        // A host on a port and plain http, a test instance on this machine.
+        let local = "localhost:8929\n  ✓ Logged in to localhost:8929 as root (/x/config.yml)\n  ✓ Git operations for localhost:8929 configured to use http protocol.\n  ✓ API calls for localhost:8929 are made over http protocol.\n";
+        let hosts = parse_auth_status(local);
+        assert_eq!((hosts.known.as_slice(), hosts.signed_in.as_slice(), hosts.http.as_slice()), (["localhost:8929".to_string()].as_slice(), ["localhost:8929".to_string()].as_slice(), ["localhost:8929".to_string()].as_slice()));
     }
 
     #[test]
@@ -1238,6 +1278,12 @@ mod tests {
         );
         // A host alone names no project.
         assert_eq!(pick_project(&keys(&["gitlab.com/app"]), None), None);
+        // git drops a remote's port; glab's name for the host keeps it.
+        let local = ["localhost:8929".to_string()];
+        let project = Project { host: "localhost:8929".into(), path: "acme/platform/web-app".into() };
+        assert_eq!(pick_project(&keys(&["localhost/acme/platform/web-app"]), Some(&local)), Some(project.clone()));
+        assert!(names_project("localhost/acme/platform/web-app", &project));
+        assert!(!names_project("localhost/acme/other", &project));
     }
 
     #[test]
@@ -1271,7 +1317,7 @@ mod tests {
         assert_eq!((open.base_ref_name.as_str(), open.head_ref_name.as_str()), ("dev", "fix/worker-count"));
         assert!(open.head_ref_exists && !open.is_cross_repository && !open.is_draft);
         assert_eq!((open.mergeable.as_str(), open.merge_state_status.as_str()), ("MERGEABLE", "BEHIND"));
-        assert_eq!(open.review_decision.as_deref(), Some("REVIEW_REQUIRED"));
+        assert_eq!(open.review_decision, None, "behind, nothing asked of a reviewer");
         assert_eq!((open.additions, open.deletions, open.changed_files), (102, 139, 9));
         assert_eq!(open.checks.len(), 3);
         assert_eq!(open.checks[0].state, CheckState::Neutral, "a manual job stands in nobody's way");
@@ -1457,5 +1503,19 @@ mod tests {
         assert_eq!(FORGES.lock().unwrap().get(&other), Some(&None));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// No `approvalsLeft`: GitLab CE has no such field, and asking for it fails
+    /// the whole query (measured on CE 19.6). Approvals owed are read off the
+    /// merge status instead.
+    #[test]
+    fn approvals_are_read_without_a_paid_tier_field() {
+        assert!(!QUERY.contains("approvalsLeft") && !QUERY_MARKS.contains("approvalsLeft"));
+        let decide = |json: &str| serde_json::from_str::<RawMr>(json).unwrap().review_decision();
+        assert_eq!(decide(r#"{"iid":"1","detailedMergeStatus":"NOT_APPROVED"}"#).as_deref(), Some("REVIEW_REQUIRED"));
+        assert_eq!(decide(r#"{"iid":"1","detailedMergeStatus":"MERGEABLE","approved":true}"#).as_deref(), Some("APPROVED"));
+        assert_eq!(decide(r#"{"iid":"1","detailedMergeStatus":"MERGEABLE"}"#), None);
+        let changes = r#"{"iid":"1","approved":true,"reviewers":{"nodes":[{"mergeRequestInteraction":{"reviewState":"REQUESTED_CHANGES"}}]}}"#;
+        assert_eq!(decide(changes).as_deref(), Some("CHANGES_REQUESTED"));
     }
 }

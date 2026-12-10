@@ -703,6 +703,8 @@ describe("marksRepo", () => {
 
   it("reads host, owner and name off a PR's URL", () => {
     expect(marksRepo([at("https://github.com/Monorepo-Labs/dray/pull/1075")])).toBe("github.com/monorepo-labs/dray");
+    // git's remote key drops a port, so the MR's repo does too.
+    expect(marksRepo([at("http://localhost:8929/acme/platform/web-app/-/merge_requests/3")])).toBe("localhost/acme/platform/web-app");
   });
 
   it("reads a GitLab project off a merge request", () => {

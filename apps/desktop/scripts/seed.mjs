@@ -559,10 +559,13 @@ function seedGitlab() {
   const [host, ...rest] = gitlabProject.split("/");
   if (!host || rest.length < 2) fail("--gitlab takes <host>/<group>/<project>");
   const fullPath = rest.join("/");
-  if (gitlabMr && !/^\d+$/.test(gitlabMr)) fail("--gitlab-mr takes a merge request's number");
+  const asked = gitlabMr ? gitlabMr.split(",") : [];
+  if (asked.some((n) => !/^\d+$/.test(n))) fail("--gitlab-mr takes merge request numbers, comma-separated");
+  // A GitLab on this machine is a throwaway one, where any MR may be merged.
+  const local = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
   if (!readJson(P.bots, []).some((b) => b.id === BOT_ID)) seedBot();
   const read = (route) => {
-    const glab = spawnSync("glab", ["api", "--hostname", host, route], { encoding: "utf8", env: { ...process.env, GLAB_NO_PROMPT: "1", NO_PROMPT: "1" } });
+    const glab = spawnSync("glab", ["api", route], { encoding: "utf8", env: { ...process.env, GITLAB_HOST: host, GLAB_NO_PROMPT: "1" } });
     if (glab.status !== 0) {
       console.warn(`seed: gitlab skipped, glab could not read ${gitlabProject}: ${glab.stderr.trim()}`);
       return null;
@@ -570,33 +573,42 @@ function seedGitlab() {
     return JSON.parse(glab.stdout);
   };
   const project = encodeURIComponent(fullPath);
-  let mr;
-  if (gitlabMr) {
+  const mrs = [];
+  if (asked.length) {
     const me = read("user");
-    mr = me && read(`projects/${project}/merge_requests/${gitlabMr}`);
-    if (!mr) return "gitlab: skipped (glab unavailable)";
-    if (mr.state !== "opened") return `gitlab: skipped (!${gitlabMr} is ${mr.state}, not open)`;
-    if (mr.author?.username !== me.username) return `gitlab: skipped (!${gitlabMr} is ${mr.author?.username}'s; seed only your own open MR)`;
-    console.warn(`seed: the card's Merge button merges !${gitlabMr} for real.`);
+    for (const n of asked) {
+      const mr = me && read(`projects/${project}/merge_requests/${n}`);
+      if (!mr) return "gitlab: skipped (glab unavailable)";
+      if (mr.state !== "opened") return `gitlab: skipped (!${n} is ${mr.state}, not open)`;
+      if (!local && mr.author?.username !== me.username) return `gitlab: skipped (!${n} is ${mr.author?.username}'s; seed only your own open MR)`;
+      mrs.push(mr);
+    }
+    console.warn(`seed: each card's Merge button merges for real (${asked.map((n) => `!${n}`).join(", ")}).`);
   } else {
     const merged = read(`projects/${project}/merge_requests?state=merged&order_by=updated_at&per_page=1`);
     if (!merged) return "gitlab: skipped (glab unavailable)";
-    [mr] = merged;
-    if (!mr) return `gitlab: skipped (${gitlabProject} has no merged merge request)`;
+    if (!merged[0]) return `gitlab: skipped (${gitlabProject} has no merged merge request)`;
+    mrs.push(merged[0]);
   }
   const name = rest.at(-1);
-  const repo = ensureRepo(`gitlab-${name}`, { "README.md": `# ${name}\n\nA stand-in checkout whose origin is ${gitlabProject}, for its merge requests.\n` }, `https://${host}/${fullPath}.git`);
-  // On the MR's branch, so the tree's own HEAD names it as the row does.
-  git(repo, "checkout", "-q", "-B", mr.source_branch);
+  // The origin GitLab itself names, so a plain-http local instance keeps http.
+  const origin = new URL(mrs[0].web_url).origin;
+  const repo = ensureRepo(`gitlab-${name}`, { "README.md": `# ${name}\n\nA stand-in checkout whose origin is ${gitlabProject}, for its merge requests.\n` }, `${origin}/${fullPath}.git`);
   attachProjects([repo]);
-
-  const task = session({
-    id: sid(5, 1), title: mr.title, cwd: repo, minutesAgo: 10, parentSessionId: CHAT_ID, hidden: true, branch: mr.source_branch,
-    turns: [{ user: `Land ${mr.title}.` }, { say: `MR !${mr.iid} is up.` }, { done: true }],
+  mrs.forEach((mr, i) => {
+    // A worktree of the stand-in per MR, on its branch, so each task's own
+    // HEAD names its MR as the row does.
+    const cwd = i === 0 ? repo : `${repo}-mr-${mr.iid}`;
+    if (i === 0) git(repo, "checkout", "-q", "-B", mr.source_branch);
+    else if (!fs.existsSync(cwd)) git(repo, "worktree", "add", "-q", "-B", mr.source_branch, cwd);
+    const task = session({
+      id: sid(5, i + 1), title: mr.title, cwd, project: repo, minutesAgo: 10 + i, parentSessionId: CHAT_ID, hidden: true, branch: mr.source_branch,
+      turns: [{ user: `Land ${mr.title}.` }, { say: `MR !${mr.iid} is up.` }, { done: true }],
+    });
+    const card = { type: "merge_card", taskId: task.item.sessionId, title: mr.title, projectPath: repo, branch: mr.source_branch, number: mr.iid, url: mr.web_url };
+    postCard(task, card, `MR !${mr.iid} is up for review.`);
   });
-  const card = { type: "merge_card", taskId: task.item.sessionId, title: mr.title, projectPath: repo, branch: mr.source_branch, number: mr.iid, url: mr.web_url };
-  postCard(task, card, `MR !${mr.iid} is up for review.`);
-  return `gitlab: merge card for !${mr.iid} (${mr.title}) in Seed Bot's chat`;
+  return `gitlab: merge cards for ${mrs.map((mr) => `!${mr.iid}`).join(", ")} in Seed Bot's chat`;
 }
 
 const RUN = { projects: seedProjects, bot: seedBot, machines: seedMachines, pr: seedPr, gitlab: seedGitlab };

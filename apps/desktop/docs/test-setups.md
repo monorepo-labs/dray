@@ -21,7 +21,7 @@ It targets the dev home of the checkout it runs from: `~/.dray-worktrees/<name>`
 | `bot` | **Seed Bot**, its chat and six hidden tasks: working, idle, done and unread, waiting on you (a need line), asking (an open question), set aside. The chat has Started-a-task rows, task reports with the bot's replies, a message of the reader's quoting the bot's with a 👍, and a second open question. |
 | `machines` | Three machine rows: unreachable, turned off, and a stopped Boat sandbox. |
 | `pr` | A merge card in Seed Bot's chat for the newest merged PR on `monorepo-labs/dray`, its task's checkout a stand-in repo whose origin is that repo. Needs `gh`. Adds `bot` first if missing. |
-| `gitlab` | A merge card in Seed Bot's chat for the newest merged merge request on the GitLab project `--gitlab <host>/<group>/<project>` names, its task's checkout a stand-in repo on the MR's branch. Needs `glab`. `--gitlab-mr <iid>` seeds an open MR instead, to see its pipeline and mergeability, and only one the signed-in glab user wrote, since that card's Merge merges for real. Skipped without `--gitlab`. |
+| `gitlab` | A merge card in Seed Bot's chat for the newest merged merge request on the GitLab project `--gitlab <host>/<group>/<project>` names, its task's checkout a stand-in repo on the MR's branch. Needs `glab`. `--gitlab-mr <iid>[,<iid>…]` seeds open MRs instead, a task each, to see their pipelines and mergeability: only ones the signed-in glab user wrote, since a card's Merge merges for real, bar a GitLab on this machine (`localhost`), which is a throwaway one. Skipped without `--gitlab`. |
 
 ## How it works
 

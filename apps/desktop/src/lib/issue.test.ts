@@ -145,6 +145,7 @@ describe("trackerOf", () => {
   it("parses a GitLab reference with its nested groups", () => {
     expect(parseIdentifier("acme/platform/app#307).")).toBe("acme/platform/app#307");
     expect(parseIdentifier("acme//app#3")).toBeNull();
+    expect(parseIdentifier("localhost:8929/acme/web-app#3")).toBe("localhost:8929/acme/web-app#3");
   });
 });
 

@@ -205,7 +205,7 @@ export function parseIdentifier(text: string): string | null {
   // own sentence disagreeing with the repository they typed.
   //
   // GitLab's nested groups add segments: `group/subgroup/project#12`.
-  const repo = /^([A-Za-z0-9][\w.-]*(?:\/[\w.-]+)+)#(\d+)/.exec(text);
+  const repo = /^([A-Za-z0-9][\w.-]*(?::\d+)?(?:\/[\w.-]+)+)#(\d+)/.exec(text);
   if (repo) return `${repo[1]}#${repo[2]}`;
 
   const match = /^([A-Za-z][A-Za-z0-9]*)-(\d+)/.exec(text);

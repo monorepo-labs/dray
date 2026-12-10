@@ -181,7 +181,9 @@ export const slugOf = (key: string): string | null =>
 /// the marks are the repo's and not the checkout's.
 export function marksRepo(prs: readonly PrMark[]): string | undefined {
   const project = mergeRequestProject(prs[0]?.url);
-  if (project) return `${project.host}/${project.path}`.toLowerCase();
+  // Without the port, as git's own remote key spells the host, so a
+  // `localhost:8929` MR still matches its checkout's `remote`.
+  if (project) return `${project.host.replace(/:\d+$/, "")}/${project.path}`.toLowerCase();
   const match = prs[0]?.url.match(/^https?:\/\/([^/]+\/[^/]+\/[^/]+)\/pull\/\d+/);
   return match?.[1].toLowerCase();
 }

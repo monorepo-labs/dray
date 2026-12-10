@@ -468,7 +468,7 @@ pub async fn clone_github_repo(slug: String, sink: Sink) -> Result<Vec<Project>,
             let key = format!("{}/{}", project.host, project.path);
             let keys = git::remote_keys(&path).await;
             return match keys.first() {
-                _ if keys.iter().any(|k| k.eq_ignore_ascii_case(&key)) => add_project(&path).await,
+                _ if keys.iter().any(|k| crate::gitlab::names_project(k, project)) => add_project(&path).await,
                 Some(found) => Err(anyhow!("{shown} already holds {found}. Move it aside, or attach it by path.").into()),
                 None => Err(anyhow!("{shown} already exists and is not a clone of {key}. Move it aside, or attach it by path.").into()),
             };
