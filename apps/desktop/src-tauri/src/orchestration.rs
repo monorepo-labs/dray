@@ -3606,6 +3606,11 @@ pub async fn nudge_bot(
     if task.status == store::SessionStatus::InProgress || judged.is_some_and(|m| m != task.modified) {
         return Ok(false);
     }
+    // Waiting on its own tester or sub-task, not on anyone: the child's
+    // report wakes it. An app judging stalls itself cannot see that here.
+    if crate::stalls::waits_on_child(&task).await {
+        return Ok(false);
+    }
     let chat = bots::bot_chat_of(&task).await;
     let owed = chat.is_none() && crate::remote_reports::owed(&session_id).await;
     let bot = chat.as_ref().map(|c| (c.session_id.clone(), c.harness));

@@ -331,11 +331,66 @@ struct Judged<'a> {
     machine: Option<&'a Remote>,
 }
 
+/// Whether a task with these facts still has work of its own going: a turn,
+/// a background job, a card, or a usage-limit `continue` due.
+fn working(facts: &TaskFacts) -> bool {
+    facts.busy || facts.background || facts.asking || facts.item.continue_at.is_some()
+}
+
+/// The sessions among `tasks` waiting on a child they started rather than on
+/// anyone: one under a child still working, or one that finished after its
+/// parent last moved and whose report is on its way up (`report_to_parent`
+/// lands it as the parent's next turn, which moves the parent). A report that
+/// never lands holds its parent for one stall wait at most. Ancestors are held
+/// too, since a task waits on its child's child as much as on the child.
+fn waiting_on_children(tasks: &[&TaskFacts], now: i64) -> HashSet<String> {
+    let by_id: HashMap<&str, &SessionIndexItem> = tasks.iter().map(|f| (f.item.session_id.as_str(), &f.item)).collect();
+    let mut held = HashSet::new();
+    for f in tasks {
+        let child = &f.item;
+        let Some(parent) = child.parent_session_id.as_deref().and_then(|p| by_id.get(p)) else { continue };
+        let reporting = match (ms(&child.modified), ms(&parent.modified)) {
+            (Some(c), Some(p)) => c > p && now - c < stall_ms(),
+            _ => false,
+        };
+        if !(working(f) || reporting) {
+            continue;
+        }
+        let mut up = Some(*parent);
+        while let Some(p) = up {
+            if !held.insert(p.session_id.clone()) {
+                break;
+            }
+            up = p.parent_session_id.as_deref().and_then(|id| by_id.get(id)).copied();
+        }
+    }
+    held
+}
+
+/// Whether `task` waits on a live child of its own on this server, judged the
+/// way the stall pass judges it: for [`nudge_bot`](crate::orchestration::nudge_bot),
+/// so an app judging stalls itself beside this server never nudges the bot
+/// about a task its own tester is still working for.
+pub async fn waits_on_child(task: &SessionIndexItem) -> bool {
+    let items = store::read_index().await.unwrap_or_default();
+    let live = crate::serve::live_flags();
+    let state = STATE.lock().await;
+    let facts: Vec<TaskFacts> = crew(&items, &[task.session_id.as_str()])
+        .into_iter()
+        .chain(std::iter::once(task))
+        .map(|i| facts_of(i, &live, &state.marks, &state.moved_at))
+        .collect();
+    drop(state);
+    let refs: Vec<&TaskFacts> = facts.iter().collect();
+    waiting_on_children(&refs, now_ms()).contains(&task.session_id)
+}
+
 /// The tasks among `tasks` that have stalled, oldest first. `ready_since` is
 /// the desktop's `readySince`, kept across calls: when each task's PR was seen
 /// turning ready, `0` where it was ready when first seen, `-1` while it is not.
 fn stalled(tasks: &[Judged], ready_since: &mut HashMap<String, i64>, now: i64) -> Vec<Stall> {
     let mut stalls = Vec::new();
+    let on_child = waiting_on_children(&tasks.iter().map(|j| j.facts).collect::<Vec<_>>(), now);
     for Judged { facts, machine } in tasks {
         let item = &facts.item;
         let id = &item.session_id;
@@ -360,7 +415,7 @@ fn stalled(tasks: &[Judged], ready_since: &mut HashMap<String, i64>, now: i64) -
         }
         // Not judged until its repo has been read: unread, a ready PR looks
         // like a task idle on the reader.
-        if !facts.pr_known || facts.busy || facts.background || facts.asking || item.aside || item.continue_at.is_some() {
+        if !facts.pr_known || working(facts) || item.aside || on_child.contains(id) {
             continue;
         }
         // A merge elsewhere drops every open PR there to unknown for a poll.
@@ -406,6 +461,14 @@ fn stalled(tasks: &[Judged], ready_since: &mut HashMap<String, i64>, now: i64) -
     }
     stalls.sort_by_key(|s| s.row.since);
     stalls
+}
+
+/// Whether a stall is the reader's to see: a PR ready to merge, or a task idle
+/// on the reader once its line says what for. A waiting row with no line was
+/// one nobody could act on, and often no wait on the reader at all; until the
+/// triage or the bot writes one, the stall is the bot's alone, as a fix is.
+fn on_card(stall: &Stall) -> bool {
+    stall.fix.is_none() && (stall.row.kind == StallKind::Ready || stall.row.need.is_some())
 }
 
 /// What the bot wrote the reader needs, written since the task last moved.
@@ -1023,7 +1086,7 @@ async fn pass(sink: &Sink) {
                 due_nudges.push((s.clone(), machine));
             }
         }
-        let rows: Vec<StallRow> = stalls.into_iter().filter(|s| s.fix.is_none()).map(|s| s.row).collect();
+        let rows: Vec<StallRow> = stalls.into_iter().filter(on_card).map(|s| s.row).collect();
         let count = tasks.iter().filter(|t| !t.aside).count() as u32;
         let judged = judged.iter().map(|j| j.facts.item.session_id.clone()).collect();
         cards.push(BotStalls { bot_id: bot.id.clone(), chat_id: chat_id.clone(), rows, tasks: count, fixes: Vec::new(), judged });
@@ -1363,6 +1426,59 @@ mod tests {
         assert_eq!(need_line(&i), None);
         i.need = Some(store::TaskNeed { text: "Try it".into(), at: "2026-01-01T00:01:00Z".into() });
         assert_eq!(need_line(&i).as_deref(), Some("Try it"));
+    }
+
+    /// A task that handed its testing to a hidden tester and went idle waits
+    /// on the tester, not the reader (the case behind this rule).
+    #[test]
+    fn a_task_waiting_on_its_own_child_is_not_stalled() {
+        let child = |id: &str, parent: &str, modified: &str| {
+            let mut i = item(id, modified);
+            i.parent_session_id = Some(parent.into());
+            facts(i, None)
+        };
+        let ids = |s: Vec<Stall>| s.into_iter().map(|s| s.row.item.session_id).collect::<Vec<_>>();
+        let iso = |min: i64| chrono::DateTime::from_timestamp_millis(at(min)).unwrap().to_rfc3339();
+        let task = || facts(item("task", T0), None);
+
+        let mut tester = child("tester", "task", T0);
+        tester.busy = true;
+        assert!(judge(&[task(), tester.clone()], &mut HashMap::new(), at(30)).is_empty());
+        tester.busy = false;
+        tester.background = true;
+        assert!(judge(&[task(), tester], &mut HashMap::new(), at(30)).is_empty());
+
+        // Two levels down: the task waits on its child's child.
+        let mut deep = child("tester", "sub", T0);
+        deep.busy = true;
+        assert!(judge(&[task(), child("sub", "task", T0), deep], &mut HashMap::new(), at(30)).is_empty());
+
+        // Finished after the task last moved: its report is on its way up.
+        let done = child("tester", "task", &iso(20));
+        assert!(judge(&[task(), done.clone()], &mut HashMap::new(), at(21)).is_empty());
+        // One that never lands holds the task one stall wait at most.
+        assert_eq!(ids(judge(&[task(), done.clone()], &mut HashMap::new(), at(22))), ["task", "tester"]);
+        // Landed: the task moved since and is judged as any idle task.
+        let moved = facts(item("task", &iso(21)), None);
+        assert_eq!(ids(judge(&[moved, done], &mut HashMap::new(), at(23))), ["tester", "task"]);
+    }
+
+    #[test]
+    fn a_waiting_row_reaches_the_card_only_with_a_line() {
+        let mut asked = item("a", T0);
+        asked.need = Some(store::TaskNeed { text: "Pick one".into(), at: "2026-01-01T00:01:00Z".into() });
+        let ready = mark(7, "MERGEABLE", "CLEAN", PrChecksState::Clear);
+        let t = [
+            facts(asked, None),
+            facts(item("b", T0), None),
+            facts(item("r", T0), Some(ready)),
+            facts(item("c", T0), Some(mark(8, "CONFLICTING", "DIRTY", PrChecksState::Clear))),
+        ];
+        let stalls = judge(&t, &mut HashMap::new(), at(10));
+        assert_eq!(stalls.len(), 4);
+        let shown: Vec<&str> = stalls.iter().filter(|s| on_card(s)).map(|s| s.row.item.session_id.as_str()).collect();
+        assert_eq!(shown.len(), 2);
+        assert!(shown.contains(&"a") && shown.contains(&"r"));
     }
 
     #[test]
