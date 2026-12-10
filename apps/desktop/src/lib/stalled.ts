@@ -74,6 +74,31 @@ function stallStatus(pr: PrMark): PrStatusKey {
   return pr.isDraft && key === "checksFailing" ? "draft" : key;
 }
 
+/// Whether a row still has work of its own going: a turn, a background job,
+/// a card, or a usage-limit `continue` due.
+const working = (row: CrewRow): boolean => row.busy || row.background || row.asking || !!row.item.continueAt;
+
+/// The tasks among `rows` waiting on a child they started rather than on
+/// anyone: one under a child still working, or one that finished after its
+/// parent last moved and whose report is on its way up, which lands as the
+/// parent's next turn. A report that never lands holds its parent for one
+/// [STALL_MS] at most. Ancestors are held too. `stalls.rs`'s
+/// `waiting_on_children`.
+export function waitingOnChildren(rows: readonly CrewRow[], now: number): Set<string> {
+  const byId = new Map(rows.map((r) => [r.item.sessionId, r.item]));
+  const held = new Set<string>();
+  for (const row of rows) {
+    const parent = row.item.parentSessionId ? byId.get(row.item.parentSessionId) : undefined;
+    if (!parent) continue;
+    const child = Date.parse(row.item.modified);
+    const reporting = child > Date.parse(parent.modified) && now - child < STALL_MS;
+    if (!working(row) && !reporting) continue;
+    for (let up: SessionIndexItem | undefined = parent; up && !held.has(up.sessionId); up = byId.get(up.parentSessionId ?? ""))
+      held.add(up.sessionId);
+  }
+  return held;
+}
+
 /// The bot's tasks that have stalled, oldest stall first.
 ///
 /// `readySince` is kept by the caller across calls and updated here: when each
@@ -90,7 +115,8 @@ function stallStatus(pr: PrMark): PrStatusKey {
 ///
 /// Left out: a task mid-turn or with a background shell or subagent still
 /// running — bar one left only serving, which waits on the reader like any
-/// idle task (`CrewRow.serving`) — one behind a card (the card is in the chat already), one set aside
+/// idle task (`CrewRow.serving`) — one waiting on a child of its own
+/// ([waitingOnChildren]), one behind a card (the card is in the chat already), one set aside
 /// or waiting on its usage limit, one whose PR is running checks or still being
 /// worked out by GitHub — those wait on CI, not on anyone — and one whose PR
 /// has merged, which is done. A PR last seen ready stays a `ready` stall while
@@ -103,6 +129,11 @@ export function stalledTasks(
   markFresh: (row: CrewRow) => boolean,
 ): Stall[] {
   const stalls: Stall[] = [];
+  const onChild = waitingOnChildren(rows, now);
+  // A task's sub-task idle with no PR to mend or merge waits on that task,
+  // which holds its report: never on the reader. `stalls.rs`'s `sub_tasks`.
+  const ids = new Set(rows.map((r) => r.item.sessionId));
+  const subTask = (row: CrewRow) => !!row.item.parentSessionId && ids.has(row.item.parentSessionId);
   for (const row of rows) {
     const { item } = row;
     const id = item.sessionId;
@@ -118,7 +149,7 @@ export function stalledTasks(
       if (was === undefined) readySince.set(prKey, 0);
       else if (was === -1) readySince.set(prKey, now);
     }
-    if (row.busy || row.background || row.asking || item.aside || item.continueAt) continue;
+    if (working(row) || item.aside || onChild.has(id)) continue;
     // A merge elsewhere drops every open PR there to unknown for a poll. One
     // last seen ready keeps its row, under the same key, so the card neither
     // empties nor raises a notice again; anything else waits it out, since a
@@ -147,14 +178,17 @@ export function stalledTasks(
           since: touched,
           key: `${id}:${status}:${item.modified}`,
         });
-    } else if (idle) stalls.push({ row, pr, kind: "waiting", since: touched, key: `${id}:waiting:${item.modified}` });
+    } else if (idle && !subTask(row)) stalls.push({ row, pr, kind: "waiting", since: touched, key: `${id}:waiting:${item.modified}` });
   }
   return stalls.sort((a, b) => a.since - b.since);
 }
 
 /// Whether a stall belongs in the bot's card: a PR ready to merge, or a task
-/// idle on the reader. The rest are the bot's alone.
-export const onCard = (stall: Stall): boolean => stall.kind !== "fix";
+/// idle on the reader once its line says what for. A waiting row with no line
+/// was one nobody could act on, and often no wait on the reader at all; until
+/// the triage or the bot writes one, it is the bot's alone, as a fix is.
+export const onCard = (stall: Stall): boolean =>
+  stall.kind === "ready" || (stall.kind === "waiting" && !!writtenNeed(stall));
 
 /// Dismissed stalls, by key. A key names one stall, so the list only grows by
 /// what the reader dismisses.
@@ -169,10 +203,14 @@ export const cardRows = (stalls: readonly Stall[], dismissed: readonly string[])
 /// last moved: an answer for a waiting task, something to try before a ready
 /// PR is merged. Nothing while the bot is still on it, and for most ready PRs
 /// nothing at all.
-export function needLine(stall: Stall): string | undefined {
-  if (stall.judged) return (onCard(stall) && stall.judged.need) || undefined;
+export const needLine = (stall: Stall): string | undefined => (stall.kind === "fix" ? undefined : writtenNeed(stall));
+
+/// The need written for a stall's task since it last moved, as its server said
+/// or off its own row.
+function writtenNeed(stall: Stall): string | undefined {
+  if (stall.judged) return stall.judged.need || undefined;
   const { need, modified } = stall.row.item;
-  return onCard(stall) && need && Date.parse(need.at) >= Date.parse(modified) ? need.text : undefined;
+  return need && Date.parse(need.at) >= Date.parse(modified) ? need.text : undefined;
 }
 
 /// Each bot that has a chat: the chat's session id and the bot's tasks.

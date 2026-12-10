@@ -184,8 +184,17 @@ pub fn forget_gh() {
 /// The absolute path to `boat`, or `None` where it isn't here. Asked again each
 /// time rather than cached, and with no login shell: only a boat machine asks,
 /// and a reader installing it mid-session should not need a restart.
+///
+/// A dev build takes `<home>/seed/bin/boat` first where `scripts/seed.mjs` put
+/// one, so a seeded Boat row can be stopped with no real sandbox behind it.
 #[cfg(feature = "desktop")]
 pub fn boat() -> Option<PathBuf> {
+    if let Some(seeded) = crate::is_dev().then(crate::store::home_override).flatten() {
+        let seeded = seeded.join("seed/bin/boat");
+        if is_executable(&seeded) {
+            return Some(seeded);
+        }
+    }
     let installed = std::env::home_dir()?.join(".ascii/bin/boat");
     if is_executable(&installed) {
         return Some(installed);

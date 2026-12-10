@@ -13,7 +13,8 @@
     "tauri": "node scripts/tauri.mjs",
     "app": "node scripts/tauri.mjs dev",
     "install:app": "./scripts/install.sh",
-    "icons": "./scripts/icons.sh"
+    "icons": "./scripts/icons.sh",
+    "seed": "node scripts/seed.mjs"
   },
   "dependencies": {
     "@blobatar/react": "^2.7.0",
