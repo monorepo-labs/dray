@@ -744,7 +744,7 @@ describe("cliFixCommand", () => {
     expect(cliFixCommand("no_cli", false)).toBe("dray setup");
     expect(cliFixCommand("not_authenticated", true)).toBe("gh auth login");
     expect(cliFixCommand("no_glab", false)).toBe("brew install glab");
-    expect(cliFixCommand("glab_not_authenticated", true, "gitlab.example.com")).toBe("glab auth login --hostname gitlab.example.com");
+    expect(cliFixCommand("glab_not_authenticated", true, "gitlab.example.com")).toBe("glab auth login -h gitlab.example.com");
     expect(cliFixCommand("glab_not_authenticated", true)).toBe("glab auth login");
   });
 });

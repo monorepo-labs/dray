@@ -224,7 +224,7 @@ export function cliMissing(error: PrUnavailable | null | undefined): CliMissing 
 export function cliFixCommand(kind: CliMissing["kind"], local: boolean, host?: string): string {
   switch (kind) {
     case "glab_not_authenticated":
-      return `glab auth login${host ? ` --hostname ${host}` : ""}`;
+      return `glab auth login${host ? ` -h ${host}` : ""}`;
     case "no_glab":
       return "brew install glab";
     case "not_authenticated":

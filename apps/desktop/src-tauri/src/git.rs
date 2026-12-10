@@ -123,6 +123,7 @@ fn fetch_urls(listed: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+/// Whether a [`repo_key`] is on github.com, which settles a checkout's forge.
 pub(crate) fn on_github(key: &str) -> bool {
     key.starts_with("github.com/")
 }
