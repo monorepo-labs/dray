@@ -275,6 +275,7 @@ fn quiet(command: &mut Command) {
 pub fn forget() {
     *HOSTS.lock().unwrap() = None;
     FORGES.lock().unwrap().clear();
+    NO_MERGE_CHECKS.lock().unwrap().clear();
     binpath::forget_glab();
 }
 
@@ -472,7 +473,7 @@ query($path:ID!,$branch:String!){
  }}
 fragment mr on MergeRequest{
  iid title webUrl state draft targetBranch sourceBranch sourceBranchExists projectId sourceProjectId
- conflicts detailedMergeStatus mergeabilityChecks{identifier status} approved updatedAt
+ conflicts detailedMergeStatus $CHECKS approved updatedAt
  diffStatsSummary{additions deletions fileCount}
  author{username avatarUrl}
  reviewers{nodes{mergeRequestInteraction{reviewState}}}
@@ -488,7 +489,7 @@ query($path:ID!){
  currentUser{username}
  project(fullPath:$path){
   open: mergeRequests(state:opened,first:100,sort:UPDATED_DESC){nodes{
-   iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus mergeabilityChecks{identifier status} conflicts approved author{username}
+   iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus $CHECKS conflicts approved author{username}
    reviewers{nodes{username mergeRequestInteraction{reviewState}}} headPipeline{status jobs(retried:false){count}} $LISTING
   }}
   merged: mergeRequests(state:merged,first:100,sort:UPDATED_DESC){nodes{iid webUrl sourceBranch draft}}
@@ -1008,15 +1009,56 @@ fn recheck_unchecked<'a>(project: &Project, open: impl Iterator<Item = &'a RawMr
 
 /// `github::prs_for_branch` for a GitLab project.
 pub(crate) async fn prs_for_branch(project: &Project, branch: &str) -> Result<Vec<PullRequest>, String> {
-    let out = api(&project.host, &["graphql", "-f", &format!("query={QUERY}"), "-f", &format!("path={}", project.path), "-f", &format!("branch={branch}")]).await?;
+    let vars = [("path", project.path.as_str()), ("branch", branch)];
+    let out = with_checks(&project.host, QUERY, |query| graphql_out(&project.host, query, &vars)).await?;
     read_prs(project, &out)
 }
 
 /// `github::pr_marks` for a GitLab project.
 pub(crate) async fn marks(project: &Project, listing: bool) -> Result<Vec<PrMark>, String> {
     let query = QUERY_MARKS.replace("$LISTING", if listing { LISTING } else { "" });
-    let out = api(&project.host, &["graphql", "-f", &format!("query={query}"), "-f", &format!("path={}", project.path)]).await?;
+    let vars = [("path", project.path.as_str())];
+    let out = with_checks(&project.host, &query, |query| graphql_out(&project.host, query, &vars)).await?;
     read_marks(project, &out)
+}
+
+/// What `$CHECKS` asks for in a query: every merge check, which
+/// `detailedMergeStatus` names only the top failing one of.
+const MERGE_CHECKS: &str = "mergeabilityChecks{identifier status}";
+
+/// Hosts whose GitLab has no `mergeabilityChecks`, older than 16.5, so their
+/// queries leave it out from the first try rather than failing each poll.
+static NO_MERGE_CHECKS: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
+
+/// Runs `query` with the merge checks spliced in, and once more without them
+/// where the host's GitLab does not know the field: an older self-hosted one
+/// refuses the whole query over it, and the merge status alone then stands.
+async fn with_checks<F, Fut>(host: &str, query: &str, run: F) -> Result<String, String>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    if !NO_MERGE_CHECKS.lock().unwrap().contains(host) {
+        match run(query.replace("$CHECKS", MERGE_CHECKS)).await {
+            Err(said) if lacks_merge_checks(&said) => {
+                NO_MERGE_CHECKS.lock().unwrap().insert(host.to_string());
+            }
+            answer => return answer,
+        }
+    }
+    run(query.replace("$CHECKS", "")).await
+}
+
+/// GitLab's refusal of a field it does not have, as glab passes it on:
+/// "Field 'mergeabilityChecks' doesn't exist on type 'MergeRequest'".
+fn lacks_merge_checks(said: &str) -> bool {
+    said.contains("'mergeabilityChecks'") && said.contains("doesn't exist")
+}
+
+async fn graphql_out(host: &str, query: String, vars: &[(&str, &str)]) -> Result<String, String> {
+    let args = graphql_args(&query, vars);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    api(host, &args).await
 }
 
 #[derive(Deserialize)]
@@ -1379,6 +1421,46 @@ mod tests {
         assert!(cleared.iter().any(|k| k == "GITLAB_HOST"), "an inherited GITLAB_HOST narrows it to one host");
         assert!(std.get_current_dir().is_some(), "a cwd in a repo narrows it to that remote's host");
         assert!(!auth_status(std::path::Path::new("glab"), false).as_std().get_args().any(|a| a == "--all"));
+    }
+
+    #[tokio::test]
+    async fn an_older_gitlab_is_asked_again_without_merge_checks() {
+        use std::sync::Mutex as StdMutex;
+        // What GitLab before 16.5 answers, through glab's stderr line.
+        let refusal = "Field 'mergeabilityChecks' doesn't exist on type 'MergeRequest'";
+        let asked = StdMutex::new(Vec::<String>::new());
+        let old = |query: String| {
+            let knows = !query.contains("mergeabilityChecks");
+            asked.lock().unwrap().push(query);
+            async move { if knows { Ok("answer".to_string()) } else { Err(refusal.to_string()) } }
+        };
+        assert_eq!(with_checks("old.gitlab.test", QUERY, &old).await.as_deref(), Ok("answer"));
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.len(), 2);
+            assert!(asked[0].contains(MERGE_CHECKS) && !asked[1].contains("mergeabilityChecks"));
+            assert!(asked[1].contains("detailedMergeStatus") && !asked[1].contains("$CHECKS"));
+        }
+        // The host is remembered: the next poll asks once, without them.
+        asked.lock().unwrap().clear();
+        assert_eq!(with_checks("old.gitlab.test", QUERY_MARKS, &old).await.as_deref(), Ok("answer"));
+        assert_eq!(asked.lock().unwrap().len(), 1);
+
+        // A current GitLab is asked once, with them; any other error stands.
+        let current = |query: String| async move { Ok::<_, String>(query) };
+        let out = with_checks("new.gitlab.test", QUERY, current).await.unwrap();
+        assert!(out.contains(MERGE_CHECKS));
+        let down = |_: String| async { Err::<String, _>("502 Bad Gateway".to_string()) };
+        assert_eq!(with_checks("down.gitlab.test", QUERY, down).await, Err("502 Bad Gateway".to_string()));
+        assert!(!NO_MERGE_CHECKS.lock().unwrap().contains("down.gitlab.test"));
+    }
+
+    #[test]
+    fn without_merge_checks_the_merge_status_still_owes_approvals() {
+        let mr: RawMr = serde_json::from_str(r#"{"iid":"1","detailedMergeStatus":"NOT_APPROVED"}"#).unwrap();
+        assert_eq!(mr.review_decision().as_deref(), Some("REVIEW_REQUIRED"));
+        assert!(lacks_merge_checks("Field 'mergeabilityChecks' doesn't exist on type 'MergeRequest'"));
+        assert!(!lacks_merge_checks("Field 'approvalsLeft' doesn't exist on type 'MergeRequest'"));
     }
 
     #[test]
