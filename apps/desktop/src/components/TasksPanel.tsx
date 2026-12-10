@@ -3,6 +3,7 @@ import { Check, ChevronDown, Ellipsis } from "lucide-react";
 import { useId, useState, useSyncExternalStore } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
+import { ChildBadge, ParentTaskIcon } from "@/components/LineageIcons";
 import MachineMark from "@/components/MachineMark";
 import Orb from "@/components/Orb";
 import { MERGE_FILL, METHOD_DETAIL, METHOD_LABEL, TONE_TEXT } from "@/components/PrPanel";
@@ -169,6 +170,7 @@ export default function TasksPanel({
   }
 
   const { pinned, groups } = taskRuns(rows, prOf);
+  const titles = new Map(rows.map((r) => [r.item.sessionId, r.item.title]));
   const labelled = [
     ...(pinned.length ? [{ key: "pinned", label: "Pinned", rows: pinned }] : []),
     ...groups.map((g) => ({ key: g.state, label: GROUP_LABEL[g.state], rows: g.rows })),
@@ -187,6 +189,7 @@ export default function TasksPanel({
       mergeBlock={mergeBlock}
       onFixConflicts={onFixConflicts}
       fixAsk={fixAsks[row.item.sessionId]}
+      parentTitle={row.parent ? titles.get(row.parent) : undefined}
       now={now}
     />
   );
@@ -234,6 +237,7 @@ function TaskRow({
   onMerge,
   mergeBlock,
   fixAsk,
+  parentTitle,
   now,
 }: {
   row: CrewRow;
@@ -247,6 +251,8 @@ function TaskRow({
   mergeBlock: (row: CrewRow, pr: PrMark) => string | null;
   onFixConflicts: (row: CrewRow, pr: PrMark) => Promise<void>;
   fixAsk: FixAsk | undefined;
+  /// The listed task that started this one, which its parent mark opens.
+  parentTitle: string | undefined;
   now: number;
 }) {
   const [hovered, setHovered] = useState(false);
@@ -358,6 +364,24 @@ function TaskRow({
             )}
           </span>
         </span>
+
+        {/* Children stay rows of their own, flat; the mark is the way up. */}
+        {row.parent && parentTitle !== undefined && (
+          <button
+            type="button"
+            aria-label={`Open ${parentTitle}`}
+            title={parentTitle}
+            className="flex shrink-0 cursor-pointer items-center rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpen(row.parent!, isModClick(e));
+            }}
+          >
+            <ParentTaskIcon />
+          </button>
+        )}
+
+        {row.kids && <ChildBadge count={row.kids.count} working={row.kids.working} />}
 
         <MachineMark machine={machine} />
 

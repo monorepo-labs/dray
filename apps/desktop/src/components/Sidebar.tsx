@@ -17,6 +17,8 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
+import { ChildBadge } from "@/components/LineageIcons";
+import type { Kids } from "@/lib/crew";
 import Orb from "@/components/Orb";
 import BotAvatar from "@/components/BotAvatar";
 import { TypingDots } from "@/components/chat/BotTranscript";
@@ -121,6 +123,9 @@ type SidebarProps = {
   // status machine still reads these as `in_progress`, and it is right to —
   // the turn is open, it is only the agent that has stopped.
   askingSessions: Set<string>;
+  /// Each session's hidden children, which have no row here, for the badge
+  /// that says the session is waiting on one.
+  childTasks?: ReadonlyMap<string, Kids>;
   /// The pull request this session's branch is marked with — open, draft or
   /// merged — or nothing. A lookup rather than a field on the item, because
   /// pull requests are read per repo and the index knows nothing about them.
@@ -1114,6 +1119,7 @@ export default function Sidebar({
   statusBySession,
   unreadWorking,
   askingSessions,
+  childTasks,
   prFor,
   selectedSessionId,
   collapsed,
@@ -1794,6 +1800,7 @@ export default function Sidebar({
                     opens={opens}
                     status={statusBySession[item.sessionId] ?? item.status}
                     asking={askingSessions.has(item.sessionId)}
+                    kids={archivedShown ? undefined : childTasks?.get(item.sessionId)}
                     pr={prFor(item.projectPath, sessionBranch(item))}
                     active={item.sessionId === selectedSessionId}
                     // The settled list is a history, and the question asked of it is
@@ -3254,6 +3261,7 @@ function SessionRow({
   opens,
   status,
   asking,
+  kids,
   pr,
   active,
   faded = false,
@@ -3280,6 +3288,8 @@ function SessionRow({
   opens: boolean;
   status: SessionStatus;
   asking: boolean;
+  /// Its hidden children, drawn as the child badge ahead of the title.
+  kids?: Kids;
   /// The pull request this row is marked with, already narrowed to one where
   /// the branch carries several. Undefined covers both "no PR" and "we couldn't
   /// ask" — the mark is decoration, so the two read the same.
@@ -3540,6 +3550,10 @@ function SessionRow({
             <PrStateIcon pr={pr} strokeWidth={1.5} />
           </span>
         )}
+
+        {/* The hidden children's mark, beside the PR's for the same reason:
+            a standing fact about the row, taking no room where there is none. */}
+        {kids && <ChildBadge count={kids.count} working={kids.working} className="mr-1" />}
 
         {/* The hover buttons float over this title's tail, and a mask fades
             the text out under them. A mask rather than a filled backdrop: the

@@ -1132,6 +1132,9 @@
   --animate-shimmer: shimmer 2s linear infinite;
   /* A recording light: fades out and back rather than pinging outwards. */
   --animate-rec-blink: rec-blink 1.2s ease-in-out infinite alternate;
+  /* Work handed down: a spark runs a lineage mark's rail from parent to
+     child. Transform and opacity alone, so it stays off the main thread. */
+  --animate-lineage-spark: lineage-spark 1.6s ease-in-out infinite;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -1189,6 +1192,27 @@
     30% {
       opacity: 1;
       transform: translateY(-2px);
+    }
+  }
+
+  @keyframes lineage-spark {
+    0% {
+      opacity: 0;
+      transform: translate(0, 0);
+    }
+    15% {
+      opacity: 1;
+    }
+    50% {
+      transform: translate(0, 5px);
+    }
+    80% {
+      opacity: 1;
+      transform: translate(4px, 5px);
+    }
+    100% {
+      opacity: 0;
+      transform: translate(4px, 5px);
     }
   }
 
