@@ -244,7 +244,6 @@ function StalledRow({
   const id = item.sessionId;
   const status = pr && prStatus(pr);
   const need = needLine(stall);
-  const waiting = stall.kind === "waiting" && !need;
   const offline = stall.offline ?? offlineLine(serverOfPath(item.cwd));
   // A plain click opens the bot's reply, so only ⌘ held says the task is next.
   const prefetch = useHoverPrefetch(offline ? null : id, true);
@@ -353,11 +352,7 @@ function StalledRow({
               </span>
             )}
           </span>
-          {need ? (
-            <span className="min-w-0 truncate text-ui text-foreground/70">{need}</span>
-          ) : expanded || !waiting ? null : (
-            <span className="min-w-0 truncate text-ui text-muted-foreground">Waiting for your reply</span>
-          )}
+          {need && <span className="min-w-0 truncate text-ui text-foreground/70">{need}</span>}
         </span>
       </div>
       {expanded && (
