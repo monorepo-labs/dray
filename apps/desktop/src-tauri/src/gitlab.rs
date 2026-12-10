@@ -283,9 +283,7 @@ fn pick_project(keys: &[String], known: Option<&[String]>) -> Option<Project> {
 /// see [`trusted`].
 pub(crate) async fn api(host: &str, args: &[&str]) -> Result<String, String> {
     let bin = binpath::glab().await.ok_or(NO_CLI)?;
-    if !trusted(host, &hosts().await.signed_in) {
-        return Err(format!("{LOGGED_OUT}{host}"));
-    }
+    gate(host).await?;
     let home = std::env::home_dir().ok_or("no home directory")?;
     let mut command = Command::new(bin);
     command.args(["api", "--hostname", host]).args(args).current_dir(home).stdin(Stdio::null()).kill_on_drop(true);
@@ -309,7 +307,19 @@ fn classify(host: &str, said: String) -> String {
         format!("{LOGGED_OUT}{host}")
     } else {
         // glab writes "glab: " ahead of the API's own words.
-        said.lines().map(str::trim).filter(|l| !l.is_empty() && *l != "ERROR").next_back().unwrap_or("glab exited with an error").trim_start_matches("glab: ").to_string()
+        said.lines().map(str::trim).rfind(|l| !l.is_empty() && *l != "ERROR").unwrap_or("glab exited with an error").trim_start_matches("glab: ").to_string()
+    }
+}
+
+/// Refuses a host glab is not signed in to (see [`trusted`]) as logged out,
+/// and says so plainly where glab's sign-ins could not be read at all, rather
+/// than telling a reader who is offline to log in.
+async fn gate(host: &str) -> Result<(), String> {
+    let hosts = hosts().await;
+    match () {
+        _ if trusted(host, &hosts.signed_in) => Ok(()),
+        _ if !hosts.read => Err("Could not reach GitLab: `glab auth status` did not answer.".into()),
+        _ => Err(format!("{LOGGED_OUT}{host}")),
     }
 }
 
@@ -317,13 +327,22 @@ fn classify(host: &str, said: String) -> String {
 /// login; refused for a host glab is not signed in to, as [`api`] refuses.
 pub(crate) async fn clone_command(project: &Project, dir: &std::path::Path) -> Result<Command, String> {
     let bin = binpath::glab().await.ok_or(NO_CLI)?;
-    if !trusted(&project.host, &hosts().await.signed_in) {
-        return Err(format!("{LOGGED_OUT}{}", project.host));
-    }
+    gate(&project.host).await?;
     let mut command = Command::new(bin);
-    command.args(["repo", "clone", &format!("https://{}/{}", project.host, project.path)]).arg(dir).args(["--", "--progress"]);
+    command.args(clone_args(project, dir)).env("GITLAB_HOST", &project.host);
     quiet(&mut command);
     Ok(command)
+}
+
+/// The project by its path, the host riding `GITLAB_HOST`: given a URL, glab
+/// 1.116 still asks its default host who the reader is first, a 401 for a
+/// reader signed in only to a self-hosted one, then has git clone the https
+/// URL whatever protocol glab is set to, which an SSH-only private repo refuses.
+fn clone_args(project: &Project, dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = ["repo", "clone", &project.path].iter().map(Into::into).collect();
+    args.push(dir.into());
+    args.extend(["--", "--progress"].map(Into::into));
+    args
 }
 
 /// GraphQL against `host`, with `vars` as `-f name=value` pairs. GitLab answers
@@ -979,6 +998,11 @@ struct RestMr {
     sha: Option<String>,
     project_id: Option<u64>,
     source_project_id: Option<u64>,
+    /// Whether the MR is set to squash, the reader's tick or the project's
+    /// default; GitLab answers `squash_on_merge` from 16.x, `squash` before.
+    squash_on_merge: Option<bool>,
+    #[serde(default)]
+    squash: bool,
 }
 
 async fn rest_mr(project: &Project, number: u64) -> Result<RestMr, String> {
@@ -1019,9 +1043,16 @@ pub(crate) async fn created_head(cwd: &str, url: &str) -> Option<String> {
 /// before reporting it, as `github::merge_pr` does.
 pub(crate) async fn merge(project: &Project, number: u64, method: MergeMethod) -> Result<(), String> {
     let settings = api(&project.host, &[&format!("projects/{}", project.id())]).await?;
-    let args = merge_args(project, number, method, &settings)?;
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    if let Err(e) = api(&project.host, &args).await {
+    let mr = rest_mr(project, number).await?;
+    let squashes = mr.squash_on_merge.unwrap_or(mr.squash);
+    let calls = merge_calls(project, number, method, &settings, squashes)?;
+    let (last, first) = calls.split_last().ok_or("nothing to call")?;
+    for call in first {
+        let call: Vec<&str> = call.iter().map(String::as_str).collect();
+        api(&project.host, &call).await?;
+    }
+    let last: Vec<&str> = last.iter().map(String::as_str).collect();
+    if let Err(e) = api(&project.host, &last).await {
         if rest_mr(project, number).await.map(|mr| mr.state == "merged").unwrap_or(false) {
             return Ok(());
         }
@@ -1030,15 +1061,18 @@ pub(crate) async fn merge(project: &Project, number: u64, method: MergeMethod) -
     Ok(())
 }
 
-/// The merge call for `method`, against the project's own settings
-/// (`projects/:id`'s answer), or the sentence saying why it cannot be done.
+/// The calls a merge by `method` makes, in order, against the project's own
+/// settings (`projects/:id`'s answer) and whether the MR is set to squash, or
+/// the sentence saying why it cannot be done.
 ///
 /// GitLab merges by the project's method — merge commit, semi-linear or
 /// fast-forward — and a merge asks only whether to squash. So Rebase is a
 /// plain merge on a project whose history is already linear and refused on a
-/// merge-commit one, rather than quietly landing a merge commit; Squash is
-/// refused where the project never squashes.
-fn merge_args(project: &Project, number: u64, method: MergeMethod, settings: &str) -> Result<Vec<String>, String> {
+/// merge-commit one, rather than quietly landing a merge commit. And the merge
+/// API only ever turns squash *on*: an MR set to squash squashes whatever the
+/// call says. So Merge on one turns its squash off first, and is refused where
+/// the project always squashes, as Squash is where it never does.
+fn merge_calls(project: &Project, number: u64, method: MergeMethod, settings: &str, mr_squashes: bool) -> Result<Vec<Vec<String>>, String> {
     let settings: serde_json::Value = serde_json::from_str(settings).map_err(|e| format!("could not read GitLab's answer: {e}"))?;
     let merge_method = settings["merge_method"].as_str().unwrap_or("merge");
     let squash_option = settings["squash_option"].as_str().unwrap_or("default_off");
@@ -1048,13 +1082,21 @@ fn merge_args(project: &Project, number: u64, method: MergeMethod, settings: &st
         }
         MergeMethod::Squash if squash_option == "never" => return Err("This GitLab project does not allow squashing. Pick Merge.".into()),
         MergeMethod::Squash => true,
+        _ if squash_option == "always" => return Err("This GitLab project always squashes. Pick Squash and merge.".into()),
         _ => false,
     };
-    let mut args = vec!["-X".to_string(), "PUT".to_string(), format!("projects/{}/merge_requests/{number}/merge", project.id())];
-    if squash {
-        args.extend(["-F".to_string(), "squash=true".to_string()]);
+    let route = format!("projects/{}/merge_requests/{number}", project.id());
+    let strings = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    let mut calls = Vec::new();
+    if !squash && mr_squashes {
+        calls.push(strings(&["-X", "PUT", &route, "-F", "squash=false"]));
     }
-    Ok(args)
+    let mut merge = strings(&["-X", "PUT", &format!("{route}/merge")]);
+    if squash {
+        merge.extend(strings(&["-F", "squash=true"]));
+    }
+    calls.push(merge);
+    Ok(calls)
 }
 
 /// Deletes a merged or closed MR's source branch from the project, read back
@@ -1290,7 +1332,15 @@ mod tests {
 
     #[test]
     fn only_a_projects_own_branch_is_its_head() {
-        let mr = |a, b| RestMr { state: "opened".into(), source_branch: "fix".into(), sha: None, project_id: a, source_project_id: b };
+        let mr = |a, b| RestMr {
+            state: "opened".into(),
+            source_branch: "fix".into(),
+            sha: None,
+            project_id: a,
+            source_project_id: b,
+            squash_on_merge: None,
+            squash: false,
+        };
         assert_eq!(own_head(&mr(Some(1), Some(1))), Some("fix"));
         assert_eq!(own_head(&mr(Some(1), Some(2))), None);
         assert_eq!(own_head(&mr(Some(1), None)), None);
@@ -1344,14 +1394,26 @@ mod tests {
         let strs = |v: Vec<String>| v.join(" ");
         let merge_commit = r#"{"merge_method":"merge","squash_option":"default_off"}"#;
         let linear = r#"{"merge_method":"ff","squash_option":"never"}"#;
+        let always = r#"{"merge_method":"merge","squash_option":"always"}"#;
+        let calls = |method, settings, ticked| merge_calls(&p, 7, method, settings, ticked).map(|c| c.into_iter().map(strs).collect::<Vec<_>>());
+        let merge = "-X PUT projects/acme%2Fplatform%2Fapp/merge_requests/7/merge";
+        assert_eq!(calls(MergeMethod::Squash, merge_commit, false).unwrap(), [format!("{merge} -F squash=true")]);
+        assert_eq!(calls(MergeMethod::Merge, merge_commit, false).unwrap(), [merge]);
+        // A ticked squash wins over a merge that leaves it out, so it is
+        // turned off on the MR first.
         assert_eq!(
-            strs(merge_args(&p, 7, MergeMethod::Squash, merge_commit).unwrap()),
-            "-X PUT projects/acme%2Fplatform%2Fapp/merge_requests/7/merge -F squash=true"
+            calls(MergeMethod::Merge, merge_commit, true).unwrap(),
+            ["-X PUT projects/acme%2Fplatform%2Fapp/merge_requests/7 -F squash=false", merge]
         );
-        assert_eq!(strs(merge_args(&p, 7, MergeMethod::Merge, merge_commit).unwrap()), "-X PUT projects/acme%2Fplatform%2Fapp/merge_requests/7/merge");
-        assert!(merge_args(&p, 7, MergeMethod::Rebase, merge_commit).unwrap_err().contains("cannot rebase"));
-        assert_eq!(strs(merge_args(&p, 7, MergeMethod::Rebase, linear).unwrap()), "-X PUT projects/acme%2Fplatform%2Fapp/merge_requests/7/merge");
-        assert!(merge_args(&p, 7, MergeMethod::Squash, linear).unwrap_err().contains("does not allow squashing"));
+        assert!(calls(MergeMethod::Merge, always, true).unwrap_err().contains("always squashes"));
+        assert!(calls(MergeMethod::Rebase, merge_commit, false).unwrap_err().contains("cannot rebase"));
+        assert_eq!(calls(MergeMethod::Rebase, linear, false).unwrap(), [merge]);
+        assert!(calls(MergeMethod::Squash, linear, false).unwrap_err().contains("does not allow squashing"));
+        let dir = std::path::Path::new("/tmp/x");
+        assert_eq!(
+            clone_args(&p, dir),
+            ["repo", "clone", "acme/platform/app", "/tmp/x", "--", "--progress"].map(std::ffi::OsString::from)
+        );
         assert_eq!(branch_route(&p, "feat/a b"), "projects/acme%2Fplatform%2Fapp/repository/branches/feat%2Fa%20b");
         assert_eq!(strs(reopen_args(&p, 7)), "-X PUT projects/acme%2Fplatform%2Fapp/merge_requests/7 -f state_event=reopen");
         assert_eq!(
