@@ -1578,6 +1578,7 @@ export default function Sidebar({
                           attachBots={onAttach && attachTargets(bots, item)}
                           onAttach={onAttach}
                           onMarkUnread={onMarkUnread}
+                          rail
                         >
                           {trigger}
                         </SessionMenu>
@@ -2148,7 +2149,9 @@ function BotRow({
           style={transform ? { transform } : undefined}
           aria-label={iconOnly ? bot.name : undefined}
           className={cn(
-            "group relative flex w-full cursor-pointer touch-none items-center gap-2 rounded-md text-left",
+            // The drag hook holds back a left press's selection, not a right
+            // press's, which WebKit takes as "select this word".
+            "group relative flex w-full cursor-pointer touch-none items-center gap-2 rounded-md text-left select-none",
             // One height both ways, so a snap never moves the rows under it.
             "h-11", iconOnly ? "justify-center px-1" : "pr-[5px] pl-1",
             "transition-[color,background-color] focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none",
@@ -2860,7 +2863,7 @@ export function RowMenu({
   /// row with no Completed run to rejoin, and one already unread or mid-turn
   /// has nothing to take back.
   onMarkUnread?: () => void;
-  /// Absent where the row draws Settle itself, as every sidebar row does.
+  /// Absent where the row draws Settle itself, as every full sidebar row does.
   onSettle?: () => void;
   pin?: { pinned: boolean; toggle: () => void };
   /// Whether the row reads as set aside, and so which way the item turns.
@@ -3178,6 +3181,7 @@ function SessionMenu({
   attachBots,
   onAttach,
   onMarkUnread,
+  rail = false,
   children,
 }: Pick<
   React.ComponentProps<typeof SessionRow>,
@@ -3193,7 +3197,11 @@ function SessionMenu({
   | "attachBots"
   | "onAttach"
   | "onMarkUnread"
-> & { children: React.ReactNode }) {
+> & {
+  /// The rail's dot, which has no room for the row's own Settle button.
+  rail?: boolean;
+  children: React.ReactNode;
+}) {
   return (
     <RowMenu
       onFork={(worktree) => void onFork(item.sessionId, worktree)}
@@ -3223,6 +3231,12 @@ function SessionMenu({
       onMarkUnread={
         status === "idle" && !item.archived && !item.forkFrom
           ? () => onMarkUnread(item.sessionId)
+          : undefined
+      }
+      // Never mid-turn, for the reason the row's own button is hidden then.
+      onSettle={
+        rail && !item.archived && status !== "in_progress"
+          ? () => void onSetFlags(item.sessionId, { archived: true })
           : undefined
       }
       // Absent on a row that follows a pinned ancestor: it sits in Pinned
