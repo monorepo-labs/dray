@@ -130,6 +130,10 @@ export function stalledTasks(
 ): Stall[] {
   const stalls: Stall[] = [];
   const onChild = waitingOnChildren(rows, now);
+  // A task's sub-task idle with no PR to mend or merge waits on that task,
+  // which holds its report: never on the reader. `stalls.rs`'s `sub_tasks`.
+  const ids = new Set(rows.map((r) => r.item.sessionId));
+  const subTask = (row: CrewRow) => !!row.item.parentSessionId && ids.has(row.item.parentSessionId);
   for (const row of rows) {
     const { item } = row;
     const id = item.sessionId;
@@ -174,7 +178,7 @@ export function stalledTasks(
           since: touched,
           key: `${id}:${status}:${item.modified}`,
         });
-    } else if (idle) stalls.push({ row, pr, kind: "waiting", since: touched, key: `${id}:waiting:${item.modified}` });
+    } else if (idle && !subTask(row)) stalls.push({ row, pr, kind: "waiting", since: touched, key: `${id}:waiting:${item.modified}` });
   }
   return stalls.sort((a, b) => a.since - b.since);
 }

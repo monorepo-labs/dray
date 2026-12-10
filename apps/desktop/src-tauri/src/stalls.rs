@@ -391,6 +391,16 @@ pub async fn waits_on_child(task: &SessionIndexItem) -> bool {
 fn stalled(tasks: &[Judged], ready_since: &mut HashMap<String, i64>, now: i64) -> Vec<Stall> {
     let mut stalls = Vec::new();
     let on_child = waiting_on_children(&tasks.iter().map(|j| j.facts).collect::<Vec<_>>(), now);
+    // A task's sub-task idle with no PR to mend or merge waits on that task,
+    // which holds its report (or is held by it until the report lands): never
+    // on the reader. Nudged as one, it woke its task to say nothing.
+    let ids: HashSet<&str> = tasks.iter().map(|j| j.facts.item.session_id.as_str()).collect();
+    let sub_tasks: HashSet<&str> = tasks
+        .iter()
+        .map(|j| &j.facts.item)
+        .filter(|i| i.parent_session_id.as_deref().is_some_and(|p| ids.contains(p)))
+        .map(|i| i.session_id.as_str())
+        .collect();
     for Judged { facts, machine } in tasks {
         let item = &facts.item;
         let id = &item.session_id;
@@ -454,7 +464,7 @@ fn stalled(tasks: &[Judged], ready_since: &mut HashMap<String, i64>, now: i64) -
                 let key = format!("{id}:{status}:{}", item.modified);
                 stalls.push(Stall { row: row(StallKind::Waiting, touched, key, false), fix: Some((status, problem)) });
             }
-        } else if idle {
+        } else if idle && !sub_tasks.contains(id.as_str()) {
             let key = format!("{id}:waiting:{}", item.modified);
             stalls.push(Stall { row: row(StallKind::Waiting, touched, key, false), fix: None });
         }
@@ -1457,10 +1467,32 @@ mod tests {
         let done = child("tester", "task", &iso(20));
         assert!(judge(&[task(), done.clone()], &mut HashMap::new(), at(21)).is_empty());
         // One that never lands holds the task one stall wait at most.
-        assert_eq!(ids(judge(&[task(), done.clone()], &mut HashMap::new(), at(22))), ["task", "tester"]);
-        // Landed: the task moved since and is judged as any idle task.
+        assert_eq!(ids(judge(&[task(), done.clone()], &mut HashMap::new(), at(22))), ["task"]);
+        // Landed: the task moved since and is judged as any idle task. The
+        // tester, idle past its report, waits on the task and is never stalled.
         let moved = facts(item("task", &iso(21)), None);
-        assert_eq!(ids(judge(&[moved, done], &mut HashMap::new(), at(23))), ["tester", "task"]);
+        assert_eq!(ids(judge(&[moved, done], &mut HashMap::new(), at(23))), ["task"]);
+    }
+
+    /// An idle sub-task waits on its task, so it draws no row and nudges
+    /// nobody; a PR it can mend or merge is still judged.
+    #[test]
+    fn a_sub_task_idle_past_its_report_waits_on_its_task() {
+        let sub = |id: &str, pr: Option<PrMark>| {
+            let mut i = item(id, T0);
+            i.parent_session_id = Some("task".into());
+            facts(i, pr)
+        };
+        let t = [
+            facts(item("task", "2026-01-01T00:01:00Z"), None),
+            sub("idle", None),
+            sub("conflict", Some(mark(8, "CONFLICTING", "DIRTY", PrChecksState::Clear))),
+            sub("ready", Some(mark(9, "MERGEABLE", "CLEAN", PrChecksState::Clear))),
+        ];
+        let stalls = judge(&t, &mut HashMap::new(), at(10));
+        let ids: Vec<&str> = stalls.iter().map(|s| s.row.item.session_id.as_str()).collect();
+        assert!(!ids.contains(&"idle"));
+        assert!(ids.contains(&"task") && ids.contains(&"conflict") && ids.contains(&"ready"));
     }
 
     #[test]

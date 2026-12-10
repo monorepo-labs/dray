@@ -3620,6 +3620,13 @@ pub async fn nudge_bot(
         Some(chat) if chat.session_id != task.session_id => store::live_ancestor(&task).await?.or(Some(chat.clone())),
         _ => chat,
     };
+    // A sub-task idle with nothing to mend or merge waits on the task above
+    // it, which already holds its report: an app judging stalls itself would
+    // otherwise wake that task to be told so.
+    let to_task = to.as_ref().zip(bot.as_ref()).is_some_and(|(to, (chat, _))| &to.session_id != chat);
+    if to_task && problem.is_none() && ready.is_none() {
+        return Ok(false);
+    }
     let Some(route) = nudge_route(&task, to.as_ref(), owed) else { return Ok(false) };
     // The server judges stalls itself now (#1259), and an older app still
     // nudges beside it: whichever asks second is told it went.

@@ -207,10 +207,21 @@ describe("stalledTasks", () => {
     const done = T0 + 9 * STALL_MS;
     expect(judge([row("task"), child("tester", "task", {}, done)], done + STALL_MS - 1)).toEqual([]);
     // A report that never lands holds the task one stall wait at most.
-    expect(judge([row("task"), child("tester", "task", {}, done)], done + STALL_MS)).toEqual(["task", "tester"]);
+    expect(judge([row("task"), child("tester", "task", {}, done)], done + STALL_MS)).toEqual(["task"]);
     // The report landed and the task moved since: judged as any idle task.
+    // The tester, idle past its report, waits on the task and is never stalled.
     const moved = row("task", {}, { modified: new Date(done + 1).toISOString() });
-    expect(judge([moved, child("tester", "task", {}, done)], done + 1 + STALL_MS)).toEqual(["tester", "task"]);
+    expect(judge([moved, child("tester", "task", {}, done)], done + 1 + STALL_MS)).toEqual(["task"]);
+    // A sub-task's PR to mend or merge is still judged.
+    const prs: Record<string, PrMark> = { c: pr({ mergeable: "CONFLICTING" }), r: pr({ number: 9 }) };
+    const kinds = stalledTasks(
+      [moved, child("c", "task"), child("r", "task")],
+      (r) => prs[r.item.sessionId],
+      new Map(),
+      done + 1 + STALL_MS,
+      fresh,
+    ).map((s) => `${s.row.item.sessionId}:${s.kind}`);
+    expect(kinds.sort()).toEqual(["c:fix", "r:ready", "task:waiting"]);
     expect([...waitingOnChildren([row("task"), child("tester", "task", { asking: true })], later)]).toEqual(["task"]);
   });
 
