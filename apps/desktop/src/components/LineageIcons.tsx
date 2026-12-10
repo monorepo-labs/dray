@@ -4,13 +4,15 @@ import { cn } from "@/lib/utils";
 /// at the top left down and over to a dot at the bottom right. The solid dot
 /// says which end the mark points at; the ring is the row it sits on.
 /// Drawn at 16px only: the rail sits on half pixels so it stays crisp.
-function Rail({ toChild }: { toChild: boolean }) {
+function Rail({ toChild, dim = false }: { toChild: boolean; dim?: boolean }) {
   return (
     <svg viewBox="0 0 16 16" className="absolute inset-0 size-full" fill="none" stroke="currentColor" strokeWidth="1">
       {toChild ? (
         <>
           <circle cx="4.5" cy="4.5" r="1.5" />
-          <path d="M4.5 6.5V11.5H8.5" />
+          {/* Dimmed while the spark runs it, or a bead of the line's own
+              colour on the line reads as nothing at this size. */}
+          <path d="M4.5 6.5V11.5H8.5" className={dim ? "motion-safe:opacity-35" : undefined} />
           <circle cx="11.5" cy="11.5" r="3" fill="currentColor" stroke="none" />
         </>
       ) : (
@@ -25,8 +27,9 @@ function Rail({ toChild }: { toChild: boolean }) {
 }
 
 /// On a task that has children of its own: the child end solid. `working`
-/// sends a spark down the rail while a child takes a turn, so a parent sitting
-/// idle on its child never reads as stuck.
+/// sends a spark down the rail while a child takes a turn, and the child end
+/// rings as it lands, so a parent sitting idle on its child never reads as
+/// stuck.
 export function ChildTaskIcon({ working = false, className }: { working?: boolean; className?: string }) {
   return (
     <span
@@ -39,9 +42,12 @@ export function ChildTaskIcon({ working = false, className }: { working?: boolea
         className,
       )}
     >
-      <Rail toChild />
+      <Rail toChild dim={working} />
       {working && (
-        <span className="absolute top-[5.5px] left-[3.5px] size-0.5 rounded-full bg-current opacity-0 motion-safe:animate-lineage-spark" />
+        <>
+          <span className="absolute top-[5.5px] left-[3.5px] size-0.5 rounded-full bg-current opacity-0 motion-safe:animate-lineage-spark" />
+          <span className="absolute top-[8.5px] left-[8.5px] size-1.5 rounded-full border border-current opacity-0 motion-safe:animate-lineage-ping" />
+        </>
       )}
     </span>
   );
