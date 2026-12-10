@@ -91,6 +91,29 @@ pub async fn shared_remote(cwd: &str) -> Option<String> {
     github.or(origin)
 }
 
+/// Every network remote's [`repo_key`], `origin` first, an SSH host alias
+/// taken through `ssh -G` to the host it names. What GitLab is recognised by:
+/// its hosts are the reader's own, so no fixed name can stand in for one.
+pub(crate) async fn remote_keys(cwd: &str) -> Vec<String> {
+    let Some(listed) = git(cwd, &["remote", "-v"]).await else { return Vec::new() };
+    let mut remotes: Vec<(&str, &str)> = fetch_urls(&listed).filter(|(_, url)| is_network_url(url)).collect();
+    remotes.sort_by_key(|(name, _)| *name != "origin");
+    let mut keys = Vec::with_capacity(remotes.len());
+    for (_, url) in remotes {
+        let key = repo_key(url);
+        let real = match ssh_host(url) {
+            Some(alias) => ssh_hostname(alias).await.filter(|real| !real.eq_ignore_ascii_case(alias)),
+            None => None,
+        };
+        let path = key.split_once('/').map_or("", |(_, path)| path);
+        keys.push(match real {
+            Some(real) if !path.is_empty() => format!("{}/{path}", real.to_lowercase()),
+            _ => key,
+        });
+    }
+    keys
+}
+
 /// `git remote -v`'s fetch URLs by remote name.
 fn fetch_urls(listed: &str) -> impl Iterator<Item = (&str, &str)> {
     listed.lines().filter(|line| line.ends_with("(fetch)")).filter_map(|line| {
