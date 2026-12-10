@@ -219,6 +219,31 @@ xcodebuild -exportArchive -archivePath build/Dray.xcarchive \
 `ExportOptions.plist` uploads as it exports and lets App Store Connect number
 the build, so `CURRENT_PROJECT_VERSION` never needs bumping by hand.
 
+## Testing on a simulator
+
+**Clone the base simulator rather than setting one up.** `Dray Base` is an
+iPhone with the app installed, paired with a dev server and past the
+notification prompt, saved shut down. A clone boots straight onto the list:
+
+```bash
+udid=$(apps/ios/scripts/base-sim.sh clone my-task path/to/Dray.app)   # boots, installs over the base's build
+xcrun simctl launch "$udid" com.yogesh.dray.ios
+xcodebuild test -destination "id=$udid" …                             # or a test run, which installs its own build
+apps/ios/scripts/base-sim.sh clean                                   # deletes every clone, never the base
+```
+
+**Refresh it when the app's state or Xcode's runtime moves**, or to pair a
+different server: `base-sim.sh refresh <ws://host:port> <token>` deletes the
+base, makes a new one on the newest runtime that takes an iPhone 17 Pro
+(`DEVICE`, `RUNTIME` override), and pairs it through `BaseSimTests/testPair`, a
+UI test no suite runs. A scratch `dray-serve` on a fixed port
+(`dray-serve --port 7461`, its own `DRAY_HOME`) keeps the pairing good across
+refreshes; the token is in that home's `serve-token`.
+
+The pairing is only seen by a test that leaves out `-servers ""`, which most
+`DrayUITests` pass to hide saved servers. A clone still skips the create and
+boot either way.
+
 ## Design
 
 Dark only, one palette: the desktop's dark tokens, its one yellow and its
