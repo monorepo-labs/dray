@@ -620,7 +620,7 @@ fn acceptor(chain_pem: &[u8], key_pem: &[u8]) -> Result<TlsAcceptor> {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     let certs = CertificateDer::pem_slice_iter(chain_pem).collect::<std::result::Result<Vec<_>, _>>()?;
     let key = PrivateKeyDer::from_pem_slice(key_pem)?;
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
@@ -694,5 +694,26 @@ mod tests {
         let gone = params.self_signed(&key).unwrap().pem();
         assert_eq!(check_cert(gone.as_bytes(), "abc.relay.localhost").unwrap(), None, "expired");
         assert!(acceptor(fresh.as_bytes(), key.serialize_pem().as_bytes()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn tls_here_and_through_the_default_client_is_post_quantum() {
+        crate::install_tls();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["abc.relay.localhost".to_string()]).unwrap().self_signed(&key).unwrap();
+        let server = acceptor(cert.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.der().clone()).unwrap();
+        // The process default, as reqwest and tokio-tungstenite build theirs.
+        let client = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+        let client = tokio_rustls::TlsConnector::from(Arc::new(client));
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let name = rustls::pki_types::ServerName::try_from("abc.relay.localhost").unwrap();
+        let (served, dialed) = tokio::join!(server.accept(a), client.connect(name, b));
+        let (_, served) = served.unwrap().into_inner();
+        let (_, dialed) = dialed.unwrap().into_inner();
+        for group in [served.negotiated_key_exchange_group(), dialed.negotiated_key_exchange_group()] {
+            assert_eq!(group.map(|g| g.name()), Some(rustls::NamedGroup::X25519MLKEM768));
+        }
     }
 }
