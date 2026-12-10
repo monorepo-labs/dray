@@ -264,14 +264,23 @@ needed no change. The `opentunnel` word in `relay-url` now means ours, and
   `dray-serve` ends; the visitor gets a host-only cookie and later requests
   need nothing. Without either, a 404 that never reaches the dev server.
 - **A new link waits ~20s on its certificate** (ZeroSSL, measured 22s), where
-  opentunnel's wildcard made every route after the first instant. So a home
-  that has shared keeps one spare certified in `share-links/spare`, renamed
-  into a new link's place. Only after a first share: one at every server's
-  start would have ordered a certificate for every server on release day.
+  opentunnel's wildcard made every route after the first instant, and each
+  new name spends from Let's Encrypt's 50 a week for drayhq.com whenever
+  ZeroSSL is down (renewals are exempt). So addresses are reused: settle or
+  delete moves a session's link keys into `share-links/pool` with the link
+  key deleted (8 kept, the rest deleted), and a new link renames one into
+  place under a new key, so whoever kept the old link reaches a 404. A home
+  that has shared also keeps one certified there, warmed under a `.warming-`
+  name `claim` never takes; not at every server's start, which would have
+  ordered a certificate for every server on release day. Reusing the
+  server's own certificate instead (one host, links told apart by path or
+  cookie) was rejected: every link and the Remote access wire on one origin,
+  dev servers broken off `/`, one link per server per browser.
 - **One bridge per link**: a stopped link drops its bridge, which ends every
   visitor, and resets the bridge's streams on the way (a dropped bridge used
   to leave each visitor's pump waiting forever).
 
 Measured: a link through a local relay and through relay.drayhq.com, the
 Host-echoing server reached only with the key, the link ending when its bridge
-dropped and coming back the same, 0.2s on a reshare.
+dropped and coming back the same, 0.2s on a reshare; a settled link's address
+taken by the next in 0.15s with no certificate, the old link answering 404.

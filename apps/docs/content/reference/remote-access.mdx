@@ -176,7 +176,7 @@ What to know:
 - The part after `?dray=` is the link's key. The address alone shows a "link incomplete" page and never reaches your dev server, so send the whole link.
 - Only the session's own dev servers can be shared: one its agent started, or one running in its checkout. Not a database, and not another project's server.
 - Sharing the same port again gives the same link.
-- A link lasts until you stop it, or until the session is settled or deleted. Restarting the server takes every link down.
+- A link lasts until you stop it, or until the session is settled or deleted. Restarting the server takes every link down. Once its session is settled or deleted, a link is gone for good: its address may serve a later link, under a new key, so the old link still opens nothing.
 
 ## Update remote servers
 

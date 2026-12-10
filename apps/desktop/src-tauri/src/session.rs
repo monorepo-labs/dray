@@ -2879,7 +2879,7 @@ impl SessionManager {
         }
         #[cfg(any(feature = "serve", feature = "desktop"))]
         crate::headless::close_session(session_id);
-        crate::share::close_session(session_id);
+        crate::share::close_session(session_id).await;
         // Settled is done with, so the profile goes too: an unsettled session's
         // browser starts signed out. Both, whichever browser made one.
         #[cfg(feature = "cef")]
@@ -2938,7 +2938,6 @@ static SWEEPS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// served no longer exists to fail.
 async fn sweep_deleted(session_id: &str, item: Option<SessionIndexItem>) {
     let _one_at_a_time = SWEEPS.lock().await;
-    crate::share::forget(session_id).await;
     // Best-effort for the same reason the attachments below are, and with
     // one cost worth naming: a removal that fails here orphans the tree
     // with no UI left to retry from, since the row it hung off has gone.

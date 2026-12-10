@@ -10,6 +10,11 @@
 //! a visitor who brought it gets a cookie, so the page's own requests need
 //! nothing more.
 //!
+//! Each new address costs the relay a certificate, so addresses are reused:
+//! a settled or deleted session's link keys go back to a pool with their link
+//! key removed, and a new link takes one from there before minting its own.
+//! Whoever kept the old link holds the old key, which opens nothing now.
+//!
 //! Only a port the session's Browser tab lists can be shared — its agent's
 //! own servers, or one started in its checkout — so an agent cannot publish a
 //! database or another project's server. A link lasts until it is stopped or
@@ -22,7 +27,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use dray_proto::SharedPort;
 use http_body_util::{Either, Full};
 use hyper::body::{Bytes, Incoming};
-use hyper::header::{HeaderMap, HeaderValue, CACHE_CONTROL, CONTENT_TYPE, COOKIE, HOST, ORIGIN, SET_COOKIE, UPGRADE};
+use hyper::header::{HeaderMap, HeaderName, HeaderValue, CACHE_CONTROL, CONTENT_TYPE, COOKIE, HOST, ORIGIN, SET_COOKIE, UPGRADE};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
@@ -30,11 +35,16 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::relay;
 
-/// Under the Dray home: one directory of keys per link, and the spare.
+/// Under the Dray home: one directory of keys per link, and the pool.
 const LINKS_DIR: &str = "share-links";
-/// A link's keys made and certified ahead, so the next new link waits on no
-/// certificate. Renamed into place by the share that takes it.
-const SPARE: &str = "spare";
+/// Certified addresses no link holds, each a directory renamed into place by
+/// the new link that takes it: retired links' and the one [`warm`] makes.
+const POOL: &str = "pool";
+/// Pool entries kept; past this a retired link's keys are deleted. Each one
+/// renews its certificate when taken, so a bigger pool saves nothing more.
+const POOL_MAX: usize = 8;
+/// Where [`warm`] certifies a pool entry, out of [`claim`]'s sight until done.
+const WARMING_PREFIX: &str = ".warming-";
 /// The query parameter carrying a link's key, and the cookie keeping it.
 const KEY_PARAM: &str = "dray";
 const KEY_COOKIE: &str = "dray_link";
@@ -123,7 +133,7 @@ pub fn list(session: Option<&str>) -> Vec<SharedPort> {
 /// under its keys.
 static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Held while the spare is being certified, so no share renames it mid-way.
+/// One [`warm`] at a time, so two never certify an entry each.
 static WARMING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// `via` is who asked — `app` for the reader, `cli` for an agent — reported
@@ -181,13 +191,54 @@ fn link_url(origin: &str, key: &str) -> String {
     format!("{}/?{KEY_PARAM}={key}", origin.trim_end_matches('/'))
 }
 
-/// Gives `dir` the spare's keys where it has none of its own and the spare
-/// is certified. Not while it is being certified, which writes into it.
+/// Gives `dir` a pooled address where it has none of its own: the one whose
+/// certificate is newest, so it renews last.
 fn claim(root: &Path, dir: &Path) {
-    let Ok(_warming) = WARMING.try_lock() else { return };
-    let spare = root.join(SPARE);
-    if !dir.exists() && spare.join("cert.pem").exists() {
-        let _ = std::fs::rename(&spare, dir);
+    if dir.exists() {
+        return;
+    }
+    let Some(entry) = pooled(root).into_iter().next() else { return };
+    if std::fs::rename(&entry, dir).is_ok() {
+        // Retire removed it already; never let an old key open a new link.
+        let _ = std::fs::remove_file(dir.join("key"));
+    }
+}
+
+/// Certified pool entries, newest certificate first.
+fn pooled(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root.join(POOL)) else { return Vec::new() };
+    let mut certified: Vec<_> = entries
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(|e| Some((std::fs::metadata(e.path().join("cert.pem")).ok()?.modified().ok()?, e.path())))
+        .collect();
+    certified.sort_by(|a, b| b.0.cmp(&a.0));
+    certified.into_iter().map(|(_, path)| path).collect()
+}
+
+/// A session's link keys, back to the pool with their link key gone, or
+/// deleted where the pool is full or they never got a certificate.
+fn retire(root: &Path, session: &str) {
+    let prefix = format!("{}-", file_safe(session));
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_str().and_then(|n| n.strip_prefix(&prefix)).is_some_and(|p| p.parse::<u16>().is_ok()) {
+            continue;
+        }
+        let dir = entry.path();
+        let unkeyed = match std::fs::remove_file(dir.join("key")) {
+            Ok(()) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
+        let pooled = unkeyed
+            && dir.join("cert.pem").exists()
+            && pooled(root).len() < POOL_MAX
+            && std::fs::create_dir_all(root.join(POOL)).is_ok()
+            && std::fs::rename(&dir, root.join(POOL).join(uuid::Uuid::new_v4().simple().to_string())).is_ok();
+        if !pooled {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
 
@@ -206,26 +257,40 @@ fn link_key(dir: &Path) -> std::io::Result<String> {
     Ok(key)
 }
 
-/// Certifies a spare link ahead of the next share, so it waits on no
-/// certificate. Only in a home that has shared before: a spare costs the
-/// relay a certificate, which a server never sharing would waste. Does
-/// nothing where one is ready; a failure is logged and the next share waits.
+/// Keeps one certified address in the pool ahead of the next share, so it
+/// waits on no certificate. Only in a home that has shared before: an
+/// address costs the relay a certificate, which a server never sharing would
+/// waste. A failure is logged and the next share waits.
 pub async fn warm() {
     let Ok(root) = links_root().await else { return };
     if !root.exists() {
         return;
     }
     let Ok(_held) = WARMING.try_lock() else { return };
-    let spare = root.join(SPARE);
-    if spare.join("cert.pem").exists() {
+    if !pooled(&root).is_empty() {
         return;
     }
-    // Nothing listens on port 0, so a visitor finding the spare's name in
-    // the CT logs is closed at once.
-    let bridge = relay::Bridge::open(&relay::configured().await, "127.0.0.1:0".into(), spare, "share spare".into());
-    match bridge.ready().await {
-        Ok(_) => relay::log("share spare", "certified"),
-        Err(e) => relay::log("share spare", &format!("could not certify: {e:#}")),
+    let pool = root.join(POOL);
+    // One an earlier warm left half done, so its keys are not wasted.
+    let left = std::fs::read_dir(&pool)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with(WARMING_PREFIX))
+        .map(|e| e.path());
+    let dir = left.unwrap_or_else(|| pool.join(format!("{WARMING_PREFIX}{}", uuid::Uuid::new_v4().simple())));
+    // Nothing listens on port 0, so a visitor finding the name in the CT
+    // logs is closed at once.
+    let bridge = relay::Bridge::open(&relay::configured().await, "127.0.0.1:0".into(), dir.clone(), "share pool".into());
+    let certified = bridge.ready().await;
+    drop(bridge);
+    match certified {
+        Ok(_) => {
+            let name = dir.file_name().unwrap_or_default().to_string_lossy().trim_start_matches(WARMING_PREFIX).to_string();
+            let _ = std::fs::rename(&dir, pool.join(name));
+            relay::log("share pool", "certified");
+        }
+        Err(e) => relay::log("share pool", &format!("could not certify: {e:#}")),
     }
 }
 
@@ -235,41 +300,27 @@ pub fn stop(session: &str, port: u16) {
     links.live.remove(&(session.to_string(), port));
 }
 
-/// Every link the session has, for settle and delete.
-pub fn close_session(session: &str) {
-    let mut links = links();
-    links.bump(session, None);
-    links.live.retain(|(s, _), _| s != session);
-}
-
-/// Forgets a deleted session's links for good, so a later session never
-/// inherits an address someone was once sent.
-pub async fn forget(session: &str) {
-    if let Ok(root) = links_root().await {
-        forget_in(&root, session);
+/// Every link the session has, for settle and delete. Its addresses go back
+/// to the pool: a settled session shares nothing more.
+pub async fn close_session(session: &str) {
+    {
+        let mut links = links();
+        links.bump(session, None);
+        links.live.retain(|(s, _), _| s != session);
     }
-}
-
-fn forget_in(root: &Path, session: &str) {
-    let prefix = format!("{}-", file_safe(session));
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let port = name.to_str().and_then(|n| n.strip_prefix(&prefix));
-        if port.is_some_and(|p| p.parse::<u16>().is_ok()) {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
+    if let Ok(root) = links_root().await {
+        retire(&root, session);
     }
 }
 
 /// Whether a share can start without waiting on a certificate, so the row
-/// can say which wait the reader is in: the link's own keys, else the spare.
-/// A client from before #1999 names no link, and hears about the spare.
+/// can say which wait the reader is in: the link's own keys, else the pool.
+/// A client from before #1999 names no link, and hears about the pool.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn share_ready(session_id: Option<String>, port: Option<u16>) -> bool {
     let Ok(root) = links_root().await else { return true };
     let own = session_id.zip(port).is_some_and(|(s, p)| link_dir(&root, &s, p).join("cert.pem").exists());
-    own || root.join(SPARE).join("cert.pem").exists()
+    own || !pooled(&root).is_empty()
 }
 
 /// What every connection of one link is checked and rewritten against.
@@ -283,7 +334,9 @@ struct Front {
 #[derive(Debug, PartialEq)]
 enum Shown {
     Cookie,
-    Query,
+    /// `stale`: the browser still holds an earlier link's key for this
+    /// address, so what that link's app left in it is cleared.
+    Query { stale: bool },
 }
 
 impl Front {
@@ -316,7 +369,7 @@ impl Front {
             return Some(Shown::Cookie);
         }
         let in_query = query.is_some_and(|q| q.split('&').any(|p| p.split_once('=').is_some_and(|(k, v)| k == KEY_PARAM && same(v, &self.key))));
-        in_query.then_some(Shown::Query)
+        in_query.then_some(Shown::Query { stale: ours })
     }
 }
 
@@ -398,10 +451,15 @@ async fn visit(visitor: TcpStream, port: u16, front: Arc<Front>) {
                     }
                 });
             }
-            if shown == Shown::Query {
+            if let Shown::Query { stale } = shown {
                 // Host-only, so no other link or relay address ever sees it.
                 let cookie = format!("{KEY_COOKIE}={}; Path=/; Max-Age=2592000; HttpOnly; Secure; SameSite=Lax", front.key);
                 res.headers_mut().append(SET_COOKIE, HeaderValue::from_str(&cookie).expect("ascii"));
+                // A pooled address is a reused origin: an earlier link's service
+                // worker or storage must not run under this one.
+                if stale {
+                    res.headers_mut().insert(HeaderName::from_static("clear-site-data"), HeaderValue::from_static("\"cache\", \"storage\""));
+                }
             }
             Ok::<_, std::io::Error>(res.map(Either::Left))
         }
@@ -458,7 +516,7 @@ mod tests {
         let mut h = HeaderMap::new();
         assert_eq!(f.admit(None, &mut h), None);
         assert_eq!(f.admit(Some("dray=wrong"), &mut h), None);
-        assert_eq!(f.admit(Some("a=1&dray=k3y"), &mut h), Some(Shown::Query));
+        assert_eq!(f.admit(Some("a=1&dray=k3y"), &mut h), Some(Shown::Query { stale: false }));
         assert_eq!(f.admit(Some("xdray=k3y"), &mut h), None);
 
         h.insert(COOKIE, HeaderValue::from_static("theme=dark; dray_link=k3y; sid=1"));
@@ -471,6 +529,9 @@ mod tests {
 
         h.insert(COOKIE, HeaderValue::from_static("dray_link=old"));
         assert_eq!(f.admit(None, &mut h), None, "another link's key");
+        h.insert(COOKIE, HeaderValue::from_static("dray_link=old; a=1"));
+        assert_eq!(f.admit(Some("dray=k3y"), &mut h), Some(Shown::Query { stale: true }), "a reused address");
+        assert_eq!(h.get(COOKIE).unwrap(), "a=1");
         assert!(same("abc", "abc") && !same("abc", "abd") && !same("abc", "ab"));
     }
 
@@ -481,39 +542,70 @@ mod tests {
         assert_eq!(file_safe("a1-b2/../c"), "a1_b2____c");
     }
 
-    #[test]
-    fn keys_last_and_a_delete_forgets_only_its_own_links() {
-        let root = std::env::temp_dir().join(format!("dray-share-keys-{}", uuid::Uuid::new_v4().simple()));
-        let key = link_key(&link_dir(&root, "s-1", 5173)).unwrap();
-        assert_eq!(link_key(&link_dir(&root, "s-1", 5173)).unwrap(), key, "shared again, the same key");
-        assert_ne!(link_key(&link_dir(&root, "s-1", 3000)).unwrap(), key, "a key per link");
-        link_key(&link_dir(&root, "s-10", 80)).unwrap();
-        std::fs::create_dir_all(root.join(SPARE)).unwrap();
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.file_name().into_string().unwrap()).collect()).unwrap_or_default();
+        names.sort();
+        names
+    }
 
-        forget_in(&root, "s-1");
-        let mut left: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-        left.sort();
-        assert_eq!(left, ["s_10-80", "spare"], "not s-10's, nor the spare");
+    /// A link dir with an identity and, where `certified`, a certificate.
+    fn made(dir: &Path, id: &str, certified: bool) -> String {
+        let key = link_key(dir).unwrap();
+        std::fs::write(dir.join("identity.pk8"), id).unwrap();
+        if certified {
+            std::fs::write(dir.join("cert.pem"), "cert").unwrap();
+        }
+        key
+    }
+
+    #[test]
+    fn keys_last_and_settling_pools_only_its_own_certified_links() {
+        let root = std::env::temp_dir().join(format!("dray-share-keys-{}", uuid::Uuid::new_v4().simple()));
+        let key = made(&link_dir(&root, "s-1", 5173), "a", true);
+        assert_eq!(link_key(&link_dir(&root, "s-1", 5173)).unwrap(), key, "shared again, the same key");
+        assert_ne!(made(&link_dir(&root, "s-1", 3000), "b", false), key, "a key per link");
+        made(&link_dir(&root, "s-10", 80), "c", true);
+
+        retire(&root, "s-1");
+        assert_eq!(names(&root), ["pool", "s_10-80"], "s-10's stays");
+        let pool = names(&root.join(POOL));
+        assert_eq!(pool.len(), 1, "the uncertified one is deleted, not pooled: {pool:?}");
+        let entry = root.join(POOL).join(&pool[0]);
+        assert_eq!(std::fs::read_to_string(entry.join("identity.pk8")).unwrap(), "a");
+        assert!(!entry.join("key").exists(), "its link key goes with the session");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
-    fn a_certified_spare_becomes_a_new_link() {
-        let root = std::env::temp_dir().join(format!("dray-share-spare-{}", uuid::Uuid::new_v4().simple()));
-        let spare = root.join(SPARE);
-        std::fs::create_dir_all(&spare).unwrap();
-        let dir = link_dir(&root, "s", 1);
+    fn a_new_link_takes_a_pooled_address_with_a_new_key() {
+        let root = std::env::temp_dir().join(format!("dray-share-pool-{}", uuid::Uuid::new_v4().simple()));
+        let old = made(&link_dir(&root, "old", 5173), "reused", true);
+        retire(&root, "old");
+        std::fs::create_dir_all(root.join(POOL).join(format!("{WARMING_PREFIX}x"))).unwrap();
+        std::fs::write(root.join(POOL).join(format!("{WARMING_PREFIX}x")).join("cert.pem"), "x").unwrap();
+
+        let dir = link_dir(&root, "new", 3000);
         claim(&root, &dir);
-        assert!(!dir.exists(), "an uncertified spare is left to finish");
-        std::fs::write(spare.join("cert.pem"), "x").unwrap();
-        std::fs::write(spare.join("identity.pk8"), "id").unwrap();
-        claim(&root, &dir);
-        assert_eq!(std::fs::read_to_string(dir.join("identity.pk8")).unwrap(), "id");
-        assert!(!spare.exists());
-        std::fs::create_dir_all(&spare).unwrap();
-        std::fs::write(spare.join("cert.pem"), "y").unwrap();
-        claim(&root, &dir);
-        assert!(spare.exists(), "a link with keys keeps them");
+        assert_eq!(std::fs::read_to_string(dir.join("identity.pk8")).unwrap(), "reused", "the same address");
+        let new = link_key(&dir).unwrap();
+        assert_ne!(new, old, "the old link's key opens nothing");
+        assert_eq!(names(&root.join(POOL)), [format!("{WARMING_PREFIX}x")], "one still warming is never taken");
+
+        made(&link_dir(&root, "third", 1), "own", true);
+        claim(&root, &link_dir(&root, "third", 1));
+        assert_eq!(std::fs::read_to_string(link_dir(&root, "third", 1).join("identity.pk8")).unwrap(), "own", "a link with keys keeps them");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_full_pool_deletes_what_it_cannot_keep() {
+        let root = std::env::temp_dir().join(format!("dray-share-full-{}", uuid::Uuid::new_v4().simple()));
+        for port in 0..(POOL_MAX as u16 + 2) {
+            made(&link_dir(&root, "s", port), "x", true);
+        }
+        retire(&root, "s");
+        assert_eq!(names(&root.join(POOL)).len(), POOL_MAX);
+        assert_eq!(names(&root), ["pool"], "the rest are gone");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -570,11 +662,17 @@ mod tests {
         let cookied = get(addr, "/app.js", "cookie: a=1; dray_link=k3y\r\n").await;
         assert!(cookied.ends_with(&format!("localhost:{port}|a=1")), "{cookied}");
         assert!(!cookied.to_lowercase().contains("set-cookie"), "{cookied}");
+        assert!(!keyed.to_lowercase().contains("clear-site-data"), "a first visit keeps the app's storage");
+
+        let reused = get(addr, "/?dray=k3y", "cookie: dray_link=an-earlier-link\r\n").await;
+        assert!(reused.starts_with("HTTP/1.1 200"), "{reused}");
+        assert!(reused.to_lowercase().contains("clear-site-data: \"cache\", \"storage\""), "{reused}");
     }
 
     /// A link through a real relay, in a throwaway `DRAY_HOME`: a visitor
     /// reaches the dev server as local traffic only with the key, a dropped
-    /// bridge ends the link, and the link comes back the same. `DRAY_RELAY`
+    /// bridge ends the link, the link comes back the same, and once settled its
+    /// address serves the next link under a new key alone. `DRAY_RELAY`
     /// names a relay other than relay.drayhq.com, `DRAY_TEST_CA` the CA a
     /// local one signs with.
     ///
@@ -595,12 +693,13 @@ mod tests {
         }
         let client = client.build().unwrap();
 
-        let dir = home.join(LINKS_DIR).join("s-1");
+        let root = home.join(LINKS_DIR);
+        let dir = link_dir(&root, "s", 1);
         let key = link_key(&dir).unwrap();
-        let open = || async {
+        let open = |dir: PathBuf, key: String| async move {
             let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
             let target = listener.local_addr().unwrap().to_string();
-            let f = Arc::new(Front { origin: OnceLock::new(), key: key.clone() });
+            let f = Arc::new(Front { origin: OnceLock::new(), key });
             let proxy = tokio::spawn(proxy(listener, port, f.clone()));
             let t0 = std::time::Instant::now();
             let bridge = relay::Bridge::open(&relay::configured().await, target, dir.clone(), "share test".into());
@@ -625,7 +724,7 @@ mod tests {
             }
         };
 
-        let (origin, bridge, proxy) = open().await;
+        let (origin, bridge, proxy) = open(dir.clone(), key.clone()).await;
         let (status, body) = reach(link_url(&origin, &key)).await;
         assert_eq!((status, body), (200, format!("localhost:{port}|")));
         let (status, _) = reach(format!("{origin}/")).await;
@@ -634,9 +733,22 @@ mod tests {
         drop((bridge, proxy));
         let gone = client.get(link_url(&origin, &key)).send().await;
         assert!(gone.as_ref().map_or(true, |a| a.status() != 200), "stopped, it ends: {gone:?}");
-        let (again, _bridge, _proxy) = open().await;
+        let (again, bridge, proxy) = open(dir.clone(), key.clone()).await;
         assert_eq!(again, origin, "shared again, the same link");
         let (status, _) = reach(link_url(&origin, &key)).await;
+        assert_eq!(status, 200);
+
+        // Settled: the address goes to the next new link, under a new key.
+        drop((bridge, proxy));
+        retire(&root, "s");
+        let next = link_dir(&root, "t", 2);
+        claim(&root, &next);
+        let new_key = link_key(&next).unwrap();
+        let (reused, _bridge, _proxy) = open(next, new_key.clone()).await;
+        assert_eq!(reused, origin, "the same address, no new certificate");
+        let (status, _) = reach(link_url(&origin, &key)).await;
+        assert_eq!(status, 404, "the old link opens nothing");
+        let (status, _) = reach(link_url(&origin, &new_key)).await;
         assert_eq!(status, 200);
         std::fs::remove_dir_all(&home).unwrap();
     }

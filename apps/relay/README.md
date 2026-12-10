@@ -11,8 +11,13 @@ Ed25519 key in `<DRAY_HOME>/share-links/<session>-<port>/`, its own bridge
 and certificate, its own `<id>.relay.drayhq.com`, so nothing here tells it
 from Remote access. Its name is in CT logs like any other, so `dray-serve`
 checks a key the link carries (`?dray=…`, then a cookie) inside the TLS it
-ends, and the host alone reaches nothing. A server keeps one spare link
-certified once it has shared, so a new link waits on no certificate.
+ends, and the host alone reaches nothing. A settled session's link names go
+back to a pool under a fresh key, and a server that has shared keeps one
+certified there, so a new link usually costs no certificate and no wait:
+certificates grow with links open at once, not links ever made. Putting
+`relay.drayhq.com` on the Public Suffix List would also make Let's
+Encrypt's 50 a week count per server rather than for all of drayhq.com: a
+later option, not done.
 
 ## How it works
 
