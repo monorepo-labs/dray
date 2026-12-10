@@ -2838,6 +2838,7 @@ export function RowMenu({
   onAttach,
   onMarkUnread,
   onSettle,
+  onUnsettle,
   pin,
   children,
 }: {
@@ -2865,7 +2866,9 @@ export function RowMenu({
   onMarkUnread?: () => void;
   /// Absent where the row draws Settle itself, as every full sidebar row does.
   onSettle?: () => void;
-  pin?: { pinned: boolean; toggle: () => void };
+  /// Settle's reverse, absent for the same reason.
+  onUnsettle?: () => void;
+  pin?:{ pinned: boolean; toggle: () => void };
   /// Whether the row reads as set aside, and so which way the item turns.
   /// Absent where the item would move nothing.
   aside?: boolean;
@@ -3000,6 +3003,13 @@ export function RowMenu({
               <ContextMenuItem className="text-ui" onSelect={onSettle}>
                 <Check />
                 Settle
+              </ContextMenuItem>
+            )}
+
+            {onUnsettle && (
+              <ContextMenuItem className="text-ui" onSelect={onUnsettle}>
+                <Undo2 />
+                Unsettle
               </ContextMenuItem>
             )}
 
@@ -3239,6 +3249,7 @@ function SessionMenu({
           ? () => void onSetFlags(item.sessionId, { archived: true })
           : undefined
       }
+      onUnsettle={rail && item.archived ? () => void onSetFlags(item.sessionId, { archived: false }) : undefined}
       // Absent on a row that follows a pinned ancestor: it sits in Pinned
       // whichever way its own flag reads, so the verb would move nothing and
       // leave a flag behind. Absent on a settled row too, where the list draws
