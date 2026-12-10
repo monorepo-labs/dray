@@ -195,7 +195,7 @@ pub(crate) fn repo_key(url: &str) -> String {
     let rest = match scheme {
         // `host:port/path`: the port names no repository.
         Some(_) => match rest.split_once('/') {
-            Some((host, path)) => format!("{}/{path}", host.split_once(':').map_or(host, |(host, _)| host)),
+            Some((host, path)) => format!("{}/{path}", without_port(host)),
             None => rest.to_string(),
         },
         // scp form, `host:owner/repo`.
@@ -206,6 +206,15 @@ pub(crate) fn repo_key(url: &str) -> String {
     match key.split_once('/') {
         Some(("ssh.github.com" | "www.github.com", path)) => format!("github.com/{path}"),
         _ => key,
+    }
+}
+
+/// `host` with any `:port` taken off, a bracketed IPv6 address left whole:
+/// `[::1]:8929` is `[::1]`, where splitting on the first colon left `[`.
+pub(crate) fn without_port(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && (!name.contains(':') || name.ends_with(']')) => name,
+        _ => host,
     }
 }
 
@@ -2320,6 +2329,8 @@ mod tests {
             assert_eq!(repo_key(url), "github.com/monorepo-labs/dray", "{url}");
         }
         assert_eq!(repo_key("ssh://git@gitlab.example:2222/a/b.git"), "gitlab.example/a/b");
+        assert_eq!(repo_key("ssh://git@[::1]:2222/a/b.git"), "[::1]/a/b", "IPv6 keeps its address");
+        assert_eq!(repo_key("https://[fe80::1]/a/b"), "[fe80::1]/a/b");
         assert_eq!(repo_key("file:///srv/x.git"), "/srv/x");
     }
 

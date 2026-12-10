@@ -141,20 +141,43 @@ async fn hosts() -> Hosts {
         }
     }
     let Some(bin) = binpath::glab().await else { return Hosts::default() };
-    // It reports to stderr, and exits non-zero when any one host fails, which
-    // is the ordinary case beside an unused gitlab.com.
-    let mut command = Command::new(bin);
-    command.args(["auth", "status"]).stdin(Stdio::null()).kill_on_drop(true);
-    quiet(&mut command);
-    let hosts = match tokio::time::timeout(Duration::from_secs(10), command.output()).await {
-        Ok(Ok(out)) => {
-            let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            Hosts { read: true, ..parse_auth_status(&text) }
+    let mut hosts = Hosts::default();
+    // `--all`, or glab lists only the host its context picks: the cwd's
+    // remote or an inherited `GITLAB_HOST`. Every other host then read as
+    // logged out, and a self-hosted one as not GitLab at all. A glab from
+    // before `--all` listed every host plainly, so it is asked that way.
+    for all in [true, false] {
+        let mut command = auth_status(&bin, all);
+        // It reports to stderr, and exits non-zero when any one host fails,
+        // which is the ordinary case beside an unused gitlab.com.
+        let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), command.output()).await else { break };
+        let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if text.contains("unknown flag: --all") {
+            continue;
         }
-        _ => Hosts::default(),
-    };
+        hosts = Hosts { read: true, ..parse_auth_status(&text) };
+        break;
+    }
     *HOSTS.lock().unwrap() = Some((Instant::now(), hosts.clone()));
     hosts
+}
+
+/// `glab auth status` over every host glab has config for, from home with no
+/// `GITLAB_HOST` inherited, either of which narrows it to one.
+fn auth_status(bin: &std::path::Path, all: bool) -> Command {
+    let mut command = Command::new(bin);
+    command.args(["auth", "status"]).stdin(Stdio::null()).kill_on_drop(true);
+    if all {
+        command.arg("--all");
+    }
+    for var in ["GITLAB_HOST", "GL_HOST", "GITLAB_URI"] {
+        command.env_remove(var);
+    }
+    if let Some(home) = std::env::home_dir() {
+        command.current_dir(home);
+    }
+    quiet(&mut command);
+    command
 }
 
 /// Reads `glab auth status`: each host on a line of its own at the margin, its
@@ -207,7 +230,22 @@ pub(crate) fn names_project(key: &str, project: &Project) -> bool {
 
 /// A remote key's host against glab's, the port aside.
 fn same_host(key_host: &str, glab_host: &str) -> bool {
-    key_host.eq_ignore_ascii_case(glab_host.split_once(':').map_or(glab_host, |(name, _)| name))
+    key_host.eq_ignore_ascii_case(crate::git::without_port(glab_host))
+}
+
+/// glab's own name for a remote key's host, which carries the port the key
+/// dropped: the host itself where glab knows it with no port, else the one
+/// signed-in host of that name, else the one known host of that name. Two
+/// ports on one name with nothing to choose between them is `None`.
+fn glab_name(key_host: &str, hosts: &Hosts) -> Option<String> {
+    if let Some(exact) = hosts.known.iter().find(|h| h.eq_ignore_ascii_case(key_host)) {
+        return Some(exact.clone());
+    }
+    let only = |list: &[String]| match list.iter().filter(|h| same_host(key_host, h)).collect::<Vec<_>>()[..] {
+        [one] => Some(one.clone()),
+        _ => None,
+    };
+    only(&hosts.signed_in).or_else(|| only(&hosts.known))
 }
 
 /// The hosts glab is signed in to, for a GitLab issue named without one.
@@ -273,23 +311,25 @@ pub(crate) async fn project_of(cwd: &str) -> Option<Project> {
         // since one may be added while the app runs.
         return None;
     }
-    let (found, settled) = match pick_project(&keys, None) {
-        Some(found) => (Some(found), true),
-        None if keys.iter().any(|k| crate::git::on_github(k)) => (None, true),
-        None => {
-            let hosts = hosts().await;
-            (pick_project(&keys, Some(&hosts.known)), hosts.read)
-        }
-    };
-    if settled {
+    if keys.iter().any(|k| crate::git::on_github(k)) {
+        FORGES.lock().unwrap().insert(cwd.to_string(), None);
+        return None;
+    }
+    // Read even for a `gitlab.*` host, whose name settles the forge but not
+    // its port: glab names `gitlab.corp:8443` with it, and the key has none.
+    let hosts = hosts().await;
+    let found = pick_project(&keys, &hosts);
+    // A failed read knows no host and no port, so it is not kept — bar no
+    // glab at all, where the name is all there is.
+    if hosts.read || (found.is_some() && binpath::glab().await.is_none()) {
         FORGES.lock().unwrap().insert(cwd.to_string(), found.clone());
     }
     found
 }
 
 /// The first remote key on a GitLab host, origin first, where no remote is on
-/// github.com. `known` is glab's host list, `None` before it is read.
-fn pick_project(keys: &[String], known: Option<&[String]>) -> Option<Project> {
+/// github.com. A host is GitLab where glab knows it or its name says so.
+fn pick_project(keys: &[String], hosts: &Hosts) -> Option<Project> {
     if keys.iter().any(|k| crate::git::on_github(k)) {
         return None;
     }
@@ -298,9 +338,8 @@ fn pick_project(keys: &[String], known: Option<&[String]>) -> Option<Project> {
         if !path.contains('/') {
             return None;
         }
-        // glab's own name for the host wins, since it carries the port a
-        // remote's key has dropped and is the name `GITLAB_HOST` takes.
-        let host = known.and_then(|k| k.iter().find(|h| same_host(host, h)).cloned()).or_else(|| named_gitlab(host).then(|| host.to_string()))?;
+        // glab's own name wins: it is the one `GITLAB_HOST` takes.
+        let host = glab_name(host, hosts).or_else(|| named_gitlab(host).then(|| host.to_string()))?;
         Some(Project { host, path: path.to_string() })
     })
 }
@@ -433,7 +472,7 @@ query($path:ID!,$branch:String!){
  }}
 fragment mr on MergeRequest{
  iid title webUrl state draft targetBranch sourceBranch sourceBranchExists projectId sourceProjectId
- conflicts detailedMergeStatus approved updatedAt
+ conflicts detailedMergeStatus mergeabilityChecks{identifier status} approved updatedAt
  diffStatsSummary{additions deletions fileCount}
  author{username avatarUrl}
  reviewers{nodes{mergeRequestInteraction{reviewState}}}
@@ -449,7 +488,7 @@ query($path:ID!){
  currentUser{username}
  project(fullPath:$path){
   open: mergeRequests(state:opened,first:100,sort:UPDATED_DESC){nodes{
-   iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus conflicts approved author{username}
+   iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus mergeabilityChecks{identifier status} conflicts approved author{username}
    reviewers{nodes{username mergeRequestInteraction{reviewState}}} headPipeline{status jobs(retried:false){count}} $LISTING
   }}
   merged: mergeRequests(state:merged,first:100,sort:UPDATED_DESC){nodes{iid webUrl sourceBranch draft}}
@@ -524,6 +563,16 @@ struct RawReviewer {
     username: String,
     avatar_url: Option<String>,
     merge_request_interaction: Option<RawInteraction>,
+}
+
+/// One of the checks GitLab runs before a merge; `detailedMergeStatus` is
+/// only the highest-ranked one failing.
+#[derive(Deserialize)]
+struct RawMergeCheck {
+    #[serde(default)]
+    identifier: String,
+    #[serde(default)]
+    status: String,
 }
 
 #[derive(Deserialize)]
@@ -612,6 +661,7 @@ struct RawMr {
     #[serde(default)]
     conflicts: bool,
     detailed_merge_status: Option<String>,
+    mergeability_checks: Option<Vec<RawMergeCheck>>,
     #[serde(default)]
     approved: bool,
     #[serde(default)]
@@ -648,6 +698,15 @@ impl RawMr {
         self.head_pipeline.as_ref().and_then(|p| p.status.as_deref()) == Some("FAILED")
     }
 
+    /// Whether approval rules still want an approval. Read off the merge
+    /// checks, not `approvalsLeft`, a paid tier's field that fails the whole
+    /// query on GitLab CE; and off every check, since the merge status names
+    /// only the highest-ranked failure, so a running pipeline hid it.
+    fn approvals_owed(&self) -> bool {
+        self.detailed_merge_status.as_deref() == Some("NOT_APPROVED")
+            || self.mergeability_checks.iter().flatten().any(|c| c.identifier == "NOT_APPROVED" && c.status == "FAILED")
+    }
+
     /// GitHub's `reviewDecision`: changes asked by any reviewer, else approvals
     /// still owed, else approved; `None` where the project asks for none.
     fn review_decision(&self) -> Option<String> {
@@ -659,10 +718,7 @@ impl RawMr {
         });
         if changes {
             Some("CHANGES_REQUESTED".into())
-        } else if self.detailed_merge_status.as_deref() == Some("NOT_APPROVED") {
-            // Approvals still owed. Read off the merge status, not
-            // `approvalsLeft`: that field is a paid tier's, and on GitLab CE
-            // asking for it fails the whole query.
+        } else if self.approvals_owed() {
             Some("REVIEW_REQUIRED".into())
         } else if self.approved {
             Some("APPROVED".into())
@@ -1265,25 +1321,72 @@ mod tests {
     #[test]
     fn a_github_remote_wins_and_a_gitlab_host_is_known_by_name_or_by_glab() {
         let keys = |k: &[&str]| k.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let none = Hosts::default();
         assert_eq!(
-            pick_project(&keys(&["gitlab.com/acme/sub/app"]), None),
+            pick_project(&keys(&["gitlab.com/acme/sub/app"]), &none),
             Some(Project { host: "gitlab.com".into(), path: "acme/sub/app".into() })
         );
-        assert_eq!(pick_project(&keys(&["gitlab.com/acme/app", "github.com/acme/app"]), None), None);
-        assert_eq!(pick_project(&keys(&["code.corp.dev/team/app"]), None), None);
-        let known = ["code.corp.dev".to_string()];
+        assert_eq!(pick_project(&keys(&["gitlab.com/acme/app", "github.com/acme/app"]), &none), None);
+        assert_eq!(pick_project(&keys(&["code.corp.dev/team/app"]), &none), None);
+        let known = Hosts { known: vec!["code.corp.dev".into()], ..Hosts::default() };
         assert_eq!(
-            pick_project(&keys(&["code.corp.dev/team/app"]), Some(&known)),
+            pick_project(&keys(&["code.corp.dev/team/app"]), &known),
             Some(Project { host: "code.corp.dev".into(), path: "team/app".into() })
         );
         // A host alone names no project.
-        assert_eq!(pick_project(&keys(&["gitlab.com/app"]), None), None);
+        assert_eq!(pick_project(&keys(&["gitlab.com/app"]), &none), None);
         // git drops a remote's port; glab's name for the host keeps it.
-        let local = ["localhost:8929".to_string()];
+        let local = Hosts { known: vec!["localhost:8929".into()], ..Hosts::default() };
         let project = Project { host: "localhost:8929".into(), path: "acme/platform/web-app".into() };
-        assert_eq!(pick_project(&keys(&["localhost/acme/platform/web-app"]), Some(&local)), Some(project.clone()));
+        assert_eq!(pick_project(&keys(&["localhost/acme/platform/web-app"]), &local), Some(project.clone()));
         assert!(names_project("localhost/acme/platform/web-app", &project));
         assert!(!names_project("localhost/acme/other", &project));
+    }
+
+    #[test]
+    fn a_gitlab_named_host_gets_its_port_back_from_glab() {
+        let keys = vec!["gitlab.corp/team/app".to_string()];
+        let hosts = Hosts { known: vec!["gitlab.corp:8443".into()], signed_in: vec!["gitlab.corp:8443".into()], ..Hosts::default() };
+        assert_eq!(pick_project(&keys, &hosts).unwrap().host, "gitlab.corp:8443");
+        // With glab unread, the name alone still says GitLab.
+        assert_eq!(pick_project(&keys, &Hosts::default()).unwrap().host, "gitlab.corp");
+    }
+
+    #[test]
+    fn one_host_name_on_two_ports_prefers_exact_then_the_signed_in_one() {
+        let name = |known: &[&str], signed_in: &[&str]| {
+            let hosts = Hosts {
+                known: known.iter().map(|s| s.to_string()).collect(),
+                signed_in: signed_in.iter().map(|s| s.to_string()).collect(),
+                ..Hosts::default()
+            };
+            glab_name("git.corp", &hosts)
+        };
+        assert_eq!(name(&["git.corp:8443", "git.corp"], &[]).as_deref(), Some("git.corp"), "exact first");
+        assert_eq!(name(&["git.corp:8080", "git.corp:8443"], &["git.corp:8443"]).as_deref(), Some("git.corp:8443"));
+        assert_eq!(name(&["git.corp:8443"], &[]).as_deref(), Some("git.corp:8443"), "the only one known");
+        assert_eq!(name(&["git.corp:8080", "git.corp:8443"], &[]), None, "nothing to choose by");
+        assert_eq!(name(&["git.corp:8080", "git.corp:8443"], &["git.corp:8080", "git.corp:8443"]), None);
+        assert_eq!(name(&["other.corp"], &[]), None);
+    }
+
+    #[test]
+    fn auth_status_asks_for_every_host() {
+        let command = auth_status(std::path::Path::new("glab"), true);
+        let std = command.as_std();
+        assert_eq!(std.get_args().collect::<Vec<_>>(), ["auth", "status", "--all"]);
+        let cleared: Vec<_> = std.get_envs().filter(|(_, v)| v.is_none()).map(|(k, _)| k.to_owned()).collect();
+        assert!(cleared.iter().any(|k| k == "GITLAB_HOST"), "an inherited GITLAB_HOST narrows it to one host");
+        assert!(std.get_current_dir().is_some(), "a cwd in a repo narrows it to that remote's host");
+        assert!(!auth_status(std::path::Path::new("glab"), false).as_std().get_args().any(|a| a == "--all"));
+    }
+
+    #[test]
+    fn an_ipv6_host_keeps_its_address() {
+        assert!(same_host("[::1]", "[::1]:8929"));
+        assert!(same_host("[::1]", "[::1]"));
+        assert!(!same_host("[", "[::1]:8929"));
+        assert!(same_host("localhost", "localhost:8929"));
     }
 
     #[test]
@@ -1515,6 +1618,12 @@ mod tests {
         assert_eq!(decide(r#"{"iid":"1","detailedMergeStatus":"NOT_APPROVED"}"#).as_deref(), Some("REVIEW_REQUIRED"));
         assert_eq!(decide(r#"{"iid":"1","detailedMergeStatus":"MERGEABLE","approved":true}"#).as_deref(), Some("APPROVED"));
         assert_eq!(decide(r#"{"iid":"1","detailedMergeStatus":"MERGEABLE"}"#), None);
+        // A higher-ranked status hides NOT_APPROVED from detailedMergeStatus;
+        // the checks still carry it.
+        let hidden = r#"{"iid":"1","detailedMergeStatus":"CI_STILL_RUNNING","mergeabilityChecks":[{"identifier":"CI_MUST_PASS","status":"FAILED"},{"identifier":"NOT_APPROVED","status":"FAILED"}]}"#;
+        assert_eq!(decide(hidden).as_deref(), Some("REVIEW_REQUIRED"));
+        let met = r#"{"iid":"1","detailedMergeStatus":"CI_STILL_RUNNING","approved":true,"mergeabilityChecks":[{"identifier":"NOT_APPROVED","status":"SUCCESS"}]}"#;
+        assert_eq!(decide(met).as_deref(), Some("APPROVED"));
         let changes = r#"{"iid":"1","approved":true,"reviewers":{"nodes":[{"mergeRequestInteraction":{"reviewState":"REQUESTED_CHANGES"}}]}}"#;
         assert_eq!(decide(changes).as_deref(), Some("CHANGES_REQUESTED"));
     }

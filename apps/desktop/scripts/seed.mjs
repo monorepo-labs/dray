@@ -595,12 +595,19 @@ function seedGitlab() {
   const origin = new URL(mrs[0].web_url).origin;
   const repo = ensureRepo(`gitlab-${name}`, { "README.md": `# ${name}\n\nA stand-in checkout whose origin is ${gitlabProject}, for its merge requests.\n` }, `${origin}/${fullPath}.git`);
   attachProjects([repo]);
+  const made = new Set();
   mrs.forEach((mr, i) => {
     // A worktree of the stand-in per MR, on its branch, so each task's own
     // HEAD names its MR as the row does.
     const cwd = i === 0 ? repo : `${repo}-mr-${mr.iid}`;
     if (i === 0) git(repo, "checkout", "-q", "-B", mr.source_branch);
-    else if (!fs.existsSync(cwd)) git(repo, "worktree", "add", "-q", "-B", mr.source_branch, cwd);
+    // Two MRs from one branch: `-B` refuses a branch another worktree has
+    // checked out, so the second takes the branch as it is, forced.
+    else if (!fs.existsSync(cwd)) {
+      if (made.has(mr.source_branch)) git(repo, "worktree", "add", "-q", "-f", cwd, mr.source_branch);
+      else git(repo, "worktree", "add", "-q", "-B", mr.source_branch, cwd);
+    }
+    made.add(mr.source_branch);
     const task = session({
       id: sid(5, i + 1), title: mr.title, cwd, project: repo, minutesAgo: 10 + i, parentSessionId: CHAT_ID, hidden: true, branch: mr.source_branch,
       turns: [{ user: `Land ${mr.title}.` }, { say: `MR !${mr.iid} is up.` }, { done: true }],
