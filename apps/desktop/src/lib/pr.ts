@@ -147,7 +147,7 @@ export function asUnavailable(e: unknown): PrUnavailable {
 
 /// A GitLab merge request's URL, `https://host/group/sub/project/-/merge_requests/7`,
 /// as its host and project path.
-function mergeRequestProject(url: string | undefined): { host: string; path: string } | undefined {
+export function mergeRequestProject(url: string | undefined): { host: string; path: string } | undefined {
   const match = url?.match(/^https?:\/\/([^/]+)\/(.+?)\/-\/merge_requests\/\d+/);
   return match ? { host: match[1].toLowerCase(), path: match[2] } : undefined;
 }
@@ -214,6 +214,23 @@ export function cliMissing(error: PrUnavailable | null | undefined): CliMissing 
       return error;
     default:
       return null;
+  }
+}
+
+/// The command that cures a missing or logged-out CLI. Homebrew on this Mac,
+/// since that is how `gh` arrives here; `dray setup` for `gh` on a server,
+/// which installs it whatever the distribution. glab is Homebrew's on both
+/// (#2007), and its login names the host it is logged out of.
+export function cliFixCommand(kind: CliMissing["kind"], local: boolean, host?: string): string {
+  switch (kind) {
+    case "glab_not_authenticated":
+      return `glab auth login${host ? ` --hostname ${host}` : ""}`;
+    case "no_glab":
+      return "brew install glab";
+    case "not_authenticated":
+      return "gh auth login";
+    case "no_cli":
+      return local ? "brew install gh" : "dray setup";
   }
 }
 

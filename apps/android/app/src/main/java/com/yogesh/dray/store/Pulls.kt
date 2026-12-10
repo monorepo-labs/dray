@@ -18,6 +18,7 @@ import com.yogesh.dray.wire.Welcome
 import com.yogesh.dray.wire.decodeList
 import com.yogesh.dray.wire.decodeOrNull
 import com.yogesh.dray.wire.jsonOf
+import com.yogesh.dray.wire.slugKey
 import com.yogesh.dray.wire.wireJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -224,7 +225,7 @@ class PullsModel(private val store: Store, private val cache: Cache) {
         searches[searchKey(home, filter, owner)]?.prs.orEmpty().mapNotNull { p ->
             val listing = p.mark.listing ?: return@mapNotNull null
             val repo = marksRepo(p.mark.url) ?: return@mapNotNull null
-            val at = checkout(repo) ?: ProjectKey(home, "github:${p.repo}")
+            val at = checkout(repo) ?: ProjectKey(home, slugKey(p.repo))
             PullRow(at.server, at.path, repo, p.mark, listing)
         }
 
@@ -246,7 +247,7 @@ class PullsModel(private val store: Store, private val cache: Cache) {
             if (server !in on) continue
             val p = s.prs.firstOrNull { it.mark.url == url } ?: continue
             val repo = marksRepo(url) ?: continue
-            val at = checkout(repo) ?: ProjectKey(server, "github:${p.repo}")
+            val at = checkout(repo) ?: ProjectKey(server, slugKey(p.repo))
             return PullRow(at.server, at.path, repo, p.mark, p.mark.listing ?: continue)
         }
         return null

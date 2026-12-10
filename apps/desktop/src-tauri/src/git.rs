@@ -2571,6 +2571,31 @@ mod tests {
         dir
     }
 
+    /// What GitLab is recognised by: every network remote, origin first, a
+    /// local path left out, nested groups kept whole.
+    #[tokio::test]
+    async fn remote_keys_list_network_remotes_origin_first() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        assert!(remote_keys(at).await.is_empty());
+        run(at, &["remote", "add", "backup", "/tmp/elsewhere.git"]).await.unwrap();
+        run(at, &["remote", "add", "mirror", "https://github.com/acme/app.git"]).await.unwrap();
+        run(at, &["remote", "add", "origin", "git@gitlab.example.com:acme/platform/app.git"]).await.unwrap();
+        assert_eq!(remote_keys(at).await, ["gitlab.example.com/acme/platform/app", "github.com/acme/app"]);
+        let _ = fs::remove_dir_all(&dir).await;
+    }
+
+    /// An SSH alias is taken through `ssh -G` to the host it names; one the
+    /// config says nothing about names itself.
+    #[tokio::test]
+    async fn an_ssh_alias_with_no_config_keys_as_itself() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        run(at, &["remote", "add", "origin", "gl-dray-test-alias:acme/app.git"]).await.unwrap();
+        assert_eq!(remote_keys(at).await, ["gl-dray-test-alias/acme/app"]);
+        let _ = fs::remove_dir_all(&dir).await;
+    }
+
     /// The question asked where `gh` is missing, and the whole of what keeps a
     /// machine without the CLI from growing a PR tab on every session: a repo
     /// with no GitHub remote must answer no, and a remote that is not `origin`

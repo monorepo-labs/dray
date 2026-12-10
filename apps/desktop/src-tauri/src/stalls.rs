@@ -777,13 +777,15 @@ pub async fn remote_with_pr(cwd: &str, number: u64) -> Vec<SessionIndexItem> {
         .remote
         .values()
         .flat_map(|r| &r.facts)
-        .filter(|f| {
-            f.pr.as_ref().is_some_and(|p| {
-                p.number == number && crate::github::slug_from_pr_url(&p.url).as_deref() == Some(slug.as_str())
-            })
-        })
+        .filter(|f| f.pr.as_ref().is_some_and(|p| names_pr(p, &slug, number)))
         .map(|f| f.item.clone())
         .collect()
+}
+
+/// Whether `mark` is PR `number` in the repo `slug` names, a `gitlab:` key
+/// included: two forges number their PRs apart, so the number alone is not it.
+fn names_pr(mark: &PrMark, slug: &str, number: u64) -> bool {
+    mark.number == number && crate::github::slug_from_pr_url(&mark.url).as_deref() == Some(slug)
 }
 
 /// A machine failed the reports poll, or is turned off: its tasks stay, from
@@ -1536,5 +1538,20 @@ mod tests {
         assert_eq!(nudge_mark(&i, None, Some(7)), format!("a:{T0}:ready:7"));
         assert_eq!(nudge_mark(&i, None, None), format!("a:{T0}:waiting"));
         assert_ne!(nudge_mark(&i, Some("x"), None), nudge_mark(&i, Some("y"), None));
+    }
+
+    #[test]
+    fn a_merged_pr_is_matched_by_repo_and_number_on_either_forge() {
+        let at = |url: &str, number| PrMark { url: url.into(), ..mark(number, "MERGEABLE", "CLEAN", PrChecksState::Clear) };
+        let key = "gitlab:gitlab.example.com/acme/platform/app";
+        let slug = crate::github::key_slug(key).unwrap();
+        let mr = at("https://gitlab.example.com/acme/platform/app/-/merge_requests/7", 7);
+        assert!(names_pr(&mr, &slug, 7));
+        assert!(!names_pr(&mr, &slug, 8));
+        assert!(!names_pr(&at("https://gitlab.example.com/acme/other/-/merge_requests/7", 7), &slug, 7));
+        assert!(!names_pr(&at("https://github.com/acme/app/pull/7", 7), &slug, 7));
+        let gh = crate::github::key_slug("github:acme/app").unwrap();
+        assert!(names_pr(&at("https://github.com/acme/app/pull/7", 7), &gh, 7));
+        assert!(!names_pr(&mr, &gh, 7));
     }
 }

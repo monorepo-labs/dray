@@ -36,6 +36,7 @@ import type { usePullRequest, PrActing, PrAction } from "@/hooks/usePullRequest"
 import { relativeTime } from "@/lib/format";
 import { TERMINAL_OPENER } from "@/lib/openWith";
 import {
+  cliFixCommand,
   cliMissing,
   firstLine,
   mergeReadiness,
@@ -97,17 +98,6 @@ const UNAVAILABLE: Record<PrUnavailable["kind"], string> = {
   other: "",
 };
 
-/// Homebrew, because this app is macOS only and that is how `gh` arrives here.
-/// A reader without it has the command to search for, which is the same place
-/// GitHub's own install page would have sent them.
-const INSTALL_COMMAND = "brew install gh";
-/// On a server, `dray setup`'s pick-list, which installs `gh` from its release
-/// tarball whatever the distribution.
-const SERVER_INSTALL_COMMAND = "dray setup";
-const LOGIN_COMMAND = "gh auth login";
-/// GitLab's CLI, for a checkout on GitLab (#2007). Homebrew carries it on a
-/// server as on this Mac; `dray setup` installs `gh` alone.
-const GLAB_INSTALL_COMMAND = "brew install glab";
 
 /// The pull requests opened from this session's branch, one collapsible row
 /// each — the shape the changes panel already uses, because the question is the
@@ -239,16 +229,7 @@ export function MissingCli({
   const server = serverOfPath(cwd);
   const gitlab = kind === "no_glab" || kind === "glab_not_authenticated";
   const cli = gitlab ? "glab" : "gh";
-  const command =
-    kind === "glab_not_authenticated"
-      ? `glab auth login${host ? ` --hostname ${host}` : ""}`
-      : kind === "no_glab"
-        ? GLAB_INSTALL_COMMAND
-        : kind === "not_authenticated"
-          ? LOGIN_COMMAND
-          : server === LOCAL
-            ? INSTALL_COMMAND
-            : SERVER_INSTALL_COMMAND;
+  const command = cliFixCommand(kind, server === LOCAL, host);
 
   const recheck = async () => {
     // Logging in changes nothing about where the CLI is, so that half only

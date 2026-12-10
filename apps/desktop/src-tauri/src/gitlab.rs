@@ -116,35 +116,38 @@ pub fn project_from_mr_url(url: &str) -> Option<Project> {
 struct Hosts {
     known: Vec<String>,
     signed_in: Vec<String>,
+    /// Whether `glab auth status` answered. A failed read knows no host, and
+    /// is never taken as "this remote is not GitLab".
+    read: bool,
 }
 
 static HOSTS: Mutex<Option<(Instant, Hosts)>> = Mutex::new(None);
 
 /// How long a reading of `glab auth status` stands. It asks every host's API,
-/// a second or more, and a sign-in is what `recheck_gh` is pressed after.
+/// a second or more, and a sign-in is what `recheck_gh` is pressed after. A
+/// failed read stands a short while only, so a slow network is not ten
+/// minutes of every GitLab call refused.
 const HOSTS_FOR: Duration = Duration::from_secs(600);
+const FAILED_HOSTS_FOR: Duration = Duration::from_secs(30);
 
 /// The hosts glab is set up for, read from `glab auth status` and held a few
 /// minutes. Empty where glab is not installed.
 async fn hosts() -> Hosts {
     if let Some((at, hosts)) = HOSTS.lock().unwrap().as_ref() {
-        if at.elapsed() < HOSTS_FOR {
+        if at.elapsed() < if hosts.read { HOSTS_FOR } else { FAILED_HOSTS_FOR } {
             return hosts.clone();
         }
     }
     let Some(bin) = binpath::glab().await else { return Hosts::default() };
     // It reports to stderr, and exits non-zero when any one host fails, which
     // is the ordinary case beside an unused gitlab.com.
-    let out = Command::new(bin)
-        .args(["auth", "status"])
-        .env("NO_PROMPT", "1")
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let hosts = match tokio::time::timeout(Duration::from_secs(20), out).await {
+    let mut command = Command::new(bin);
+    command.args(["auth", "status"]).stdin(Stdio::null()).kill_on_drop(true);
+    quiet(&mut command);
+    let hosts = match tokio::time::timeout(Duration::from_secs(10), command.output()).await {
         Ok(Ok(out)) => {
             let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            parse_auth_status(&text)
+            Hosts { read: true, ..parse_auth_status(&text) }
         }
         _ => Hosts::default(),
     };
@@ -186,6 +189,22 @@ pub(crate) async fn signed_in_hosts() -> Vec<String> {
     hosts().await.signed_in
 }
 
+/// Whether glab may be pointed at `host`: only one it is signed in to.
+///
+/// A host's name comes from a remote or a prompt's tag, so anyone can write
+/// one, and glab sends `GITLAB_TOKEN` to whatever `--hostname` names, signed
+/// in there or not. Measured against a local listener. So a host glab holds
+/// no sign-in for is answered as logged out without glab ever reaching it.
+fn trusted(host: &str, signed_in: &[String]) -> bool {
+    signed_in.iter().any(|h| h.eq_ignore_ascii_case(host))
+}
+
+/// The environment every glab run gets: never a prompt, never an update
+/// check. `NO_PROMPT` is the name glab read before 1.116, `GLAB_NO_PROMPT` since.
+fn quiet(command: &mut Command) {
+    command.env("GLAB_NO_PROMPT", "1").env("NO_PROMPT", "1").env("GLAB_CHECK_UPDATE", "false");
+}
+
 /// Forgets the hosts and every checkout's forge, for `recheck_gh`: a reader
 /// pressing it has usually just installed glab or signed in.
 pub fn forget() {
@@ -222,13 +241,22 @@ pub(crate) async fn project_of(cwd: &str) -> Option<Project> {
         return known.clone();
     }
     let keys = crate::git::remote_keys(cwd).await;
-    let found = pick_project(&keys, None).or(if keys.iter().any(|k| crate::git::on_github(k)) {
-        None
-    } else {
-        let hosts = hosts().await;
-        pick_project(&keys, Some(&hosts.known))
-    });
-    FORGES.lock().unwrap().insert(cwd.to_string(), found.clone());
+    if keys.is_empty() {
+        // No remote yet, or git could not be read: asked again next time,
+        // since one may be added while the app runs.
+        return None;
+    }
+    let (found, settled) = match pick_project(&keys, None) {
+        Some(found) => (Some(found), true),
+        None if keys.iter().any(|k| crate::git::on_github(k)) => (None, true),
+        None => {
+            let hosts = hosts().await;
+            (pick_project(&keys, Some(&hosts.known)), hosts.read)
+        }
+    };
+    if settled {
+        FORGES.lock().unwrap().insert(cwd.to_string(), found.clone());
+    }
     found
 }
 
@@ -250,22 +278,21 @@ fn pick_project(keys: &[String], known: Option<&[String]>) -> Option<Project> {
 /// `glab api --hostname <host> …`, from home. `Err` is the sentence to show:
 /// [`NO_CLI`] with no glab, [`LOGGED_OUT`] and the host on a 401, glab's own
 /// line otherwise.
+///
+/// Refused as logged out, glab never run, for a host it is not signed in to —
+/// see [`trusted`].
 pub(crate) async fn api(host: &str, args: &[&str]) -> Result<String, String> {
     let bin = binpath::glab().await.ok_or(NO_CLI)?;
+    if !trusted(host, &hosts().await.signed_in) {
+        return Err(format!("{LOGGED_OUT}{host}"));
+    }
     let home = std::env::home_dir().ok_or("no home directory")?;
-    let out = Command::new(bin)
-        .args(["api", "--hostname", host])
-        .args(args)
-        .current_dir(home)
-        // glab prompts where it cannot decide, and a prompt on a pipe nobody
-        // reads is a call that never returns.
-        .env("NO_PROMPT", "1")
-        .env("GLAB_CHECK_UPDATE", "false")
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|e| format!("could not run glab: {e}"))?;
+    let mut command = Command::new(bin);
+    command.args(["api", "--hostname", host]).args(args).current_dir(home).stdin(Stdio::null()).kill_on_drop(true);
+    // glab prompts where it cannot decide, and a prompt on a pipe nobody
+    // reads is a call that never returns.
+    quiet(&mut command);
+    let out = command.output().await.map_err(|e| format!("could not run glab: {e}"))?;
     if !out.status.success() {
         let said = crate::git::stderr_or(&out, || "glab exited with an error".to_string());
         return Err(classify(host, said));
@@ -282,20 +309,38 @@ fn classify(host: &str, said: String) -> String {
         format!("{LOGGED_OUT}{host}")
     } else {
         // glab writes "glab: " ahead of the API's own words.
-        said.lines().map(str::trim).filter(|l| !l.is_empty() && *l != "ERROR").last().unwrap_or("glab exited with an error").trim_start_matches("glab: ").to_string()
+        said.lines().map(str::trim).filter(|l| !l.is_empty() && *l != "ERROR").next_back().unwrap_or("glab exited with an error").trim_start_matches("glab: ").to_string()
     }
+}
+
+/// `glab repo clone` of `project` into `dir`, on glab's own protocol and
+/// login; refused for a host glab is not signed in to, as [`api`] refuses.
+pub(crate) async fn clone_command(project: &Project, dir: &std::path::Path) -> Result<Command, String> {
+    let bin = binpath::glab().await.ok_or(NO_CLI)?;
+    if !trusted(&project.host, &hosts().await.signed_in) {
+        return Err(format!("{LOGGED_OUT}{}", project.host));
+    }
+    let mut command = Command::new(bin);
+    command.args(["repo", "clone", &format!("https://{}/{}", project.host, project.path)]).arg(dir).args(["--", "--progress"]);
+    quiet(&mut command);
+    Ok(command)
 }
 
 /// GraphQL against `host`, with `vars` as `-f name=value` pairs. GitLab answers
 /// a bad query with `errors` and glab exits non-zero on it, but a partial
 /// answer can carry both, so `errors` is read before `data` all the same.
 async fn graphql<T: DeserializeOwned>(host: &str, query: &str, vars: &[(&str, &str)]) -> Result<T, String> {
+    let args = graphql_args(query, vars);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    read_graphql(&api(host, &args).await?)
+}
+
+fn graphql_args(query: &str, vars: &[(&str, &str)]) -> Vec<String> {
     let mut args = vec!["graphql".to_string(), "-f".to_string(), format!("query={query}")];
     for (name, value) in vars {
         args.extend(["-f".to_string(), format!("{name}={value}")]);
     }
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    read_graphql(&api(host, &args).await?)
+    args
 }
 
 fn read_graphql<T: DeserializeOwned>(out: &str) -> Result<T, String> {
@@ -323,6 +368,9 @@ fn read_graphql<T: DeserializeOwned>(out: &str) -> Result<T, String> {
 /// asked with `ONLY_COMMENTS`, since system notes ("added 3 commits") are most
 /// of a busy MR's discussions and would push every real comment out of the page.
 /// GitLab refuses a query above 250 complexity; notes at 100 measured 253.
+/// `retried:false` because a pipeline lists every attempt of a retried job,
+/// so a green pipeline whose flaky job passed on its second try drew a red
+/// check for the first.
 const QUERY: &str = r#"
 query($path:ID!,$branch:String!){
  project(fullPath:$path){
@@ -336,7 +384,7 @@ fragment mr on MergeRequest{
  diffStatsSummary{additions deletions fileCount}
  author{username avatarUrl}
  reviewers{nodes{mergeRequestInteraction{reviewState}}}
- headPipeline{status jobs(first:50){nodes{name status webPath stage{name}}}}
+ headPipeline{status jobs(first:50,retried:false){nodes{name status webPath stage{name}}}}
  notes(filter:ONLY_COMMENTS,first:50){nodes{id body createdAt url author{username avatarUrl} position{filePath newLine oldLine} discussion{id resolved}}}
 }
 "#;
@@ -348,8 +396,8 @@ query($path:ID!){
  currentUser{username}
  project(fullPath:$path){
   open: mergeRequests(state:opened,first:100,sort:UPDATED_DESC){nodes{
-   iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus conflicts approved approvalsLeft
-   reviewers{nodes{username mergeRequestInteraction{reviewState}}} headPipeline{status jobs{count}} $LISTING
+   iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus conflicts approved approvalsLeft author{username}
+   reviewers{nodes{username mergeRequestInteraction{reviewState}}} headPipeline{status jobs(retried:false){count}} $LISTING
   }}
   merged: mergeRequests(state:merged,first:100,sort:UPDATED_DESC){nodes{iid webUrl sourceBranch draft}}
  }}
@@ -674,17 +722,9 @@ fn timeline(project: &Project, notes: Vec<RawNote>) -> Vec<PrComment> {
     rows
 }
 
-fn pull_request(project: &Project, mr: RawMr) -> PullRequest {
-    let (mergeable, merge_state_status) = mr.merge_fields();
-    let review_decision = mr.review_decision();
-    let number = mr.number();
-    let cross = mr.cross();
-    let (author, _) = person(project, &mr.author);
-    let stats = mr.diff_stats_summary.unwrap_or(RawStats { additions: 0, deletions: 0, file_count: 0 });
-    let checks = mr
-        .head_pipeline
-        .map(|p| take(p.jobs))
-        .unwrap_or_default()
+/// A pipeline's jobs as the panel's checks.
+fn checks_of(project: &Project, pipeline: RawPipeline) -> Vec<PrCheck> {
+    take(pipeline.jobs)
         .into_iter()
         .map(|job| PrCheck {
             name: job.name,
@@ -694,7 +734,17 @@ fn pull_request(project: &Project, mr: RawMr) -> PullRequest {
             workflow: job.stage.and_then(|s| s.name).filter(|n| !n.is_empty()),
             avatar: None,
         })
-        .collect();
+        .collect()
+}
+
+fn pull_request(project: &Project, mr: RawMr) -> PullRequest {
+    let (mergeable, merge_state_status) = mr.merge_fields();
+    let review_decision = mr.review_decision();
+    let number = mr.number();
+    let cross = mr.cross();
+    let (author, _) = person(project, &mr.author);
+    let stats = mr.diff_stats_summary.unwrap_or(RawStats { additions: 0, deletions: 0, file_count: 0 });
+    let checks = mr.head_pipeline.map(|p| checks_of(project, p)).unwrap_or_default();
     PullRequest {
         number,
         title: mr.title.unwrap_or_default(),
@@ -725,7 +775,7 @@ fn read_prs(project: &Project, out: &str) -> Result<Vec<PullRequest>, String> {
     let mut settled: Vec<RawMr> = take(found.merged).into_iter().chain(take(found.closed)).collect();
     settled.sort_by_key(|mr| std::cmp::Reverse(mr.number()));
     settled.truncate(2);
-    recheck_unchecked(project, &open);
+    recheck_unchecked(project, open.iter());
     Ok(open.into_iter().chain(settled).map(|mr| pull_request(project, mr)).collect())
 }
 
@@ -744,7 +794,9 @@ fn read_marks(project: &Project, out: &str) -> Result<Vec<PrMark>, String> {
     let viewer = data.current_user.map(|u| u.username).unwrap_or_default();
     let Some(found) = data.project else { return Err(not_found(project)) };
     let open = take(found.open);
-    recheck_unchecked(project, &open);
+    // The reader's own alone: a sidebar poll asking GitLab to recompute every
+    // colleague's MR in the project, once a minute each, is load nobody wanted.
+    recheck_unchecked(project, open.iter().filter(|mr| !viewer.is_empty() && mr.author.as_ref().is_some_and(|a| a.username == viewer)));
     let open = open.into_iter().map(|mr| {
         let (mergeable, merge_state_status) = mr.merge_fields();
         let review_decision = mr.review_decision();
@@ -815,9 +867,8 @@ static RECHECKED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Defa
 /// for hours over GraphQL and `need_rebase` four seconds after this. A read,
 /// not a write — it changes nothing on the MR — off the reply, since its
 /// answer is the next poll's.
-fn recheck_unchecked(project: &Project, open: &[RawMr]) {
+fn recheck_unchecked<'a>(project: &Project, open: impl Iterator<Item = &'a RawMr>) {
     let due: Vec<u64> = open
-        .iter()
         .filter(|mr| matches!(mr.detailed_merge_status.as_deref(), None | Some("UNCHECKED")))
         .map(RawMr::number)
         .filter(|n| {
@@ -948,11 +999,17 @@ fn own_head(mr: &RestMr) -> Option<&str> {
     (own && !mr.source_branch.is_empty()).then_some(mr.source_branch.as_str())
 }
 
+/// The project and number of the MR at `url`.
+fn mr_of_url(url: &str) -> Option<(Project, u64)> {
+    let project = project_from_mr_url(url)?;
+    let number = url.rsplit("/-/merge_requests/").next()?.split(['/', '#', '?']).next()?.parse().ok()?;
+    Some((project, number))
+}
+
 /// The source branch of the MR at `url`, where it is this project's and its
 /// tip is in `cwd`'s tree: `task_pr`'s check after a `glab mr create`.
 pub(crate) async fn created_head(cwd: &str, url: &str) -> Option<String> {
-    let project = project_from_mr_url(url)?;
-    let number: u64 = url.rsplit("/-/merge_requests/").next()?.split(['/', '#', '?']).next()?.parse().ok()?;
+    let (project, number) = mr_of_url(url)?;
     let mr = rest_mr(&project, number).await.ok()?;
     let head = own_head(&mr)?.to_string();
     crate::git::has_commit(cwd, mr.sha.as_deref()?).await.then_some(head)
@@ -960,17 +1017,10 @@ pub(crate) async fn created_head(cwd: &str, url: &str) -> Option<String> {
 
 /// Merges it with GitLab's merge API, and checks a failure against the MR
 /// before reporting it, as `github::merge_pr` does.
-///
-/// GitLab merges by the project's own method — merge commit, semi-linear or
-/// fast-forward — so the only choice a merge makes here is whether to squash.
-/// Rebase is read as a plain merge: on a fast-forward project that already is
-/// one, and GitLab's rebase endpoint moves the branch without landing it.
 pub(crate) async fn merge(project: &Project, number: u64, method: MergeMethod) -> Result<(), String> {
-    let path = format!("projects/{}/merge_requests/{number}/merge", project.id());
-    let mut args = vec!["-X", "PUT", path.as_str()];
-    if matches!(method, MergeMethod::Squash) {
-        args.extend(["-F", "squash=true"]);
-    }
+    let settings = api(&project.host, &[&format!("projects/{}", project.id())]).await?;
+    let args = merge_args(project, number, method, &settings)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if let Err(e) = api(&project.host, &args).await {
         if rest_mr(project, number).await.map(|mr| mr.state == "merged").unwrap_or(false) {
             return Ok(());
@@ -980,25 +1030,67 @@ pub(crate) async fn merge(project: &Project, number: u64, method: MergeMethod) -
     Ok(())
 }
 
+/// The merge call for `method`, against the project's own settings
+/// (`projects/:id`'s answer), or the sentence saying why it cannot be done.
+///
+/// GitLab merges by the project's method — merge commit, semi-linear or
+/// fast-forward — and a merge asks only whether to squash. So Rebase is a
+/// plain merge on a project whose history is already linear and refused on a
+/// merge-commit one, rather than quietly landing a merge commit; Squash is
+/// refused where the project never squashes.
+fn merge_args(project: &Project, number: u64, method: MergeMethod, settings: &str) -> Result<Vec<String>, String> {
+    let settings: serde_json::Value = serde_json::from_str(settings).map_err(|e| format!("could not read GitLab's answer: {e}"))?;
+    let merge_method = settings["merge_method"].as_str().unwrap_or("merge");
+    let squash_option = settings["squash_option"].as_str().unwrap_or("default_off");
+    let squash = match method {
+        MergeMethod::Rebase if merge_method == "merge" => {
+            return Err("This GitLab project merges with a merge commit, so it cannot rebase and merge. Pick Merge or Squash.".into())
+        }
+        MergeMethod::Squash if squash_option == "never" => return Err("This GitLab project does not allow squashing. Pick Merge.".into()),
+        MergeMethod::Squash => true,
+        _ => false,
+    };
+    let mut args = vec!["-X".to_string(), "PUT".to_string(), format!("projects/{}/merge_requests/{number}/merge", project.id())];
+    if squash {
+        args.extend(["-F".to_string(), "squash=true".to_string()]);
+    }
+    Ok(args)
+}
+
 /// Deletes a merged or closed MR's source branch from the project, read back
 /// off the MR behind the fork guard `github::delete_branch` keeps.
 pub(crate) async fn delete_branch(project: &Project, number: u64) -> Result<(), String> {
     let mr = rest_mr(project, number).await?;
     let branch = own_head(&mr).ok_or("that branch lives in a fork, so it is not this project's to delete")?;
-    let path = format!("projects/{}/repository/branches/{}", project.id(), encode(branch));
-    api(&project.host, &["-X", "DELETE", &path]).await.map(|_| ())
+    let route = branch_route(project, branch);
+    api(&project.host, &["-X", "DELETE", &route]).await.map(|_| ())
+}
+
+/// The branch's REST route, the branch one encoded segment however many
+/// slashes it holds.
+fn branch_route(project: &Project, branch: &str) -> String {
+    format!("projects/{}/repository/branches/{}", project.id(), encode(branch))
 }
 
 /// Reopens an MR closed elsewhere.
 pub(crate) async fn reopen(project: &Project, number: u64) -> Result<(), String> {
-    let path = format!("projects/{}/merge_requests/{number}", project.id());
-    api(&project.host, &["-X", "PUT", &path, "-f", "state_event=reopen"]).await.map(|_| ())
+    let args = reopen_args(project, number);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    api(&project.host, &args).await.map(|_| ())
 }
 
-/// Takes a draft out of draft, through the mutation GitLab has for it rather
-/// than by editing a "Draft:" prefix off the title.
+fn reopen_args(project: &Project, number: u64) -> Vec<String> {
+    let route = format!("projects/{}/merge_requests/{number}", project.id());
+    ["-X", "PUT", &route, "-f", "state_event=reopen"].map(str::to_string).to_vec()
+}
+
+/// Takes a draft out of draft through `mergeRequestSetDraft`, rather than by
+/// editing a "Draft:" prefix off the title.
+const MARK_READY: &str =
+    "mutation($path:ID!,$iid:String!){mergeRequestSetDraft(input:{projectPath:$path,iid:$iid,draft:false}){errors}}";
+
+/// Takes a draft out of draft.
 pub(crate) async fn mark_ready(project: &Project, number: u64) -> Result<(), String> {
-    const MUTATION: &str = "mutation($path:ID!,$iid:String!){mergeRequestSetDraft(input:{projectPath:$path,iid:$iid,draft:false}){errors}}";
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Data {
@@ -1009,7 +1101,7 @@ pub(crate) async fn mark_ready(project: &Project, number: u64) -> Result<(), Str
         #[serde(default)]
         errors: Vec<String>,
     }
-    let data: Data = graphql(&project.host, MUTATION, &[("path", &project.path), ("iid", &number.to_string())]).await?;
+    let data: Data = graphql(&project.host, MARK_READY, &[("path", &project.path), ("iid", &number.to_string())]).await?;
     match data.merge_request_set_draft.and_then(|d| d.errors.into_iter().next()) {
         Some(e) => Err(e),
         None => Ok(()),
@@ -1209,5 +1301,99 @@ mod tests {
         assert_eq!(access_from(r#"{"permissions":{"project_access":null,"group_access":{"access_level":30}}}"#), Some(true));
         assert_eq!(access_from(r#"{"permissions":{"project_access":{"access_level":20},"group_access":null}}"#), Some(false));
         assert_eq!(access_from(r#"{"id":1}"#), None);
+    }
+
+    #[test]
+    fn a_retried_job_is_no_failing_check() {
+        // gitlab.com's gitlab-org/cli pipeline 20974, captured both ways: a
+        // SUCCESS pipeline whose two flaky jobs passed on a retry.
+        #[derive(Deserialize)]
+        struct Pipeline {
+            all: Nodes<RawJob>,
+            latest: Nodes<RawJob>,
+        }
+        #[derive(Deserialize)]
+        struct Found {
+            pipeline: Pipeline,
+        }
+        let data: ProjectData<Found> = read_graphql(include_str!("fixtures/gitlab_retried_jobs.json")).unwrap();
+        let pipeline = data.project.unwrap().pipeline;
+        let failed = |jobs: Nodes<RawJob>| {
+            let checks = checks_of(&project(), RawPipeline { status: Some("SUCCESS".into()), jobs: Some(jobs) });
+            checks.iter().filter(|c| c.state == CheckState::Failure).count()
+        };
+        assert_eq!(failed(pipeline.all), 2, "every attempt, the retried ones included");
+        assert_eq!(failed(pipeline.latest), 0);
+        assert!(QUERY.contains("jobs(first:50,retried:false)"));
+        assert!(QUERY_MARKS.contains("jobs(retried:false){count}"));
+    }
+
+    #[test]
+    fn glab_is_pointed_only_at_a_host_it_is_signed_in_to() {
+        let signed_in = ["gitlab.example.com".to_string()];
+        assert!(trusted("gitlab.example.com", &signed_in));
+        assert!(trusted("GitLab.Example.com", &signed_in));
+        // Named like GitLab, so read as one, but never handed the token.
+        assert!(!trusted("gitlab.evil.io", &signed_in));
+        assert!(!trusted("gitlab.com", &[]));
+    }
+
+    #[test]
+    fn writes_ask_for_what_they_mean() {
+        let p = project();
+        let strs = |v: Vec<String>| v.join(" ");
+        let merge_commit = r#"{"merge_method":"merge","squash_option":"default_off"}"#;
+        let linear = r#"{"merge_method":"ff","squash_option":"never"}"#;
+        assert_eq!(
+            strs(merge_args(&p, 7, MergeMethod::Squash, merge_commit).unwrap()),
+            "-X PUT projects/acme%2Fplatform%2Fapp/merge_requests/7/merge -F squash=true"
+        );
+        assert_eq!(strs(merge_args(&p, 7, MergeMethod::Merge, merge_commit).unwrap()), "-X PUT projects/acme%2Fplatform%2Fapp/merge_requests/7/merge");
+        assert!(merge_args(&p, 7, MergeMethod::Rebase, merge_commit).unwrap_err().contains("cannot rebase"));
+        assert_eq!(strs(merge_args(&p, 7, MergeMethod::Rebase, linear).unwrap()), "-X PUT projects/acme%2Fplatform%2Fapp/merge_requests/7/merge");
+        assert!(merge_args(&p, 7, MergeMethod::Squash, linear).unwrap_err().contains("does not allow squashing"));
+        assert_eq!(branch_route(&p, "feat/a b"), "projects/acme%2Fplatform%2Fapp/repository/branches/feat%2Fa%20b");
+        assert_eq!(strs(reopen_args(&p, 7)), "-X PUT projects/acme%2Fplatform%2Fapp/merge_requests/7 -f state_event=reopen");
+        assert_eq!(
+            graphql_args(MARK_READY, &[("path", "acme/platform/app"), ("iid", "7")])[3..],
+            ["-f".to_string(), "path=acme/platform/app".into(), "-f".into(), "iid=7".into()]
+        );
+        assert!(MARK_READY.contains("draft:false"));
+    }
+
+    #[test]
+    fn a_created_mr_url_names_its_project_and_number() {
+        let url = "https://gitlab.example.com/acme/platform/app/-/merge_requests/1732";
+        assert_eq!(mr_of_url(url), Some((project(), 1732)));
+        assert_eq!(mr_of_url(&format!("{url}/diffs")), Some((project(), 1732)));
+        assert_eq!(mr_of_url("https://gitlab.example.com/acme/app/-/merge_requests/new"), None);
+        assert_eq!(mr_of_url("https://github.com/o/r/pull/7"), None);
+    }
+
+    /// A checkout's forge is held for the process, but not where nothing could
+    /// be read yet: a remote added later must still be found.
+    #[tokio::test]
+    async fn a_checkout_with_no_remote_is_asked_again() {
+        let dir = std::env::temp_dir().join(format!("dray-gitlabtest-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = dir.to_str().unwrap().to_string();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap().status.success());
+        git(&["init", "-q", "."]);
+        assert_eq!(project_of(&at).await, None);
+        assert!(!FORGES.lock().unwrap().contains_key(&at), "no remote is no answer");
+        git(&["remote", "add", "origin", "https://gitlab.example.com/acme/platform/app.git"]);
+        assert_eq!(project_of(&at).await, Some(project()));
+        assert_eq!(FORGES.lock().unwrap().get(&at), Some(&Some(project())));
+        // A github.com remote beside it settles GitHub, and is held as such.
+        let other = format!("{at}-gh");
+        std::fs::create_dir_all(&other).unwrap();
+        let git2 = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&other).output().unwrap().status.success());
+        git2(&["init", "-q", "."]);
+        git2(&["remote", "add", "origin", "https://gitlab.example.com/acme/app.git"]);
+        git2(&["remote", "add", "gh", "https://github.com/acme/app.git"]);
+        assert_eq!(project_of(&other).await, None);
+        assert_eq!(FORGES.lock().unwrap().get(&other), Some(&None));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
     }
 }

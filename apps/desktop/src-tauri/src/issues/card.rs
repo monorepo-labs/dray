@@ -273,4 +273,18 @@ mod tests {
         let cut = excerpt(&long).unwrap();
         assert!(cut.ends_with('…') && cut.chars().count() <= EXCERPT_CAP + 1);
     }
+
+    #[tokio::test]
+    async fn a_card_repo_is_spelled_the_way_its_tracker_reads_it() {
+        let nowhere = "/dray-no-such-checkout";
+        assert_eq!(card_repo("https://github.com/acme/app.git", nowhere).await, "acme/app");
+        assert_eq!(card_repo("acme/app/", nowhere).await, "acme/app");
+        assert_eq!(card_repo("https://gitlab.example.com/acme/platform/app", nowhere).await, "gitlab.example.com/acme/platform/app");
+        // Two segments read as GitHub, unless they are the chat's own GitLab
+        // project, which takes its host in front.
+        let gitlab = "gitlab:gitlab.example.com/acme/app";
+        assert_eq!(card_repo("acme/app", gitlab).await, "gitlab.example.com/acme/app");
+        assert_eq!(card_repo("other/app", gitlab).await, "other/app");
+        assert_eq!(card_repo("acme/platform/app", "gitlab:gitlab.example.com/acme/platform/app").await, "acme/platform/app");
+    }
 }

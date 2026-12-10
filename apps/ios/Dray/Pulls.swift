@@ -337,7 +337,7 @@ final class PullsModel {
     func searchRows(_ filter: String, _ owner: String?, home: UUID) -> [PullRow] {
         (searches[searchKey(home, filter, owner)]?.prs ?? []).compactMap { p in
             guard let listing = p.mark.listing, let repo = marksRepo(p.mark.url) else { return nil }
-            let at = checkouts[repo] ?? ProjectKey(server: home, path: "github:\(p.repo)")
+            let at = checkouts[repo] ?? ProjectKey(server: home, path: slugKey(p.repo))
             return PullRow(server: at.server, key: at.path, repo: repo, mark: p.mark, listing: listing)
         }
     }

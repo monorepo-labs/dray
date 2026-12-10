@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  cliFixCommand,
   firstLine,
   isSettling,
   markDisagrees,
@@ -734,5 +735,16 @@ describe("marksGaveUp", () => {
     expect(marksGaveUp({ kind: "other", detail: "API rate limit exceeded" })).toBe(false);
     expect(marksGaveUp(new Error("not connected"))).toBe(false);
     expect(marksGaveUp(null)).toBe(false);
+  });
+});
+
+describe("cliFixCommand", () => {
+  it("names the cure for each missing CLI, glab's login with its host", () => {
+    expect(cliFixCommand("no_cli", true)).toBe("brew install gh");
+    expect(cliFixCommand("no_cli", false)).toBe("dray setup");
+    expect(cliFixCommand("not_authenticated", true)).toBe("gh auth login");
+    expect(cliFixCommand("no_glab", false)).toBe("brew install glab");
+    expect(cliFixCommand("glab_not_authenticated", true, "gitlab.example.com")).toBe("glab auth login --hostname gitlab.example.com");
+    expect(cliFixCommand("glab_not_authenticated", true)).toBe("glab auth login");
   });
 });

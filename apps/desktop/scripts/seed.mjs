@@ -27,7 +27,7 @@ const SCENARIOS = {
   bot: "a bot whose tasks are working, idle, done, waiting on you, asking a question and set aside, with replies",
   machines: "an unreachable machine, one turned off and a stopped Boat sandbox",
   pr: "a merge card in the bot's chat for the newest merged PR on monorepo-labs/dray (needs gh)",
-  gitlab: "a merge card in the bot's chat for an open MR on --gitlab <host>/<group>/<project> (needs glab)",
+  gitlab: "a merge card in the bot's chat for the newest merged MR on --gitlab <host>/<group>/<project>, or your own open one with --gitlab-mr <iid> (needs glab)",
 };
 
 // ── arguments ────────────────────────────────────────────────────────────────
@@ -50,6 +50,7 @@ const home = path.resolve(option("--home") ?? defaultHome());
 const noRestart = flag("--no-restart");
 const wipeAll = flag("--all");
 const gitlabProject = option("--gitlab");
+const gitlabMr = option("--gitlab-mr");
 const command = argv[0];
 
 if (!command || command === "ls" || command === "help" || command === "--help") {
@@ -547,24 +548,42 @@ function postCard(task, card, said) {
 }
 
 /**
- * An open merge request's card, read live through `glab` like a PR's through
- * `gh`. Open, not merged: GitLab support is what it tests, and a merged MR
- * draws no status. Its Merge merges for real, so leave it alone.
+ * A merge request's card, read live through `glab` like a PR's through `gh`.
+ * The newest merged one by default, like `pr`, so the card carries no live
+ * Merge button on a real project. `--gitlab-mr <iid>` seeds an open one to see
+ * its pipeline and mergeability, and only one the signed-in glab user wrote:
+ * its Merge merges for real, and never someone else's work.
  */
 function seedGitlab() {
   if (!gitlabProject) return "gitlab: skipped (name a project: --gitlab <host>/<group>/<project>)";
   const [host, ...rest] = gitlabProject.split("/");
   if (!host || rest.length < 2) fail("--gitlab takes <host>/<group>/<project>");
   const fullPath = rest.join("/");
+  if (gitlabMr && !/^\d+$/.test(gitlabMr)) fail("--gitlab-mr takes a merge request's number");
   if (!readJson(P.bots, []).some((b) => b.id === BOT_ID)) seedBot();
-  const route = `projects/${encodeURIComponent(fullPath)}/merge_requests?state=opened&order_by=updated_at&per_page=1`;
-  const glab = spawnSync("glab", ["api", "--hostname", host, route], { encoding: "utf8" });
-  if (glab.status !== 0) {
-    console.warn(`seed: gitlab skipped, glab could not read ${gitlabProject}: ${glab.stderr.trim()}`);
-    return "gitlab: skipped (glab unavailable)";
+  const read = (route) => {
+    const glab = spawnSync("glab", ["api", "--hostname", host, route], { encoding: "utf8", env: { ...process.env, GLAB_NO_PROMPT: "1", NO_PROMPT: "1" } });
+    if (glab.status !== 0) {
+      console.warn(`seed: gitlab skipped, glab could not read ${gitlabProject}: ${glab.stderr.trim()}`);
+      return null;
+    }
+    return JSON.parse(glab.stdout);
+  };
+  const project = encodeURIComponent(fullPath);
+  let mr;
+  if (gitlabMr) {
+    const me = read("user");
+    mr = me && read(`projects/${project}/merge_requests/${gitlabMr}`);
+    if (!mr) return "gitlab: skipped (glab unavailable)";
+    if (mr.state !== "opened") return `gitlab: skipped (!${gitlabMr} is ${mr.state}, not open)`;
+    if (mr.author?.username !== me.username) return `gitlab: skipped (!${gitlabMr} is ${mr.author?.username}'s; seed only your own open MR)`;
+    console.warn(`seed: the card's Merge button merges !${gitlabMr} for real.`);
+  } else {
+    const merged = read(`projects/${project}/merge_requests?state=merged&order_by=updated_at&per_page=1`);
+    if (!merged) return "gitlab: skipped (glab unavailable)";
+    [mr] = merged;
+    if (!mr) return `gitlab: skipped (${gitlabProject} has no merged merge request)`;
   }
-  const [mr] = JSON.parse(glab.stdout);
-  if (!mr) return `gitlab: skipped (${gitlabProject} has no open merge request)`;
   const name = rest.at(-1);
   const repo = ensureRepo(`gitlab-${name}`, { "README.md": `# ${name}\n\nA stand-in checkout whose origin is ${gitlabProject}, for its merge requests.\n` }, `https://${host}/${fullPath}.git`);
   // On the MR's branch, so the tree's own HEAD names it as the row does.

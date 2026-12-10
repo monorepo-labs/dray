@@ -2627,4 +2627,21 @@ mod tests {
         assert_eq!(api_target("acme/app"), (None, "repos/acme/app".to_string()));
         assert_eq!(api_target("git.corp.example/acme/app"), (Some("git.corp.example"), "repos/acme/app".to_string()));
     }
+
+    /// The round trip a merged task's settle rests on (`bots::note_seen_merge`,
+    /// `stalls::remote_with_pr`): a PR's URL to its slug, the slug to the key
+    /// it is read through, and the key back to the slug.
+    #[test]
+    fn a_pr_url_round_trips_through_its_key_on_either_forge() {
+        let gitlab = "https://gitlab.example.com/acme/platform/app/-/merge_requests/7";
+        let slug = slug_from_pr_url(gitlab).unwrap();
+        assert_eq!(slug, "gitlab:gitlab.example.com/acme/platform/app");
+        assert_eq!(slug_key(&slug), slug, "a GitLab key is never prefixed again");
+        assert_eq!(key_slug(&slug_key(&slug)).as_deref(), Some(slug.as_str()));
+        assert_eq!(key_slug(&format!("/{slug}")).as_deref(), Some(slug.as_str()));
+        let github = slug_from_pr_url("https://github.com/acme/app/pull/7").unwrap();
+        assert_eq!(slug_key(&github), "github:acme/app");
+        assert_eq!(key_slug(&slug_key(&github)).as_deref(), Some("acme/app"));
+        assert_eq!(key_slug("/Users/me/app"), None);
+    }
 }

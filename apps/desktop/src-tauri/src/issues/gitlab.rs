@@ -56,22 +56,31 @@ static FOUND_ON: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Defaul
 /// Where to look for a project: the host it names, else the host it was found
 /// on last, then each host glab is signed in to — gitlab.com last, since a
 /// reader with a self-hosted GitLab names its projects far more often.
-///
-/// A leading segment with a dot that glab knows no host by is a group whose
-/// name holds one, and goes back on the path.
 async fn places(host: Option<String>, path: &str) -> Vec<Project> {
     let signed_in = gitlab::signed_in_hosts().await;
+    let found = FOUND_ON.lock().unwrap().clone();
+    order_places(host, path, signed_in, &found)
+}
+
+/// [`places`], given what it reads. Only a host glab is signed in to is ever
+/// asked: the identifier is the prompt's, so its host is anyone's, and glab
+/// would hand that host the reader's token (see `gitlab::trusted`). A leading
+/// segment with a dot that names no such host is a group whose name holds
+/// one, and goes back on the path.
+fn order_places(host: Option<String>, path: &str, signed_in: Vec<String>, found_on: &HashMap<String, String>) -> Vec<Project> {
     if let Some(host) = host {
-        if signed_in.contains(&host) || host == "gitlab.com" || host.starts_with("gitlab.") {
+        if signed_in.contains(&host) {
             return vec![Project { host, path: path.to_string() }];
         }
-        return Box::pin(places(None, &format!("{host}/{path}"))).await;
+        return order_places(None, &format!("{host}/{path}"), signed_in, found_on);
     }
     let mut hosts = signed_in;
     hosts.sort_by_key(|h| h == "gitlab.com");
-    if let Some(found) = FOUND_ON.lock().unwrap().get(path) {
-        hosts.retain(|h| h != found);
-        hosts.insert(0, found.clone());
+    if let Some(found) = found_on.get(path) {
+        if hosts.contains(found) {
+            hosts.retain(|h| h != found);
+            hosts.insert(0, found.clone());
+        }
     }
     hosts.into_iter().map(|host| Project { host, path: path.to_string() }).collect()
 }
@@ -245,5 +254,22 @@ mod tests {
         let comments = map_comments(&project, &issue.url, &notes);
         assert_eq!(comments.len(), 1, "the system note is left out");
         assert_eq!(comments[0].url.as_deref(), Some("https://gitlab.example.com/acme/platform/app/-/work_items/307#note_9002"));
+    }
+
+    #[test]
+    fn only_a_signed_in_host_is_ever_asked() {
+        let signed_in = || vec!["gitlab.com".to_string(), "code.corp.dev".to_string()];
+        let none = HashMap::new();
+        let hosts = |places: Vec<Project>| places.into_iter().map(|p| format!("{}|{}", p.host, p.path)).collect::<Vec<_>>();
+        assert_eq!(hosts(order_places(Some("code.corp.dev".into()), "a/b", signed_in(), &none)), ["code.corp.dev|a/b"]);
+        // Named like GitLab but not signed in: never asked, read as a group.
+        assert_eq!(
+            hosts(order_places(Some("gitlab.evil.io".into()), "a/b", signed_in(), &none)),
+            ["code.corp.dev|gitlab.evil.io/a/b", "gitlab.com|gitlab.evil.io/a/b"]
+        );
+        assert_eq!(hosts(order_places(None, "a/b/c", signed_in(), &none)), ["code.corp.dev|a/b/c", "gitlab.com|a/b/c"]);
+        let found = HashMap::from([("a/b/c".to_string(), "gitlab.com".to_string())]);
+        assert_eq!(hosts(order_places(None, "a/b/c", signed_in(), &found)), ["gitlab.com|a/b/c", "code.corp.dev|a/b/c"]);
+        assert!(order_places(Some("gitlab.com".into()), "a/b", Vec::new(), &none).is_empty());
     }
 }
