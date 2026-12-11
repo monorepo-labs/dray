@@ -180,6 +180,29 @@ describe("withDetected", () => {
     expect([...detected].sort()).toEqual(["apps/api:build", "apps/web:test", "install"]);
   });
 
+  it("adds the env example's names nothing saved, empty, and keeps an app detection turned off", () => {
+    const { setup } = withDetected(null, {
+      runtime: "Node · pnpm 11.9 · Rust",
+      install: null,
+      workspace: null,
+      apps: [{ name: "dray", path: "apps/desktop/src-tauri", build: "cargo build", test: "cargo test", enabled: false }],
+      env: ["DATABASE_URL", "API_KEY"],
+    });
+    expect(setup.apps[0].enabled).toBe(false);
+    expect(setup.env).toEqual([
+      { name: "DATABASE_URL", value: "" },
+      { name: "API_KEY", value: "" },
+    ]);
+    const saved = withDetected(
+      { slug: "x/app", branch: "main", status: "ready", runtime: "", install: "", workspace: null, apps: [], env: ["API_KEY"], build: null },
+      { runtime: null, install: null, workspace: null, apps: [], env: ["DATABASE_URL", "API_KEY"] },
+    );
+    expect(saved.setup.env).toEqual([
+      { name: "API_KEY", value: null },
+      { name: "DATABASE_URL", value: "" },
+    ]);
+  });
+
   it("carries a saved variable's sensitive mark onto its row, so a save sends it back", () => {
     const { setup } = withDetected(
       {

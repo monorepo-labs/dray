@@ -106,12 +106,15 @@ export type CloudBuild = {
   endedAt: string | null;
 };
 
-/// What `detect_cloud_setup` reads off a checkout.
+/// What `detect_cloud_setup` reads off a checkout. `env` and `enabled` are
+/// absent from a server older than them.
 export type DetectedSetup = {
   runtime: string | null;
   install: string | null;
   workspace: string | null;
-  apps: { name: string; path: string; build: string | null; test: string | null }[];
+  apps: { name: string; path: string; build: string | null; test: string | null; enabled?: boolean }[];
+  /// Names out of the repo's `.env.example` and its kin.
+  env?: string[];
 };
 
 /// One env var on the setup page: `value` null keeps what is saved.
@@ -305,8 +308,18 @@ export function withDetected(
     } else {
       if (app.build) detected.add(`${app.path}:build`);
       if (app.test) detected.add(`${app.path}:test`);
-      apps.push({ name: app.name, path: app.path, enabled: !!(app.build || app.test), build: app.build ?? "", test: app.test ?? "" });
+      const enabled = (app.enabled ?? true) && !!(app.build || app.test);
+      apps.push({ name: app.name, path: app.path, enabled, build: app.build ?? "", test: app.test ?? "" });
     }
+  }
+  const env: EnvEdit[] = (saved?.env ?? []).map((name) => ({
+    name,
+    value: null,
+    ...(saved?.sensitive?.includes(name) && { sensitive: true }),
+  }));
+  // A name the repo's env example lists and nothing saved yet, its value left to fill.
+  for (const name of found?.env ?? []) {
+    if (!env.some((e) => e.name === name)) env.push({ name, value: "" });
   }
   return {
     setup: {
@@ -315,7 +328,7 @@ export function withDetected(
       install: pick("install", saved?.install, found?.install),
       workspace: saved?.workspace ?? found?.workspace ?? null,
       apps,
-      env: (saved?.env ?? []).map((name) => ({ name, value: null, ...(saved?.sensitive?.includes(name) && { sensitive: true }) })),
+      env,
     },
     detected,
   };

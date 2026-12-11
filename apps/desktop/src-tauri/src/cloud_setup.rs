@@ -13,12 +13,16 @@ use serde_json::Value;
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedSetup {
-    /// "Node 22.19 · pnpm 10.4", or null where nothing says.
+    /// Every runtime the repo uses: "Node 22.19 · pnpm 10.4 · Rust", or null
+    /// where nothing says.
     pub runtime: Option<String>,
+    /// Each runtime's install, joined with `&&`.
     pub install: Option<String>,
     /// "pnpm workspace", or null for a single app.
     pub workspace: Option<String>,
     pub apps: Vec<DetectedApp>,
+    /// Variable names out of the repo's `.env.example` and its kin.
+    pub env: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -29,6 +33,10 @@ pub struct DetectedApp {
     pub path: String,
     pub build: Option<String>,
     pub test: Option<String>,
+    /// Off for a project found below the root in another language: a repo
+    /// carrying seven crates should not compile all seven in every base build
+    /// unasked, and one needing system libraries would fail it.
+    pub enabled: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -159,8 +167,8 @@ fn package_manager(tree: &dyn Tree, manifest: Option<&Value>) -> Option<(Pm, Opt
     Some((pm, None))
 }
 
-/// Every file detection opens at the root; any other it opens is a workspace's
-/// `package.json`. What the GitHub read fetches up front.
+/// Node's files at the root. With every `package.json`, [`MARKERS`] and
+/// [`ENV_FILES`], what the GitHub read fetches up front.
 const READ_AT_ROOT: [&str; 4] = ["package.json", "pnpm-workspace.yaml", ".nvmrc", ".node-version"];
 
 fn node_version(tree: &dyn Tree, manifest: Option<&Value>) -> Option<String> {
@@ -273,6 +281,7 @@ fn detect_node(tree: &dyn Tree, manifest: Option<&Value>) -> Option<DetectedSetu
             path: ".".into(),
             build: has_script(&m, "build").then(|| pm.root("build")),
             test: has_script(&m, "test").then(|| pm.root("test")),
+            enabled: true,
         });
     } else {
         let excluded: Vec<String> = globs.iter().filter_map(|g| g.strip_prefix('!')).flat_map(|g| expand(tree, g)).collect();
@@ -289,43 +298,216 @@ fn detect_node(tree: &dyn Tree, manifest: Option<&Value>) -> Option<DetectedSetu
             let name = m["name"].as_str().map(str::to_string).unwrap_or(folder);
             let build = has_script(&m, "build").then(|| pm.filtered(&name, &path, "build"));
             let test = has_script(&m, "test").then(|| pm.filtered(&name, &path, "test"));
-            apps.push(DetectedApp { name, path, build, test });
+            apps.push(DetectedApp { name, path, build, test, enabled: true });
         }
     }
-    Some(DetectedSetup { runtime: Some(runtime), install: Some(install_for(pm, tree)), workspace, apps })
+    Some(DetectedSetup { runtime: Some(runtime), install: Some(install_for(pm, tree)), workspace, apps, env: vec![] })
 }
 
-/// One root app for a repo in a language whose tooling names one command for
-/// everything.
-fn single(tree: &dyn Tree, runtime: &str, install: Option<&str>, build: &str, test: &str) -> DetectedSetup {
-    DetectedSetup {
-        runtime: Some(runtime.into()),
-        install: install.map(str::to_string),
-        workspace: None,
-        apps: vec![DetectedApp { name: tree.name(), path: ".".into(), build: Some(build.into()), test: Some(test.into()) }],
+/// How far below the root a Rust, Go or Python project is looked for:
+/// `apps/desktop/src-tauri` is three.
+const DEPTH: usize = 3;
+
+/// Folders the walk never enters: their manifests are build output, vendored
+/// code or test inputs, not the repo's own projects.
+const SKIP: [&str; 9] = ["target", "vendor", "dist", "build", "fixtures", "testdata", "tests", "examples", "third_party"];
+
+/// Files that name a project's language or its version, read wherever the
+/// walk finds them.
+const MARKERS: [&str; 5] = ["Cargo.toml", "go.mod", "rust-toolchain", "rust-toolchain.toml", ".python-version"];
+
+/// Where a repo says which env vars it needs, values left out.
+const ENV_FILES: [&str; 5] = [".env.example", ".env.sample", ".env.template", ".env.dist", ".env.local.example"];
+
+/// A Rust, Go or Python project the walk found.
+struct Project {
+    name: String,
+    path: String,
+    /// Label parts: "Rust 1.85", or "Python 3.12" and "uv".
+    runtime: Vec<String>,
+    install: String,
+    build: String,
+    test: String,
+    cargo_workspace: bool,
+}
+
+/// `name = "…"` under a Cargo.toml's `[package]`, read by line.
+fn package_name(toml: &str) -> Option<String> {
+    let mut inside = false;
+    for line in toml.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == "[package]";
+        } else if let Some(value) = inside.then(|| line.strip_prefix("name")).flatten() {
+            let value = value.trim_start().strip_prefix('=')?.trim().trim_matches('"');
+            return (!value.is_empty()).then(|| value.to_string());
+        }
     }
+    None
 }
 
-/// Reads `tree` for its setup. A repo nothing here recognises answers empty,
-/// which the page shows as fields to fill.
+/// The version the root pins. Only the root's makes the label: rustup and
+/// pyenv already honour a subfolder's own pin there, and one crate pinning a
+/// newer toolchain shouldn't read as the whole repo's.
+fn pinned(tree: &dyn Tree, files: &[&str]) -> Option<String> {
+    files.iter().find_map(|f| {
+        let text = read_text(tree, f)?;
+        // rust-toolchain.toml says `channel = "1.85.0"`; the others are the version alone.
+        let raw = text.lines().map(str::trim).find(|l| l.starts_with("channel")).unwrap_or(text.trim()).to_string();
+        let value = raw.split_once('=').map_or(raw.as_str(), |(_, v)| v).trim().trim_matches('"');
+        value.starts_with(|c: char| c.is_ascii_digit()).then(|| short_version(value)).flatten()
+    })
+}
+
+/// The project in `dir`, if it holds one. A folder is one project: the first
+/// marker found names it.
+fn project_at(tree: &dyn Tree, dir: &str) -> Option<Project> {
+    let root = dir.is_empty();
+    let path = if root { ".".to_string() } else { dir.to_string() };
+    let folder = || if root { tree.name() } else { dir.rsplit('/').next().unwrap_or(dir).to_string() };
+    let versioned = |label: &str, v: Option<String>| v.map_or(label.to_string(), |v| format!("{label} {v}"));
+    // The root keeps the bare commands; a subfolder names itself in each.
+    let pick = |at_root: &str, below: String| if root { at_root.to_string() } else { below };
+
+    if let Some(toml) = read_text(tree, &join(dir, "Cargo.toml")).or_else(|| tree.exists(&join(dir, "Cargo.toml")).then(String::new)) {
+        let manifest = format!("--manifest-path {}", join(dir, "Cargo.toml"));
+        return Some(Project {
+            name: package_name(&toml).unwrap_or_else(folder),
+            runtime: vec![versioned("Rust", pinned(tree, &["rust-toolchain.toml", "rust-toolchain"]))],
+            install: pick("cargo fetch", format!("cargo fetch {manifest}")),
+            build: pick("cargo build", format!("cargo build {manifest}")),
+            test: pick("cargo test", format!("cargo test {manifest}")),
+            cargo_workspace: toml.lines().any(|l| l.trim() == "[workspace]"),
+            path,
+        });
+    }
+    if tree.exists(&join(dir, "go.mod")) {
+        let gomod = read_text(tree, &join(dir, "go.mod")).unwrap_or_default();
+        let module = gomod.lines().find_map(|l| l.trim().strip_prefix("module ")).map(|m| m.trim().rsplit('/').next().unwrap_or(m).to_string());
+        let version = gomod.lines().find_map(|l| l.trim().strip_prefix("go ")).and_then(short_version);
+        return Some(Project {
+            name: module.filter(|m| !m.is_empty()).unwrap_or_else(folder),
+            runtime: vec![versioned("Go", version)],
+            install: pick("go mod download", format!("go -C {dir} mod download")),
+            build: pick("go build ./...", format!("go -C {dir} build ./...")),
+            test: pick("go test ./...", format!("go -C {dir} test ./...")),
+            cargo_workspace: false,
+            path,
+        });
+    }
+    let python = || versioned("Python", pinned(tree, &[".python-version"]));
+    if tree.exists(&join(dir, "uv.lock")) {
+        return Some(Project {
+            name: folder(),
+            runtime: vec![python(), "uv".into()],
+            install: pick("uv sync", format!("uv --directory {dir} sync")),
+            build: pick("uv build", format!("uv --directory {dir} build")),
+            test: pick("uv run pytest", format!("uv --directory {dir} run pytest")),
+            cargo_workspace: false,
+            path,
+        });
+    }
+    if tree.exists(&join(dir, "requirements.txt")) {
+        return Some(Project {
+            name: folder(),
+            runtime: vec![python()],
+            install: format!("pip install -r {}", join(dir, "requirements.txt")),
+            build: pick("python -m build", format!("python -m build {dir}")),
+            test: pick("pytest", format!("cd {dir} && pytest")),
+            cargo_workspace: false,
+            path,
+        });
+    }
+    None
+}
+
+/// Every Rust, Go and Python project down to [`DEPTH`], root first. A crate
+/// inside a Cargo workspace is the workspace's, so only the workspace counts.
+fn projects(tree: &dyn Tree) -> Vec<Project> {
+    let mut out: Vec<Project> = Vec::new();
+    let mut workspaces: Vec<String> = Vec::new();
+    let mut level = vec![String::new()];
+    for depth in 0..=DEPTH {
+        let mut next = Vec::new();
+        for dir in level {
+            if let Some(found) = project_at(tree, &dir) {
+                let member = found.runtime[0].starts_with("Rust")
+                    && workspaces.iter().any(|w| w.is_empty() || dir.starts_with(&format!("{w}/")));
+                if !member {
+                    if found.cargo_workspace {
+                        workspaces.push(dir.clone());
+                    }
+                    out.push(found);
+                }
+            }
+            if depth < DEPTH {
+                next.extend(tree.dirs(&dir).into_iter().filter(|n| !SKIP.contains(&n.as_str())).map(|n| join(&dir, &n)));
+            }
+        }
+        level = next;
+    }
+    out
+}
+
+/// A dotenv line's variable name: `NAME=…` or `export NAME=…`.
+fn env_name(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+    let name = line.split_once('=')?.0.trim();
+    let valid = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    valid.then_some(name)
+}
+
+/// The names every env example at the root or in an app's folder lists, in
+/// the order first met.
+fn env_names(tree: &dyn Tree, apps: &[DetectedApp]) -> Vec<String> {
+    let mut dirs = vec![""];
+    dirs.extend(apps.iter().map(|a| a.path.as_str()).filter(|p| *p != "."));
+    let mut out: Vec<String> = Vec::new();
+    for file in dirs.iter().flat_map(|d| ENV_FILES.iter().map(move |f| join(d, f))) {
+        for name in read_text(tree, &file).iter().flat_map(|t| t.lines().filter_map(env_name)) {
+            if !out.iter().any(|n| n == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Reads `tree` for its setup: Node from the root's `package.json` and its
+/// workspaces, then every Rust, Go and Python project the walk finds, each
+/// adding its runtime and install. A repo nothing here recognises answers
+/// empty, which the page shows as fields to fill.
 fn detect_in(tree: &dyn Tree) -> DetectedSetup {
     let manifest = read_json(tree, "package.json");
-    if let Some(found) = detect_node(tree, manifest.as_ref()) {
-        return found;
+    let mut found = detect_node(tree, manifest.as_ref()).unwrap_or_default();
+    let mut runtime: Vec<String> = found.runtime.take().map(|r| r.split(" · ").map(str::to_string).collect()).unwrap_or_default();
+    let mut install: Vec<String> = found.install.take().into_iter().collect();
+    // One label per tool: crates pinning different toolchains still read "Rust" once.
+    let tool = |part: &str| part.split(' ').next().unwrap_or(part).to_lowercase();
+    for p in projects(tree) {
+        for part in p.runtime {
+            if !runtime.iter().any(|r| tool(r) == tool(&part)) {
+                runtime.push(part);
+            }
+        }
+        if !install.contains(&p.install) {
+            install.push(p.install);
+        }
+        // A Node app already holds this folder; its runtime and install still count.
+        if found.apps.iter().any(|a| a.path == p.path) {
+            continue;
+        }
+        let enabled = p.path == ".";
+        found.apps.push(DetectedApp { name: p.name, path: p.path, build: Some(p.build), test: Some(p.test), enabled });
     }
-    if tree.exists("Cargo.toml") {
-        return single(tree, "Rust", Some("cargo fetch"), "cargo build", "cargo test");
+    // A repo whose one project sits in a subfolder still builds it.
+    if let [only] = found.apps.as_mut_slice() {
+        only.enabled = true;
     }
-    if tree.exists("go.mod") {
-        return single(tree, "Go", Some("go mod download"), "go build ./...", "go test ./...");
-    }
-    if tree.exists("uv.lock") {
-        return single(tree, "Python · uv", Some("uv sync"), "uv build", "uv run pytest");
-    }
-    if tree.exists("requirements.txt") {
-        return single(tree, "Python", Some("pip install -r requirements.txt"), "python -m build", "pytest");
-    }
-    DetectedSetup::default()
+    found.runtime = (!runtime.is_empty()).then(|| runtime.join(" · "));
+    found.install = (!install.is_empty()).then(|| install.join(" && "));
+    found.env = env_names(tree, &found.apps);
+    found
 }
 
 /// Reads the checkout at `root` for its setup.
@@ -399,9 +581,14 @@ fn wanted(blobs: &[(String, String)]) -> Vec<&(String, String)> {
     let mut out: Vec<&(String, String)> = blobs
         .iter()
         .filter(|(path, sha)| {
+            let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+            let folders = || dir.split('/').filter(|s| !s.is_empty());
+            let walked = folders().count() <= DEPTH && folders().all(|s| listed(s) && !SKIP.contains(&s));
             sha.chars().all(|c| c.is_ascii_hexdigit())
                 && !sha.is_empty()
-                && (READ_AT_ROOT.contains(&path.as_str()) || (path.ends_with("/package.json") && path.split('/').all(listed)))
+                && (READ_AT_ROOT.contains(&path.as_str())
+                    || (file == "package.json" && folders().all(listed))
+                    || ((MARKERS.contains(&file) || ENV_FILES.contains(&file)) && walked))
         })
         .collect();
     out.sort_by_key(|(path, _)| path.matches('/').count());
@@ -489,12 +676,13 @@ mod tests {
         assert_eq!(
             found.apps,
             vec![
-                DetectedApp { name: "@p/api".into(), path: "apps/api".into(), build: Some("pnpm --filter @p/api build".into()), test: None },
+                DetectedApp { name: "@p/api".into(), path: "apps/api".into(), build: Some("pnpm --filter @p/api build".into()), test: None, enabled: true },
                 DetectedApp {
                     name: "web".into(),
                     path: "apps/web".into(),
                     build: Some("pnpm --filter web build".into()),
                     test: Some("pnpm --filter web test".into()),
+                    enabled: true,
                 },
             ]
         );
@@ -581,9 +769,74 @@ mod tests {
         assert_eq!(
             found.apps,
             vec![
-                DetectedApp { name: "api".into(), path: "apps/api".into(), build: None, test: Some("pnpm --filter api test".into()) },
-                DetectedApp { name: "@x/web".into(), path: "apps/web".into(), build: Some("pnpm --filter @x/web build".into()), test: None },
+                DetectedApp { name: "api".into(), path: "apps/api".into(), build: None, test: Some("pnpm --filter api test".into()), enabled: true },
+                DetectedApp { name: "@x/web".into(), path: "apps/web".into(), build: Some("pnpm --filter @x/web build".into()), test: None, enabled: true },
             ]
         );
+    }
+
+    /// A Node workspace with crates and a Go module in subfolders: every
+    /// runtime is named once, each install runs in its own folder, and a
+    /// Cargo workspace's members and anything under `target` don't count.
+    #[test]
+    fn reads_every_runtime_below_the_root() {
+        let dir = Scratch::new();
+        let root = dir.path();
+        write(root, "package.json", r#"{"packageManager":"pnpm@11.9.0"}"#);
+        write(root, "pnpm-workspace.yaml", "packages:\n  - apps/*\n");
+        write(root, "apps/web/package.json", r#"{"name":"web","scripts":{"build":"next build"}}"#);
+        write(root, "apps/desktop/src-tauri/Cargo.toml", "[package]\nname = \"dray\"\nversion = \"0.1.0\"\n");
+        write(root, "apps/gpui/Cargo.toml", "[package]\nname = \"gpui-app\"\n");
+        write(root, "apps/gpui/rust-toolchain.toml", "[toolchain]\nchannel = \"1.100.0\"\n");
+        write(root, "crates/ws/Cargo.toml", "[workspace]\nmembers = [\"member\"]\n");
+        write(root, "crates/ws/member/Cargo.toml", "[package]\nname = \"member\"\n");
+        write(root, "crates/ws/target/x/Cargo.toml", "[package]\nname = \"built\"\n");
+        write(root, "services/api/go.mod", "module github.com/x/api\n\ngo 1.22.3\n");
+
+        let found = detect(root);
+        assert_eq!(found.runtime.as_deref(), Some("Node · pnpm 11.9 · Rust · Go 1.22"));
+        assert_eq!(
+            found.install.as_deref(),
+            Some(
+                "pnpm install --frozen-lockfile && cargo fetch --manifest-path apps/gpui/Cargo.toml \
+                 && cargo fetch --manifest-path crates/ws/Cargo.toml && go -C services/api mod download \
+                 && cargo fetch --manifest-path apps/desktop/src-tauri/Cargo.toml"
+            )
+        );
+        let apps: Vec<(&str, &str, bool)> = found.apps.iter().map(|a| (a.name.as_str(), a.path.as_str(), a.enabled)).collect();
+        assert_eq!(
+            apps,
+            [
+                ("web", "apps/web", true),
+                ("gpui-app", "apps/gpui", false),
+                ("ws", "crates/ws", false),
+                ("api", "services/api", false),
+                ("dray", "apps/desktop/src-tauri", false),
+            ]
+        );
+        assert_eq!(found.apps[4].test.as_deref(), Some("cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"));
+        assert_eq!(found.apps[3].build.as_deref(), Some("go -C services/api build ./..."));
+    }
+
+    #[test]
+    fn a_lone_project_in_a_subfolder_is_on() {
+        let dir = Scratch::new();
+        write(dir.path(), "server/uv.lock", "");
+        write(dir.path(), ".python-version", "3.12.4\n");
+        let found = detect(dir.path());
+        assert_eq!(found.runtime.as_deref(), Some("Python 3.12 · uv"));
+        assert_eq!(found.install.as_deref(), Some("uv --directory server sync"));
+        assert!(found.apps[0].enabled);
+    }
+
+    #[test]
+    fn reads_env_names_from_examples() {
+        let dir = Scratch::new();
+        let root = dir.path();
+        write(root, "package.json", r#"{"workspaces":["apps/*"]}"#);
+        write(root, "apps/web/package.json", r#"{"name":"web"}"#);
+        write(root, ".env.example", "# Database\nDATABASE_URL=postgres://localhost\nexport API_KEY=\n\nnot a var\n1BAD=x\n");
+        write(root, "apps/web/.env.sample", "API_KEY=again\nNEXT_PUBLIC_URL=\"http://x\"\n");
+        assert_eq!(detect(root).env, ["DATABASE_URL", "API_KEY", "NEXT_PUBLIC_URL"]);
     }
 }
