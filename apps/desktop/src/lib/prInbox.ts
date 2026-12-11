@@ -76,6 +76,17 @@ export function pullsReads(
 /// where the key names one.
 export type PullsError = { name: string; repo?: string; error: PrUnavailable };
 
+/// A failed read's repo, named as `rowRepoName` names its rows so the filter
+/// lists it once: `owner/name` on GitHub, the project's path on GitLab. Takes
+/// a `github:`/`gitlab:` key's slug or a known `host/owner/name`; a GitHub
+/// owner never holds a slash, so three segments or more carry a host.
+export function failedReadRepo(slug: string | undefined): string | undefined {
+  if (!slug) return undefined;
+  const bare = slug.replace(/^gitlab:/, "");
+  const parts = bare.split("/");
+  return parts.length >= 3 || bare !== slug ? parts.slice(1).join("/") : bare;
+}
+
 /// The failed reads worth a red row under the repo filter. A repo GitHub says
 /// does not exist is said only while that repo is the one picked: across every
 /// repo it is noise, a project pointing somewhere stale (Yogesh: "if they had

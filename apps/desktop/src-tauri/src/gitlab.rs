@@ -123,14 +123,49 @@ struct Hosts {
     read: bool,
 }
 
-static HOSTS: Mutex<Option<(Instant, Hosts)>> = Mutex::new(None);
-static READING_HOSTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static HOSTS: HostCache = HostCache::new();
 
-/// The held reading of `glab auth status`, while it still stands.
-fn fresh_hosts() -> Option<Hosts> {
-    let held = HOSTS.lock().unwrap();
-    let (at, hosts) = held.as_ref()?;
-    (at.elapsed() < if hosts.read { HOSTS_FOR } else { FAILED_HOSTS_FOR }).then(|| hosts.clone())
+/// The last reading of glab's hosts, and a lock so one refresh runs at a time:
+/// a refresh is a glab per host for up to 10s, and every caller arriving
+/// during it would otherwise start its own batch.
+struct HostCache {
+    held: Mutex<Option<(Instant, Hosts)>>,
+    refresh: tokio::sync::Mutex<()>,
+}
+
+impl HostCache {
+    const fn new() -> Self {
+        Self { held: Mutex::new(None), refresh: tokio::sync::Mutex::const_new(()) }
+    }
+
+    fn fresh(&self) -> Option<Hosts> {
+        let held = self.held.lock().unwrap();
+        let (at, hosts) = held.as_ref()?;
+        (at.elapsed() < if hosts.read { HOSTS_FOR } else { FAILED_HOSTS_FOR }).then(|| hosts.clone())
+    }
+
+    fn set(&self, hosts: Option<Hosts>) {
+        *self.held.lock().unwrap() = hosts.map(|hosts| (Instant::now(), hosts));
+    }
+
+    /// The held reading while it stands, else `read`'s, which only one caller
+    /// runs: the rest wait on it and take its answer.
+    async fn get<F, Fut>(&self, read: F) -> Hosts
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Hosts>,
+    {
+        if let Some(hosts) = self.fresh() {
+            return hosts;
+        }
+        let _one = self.refresh.lock().await;
+        if let Some(hosts) = self.fresh() {
+            return hosts;
+        }
+        let hosts = read().await;
+        self.set(Some(hosts.clone()));
+        hosts
+    }
 }
 
 /// How long a reading of `glab auth status` stands. It asks every host's API,
@@ -143,45 +178,163 @@ const FAILED_HOSTS_FOR: Duration = Duration::from_secs(30);
 /// The hosts glab is set up for, read from `glab auth status` and held a few
 /// minutes. Empty where glab is not installed.
 async fn hosts() -> Hosts {
-    if let Some(hosts) = fresh_hosts() {
-        return hosts;
-    }
-    // One reading at a time: every poll landing on an empty cache would each
-    // spawn `glab auth status --all`, which asks every host's API. Whoever
-    // waited takes the reading the first one made.
-    let _reading = READING_HOSTS.lock().await;
-    if let Some(hosts) = fresh_hosts() {
-        return hosts;
-    }
+    HOSTS.get(read_hosts).await
+}
+
+async fn read_hosts() -> Hosts {
     let Some(bin) = binpath::glab().await else { return Hosts::default() };
-    let mut hosts = Hosts::default();
-    // `--all`, or glab lists only the host its context picks: the cwd's
-    // remote or an inherited `GITLAB_HOST`. Every other host then read as
-    // logged out, and a self-hosted one as not GitLab at all. A glab from
-    // before `--all` listed every host plainly, so it is asked that way.
-    for all in [true, false] {
-        let mut command = auth_status(&bin, all);
-        // It reports to stderr, and exits non-zero when any one host fails,
-        // which is the ordinary case beside an unused gitlab.com.
-        let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), command.output()).await else { break };
-        let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        if text.contains("unknown flag: --all") {
-            continue;
-        }
-        hosts = Hosts { read: true, ..parse_auth_status(&text) };
-        break;
+    let names = config_hosts();
+    if names.is_empty() {
+        all_hosts(&bin).await
+    } else {
+        each_host(names, |host| answer(auth_status(&bin, Some(&host))), STATUS_WAIT).await
     }
-    *HOSTS.lock().unwrap() = Some((Instant::now(), hosts.clone()));
+}
+
+/// How long one host's `glab auth status` may take. A host that does not
+/// answer — behind a VPN that is off, say — takes glab 30s to give up on.
+const STATUS_WAIT: Duration = Duration::from_secs(10);
+
+/// Each host asked on its own and all at once, so one host that never answers
+/// costs its own sign-in alone: `--all` asks them in turn and prints nothing
+/// past a dead one until it gives up, which held every other host with it.
+/// A host still silent after `wait` is known and not signed in; the read
+/// failed only where no host answered at all, the reader likely offline.
+async fn each_host<F, Fut>(names: Vec<String>, run: F, wait: Duration) -> Hosts
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
+    let answers = futures_util::future::join_all(names.iter().map(|host| {
+        let asked = run(host.clone());
+        async move { tokio::time::timeout(wait, asked).await.ok().flatten() }
+    }))
+    .await;
+    let mut hosts = Hosts { known: names, ..Hosts::default() };
+    for (host, text) in hosts.known.clone().iter().zip(answers) {
+        let Some(text) = text else { continue };
+        hosts.read = true;
+        let said = parse_auth_status(&text);
+        if said.signed_in.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+            hosts.signed_in.push(host.clone());
+        }
+        if said.http.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+            hosts.http.push(host.clone());
+        }
+    }
     hosts
 }
 
-/// `glab auth status` over every host glab has config for, from home with no
-/// `GITLAB_HOST` inherited, either of which narrows it to one.
-fn auth_status(bin: &std::path::Path, all: bool) -> Command {
+/// What a `glab auth status` printed, both streams, or `None` where it could
+/// not run. It reports to stderr, and exits non-zero on any failing host.
+async fn answer(mut command: Command) -> Option<String> {
+    let out = command.output().await.ok()?;
+    Some(format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+/// Every host through one `glab auth status --all`, where glab's config file
+/// could not be found to name them. A glab from before `--all` listed every
+/// host plainly, so it is asked that way.
+async fn all_hosts(bin: &std::path::Path) -> Hosts {
+    for all in [true, false] {
+        let mut command = auth_status(bin, None);
+        if all {
+            command.arg("--all");
+        }
+        let Ok(Some(text)) = tokio::time::timeout(STATUS_WAIT, answer(command)).await else { break };
+        if lacks_all(&text) {
+            continue;
+        }
+        return Hosts { read: true, ..parse_auth_status(&text) };
+    }
+    Hosts::default()
+}
+
+/// Whether glab refused `--all`, a build from before it. glab 1.116 styles
+/// its errors "Unknown flag: --all".
+fn lacks_all(said: &str) -> bool {
+    said.to_lowercase().contains("unknown flag: --all")
+}
+
+/// The hosts glab's config files list, read off disk without asking any of
+/// them. Every file found is read and their hosts merged, since which one a
+/// given glab reads has moved between releases; a host only a stale file
+/// names is asked like any other and answers as not signed in.
+fn config_hosts() -> Vec<String> {
+    merge_config_hosts(config_files().iter().filter_map(|path| std::fs::read_to_string(path).ok()))
+}
+
+fn merge_config_hosts(texts: impl Iterator<Item = String>) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for text in texts {
+        for host in parse_config_hosts(&text) {
+            if !hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
+                hosts.push(host);
+            }
+        }
+    }
+    hosts
+}
+
+/// Where glab keeps `config.yml`: `GLAB_CONFIG_DIR` alone where set, else the
+/// XDG directory, `~/.config` (which glab 1.116 prefers where it exists), the
+/// Mac's `~/Library/Application Support`, and Windows' `APPDATA`.
+fn config_files() -> Vec<std::path::PathBuf> {
+    if let Some(dir) = std::env::var_os("GLAB_CONFIG_DIR") {
+        return vec![std::path::PathBuf::from(dir).join("config.yml")];
+    }
+    let mut dirs = Vec::new();
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        dirs.push(std::path::PathBuf::from(xdg));
+    }
+    if let Some(home) = std::env::home_dir() {
+        dirs.push(home.join(".config"));
+        dirs.push(home.join("Library/Application Support"));
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(std::path::PathBuf::from(appdata));
+    }
+    dirs.into_iter().map(|dir| dir.join("glab-cli").join("config.yml")).collect()
+}
+
+/// The keys under `hosts:` in glab's `config.yml`, one indent in.
+fn parse_config_hosts(text: &str) -> Vec<String> {
+    let mut hosts = Vec::new();
+    let mut inside = false;
+    let mut indent = None;
+    for line in text.lines() {
+        let bare = line.trim();
+        if bare.is_empty() || bare.starts_with('#') {
+            continue;
+        }
+        let depth = line.len() - line.trim_start().len();
+        if depth == 0 {
+            inside = bare == "hosts:";
+            indent = None;
+            continue;
+        }
+        if inside && depth == *indent.get_or_insert(depth) {
+            if let Some(key) = bare.strip_suffix(':') {
+                // As written: glab matches a host's name case and all.
+                let key = key.trim_matches(['"', '\'']).to_string();
+                if !key.is_empty() && !hosts.iter().any(|h: &String| h.eq_ignore_ascii_case(&key)) {
+                    hosts.push(key);
+                }
+            }
+        }
+    }
+    hosts
+}
+
+/// `glab auth status` for `host`, or for every host glab's context picks
+/// where `None`: from home, with no `GITLAB_HOST` inherited, either of which
+/// narrows it to one host, and no token from the environment, which glab
+/// would otherwise send to every host it asks.
+fn auth_status(bin: &std::path::Path, host: Option<&str>) -> Command {
     let mut command = Command::new(bin);
     command.args(["auth", "status"]).stdin(Stdio::null()).kill_on_drop(true);
-    if all {
-        command.arg("--all");
+    if let Some(host) = host {
+        command.args(["--hostname", host]);
     }
     for var in ["GITLAB_HOST", "GL_HOST", "GITLAB_URI"] {
         command.env_remove(var);
@@ -206,7 +359,7 @@ fn parse_auth_status(text: &str) -> Hosts {
         }
         if !line.starts_with([' ', '\t']) {
             // A host has a dot, or a port where it has none: `localhost:8929`.
-            current = (bare.contains(['.', ':']) && !bare.contains(char::is_whitespace)).then(|| bare.to_lowercase());
+            current = (bare.contains(['.', ':']) && !bare.contains(char::is_whitespace)).then(|| bare.to_string());
             if let Some(host) = &current {
                 if !hosts.known.contains(host) {
                     hosts.known.push(host.clone());
@@ -214,11 +367,13 @@ fn parse_auth_status(text: &str) -> Hosts {
             }
             continue;
         }
+        // A finding counts only where it names its header's host.
         if let Some(host) = &current {
-            if bare.contains("Logged in to ") && !hosts.signed_in.contains(host) {
+            let (lower, name) = (bare.to_lowercase(), host.to_lowercase());
+            if lower.contains(&format!("logged in to {name} ")) && !hosts.signed_in.contains(host) {
                 hosts.signed_in.push(host.clone());
             }
-            if bare.contains("are made over http protocol") && !hosts.http.contains(host) {
+            if lower.contains(&format!("api calls for {name} are made over http protocol")) && !hosts.http.contains(host) {
                 hosts.http.push(host.clone());
             }
         }
@@ -229,7 +384,7 @@ fn parse_auth_status(text: &str) -> Hosts {
 /// `http` for a host glab calls over plain http, else `https`, off the last
 /// reading of `glab auth status`; a link GitLab answers host-relative takes it.
 fn scheme(host: &str) -> &'static str {
-    let http = HOSTS.lock().unwrap().as_ref().is_some_and(|(_, hosts)| hosts.http.iter().any(|h| h == host));
+    let http = HOSTS.held.lock().unwrap().as_ref().is_some_and(|(_, hosts)| hosts.http.iter().any(|h| h.eq_ignore_ascii_case(host)));
     if http { "http" } else { "https" }
 }
 
@@ -247,18 +402,21 @@ fn same_host(key_host: &str, glab_host: &str) -> bool {
 }
 
 /// glab's own name for a remote key's host, which carries the port the key
-/// dropped: the host itself where glab knows it with no port, else the one
-/// signed-in host of that name, else the one known host of that name. Two
-/// ports on one name with nothing to choose between them is `None`.
+/// dropped. Signed-in hosts first, so a remote on `git.corp:8443` is not read
+/// as the logged-out `git.corp` beside it: the exact name, else the one host
+/// of that name. Then the same among every known host. Two ports on one name
+/// with nothing to choose between them is `None`.
 fn glab_name(key_host: &str, hosts: &Hosts) -> Option<String> {
-    if let Some(exact) = hosts.known.iter().find(|h| h.eq_ignore_ascii_case(key_host)) {
-        return Some(exact.clone());
-    }
-    let only = |list: &[String]| match list.iter().filter(|h| same_host(key_host, h)).collect::<Vec<_>>()[..] {
-        [one] => Some(one.clone()),
-        _ => None,
+    let pick = |list: &[String]| {
+        if let Some(exact) = list.iter().find(|h| h.eq_ignore_ascii_case(key_host)) {
+            return Some(exact.clone());
+        }
+        match list.iter().filter(|h| same_host(key_host, h)).collect::<Vec<_>>()[..] {
+            [one] => Some(one.clone()),
+            _ => None,
+        }
     };
-    only(&hosts.signed_in).or_else(|| only(&hosts.known))
+    pick(&hosts.signed_in).or_else(|| pick(&hosts.known))
 }
 
 /// The hosts glab is signed in to, for a GitLab issue named without one.
@@ -272,21 +430,30 @@ pub(crate) async fn signed_in_hosts() -> Vec<String> {
 /// one, and glab sends `GITLAB_TOKEN` to whatever `GITLAB_HOST` names, signed
 /// in there or not. Measured against a local listener. So a host glab holds
 /// no sign-in for is answered as logged out without glab ever reaching it.
-fn trusted(host: &str, signed_in: &[String]) -> bool {
-    signed_in.iter().any(|h| h.eq_ignore_ascii_case(host))
+///
+/// Answers glab's own spelling of the host, which glab matches case and all,
+/// where a URL or remote may spell it otherwise.
+fn trusted<'a>(host: &str, signed_in: &'a [String]) -> Option<&'a str> {
+    signed_in.iter().find(|h| h.eq_ignore_ascii_case(host)).map(String::as_str)
 }
 
 /// The environment every glab run gets: never a prompt, never an update
-/// check. Not `NO_PROMPT`, which glab 1.116 answers with a deprecation line
-/// on every call.
+/// check, and no token from the environment. Not `NO_PROMPT`, which glab
+/// 1.116 answers with a deprecation line on every call. An inherited
+/// `GITLAB_TOKEN` overrides the stored login on every host, so the gate,
+/// reading the login, let a call through that the env token then had
+/// refused as logged out; Dray goes by `glab auth login` alone.
 fn quiet(command: &mut Command) {
     command.env("GLAB_NO_PROMPT", "1").env("GLAB_CHECK_UPDATE", "false");
+    for var in ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"] {
+        command.env_remove(var);
+    }
 }
 
 /// Forgets the hosts and every checkout's forge, for `recheck_gh`: a reader
 /// pressing it has usually just installed glab or signed in.
 pub fn forget() {
-    *HOSTS.lock().unwrap() = None;
+    HOSTS.set(None);
     FORGES.lock().unwrap().clear();
     NO_MERGE_CHECKS.lock().unwrap().clear();
     binpath::forget_glab();
@@ -399,12 +566,12 @@ fn pick_project(keys: &[String], hosts: &Hosts) -> Option<Project> {
 /// see [`trusted`].
 pub(crate) async fn api(host: &str, args: &[&str]) -> Result<String, String> {
     let bin = binpath::glab().await.ok_or(NO_CLI)?;
-    gate(host).await?;
+    let name = gate(host).await?;
     let home = std::env::home_dir().ok_or("no home directory")?;
     let mut command = Command::new(bin);
     // The host rides `GITLAB_HOST`, never `--hostname`, which glab 1.116
     // refuses for a host with a port ("invalid hostname"): `localhost:8929`.
-    command.args(["api"]).args(args).env("GITLAB_HOST", host).current_dir(home).stdin(Stdio::null()).kill_on_drop(true);
+    command.args(["api"]).args(args).env("GITLAB_HOST", &name).current_dir(home).stdin(Stdio::null()).kill_on_drop(true);
     // glab prompts where it cannot decide, and a prompt on a pipe nobody
     // reads is a call that never returns.
     quiet(&mut command);
@@ -432,12 +599,12 @@ fn classify(host: &str, said: String) -> String {
 /// Refuses a host glab is not signed in to (see [`trusted`]) as logged out,
 /// and says so plainly where glab's sign-ins could not be read at all, rather
 /// than telling a reader who is offline to log in.
-async fn gate(host: &str) -> Result<(), String> {
+async fn gate(host: &str) -> Result<String, String> {
     let hosts = hosts().await;
-    match () {
-        _ if trusted(host, &hosts.signed_in) => Ok(()),
-        _ if !hosts.read => Err("Could not reach GitLab: `glab auth status` did not answer.".into()),
-        _ => Err(format!("{LOGGED_OUT}{host}")),
+    match trusted(host, &hosts.signed_in) {
+        Some(name) => Ok(name.to_string()),
+        None if !hosts.read => Err("Could not reach GitLab: `glab auth status` did not answer.".into()),
+        None => Err(format!("{LOGGED_OUT}{host}")),
     }
 }
 
@@ -445,9 +612,9 @@ async fn gate(host: &str) -> Result<(), String> {
 /// login; refused for a host glab is not signed in to, as [`api`] refuses.
 pub(crate) async fn clone_command(project: &Project, dir: &std::path::Path) -> Result<Command, String> {
     let bin = binpath::glab().await.ok_or(NO_CLI)?;
-    gate(&project.host).await?;
+    let name = gate(&project.host).await?;
     let mut command = Command::new(bin);
-    command.args(clone_args(project, dir)).env("GITLAB_HOST", &project.host);
+    command.args(clone_args(project, dir)).env("GITLAB_HOST", name);
     quiet(&mut command);
     Ok(command)
 }
@@ -1483,6 +1650,8 @@ mod tests {
             glab_name("git.corp", &hosts)
         };
         assert_eq!(name(&["git.corp:8443", "git.corp"], &[]).as_deref(), Some("git.corp"), "exact first");
+        assert_eq!(name(&["git.corp", "git.corp:8443"], &["git.corp:8443"]).as_deref(), Some("git.corp:8443"), "signed in beats exact");
+        assert_eq!(name(&["git.corp", "git.corp:8443"], &["git.corp", "git.corp:8443"]).as_deref(), Some("git.corp"));
         assert_eq!(name(&["git.corp:8080", "git.corp:8443"], &["git.corp:8443"]).as_deref(), Some("git.corp:8443"));
         assert_eq!(name(&["git.corp:8443"], &[]).as_deref(), Some("git.corp:8443"), "the only one known");
         assert_eq!(name(&["git.corp:8080", "git.corp:8443"], &[]), None, "nothing to choose by");
@@ -1491,14 +1660,107 @@ mod tests {
     }
 
     #[test]
-    fn auth_status_asks_for_every_host() {
-        let command = auth_status(std::path::Path::new("glab"), true);
+    fn auth_status_asks_one_host_with_nothing_inherited() {
+        let command = auth_status(std::path::Path::new("glab"), Some("localhost:8929"));
         let std = command.as_std();
-        assert_eq!(std.get_args().collect::<Vec<_>>(), ["auth", "status", "--all"]);
+        assert_eq!(std.get_args().collect::<Vec<_>>(), ["auth", "status", "--hostname", "localhost:8929"]);
         let cleared: Vec<_> = std.get_envs().filter(|(_, v)| v.is_none()).map(|(k, _)| k.to_owned()).collect();
-        assert!(cleared.iter().any(|k| k == "GITLAB_HOST"), "an inherited GITLAB_HOST narrows it to one host");
+        for var in ["GITLAB_HOST", "GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"] {
+            assert!(cleared.iter().any(|k| k == var), "{var} is not inherited");
+        }
         assert!(std.get_current_dir().is_some(), "a cwd in a repo narrows it to that remote's host");
-        assert!(!auth_status(std::path::Path::new("glab"), false).as_std().get_args().any(|a| a == "--all"));
+        assert!(lacks_all("ERROR\n  Unknown flag: --all\n"));
+        assert!(!lacks_all("gitlab.com\n  ✓ Logged in to gitlab.com as x\n"));
+    }
+
+    #[test]
+    fn config_hosts_are_the_keys_under_hosts() {
+        // glab 1.116's config.yml, tokens left out.
+        let config = "git_protocol: ssh\nhost: gitlab.com\nhosts:\n    gitlab.com:\n        api_protocol: https\n        api_host: gitlab.com\n        token:\n    \"Git.Corp:8443\":\n        api_protocol: https\n    localhost:8929:\n        api_protocol: http\n        user: root\nno_prompt: false\n";
+        assert_eq!(parse_config_hosts(config), ["gitlab.com", "Git.Corp:8443", "localhost:8929"], "as written");
+        assert!(parse_config_hosts("host: gitlab.com\n").is_empty());
+    }
+
+    #[test]
+    fn config_files_merge_their_hosts() {
+        let dot_config = "hosts:\n    gitlab.com:\n        token:\n    git.corp:8443:\n        token: x\n".to_string();
+        let app_support = "hosts:\n    GitLab.com:\n        token:\n    localhost:8929:\n        token: x\n".to_string();
+        assert_eq!(merge_config_hosts([dot_config, app_support].into_iter()), ["gitlab.com", "git.corp:8443", "localhost:8929"]);
+    }
+
+    #[test]
+    fn a_mixed_case_host_is_signed_in_and_named_as_glab_writes_it() {
+        let said = "Git.Corp:8443\n  ✓ Logged in to Git.Corp:8443 as x (/x/config.yml)\n";
+        assert_eq!(parse_auth_status(said).signed_in, ["Git.Corp:8443"]);
+        let hosts = Hosts { known: vec!["Git.Corp:8443".into()], signed_in: vec!["Git.Corp:8443".into()], ..Hosts::default() };
+        assert_eq!(glab_name("git.corp", &hosts).as_deref(), Some("Git.Corp:8443"));
+        assert_eq!(trusted("git.corp:8443", &hosts.signed_in), Some("Git.Corp:8443"));
+    }
+
+    #[test]
+    fn no_glab_run_inherits_a_token() {
+        let mut command = Command::new("glab");
+        quiet(&mut command);
+        let cleared: Vec<_> = command.as_std().get_envs().filter(|(_, v)| v.is_none()).map(|(k, _)| k.to_owned()).collect();
+        for var in ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"] {
+            assert!(cleared.iter().any(|k| k == var), "{var} overrides the stored login");
+        }
+    }
+
+    #[tokio::test]
+    async fn one_refresh_serves_every_caller_waiting_on_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache = HostCache::new();
+        let reads = AtomicUsize::new(0);
+        let read = || async {
+            reads.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Hosts { read: true, signed_in: vec!["gitlab.com".into()], ..Hosts::default() }
+        };
+        let answers = futures_util::future::join_all((0..8).map(|_| cache.get(read))).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "one batch of glab, not eight");
+        assert!(answers.iter().all(|h| h.signed_in == ["gitlab.com"]));
+        cache.set(None);
+        cache.get(read).await;
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "a forgotten reading is read again");
+    }
+
+    #[tokio::test]
+    async fn a_host_that_never_answers_costs_only_itself() {
+        let said = |host: &str| format!("{host}\n  ✓ Logged in to {host} as root (/x/config.yml)\n  ✓ API calls for {host} are made over http protocol.\n");
+        let names = vec!["gitlab.com".to_string(), "10.255.255.1".to_string(), "localhost:8929".to_string()];
+        let run = |host: String| {
+            let text = match host.as_str() {
+                "gitlab.com" => format!("{host}\n  x {host}: API call failed: 401\n"),
+                _ => said(&host),
+            };
+            async move {
+                if host == "10.255.255.1" {
+                    std::future::pending::<()>().await;
+                }
+                Some(text)
+            }
+        };
+        let started = Instant::now();
+        let hosts = each_host(names.clone(), run, Duration::from_millis(100)).await;
+        assert!(started.elapsed() < Duration::from_secs(2), "the dead host is not waited out");
+        assert!(hosts.read);
+        assert_eq!(hosts.known, names);
+        assert_eq!(hosts.signed_in, ["localhost:8929"], "the silent host is known, not signed in");
+        assert_eq!(hosts.http, ["localhost:8929"]);
+
+        // Every host silent: the reader is offline, and the read failed.
+        let silent = |_: String| async { std::future::pending::<Option<String>>().await };
+        let hosts = each_host(names, silent, Duration::from_millis(50)).await;
+        assert!(!hosts.read && hosts.signed_in.is_empty());
+    }
+
+    #[test]
+    fn a_finding_counts_only_under_the_host_it_names() {
+        let said = "gitlab.com\n  x gitlab.com: 401\n  ✓ Logged in to git.corp as x\n  ✓ API calls for git.corp are made over http protocol.\ngit.corp\n  ✓ Logged in to git.corp as x\n";
+        let hosts = parse_auth_status(said);
+        assert_eq!(hosts.signed_in, ["git.corp"]);
+        assert!(hosts.http.is_empty());
     }
 
     #[tokio::test]
@@ -1690,11 +1952,11 @@ mod tests {
     #[test]
     fn glab_is_pointed_only_at_a_host_it_is_signed_in_to() {
         let signed_in = ["gitlab.example.com".to_string()];
-        assert!(trusted("gitlab.example.com", &signed_in));
-        assert!(trusted("GitLab.Example.com", &signed_in));
+        assert_eq!(trusted("gitlab.example.com", &signed_in), Some("gitlab.example.com"));
+        assert_eq!(trusted("GitLab.Example.com", &signed_in), Some("gitlab.example.com"), "glab's spelling goes to glab");
         // Named like GitLab, so read as one, but never handed the token.
-        assert!(!trusted("gitlab.evil.io", &signed_in));
-        assert!(!trusted("gitlab.com", &[]));
+        assert_eq!(trusted("gitlab.evil.io", &signed_in), None);
+        assert_eq!(trusted("gitlab.com", &[]), None);
     }
 
     /// Avatars and job links come back host-relative, and a GitLab glab
@@ -1703,13 +1965,13 @@ mod tests {
     fn a_relative_link_takes_the_hosts_own_scheme() {
         let p = Project { host: "gitlab.plain-http.test".into(), path: "a/b".into() };
         assert_eq!(p.absolute("/uploads/1.png"), "https://gitlab.plain-http.test/uploads/1.png");
-        let before = HOSTS.lock().unwrap().replace((
+        let before = HOSTS.held.lock().unwrap().replace((
             Instant::now(),
             Hosts { read: true, http: vec!["gitlab.plain-http.test".into()], ..Default::default() },
         ));
         assert_eq!(p.absolute("/uploads/1.png"), "http://gitlab.plain-http.test/uploads/1.png");
         assert_eq!(p.absolute("https://cdn.test/1.png"), "https://cdn.test/1.png");
-        *HOSTS.lock().unwrap() = before;
+        *HOSTS.held.lock().unwrap() = before;
         assert_eq!(encode("acme/my app+x"), "acme%2Fmy%20app%2Bx");
     }
 
@@ -1796,6 +2058,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let at = dir.to_str().unwrap().to_string();
         let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap().status.success());
+        // A read of glab's hosts with none listed, so no test runs the real glab:
+        // the name alone says GitLab.
+        HOSTS.set(Some(Hosts { read: true, ..Hosts::default() }));
         git(&["init", "-q", "."]);
         assert_eq!(project_of(&at).await, None);
         assert!(!FORGES.lock().unwrap().contains_key(&at), "no remote is no answer");

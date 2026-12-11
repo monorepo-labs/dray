@@ -225,7 +225,7 @@ import { usePlan } from "@/lib/plan";
 import { currentTodos, startsNewList, type Todo } from "@/lib/todos";
 import { cliMissing, marksRepo, prBadgeCount, prRepoSlug, sessionBranch, slugKey, slugOf } from "@/lib/pr";
 import { usePrSearch } from "@/hooks/usePrSearch";
-import { inboxRows, pullsReads, sessionsForPr, type InboxRow, type PrCheckout, type PrMachines, type PrPicks } from "@/lib/prInbox";
+import { failedReadRepo, inboxRows, pullsReads, sessionsForPr, type InboxRow, type PrCheckout, type PrMachines, type PrPicks } from "@/lib/prInbox";
 import type { PullsScope } from "@/components/PullsView";
 import type { PeopleFilter } from "@/lib/prInbox";
 import { botServerOf, holdSettle } from "@/lib/heldFlags";
@@ -1895,7 +1895,7 @@ function App() {
         const project = projects.find((p) => p.path === key);
         const name = project?.name ?? slugOf(key) ?? key.split("/").pop() ?? key;
         const remote = project?.remote?.startsWith("github.com/") ? project.remote : undefined;
-        const repo = (slugOf(key) ?? knownRepo(key) ?? remote)?.replace(/^github\.com\//i, "");
+        const repo = failedReadRepo(slugOf(key) ?? knownRepo(key) ?? remote);
         return error?.kind === "other" ? [{ name, repo, error }] : [];
       });
   const pullsLoaded =

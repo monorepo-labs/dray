@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  failedReadRepo,
   shownPullsErrors,
   commentKey,
   inboxRows,
@@ -368,6 +369,17 @@ describe("rowRepoName", () => {
     const row = (url: string): InboxRow => ({ key: "k", repo: "r", mark: mark({ url }), listing: listing() });
     expect(rowRepoName(row("https://gitlab.example.com/acme/platform/app/-/merge_requests/3"))).toBe("acme/platform/app");
     expect(rowRepoName(row("https://github.com/o/r/pull/7"))).toBe("o/r");
+  });
+});
+
+describe("failedReadRepo", () => {
+  it("names a failed read as its rows are named", () => {
+    expect(failedReadRepo("o/r")).toBe("o/r");
+    expect(failedReadRepo("github.com/o/r")).toBe("o/r");
+    expect(failedReadRepo("gitlab:gitlab.example.com/acme/platform/app")).toBe("acme/platform/app");
+    expect(failedReadRepo("gitlab:localhost:8929/acme/app")).toBe("acme/app");
+    expect(failedReadRepo("localhost/acme/platform/web-app")).toBe("acme/platform/web-app");
+    expect(failedReadRepo(undefined)).toBeUndefined();
   });
 });
 
