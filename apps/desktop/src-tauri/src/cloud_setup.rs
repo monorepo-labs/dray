@@ -78,6 +78,8 @@ trait Tree {
     fn exists(&self, rel: &str) -> bool;
     /// Child folders of `rel`, sorted, without dot folders or `node_modules`.
     fn dirs(&self, rel: &str) -> Vec<String>;
+    /// Names of the files directly in `rel`, sorted.
+    fn files(&self, rel: &str) -> Vec<String>;
     /// What a root app with no `name` of its own is called.
     fn name(&self) -> String;
 }
@@ -103,6 +105,17 @@ impl Tree for Disk {
             .collect();
         dirs.sort();
         dirs
+    }
+
+    fn files(&self, rel: &str) -> Vec<String> {
+        let Ok(read) = std::fs::read_dir(self.0.join(rel)) else { return vec![] };
+        let mut files: Vec<String> = read
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .collect();
+        files.sort();
+        files
     }
 
     fn name(&self) -> String {
@@ -468,6 +481,83 @@ fn env_names(tree: &dyn Tree, apps: &[DetectedApp]) -> Vec<String> {
     out
 }
 
+/// Where a repo's CI lives: its workflows, and the local actions they call,
+/// which is where a setup shared across jobs keeps its `apt-get` line.
+fn ci_files(tree: &dyn Tree) -> Vec<String> {
+    let yaml = |f: &str| f.ends_with(".yml") || f.ends_with(".yaml");
+    let mut out: Vec<String> =
+        tree.files(".github/workflows").into_iter().filter(|f| yaml(f)).map(|f| join(".github/workflows", &f)).collect();
+    for action in tree.dirs(".github/actions") {
+        let dir = join(".github/actions", &action);
+        out.extend(tree.files(&dir).into_iter().filter(|f| f == "action.yml" || f == "action.yaml").map(|f| join(&dir, &f)));
+    }
+    out
+}
+
+fn is_ci_file(path: &str) -> bool {
+    let yaml = path.ends_with(".yml") || path.ends_with(".yaml");
+    match path.strip_prefix(".github/workflows/") {
+        Some(name) => yaml && !name.contains('/'),
+        None => path.strip_prefix(".github/actions/").is_some_and(|rest| {
+            rest.split_once('/').is_some_and(|(_, file)| file == "action.yml" || file == "action.yaml")
+        }),
+    }
+}
+
+/// Every package an `apt-get install` or `apt install` in the repo's CI names,
+/// in the order first met. apt runs on Linux alone, so a macOS or Windows
+/// job's setup never lands here. Read by line rather than as YAML: the
+/// command is shell inside a `run:` string either way.
+fn ci_packages(tree: &dyn Tree) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for file in ci_files(tree) {
+        for name in read_text(tree, &file).iter().flat_map(|t| apt_packages(t)) {
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// The packages the apt installs in one file of shell or YAML name.
+fn apt_packages(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut held = String::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+        match line.strip_suffix('\\') {
+            Some(head) => {
+                held.push_str(head);
+                held.push(' ');
+            }
+            None => {
+                held.push_str(line);
+                lines.push(std::mem::take(&mut held));
+            }
+        }
+    }
+    let package = |w: &str| {
+        let name = w.split('=').next().unwrap_or(w);
+        name.len() > 1
+            && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+-.".contains(c))
+    };
+    let mut out = Vec::new();
+    for command in lines.iter().flat_map(|l| l.split([';', '|']).flat_map(|c| c.split("&&"))) {
+        let words: Vec<&str> = command.split_whitespace().collect();
+        let Some(at) = words.windows(2).position(|w| matches!(w[0], "apt-get" | "apt") && w[1] == "install") else { continue };
+        for word in &words[at + 2..] {
+            if !word.starts_with('-') && package(word) {
+                let name = word.split('=').next().unwrap_or(word).to_string();
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Reads `tree` for its setup: Node from the root's `package.json` and its
 /// workspaces, then every Rust, Go and Python project the walk finds, each
 /// adding its runtime and install. A repo nothing here recognises answers
@@ -493,6 +583,12 @@ fn detect_in(tree: &dyn Tree) -> DetectedSetup {
             continue;
         }
         found.apps.push(DetectedApp { name: p.name, path: p.path, build: Some(p.build), test: Some(p.test) });
+    }
+    // System packages go first: a crate's build script or a native npm
+    // module reaches for them during the project's own install.
+    let packages = ci_packages(tree);
+    if !packages.is_empty() {
+        install.insert(0, format!("sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y {}", packages.join(" ")));
     }
     found.runtime = (!runtime.is_empty()).then(|| runtime.join(" · "));
     found.install = (!install.is_empty()).then(|| install.join(" && "));
@@ -537,6 +633,19 @@ impl Tree for Remote {
         self.dirs.get(rel).cloned().unwrap_or_default()
     }
 
+    fn files(&self, rel: &str) -> Vec<String> {
+        let mut files: Vec<String> = self
+            .files
+            .iter()
+            .filter_map(|f| {
+                let (dir, name) = f.rsplit_once('/').unwrap_or(("", f));
+                (dir == rel).then(|| name.to_string())
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
     fn name(&self) -> String {
         self.name.clone()
     }
@@ -577,11 +686,13 @@ fn wanted(blobs: &[(String, String)]) -> Vec<&(String, String)> {
             sha.chars().all(|c| c.is_ascii_hexdigit())
                 && !sha.is_empty()
                 && (READ_AT_ROOT.contains(&path.as_str())
+                    || is_ci_file(path)
                     || (file == "package.json" && folders().all(listed))
                     || ((MARKERS.contains(&file) || ENV_FILES.contains(&file)) && walked))
         })
         .collect();
-    out.sort_by_key(|(path, _)| path.matches('/').count());
+    // CI first, then shallowest: the cap must never cost the system packages.
+    out.sort_by_key(|(path, _)| if is_ci_file(path) { 0 } else { path.matches('/').count() + 1 });
     out.truncate(150);
     out
 }
@@ -816,6 +927,54 @@ mod tests {
         assert_eq!(found.runtime.as_deref(), Some("Python 3.12 · uv"));
         assert_eq!(found.install.as_deref(), Some("uv --directory server sync"));
         assert_eq!(found.apps[0].test.as_deref(), Some("uv --directory server run pytest"));
+    }
+
+    /// A workflow's own apt line and a local action's, continued over lines,
+    /// go first in Install; brew, flags, versions and `$VARS` don't count.
+    #[test]
+    fn installs_the_system_packages_ci_installs() {
+        let dir = Scratch::new();
+        let root = dir.path();
+        write(root, "Cargo.toml", "[package]\nname = \"x\"\n");
+        write(
+            root,
+            ".github/workflows/ci.yml",
+            "jobs:\n  linux:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config=0.29 $EXTRA\n      # - run: sudo apt-get install -y commented-out\n  mac:\n    runs-on: macos-latest\n    steps:\n      - run: brew install xcodegen\n",
+        );
+        write(
+            root,
+            ".github/actions/setup/action.yml",
+            "runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: |\n        sudo apt-get install -y libwebkit2gtk-4.1-dev \\\n          libssl-dev libxkbcommon-x11-dev\n",
+        );
+        write(root, ".github/workflows/notes.md", "apt-get install -y ignored\n");
+        let found = detect(root);
+        assert_eq!(
+            found.install.as_deref(),
+            Some(
+                "sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+                 libssl-dev pkg-config libwebkit2gtk-4.1-dev libxkbcommon-x11-dev && cargo fetch"
+            )
+        );
+
+        let listing = serde_json::json!({ "tree": [
+            { "path": ".github", "type": "tree", "sha": "ab" },
+            { "path": ".github/workflows", "type": "tree", "sha": "ab" },
+            { "path": ".github/workflows/ci.yml", "type": "blob", "sha": "ab" },
+            { "path": ".github/workflows/notes.md", "type": "blob", "sha": "ab" },
+            { "path": ".github/actions", "type": "tree", "sha": "ab" },
+            { "path": ".github/actions/setup", "type": "tree", "sha": "ab" },
+            { "path": ".github/actions/setup/action.yml", "type": "blob", "sha": "ab" },
+        ]});
+        let (blobs, dirs) = index_listing(&listing);
+        let picked: Vec<&str> = wanted(&blobs).iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(picked, [".github/workflows/ci.yml", ".github/actions/setup/action.yml"]);
+        let contents = HashMap::from([(
+            ".github/actions/setup/action.yml".to_string(),
+            b"run: sudo apt install -y libgtk-3-dev".to_vec(),
+        )]);
+        let files = blobs.into_iter().map(|(p, _)| p).collect();
+        let remote = Remote { name: "x".into(), files, dirs, contents };
+        assert_eq!(ci_packages(&remote), ["libgtk-3-dev"]);
     }
 
     #[test]
