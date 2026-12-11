@@ -21,7 +21,8 @@ export const SINCE = {
   boatWarm: "0.28.0",
   /// Instabox, Agent37 and E2B beside Boat: every `boat_*` call takes a
   /// `provider`, which an older server ignores and acts on Boat instead.
-  sandboxes: "0.29.0",
+  /// cli-v0.29.0 shipped before this, so the next release is the first.
+  sandboxes: "0.30.0",
 } as const;
 
 /// Whether `server` says it runs a release older than `since`. One that has
