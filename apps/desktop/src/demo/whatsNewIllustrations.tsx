@@ -1239,6 +1239,9 @@ function AgyLogo() {
 /// terminal's lines alone are mono.
 const INK = { card: "bg-[#F4F4F5]", well: "bg-white", ink: "text-[#0A0A0A]", dim: "text-[#71717A]" };
 const BLUE_FILL = { background: DRAY_BLUE };
+/// The tile inside its 24px edge, which every 0.46 take fills whole so each
+/// card shows the same gap above its picture.
+const BOX = "h-[177px] w-[352px]";
 
 /// Terminal tabs: the task's tabs, Terminal picked in blue and + beside it, over the
 /// terminal itself, a dev server up in its own mono type.
@@ -1257,7 +1260,7 @@ function TerminalTab() {
   );
   const line = "whitespace-pre text-[11px] leading-4";
   return (
-    <div aria-hidden className="flex w-[352px] flex-col gap-[2px]">
+    <div aria-hidden className={cn("flex flex-col gap-[2px]", BOX)}>
       {/* Each tab as wide as its label, and + for a new one, so the row reads as tabs. */}
       <div className="flex gap-[2px]">
         {tab(<ChatIcon className="size-4 shrink-0" />, "Chat")}
@@ -1266,8 +1269,8 @@ function TerminalTab() {
           <Plus className="size-4" strokeWidth={2} />
         </span>
       </div>
-      <div className={cn("p-3", card)}>
-        <div className={cn("flex flex-col px-3 py-2", well, ink)} style={{ fontFamily: TERMINAL_FONT }}>
+      <div className={cn("flex flex-1 flex-col p-3", card)}>
+        <div className={cn("flex flex-1 flex-col px-3 py-2", well, ink)} style={{ fontFamily: TERMINAL_FONT }}>
           <span className={line}>
             <span className={dim}>pennant $</span> pnpm dev
           </span>
@@ -1293,13 +1296,13 @@ function TerminalTab() {
 function SandboxPick() {
   const { card, well, ink, dim } = INK;
   return (
-    <div aria-hidden className={cn("flex w-[320px] flex-col gap-[2px] p-3", card)}>
+    <div aria-hidden className={cn("flex flex-col gap-[2px] p-3", BOX, card)}>
       {PROVIDERS.map((p) => {
         const on = p === "instabox";
         return (
           <span
             key={p}
-            className={cn("flex h-9 items-center gap-3 px-3", on ? "text-white" : cn(well, ink))}
+            className={cn("flex flex-1 items-center gap-3 px-3", on ? "text-white" : cn(well, ink))}
             style={{ ...(on ? BLUE_FILL : null), ["--card" as string]: on ? DRAY_BLUE : "#FFFFFF" }}
           >
             <SandboxIcon provider={p} className={cn("size-4 shrink-0", !on && dim)} />
@@ -1326,9 +1329,9 @@ function BaseSetup() {
     ["Save base", "waiting"],
   ];
   return (
-    <div aria-hidden className="flex w-[320px] flex-col gap-[2px]">
+    <div aria-hidden className={cn("flex flex-col gap-[2px]", BOX)}>
       {steps.map(([step, state]) => (
-        <span key={step} className={cn("flex h-8 items-center gap-3 px-3", card, state === "waiting" ? dim : ink)}>
+        <span key={step} className={cn("flex flex-1 items-center gap-3 px-3", card, state === "waiting" ? dim : ink)}>
           {state === "done" ? (
             // The app's light --accent-add, fixed: a capture frame has no theme to read it from.
             <CheckIcon className="size-4 shrink-0" style={{ color: "oklch(0.585 0.174 163)" }} />
@@ -1381,9 +1384,9 @@ function GitLabWork() {
       <span className={cn("text-[16px] leading-5", ink)} style={HEAD}>
         {title}
       </span>
-      <div className="flex flex-col gap-[2px]">
+      <div className="flex flex-1 flex-col gap-[2px]">
         {rows.map((row) => (
-          <span key={row} className={cn(UI, "flex h-8 items-center gap-2 px-2 text-[11px] leading-4", well, ink)}>
+          <span key={row} className={cn(UI, "flex flex-1 items-center gap-2 px-2 text-[11px] leading-4", well, ink)}>
             <span className={cn("flex", dim)}>{icon}</span>
             <span className="truncate">{row}</span>
           </span>
@@ -1392,15 +1395,15 @@ function GitLabWork() {
     </div>
   );
   return (
-    <div aria-hidden className="flex w-[352px] flex-col gap-[2px]">
-      {/* Straight on the white card, its edge in line with the column titles. */}
-      <div className={cn("flex h-12 items-center gap-3 px-3", ink)}>
+    <div aria-hidden className={cn("flex flex-col gap-3", BOX)}>
+      {/* Straight on the white card, at the tile's top edge like every other take. */}
+      <div className={cn("flex items-center gap-3", ink)}>
         <GitLabLogo className="size-6" />
         <span className="text-[22px] leading-7" style={HEAD}>
           GitLab
         </span>
       </div>
-      <div className="grid grid-cols-2 gap-[2px]">
+      <div className="grid flex-1 grid-cols-2 gap-[2px]">
         {column("Merge requests", <GitPullRequest className="size-3" strokeWidth={2} />, ["Fix login loop", "Add dark mode"])}
         {column("Issues", <CircleDot className="size-3" strokeWidth={2} />, ["Login loops on Safari", "Export to CSV"])}
       </div>
@@ -1419,10 +1422,10 @@ function BotFaces() {
     ["CTO", { shape: "brain", hue: 50, colour: "orange" }, false],
   ];
   return (
-    <div aria-hidden className="grid w-[352px] grid-cols-3 gap-4">
+    <div aria-hidden className={cn("grid grid-cols-3 gap-4", BOX)}>
       {bots.map(([name, avatar, working]) => (
-        <div key={name} className="flex flex-col items-center gap-4">
-          <BotFace seed={name} avatar={avatar} state={working ? "working" : "idle"} motion={working ? "full" : undefined} className="size-20" />
+        <div key={name} className="flex flex-col items-center justify-between">
+          <BotFace seed={name} avatar={avatar} state={working ? "working" : "idle"} motion={working ? "full" : undefined} className="size-32" />
           <span className={cn("text-[18px] leading-6", ink)} style={HEAD}>
             {name}
           </span>
