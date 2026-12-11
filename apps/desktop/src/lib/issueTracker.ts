@@ -54,10 +54,8 @@ export function setIssueTracker(tracker: IssueTracker): void {
   bumped.emit();
 }
 
-/// The repository the GitHub half is reading, or `null` for one nobody has
-/// picked. `null` is an ordinary state and the page's own empty state: the list
-/// of repositories is what the reader attached projects for, and reading every
-/// one of them is a `gh` spawn per repo for a list nobody asked for.
+/// The repository the GitHub half is reading, or `null` for all of them — one
+/// search across GitHub, the page's default (#2048).
 export function readIssueRepo(): string | null {
   return readLocalStorage<string | null>(REPO_KEY, null) || null;
 }

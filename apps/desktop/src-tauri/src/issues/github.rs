@@ -19,6 +19,7 @@
 //! this tracker from Linear.
 
 use std::sync::RwLock;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -56,6 +57,9 @@ pub fn forget_account() {
     }
     if let Ok(mut held) = REFUSED_FIELDS.write() {
         held.clear();
+    }
+    if let Ok(mut held) = ACCOUNT_REPOS.write() {
+        *held = None;
     }
 }
 
@@ -301,14 +305,23 @@ async fn read_account() -> Result<TrackerAccount, IssueUnavailable> {
     })
 }
 
-/// Every repository the reader has attached a project for, in project order.
+/// What the repository picker offers: every repository the account can see,
+/// the attached projects' first, in project order, then the rest newest push
+/// first (#2048). A machine with no project attached still has a picker.
 ///
-/// The issues page reads one repository at a time and this is the list it
-/// offers. Deliberately **not** `gh repo list`: that answers what the account
-/// can see, which for anybody in an organisation is hundreds of repositories
-/// they have never opened, where a project attached in Dray is one they are
-/// working in.
-pub async fn repos_of_projects() -> Vec<String> {
+/// The account's list is best effort: a failure leaves the attached ones.
+async fn picker_repos() -> Vec<String> {
+    let mut repos = repos_of_projects().await;
+    for repo in account_repos().await {
+        if !repos.iter().any(|held| held.eq_ignore_ascii_case(&repo)) {
+            repos.push(repo);
+        }
+    }
+    repos
+}
+
+/// Every repository the reader has attached a project for, in project order.
+async fn repos_of_projects() -> Vec<String> {
     let Ok(projects) = projects::read_projects().await else {
         return Vec::new();
     };
@@ -323,6 +336,36 @@ pub async fn repos_of_projects() -> Vec<String> {
     }
 
     repos
+}
+
+/// The account's repositories, held this long: the list is a paginated read
+/// of a couple of seconds, and the picker's read moves with every repo pick.
+const ACCOUNT_REPOS_LIVE: Duration = Duration::from_secs(10 * 60);
+
+/// When [`account_repos`] last answered, and what. Dropped by
+/// [`forget_account`], a sign-in being another account's list.
+static ACCOUNT_REPOS: RwLock<Option<(Instant, Vec<String>)>> = RwLock::new(None);
+
+async fn account_repos() -> Vec<String> {
+    if let Ok(held) = ACCOUNT_REPOS.read() {
+        if let Some((_, repos)) = held.as_ref().filter(|(at, _)| at.elapsed() < ACCOUNT_REPOS_LIVE) {
+            return repos.clone();
+        }
+    }
+
+    match projects::github_repos().await {
+        Ok(found) => {
+            let repos: Vec<String> = found.into_iter().map(|repo| repo.slug).collect();
+            if let Ok(mut held) = ACCOUNT_REPOS.write() {
+                *held = Some((Instant::now(), repos.clone()));
+            }
+            repos
+        }
+        Err(e) => {
+            eprintln!("[github repos] {e:?}");
+            Vec::new()
+        }
+    }
 }
 
 /// Issues in one repository, newest **filed** first.
@@ -362,6 +405,10 @@ pub async fn list_issues(
     if !kind.is_empty() {
         search.push_str(&format!(" type:\"{kind}\""));
     }
+    // `gh issue list` has no flag for it either.
+    if query.scope == IssueScope::Involved {
+        search.push_str(" involves:@me");
+    }
 
     let mut args = vec![
         "issue",
@@ -379,7 +426,7 @@ pub async fn list_issues(
     match query.scope {
         IssueScope::Assigned => args.extend(["--assignee", "@me"]),
         IssueScope::Created => args.extend(["--author", "@me"]),
-        IssueScope::All => {}
+        IssueScope::All | IssueScope::Involved => {}
     }
 
     if let Some(label) = query.label.as_deref().filter(|label| !label.is_empty()) {
@@ -403,6 +450,103 @@ pub async fn list_issues(
         .iter()
         .filter_map(|node| map_issue(node, repo))
         .collect())
+}
+
+/// The issues list across every repository: one GitHub search, the shape
+/// `--json` would answer each row in. Measured at 3 points with
+/// `rateLimit{cost}` for a hundred rows, one per nested connection.
+const QUERY_SEARCH: &str = "query($q: String!, $n: Int!) { search(query: $q, type: ISSUE, first: $n) { nodes { ... on Issue { id number title url state createdAt updatedAt repository { nameWithOwner } author { __typename login ... on User { name } } issueType { name color } assignees(first: 10) { nodes { __typename login name } } labels(first: 20) { nodes { name color } } closedByPullRequestsReferences(first: 10) { nodes { number } } } } } }";
+
+/// Issues across every repository the reader can see, newest filed first — the
+/// GitHub list with no repository picked (#2048).
+///
+/// `gh issue list` needs a repository, so this is GraphQL's search, as the pull
+/// requests page reads. Searching all of GitHub has no "every issue", so `All`
+/// reads as [`IssueScope::Involved`] here.
+pub async fn search_issues(query: &IssueQuery, limit: usize) -> Result<Vec<Issue>, IssueUnavailable> {
+    let dir = neutral_dir().await?;
+    let q = format!("q={}", search_text(query));
+    let n = format!("n={}", limit.clamp(1, 100));
+    let query = format!("query={QUERY_SEARCH}");
+
+    let body = parse(&run(&dir, &["api", "graphql", "-f", &query, "-f", &q, "-F", &n]).await?)?;
+    // GraphQL fails at exit 0. A partial answer still lists what it has.
+    if let Some(errors) = body.get("errors") {
+        if body.pointer("/data/search").is_none_or(Value::is_null) {
+            return Err(IssueUnavailable::Other(format!("GitHub search failed: {errors}")));
+        }
+        eprintln!("[github issue search] {errors}");
+    }
+
+    Ok(searched_rows(&body))
+}
+
+/// The search string [`search_issues`] sends.
+fn search_text(query: &IssueQuery) -> String {
+    let mut words = vec![
+        "is:issue".to_string(),
+        if query.settled { "is:closed" } else { "is:open" }.to_string(),
+        match query.scope {
+            IssueScope::Assigned => "assignee:@me",
+            IssueScope::Created => "author:@me",
+            IssueScope::All | IssueScope::Involved => "involves:@me",
+        }
+        .to_string(),
+    ];
+    for (qualifier, value) in [("label", &query.label), ("type", &query.issue_type)] {
+        let value = value.as_deref().unwrap_or_default().replace('"', "");
+        if !value.is_empty() {
+            words.push(format!("{qualifier}:\"{value}\""));
+        }
+    }
+    let text = query.text.as_deref().map(str::trim).unwrap_or_default();
+    if !text.is_empty() {
+        words.push(text.to_string());
+    }
+    if !names_own_sort(text) {
+        words.push("sort:created-desc".to_string());
+    }
+    words.join(" ")
+}
+
+/// Search nodes as rows. GraphQL wraps each list in `nodes` where `gh --json`
+/// answers a bare array, so they are unwrapped first and [`map_issue`] reads
+/// both the same; a bot author is marked the way `gh` marks one.
+fn searched_rows(body: &Value) -> Vec<Issue> {
+    array_at(body, "/data/search/nodes")
+        .iter()
+        .filter_map(|node| {
+            let repo = node.pointer("/repository/nameWithOwner")?.as_str()?.to_string();
+            let mut node = node.clone();
+            let row = node.as_object_mut()?;
+            for field in ["assignees", "labels", PRS_FIELD] {
+                if let Some(nodes) = row.get(field).and_then(|list| list.get("nodes")).cloned() {
+                    row.insert(field.to_string(), nodes);
+                }
+            }
+            if let Some(people) = row.get_mut("assignees").and_then(Value::as_array_mut) {
+                people.iter_mut().for_each(mark_bot);
+            }
+            if let Some(author) = row.get_mut("author") {
+                mark_bot(author);
+            }
+            map_issue(&node, &repo)
+        })
+        .collect()
+}
+
+/// GraphQL names a bot by its type and drops the `[bot]` suffix, so neither of
+/// [`is_bot`]'s readings would catch one.
+fn mark_bot(person: &mut Value) {
+    if person.get("__typename").and_then(Value::as_str) == Some("Bot") {
+        if let Some(person) = person.as_object_mut() {
+            person.insert("is_bot".into(), Value::Bool(true));
+        }
+    }
+}
+
+fn array_at<'a>(body: &'a Value, pointer: &str) -> &'a [Value] {
+    body.pointer(pointer).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
 }
 
 /// One issue, opened — body and comments included.
@@ -517,11 +661,22 @@ pub async fn get_row(repo: &str, number: u64) -> Result<(Issue, Option<String>),
 /// GitHub Projects are a workspace-wide board rather than a field on an issue,
 /// and reading them is a different query against a different object.
 pub async fn list_filters(repo: Option<&str>) -> Result<IssueFilters, IssueUnavailable> {
-    let repos = repos_of_projects().await;
-    let (labels, issue_types) = match repo.filter(|repo| !repo.is_empty()) {
-        Some(repo) => tokio::join!(labels_of(repo), types_of(repo)),
-        None => (Vec::new(), Vec::new()),
-    };
+    let repo = repo.filter(|repo| !repo.is_empty());
+    let (repos, labels, issue_types) = tokio::join!(
+        picker_repos(),
+        async {
+            match repo {
+                Some(repo) => labels_of(repo).await,
+                None => Vec::new(),
+            }
+        },
+        async {
+            match repo {
+                Some(repo) => types_of(repo).await,
+                None => Vec::new(),
+            }
+        },
+    );
 
     Ok(IssueFilters {
         team_states: repos.iter().map(|repo| (repo.clone(), states())).collect(),
@@ -1087,5 +1242,69 @@ mod tests {
             .map(|row| map_issue(row, "monorepo-labs/dray").unwrap().pull_requests)
             .collect();
         assert_eq!(prs, vec![vec![], vec![1502], vec![]]);
+    }
+
+    fn query(scope: IssueScope) -> IssueQuery {
+        IssueQuery { tracker: IssueTracker::Github, scope, ..Default::default() }
+    }
+
+    #[test]
+    fn the_cross_repo_search_asks_whose_issues_and_newest_first() {
+        assert_eq!(
+            search_text(&query(IssueScope::Involved)),
+            "is:issue is:open involves:@me sort:created-desc"
+        );
+        // There is no "every issue on GitHub", so All is the reader's own.
+        assert_eq!(search_text(&query(IssueScope::All)), search_text(&query(IssueScope::Involved)));
+        assert_eq!(
+            search_text(&IssueQuery { settled: true, ..query(IssueScope::Assigned) }),
+            "is:issue is:closed assignee:@me sort:created-desc"
+        );
+        assert_eq!(
+            search_text(&IssueQuery {
+                text: Some(" crash sort:updated ".into()),
+                label: Some("good \"first\"".into()),
+                ..query(IssueScope::Created)
+            }),
+            "is:issue is:open author:@me label:\"good first\" crash sort:updated"
+        );
+    }
+
+    #[test]
+    fn a_searched_row_reads_like_a_listed_one_with_its_own_repo() {
+        let body: Value = serde_json::from_str(include_str!("../fixtures/gh_issue_search.json")).unwrap();
+        let rows = searched_rows(&body);
+
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].identifier, "monorepo-labs/dray#2048");
+        assert_eq!(rows[0].team.as_deref(), Some("monorepo-labs/dray"));
+        assert_eq!(rows[0].state.id, OPEN_ID);
+        assert_eq!(rows[0].assignee.as_ref().map(|p| p.name.as_str()), Some("Yogesh"));
+        assert!(rows[0].author.as_ref().is_some_and(|p| p.avatar.is_some()));
+    }
+
+    /// Lists come wrapped in `nodes`, and a bot carries no `[bot]` on its login.
+    #[test]
+    fn a_searched_row_unwraps_its_lists_and_knows_a_bot() {
+        let body = serde_json::json!({ "data": { "search": { "nodes": [
+            {
+                "number": 7, "title": "t", "state": "CLOSED",
+                "repository": { "nameWithOwner": "o/r" },
+                "author": { "__typename": "Bot", "login": "dependabot" },
+                "labels": { "nodes": [{ "name": "bug", "color": "d73a4a" }] },
+                "closedByPullRequestsReferences": { "nodes": [{ "number": 9 }] },
+                "assignees": { "nodes": [] }
+            },
+            // A search hit that is not an issue comes back as an empty object.
+            {}
+        ] } } });
+        let rows = searched_rows(&body);
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].identifier, "o/r#7");
+        assert_eq!(rows[0].state.id, COMPLETED_ID);
+        assert_eq!(rows[0].labels[0].color, "#d73a4a");
+        assert_eq!(rows[0].pull_requests, vec![9]);
+        assert_eq!(rows[0].author.as_ref().map(|p| p.avatar.is_none()), Some(true));
     }
 }

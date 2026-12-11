@@ -1620,7 +1620,7 @@ identifier: string, title: string, url: string, };
  * them. Deliberately not a pair of booleans: assigned *and* created is a
  * question nobody asks, and two flags can express it.
  */
-export type IssueScope = "assigned" | "created" | "all";
+export type IssueScope = "assigned" | "created" | "all" | "involved";
 
 export type IssueState = { 
 /**
