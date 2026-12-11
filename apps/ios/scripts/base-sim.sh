@@ -20,11 +20,12 @@ udids() {
 case "${1:-}" in
 refresh)
     [ $# -eq 3 ] || { echo "usage: $0 refresh <ws://host:port> <token>" >&2; exit 2; }
-    for u in $(udids "$BASE"); do xcrun simctl delete "$u"; done
+    # Built under a name of its own, so a failed refresh leaves the old base standing.
+    for u in $(udids "$BASE new"); do xcrun simctl delete "$u"; done
     # The newest runtime that takes the device: a beta one installed beside it may refuse it.
     udid=
     for runtime in ${RUNTIME:-$(xcrun simctl list runtimes | grep '^iOS' | sed -E 's/.* - (com\.apple[^ ]+).*/\1/' | tail -r)}; do
-        udid=$(xcrun simctl create "$BASE" "${DEVICE:-iPhone 17 Pro}" "$runtime" 2>/dev/null) && break
+        udid=$(xcrun simctl create "$BASE new" "${DEVICE:-iPhone 17 Pro}" "$runtime" 2>/dev/null) && break
     done
     [ -n "$udid" ] || { echo "no runtime takes ${DEVICE:-iPhone 17 Pro}" >&2; exit 1; }
     cd "$IOS" && xcodegen -q
@@ -33,6 +34,8 @@ refresh)
         -project Dray.xcodeproj -scheme Dray -destination "id=$udid" \
         -only-testing:DrayUITests/BaseSimTests/testPair
     xcrun simctl shutdown "$udid" 2>/dev/null || true
+    for u in $(udids "$BASE"); do xcrun simctl delete "$u"; done
+    xcrun simctl rename "$udid" "$BASE"
     echo "$BASE: $udid"
     ;;
 clone)

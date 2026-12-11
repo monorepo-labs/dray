@@ -233,12 +233,13 @@ apps/ios/scripts/base-sim.sh clean                                   # deletes e
 ```
 
 **Refresh it when the app's state or Xcode's runtime moves**, or to pair a
-different server: `base-sim.sh refresh <ws://host:port> <token>` deletes the
-base, makes a new one on the newest runtime that takes an iPhone 17 Pro
-(`DEVICE`, `RUNTIME` override), and pairs it through `BaseSimTests/testPair`, a
-UI test no suite runs. A scratch `dray-serve` on a fixed port
-(`dray-serve --port 7461`, its own `DRAY_HOME`) keeps the pairing good across
-refreshes; the token is in that home's `serve-token`.
+different server: `base-sim.sh refresh <ws://host:port> <token>` makes a new
+base on the newest runtime that takes an iPhone 17 Pro (`DEVICE`, `RUNTIME`
+override) and pairs it through `BaseSimTests/testPair`, a UI test no suite
+runs. The old base goes only once the new one has paired. Pair it with a scratch `dray-serve` on a fixed port
+and a home outside `/tmp`, so the token survives a reboot and the pairing
+stays good: `DRAY_HOME=~/.dray-ios-base dray-serve --port 7461`, token in
+`~/.dray-ios-base/serve-token`.
 
 The pairing is only seen by a test that leaves out `-servers ""`, which most
 `DrayUITests` pass to hide saved servers. A clone still skips the create and
