@@ -1039,6 +1039,7 @@ export default function ChatInput({
                 onPick={pickSession}
                 onHover={setActiveIndex}
                 bare={isNewTask}
+                scratchConflict
               />
             ) : (
               <SlashCommandMenu
