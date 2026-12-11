@@ -17,8 +17,11 @@ import "../App.css";
 /// `?finish=gradient` opens on the gradient one.
 const Finish = createContext<FaceFinish>("flat");
 
-function Face(props: Omit<React.ComponentProps<typeof BotFace>, "finish">) {
-  return <BotFace {...props} finish={useContext(Finish)} />;
+/// The shadow switch, off unless `?shadow=1`.
+const Shadow = createContext(false);
+
+function Face(props: Omit<React.ComponentProps<typeof BotFace>, "finish" | "shadow">) {
+  return <BotFace {...props} finish={useContext(Finish)} shadow={useContext(Shadow)} />;
 }
 
 /// The clover is ours alone, so its Blobatar cell stays empty.
@@ -126,22 +129,22 @@ const STATES = [
   {
     name: "Idle",
     how: "Always, on its own.",
-    what: "A slow breath every 5s: up 7.5% over 1.3s, held, back over 1.3s. At the top of it the eyes glance left, then right, then home.",
+    what: "A slow breath every 5s: up 7.5% over 1.3s, held, back over 1.3s, easing in and out. At the top of it the eyes glance left, then right, then home.",
   },
   {
     name: "Blink",
     how: "Every 2s, idle or hovered.",
-    what: "Shut in 60ms, held 40ms, open in 100ms: the pill squashes to a dot, then a dash, then back.",
+    what: "Shut in 110ms, held 30ms, open in 150ms, eased: the pill squashes to a dot, then a dash, then back.",
   },
   {
-    name: "Look around",
-    how: "Point at a face.",
-    what: "The breath stops and the eyes roll over the face like a ball turning: a quick look in 150ms, then a wander between looks, each held 0.6 to 1.4s and reached in 0.3 to 0.8s, tilting and narrowing toward the edge. They wander, mostly up and right, rather than follow the pointer.",
+    name: "Follow",
+    how: "Move the pointer over a face.",
+    what: "The breath pauses and the eyes turn toward the pointer, gliding after it (most of the way in 70ms, settled in about 0.2s). They slide over the face like a ball turning and the face tilts a little as they look aside.",
   },
   {
     name: "Home",
     how: "Move the pointer off.",
-    what: "The eyes ease back to the middle in 200ms and the breath comes back.",
+    what: "The eyes glide back to the middle the same way and the breath picks up where it paused.",
   },
   {
     name: "Small sizes",
@@ -250,8 +253,10 @@ function Demo() {
   const [finish, setFinish] = useState<FaceFinish>(() =>
     new URLSearchParams(location.search).get("finish") === "gradient" ? "gradient" : "flat",
   );
+  const [shadow, setShadow] = useState(() => new URLSearchParams(location.search).get("shadow") === "1");
   return (
     <Finish.Provider value={finish}>
+    <Shadow.Provider value={shadow}>
     <TooltipProvider>
       <div className="flex min-h-screen flex-col gap-8 bg-background p-8 pb-48 text-foreground">
         <header className="flex flex-col gap-1">
@@ -265,10 +270,14 @@ function Demo() {
                 {f.label}
               </Chip>
             ))}
+            <span className="mx-1 h-4 w-px bg-border" />
+            <Chip on={shadow} onClick={() => setShadow((on) => !on)}>
+              Shadow {shadow ? "on" : "off"}
+            </Chip>
           </div>
         </header>
 
-        <Section title="Motion" note="Every face on this page moves. Point at one to see it look around.">
+        <Section title="Motion" note="Every face on this page moves. Move the pointer over one and its eyes follow.">
           <Motion hue={hue} />
         </Section>
 
@@ -293,6 +302,7 @@ function Demo() {
       </div>
       <DemoThemeBar />
     </TooltipProvider>
+    </Shadow.Provider>
     </Finish.Provider>
   );
 }
@@ -301,10 +311,11 @@ function Demo() {
 /// Grok Bot's in Yogesh's video, on the video's backdrop, so a recording of it
 /// can play beside the video frame for frame.
 function Solo({ shape }: { shape: string }) {
-  const finish = new URLSearchParams(location.search).get("finish") === "gradient" ? "gradient" : "flat";
+  const params = new URLSearchParams(location.search);
+  const finish = params.get("finish") === "gradient" ? "gradient" : "flat";
   return (
     <div className="flex h-screen items-center justify-center" style={{ background: "#1e1e1e" }}>
-      <BotFace seed="solo" avatar={{ shape, hue: 361 }} motion="full" finish={finish} className="block size-[272px]" />
+      <BotFace seed="solo" avatar={{ shape, hue: 361 }} motion="full" finish={finish} shadow={params.get("shadow") === "1"} className="block size-[272px]" />
     </div>
   );
 }

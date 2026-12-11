@@ -74,27 +74,30 @@ export type FaceMotion = "full" | "subtle";
 
 /// A bot's face drawn from our own shapes: an upright body and two upright
 /// pill eyes, the same size on every shape. A bot with no pick takes one
-/// seeded from `seed`. With `motion` it breathes, glances and blinks, and
-/// rolls its eyes around while pointed at.
+/// seeded from `seed`. With `motion` it breathes, glances and blinks, and its
+/// eyes follow the pointer while it is over the face. `shadow` sets it on a
+/// soft shadow of its own colour.
 export default function BotFace({
   seed,
   avatar,
   className,
   motion,
   finish = "flat",
+  shadow = false,
 }: {
   seed: string;
   avatar: Avatar | null | undefined;
   className?: string;
   motion?: FaceMotion;
   finish?: FaceFinish;
+  shadow?: boolean;
 }) {
   const face = avatar ?? seededAvatar(seed);
   const name = isShape(face.shape) ? face.shape : "round";
   const top = EYE_CENTRE[name] - EYE.height / 2;
   const eyes = useRef<(SVGGElement | null)[]>([]);
   const [rolling, setRolling] = useState(false);
-  const roll = useRoll(name, eyes, setRolling);
+  const follow = useFollow(name, eyes, setRolling);
   // Faces side by side must not breathe and blink in step.
   const delay = useMemo(() => `${-(hashSeed(seed) % 5000) / 1000}s`, [seed]);
   // useId hands out characters a url(#…) reference trips on.
@@ -111,11 +114,28 @@ export default function BotFace({
       data-motion={motion}
       data-rolling={rolling || undefined}
       style={{ "--bf-delay": delay } as React.CSSProperties}
-      onPointerEnter={motion ? roll.start : undefined}
-      onPointerLeave={motion ? roll.stop : undefined}
-      // The gradient finish's shadow and glow reach past the box.
-      overflow={gloss ? "visible" : undefined}
+      onPointerEnter={motion ? follow.track : undefined}
+      onPointerMove={motion ? follow.track : undefined}
+      onPointerLeave={motion ? follow.home : undefined}
+      // The shadow and the gradient's glow reach past the box.
+      overflow={gloss || shadow ? "visible" : undefined}
     >
+      {shadow && (
+        <>
+          <filter id={`${id}s`} x="-50%" y="-200%" width="200%" height="500%">
+            <feGaussianBlur stdDeviation="3.5" />
+          </filter>
+          <ellipse
+            cx="50"
+            cy={bottom + 4}
+            rx={(right - left) * 0.34}
+            ry="4.5"
+            style={{ fill: mid }}
+            opacity="0.45"
+            filter={`url(#${id}s)`}
+          />
+        </>
+      )}
       {gloss && (
         <>
           <defs>
@@ -134,19 +154,7 @@ export default function BotFace({
             <filter id={`${id}g`} x="-20%" y="-20%" width="140%" height="140%">
               <feGaussianBlur stdDeviation="3" />
             </filter>
-            <filter id={`${id}s`} x="-50%" y="-200%" width="200%" height="500%">
-              <feGaussianBlur stdDeviation="3.5" />
-            </filter>
           </defs>
-          <ellipse
-            cx="50"
-            cy={bottom + 4}
-            rx={(right - left) * 0.34}
-            ry="4.5"
-            style={{ fill: mid }}
-            opacity="0.45"
-            filter={`url(#${id}s)`}
-          />
         </>
       )}
       <g className="bf-breathe">
@@ -187,27 +195,18 @@ function hashSeed(seed: string): number {
 
 /// The face as a ball turning: the eyes sit on a sphere of this radius about
 /// the box's centre, so a turn slides them toward an edge, tilts them and
-/// narrows the far one, as Grok Bot's face does under the pointer.
+/// narrows the far one, as Grok Bot's face does.
 const SPHERE = 36;
 
 /// Degrees: `yaw` turns right, `pitch` tips up, `roll` tilts the face
-/// anticlockwise, which Grok Bot's does through its whole look-around.
+/// anticlockwise, as Grok Bot's does when it looks aside.
 type Gaze = { yaw: number; pitch: number; roll: number };
 type Affine = [number, number, number, number, number, number];
 
-/// The look-around a pointed-at face plays, the same every time: the eye path
-/// from Grok Bot's video, measured off its frames and turned into angles, each
-/// look glided to and held. Its moves are slower than the video's, whose first
-/// was a 0.2s jump. After the last look it goes round again from the second.
-/// Where the pointer is plays no part: the video's eyes never followed it.
-/// Yaw and pitch are solved so the eyes, once tilted, land where the video's do.
-const PATH: { to: Gaze; move: number; hold: number }[] = [
-  { to: { yaw: 26, pitch: 12, roll: 28 }, move: 600, hold: 400 },
-  { to: { yaw: 17, pitch: 28, roll: 28 }, move: 700, hold: 300 },
-  { to: { yaw: 2, pitch: 5, roll: 18 }, move: 700, hold: 700 },
-  { to: { yaw: 32, pitch: -5, roll: 22 }, move: 900, hold: 1000 },
-  { to: { yaw: 27, pitch: 12, roll: 32 }, move: 700, hold: 600 },
-];
+/// How far the eyes turn with the pointer at the face's edge, in degrees, and
+/// how much the face tilts per degree of turn, after Grok Bot's.
+const REACH = 32;
+const TILT = 0.6;
 const HOME: Gaze = { yaw: 0, pitch: 0, roll: 0 };
 
 function turn([x, y, z]: number[], { yaw, pitch, roll }: Gaze): [number, number] {
@@ -258,21 +257,19 @@ function eyeTransform(centre: [number, number], gaze: Gaze): Affine {
   return compose(eyeFrame(centre, gaze), invert(eyeFrame(centre, HOME)));
 }
 
-/// Ease-in-out cubic: every glide starts and lands at rest.
-const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+/// The time constant, in ms, of the eyes' glide toward the pointer: they close
+/// most of the gap in 70ms and settle in about 0.2s, gliding, never jumping.
+const CATCH = 70;
 
-/// Drives the eyes while the face is pointed at, along `PATH`, and glides them
-/// home in 0.5s on leave. Reads no pointer position, only that one arrived or
-/// left. Writes transforms straight onto the eye groups, so a frame renders
-/// nothing.
-function useRoll(
+/// Drives the eyes while the pointer is over the face: they turn toward it,
+/// eased every frame, and glide home once it leaves. Writes transforms
+/// straight onto the eye groups, so a frame renders nothing.
+function useFollow(
   name: keyof typeof SHAPE_PATHS,
   eyes: React.RefObject<(SVGGElement | null)[]>,
   setRolling: (on: boolean) => void,
 ) {
-  const state = useRef<{ frame: number; from: Gaze; to: Gaze; at: number; move: number; hold: number; step: number } | null>(
-    null,
-  );
+  const state = useRef<{ frame: number; gaze: Gaze; target: Gaze; last: number } | null>(null);
   const centres = useMemo<[number, number][]>(
     () => [
       [50 - EYE.gap / 2 - EYE.width / 2, EYE_CENTRE[name]],
@@ -289,46 +286,40 @@ function useRoll(
     });
   };
 
-  const at = (now: number): Gaze => {
-    const s = state.current;
-    if (!s) return HOME;
-    const k = ease(Math.min(Math.max((now - s.at) / s.move, 0), 1));
-    const lerp = (key: keyof Gaze) => s.from[key] + (s.to[key] - s.from[key]) * k;
-    return { yaw: lerp("yaw"), pitch: lerp("pitch"), roll: lerp("roll") };
-  };
-
   const tick = (now: number) => {
     const s = state.current;
     if (!s) return;
-    paint(at(now));
-    const done = now - s.at >= s.move;
-    if (done && s.step < 0) {
+    const k = 1 - Math.exp(-(now - s.last) / CATCH);
+    s.last = now;
+    for (const key of ["yaw", "pitch", "roll"] as const) s.gaze[key] += (s.target[key] - s.gaze[key]) * k;
+    paint(s.gaze);
+    const settled = Math.abs(s.gaze.yaw) + Math.abs(s.gaze.pitch) + Math.abs(s.gaze.roll) < 0.05;
+    if (settled && s.target === HOME) {
       eyes.current?.forEach((el) => el?.removeAttribute("transform"));
       state.current = null;
       setRolling(false);
       return;
     }
-    if (done && now - s.at >= s.move + s.hold) {
-      const step = s.step + 1 < PATH.length ? s.step + 1 : 1;
-      Object.assign(s, { from: s.to, to: PATH[step].to, at: now, move: PATH[step].move, hold: PATH[step].hold, step });
-    }
     s.frame = requestAnimationFrame(tick);
   };
 
   return {
-    start: () => {
-      const now = performance.now();
-      const from = at(now);
-      cancelAnimationFrame(state.current?.frame ?? 0);
-      state.current = { frame: 0, from, to: PATH[0].to, at: now, move: PATH[0].move, hold: PATH[0].hold, step: 0 };
+    track: (event: React.PointerEvent<SVGSVGElement>) => {
+      const box = event.currentTarget.getBoundingClientRect();
+      const clamp = (v: number) => Math.max(-1, Math.min(1, v));
+      const x = clamp(((event.clientX - box.left) / box.width - 0.5) * 2);
+      const y = clamp(((event.clientY - box.top) / box.height - 0.5) * 2);
+      const target = { yaw: x * REACH, pitch: -y * REACH, roll: x * REACH * TILT };
+      if (state.current) {
+        state.current.target = target;
+        return;
+      }
+      state.current = { frame: 0, gaze: { ...HOME }, target, last: performance.now() };
       setRolling(true);
       state.current.frame = requestAnimationFrame(tick);
     },
-    stop: () => {
-      const s = state.current;
-      if (!s) return;
-      const now = performance.now();
-      Object.assign(s, { from: at(now), to: HOME, at: now, move: 500, hold: 0, step: -1 });
+    home: () => {
+      if (state.current) state.current.target = HOME;
     },
   };
 }
