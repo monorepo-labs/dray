@@ -40,6 +40,10 @@ const CLAUDE = "#D97757";
 /// captures carry a `-white` suffix.
 const WHITE = new URLSearchParams(location.search).get("tile") === "white";
 
+/// `?art=` is a capture, so a take that moves holds still for it; the listing
+/// draws it live, as the app's What's New does.
+const CAPTURE = new URLSearchParams(location.search).has("art");
+
 /// The tile, #1C1C1C or white: the What's New card's own fill, so a picture
 /// and the title under it read as one surface. `zoom` 6.4 is the 2560×1440
 /// capture; the listing draws smaller so takes sit side by side.
@@ -1440,7 +1444,7 @@ const ROWS: {
   title: string;
   takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean }>;
 }[] = [
-  { title: "Bot faces", takes: { "bot-faces": { name: "Developer, Designer and CTO on white, Developer working", Art: () => <BotFacesArt still />, bleed: true } } },
+  { title: "Bot faces", takes: { "bot-faces": { name: "Developer, Designer and CTO on white, Developer working", Art: () => <BotFacesArt still={CAPTURE} />, bleed: true } } },
   { title: "Terminal tabs", takes: { "terminal-tab": { name: "Chat and Terminal tabs, + for another, a dev server in it", Art: TerminalTab, card: true } } },
   { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Boat, Instabox, Agent37, E2B; Instabox picked", Art: SandboxPick, card: true } } },
   { title: "Bases that set themselves up", takes: { "base-build": { name: "A base's steps: done, Auto fix at work, Save base to come", Art: BaseSetup, card: true } } },
