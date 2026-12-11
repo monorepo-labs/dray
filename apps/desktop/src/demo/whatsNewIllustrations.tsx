@@ -10,9 +10,9 @@ import { PROVIDERS, providerLabel } from "@/lib/byoBoat";
 import { TERMINAL_FONT } from "@/lib/terminalEngine";
 import { BoatIcon, ChatIcon, CheckIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
-import type { BotAvatar as BotAvatarPick, Harness } from "@/types/events";
+import type { Harness } from "@/types/events";
 import BotAvatar from "@/components/BotAvatar";
-import BotFace from "@/components/BotFace";
+import BotFacesArt from "@/components/BotFacesArt";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import DemoThemeBar from "@/demo/ThemeBar";
@@ -43,7 +43,32 @@ const WHITE = new URLSearchParams(location.search).get("tile") === "white";
 /// The tile, #1C1C1C or white: the What's New card's own fill, so a picture
 /// and the title under it read as one surface. `zoom` 6.4 is the 2560×1440
 /// capture; the listing draws smaller so takes sit side by side.
-function Frame({ zoom = 6.4, ground, children }: { zoom?: number; ground?: boolean; children: ReactNode }) {
+function Frame({
+  zoom = 6.4,
+  ground,
+  card,
+  bleed,
+  children,
+}: {
+  zoom?: number;
+  ground?: boolean;
+  /// Drawn at a What's New card's own width, 552px, so its edges are card
+  /// pixels: 24px left, right and bottom, none on top, where the card's own
+  /// 24px under the title is that side. The take inside is laid out at 352px
+  /// and zoomed to the 504px between.
+  card?: boolean;
+  /// As `card`, the take drawing its own edges.
+  bleed?: boolean;
+  children: ReactNode;
+}) {
+  if (card || bleed)
+    return (
+      <div style={{ width: 400 * zoom, height: 225 * zoom }} className="shrink-0 overflow-hidden bg-white">
+        <div style={{ zoom: (400 * zoom) / 552 }} className={cn("h-[310.5px] w-[552px] bg-white antialiased", card && "px-6 pb-6")}>
+          {bleed ? children : <div style={{ zoom: 504 / 352 }}>{children}</div>}
+        </div>
+      </div>
+    );
   return (
     <div style={{ width: 400 * zoom, height: 225 * zoom }} className="shrink-0 overflow-hidden bg-black">
       <div
@@ -1239,9 +1264,9 @@ function AgyLogo() {
 /// terminal's lines alone are mono.
 const INK = { card: "bg-[#F4F4F5]", well: "bg-white", ink: "text-[#0A0A0A]", dim: "text-[#71717A]" };
 const BLUE_FILL = { background: DRAY_BLUE };
-/// The tile inside its 24px edge, which every 0.46 take fills whole so each
-/// card shows the same gap above its picture.
-const BOX = "h-[177px] w-[352px]";
+/// What a `card` frame leaves inside its edges, in the 352px a take is laid
+/// out at, which every 0.46 take fills whole.
+const BOX = "h-[200px] w-[352px]";
 
 /// Terminal tabs: the task's tabs, Terminal picked in blue and + beside it, over the
 /// terminal itself, a dev server up in its own mono type.
@@ -1411,36 +1436,15 @@ function GitLabWork() {
   );
 }
 
-/// Bot faces: three bots on the real `BotFace` straight on the white card,
-/// each a different shape and colour, Developer at work with its typing-dot
-/// eyes.
-function BotFaces() {
-  const { ink } = INK;
-  const bots: [string, BotAvatarPick, boolean][] = [
-    ["Developer", { shape: "round", hue: 250, colour: "blue" }, true],
-    ["Designer", { shape: "cloud", hue: 340, colour: "pink" }, false],
-    ["CTO", { shape: "brain", hue: 50, colour: "orange" }, false],
-  ];
-  return (
-    <div aria-hidden className={cn("grid grid-cols-3 gap-2", BOX)}>
-      {bots.map(([name, avatar, working]) => (
-        <div key={name} className="flex flex-col items-center justify-between">
-          <BotFace seed={name} avatar={avatar} state={working ? "working" : "idle"} motion={working ? "full" : undefined} className="size-28" />
-          <span className={cn("text-[18px] leading-6", ink)} style={HEAD}>
-            {name}
-          </span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean }> }[] = [
-  { title: "Bot faces", takes: { "bot-faces": { name: "Developer, Designer and CTO on white, Developer working", Art: BotFaces } } },
-  { title: "Terminal tabs", takes: { "terminal-tab": { name: "Chat and Terminal tabs, + for another, a dev server in it", Art: TerminalTab } } },
-  { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Boat, Instabox, Agent37, E2B; Instabox picked", Art: SandboxPick } } },
-  { title: "Bases that set themselves up", takes: { "base-build": { name: "A base's steps: done, Auto fix at work, Save base to come", Art: BaseSetup } } },
-  { title: "GitLab", takes: { "gitlab-requests": { name: "GitLab, its merge requests and issues", Art: GitLabWork } } },
+const ROWS: {
+  title: string;
+  takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean }>;
+}[] = [
+  { title: "Bot faces", takes: { "bot-faces": { name: "Developer, Designer and CTO on white, Developer working", Art: () => <BotFacesArt still />, bleed: true } } },
+  { title: "Terminal tabs", takes: { "terminal-tab": { name: "Chat and Terminal tabs, + for another, a dev server in it", Art: TerminalTab, card: true } } },
+  { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Boat, Instabox, Agent37, E2B; Instabox picked", Art: SandboxPick, card: true } } },
+  { title: "Bases that set themselves up", takes: { "base-build": { name: "A base's steps: done, Auto fix at work, Save base to come", Art: BaseSetup, card: true } } },
+  { title: "GitLab", takes: { "gitlab-requests": { name: "GitLab, its merge requests and issues", Art: GitLabWork, card: true } } },
   {
     title: "Google Antigravity",
     takes: {
@@ -1519,9 +1523,9 @@ function Demo() {
   const one = new URLSearchParams(location.search).get("art");
   const art = ROWS.flatMap((r) => Object.entries(r.takes)).find(([id]) => id === one);
   if (art) {
-    const { Art, ground } = art[1];
+    const { Art, ground, card, bleed } = art[1];
     return (
-      <Frame ground={ground}>
+      <Frame ground={ground} card={card} bleed={bleed}>
         <Art />
       </Frame>
     );
@@ -1532,9 +1536,9 @@ function Demo() {
         <section key={title} className="flex flex-col gap-4">
           <h2 className="text-lg text-white">{title}</h2>
           <div className="flex flex-wrap gap-6">
-            {Object.entries(takes).map(([id, { name, Art, ground }]) => (
+            {Object.entries(takes).map(([id, { name, Art, ground, card, bleed }]) => (
               <figure key={id} className="flex flex-col gap-2">
-                <Frame zoom={1.4} ground={ground}>
+                <Frame zoom={1.4} ground={ground} card={card} bleed={bleed}>
                   <Art />
                 </Frame>
                 <figcaption className="text-ui text-white/60">

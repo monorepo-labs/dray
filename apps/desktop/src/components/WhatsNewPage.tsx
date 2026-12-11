@@ -1,3 +1,4 @@
+import { liveArt } from "@/components/BotFacesArt";
 import { changelogPlain } from "@/components/changelogText";
 import WindowControls from "@/components/layout/WindowControls";
 import { GateHeading } from "@/components/SignInGate";
@@ -164,6 +165,13 @@ function Required({
 
 function Media({ media }: { media: ChangelogMedia }) {
   const box = "mt-auto aspect-video w-full bg-white object-cover";
+  const Live = liveArt(media.url);
+  if (Live)
+    return (
+      <div className="mt-auto">
+        <Live label={media.alt || undefined} />
+      </div>
+    );
   return media.kind === "video" ? (
     <video src={media.url} aria-label={media.alt || undefined} autoPlay muted loop playsInline className={box} />
   ) : (
