@@ -1880,8 +1880,11 @@ function App() {
         // business, never a red row.
         if (!serverConnected(serverOfPath(key))) return [];
         const error = prMarks.errorFor(key);
-        const name = projects.find((p) => p.path === key)?.name ?? slugOf(key) ?? key.split("/").pop() ?? key;
-        return error?.kind === "other" ? [{ name, error }] : [];
+        const project = projects.find((p) => p.path === key);
+        const name = project?.name ?? slugOf(key) ?? key.split("/").pop() ?? key;
+        const remote = project?.remote?.startsWith("github.com/") ? project.remote : undefined;
+        const repo = (slugOf(key) ?? knownRepo(key) ?? remote)?.replace(/^github\.com\//i, "");
+        return error?.kind === "other" ? [{ name, repo, error }] : [];
       });
   const pullsLoaded =
     pullsSearch
