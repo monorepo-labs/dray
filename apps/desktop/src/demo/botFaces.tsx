@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import ReactDOM from "react-dom/client";
 
 import BotAvatar from "@/components/BotAvatar";
-import BotFace, { bodyColour } from "@/components/BotFace";
+import BotFace, { FACE_SHAPES, bodyColour } from "@/components/BotFace";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
 import { HUES, SHAPES } from "@/lib/botAvatar";
@@ -12,6 +12,9 @@ import "../App.css";
 /// Our own bot faces beside the Blobatar ones they replace: every shape in
 /// every hue, at each size the app draws a face, and in the new-bot picker.
 /// Nothing in the app uses the new faces yet.
+
+/// The clover is ours alone, so its Blobatar cell stays empty.
+const blobatarHas = (shape: string) => SHAPES.some((s) => s.name === shape);
 
 const SIZES = [
   { label: "Rows, chat strip, @ menu", px: 16 },
@@ -25,8 +28,8 @@ function Pair({ shape, hue, px }: { shape: string; hue: number; px: number }) {
   const avatar = { shape, hue };
   return (
     <div className="flex items-center gap-2">
-      <div style={{ width: px, height: px }}>
-        <BotAvatar still seed={shape} avatar={avatar} className="block size-full scale-[1.18]" />
+      <div style={{ width: px, height: px }} className="flex items-center justify-center text-xs text-muted-foreground">
+        {blobatarHas(shape) ? <BotAvatar still seed={shape} avatar={avatar} className="block size-full scale-[1.18]" /> : "—"}
       </div>
       <div style={{ width: px, height: px }}>
         <BotFace seed={shape} avatar={avatar} className="block size-full" />
@@ -62,12 +65,12 @@ function Sizes({ hue }: { hue: number }) {
           </tr>
         </thead>
         <tbody>
-          {SHAPES.map((s) => (
-            <tr key={s.name}>
-              <td className="pr-2 text-xs text-muted-foreground">{s.name}</td>
+          {FACE_SHAPES.map((name) => (
+            <tr key={name}>
+              <td className="pr-2 text-xs text-muted-foreground">{name}</td>
               {SIZES.map((size) => (
                 <td key={size.px}>
-                  <Pair shape={s.name} hue={hue} px={size.px} />
+                  <Pair shape={name} hue={hue} px={size.px} />
                 </td>
               ))}
             </tr>
@@ -93,12 +96,12 @@ function EveryHue() {
           </tr>
         </thead>
         <tbody>
-          {SHAPES.map((s) => (
-            <tr key={s.name}>
-              <td className="pr-2 text-xs text-muted-foreground">{s.name}</td>
+          {FACE_SHAPES.map((name) => (
+            <tr key={name}>
+              <td className="pr-2 text-xs text-muted-foreground">{name}</td>
               {HUES.map((h) => (
                 <td key={h.hue}>
-                  <BotFace seed={s.name} avatar={{ shape: s.name, hue: h.hue }} className="block size-10" />
+                  <BotFace seed={name} avatar={{ shape: name, hue: h.hue }} className="block size-10" />
                 </td>
               ))}
             </tr>
@@ -117,20 +120,20 @@ function Picker() {
     <div className="flex w-96 flex-col gap-5 rounded-2xl border border-border bg-popover p-6 shadow-card">
       <BotFace seed="new-bot" avatar={{ shape, hue }} className="mx-auto size-24" />
       <div role="radiogroup" aria-label="Shape" className="grid grid-cols-5 justify-items-center gap-2">
-        {SHAPES.map((s) => (
+        {FACE_SHAPES.map((name) => (
           <button
-            key={s.name}
+            key={name}
             type="button"
             role="radio"
-            aria-checked={shape === s.name}
-            aria-label={s.name}
-            onClick={() => setShape(s.name)}
+            aria-checked={shape === name}
+            aria-label={name}
+            onClick={() => setShape(name)}
             className={cn(
               "flex size-12 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-muted/60",
-              shape === s.name && "bg-[var(--fill-soft,var(--muted))] hover:bg-[var(--fill-soft,var(--muted))]",
+              shape === name && "bg-[var(--fill-soft,var(--muted))] hover:bg-[var(--fill-soft,var(--muted))]",
             )}
           >
-            <BotFace seed="new-bot" avatar={{ shape: s.name, hue }} className="size-9" />
+            <BotFace seed="new-bot" avatar={{ shape: name, hue }} className="size-9" />
           </button>
         ))}
       </div>

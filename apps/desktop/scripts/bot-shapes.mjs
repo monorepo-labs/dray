@@ -115,21 +115,9 @@ const shapes = {
   round: "M50 6A44 44 0 1 1 50 94A44 44 0 1 1 50 6Z",
   boxy: "M28 9H72A19 19 0 0 1 91 28V72A19 19 0 0 1 72 91H28A19 19 0 0 1 9 72V28A19 19 0 0 1 28 9Z",
   capsule: "M36 20H64A30 30 0 0 1 64 80H36A30 30 0 0 1 36 20Z",
-  // Heart-ish: two lobes up top over a soft rounded chin.
-  organic: toPath(
-    union(
-      [
-        { x: 31, y: 38, r: 25 },
-        { x: 69, y: 38, r: 25 },
-        { x: 50, y: 58, r: 31 },
-        { x: 50, y: 78, r: 14 },
-      ],
-      50,
-      52,
-      41,
-    ),
-    20,
-  ),
+  // A heart: two round lobes over a softened point, drawn by hand.
+  organic:
+    "M50 24C53 16 60 10 69 10C82 10 93 21 92 37C91 61 63 79 54 87C51.7 89 48.3 89 46 87C37 79 9 61 8 37C7 21 18 10 31 10C40 10 47 16 50 24Z",
   // Four fat points with curved-in sides.
   nub: toPath(star(4, 29, 46, 1.3, 31), 15),
   // Puffs over a flat-ish base.
@@ -161,6 +149,22 @@ const shapes = {
       { x: 24, y: 72, r: 17 },
       { x: 76, y: 72, r: 17 },
     ]),
+    12,
+  ),
+  // Four round lobes in a square: the clover. A shape Blobatar never had.
+  clover: toPath(
+    union(
+      [
+        { x: 31, y: 31, r: 22 },
+        { x: 69, y: 31, r: 22 },
+        { x: 31, y: 69, r: 22 },
+        { x: 69, y: 69, r: 22 },
+        { x: 50, y: 50, r: 18 },
+      ],
+      50,
+      50,
+      17,
+    ),
     12,
   ),
 };
