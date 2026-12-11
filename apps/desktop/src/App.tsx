@@ -148,7 +148,7 @@ import {
   useOpenFiles,
   type FilesScope,
 } from "@/hooks/useOpenFiles";
-import BotAvatar from "@/components/BotAvatar";
+import BotAvatar, { faceOf } from "@/components/BotAvatar";
 import Orb from "@/components/Orb";
 import PickTarget, { type PickOption } from "@/components/PickTarget";
 import { seededAvatar } from "@/lib/botAvatar";
@@ -2344,11 +2344,19 @@ function App() {
     target === strip?.bot ? (stripBot?.name ?? "Bot") : (pickItem(target)?.title ?? "Task gone");
   const pickFace = (target: string) =>
     target === strip?.bot ? (
-      <BotAvatar seed={stripBot?.id ?? target} avatar={stripBot?.avatar} className="block size-4 shrink-0" />
+      <BotAvatar
+        seed={stripBot?.id ?? target}
+        avatar={stripBot?.avatar}
+        {...faceOf({
+          busy: !!strip && statusBySession[strip.owner] === "in_progress",
+          asking: !!strip && askingSessions.has(strip.owner),
+        })}
+        className="block size-4 shrink-0"
+      />
     ) : statusBySession[target] === "in_progress" ? (
       <Orb state="working" label="Working" size={16} />
     ) : (
-      <BotAvatar seed={target} avatar={seededAvatar(target)} className="block size-4 shrink-0 scale-[1.18]" />
+      <BotAvatar seed={target} avatar={seededAvatar(target)} className="block size-4 shrink-0" />
     );
   /// Puts a pick on screen in its bot's row, stepping out of a lit task tab.
   const showPick = (bot: string, owner: string, id: string) => {

@@ -29,7 +29,7 @@ function BotRow({ bot }: { bot: Bot }) {
   return (
     <SettingRow
       id={id}
-      icon={<BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-4 scale-[1.18]" still />}
+      icon={<BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-4" still />}
       label={bot.name}
       description={error ?? undefined}
     >

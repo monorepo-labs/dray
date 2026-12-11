@@ -152,7 +152,7 @@ export default function SecretRequest({
                 onClick={(e) => parties.open(asker, isModClick(e))}
                 className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-sm leading-5 text-muted-foreground hover:text-foreground"
               >
-                <BotAvatar still seed={asker.id} avatar={asker.avatar ?? seededAvatar(asker.id)} className="block size-4 shrink-0 scale-[1.18]" />
+                <BotAvatar still seed={asker.id} avatar={asker.avatar ?? seededAvatar(asker.id)} className="block size-4 shrink-0" />
                 <span className="truncate">{asker.title}</span>
                 {asker.machine && <MachineMark machine={asker.machine} />}
               </button>
@@ -678,7 +678,7 @@ export function SecretGroupRequest({
                 onClick={(e) => parties.open(asker, isModClick(e))}
                 className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-sm leading-5 text-muted-foreground hover:text-foreground"
               >
-                <BotAvatar still seed={asker.id} avatar={asker.avatar ?? seededAvatar(asker.id)} className="block size-4 shrink-0 scale-[1.18]" />
+                <BotAvatar still seed={asker.id} avatar={asker.avatar ?? seededAvatar(asker.id)} className="block size-4 shrink-0" />
                 <span className="truncate">{asker.title}</span>
                 {asker.machine && <MachineMark machine={asker.machine} />}
               </button>

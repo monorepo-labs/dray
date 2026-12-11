@@ -32,9 +32,6 @@ importers:
 
   apps/desktop:
     dependencies:
-      '@blobatar/react':
-        specifier: ^2.7.0
-        version: 2.7.0(blobatar@2.7.0(react@19.3.1))(react@19.3.1)
       '@fontsource-variable/geist':
         specifier: ^5.3.0
         version: 5.3.0
@@ -71,9 +68,6 @@ importers:
       '@yogesharc/thinking-orbs':
         specifier: ^0.1.2
         version: 0.1.2(patch_hash=3454b6a34a29405fd6dc98493a3992635654adb72f58dd071a97ef20b9721aaa)(react@19.3.1)
-      blobatar:
-        specifier: ^2.7.0
-        version: 2.7.0(react@19.3.1)
       border-beam:
         specifier: 1.4.1
         version: 1.4.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)

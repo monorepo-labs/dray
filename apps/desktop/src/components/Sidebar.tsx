@@ -20,8 +20,8 @@ import {
 import { SubtaskSpinner } from "@/components/SubtaskIcons";
 import type { Kids } from "@/lib/crew";
 import Orb from "@/components/Orb";
-import BotAvatar from "@/components/BotAvatar";
-import { TypingDots } from "@/components/chat/BotTranscript";
+import BotAvatar, { faceOf } from "@/components/BotAvatar";
+import { setFaceFinish, setGlossEyes, useFaceFinish, useGlossEyes } from "@/lib/faceFinish";
 import { botAt, greetingOf, moveBot, previewLine, type BotEntry } from "@/lib/bots";
 
 import PrStateIcon, { ChecksRunningIcon, prStateLabel } from "@/components/PrStateIcon";
@@ -1052,14 +1052,34 @@ function devBadgeLabel(branch: string | null): string {
 /// not beside the app's name, and the orange it wore made the corner's quietest
 /// fact its loudest. One line — a long branch truncates rather than pushing the
 /// row, with `title` restoring it.
+///
+/// Beside it, two dev build switches for the bot faces, so a look can be
+/// judged in the running app before anyone picks one: the finish, flat or
+/// gradient, and the gradient's eyes in the dark theme, light or dark.
 function DevBadge() {
+  const finish = useFaceFinish();
+  const eyes = useGlossEyes();
   return (
-    <div
-      data-rail-hide
-      title={__DEV_BRANCH__ ?? undefined}
-      className="shrink-0 truncate px-3.5 pb-2 font-mono text-[10px] leading-none text-muted-foreground/60"
-    >
-      {devBadgeLabel(__DEV_BRANCH__)}
+    <div data-rail-hide className="flex shrink-0 items-center gap-2 px-3.5 pb-2 font-mono text-[10px] leading-none text-muted-foreground/60">
+      <span title={__DEV_BRANCH__ ?? undefined} className="min-w-0 truncate">
+        {devBadgeLabel(__DEV_BRANCH__)}
+      </span>
+      <button
+        type="button"
+        onClick={() => setFaceFinish(finish === "flat" ? "gradient" : "flat")}
+        className="shrink-0 cursor-pointer underline-offset-2 hover:text-muted-foreground hover:underline"
+      >
+        Faces: {finish}
+      </button>
+      <button
+        type="button"
+        onClick={() => setGlossEyes(eyes === "light" ? "dark" : "light")}
+        className="shrink-0 cursor-pointer underline-offset-2 hover:text-muted-foreground hover:underline"
+      >
+        Eyes: {eyes}
+      </button>
+
+
     </div>
   );
 }
@@ -2119,7 +2139,6 @@ function BotRow({
   onEdit: () => void;
 }) {
   const digit = useJumpDigit(sessionId ?? "");
-  const [hovered, setHovered] = useState(false);
   const badge = asking ? "asking" : unread ? "unread" : null;
   const mask = badge === "asking" ? DOT_CUTOUT : badge === "unread" ? COUNT_CUTOUT : undefined;
   // Before its first chat, Dray Bot's greeting is what its chat opens on.
@@ -2141,14 +2160,8 @@ function BotRow({
         <button
           type="button"
           onClick={onOpen}
-          onPointerEnter={(e) => {
-            setHovered(true);
-            prefetch.onPointerEnter(e);
-          }}
-          onPointerLeave={() => {
-            setHovered(false);
-            prefetch.onPointerLeave();
-          }}
+          onPointerEnter={prefetch.onPointerEnter}
+          onPointerLeave={prefetch.onPointerLeave}
           onPointerDown={(e) => {
             prefetch.onPointerDown();
             onDragStart?.(e);
@@ -2181,7 +2194,12 @@ function BotRow({
                   : undefined
               }
             >
-              <BotAvatar seed={bot.id} avatar={bot.avatar} follow={hovered} className="block size-8 scale-[1.18]" />
+              <BotAvatar
+                seed={bot.id}
+                avatar={bot.avatar}
+                {...faceOf({ busy: status === "in_progress", asking, unread })}
+                className="block size-8"
+              />
             </span>
             {badge === "asking" && (
               <span
@@ -2233,14 +2251,8 @@ function BotRow({
                   taller than the time, and swapping them moved the whole row. */}
               {digit && <Kbd className="absolute top-1/2 right-0 -translate-y-1/2">{digit}</Kbd>}
             </span>
-            {/* A messenger's typing dots stand in for the last message while it works. */}
-            {status === "in_progress" && !asking ? (
-              <span className="flex h-[1lh] items-center text-ui">
-                <TypingDots small />
-              </span>
-            ) : (
-              glimpse && <span className="truncate text-ui text-foreground/70">{glimpse}</span>
-            )}
+            {/* The face's typing-dot eyes say it works; the line keeps its last message. */}
+            {glimpse && <span className="truncate text-ui text-foreground/70">{glimpse}</span>}
           </span>}
         </button>
         </TooltipTrigger>

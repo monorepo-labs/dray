@@ -791,12 +791,17 @@ pub struct React {
 #[serde(rename_all = "camelCase")]
 pub struct CreateBot {
     pub name: String,
-    /// One of the app's Blobatar shape names: `round`, `cloud`, `sun`…
+    /// One of the app's shape names: `round`, `cloud`, `ghost`…
     #[serde(default)]
     pub shape: Option<String>,
-    /// Hue in degrees, 0–360.
+    /// Hue in degrees, 0–360: a colour with no name, and what an app from
+    /// before colour names draws a named one with.
     #[serde(default)]
     pub hue: Option<f64>,
+    /// One of the app's colour names, which wins over `hue`. No bump: an older
+    /// app ignores it and draws the hue sent beside it, which the caller sees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
 }
 
 /// A bot by its name, matched without regard to case, or by its id.
@@ -846,6 +851,8 @@ pub struct BotSummary {
     pub shape: Option<String>,
     #[serde(default)]
     pub hue: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
     /// The first line of its `AGENTS.md`: what it is for, as other bots read it.
     /// Filled by `dray bot ls` alone, like the two below.
     #[serde(default, skip_serializing_if = "Option::is_none")]

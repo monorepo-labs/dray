@@ -158,10 +158,10 @@ export default function UserMessage({
               still
               seed={fromBot.id}
               avatar={fromBot.avatar ?? seededAvatar(fromBot.id)}
-              className="block size-4 shrink-0 scale-[1.18]"
+              className="block size-4 shrink-0"
             />
           ) : (
-            <SessionAvatar sessionId={from.sessionId} name={from.title} />
+            <SessionAvatar sessionId={from.sessionId} />
           )}
           <span className="truncate">
             {from.title}
@@ -355,11 +355,7 @@ export default function UserMessage({
                     className={cn(SEGMENT_COLOR.session, "hover:underline")}
                     onActivate={() => onOpenSession(sessionId)}
                   >
-                    <SessionAvatar
-                      sessionId={sessionId}
-                      name={title}
-                      className="mr-0.5 inline-block size-4 align-text-bottom"
-                    />
+                    <SessionAvatar sessionId={sessionId} className="mr-0.5 inline-block size-4 align-text-bottom" />
                     {title}
                   </InlineButton>
                 );

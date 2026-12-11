@@ -2,7 +2,7 @@ import { SignalSlashIcon } from "@heroicons/react/16/solid";
 import { ArrowUpRight, MousePointerClick, Reply, X } from "lucide-react";
 import { useState } from "react";
 
-import BotAvatar from "@/components/BotAvatar";
+import BotAvatar, { faceOf } from "@/components/BotAvatar";
 import BotReply from "@/components/chat/BotReply";
 import { Markdown } from "@/components/chat/Markdown";
 import QuestionGlyph from "@/components/chat/QuestionGlyph";
@@ -238,7 +238,6 @@ function StalledRow({
   onMerge: (row: CrewRow, pr: PrMark, method: MergeMethod, stall: Stall) => Promise<void>;
   mergeBlock: (row: CrewRow, pr: PrMark, stall: Stall) => string | null;
 }) {
-  const [hovered, setHovered] = useState(false);
   const { row, pr } = stall;
   const { item } = row;
   const id = item.sessionId;
@@ -261,20 +260,19 @@ function StalledRow({
         aria-expanded={expanded}
         onClick={(e) => (isModClick(e) && !offline ? onOpen(id, false) : onToggle(id))}
         onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && onToggle(id)}
-        onPointerEnter={(e) => {
-          setHovered(true);
-          prefetch.onPointerEnter(e);
-        }}
+        onPointerEnter={prefetch.onPointerEnter}
         onPointerMove={prefetch.onPointerMove}
         onPointerDown={prefetch.onPointerDown}
-        onPointerLeave={() => {
-          setHovered(false);
-          prefetch.onPointerLeave();
-        }}
+        onPointerLeave={prefetch.onPointerLeave}
         className="group relative flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 outline-none hover:bg-[var(--fill-soft,color-mix(in_oklab,var(--muted)_50%,transparent))] focus-visible:ring-2 focus-visible:ring-ring"
       >
         {swipe.icon}
-        <BotAvatar seed={id} avatar={seededAvatar(id)} follow={hovered} className="block size-8 shrink-0 scale-[1.18]" />
+        <BotAvatar
+          seed={id}
+          avatar={seededAvatar(id)}
+          {...faceOf({ busy: row.busy, asking: row.asking, unread: row.unread })}
+          className="block size-8 shrink-0"
+        />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex items-center gap-2">
             <span className="min-w-0 truncate text-ui text-foreground">{item.title}</span>
