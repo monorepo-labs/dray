@@ -2605,6 +2605,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Settings › Cloud: the site's Dray Cloud API, and a project's setup read off its files.
         cloud_api(method: String, path: String, body: Option<serde_json::Value>) => crate::dray_account::cloud_api(method, path, body).await;
         detect_cloud_setup(path: String) => crate::cloud_setup::detect_cloud_setup(path).await;
+        detect_cloud_setup_github(repo: String) => crate::cloud_setup::detect_cloud_setup_github(repo).await;
         // An agent's own sign-in, run on this server: its credential stays in
         // the agent's store here and never reaches Dray.
         agent_login_start(agent: String) => crate::agent_login::start(agent).await;

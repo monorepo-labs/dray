@@ -46,10 +46,10 @@ import {
   type BoatAgent,
 } from "@/lib/byoBoat";
 import { githubSlug } from "@/lib/cloud";
-import { cloudApi, withDetected, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
+import { detectSetup, withDetected, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
-import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
+import { LOCAL, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type {
   AutoRebuild,
@@ -1213,7 +1213,7 @@ function BasePage({
           setOpenApps(new Set(next.setup.apps.filter((a) => a.enabled).slice(0, 1).map((a) => a.path)));
         };
         apply(null);
-        if (checkout) cloudApi.detect(checkout.path, serverOfPath(checkout.path)).then(apply, () => {});
+        detectSetup(repo, checkout).then(apply, () => {});
       },
       (e) => live && setError(e),
     );

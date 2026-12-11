@@ -122,7 +122,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 mockIPC(async (cmd, args) => {
   const call = cmd === "server_invoke" ? (args as { cmd: string; args: Record<string, unknown> }) : { cmd, args: args as Record<string, unknown> };
-  if (call.cmd === "detect_cloud_setup") {
+  if (call.cmd === "detect_cloud_setup" || call.cmd === "detect_cloud_setup_github") {
     return {
       runtime: "Node 22.19 · pnpm 10.4",
       install: "pnpm install --frozen-lockfile",

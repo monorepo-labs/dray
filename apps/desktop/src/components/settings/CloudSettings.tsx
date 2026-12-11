@@ -27,6 +27,7 @@ import {
   type CloudOrg,
   type CloudProjectConfig,
   type CloudProjectSummary,
+  detectSetup,
   dollars,
   namesOnly,
   type EnvEdit,
@@ -700,11 +701,11 @@ function SetupView({
   const [busy, setBusy] = useState(false);
   const touched = useRef(false);
 
-  // Read the checkout once; the saved setup wins wherever it says anything.
+  // Read the checkout, or GitHub without one, once; the saved setup wins
+  // wherever it says anything.
   useEffect(() => {
-    if (!checkout) return;
     let live = true;
-    cloudApi.detect(checkout.path, serverOfPath(checkout.path)).then(
+    detectSetup(slug, checkout).then(
       (found) => {
         if (!live || touched.current) return;
         const next = withDetected(config, found);
@@ -717,7 +718,7 @@ function SetupView({
     return () => {
       live = false;
     };
-  }, [checkout, config]);
+  }, [slug, checkout, config]);
 
   const edit = (change: (s: ProjectSave) => ProjectSave, undetect?: string) => {
     touched.current = true;

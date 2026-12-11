@@ -3,7 +3,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { channel } from "@/lib/channel";
 import { type CloudSize, githubSlug, setCloudAllowed } from "@/lib/cloud";
 import { invokeNewer } from "@/lib/serverUpdate";
-import { invoke, listen, LOCAL } from "@/lib/transport";
+import { invoke, listen, LOCAL, serverOfPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
 /// Dray Cloud as the reader's account sees it (Settings › Cloud): each org's
@@ -142,7 +142,13 @@ export const cloudApi = {
   build: (org: string, slug: string) => call<CloudProjectConfig>("POST", `${projectPath(org, slug)}/build`),
   cancel: (org: string, slug: string) => call<CloudProjectConfig>("DELETE", `${projectPath(org, slug)}/build`),
   detect: (path: string, server = LOCAL) => invokeNewer<DetectedSetup>("detect_cloud_setup", { path }, server),
+  /// The same read off GitHub, for a repo with no checkout: This Mac's `gh` asks.
+  detectRepo: (repo: string) => invokeNewer<DetectedSetup>("detect_cloud_setup_github", { repo }, LOCAL),
 };
+
+/// A project's setup read off its checkout where there is one, off GitHub otherwise.
+export const detectSetup = (repo: string, checkout: { path: string } | null): Promise<DetectedSetup> =>
+  checkout ? cloudApi.detect(checkout.path, serverOfPath(checkout.path)) : cloudApi.detectRepo(repo);
 
 /// Which org a repo's Cloud task runs under. The repo's owner names it: an
 /// org linking that GitHub owner, or already holding the project. Only a
