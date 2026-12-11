@@ -6,8 +6,8 @@ import { CommandLineIcon, DocumentPlusIcon } from "@heroicons/react/16/solid";
 import { CircleDot, GitPullRequest } from "lucide-react";
 
 import AgentIcon from "@/components/AgentIcon";
-import GitLabIcon from "@/components/GitLabIcon";
 import SandboxIcon from "@/components/SandboxIcon";
+import Spinner from "@/components/ui/spinner";
 import { PROVIDERS, providerLabel } from "@/lib/byoBoat";
 import { TERMINAL_FONT } from "@/lib/terminalEngine";
 import { BoatIcon, ChatIcon, CheckIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
@@ -1236,7 +1236,8 @@ function AgyLogo() {
 
 /// The 0.46 takes, in `brandInk`'s look on white whatever the theme: flat
 /// square blocks 2px apart, Inter Light for the key word, Dray blue on the one
-/// thing that matters and nowhere else. The terminal's lines alone are mono.
+/// thing that matters where it suits, brand or app colours elsewhere. The
+/// terminal's lines alone are mono.
 const INK = { card: "bg-[#F4F4F5]", well: "bg-white", ink: "text-[#0A0A0A]", dim: "text-[#71717A]" };
 const BLUE_FILL = { background: DRAY_BLUE };
 
@@ -1310,42 +1311,67 @@ function SandboxPick() {
   );
 }
 
-/// Bases that set themselves up: the project beside its base's build, each
-/// step done, Auto fix the one in blue.
+/// Bases that set themselves up: a base's build as its steps, the done ones
+/// checked in the app's green, Auto fix at work under the app's spinner and
+/// Save base still to come.
 function BaseSetup() {
   const { card, ink, dim } = INK;
-  const steps = ["Clone", "Install", "Build web", "Auto fix", "Save base"];
+  const steps: [string, "done" | "running" | "waiting"][] = [
+    ["Clone", "done"],
+    ["Install", "done"],
+    ["Build web", "done"],
+    ["Auto fix", "running"],
+    ["Save base", "waiting"],
+  ];
   return (
-    <div aria-hidden className="grid w-[352px] grid-cols-[128px_1fr] gap-[2px]">
-      <div className={cn("flex flex-col justify-between p-3", card)}>
-        <FolderIcon className={cn("size-5", dim)} />
-        <span className={cn("text-[22px] leading-7", ink)} style={HEAD}>
-          pennant
+    <div aria-hidden className="flex w-[320px] flex-col gap-[2px]">
+      {steps.map(([step, state]) => (
+        <span key={step} className={cn("flex h-8 items-center gap-3 px-3", card, state === "waiting" ? dim : ink)}>
+          {state === "done" ? (
+            // The app's light --accent-add, fixed: a capture frame has no theme to read it from.
+            <CheckIcon className="size-4 shrink-0" style={{ color: "oklch(0.585 0.174 163)" }} />
+          ) : state === "running" ? (
+            <Spinner className="size-4 shrink-0" />
+          ) : (
+            <svg viewBox="0 0 24 24" aria-hidden className="size-4 shrink-0 text-[#D4D4D8]">
+              <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" strokeWidth="2" />
+            </svg>
+          )}
+          <span className="text-[18px] leading-6" style={HEAD}>
+            {step}
+          </span>
         </span>
-      </div>
-      <div className="flex flex-col gap-[2px]">
-        {steps.map((step) => {
-          const on = step === "Auto fix";
-          return (
-            <span
-              key={step}
-              className={cn("flex h-8 items-center gap-3 px-3", on ? "text-white" : cn(card, ink))}
-              style={on ? BLUE_FILL : undefined}
-            >
-              <CheckIcon className={cn("size-3.5 shrink-0", !on && dim)} />
-              <span className="text-[16px] leading-5" style={HEAD}>
-                {step}
-              </span>
-            </span>
-          );
-        })}
-      </div>
+      ))}
     </div>
   );
 }
 
-/// GitLab: its mark and name in blue across the top, its merge requests and
-/// issues side by side under it.
+/// GitLab's tanuki in its own three oranges, as its press kit draws it.
+function GitLabLogo({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 25 24" aria-hidden className={className}>
+      <path
+        d="m24.507 9.5-.034-.09L21.082.562a.896.896 0 0 0-1.694.091l-2.29 7.01H7.825L5.535.653a.898.898 0 0 0-1.694-.09L.451 9.411.416 9.5a6.297 6.297 0 0 0 2.09 7.278l.012.01.03.022 5.16 3.867 2.56 1.935 1.554 1.176a1.051 1.051 0 0 0 1.268 0l1.555-1.176 2.56-1.935 5.197-3.89.014-.01A6.297 6.297 0 0 0 24.507 9.5Z"
+        fill="#E24329"
+      />
+      <path
+        d="m24.507 9.5-.034-.09a11.44 11.44 0 0 0-4.56 2.051l-7.447 5.632 4.742 3.584 5.197-3.89.014-.01A6.297 6.297 0 0 0 24.507 9.5Z"
+        fill="#FC6D26"
+      />
+      <path
+        d="m7.707 20.677 2.56 1.935 1.555 1.176a1.051 1.051 0 0 0 1.268 0l1.555-1.176 2.56-1.935-4.743-3.584-4.755 3.584Z"
+        fill="#FCA326"
+      />
+      <path
+        d="M5.01 11.461a11.43 11.43 0 0 0-4.56-2.05L.416 9.5a6.297 6.297 0 0 0 2.09 7.278l.012.01.03.022 5.16 3.867 4.745-3.584-7.444-5.632Z"
+        fill="#FC6D26"
+      />
+    </svg>
+  );
+}
+
+/// GitLab: its tanuki in its own colours and its name across the top, its
+/// merge requests and issues side by side under it.
 function GitLabWork() {
   const { card, well, ink, dim } = INK;
   const column = (title: string, icon: ReactNode, rows: string[]) => (
@@ -1365,8 +1391,8 @@ function GitLabWork() {
   );
   return (
     <div aria-hidden className="flex w-[352px] flex-col gap-[2px]">
-      <div className="flex h-12 items-center gap-2 px-3 text-white" style={BLUE_FILL}>
-        <GitLabIcon className="size-5" />
+      <div className={cn("flex h-12 items-center gap-3 px-3", card, ink)}>
+        <GitLabLogo className="size-6" />
         <span className="text-[22px] leading-7" style={HEAD}>
           GitLab
         </span>
@@ -1382,7 +1408,7 @@ function GitLabWork() {
 const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean }> }[] = [
   { title: "Terminal tabs", takes: { "terminal-tab": { name: "Terminal picked in the tab row, a dev server in it", Art: TerminalTab } } },
   { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Boat, Instabox, Agent37, E2B; Instabox picked", Art: SandboxPick } } },
-  { title: "Bases that set themselves up", takes: { "base-build": { name: "A base's steps done, Auto fix in blue", Art: BaseSetup } } },
+  { title: "Bases that set themselves up", takes: { "base-build": { name: "A base's steps: done, Auto fix at work, Save base to come", Art: BaseSetup } } },
   { title: "GitLab", takes: { "gitlab-requests": { name: "GitLab, its merge requests and issues", Art: GitLabWork } } },
   {
     title: "Google Antigravity",
