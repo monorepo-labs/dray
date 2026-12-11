@@ -77,14 +77,13 @@ export function pullsReads(
 export type PullsError = { name: string; repo?: string; error: PrUnavailable };
 
 /// A failed read's repo, named as `rowRepoName` names its rows so the filter
-/// lists it once: `owner/name` on GitHub, the project's path on GitLab. Takes
-/// a `github:`/`gitlab:` key's slug or a known `host/owner/name`; a GitHub
-/// owner never holds a slash, so three segments or more carry a host.
+/// lists it once: the project's path on GitLab, `owner/name` on github.com,
+/// `host/owner/name` on any other GitHub. Takes `prRepoSlug`'s spelling or a
+/// `github.com/` remote: a bare `host/a/b` could be either forge.
 export function failedReadRepo(slug: string | undefined): string | undefined {
   if (!slug) return undefined;
-  const bare = slug.replace(/^gitlab:/, "");
-  const parts = bare.split("/");
-  return parts.length >= 3 || bare !== slug ? parts.slice(1).join("/") : bare;
+  if (slug.startsWith("gitlab:")) return slug.split("/").slice(1).join("/");
+  return slug.replace(/^github\.com\//i, "");
 }
 
 /// The failed reads worth a red row under the repo filter. A repo GitHub says

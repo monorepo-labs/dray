@@ -70,13 +70,14 @@ async fn places(host: Option<String>, path: &str) -> Vec<Project> {
 /// one, and goes back on the path.
 fn order_places(host: Option<String>, path: &str, signed_in: Vec<String>, found_on: &HashMap<String, String>) -> Vec<Project> {
     if let Some(host) = host {
-        if signed_in.contains(&host) {
-            return vec![Project { host, path: path.to_string() }];
+        // The identifier's host is lowercased, glab's kept as written.
+        if let Some(name) = signed_in.iter().find(|h| h.eq_ignore_ascii_case(&host)) {
+            return vec![Project { host: name.clone(), path: path.to_string() }];
         }
         return order_places(None, &format!("{host}/{path}"), signed_in, found_on);
     }
     let mut hosts = signed_in;
-    hosts.sort_by_key(|h| h == "gitlab.com");
+    hosts.sort_by_key(|h| h.eq_ignore_ascii_case("gitlab.com"));
     if let Some(found) = found_on.get(path) {
         if hosts.contains(found) {
             hosts.retain(|h| h != found);
@@ -295,5 +296,9 @@ mod tests {
         let found = HashMap::from([("a/b/c".to_string(), "gitlab.com".to_string())]);
         assert_eq!(hosts(order_places(None, "a/b/c", signed_in(), &found)), ["gitlab.com|a/b/c", "code.corp.dev|a/b/c"]);
         assert!(order_places(Some("gitlab.com".into()), "a/b", Vec::new(), &none).is_empty());
+        // glab keeps a host as written; an identifier's host comes lowercased.
+        let spelled = || vec!["GitLab.com".to_string(), "Git.Corp:8443".to_string()];
+        assert_eq!(hosts(order_places(Some("git.corp:8443".into()), "a/b", spelled(), &none)), ["Git.Corp:8443|a/b"]);
+        assert_eq!(hosts(order_places(None, "a/b", spelled(), &none)), ["Git.Corp:8443|a/b", "GitLab.com|a/b"]);
     }
 }

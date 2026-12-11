@@ -118,6 +118,9 @@ struct Hosts {
     signed_in: Vec<String>,
     /// Hosts glab calls over plain http, a test instance on this machine.
     http: Vec<String>,
+    /// Hosts asked on their own that never answered: unreachable, which is
+    /// not the same as logged out.
+    silent: Vec<String>,
     /// Whether `glab auth status` answered. A failed read knows no host, and
     /// is never taken as "this remote is not GitLab".
     read: bool,
@@ -131,11 +134,51 @@ static HOSTS: HostCache = HostCache::new();
 struct HostCache {
     held: Mutex<Option<(Instant, Hosts)>>,
     refresh: tokio::sync::Mutex<()>,
+    /// Bumped by [`HostCache::clear`], so a refresh that started before a
+    /// Recheck cannot put its older answer back.
+    generation: std::sync::atomic::AtomicU64,
+    /// When each silent host was last asked again, see [`ask_again`].
+    retried: Mutex<Vec<(String, Instant)>>,
 }
 
 impl HostCache {
     const fn new() -> Self {
-        Self { held: Mutex::new(None), refresh: tokio::sync::Mutex::const_new(()) }
+        Self {
+            held: Mutex::new(None),
+            refresh: tokio::sync::Mutex::const_new(()),
+            generation: std::sync::atomic::AtomicU64::new(0),
+            retried: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn clear(&self) {
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.set(None);
+        self.retried.lock().unwrap().clear();
+    }
+
+    /// Whether `host` may be asked again now, marking it asked if so.
+    fn claim_retry(&self, host: &str) -> bool {
+        let mut retried = self.retried.lock().unwrap();
+        match retried.iter_mut().find(|(h, _)| h == host) {
+            Some((_, at)) if at.elapsed() < FAILED_HOSTS_FOR => false,
+            Some((_, at)) => {
+                *at = Instant::now();
+                true
+            }
+            None => {
+                retried.push((host.to_string(), Instant::now()));
+                true
+            }
+        }
+    }
+
+    /// Folds a silent host's late answer into the held reading.
+    fn settle(&self, host: &str, text: &str) {
+        if let Some((_, hosts)) = self.held.lock().unwrap().as_mut() {
+            hosts.silent.retain(|h| h != host);
+            fold(hosts, host, text);
+        }
     }
 
     fn fresh(&self) -> Option<Hosts> {
@@ -162,8 +205,12 @@ impl HostCache {
         if let Some(hosts) = self.fresh() {
             return hosts;
         }
+        let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
         let hosts = read().await;
-        self.set(Some(hosts.clone()));
+        let mut held = self.held.lock().unwrap();
+        if self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation {
+            *held = Some((Instant::now(), hosts.clone()));
+        }
         hosts
     }
 }
@@ -198,8 +245,9 @@ const STATUS_WAIT: Duration = Duration::from_secs(10);
 /// Each host asked on its own and all at once, so one host that never answers
 /// costs its own sign-in alone: `--all` asks them in turn and prints nothing
 /// past a dead one until it gives up, which held every other host with it.
-/// A host still silent after `wait` is known and not signed in; the read
-/// failed only where no host answered at all, the reader likely offline.
+/// A host still silent after `wait` is known, not signed in and `silent`,
+/// which [`gate`] reports as unreachable and asks again; the read failed only
+/// where no host answered at all, the reader likely offline.
 async fn each_host<F, Fut>(names: Vec<String>, run: F, wait: Duration) -> Hosts
 where
     F: Fn(String) -> Fut,
@@ -212,17 +260,43 @@ where
     .await;
     let mut hosts = Hosts { known: names, ..Hosts::default() };
     for (host, text) in hosts.known.clone().iter().zip(answers) {
-        let Some(text) = text else { continue };
-        hosts.read = true;
-        let said = parse_auth_status(&text);
-        if said.signed_in.iter().any(|h| h.eq_ignore_ascii_case(host)) {
-            hosts.signed_in.push(host.clone());
-        }
-        if said.http.iter().any(|h| h.eq_ignore_ascii_case(host)) {
-            hosts.http.push(host.clone());
+        match text {
+            Some(text) => fold(&mut hosts, host, &text),
+            None => hosts.silent.push(host.clone()),
         }
     }
     hosts
+}
+
+/// One host's `glab auth status --hostname` answer, added to `hosts`.
+fn fold(hosts: &mut Hosts, host: &str, text: &str) {
+    hosts.read = true;
+    let said = parse_auth_status(text);
+    if said.signed_in.iter().any(|h| h.eq_ignore_ascii_case(host)) && !hosts.signed_in.iter().any(|h| h == host) {
+        hosts.signed_in.push(host.to_string());
+    }
+    if said.http.iter().any(|h| h.eq_ignore_ascii_case(host)) && !hosts.http.iter().any(|h| h == host) {
+        hosts.http.push(host.to_string());
+    }
+}
+
+/// Asks a host the held reading found silent once more, at most every
+/// [`FAILED_HOSTS_FOR`]: a VPN switched on is not ten minutes of "could not
+/// reach", and only a call to that host waits on it.
+async fn ask_again(host: &str) -> Hosts {
+    if HOSTS.claim_retry(host) {
+        if let Some(bin) = binpath::glab().await {
+            if let Ok(Some(text)) = tokio::time::timeout(STATUS_WAIT, answer(auth_status(&bin, Some(host)))).await {
+                HOSTS.settle(host, &text);
+            }
+        }
+    }
+    hosts().await
+}
+
+/// The silent host `host` names, as glab spells it.
+fn silent_name(hosts: &Hosts, host: &str) -> Option<String> {
+    hosts.silent.iter().find(|h| h.eq_ignore_ascii_case(host)).cloned()
 }
 
 /// What a `glab auth status` printed, both streams, or `None` where it could
@@ -419,9 +493,12 @@ fn glab_name(key_host: &str, hosts: &Hosts) -> Option<String> {
     pick(&hosts.signed_in).or_else(|| pick(&hosts.known))
 }
 
-/// The hosts glab is signed in to, for a GitLab issue named without one.
+/// The hosts glab is signed in to, for a GitLab issue named without one, and
+/// the ones that did not answer, last: [`gate`] asks those again and says
+/// they could not be reached, where leaving them out read as logged out.
 pub(crate) async fn signed_in_hosts() -> Vec<String> {
-    hosts().await.signed_in
+    let hosts = hosts().await;
+    hosts.signed_in.into_iter().chain(hosts.silent).collect()
 }
 
 /// Whether glab may be pointed at `host`: only one it is signed in to.
@@ -453,7 +530,7 @@ fn quiet(command: &mut Command) {
 /// Forgets the hosts and every checkout's forge, for `recheck_gh`: a reader
 /// pressing it has usually just installed glab or signed in.
 pub fn forget() {
-    HOSTS.set(None);
+    HOSTS.clear();
     FORGES.lock().unwrap().clear();
     NO_MERGE_CHECKS.lock().unwrap().clear();
     binpath::forget_glab();
@@ -598,12 +675,19 @@ fn classify(host: &str, said: String) -> String {
 
 /// Refuses a host glab is not signed in to (see [`trusted`]) as logged out,
 /// and says so plainly where glab's sign-ins could not be read at all, rather
-/// than telling a reader who is offline to log in.
+/// than telling a reader who is offline to log in. A host that alone stayed
+/// silent is asked again first, and reported unreachable if it still is.
 async fn gate(host: &str) -> Result<String, String> {
-    let hosts = hosts().await;
+    let mut hosts = hosts().await;
+    if let Some(name) = silent_name(&hosts, host) {
+        hosts = ask_again(&name).await;
+    }
     match trusted(host, &hosts.signed_in) {
         Some(name) => Ok(name.to_string()),
         None if !hosts.read => Err("Could not reach GitLab: `glab auth status` did not answer.".into()),
+        None if silent_name(&hosts, host).is_some() => {
+            Err(format!("Could not reach GitLab at {host}: `glab auth status` did not answer."))
+        }
         None => Err(format!("{LOGGED_OUT}{host}")),
     }
 }
@@ -1572,6 +1656,13 @@ fn access_from(project: &str) -> Option<bool> {
 mod tests {
     use super::*;
 
+    /// Held by every test that writes the process-wide [`HOSTS`]: tests run in
+    /// parallel, and one's reading would land under another's assertions.
+    fn hosts_held() -> std::sync::MutexGuard<'static, ()> {
+        static HELD: Mutex<()> = Mutex::new(());
+        HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn project() -> Project {
         Project { host: "gitlab.example.com".into(), path: "acme/platform/app".into() }
     }
@@ -1725,6 +1816,34 @@ mod tests {
         assert_eq!(reads.load(Ordering::SeqCst), 2, "a forgotten reading is read again");
     }
 
+    /// Recheck lands mid-refresh: the refresh's older answer is not kept.
+    #[tokio::test]
+    async fn a_refresh_started_before_a_recheck_is_not_kept() {
+        let cache = HostCache::new();
+        let read = || async {
+            cache.clear();
+            Hosts { read: true, ..Hosts::default() }
+        };
+        assert!(cache.get(read).await.read);
+        assert!(cache.fresh().is_none());
+    }
+
+    /// A host that was silent is asked again at most every thirty seconds, and
+    /// its late answer lands in the held reading.
+    #[test]
+    fn a_silent_host_is_asked_again_and_its_answer_kept() {
+        let cache = HostCache::new();
+        cache.set(Some(Hosts { read: true, known: vec!["git.corp".into()], silent: vec!["git.corp".into()], ..Hosts::default() }));
+        assert!(cache.claim_retry("git.corp"));
+        assert!(!cache.claim_retry("git.corp"), "not again so soon");
+        cache.settle("git.corp", "git.corp\n  ✓ Logged in to git.corp as x (/x/config.yml)\n");
+        let hosts = cache.fresh().unwrap();
+        assert!(hosts.silent.is_empty());
+        assert_eq!(hosts.signed_in, ["git.corp"]);
+        cache.clear();
+        assert!(cache.claim_retry("git.corp"), "Recheck lifts the wait");
+    }
+
     #[tokio::test]
     async fn a_host_that_never_answers_costs_only_itself() {
         let said = |host: &str| format!("{host}\n  ✓ Logged in to {host} as root (/x/config.yml)\n  ✓ API calls for {host} are made over http protocol.\n");
@@ -1747,6 +1866,7 @@ mod tests {
         assert!(hosts.read);
         assert_eq!(hosts.known, names);
         assert_eq!(hosts.signed_in, ["localhost:8929"], "the silent host is known, not signed in");
+        assert_eq!(hosts.silent, ["10.255.255.1"], "and unreachable, not logged out");
         assert_eq!(hosts.http, ["localhost:8929"]);
 
         // Every host silent: the reader is offline, and the read failed.
@@ -1963,6 +2083,7 @@ mod tests {
     /// reaches over plain http is linked over http too, issue rows included.
     #[test]
     fn a_relative_link_takes_the_hosts_own_scheme() {
+        let _held = hosts_held();
         let p = Project { host: "gitlab.plain-http.test".into(), path: "a/b".into() };
         assert_eq!(p.absolute("/uploads/1.png"), "https://gitlab.plain-http.test/uploads/1.png");
         let before = HOSTS.held.lock().unwrap().replace((
@@ -2060,6 +2181,7 @@ mod tests {
         let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap().status.success());
         // A read of glab's hosts with none listed, so no test runs the real glab:
         // the name alone says GitLab.
+        let _held = hosts_held();
         HOSTS.set(Some(Hosts { read: true, ..Hosts::default() }));
         git(&["init", "-q", "."]);
         assert_eq!(project_of(&at).await, None);

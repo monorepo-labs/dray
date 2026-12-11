@@ -16,6 +16,7 @@ import {
   unresolvedKeys,
   type InboxRow,
 } from "./prInbox";
+import { prRepoSlug } from "./pr";
 import type { PrComment, PrListing, PrMark, PullRequest, SessionIndexItem } from "@/types/events";
 
 const listing = (over: Partial<PrListing> = {}): PrListing => ({
@@ -378,7 +379,9 @@ describe("failedReadRepo", () => {
     expect(failedReadRepo("github.com/o/r")).toBe("o/r");
     expect(failedReadRepo("gitlab:gitlab.example.com/acme/platform/app")).toBe("acme/platform/app");
     expect(failedReadRepo("gitlab:localhost:8929/acme/app")).toBe("acme/app");
-    expect(failedReadRepo("localhost/acme/platform/web-app")).toBe("acme/platform/web-app");
+    expect(failedReadRepo("ghe.corp/o/r")).toBe("ghe.corp/o/r");
+    const ghe = "https://ghe.corp/o/r/pull/3";
+    expect(failedReadRepo(prRepoSlug(ghe))).toBe(rowRepoName({ mark: { url: ghe }, repo: "x" } as InboxRow));
     expect(failedReadRepo(undefined)).toBeUndefined();
   });
 });
