@@ -831,6 +831,7 @@ fn wanted(blobs: &[(String, String)]) -> Vec<&(String, String)> {
             sha.chars().all(|c| c.is_ascii_hexdigit())
                 && !sha.is_empty()
                 && (READ_AT_ROOT.contains(&path.as_str())
+                    || PRECHECK_ROOT.contains(&path.as_str())
                     || is_ci_file(path)
                     || (file == "package.json" && folders().all(listed))
                     || ((MARKERS.contains(&file) || ENV_FILES.contains(&file)) && walked))
@@ -845,6 +846,12 @@ fn wanted(blobs: &[(String, String)]) -> Vec<&(String, String)> {
 /// [`detect`] on a GitHub repo with no checkout here, read through `gh` on
 /// its default branch: no clone, two API calls.
 pub async fn detect_cloud_setup_github(repo: String) -> Result<DetectedSetup, String> {
+    Ok(detect_in(&github_tree(&repo).await?))
+}
+
+/// `repo`'s default branch read off GitHub: its file list, and every file
+/// detection or the precheck may open.
+async fn github_tree(repo: &str) -> Result<Remote, String> {
     let Some((owner, name)) = repo.split_once('/').filter(|(o, n)| !o.is_empty() && !n.is_empty() && !n.contains('/')) else {
         return Err(format!("{repo} isn't an owner/name"));
     };
@@ -871,7 +878,74 @@ pub async fn detect_cloud_setup_github(repo: String) -> Result<DetectedSetup, St
     }
 
     let files = blobs.into_iter().map(|(path, _)| path).collect();
-    Ok(detect_in(&Remote { name: name.to_string(), files, dirs, contents }))
+    Ok(Remote { name: name.to_string(), files, dirs, contents })
+}
+
+/// A checkout of `repo` attached on this server, by its remote.
+pub async fn checkout_of(repo: &str) -> Option<String> {
+    let wanted = format!("github.com/{repo}").to_lowercase();
+    let projects = crate::projects::list_projects().await.unwrap_or_default();
+    projects.into_iter().find(|p| p.remote.as_deref().is_some_and(|r| r.to_lowercase() == wanted)).map(|p| p.path)
+}
+
+/// Files at the root that say how a project is built beyond its manifests:
+/// what the precheck reads besides them and the CI.
+const PRECHECK_ROOT: [&str; 14] = [
+    "README.md",
+    "README",
+    "CONTRIBUTING.md",
+    "Dockerfile",
+    "docker-compose.yml",
+    "compose.yaml",
+    "Makefile",
+    "justfile",
+    "Aptfile",
+    "apt.txt",
+    ".tool-versions",
+    ".devcontainer/devcontainer.json",
+    ".devcontainer/Dockerfile",
+    "flake.nix",
+];
+
+/// One file's share of what the precheck reads, and the whole of it: enough
+/// for a README's setup section and a workflow, small enough for a cheap model.
+const PRECHECK_FILE_MAX: usize = 6_000;
+const PRECHECK_TOTAL_MAX: usize = 60_000;
+
+/// What a repo says about building it, for the precheck: the root's docs and
+/// container files, its CI, and each project's manifests and build scripts.
+/// Read off a checkout here where there is one, else GitHub. Each file is cut
+/// to [`PRECHECK_FILE_MAX`], the lot to [`PRECHECK_TOTAL_MAX`].
+pub async fn repo_files(repo: &str) -> Result<Vec<(String, String)>, String> {
+    match checkout_of(repo).await {
+        Some(path) => tokio::task::spawn_blocking(move || files_in(&Disk(PathBuf::from(path)))).await.map_err(|e| e.to_string()),
+        None => Ok(files_in(&github_tree(repo).await?)),
+    }
+}
+
+fn files_in(tree: &dyn Tree) -> Vec<(String, String)> {
+    let found = detect_in(tree);
+    let mut paths: Vec<String> = PRECHECK_ROOT.iter().map(|f| f.to_string()).collect();
+    paths.extend(ci_files(tree));
+    let mut dirs = vec![String::new()];
+    dirs.extend(found.apps.iter().map(|a| a.path.clone()).filter(|p| p != "."));
+    for dir in &dirs {
+        for file in ["package.json", "Cargo.toml", "go.mod", "pyproject.toml", "requirements.txt", "build.rs", "CMakeLists.txt"] {
+            paths.push(join(dir, file));
+        }
+    }
+    let mut out = Vec::new();
+    let mut total = 0;
+    for path in paths {
+        let Some(text) = read_text(tree, &path) else { continue };
+        let cut: String = text.chars().take(PRECHECK_FILE_MAX).collect();
+        if out.iter().any(|(p, _): &(String, String)| *p == path) || total + cut.len() > PRECHECK_TOTAL_MAX {
+            continue;
+        }
+        total += cut.len();
+        out.push((path, cut));
+    }
+    out
 }
 
 #[cfg(test)]

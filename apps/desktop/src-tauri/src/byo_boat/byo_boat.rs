@@ -26,6 +26,8 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use ts_rs::TS;
 
+#[path = "assist.rs"]
+pub mod assist;
 #[path = "sandbox_cli.rs"]
 pub mod sandbox_cli;
 
@@ -1742,7 +1744,19 @@ async fn start(key: String, repo: String, job: BaseJob, work: Work) -> Result<Bo
     }
     let base = base_of(&read_bases().await, &repo).cloned().ok_or("Save the setup first.")?;
     let setup = base.setup.clone().ok_or("Save the setup first.")?;
+    // A cheap model helps where this server has one: before a base's first
+    // build, and once after a build some app failed.
+    let helper = match &work {
+        Work::Build { .. } => assist::assistant().await,
+        Work::Dray { .. } => None,
+    };
+    let precheck = helper.is_some() && base.built_at.is_none();
     let steps = match &work {
+        Work::Build { .. } if precheck => {
+            let mut steps = vec![BuildStep { name: "Precheck".into(), detail: None, state: StepState::Waiting }];
+            steps.extend(plan(&repo, &setup));
+            steps
+        }
         Work::Build { .. } => plan(&repo, &setup),
         Work::Dray { .. } if base.ready() => dray_plan(),
         Work::Dray { .. } => return Err("Build the base first.".into()),
@@ -1763,7 +1777,7 @@ async fn start(key: String, repo: String, job: BaseJob, work: Work) -> Result<Bo
         let repo = repo.clone();
         async move {
             let done = match &work {
-                Work::Build { current } => build(&key, &repo, &setup, *current && base.ready()).await,
+                Work::Build { current } => assisted(&key, &repo, setup, *current && base.ready(), helper, precheck).await,
                 Work::Dray { channel, at_least } => update_base_dray(&key, &repo, channel, at_least.as_deref()).await,
             };
             if done.is_err() {
@@ -1830,14 +1844,91 @@ async fn base_sandbox(key: &str, repo: &str, base: &BoatBase, current: bool) -> 
     Ok((id, from))
 }
 
-async fn build(key: &str, repo: &str, setup: &BaseSetup, current: bool) -> Result<(), String> {
+/// A build with a cheap model's help where `helper` names one: the precheck
+/// first where asked, then the build, then — where an app failed — one auto
+/// fix and one rebuild on the base just saved. Either step failing costs only
+/// its help: the build goes on, and a failed app keeps its Fix button.
+async fn assisted(
+    key: &str,
+    repo: &str,
+    mut setup: BaseSetup,
+    current: bool,
+    helper: Option<crate::session::Harness>,
+    precheck: bool,
+) -> Result<(), String> {
+    let mut lead = 0;
+    if let Some(harness) = helper.filter(|_| precheck) {
+        step_to(repo, 0, StepState::Running, None).await?;
+        let said = match assist::precheck(harness, repo, &setup).await {
+            Ok(Some((next, said))) => {
+                edit_base(repo, |b| b.setup = Some(next.clone())).await?;
+                setup = next;
+                said
+            }
+            Ok(None) => "Nothing to add".into(),
+            Err(e) => {
+                eprintln!("[boat] precheck of {repo}: {e}");
+                "Skipped".into()
+            }
+        };
+        step_to(repo, 0, StepState::Done, Some(said)).await?;
+        lead = 1;
+    }
+    build(key, repo, &setup, current, lead).await?;
+
+    let Some(harness) = helper else { return Ok(()) };
+    let failures = base_of(&read_bases().await, repo).map(|b| b.failed_apps.clone()).unwrap_or_default();
+    if failures.is_empty() {
+        return Ok(());
+    }
+    // A quiet step at the foot of the list while the model reads the errors.
+    edit_base(repo, |b| {
+        b.status = BaseStatus::Building;
+        b.steps.push(BuildStep { name: "Auto fix".into(), detail: None, state: StepState::Running });
+    })
+    .await?;
+    let fixed = assist::auto_fix(harness, repo, &setup, &failures).await;
+    let (next, said) = match fixed {
+        Ok(Some(found)) => found,
+        outcome => {
+            if let Err(e) = outcome {
+                eprintln!("[boat] auto fix of {repo}: {e}");
+            }
+            // Nothing to try: the base stays as saved, its failed apps on Fix.
+            return edit_base(repo, |b| {
+                b.status = BaseStatus::Ready;
+                if let Some(step) = b.steps.last_mut() {
+                    step.state = StepState::Done;
+                    step.detail = Some("No fix found".into());
+                }
+            })
+            .await
+            .map(drop);
+        }
+    };
+    // One rebuild, on the base just saved, led by the fix it tries.
+    edit_base(repo, |b| {
+        b.setup = Some(next.clone());
+        b.failed_apps.clear();
+        b.steps = std::iter::once(BuildStep { name: "Auto fix".into(), detail: Some(said), state: StepState::Done })
+            .chain(plan(repo, &next))
+            .collect();
+    })
+    .await?;
+    build(key, repo, &next, true, 1).await
+}
+
+/// Runs `setup`'s build on `repo`'s base, its steps `lead` places down the
+/// list where a precheck or an auto fix heads it.
+async fn build(key: &str, repo: &str, setup: &BaseSetup, current: bool, lead: usize) -> Result<(), String> {
     let base = base_of(&read_bases().await, repo).cloned().ok_or("That base is gone.")?;
+    let step_to = |at: usize, state: StepState, detail: Option<String>| step_to(repo, lead + at, state, detail);
 
-    step_to(repo, 0, StepState::Running, None).await?;
+    step_to(0, StepState::Running, None).await?;
     let (id, from) = base_sandbox(key, repo, &base, current).await?;
-    step_to(repo, 0, StepState::Done, None).await?;
+    step_to(0, StepState::Done, None).await?;
 
-    step_to(repo, 1, StepState::Running, None).await?;
+    step_to(1, StepState::Running, None).await?;
     // No branch named is the repo's default, which a fresh clone is on.
     let clone = format!(
         "{CLONE_SH}\ncd \"$HOME/dray/$n\" && git fetch -q origin && if [ -n \"$DRAY_BRANCH\" ]; then git checkout -q \"$DRAY_BRANCH\" && git pull -q --ff-only origin \"$DRAY_BRANCH\"; else git pull -q --ff-only; fi"
@@ -1846,28 +1937,28 @@ async fn build(key: &str, repo: &str, setup: &BaseSetup, current: bool) -> Resul
     if ran.exit != 0 {
         return Err(format!("Couldn't clone {repo}. Sign in to GitHub for a private repo."));
     }
-    step_to(repo, 1, StepState::Done, None).await?;
+    step_to(1, StepState::Done, None).await?;
 
-    step_to(repo, 2, StepState::Done, Some(from.to_string())).await?;
+    step_to(2, StepState::Done, Some(from.to_string())).await?;
 
-    step_to(repo, 3, StepState::Running, None).await?;
+    step_to(3, StepState::Running, None).await?;
     if !setup.install.trim().is_empty() {
         run_step(key, &id, repo, "install", &setup.install).await?;
     }
-    step_to(repo, 3, StepState::Done, None).await?;
+    step_to(3, StepState::Done, None).await?;
 
     // An app that fails to build is marked and passed over: the install and
     // every other app still make a base worth starting tasks from.
     let apps = buildable(setup);
     for (i, app) in apps.iter().enumerate() {
         let at = FIRST_APP_STEP + i;
-        step_to(repo, at, StepState::Running, None).await?;
+        step_to(at, StepState::Running, None).await?;
         match run_step(key, &id, repo, &format!("build-{i}"), &app.build).await {
-            Ok(()) => step_to(repo, at, StepState::Done, None).await?,
+            Ok(()) => step_to(at, StepState::Done, None).await?,
             Err(error) => {
                 let path = app.path.clone();
                 edit_base(repo, |b| {
-                    if let Some(step) = b.steps.get_mut(at) {
+                    if let Some(step) = b.steps.get_mut(lead + at) {
                         step.state = StepState::Failed;
                     }
                     b.failed_apps.push(AppFailure { path, error });
@@ -1877,7 +1968,7 @@ async fn build(key: &str, repo: &str, setup: &BaseSetup, current: bool) -> Resul
         }
     }
 
-    step_to(repo, FIRST_APP_STEP + apps.len(), StepState::Running, None).await?;
+    step_to(FIRST_APP_STEP + apps.len(), StepState::Running, None).await?;
     save(key, repo, &base, &id).await
 }
 

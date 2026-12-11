@@ -126,11 +126,8 @@ async fn base(repo: &str) -> Result<BoatBase, String> {
 
 /// `repo`'s setup read off a checkout of it on this machine, else off GitHub.
 async fn detected(repo: &str) -> Result<(DetectedSetup, String), String> {
-    let wanted = format!("github.com/{repo}").to_lowercase();
-    let projects = crate::projects::list_projects().await.unwrap_or_default();
-    let checkout = projects.iter().find(|p| p.remote.as_deref().is_some_and(|r| r.to_lowercase() == wanted));
-    match checkout {
-        Some(p) => Ok((crate::cloud_setup::detect_cloud_setup(p.path.clone()).await?, p.path.clone())),
+    match crate::cloud_setup::checkout_of(repo).await {
+        Some(path) => Ok((crate::cloud_setup::detect_cloud_setup(path.clone()).await?, path)),
         None => Ok((crate::cloud_setup::detect_cloud_setup_github(repo.to_string()).await?, "GitHub".into())),
     }
 }
