@@ -5,6 +5,11 @@
 #   base-sim.sh refresh <ws://host:port> <token>   build the base again, from this checkout
 #   base-sim.sh clone [name] [Dray.app]            clone, boot, install a build; prints the udid
 #   base-sim.sh clean                              delete every clone
+#
+# The base is paired with the server started by
+#   DRAY_HOME=~/.dray-ios-base dray-serve --port 7461
+# so start that before using a clone. A UI test sees that server only without the
+# `-servers ""` launch argument most DrayUITests pass.
 set -eu
 
 BASE="Dray Base"
@@ -52,7 +57,7 @@ clean)
     done
     ;;
 *)
-    sed -n 2,8p "$0" >&2
+    sed -n 2,12p "$0" >&2
     exit 2
     ;;
 esac
