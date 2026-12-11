@@ -9,6 +9,9 @@ step=$1
 dir=$HOME/.cache/dray-base
 mkdir -p "$dir"
 rm -f "$dir/$step.status"
+# No terminal answers a prompt here: pnpm, for one, aborts a modules purge it
+# would ask about rather than go ahead, unless told it runs in CI.
+export CI=true
 if cd "$HOME/dray/${DRAY_REPO#*/}" && bash -lc "$DRAY_CMD" >"$dir/$step.log" 2>&1; then
   echo done >"$dir/$step.status"
 else

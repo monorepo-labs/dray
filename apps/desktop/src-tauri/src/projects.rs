@@ -448,14 +448,31 @@ async fn local_copies(home: &Path) -> HashMap<String, String> {
 /// reader cloned it before, or picked it twice — and refused otherwise, since
 /// cloning beside it is impossible and over it would destroy something.
 #[cfg_attr(feature = "desktop", tauri::command)]
+///
+/// A `gitlab:host/group/project` key clones the GitLab project through glab,
+/// the pull requests page's Start session on a merge request with no checkout.
 pub async fn clone_github_repo(slug: String, sink: Sink) -> Result<Vec<Project>, Fail> {
-    let name = repo_name(&slug).ok_or_else(|| anyhow!("not a GitHub repository: {slug}"))?;
+    let gitlab = crate::gitlab::key_of(&slug);
+    let name = match &gitlab {
+        Some(project) => gitlab_repo_name(project),
+        None => repo_name(&slug),
+    }
+    .ok_or_else(|| anyhow!("not a GitHub or GitLab repository: {slug}"))?;
     let parent = home()?.join(CLONE_DIR);
     let dir = parent.join(name);
     let path = dir.to_string_lossy().into_owned();
     let shown = format!("~/{CLONE_DIR}/{name}");
 
     if fs::try_exists(&dir).await.unwrap_or(false) {
+        if let Some(project) = &gitlab {
+            let key = format!("{}/{}", project.host, project.path);
+            let keys = git::remote_keys(&path).await;
+            return match keys.first() {
+                _ if keys.iter().any(|k| crate::gitlab::names_project(k, project)) => add_project(&path).await,
+                Some(found) => Err(anyhow!("{shown} already holds {found}. Move it aside, or attach it by path.").into()),
+                None => Err(anyhow!("{shown} already exists and is not a clone of {key}. Move it aside, or attach it by path.").into()),
+            };
+        }
         return match clone_of(&path).await {
             Some(found) if found.eq_ignore_ascii_case(&slug) => add_project(&path).await,
             Some(found) => {
@@ -479,7 +496,12 @@ pub async fn clone_github_repo(slug: String, sink: Sink) -> Result<Vec<Project>,
     let staging = parent.join(STAGING_DIR).join(name);
     let _ = fs::remove_dir_all(&staging).await;
     fs::create_dir_all(staging.parent().unwrap_or(&parent)).await.map_err(anyhow::Error::from)?;
-    clone(&slug, &staging, &sink).await.map_err(|e| anyhow!(e))?;
+    let command = match &gitlab {
+        Some(project) => crate::gitlab::clone_command(project, &staging).await,
+        None => github_clone_command(&slug, &staging).await,
+    }
+    .map_err(|e| anyhow!(e))?;
+    clone(command, &slug, &sink).await.map_err(|e| anyhow!(e))?;
     fs::rename(&staging, &dir).await.map_err(|e| anyhow!("could not move the clone into {shown}: {e}"))?;
     add_project(&path).await
 }
@@ -522,19 +544,28 @@ async fn clone_of(dir: &str) -> Option<String> {
 /// `gh`, so a `..` or a leading `-` must never reach either.
 fn repo_name(slug: &str) -> Option<&str> {
     let (owner, name) = slug.split_once('/')?;
-    let fits = |s: &str| {
-        !s.is_empty()
-            && !s.starts_with('-')
-            && s != "."
-            && s != ".."
-            && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-    };
     (fits(owner) && fits(name)).then_some(name)
 }
 
-/// `gh repo clone`, on gh's own protocol and login. `Err` is the tail of what
-/// gh and git said, the sentence the reader would have seen in a terminal.
-async fn clone(slug: &str, dir: &Path, sink: &Sink) -> Result<(), String> {
+fn fits(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.starts_with('-')
+        && segment != "."
+        && segment != ".."
+        && segment.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+/// A GitLab project's directory name, its last path segment, where the host
+/// and every segment are spelled as [`repo_name`] requires. The host's port,
+/// as glab names `localhost:8929`, is no part of that spelling.
+fn gitlab_repo_name(project: &crate::gitlab::Project) -> Option<&str> {
+    let all_fit = fits(git::without_port(&project.host)) && project.path.split('/').all(fits);
+    all_fit.then(|| project.path.rsplit('/').next()).flatten()
+}
+
+/// `gh repo clone`, on gh's own protocol and login, or plain git over https
+/// with no login.
+async fn github_clone_command(slug: &str, dir: &Path) -> Result<Command, String> {
     let gh = binpath::gh().await;
     // A GitHub login reaches private repos; with none, `gh` refuses even a
     // public one, which plain git over https clones. A Cloud machine without
@@ -564,9 +595,15 @@ async fn clone(slug: &str, dir: &Path, sink: &Sink) -> Result<(), String> {
         }
         (None, true) => return Err(github::NO_CLI.into()),
     };
+    command.env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1");
+    Ok(command)
+}
+
+/// Runs a clone, streaming git's progress as `clone_progress`. `Err` is the
+/// tail of what the CLI and git said, the sentence the reader would have seen
+/// in a terminal.
+async fn clone(mut command: Command, slug: &str, sink: &Sink) -> Result<(), String> {
     let mut child = command
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
         // A credential prompt nobody can answer is a clone that never returns.
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
@@ -607,7 +644,7 @@ async fn clone(slug: &str, dir: &Path, sink: &Sink) -> Result<(), String> {
         return Ok(());
     }
     let tail = said[said.len().saturating_sub(4)..].join("\n");
-    Err(if tail.is_empty() { "gh repo clone failed".to_string() } else { tail })
+    Err(if tail.is_empty() { "the clone failed".to_string() } else { tail })
 }
 
 /// Trailing path segment. Mirrors the frontend's `basename` so a project's
@@ -712,6 +749,18 @@ mod tests {
         assert!(Running::claim("one-clone-test").is_none());
         drop(first);
         assert!(Running::claim("one-clone-test").is_some());
+    }
+
+    #[test]
+    fn a_gitlab_project_clones_under_its_last_segment() {
+        let name = |key: &str| crate::gitlab::key_of(key).and_then(|p| gitlab_repo_name(&p).map(str::to_string));
+        assert_eq!(name("gitlab:gitlab.example.com/acme/platform/app").as_deref(), Some("app"));
+        assert_eq!(name("gitlab:gitlab.example.com/acme/../app"), None);
+        assert_eq!(name("gitlab:gitlab.example.com/acme/-rf"), None);
+        assert_eq!(name("gitlab:-x/acme/app"), None);
+        // glab names a self-hosted GitLab on a port by its port.
+        assert_eq!(name("gitlab:localhost:8929/acme/app").as_deref(), Some("app"));
+        assert_eq!(name("gitlab:localhost:x/acme/app"), None);
     }
 
     #[test]

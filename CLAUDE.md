@@ -405,6 +405,7 @@ Detail per subsystem lives in [apps/desktop/docs/](apps/desktop/docs/). **Read t
 - [cloud.md](apps/desktop/docs/cloud.md) — Dray Cloud: one machine per task as a hidden connection, the Settings row, the Cloud pick, delete on settle, kept transcripts, archiving a task and restoring it on a fresh machine.
 - [byo-boat.md](apps/desktop/docs/byo-boat.md) — Bring your own Boat: the key on the device, one sandbox per task from a base, its machine size, sign-ins on the base, the idle stop.
 - [test-setups.md](apps/desktop/docs/test-setups.md) — `pnpm seed`: scenarios, how seeding reaches every client, reset, adding one.
+- [csp.md](apps/desktop/docs/csp.md) — The webview's CSP: why each source is there, styles' `unsafe-inline`, dev's `<meta>` copy, adding a host.
 
 ## Known issues
 

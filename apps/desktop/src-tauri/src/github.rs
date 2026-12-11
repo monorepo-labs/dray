@@ -135,6 +135,11 @@ pub struct PullRequest {
     pub deletions: u32,
     pub changed_files: u32,
     pub updated_at: String,
+    /// A GitLab MR's own squash setting, which its merge menu starts on.
+    /// Absent for GitHub, which has no such setting per PR.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub squash_on_merge: Option<bool>,
 }
 
 /// How to land it. The three GitHub offers; the flag each maps to is `gh`'s.
@@ -742,6 +747,7 @@ impl RawPr {
             deletions: self.deletions,
             changed_files: self.changed_files,
             updated_at: self.updated_at,
+            squash_on_merge: None,
         }
     }
 }
@@ -762,6 +768,10 @@ pub enum PrUnavailable {
     NotAuthenticated,
     /// Not a git repository, or one with no GitHub remote.
     NoRemote,
+    /// The checkout is on GitLab and `glab` isn't installed.
+    NoGlab,
+    /// `glab` has no credentials for the GitLab host named.
+    GlabNotAuthenticated(String),
     /// Anything else, carrying `gh`'s own sentence.
     Other(String),
 }
@@ -809,12 +819,38 @@ pub(crate) fn slug_of(cwd: &str) -> Option<&str> {
     cwd.strip_prefix(SLUG_PREFIX).filter(|slug| slug.contains('/'))
 }
 
-/// `owner/name` out of a pull request's URL, `https://github.com/owner/name/pull/7`.
+/// The repo a pull request's URL names, as its slug: `owner/name` out of
+/// `https://github.com/owner/name/pull/7`, and for a GitLab merge request the
+/// whole `gitlab:host/group/project` key, since a GitLab path has no fixed
+/// depth and no slug could say which forge it is. [`slug_key`] makes either
+/// back into a key.
 pub fn slug_from_pr_url(url: &str) -> Option<String> {
+    if let Some(project) = crate::gitlab::project_from_mr_url(url) {
+        return Some(project.key());
+    }
     let path = url.split_once("://")?.1.split_once('/')?.1;
     let mut parts = path.split('/');
     let (owner, name) = (parts.next()?, parts.next()?);
     (parts.next() == Some("pull") && !owner.is_empty() && !name.is_empty()).then(|| format!("{owner}/{name}"))
+}
+
+/// The key a [`slug_from_pr_url`] slug is read through: `github:owner/name`,
+/// or a GitLab key as it already is.
+pub fn slug_key(slug: &str) -> String {
+    if slug.starts_with(crate::gitlab::KEY_PREFIX) {
+        slug.to_string()
+    } else {
+        format!("{SLUG_PREFIX}{slug}")
+    }
+}
+
+/// The slug a repo key names: a `github:` key's slug, a `gitlab:` key whole.
+pub(crate) fn key_slug(cwd: &str) -> Option<String> {
+    let bare = cwd.strip_prefix('/').unwrap_or(cwd);
+    match slug_of(cwd) {
+        Some(slug) => Some(slug.to_string()),
+        None => crate::gitlab::key_of(bare).map(|p| p.key()),
+    }
 }
 
 /// Runs `gh` in `cwd`. `Err` is the message to put on screen: `gh` writes a
@@ -930,6 +966,9 @@ pub async fn prs_for_branch(
     cwd: String,
     branch: String,
 ) -> Result<Vec<PullRequest>, PrUnavailable> {
+    if let Some(project) = crate::gitlab::project_of(&cwd).await {
+        return crate::gitlab::prs_for_branch(&project, &branch).await.map_err(unavailable);
+    }
     match prs_for_branch_inner(&cwd, &branch).await.map_err(unavailable) {
         // With no `gh`, *every* directory answers `NoCli` — the first call
         // fails before anything has looked at the checkout — and the panel
@@ -971,6 +1010,9 @@ pub struct MergeAccess {
 /// again; a failed ask is not cached.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn merge_access(cwd: String) -> MergeAccess {
+    if let Some(project) = crate::gitlab::project_of(&cwd).await {
+        return crate::gitlab::merge_access(&project).await;
+    }
     let Some(slug) = (match slug_of(&cwd) {
         Some(slug) => Some(slug.to_string()),
         None => repo_slug(&cwd).await.ok().map(|(owner, name)| format!("{owner}/{name}")),
@@ -1043,11 +1085,21 @@ fn can_merge_from(permissions: &str) -> Option<bool> {
 pub async fn recheck_gh() -> bool {
     binpath::forget_gh();
     MERGE_ACCESS.lock().await.clear();
+    // The same button mends a GitLab checkout: glab installed or signed in.
+    crate::gitlab::forget();
     // The same absence, cached a second time: the issues side remembers *who*
     // `gh` answered as, and a reader pressing this has usually just installed
     // the CLI or signed in — so an answer taken before that must not outlive it.
     crate::issues::github::forget_account();
     binpath::gh().await.is_some()
+}
+
+/// Probes for `glab` again, and answers whether it is there now: the panel's
+/// recheck on a GitLab checkout. Everything [`recheck_gh`] forgets goes too.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn recheck_glab() -> bool {
+    recheck_gh().await;
+    binpath::glab().await.is_some()
 }
 
 /// Installs `gh` with Homebrew, for onboarding. `Err("no-brew")` where there is
@@ -1089,6 +1141,10 @@ pub async fn install_gh() -> Result<bool, String> {
 pub(crate) fn unavailable(message: String) -> PrUnavailable {
     if message.starts_with(NO_CLI) {
         PrUnavailable::NoCli
+    } else if message.starts_with(crate::gitlab::NO_CLI) {
+        PrUnavailable::NoGlab
+    } else if let Some(host) = message.strip_prefix(crate::gitlab::LOGGED_OUT) {
+        PrUnavailable::GlabNotAuthenticated(host.to_string())
     } else {
         PrUnavailable::classify(message)
     }
@@ -1179,6 +1235,11 @@ pub struct PrMark {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub listing: Option<PrListing>,
+    /// A GitLab MR's own squash setting, which its merge menu starts on.
+    /// Absent for GitHub, which has no such setting per PR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub squash_on_merge: Option<bool>,
 }
 
 /// A pull request as the pull requests page lists it, beside its [`PrMark`].
@@ -1349,6 +1410,9 @@ struct MarksRepository {
 /// `listing` adds each open PR's [`PrListing`], for the pull requests page.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn pr_marks(cwd: String, listing: Option<bool>) -> Result<Vec<PrMark>, PrUnavailable> {
+    if let Some(project) = crate::gitlab::project_of(&cwd).await {
+        return crate::gitlab::marks(&project, listing.unwrap_or(false)).await.map_err(unavailable);
+    }
     pr_marks_inner(&cwd, listing.unwrap_or(false)).await.map_err(unavailable)
 }
 
@@ -1388,6 +1452,7 @@ fn mark_of(state: PrMarkState, mut pr: RawPrMark) -> PrMark {
         merge_state_status: pr.merge_state_status,
         review_decision: pr.review_decision.filter(|d| !d.is_empty()),
         listing,
+        squash_on_merge: None,
     }
 }
 
@@ -1585,8 +1650,10 @@ pub async fn merge_pr(
     settle: Option<String>,
     sink: crate::sink::Sink,
 ) -> Result<bool, String> {
+    if let Some(project) = crate::gitlab::project_of(&cwd).await {
+        crate::gitlab::merge(&project, number, method).await?;
     // An unverifiable merge has to read as the failure it was reported as.
-    if let Err(e) = gh(&cwd, &["pr", "merge", &number.to_string(), method.flag()]).await {
+    } else if let Err(e) = gh(&cwd, &["pr", "merge", &number.to_string(), method.flag()]).await {
         if merged_state(&cwd, number).await != Some(true) {
             return Err(e);
         }
@@ -1615,6 +1682,9 @@ pub(crate) async fn pr_head(cwd: &str, number: u64) -> Option<String> {
 /// [`pr_head`], with a failed read kept apart from a fork's PR: `Err` where
 /// GitHub could not be asked, so a caller can ask again later.
 pub(crate) async fn pr_head_read(cwd: &str, number: u64) -> Result<Option<String>, String> {
+    if let Some(project) = crate::gitlab::project_of(cwd).await {
+        return crate::gitlab::head_read(&project, number).await;
+    }
     let out = gh(cwd, &["pr", "view", &number.to_string(), "--json", "headRefName,isCrossRepository"]).await?;
     let pr: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
     if pr["isCrossRepository"].as_bool() != Some(false) {
@@ -1625,6 +1695,9 @@ pub(crate) async fn pr_head_read(cwd: &str, number: u64) -> Result<Option<String
 
 /// Whether the PR is merged, or `None` where asking failed too.
 async fn merged_state(cwd: &str, number: u64) -> Option<bool> {
+    if let Some(project) = crate::gitlab::project_of(cwd).await {
+        return crate::gitlab::merged_state(&project, number).await;
+    }
     let out = gh(cwd, &["pr", "view", &number.to_string(), "--json", "state"])
         .await
         .ok()?;
@@ -1660,6 +1733,9 @@ async fn merged_state(cwd: &str, number: u64) -> Option<bool> {
 /// is gated on `head_ref_exists` instead of this call being safe to repeat.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn delete_branch(cwd: String, number: u64) -> Result<(), String> {
+    if let Some(project) = crate::gitlab::project_of(&cwd).await {
+        return crate::gitlab::delete_branch(&project, number).await;
+    }
     let (owner, repo) = repo_slug(&cwd).await?;
 
     let out = gh(
@@ -1719,6 +1795,9 @@ fn head_ref_to_delete(json: &str) -> Result<String, String> {
 /// a discussion attached to it, which happens on GitHub.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn reopen_pr(cwd: String, number: u64) -> Result<(), String> {
+    if let Some(project) = crate::gitlab::project_of(&cwd).await {
+        return crate::gitlab::reopen(&project, number).await;
+    }
     gh(&cwd, &["pr", "reopen", &number.to_string()]).await.map(|_| ())
 }
 
@@ -1727,6 +1806,9 @@ pub async fn reopen_pr(cwd: String, number: u64) -> Result<(), String> {
 /// state the reader can set on GitHub in the rare case they want it.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn mark_pr_ready(cwd: String, number: u64) -> Result<(), String> {
+    if let Some(project) = crate::gitlab::project_of(&cwd).await {
+        return crate::gitlab::mark_ready(&project, number).await;
+    }
     gh(&cwd, &["pr", "ready", &number.to_string()]).await.map(|_| ())
 }
 
@@ -1835,6 +1917,9 @@ struct RawLatestReview {
 /// One pull request's description, labels and reviewers — see [`QUERY_DETAIL`].
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn pr_detail(cwd: String, number: u64) -> Result<PrDetail, PrUnavailable> {
+    if let Some(project) = crate::gitlab::project_of(&cwd).await {
+        return crate::gitlab::detail(&project, number).await.map_err(unavailable);
+    }
     pr_detail_inner(&cwd, number).await.map_err(unavailable)
 }
 
@@ -2553,5 +2638,22 @@ mod tests {
     fn api_target_reads_the_host() {
         assert_eq!(api_target("acme/app"), (None, "repos/acme/app".to_string()));
         assert_eq!(api_target("git.corp.example/acme/app"), (Some("git.corp.example"), "repos/acme/app".to_string()));
+    }
+
+    /// The round trip a merged task's settle rests on (`bots::note_seen_merge`,
+    /// `stalls::remote_with_pr`): a PR's URL to its slug, the slug to the key
+    /// it is read through, and the key back to the slug.
+    #[test]
+    fn a_pr_url_round_trips_through_its_key_on_either_forge() {
+        let gitlab = "https://gitlab.example.com/acme/platform/app/-/merge_requests/7";
+        let slug = slug_from_pr_url(gitlab).unwrap();
+        assert_eq!(slug, "gitlab:gitlab.example.com/acme/platform/app");
+        assert_eq!(slug_key(&slug), slug, "a GitLab key is never prefixed again");
+        assert_eq!(key_slug(&slug_key(&slug)).as_deref(), Some(slug.as_str()));
+        assert_eq!(key_slug(&format!("/{slug}")).as_deref(), Some(slug.as_str()));
+        let github = slug_from_pr_url("https://github.com/acme/app/pull/7").unwrap();
+        assert_eq!(slug_key(&github), "github:acme/app");
+        assert_eq!(key_slug(&slug_key(&github)).as_deref(), Some("acme/app"));
+        assert_eq!(key_slug("/Users/me/app"), None);
     }
 }

@@ -795,7 +795,7 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     tokio::spawn(crate::stalls::run(sink.clone()));
     tokio::spawn(crate::held_flags::run(sink.clone()));
     tokio::spawn(crate::routines::run(sink.clone()));
-    tokio::spawn(crate::byo_boat::watch());
+    tokio::spawn(crate::byo_boat::watch(sink.clone()));
     crate::org_link::keep_alive(sink.clone());
     tokio::spawn(crate::bots::compact::run(sink.clone()));
     tokio::spawn(crate::harness::opencode::service::run());
@@ -2730,6 +2730,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Settings › Cloud: the site's Dray Cloud API, and a project's setup read off its files.
         cloud_api(method: String, path: String, body: Option<serde_json::Value>) => crate::dray_account::cloud_api(method, path, body).await;
         detect_cloud_setup(path: String) => crate::cloud_setup::detect_cloud_setup(path).await;
+        detect_cloud_setup_github(repo: String) => crate::cloud_setup::detect_cloud_setup_github(repo).await;
         // An agent's own sign-in, run on this server: its credential stays in
         // the agent's store here and never reaches Dray.
         agent_login_start(agent: String) => crate::agent_login::start(agent).await;
@@ -2787,6 +2788,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         reopen_pr(cwd: String, number: u64) => github::reopen_pr(cwd, number).await;
         mark_pr_ready(cwd: String, number: u64) => github::mark_pr_ready(cwd, number).await;
         recheck_gh() => ok(github::recheck_gh().await);
+        recheck_glab() => ok(github::recheck_glab().await);
         install_gh() => github::install_gh().await;
         merge_access(cwd: String) => ok(github::merge_access(cwd).await);
         get_integrations() => ok(issues::get_integrations().await);

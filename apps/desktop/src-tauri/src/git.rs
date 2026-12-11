@@ -91,6 +91,30 @@ pub async fn shared_remote(cwd: &str) -> Option<String> {
     github.or(origin)
 }
 
+/// Every network remote's [`repo_key`], `origin` first, an SSH host alias
+/// taken through `ssh -G` to the host it names. What GitLab is recognised by:
+/// its hosts are the reader's own, so no fixed name can stand in for one. A
+/// github.com remote is taken as it is, since it settles the question.
+pub(crate) async fn remote_keys(cwd: &str) -> Vec<String> {
+    let Some(listed) = git(cwd, &["remote", "-v"]).await else { return Vec::new() };
+    let mut remotes: Vec<(&str, &str)> = fetch_urls(&listed).filter(|(_, url)| is_network_url(url)).collect();
+    remotes.sort_by_key(|(name, _)| *name != "origin");
+    let mut keys = Vec::with_capacity(remotes.len());
+    for (_, url) in remotes {
+        let key = repo_key(url);
+        let real = match ssh_host(url).filter(|_| !on_github(&key)) {
+            Some(alias) => ssh_hostname(alias).await,
+            None => None,
+        };
+        let path = key.split_once('/').map_or("", |(_, path)| path);
+        keys.push(match real {
+            Some(real) if !path.is_empty() => format!("{}/{path}", real.to_lowercase()),
+            _ => key,
+        });
+    }
+    keys
+}
+
 /// `git remote -v`'s fetch URLs by remote name.
 fn fetch_urls(listed: &str) -> impl Iterator<Item = (&str, &str)> {
     listed.lines().filter(|line| line.ends_with("(fetch)")).filter_map(|line| {
@@ -99,7 +123,8 @@ fn fetch_urls(listed: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-fn on_github(key: &str) -> bool {
+/// Whether a [`repo_key`] is on github.com, which settles a checkout's forge.
+pub(crate) fn on_github(key: &str) -> bool {
     key.starts_with("github.com/")
 }
 
@@ -170,7 +195,7 @@ pub(crate) fn repo_key(url: &str) -> String {
     let rest = match scheme {
         // `host:port/path`: the port names no repository.
         Some(_) => match rest.split_once('/') {
-            Some((host, path)) => format!("{}/{path}", host.split_once(':').map_or(host, |(host, _)| host)),
+            Some((host, path)) => format!("{}/{path}", without_port(host)),
             None => rest.to_string(),
         },
         // scp form, `host:owner/repo`.
@@ -181,6 +206,15 @@ pub(crate) fn repo_key(url: &str) -> String {
     match key.split_once('/') {
         Some(("ssh.github.com" | "www.github.com", path)) => format!("github.com/{path}"),
         _ => key,
+    }
+}
+
+/// `host` with any `:port` taken off, a bracketed IPv6 address left whole:
+/// `[::1]:8929` is `[::1]`, where splitting on the first colon left `[`.
+pub(crate) fn without_port(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && (!name.contains(':') || name.ends_with(']')) => name,
+        _ => host,
     }
 }
 
@@ -2295,6 +2329,8 @@ mod tests {
             assert_eq!(repo_key(url), "github.com/monorepo-labs/dray", "{url}");
         }
         assert_eq!(repo_key("ssh://git@gitlab.example:2222/a/b.git"), "gitlab.example/a/b");
+        assert_eq!(repo_key("ssh://git@[::1]:2222/a/b.git"), "[::1]/a/b", "IPv6 keeps its address");
+        assert_eq!(repo_key("https://[fe80::1]/a/b"), "[fe80::1]/a/b");
         assert_eq!(repo_key("file:///srv/x.git"), "/srv/x");
     }
 
@@ -2545,6 +2581,31 @@ mod tests {
         run(at, &["commit", "-qm", "init"]).await.unwrap();
 
         dir
+    }
+
+    /// What GitLab is recognised by: every network remote, origin first, a
+    /// local path left out, nested groups kept whole.
+    #[tokio::test]
+    async fn remote_keys_list_network_remotes_origin_first() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        assert!(remote_keys(at).await.is_empty());
+        run(at, &["remote", "add", "backup", "/tmp/elsewhere.git"]).await.unwrap();
+        run(at, &["remote", "add", "mirror", "https://github.com/acme/app.git"]).await.unwrap();
+        run(at, &["remote", "add", "origin", "git@gitlab.example.com:acme/platform/app.git"]).await.unwrap();
+        assert_eq!(remote_keys(at).await, ["gitlab.example.com/acme/platform/app", "github.com/acme/app"]);
+        let _ = fs::remove_dir_all(&dir).await;
+    }
+
+    /// An SSH alias is taken through `ssh -G` to the host it names; one the
+    /// config says nothing about names itself.
+    #[tokio::test]
+    async fn an_ssh_alias_with_no_config_keys_as_itself() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        run(at, &["remote", "add", "origin", "gl-dray-test-alias:acme/app.git"]).await.unwrap();
+        assert_eq!(remote_keys(at).await, ["gl-dray-test-alias/acme/app"]);
+        let _ = fs::remove_dir_all(&dir).await;
     }
 
     /// The question asked where `gh` is missing, and the whole of what keeps a

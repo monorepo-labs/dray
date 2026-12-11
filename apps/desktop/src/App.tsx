@@ -57,7 +57,7 @@ import { repoChanged } from "@/lib/prSync";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useChanges } from "@/hooks/useChanges";
 import { setTranscriptPrefetch } from "@/hooks/useHoverPrefetch";
-import { keptPrMark, knownRepo, readPrMentionKey, subscribePrMentionKey, usePrMarks } from "@/hooks/usePrMarks";
+import { keptPrMark, knownRepo, knownSlug, readPrMentionKey, subscribePrMentionKey, usePrMarks } from "@/hooks/usePrMarks";
 import { usePrReady } from "@/hooks/usePrReady";
 import { useAutoMergeCards } from "@/hooks/useAutoMergeCards";
 import { useWorkStatus } from "@/hooks/useWorkStatus";
@@ -100,6 +100,7 @@ import Crew, { CREW_BESIDE, CREW_STACK_WITH_PANEL_W, CREW_W } from "@/components
 import TasksPanel, { taskCounts } from "@/components/TasksPanel";
 import BotRuns from "@/components/BotRuns";
 import StalledTasks from "@/components/chat/StalledTasks";
+import Subtasks from "@/components/chat/Subtasks";
 import { MergeCardHostContext, type MergeCardHost } from "@/components/chat/MergeCard";
 import { cardRepos } from "@/lib/mergeCard";
 import BotWelcome from "@/components/chat/BotWelcome";
@@ -214,6 +215,7 @@ import { appendToDraft, onDraftWrite, readDraft, replaceInDraft, writeDraft } fr
 import { draftKey, useDrafts } from "@/hooks/useDrafts";
 import { setIssueOpener } from "@/lib/issue";
 import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
+import { baseFixPrompt, type BaseFix } from "@/lib/baseFix";
 import { readIssueTracker, setIssueRepo, setIssueTracker } from "@/lib/issueTracker";
 import { authFailedTurn } from "@/lib/auth";
 import { basename } from "@/lib/format";
@@ -224,9 +226,9 @@ import { changeRange, lastToolResult, writingTurns } from "@/lib/changes";
 import { useOlderWrites } from "@/hooks/useOlderWrites";
 import { usePlan } from "@/lib/plan";
 import { currentTodos, startsNewList, type Todo } from "@/lib/todos";
-import { marksRepo, prBadgeCount, prRepoSlug, sessionBranch, slugKey, slugOf } from "@/lib/pr";
+import { cliMissing, marksRepo, prBadgeCount, prRepoSlug, sessionBranch, slugKey, slugOf } from "@/lib/pr";
 import { usePrSearch } from "@/hooks/usePrSearch";
-import { inboxRows, pullsReads, sessionsForPr, type InboxRow, type PrCheckout, type PrMachines, type PrPicks } from "@/lib/prInbox";
+import { failedReadRepo, inboxRows, pullsReads, sessionsForPr, type InboxRow, type PrCheckout, type PrMachines, type PrPicks } from "@/lib/prInbox";
 import type { PullsScope } from "@/components/PullsView";
 import type { PeopleFilter } from "@/lib/prInbox";
 import { botServerOf, holdSettle } from "@/lib/heldFlags";
@@ -246,7 +248,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { crewRows, crewSeen, inSidebar, withHiddenAsks, type CrewRow } from "@/lib/crew";
+import { crewRows, crewSeen, inSidebar, kidsByParent, withHiddenAsks, type CrewRow } from "@/lib/crew";
 import type { Stall } from "@/lib/stalled";
 import { useStalledTasks } from "@/hooks/useStalledTasks";
 import { useLibrary } from "@/hooks/useLibrary";
@@ -1267,6 +1269,18 @@ function App() {
     [sessionIndexItems, selectedSessionId, statusBySession, askingSessions, tasksBySession, servingBySession, earlierIds],
   );
   const crewAsks = useMemo(() => crew.filter((r) => r.asking), [crew]);
+  // A task's own subtasks, carded above its composer. Not in a bot's chat,
+  // whose Tasks tab lists them already, nor beside a split.
+  const subtaskRows = useMemo(
+    () => (selectedBot || activeGroup || pageOpen || viewTab !== "chat" ? [] : crew.filter((r) => !r.nested)),
+    [crew, selectedBot, activeGroup, pageOpen, viewTab],
+  );
+  // The sidebar's subtask spinner: hidden subtasks alone, since it draws the
+  // rest nested under their parent.
+  const subtasks = useMemo(
+    () => kidsByParent(sessionIndexItems, { statusBySession, askingSessions }, (i) => !!i.hidden),
+    [sessionIndexItems, statusBySession, askingSessions],
+  );
   // A split has no crew column: it is already several conversations side by
   // side, with nowhere for one to go. Its children's cards raise notices.
   const crewAvailable = crew.length > 0 && !activeGroup && !pageOpen && viewTab === "chat";
@@ -1570,7 +1584,7 @@ function App() {
       const remote = projects.find((p) => p.path === key)?.remote;
       const task = sessionIndexItems.find((i) => i.projectPath === key && offlineRepo(i));
       return (
-        knownRepo(key) ??
+        knownSlug(key) ??
         (remote?.startsWith("github.com/") ? remote : undefined) ??
         (task ? offlineRepo(task) : undefined)
       );
@@ -1866,12 +1880,11 @@ function App() {
   const pullsMissing = useMemo(() => {
     if (pullRows.length > 0) return null;
     const searchError = pullsSearch ? prSearch.error : null;
-    if (searchError?.kind === "no_cli" || searchError?.kind === "not_authenticated") {
-      return { kind: searchError.kind, cwd: "" };
-    }
+    const searchMissing = cliMissing(searchError);
+    if (searchMissing) return { error: searchMissing, cwd: "" };
     for (const key of pullsKeys) {
-      const error = prMarks.errorFor(key);
-      if (error?.kind === "no_cli" || error?.kind === "not_authenticated") return { kind: error.kind, cwd: key };
+      const missing = cliMissing(prMarks.errorFor(key));
+      if (missing) return { error: missing, cwd: key };
     }
     return null;
   }, [pullRows, pullsKeys, prMarks.errorFor, pullsSearch, prSearch.error]);
@@ -1885,7 +1898,7 @@ function App() {
         const project = projects.find((p) => p.path === key);
         const name = project?.name ?? slugOf(key) ?? key.split("/").pop() ?? key;
         const remote = project?.remote?.startsWith("github.com/") ? project.remote : undefined;
-        const repo = (slugOf(key) ?? knownRepo(key) ?? remote)?.replace(/^github\.com\//i, "");
+        const repo = failedReadRepo(slugOf(key) ?? knownSlug(key) ?? remote);
         return error?.kind === "other" ? [{ name, repo, error }] : [];
       });
   const pullsLoaded =
@@ -2910,7 +2923,7 @@ function App() {
       if (prRepoSlug(issue.url)) return openLink(issue.url);
       // A GitHub issue opened from the Linear list would sit beside a list
       // about something else: the page moves to the issue's own repo.
-      const repo = issue.tracker === "github" ? issue.identifier.split("#")[0] : null;
+      const repo = issueRepo(issue);
       if (repo && readIssueTracker() !== "github") {
         setIssueRepo(repo);
         setIssueTracker("github");
@@ -3379,6 +3392,32 @@ function App() {
       device: DEVICE,
       sentAt: localNow(),
     });
+  };
+  /// Fix on a base's failed app (#2015): a task on This Mac in the repo's
+  /// checkout, cloned into `~/dray` where there is none, told the app, its
+  /// build and the error, and how to mend the base with `dray sandbox`. Opens it.
+  const startBaseFix = async (fix: BaseFix) => {
+    const remote = `github.com/${fix.repo}`.toLowerCase();
+    const here = projects.find((p) => serverOfPath(p.path) === LOCAL && p.remote?.toLowerCase() === remote);
+    const made = here ? { path: here.path } : await makeCheckout({ kind: "clone", slug: fix.repo, server: LOCAL }, remote, () => {});
+    if ("error" in made) throw new Error(made.error);
+    const { useWorktree: worktree, ...rest } = await usablePicks(LOCAL, lastTaskPicks());
+    const sessionId = crypto.randomUUID();
+    await invoke("send_msg", {
+      sessionId,
+      prompt: baseFixPrompt(fix),
+      attachmentPaths: [],
+      ...rest,
+      cwd: made.path,
+      branch: null,
+      useWorktree: worktree,
+      worktreeName: null,
+      baseRef: null,
+      isNewSession: true,
+      device: DEVICE,
+      sentAt: localNow(),
+    });
+    goToSession(() => void handleSelectSessionIndexItem(sessionId));
   };
   /// Sends `issue` to `bot`, which is told in a hidden prompt, with the
   /// reader's note, and starts it once free, as an issue card's hand-off does.
@@ -3948,6 +3987,20 @@ function App() {
     pickTaskTab(bot.id, id);
   };
 
+  /// A subtask picked from the card above a task's composer. Inside a bot's
+  /// task it opens as a tab in the bot's row beside its parent; elsewhere, or
+  /// ⌘-clicked, alone.
+  const openSubtask = (id: string, alone: boolean) => {
+    const title = sessionIndexItems.find((i) => i.sessionId === id)?.title;
+    if (!alone && strip && title !== undefined) {
+      setTaskTabs((prev) => openTaskTab(prev, strip.bot, { sessionId: id, title }));
+      pickTaskTab(strip.bot, id);
+      return;
+    }
+    setTaskTabVia(null);
+    void handleSelectSessionIndexItem(id);
+  };
+
 
   /// Closes the picks on `target` — every kind, or only `kind` — and frees
   /// the file stores they and any other pick held for it.
@@ -4293,14 +4346,19 @@ function App() {
       // pane of it would be a third arrangement of the same column.
       crewStacked={!crewBeside}
       crew={
-        crewDrawn ? (
-          <Crew
-            stacked={!crewBeside}
-            rows={crewAsks}
-            paneState={paneState}
-            onOpen={(id) => void handleSelectSessionIndexItem(id)}
-            chat={paneChat}
-          />
+        crewDrawn || subtaskRows.length > 0 ? (
+          <>
+            {crewDrawn && (
+              <Crew
+                stacked={!crewBeside}
+                rows={crewAsks}
+                paneState={paneState}
+                onOpen={(id) => void handleSelectSessionIndexItem(id)}
+                chat={paneChat}
+              />
+            )}
+            {!crewBeside && <Subtasks rows={subtaskRows} onOpen={openSubtask} />}
+          </>
         ) : undefined
       }
       sidebar={
@@ -4338,6 +4396,7 @@ function App() {
           statusBySession={statusBySession}
           unreadWorking={unreadWorking}
           askingSessions={sidebarAsking}
+          subtasks={subtasks}
           prFor={prMarks.prFor}
           // Cleared while the page is up. The column is showing issues, so a
           // lit row would name a session that is nowhere on screen — and the
@@ -5393,6 +5452,7 @@ function App() {
       // agents cannot use.
       cwd={composerCwd && serverOfPath(composerCwd) === LOCAL ? composerCwd : ""}
       onOpenChat={(chat) => goToSession(() => void handleSelectSessionIndexItem(chat.sessionId, chat))}
+      onFixBaseApp={startBaseFix}
     />
     <SettingsReady onReady={setSettingsReady} />
     </MountOnce>

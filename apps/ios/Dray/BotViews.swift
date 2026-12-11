@@ -1189,7 +1189,7 @@ struct StalledCard: View {
                                 Text("Checking…").font(Theme.Font.footnote).foregroundStyle(Theme.tertiary)
                             } else if s.offline, let repo = s.judged?.repo {
                                 // Its machine is down or out of the phone's reach: the bot's server merges by repo.
-                                MergeTaskButton(server: chat.server, taskId: s.task.id, cwd: "github:\(repo)",
+                                MergeTaskButton(server: chat.server, taskId: s.task.id, cwd: slugKey(repo),
                                                 number: pr.number, branch: pr.headRefName)
                             } else if !s.offline {
                                 MergeTaskButton(server: s.task.server, taskId: s.task.id, cwd: s.item.projectPath,
