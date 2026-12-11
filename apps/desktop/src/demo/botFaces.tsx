@@ -297,8 +297,20 @@ function Demo() {
   );
 }
 
+/// `?solo=<shape>` draws that one face alone, its body the size and colour of
+/// Grok Bot's in Yogesh's video, on the video's backdrop, so a recording of it
+/// can play beside the video frame for frame.
+function Solo({ shape }: { shape: string }) {
+  const finish = new URLSearchParams(location.search).get("finish") === "gradient" ? "gradient" : "flat";
+  return (
+    <div className="flex h-screen items-center justify-center" style={{ background: "#1e1e1e" }}>
+      <BotFace seed="solo" avatar={{ shape, hue: 361 }} motion="full" finish={finish} className="block size-[272px]" />
+    </div>
+  );
+}
+
+const solo = new URLSearchParams(location.search).get("solo");
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <Demo />
-  </React.StrictMode>,
+  <React.StrictMode>{solo ? <Solo shape={solo} /> : <Demo />}</React.StrictMode>,
 );

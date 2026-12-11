@@ -48,10 +48,11 @@
   animation-duration: 2s;
 }
 
-/* Rolling: the eyes are BotFace's to move, and the body holds still. */
+/* Rolling: the eyes are BotFace's to move, and the breath and glance hold
+   where they are rather than jump back to rest, picking up again on leave. */
 .bot-face[data-rolling] .bf-breathe,
 .bot-face[data-rolling] .bf-glance {
-  animation: none;
+  animation-play-state: paused;
 }
 
 @keyframes bf-breathe {
@@ -88,17 +89,23 @@
   }
 }
 
-/* Shut in 60ms, held 40ms, open in 100ms: a pill, a dot, a dash, and back. */
+/* Shut in 110ms easing in, held 30ms, open in 150ms easing out: a pill, a
+   dot, a dash, and back. A little slower than the video's 200ms, so it reads
+   as a glide rather than a flicker. */
 @keyframes bf-blink {
   0%,
   40% {
     transform: scaleY(1);
+    animation-timing-function: cubic-bezier(0.55, 0, 0.9, 0.45);
   }
-  43%,
-  45% {
-    transform: scaleY(0.15);
+  45.5% {
+    transform: scaleY(0.12);
   }
-  50%,
+  47% {
+    transform: scaleY(0.12);
+    animation-timing-function: cubic-bezier(0.1, 0.55, 0.45, 1);
+  }
+  54.5%,
   100% {
     transform: scaleY(1);
   }

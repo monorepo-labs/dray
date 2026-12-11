@@ -53,11 +53,11 @@ const PALE = new Set([360, 362]);
 
 const mix = (colour: string, other: string, amount: number) => `color-mix(in oklab, ${colour}, ${other} ${amount}%)`;
 
-/// The stops of a glossy body, top left first. White is pearly rather than
-/// grey: its foot leans lilac, the way the reference's pale face does.
+/// The stops of a glossy body, top left first. White shades white to a light
+/// grey, so it reads as a soft ball rather than white on white.
 function glossStops(hue: number): [string, string, string] {
   const base = bodyColour(hue);
-  if (hue === WHITE) return ["#ffffff", "#f6f3ff", "#d9d6f5"];
+  if (hue === WHITE) return ["#ffffff", "#ececee", "#c4c4c8"];
   return [mix(base, "white", 45), base, mix(base, "black", 22)];
 }
 
@@ -161,7 +161,7 @@ export default function BotFace({
             d={SHAPE_PATHS[name]}
             fill="none"
             strokeWidth="9"
-            style={{ stroke: face.hue === WHITE ? "#e7c9f3" : mix(light, "white", 30) }}
+            style={{ stroke: face.hue === WHITE ? "#ffffff" : mix(light, "white", 30) }}
             opacity="0.7"
             clipPath={`url(#${id}c)`}
             filter={`url(#${id}g)`}
@@ -190,26 +190,32 @@ function hashSeed(seed: string): number {
 /// narrows the far one, as Grok Bot's face does under the pointer.
 const SPHERE = 36;
 
-type Gaze = { yaw: number; pitch: number };
+/// Degrees: `yaw` turns right, `pitch` tips up, `roll` tilts the face
+/// anticlockwise, which Grok Bot's does through its whole look-around.
+type Gaze = { yaw: number; pitch: number; roll: number };
 type Affine = [number, number, number, number, number, number];
 
-/// Where a hovered face looks, in degrees: Grok Bot's wander, which favours up
-/// and to the right and does not follow the pointer.
-const LOOKS: Gaze[] = [
-  { yaw: 22, pitch: 32 },
-  { yaw: 4, pitch: 36 },
-  { yaw: 34, pitch: 8 },
-  { yaw: 2, pitch: 8 },
-  { yaw: -24, pitch: 26 },
-  { yaw: -32, pitch: 4 },
-  { yaw: 26, pitch: -12 },
+/// The look-around a pointed-at face plays, the same every time: the eye path
+/// from Grok Bot's video, measured off its frames and turned into angles, each
+/// look glided to and held. Its moves are slower than the video's, whose first
+/// was a 0.2s jump. After the last look it goes round again from the second.
+/// Where the pointer is plays no part: the video's eyes never followed it.
+/// Yaw and pitch are solved so the eyes, once tilted, land where the video's do.
+const PATH: { to: Gaze; move: number; hold: number }[] = [
+  { to: { yaw: 26, pitch: 12, roll: 28 }, move: 600, hold: 400 },
+  { to: { yaw: 17, pitch: 28, roll: 28 }, move: 700, hold: 300 },
+  { to: { yaw: 2, pitch: 5, roll: 18 }, move: 700, hold: 700 },
+  { to: { yaw: 32, pitch: -5, roll: 22 }, move: 900, hold: 1000 },
+  { to: { yaw: 27, pitch: 12, roll: 32 }, move: 700, hold: 600 },
 ];
+const HOME: Gaze = { yaw: 0, pitch: 0, roll: 0 };
 
-function turn([x, y, z]: number[], { yaw, pitch }: Gaze): [number, number] {
-  const [a, b] = [(yaw * Math.PI) / 180, (pitch * Math.PI) / 180];
+function turn([x, y, z]: number[], { yaw, pitch, roll }: Gaze): [number, number] {
+  const [a, b, c] = [(yaw * Math.PI) / 180, (pitch * Math.PI) / 180, (-roll * Math.PI) / 180];
   const x1 = x * Math.cos(a) + z * Math.sin(a);
   const z1 = -x * Math.sin(a) + z * Math.cos(a);
-  return [50 + x1, 50 + y * Math.cos(b) - z1 * Math.sin(b)];
+  const y2 = y * Math.cos(b) - z1 * Math.sin(b);
+  return [50 + x1 * Math.cos(c) - y2 * Math.sin(c), 50 + x1 * Math.sin(c) + y2 * Math.cos(c)];
 }
 
 /// The eye at `centre` (box units) seen on the turned sphere, as the affine
@@ -249,20 +255,24 @@ function invert([a, b, c, d, e, f]: Affine): Affine {
 /// the turned frame after undoing the resting one, so looking ahead is the
 /// flat drawing exactly.
 function eyeTransform(centre: [number, number], gaze: Gaze): Affine {
-  return compose(eyeFrame(centre, gaze), invert(eyeFrame(centre, { yaw: 0, pitch: 0 })));
+  return compose(eyeFrame(centre, gaze), invert(eyeFrame(centre, HOME)));
 }
 
-const ease = (t: number) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+/// Ease-in-out cubic: every glide starts and lands at rest.
+const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 
-/// Drives the eyes while the face is pointed at: a quick look on the way in,
-/// a wander between looks held 0.6 to 1.4s, and an ease back home on leave.
-/// Writes transforms straight onto the eye groups, so a frame renders nothing.
+/// Drives the eyes while the face is pointed at, along `PATH`, and glides them
+/// home in 0.5s on leave. Reads no pointer position, only that one arrived or
+/// left. Writes transforms straight onto the eye groups, so a frame renders
+/// nothing.
 function useRoll(
   name: keyof typeof SHAPE_PATHS,
   eyes: React.RefObject<(SVGGElement | null)[]>,
   setRolling: (on: boolean) => void,
 ) {
-  const state = useRef<{ frame: number; from: Gaze; to: Gaze; at: number; span: number; hold: number; leaving: boolean } | null>(null);
+  const state = useRef<{ frame: number; from: Gaze; to: Gaze; at: number; move: number; hold: number; step: number } | null>(
+    null,
+  );
   const centres = useMemo<[number, number][]>(
     () => [
       [50 - EYE.gap / 2 - EYE.width / 2, EYE_CENTRE[name]],
@@ -279,46 +289,46 @@ function useRoll(
     });
   };
 
+  const at = (now: number): Gaze => {
+    const s = state.current;
+    if (!s) return HOME;
+    const k = ease(Math.min(Math.max((now - s.at) / s.move, 0), 1));
+    const lerp = (key: keyof Gaze) => s.from[key] + (s.to[key] - s.from[key]) * k;
+    return { yaw: lerp("yaw"), pitch: lerp("pitch"), roll: lerp("roll") };
+  };
+
   const tick = (now: number) => {
     const s = state.current;
     if (!s) return;
-    const t = Math.min((now - s.at) / s.span, 1);
-    const k = ease(t);
-    const gaze = { yaw: s.from.yaw + (s.to.yaw - s.from.yaw) * k, pitch: s.from.pitch + (s.to.pitch - s.from.pitch) * k };
-    paint(gaze);
-    if (t >= 1 && s.leaving) {
+    paint(at(now));
+    const done = now - s.at >= s.move;
+    if (done && s.step < 0) {
       eyes.current?.forEach((el) => el?.removeAttribute("transform"));
       state.current = null;
       setRolling(false);
       return;
     }
-    if (t >= 1 && now - s.at - s.span > s.hold) {
-      const next = LOOKS.filter((g) => g !== s.to)[Math.floor(Math.random() * (LOOKS.length - 1))];
-      Object.assign(s, { from: s.to, to: next, at: now, span: 300 + Math.random() * 500, hold: 600 + Math.random() * 800 });
+    if (done && now - s.at >= s.move + s.hold) {
+      const step = s.step + 1 < PATH.length ? s.step + 1 : 1;
+      Object.assign(s, { from: s.to, to: PATH[step].to, at: now, move: PATH[step].move, hold: PATH[step].hold, step });
     }
     s.frame = requestAnimationFrame(tick);
   };
 
-  const current = (): Gaze => {
-    const s = state.current;
-    if (!s) return { yaw: 0, pitch: 0 };
-    const k = ease(Math.min((performance.now() - s.at) / s.span, 1));
-    return { yaw: s.from.yaw + (s.to.yaw - s.from.yaw) * k, pitch: s.from.pitch + (s.to.pitch - s.from.pitch) * k };
-  };
-
   return {
     start: () => {
-      const from = current();
+      const now = performance.now();
+      const from = at(now);
       cancelAnimationFrame(state.current?.frame ?? 0);
-      const to = LOOKS[Math.floor(Math.random() * LOOKS.length)];
-      state.current = { frame: 0, from, to, at: performance.now(), span: 150, hold: 600 + Math.random() * 800, leaving: false };
+      state.current = { frame: 0, from, to: PATH[0].to, at: now, move: PATH[0].move, hold: PATH[0].hold, step: 0 };
       setRolling(true);
       state.current.frame = requestAnimationFrame(tick);
     },
     stop: () => {
-      if (!state.current) return;
-      const from = current();
-      Object.assign(state.current, { from, to: { yaw: 0, pitch: 0 }, at: performance.now(), span: 200, leaving: true });
+      const s = state.current;
+      if (!s) return;
+      const now = performance.now();
+      Object.assign(s, { from: at(now), to: HOME, at: now, move: 500, hold: 0, step: -1 });
     },
   };
 }
