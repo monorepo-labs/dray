@@ -77,6 +77,7 @@ pub mod models;
 pub mod notifications;
 pub mod orchestration;
 pub mod bots;
+pub mod cheap_model;
 pub mod drafts;
 pub mod projects;
 pub mod questions;
