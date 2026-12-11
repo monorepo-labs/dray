@@ -4,8 +4,13 @@ import ThinkingOrbs
 /// Opens a bot's task over its chat, so Back returns to the bot.
 extension BotFace {
     /// Here rather than beside the face, which the alert extension compiles without `Bot`.
-    init(bot: Bot, size: CGFloat = 20) {
-        self.init(seed: bot.id, avatar: bot.avatar, size: size)
+    init(bot: Bot, size: CGFloat = 20, state: FaceState = .idle, pace: Double = 0.5) {
+        self.init(seed: bot.id, avatar: bot.avatar, size: size, state: state, pace: pace)
+    }
+
+    /// A task's face, in the state its row is in.
+    init(task id: String, size: CGFloat, _ look: (state: FaceState, pace: Double)) {
+        self.init(seed: id, size: size, state: look.state, pace: look.pace)
     }
 }
 
@@ -27,9 +32,9 @@ extension EnvironmentValues {
 // MARK: The list's row
 
 /// A bot in the list, the desktop sidebar's inbox row: its face, its name over
-/// how long since it last spoke, and one line of its newest reply — typing
-/// dots while it works. The face carries the state: yellow while it waits on
-/// the reader, the unread count once a reply lands.
+/// how long since it last spoke, and one line of its newest reply. The face
+/// carries the state: typing-dot eyes while it works, alive while it waits on
+/// the reader or a reply sits unread, with the badge beside it.
 struct BotListRow: View {
     @Environment(Store.self) private var store
     let server: UUID
@@ -44,7 +49,8 @@ struct BotListRow: View {
         let unread = item?.status == "completed"
         let preview = chat.flatMap { store.previews[$0] }
         HStack(spacing: Theme.Space.m) {
-            BotFace(bot: bot, size: 48)
+            let look = FaceState.of(busy: item?.busy == true, asking: asking, unread: unread)
+            BotFace(bot: bot, size: 48, state: look.state, pace: look.pace)
                 .overlay(alignment: .bottomTrailing) { badge(asking: asking, unread: unread, replies: preview?.replies ?? 0) }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Theme.Space.s) {
@@ -63,9 +69,7 @@ struct BotListRow: View {
                 // A server that words the line sends it plain; an older one sends the raw reply.
                 let line = preview.flatMap { $0.plain == true ? $0.text : nil }
                     ?? previewLine(preview?.text ?? bot.greeting?.last ?? bot.welcome ?? "")
-                if item?.busy == true && !asking {
-                    TypingDots().frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-                } else if !line.isEmpty {
+                if !line.isEmpty {
                     Text(line)
                         .font(Theme.Font.subhead)
                         .foregroundStyle(Theme.secondary)
@@ -1173,7 +1177,7 @@ struct StalledCard: View {
         return HStack(alignment: .top, spacing: 0) {
         Button { if reading == nil { read = Task { await pick(s) } } } label: {
             HStack(alignment: .top, spacing: 10) {
-                BotFace(seed: s.task.id, size: 32)
+                BotFace(task: s.task.id, size: 32, FaceState.of(busy: s.item.busy, asking: store.isAsking(s.task), unread: s.item.status == "completed"))
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(s.item.title.isEmpty ? "Untitled" : s.item.title)
@@ -1516,7 +1520,7 @@ struct BotTasksSheet: View {
                 Group {
                     if item.busy && !asking { Orb(.working) }
                     else if store.inBackground(key) && !asking { Orb(.background) }
-                    else { BotFace(seed: key.id, size: 22) }
+                    else { BotFace(task: key.id, size: 22, FaceState.of(asking: asking, unread: item.status == "completed")) }
                 }
                 .frame(width: 22, height: 22)
                 Text(item.title.isEmpty ? "Untitled" : item.title)

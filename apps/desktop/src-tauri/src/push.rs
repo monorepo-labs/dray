@@ -291,7 +291,8 @@ async fn chat_of(cwd: &str) -> Vec<String> {
 async fn sender(session_id: &str, kind: &str) -> Option<Sender> {
     let item = store::get_session_index_item(session_id).await.ok().flatten()?;
     if let Some(bot) = crate::bots::bot_at(&item.cwd).await {
-        let face = json!({ "id": bot.id, "shape": bot.avatar.as_ref().map(|a| &a.shape), "hue": bot.avatar.as_ref().map(|a| a.hue) });
+        let avatar = bot.avatar.as_ref();
+        let face = json!({ "id": bot.id, "shape": avatar.map(|a| &a.shape), "hue": avatar.map(|a| a.hue), "colour": avatar.and_then(|a| a.colour.as_ref()) });
         let chat = chat_of(&item.cwd).await;
         return Some(Sender { name: bot.name, face: Some(face), open: None, chat });
     }
