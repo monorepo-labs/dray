@@ -91,6 +91,9 @@ final class Store {
     var replies: [SessionKey: ReplyRef] = [:]
     /// Each session's open questions (#1937), as its server last said: nothing merges.
     private(set) var questions: [SessionKey: [OpenQuestion]] = [:]
+    /// Each session's suggested next prompt, the reply dock's ghost. The server's `Live`
+    /// keeps the same map under the same rule: the session going `in_progress` retires it.
+    private(set) var suggestions: [SessionKey: String] = [:]
     /// A bot chat's agent and model for its next message, picked in its sheet: the desktop's
     /// `unsentPicks`. Another agent moves the chat to a new session on that send.
     var unsent: [SessionKey: AgentPick] = [:]
@@ -1692,9 +1695,18 @@ final class Store {
             for q in (live.questions ?? []).compactMap(\.value) {
                 questions[SessionKey(server: server, id: q.sessionId), default: []].append(q)
             }
+            for key in suggestions.keys where key.server == server { suggestions[key] = nil }
+            for s in live.suggestions ?? [] { suggestions[SessionKey(server: server, id: s.sessionId)] = s.text }
             stallCards[server] = live.stalls.map { list in
                 Dictionary(list.compactMap(\.value).map { card in (card.botId, card) }, uniquingKeysWith: { _, last in last })
             }
+        case "prompt_suggestion":
+            guard let s = try? decoder.decode(EventFrame<PromptSuggestion>.self, from: data).payload else { return }
+            suggestions[SessionKey(server: server, id: s.sessionId)] = s.text
+        case "prompt_suggestions_changed":
+            // Switched off in the desktop's Settings: what that server sent goes.
+            guard let on = try? decoder.decode(EventFrame<Bool>.self, from: data).payload, !on else { return }
+            for key in suggestions.keys where key.server == server { suggestions[key] = nil }
         case "questions_changed":
             guard let c = try? decoder.decode(EventFrame<QuestionsChanged>.self, from: data).payload else { return }
             let list = c.questions.compactMap(\.value)
@@ -1722,6 +1734,7 @@ final class Store {
             let key = SessionKey(server: server, id: s.sessionId)
             statuses[key] = s
             statusHeard[key, default: 0] += 1
+            if s.status == "in_progress" { suggestions[key] = nil }
             notice(key)
             let ended = items[key]?.busy == true && s.status != "in_progress"
             // A turn ending is when a pull request appears.

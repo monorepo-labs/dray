@@ -374,6 +374,8 @@ struct ChatInput: View {
     let send: () -> Void
     /// A session's `/` and `@` pickers, over the field.
     var assist: AssistScope? = nil
+    /// The agent's guess at the next message, drawn in the placeholder's place with a key that takes it.
+    var ghost: String? = nil
     @FocusState private var focused: Bool
     @State private var closer = KeyboardCloser()
 
@@ -390,7 +392,7 @@ struct ChatInput: View {
 
     private var field: some View {
         HStack(alignment: .bottom, spacing: Theme.Space.s) {
-            TextField(placeholder, text: $text, prompt: Text(placeholder).foregroundStyle(Theme.tertiary), axis: .vertical)
+            TextField(placeholder, text: $text, prompt: Text(ghost ?? placeholder).foregroundStyle(Theme.tertiary), axis: .vertical)
                 .font(Theme.Font.body)
                 .foregroundStyle(Theme.text)
                 .tint(Theme.accent)
@@ -401,6 +403,7 @@ struct ChatInput: View {
                 .frame(minHeight: 44)
                 .padding(.leading, Theme.Space.l)
                 .accessibilityIdentifier("chatInput")
+            if let ghost { AcceptKey { text = ghost }.padding(.vertical, Theme.Space.s) }
             Button(action: send) {
                 Group {
                     if sending { ProgressView().tint(Theme.page) } else { Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)) }
@@ -418,6 +421,47 @@ struct ChatInput: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous).stroke(Theme.border, lineWidth: 1))
         .contentShape(.rect)
         .onTapGesture { focused = true }
+    }
+}
+
+/// The agent's suggested next message over the resting orb, the desktop composer's ghost text.
+/// A tap anywhere on it takes it in, as Tab does there.
+struct GhostLine: View {
+    let text: String
+    let accept: () -> Void
+
+    var body: some View {
+        Button(action: accept) {
+            HStack(spacing: Theme.Space.s) {
+                Text(text).font(Theme.Font.subhead).foregroundStyle(Theme.tertiary)
+                    .lineLimit(2).multilineTextAlignment(.leading)
+                AcceptKey.glyph
+            }
+            .padding(Theme.Space.xs)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(text)
+        .accessibilityHint("Use suggestion")
+        .accessibilityIdentifier("suggestion")
+    }
+}
+
+/// The ghost's key, the desktop's Tab keycap: the up-left arrow a phone's search fills its box with.
+struct AcceptKey: View {
+    let accept: () -> Void
+
+    static var glyph: some View {
+        Image(systemName: "arrow.up.left").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.secondary)
+            .frame(width: 28, height: 28)
+            .background(Theme.raised, in: .rect(cornerRadius: Theme.Radius.sm, style: .continuous))
+    }
+
+    var body: some View {
+        Button(action: accept) { Self.glyph }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Use suggestion")
+            .accessibilityIdentifier("useSuggestion")
     }
 }
 
@@ -500,6 +544,8 @@ struct TextSheet: View {
     var sendable = true
     /// A session's `/` and `@` pickers, over the keyboard.
     var assist: AssistScope? = nil
+    /// The agent's guess at the next message, under an empty box with a key that takes it.
+    var ghost: String? = nil
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
     /// Dragged up to the whole screen, for a long text.
@@ -535,6 +581,18 @@ struct TextSheet: View {
                 .padding(.horizontal, -5)
                 .padding(.top, Theme.Space.xs)
                 .accessibilityLabel(title)
+                .overlay(alignment: .topLeading) {
+                    if let ghost, text.isEmpty {
+                        HStack(alignment: .top, spacing: Theme.Space.s) {
+                            // The editor's own text inset, so the ghost sits where typing starts.
+                            Text(ghost).font(Theme.Font.body).foregroundStyle(Theme.tertiary)
+                                .padding(.top, Theme.Space.xs + 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .allowsHitTesting(false)
+                            AcceptKey { text = ghost }.padding(.top, Theme.Space.xs)
+                        }
+                    }
+                }
             if let assist { Assist(scope: assist, text: $text).padding(.bottom, Theme.Space.s) }
         }
         .padding(.horizontal, 20)
