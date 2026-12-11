@@ -297,12 +297,20 @@ function writeClaudeTranscript(item, events) {
   fs.writeFileSync(path.join(dir, `${item.sessionId}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
 }
 
-/** Marks each task's stall as already nudged, so the bot is never woken by one. */
-function markNudged(items) {
+/**
+ * Marks each task's stall as already nudged, so the bot is never woken by one.
+ * `pr` adds the fix nudges for that PR (stalls.rs `fixable`): an open one that
+ * conflicts or fails had the bot's agent push to it, a real branch.
+ */
+function markNudged(items, pr) {
   const kept = readJson(P.stalls, { nudged: [], fixes: [] });
   kept.nudged ??= [];
+  const fixes = pr
+    ? ["has merge conflicts.", "has failing checks.", "is behind its base branch."].map((s) => `fix:PR #${pr} ${s}`)
+    : [];
+  if (pr) fixes.push(`fix:A review on PR #${pr} asked for changes.`);
   for (const it of items) {
-    for (const said of ["waiting", "ready:1"]) {
+    for (const said of ["waiting", "ready:1", ...fixes]) {
       const mark = `${it.sessionId}:${it.modified}:${said}`;
       if (!kept.nudged.includes(mark)) kept.nudged.push(mark);
     }
@@ -592,7 +600,7 @@ function postCard(task, card, said) {
   chat.events.push(ev(chat, card));
   chat.item.modified = chat.events.at(-1).ts;
   writeSessions([chat, task]);
-  markNudged([task.item]);
+  markNudged([task.item], card.number);
 }
 
 /**
