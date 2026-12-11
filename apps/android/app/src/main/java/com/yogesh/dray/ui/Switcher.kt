@@ -7,10 +7,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -51,6 +50,10 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,7 +62,9 @@ import com.yogesh.dray.model.switcherOrder
 import com.yogesh.dray.store.Store
 import com.yogesh.dray.store.allBots
 import com.yogesh.dray.store.botChat
+import android.content.Context
 import kotlin.math.abs
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // iOS's Switcher.swift.
@@ -183,7 +188,16 @@ fun SwitcherView(from: SessionKey, keys: List<SessionKey>, shot: ImageBitmap?, d
             Box(
                 Modifier.fillMaxSize()
                     .clip(RoundedCornerShape((26f / SCALE * inward.coerceAtLeast(0f)).dp))
-                    .clickable(remember { MutableInteractionSource() }, indication = null) { pick(k) },
+                    // A tap that barely moved, never a flick the pager missed: on a busy frame a fast swipe's
+                    // moves can land with its lift, which `clickable` would take for a tap on this card.
+                    .pointerInput(k) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                            if ((up.position - down.position).getDistance() < viewConfiguration.touchSlop) pick(k)
+                        }
+                    }
+                    .semantics { role = Role.Button; onClick { pick(k); true } },
             ) {
                 if (k == from && shot != null) Image(shot, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
                 else Placeholder(store, k)
@@ -206,6 +220,52 @@ private fun Placeholder(store: Store, k: SessionKey) {
         Text(
             title, Modifier.padding(horizontal = 28.dp),
             style = Dray.Font.title.copy(color = Color.White), maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/** Whether a right-edge swipe in this chat enters the switcher: never in a bot's task, which the list hides. */
+fun Store.switches(key: SessionKey): Boolean = items[key]?.hidden != true || bot(key) != null
+
+/** Set once the peek has played or the switcher was entered, after which the peek never plays (iOS's `switcher.learned`). */
+object SwitcherLearned {
+    private fun prefs(context: Context) = context.getSharedPreferences("switcher", Context.MODE_PRIVATE)
+    fun learned(context: Context) = prefs(context).getBoolean("learned", false)
+    fun learn(context: Context) = prefs(context).edit().putBoolean("learned", true).apply()
+}
+
+/** How far the peek slides the chat, the gap before the next card and both cards' corners. */
+private val PEEK_DISTANCE = 48.dp
+private val PEEK_GAP = 12.dp
+private val PEEK_RADIUS = 32.dp
+
+/**
+ * The open chat, as `shot` shows it, slid left onto black to show the next card's edge, then back;
+ * `done` once home. A picture rather than the chat itself, so the bar and its buttons go with it,
+ * as they do into the switcher. It takes no touches, so an edge swipe mid-peek still enters the switcher.
+ */
+@Composable
+fun SwitcherPeek(shot: ImageBitmap, done: () -> Unit) {
+    val offset = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    LaunchedEffect(Unit) {
+        // iOS's spring(duration: 0.4, bounce: 0) out and spring(duration: 0.5, bounce: 0) back: stiffness (2π/duration)².
+        offset.animateTo(with(density) { -PEEK_DISTANCE.toPx() }, spring(dampingRatio = 1f, stiffness = 247f))
+        delay(150)
+        offset.animateTo(0f, spring(dampingRatio = 1f, stiffness = 158f))
+        done()
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val gap = with(density) { (maxWidth + PEEK_GAP).toPx() }
+        Image(
+            shot, null,
+            Modifier.fillMaxSize().graphicsLayer { translationX = offset.value }
+                .clip(RoundedCornerShape(if (offset.value == 0f) 0.dp else PEEK_RADIUS)),
+            contentScale = ContentScale.FillBounds,
+        )
+        Box(
+            Modifier.fillMaxSize().graphicsLayer { translationX = gap + offset.value }
+                .clip(RoundedCornerShape(PEEK_RADIUS)).background(Dray.card),
         )
     }
 }

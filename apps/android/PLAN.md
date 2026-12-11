@@ -93,7 +93,11 @@ reads and drives it over the same WebSocket the desktop and iOS use
   draw face and title. A `HorizontalPager` scaled whole, so a slow drag moves
   one card and a fling several; a tap opens one with no slide, Back leaves.
   Under gesture navigation the edge is the system's Back outside the 200dp
-  band Android lets an app exclude, in the middle of the chat.
+  band Android lets an app exclude, in the middle of the chat. Once ever
+  (`SwitcherLearned`, iOS's #2068), a chat with others to switch to peeks a
+  second after it opens: a picture of it slides 48dp left onto black to show
+  the next card's edge, then springs back, taking no touches. Entering the
+  switcher first spends it too; animations off skips it.
 
 - **Dictation** (`voice/`, Dictation.swift): per draft, outliving the screen
   that started it. Two engines: Android's `SpeechRecognizer` on the phone
