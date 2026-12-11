@@ -1095,14 +1095,14 @@ function ServerGroups({
 }) {
   // `owner:port`, since two tasks can each serve the same port in their own tree.
   const [sharing, setSharing] = useState<string | null>(null);
-  // The first share on a machine sets up its tunnel, a wait of its own.
+  // A new link waits on its own certificate, a wait of its own.
   const [fetching, setFetching] = useState(false);
   const [copied, copy] = useCopied();
 
   // The relay takes a moment to attach a link, so the row says so.
   const share = (owner: string, port: number) => {
     setSharing(`${owner}:${port}`);
-    void shareReady(owner).then((ready) => setFetching(!ready));
+    void shareReady(owner, port).then((ready) => setFetching(!ready));
     void shareServer(owner, port, sessionId)
       .catch(() => undefined)
       .finally(() => {
@@ -1161,7 +1161,7 @@ function ServerGroups({
                     {sharing === key ? <Spinner className="size-3.5" /> : <Share2 className="size-3.5" />}
                     <span className={cn("max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,opacity] duration-200 ease-out group-hover/share:max-w-40 group-hover/share:opacity-100 motion-reduce:transition-none", sharing === key && "max-w-40 opacity-100")}>
                       <span className="block pr-0.5 pl-1.5">
-                        {sharing !== key ? "Get shareable link" : fetching ? "Setting up tunnel…" : "Creating link…"}
+                        {sharing !== key ? "Get shareable link" : fetching ? "Getting a certificate…" : "Creating link…"}
                       </span>
                     </span>
                   </Button>

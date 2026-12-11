@@ -80,7 +80,7 @@ apps/island/        Dray Island, the Mac companion panel: SwiftUI, XcodeGen — 
 apps/island-linux/  Dray Island on Linux and Windows: Rust + GPUI, own crate — read apps/island-linux/PLAN.md
 apps/cli/           the `dray` CLI: own crate, own `cli-v*` release tag
 apps/upload-worker/ `dray upload`'s endpoint: a Cloudflare Worker writing to R2, deployed by hand with wrangler
-apps/relay/         Remote access's blind relay in place of opentunnel (#1669), own crate, a VPS — read apps/relay/README.md
+apps/relay/         the blind relay behind Remote access and share links, in place of opentunnel (#1669), own crate, a VPS — read apps/relay/README.md
 crates/dray-proto/  the CLI's socket protocol, compiled into the CLI and the app
 crates/dray-relay/  the relay's wire and stream pump, compiled into the relay and dray-serve
 charts/             standalone benchmark chart pages, built by nothing
@@ -144,6 +144,7 @@ That = real entry point. `pnpm tauri` = shim ([scripts/tauri.mjs](apps/desktop/s
 What a sandbox run take, measured:
 
 - **Image already carry WebKitGTK, GTK and ffmpeg.** Fresh worktree need `pnpm install` at root (~25s), then `DISPLAY=:0 pnpm tauri dev` from `apps/desktop`. Sandbox's untracked `~/dray/.cargo/config.toml` share one cargo `build-dir` across worktrees, so a worktree rebuild Dray alone: ~1 min to a window. Empty build dir: ~7 min (`jobs = 2`).
+- **Seed test state instead of building it**: `pnpm seed <scenario>` from `apps/desktop` writes a bot with tasks in every state, projects with history, down and Boat machines or a merge card into the dev server in about a second; `pnpm seed reset` takes it out ([test-setups.md](apps/desktop/docs/test-setups.md)).
 - **Dev home is `~/.dray-worktrees/<name>`, empty at start.** No project = no send: Attach project → Enter path, a scratch `git init` repo in `/tmp` will do. A real turn run, so check what it did and wait on that with a capped loop, not a sleep.
 - **AT-SPI see nothing inside WebKitGTK** — tree is the window alone. Act by pixel off `get_window_state`'s screenshot, which is window-relative.
 - **Every input want `delivery_mode: "foreground"`**; background delivery is refused.
@@ -403,6 +404,7 @@ Detail per subsystem lives in [apps/desktop/docs/](apps/desktop/docs/). **Read t
 - [secrets.md](apps/desktop/docs/secrets.md) — `dray secret`: the masked card, owner-only files, one-time vs saved, Settings → Vault, masking.
 - [cloud.md](apps/desktop/docs/cloud.md) — Dray Cloud: one machine per task as a hidden connection, the Settings row, the Cloud pick, delete on settle, kept transcripts, archiving a task and restoring it on a fresh machine.
 - [byo-boat.md](apps/desktop/docs/byo-boat.md) — Bring your own Boat: the key on the device, one sandbox per task from a base, its machine size, sign-ins on the base, the idle stop.
+- [test-setups.md](apps/desktop/docs/test-setups.md) — `pnpm seed`: scenarios, how seeding reaches every client, reset, adding one.
 
 ## Known issues
 
