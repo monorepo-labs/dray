@@ -1179,9 +1179,11 @@ struct StalledCard: View {
                         Text(s.item.title.isEmpty ? "Untitled" : s.item.title)
                             .font(Theme.Font.subhead).foregroundStyle(Theme.text).lineLimit(1)
                         if let pr = s.pr {
-                            PrGlyph(mark: pr, size: 13)
-                            Text("#\(String(pr.number))").font(Theme.Font.footnote.font.monospacedDigit())
-                                .foregroundStyle(s.ready ? Theme.add : Theme.secondary)
+                            HStack(spacing: 4) {
+                                PrGlyph(mark: pr, size: 13)
+                                Text("#\(String(pr.number))").font(Theme.Font.footnote.font.monospacedDigit())
+                                    .foregroundStyle(s.ready ? Theme.add : Theme.secondary)
+                            }
                         }
                         Spacer(minLength: 0)
                         if s.ready, let pr = s.pr {
@@ -1531,9 +1533,11 @@ struct BotTasksSheet: View {
                         .accessibilityLabel("Runs on \(store.name(of: key.server))")
                 }
                 if let pr {
-                    if pr.state == "OPEN" && pr.checksState == "RUNNING" { ChecksSpinner().frame(width: 14, height: 14) }
-                    else { PrGlyph(mark: pr, size: 14) }
-                    Text("#\(String(pr.number))").font(Theme.Font.footnote.font.monospacedDigit()).foregroundStyle(Theme.secondary)
+                    HStack(spacing: 4) {
+                        if pr.state == "OPEN" && pr.checksState == "RUNNING" { ChecksSpinner().frame(width: 14, height: 14) }
+                        else { PrGlyph(mark: pr, size: 14) }
+                        Text("#\(String(pr.number))").font(Theme.Font.footnote.font.monospacedDigit()).foregroundStyle(Theme.secondary)
+                    }
                 }
             }
             .padding(.horizontal, Theme.Space.m)
