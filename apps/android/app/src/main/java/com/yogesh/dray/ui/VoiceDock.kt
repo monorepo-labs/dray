@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.NorthWest
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,6 +63,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -117,12 +119,20 @@ fun VoiceDock(
     discarded: () -> Unit = {},
     /** Where the field's `/` and `@` pickers read from; none on a dock with no folder yet. */
     menu: MenuSource? = null,
+    /** The agent's guess at the next message, drawn while there are no words: a tap takes it. */
+    suggestion: String? = null,
 ) {
     val store = LocalStore.current
     val haptics = LocalHapticFeedback.current
     val dictation = Dictations.state(draft)
     val text = store.drafts[draft].orEmpty()
     val hasText = text.isNotBlank()
+    val ghost = suggestion?.takeIf { text.isEmpty() }
+    // The phone's Tab: the words become the draft, ready to send or edit.
+    val accept = { g: String ->
+        store.drafts[draft] = g
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
     // Never mid-recording, or losing the one server that could would take Done away with the mic still on.
     val typing = store.typesOnly && dictation == Dictation.Idle
     val phase = when {
@@ -195,6 +205,7 @@ fun VoiceDock(
         if (!open) {
             val line = hint ?: note
             if (line != null) KeptNote(line, draft, Modifier.padding(bottom = 14.dp))
+            else if (ghost != null && !typing) GhostLine(ghost, Modifier.padding(bottom = 12.dp)) { accept(ghost) }
             else if (!typing) Text("Swipe up to type", Modifier.padding(bottom = 14.dp), style = Dray.Font.footnote.copy(color = Dray.tertiary))
         }
         Column(
@@ -202,7 +213,7 @@ fun VoiceDock(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (typing) {
-                ChatField(words.field, text, { store.drafts[draft] = it }, sending, sendable = ready && !sending, send = start, menu = menu)
+                ChatField(words.field, text, { store.drafts[draft] = it }, sending, sendable = ready && !sending, send = start, menu = menu, ghost = ghost) { ghost?.let(accept) }
             } else {
                 DockOrb(draft, if (open && phase != DockPhase.Ready) 120.dp else 76.dp, ::tapped, Modifier.animateContentSize())
             }
@@ -224,7 +235,7 @@ fun VoiceDock(
             Box(Modifier.padding(top = if (open) 18.dp else 14.dp)) { picks(if (typing || busy) null else ::edit) }
         }
     }
-    if (editing) TextSheet(sheetTitle, text, { store.drafts[draft] = it }, menu) { editing = false }
+    if (editing) TextSheet(sheetTitle, text, { store.drafts[draft] = it }, menu, ghost) { editing = false }
 }
 
 /** What the open dock's buttons say: Cancel and Done while recording, Cancel and Start once words are in, and the discard question. */
@@ -342,7 +353,10 @@ internal fun KeptNote(line: String, draft: SessionKey, modifier: Modifier = Modi
 
 /** The orb's place where nothing can transcribe: a field growing to five lines, with its send beside it. */
 @Composable
-private fun ChatField(placeholder: String, text: String, change: (String) -> Unit, sending: Boolean, sendable: Boolean, send: () -> Unit, menu: MenuSource?) {
+private fun ChatField(
+    placeholder: String, text: String, change: (String) -> Unit, sending: Boolean, sendable: Boolean, send: () -> Unit, menu: MenuSource?,
+    ghost: String? = null, accept: () -> Unit = {},
+) {
     val (value, setValue) = rememberCaretValue(text)
     val edit = { v: TextFieldValue -> setValue(v); if (v.text != text) change(v.text) }
     Column(Modifier.fillMaxWidth().imePadding()) {
@@ -352,9 +366,10 @@ private fun ChatField(placeholder: String, text: String, change: (String) -> Uni
             verticalAlignment = Alignment.Bottom,
         ) {
             Box(Modifier.weight(1f).heightIn(min = 44.dp).padding(start = 16.dp, top = 11.dp, bottom = 11.dp)) {
-                if (text.isEmpty()) Text(placeholder, style = Dray.Font.body.copy(color = Dray.tertiary))
+                if (text.isEmpty()) Text(ghost ?: placeholder, style = Dray.Font.body.copy(color = Dray.tertiary), maxLines = 5, overflow = TextOverflow.Ellipsis)
                 BasicTextField(value, edit, Modifier.fillMaxWidth().heightIn(max = 120.dp), textStyle = Dray.Font.body, cursorBrush = SolidColor(Dray.text))
             }
+            if (ghost != null) AcceptKey(Modifier.padding(start = 8.dp, top = 8.dp, bottom = 8.dp), accept)
             Box(
                 Modifier.padding(6.dp).size(32.dp).clip(RoundedCornerShape(16.dp)).background(Dray.text).alpha(if (sendable) 1f else 0.3f)
                     .clickable(enabled = sendable, onClickLabel = "Send", onClick = send),
@@ -370,7 +385,7 @@ private fun ChatField(placeholder: String, text: String, change: (String) -> Uni
 /** The keyboard's way into the same text: a sheet holding it whole. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TextSheet(title: String, text: String, change: (String) -> Unit, menu: MenuSource? = null, dismiss: () -> Unit) {
+internal fun TextSheet(title: String, text: String, change: (String) -> Unit, menu: MenuSource? = null, ghost: String? = null, dismiss: () -> Unit) {
     val focus = remember { FocusRequester() }
     val (value, setValue) = rememberCaretValue(text)
     val edit = { v: TextFieldValue -> setValue(v); if (v.text != text) change(v.text) }
@@ -382,12 +397,40 @@ internal fun TextSheet(title: String, text: String, change: (String) -> Unit, me
             }
             ComposerMenu(menu, value, Dray.raised, pick = edit)
             Box(Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 360.dp)) {
-                if (text.isEmpty()) Text("What should it do?", style = Dray.Font.body.copy(color = Dray.tertiary))
+                if (text.isEmpty()) Text(ghost ?: "What should it do?", Modifier.padding(end = if (ghost != null) 40.dp else 0.dp), style = Dray.Font.body.copy(color = Dray.tertiary))
                 BasicTextField(value, edit, Modifier.fillMaxWidth().focusRequester(focus), textStyle = Dray.Font.body, cursorBrush = SolidColor(Dray.text))
+                // Over the field, so its tap reaches the key; the words under it still take a tap to type.
+                if (text.isEmpty() && ghost != null) AcceptKey(Modifier.align(Alignment.TopEnd)) { change(ghost) }
             }
         }
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
+}
+
+/**
+ * The agent's suggested next message over the resting orb, the desktop composer's ghost text. A tap
+ * anywhere on it takes it in, as Tab does there.
+ */
+@Composable
+private fun GhostLine(text: String, modifier: Modifier = Modifier, accept: () -> Unit) {
+    Row(
+        modifier.clip(RoundedCornerShape(Dray.Radius.sm)).clickable(onClickLabel = "Use suggestion", onClick = accept).padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(text, Modifier.weight(1f, fill = false), style = Dray.Font.subhead.copy(color = Dray.tertiary), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        AcceptKey()
+    }
+}
+
+/** The ghost's key, the desktop's Tab keycap: the up-left arrow a phone's search fills its box with. */
+@Composable
+private fun AcceptKey(modifier: Modifier = Modifier, accept: (() -> Unit)? = null) {
+    Box(
+        modifier.size(28.dp).clip(RoundedCornerShape(Dray.Radius.sm)).background(Dray.raised)
+            .then(if (accept != null) Modifier.clickable(onClickLabel = "Use suggestion", onClick = accept) else Modifier),
+        contentAlignment = Alignment.Center,
+    ) { Icon(Icons.Filled.NorthWest, "Use suggestion", Modifier.size(16.dp), tint = Dray.secondary) }
 }
 
 /** A swipe up over the resting dock opens the keyboard, as on iOS. */
