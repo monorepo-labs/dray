@@ -25,6 +25,6 @@ export function baseFixPrompt(fix: BaseFix): string {
     fix.error.trim(),
     "```",
     "",
-    `Work out what the base is missing, a system package, a setup step or a wrong command, and fix the base's setup with \`${sandbox} base set ${fix.repo} …\`; \`${sandbox} base show ${fix.repo}\` shows it. A system package goes in --install, before the project's own install. Then rebuild with \`${sandbox} base build ${fix.repo} --no-wait\` and follow it with \`${sandbox} base wait ${fix.repo} --max-minutes 9\` until it ends, again until ${name} builds. Change the project's own code only where the build itself is broken, and say so.`,
+    `Work out what the base is missing, a system package, a setup step or a wrong command, and fix the base's setup with \`${sandbox} base set ${fix.repo} …\`; \`${sandbox} base show ${fix.repo}\` shows it. A system package goes in --install, before the project's own install. Then rebuild with \`${sandbox} base build ${fix.repo} --no-wait\` and follow it with \`${sandbox} base wait ${fix.repo} --max-minutes 1\` until it ends, again until ${name} builds. Change the project's own code only where the build itself is broken, and say so.`,
   ].join("\n");
 }

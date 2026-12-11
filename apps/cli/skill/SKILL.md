@@ -765,7 +765,7 @@ dray sandbox base set acme/app --install "…"      # change what is named, keep
 dray sandbox base set acme/app --app apps/api --build "cargo build" --on
 dray sandbox base set acme/app --env-file "$file" # env vars from a dotenv file, `-` for stdin
 dray sandbox base build acme/app --no-wait        # start a build; `wait` follows it
-dray sandbox base wait acme/app --max-minutes 9   # follow it, a line per step, then how each app did
+dray sandbox base wait acme/app --max-minutes 1   # follow it, a line per step, then how each app did
 dray sandbox base rm acme/app                     # delete the base and its snapshot
 ```
 
@@ -787,7 +787,7 @@ secret request` and pass the file it names (`--key-file`, `--env-file`,
 and where it says the page hands back a code, ask for that code the same way.
 
 **A build takes from minutes to most of an hour**, longer than a shell call may
-run. Start it with `--no-wait` and follow it with `base wait --max-minutes 9`,
+run. Start it with `--no-wait` and follow it with `base wait --max-minutes 1`,
 again until it ends, or run the waiting form in the background. A build ends
 ready even when some apps fail: each failed app is printed with its error, and
 the rest of the base is saved. **Fixing one** is reading that error, changing
