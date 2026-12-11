@@ -17,7 +17,7 @@ func dressAlert(_ content: UNNotificationContent) async -> UNNotificationContent
         alert.categoryIdentifier = await category(request, options: q["options"] as? [String] ?? [], freeText: q["freeText"] as? Bool ?? false)
     }
     guard let bot = dray["bot"] as? [String: Any], let id = bot["id"] as? String else { return alert }
-    let avatar = (bot["shape"] as? String).map { BotAvatar(shape: $0, hue: bot["hue"] as? Double ?? 0) }
+    let avatar = (bot["shape"] as? String).map { BotAvatar(shape: $0, hue: bot["hue"] as? Double ?? 0, colour: bot["colour"] as? String) }
     // A pale wash of the bot's own colour; a face with no pick has no hue to wash with.
     let backdrop = avatar.map { Color(hue: $0.hue / 360, saturation: 0.22, brightness: 0.96) } ?? Color(white: 0.92)
     let face = ImageRenderer(content: BotFace(seed: id, avatar: avatar, size: 120).frame(width: 160, height: 160).background(backdrop))

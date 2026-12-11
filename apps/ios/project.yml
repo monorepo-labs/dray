@@ -22,9 +22,6 @@ targets:
       # The Island's dictation orb, shared by path as the Island shares this app's client.
       - path: ../island/Island/VoiceOrb.swift
       - path: ../island/Island/VoiceOrb.metal
-      # Bot faces: the app's Blobatar bundled for JavaScriptCore, the Island's own copy.
-      - path: ../island/Island/botface.js
-        buildPhase: resources
       # The extension's dressing, for the simulator test that simctl push gives no extension.
       - path: DrayNotify/Dress.swift
     dependencies:
@@ -66,8 +63,6 @@ targets:
       - DrayNotify
       - path: Dray/BotFace.swift
       - path: Dray/BotAvatar.swift
-      - path: ../island/Island/botface.js
-        buildPhase: resources
     info:
       path: DrayNotify/Info.plist
       properties:
