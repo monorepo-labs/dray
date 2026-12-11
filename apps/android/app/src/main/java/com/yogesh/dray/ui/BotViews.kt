@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yogesh.dray.model.BotItem
 import com.yogesh.dray.model.BotRow
+import com.yogesh.dray.model.BotFaces
 import com.yogesh.dray.model.BotVerdict
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
@@ -143,8 +144,9 @@ private val unread = Color(0xFFCC272E)
 
 /**
  * A bot in the list, the desktop sidebar's inbox row: its face, its name over how long since it
- * last spoke, and one line of its newest reply — typing dots while it works. The face carries the
- * state: yellow while it waits on the reader, the unread count once a reply lands. A long press
+ * last spoke, and one line of its newest reply. The face carries the state ([BotFaces.faceOf]):
+ * typing-dot eyes while it works, alive while it waits on the reader or a reply sits unread, with
+ * a yellow dot or the unread count beside it. A long press
  * opens the desktop row's menu: Edit and Delete bot.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -172,7 +174,7 @@ fun BotListRow(server: String, bot: Bot, chat: SessionKey?, onClick: () -> Unit)
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box {
-                BotFace(bot, 48.dp)
+                BotFace(bot, 48.dp, look = BotFaces.faceOf(busy = item?.busy == true, asking = asking, unread = isUnread))
                 Box(Modifier.align(Alignment.BottomEnd)) { Badge(asking, isUnread, preview?.replies ?: 0) }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -189,9 +191,7 @@ fun BotListRow(server: String, bot: Bot, chat: SessionKey?, onClick: () -> Unit)
                 // A server that words the line sends it plain; an older one sends the raw reply.
                 val line = preview?.takeIf { it.plain }?.text
                     ?: previewLine(preview?.text ?: bot.greeting?.lastOrNull() ?: bot.welcome ?: "")
-                if (item?.busy == true && !asking) {
-                    Box(Modifier.heightIn(min = 20.dp), contentAlignment = Alignment.CenterStart) { TypingDots() }
-                } else if (line.isNotEmpty()) {
+                if (line.isNotEmpty()) {
                     Text(line, style = Dray.Font.subhead.copy(color = Dray.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -913,7 +913,10 @@ private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, reply: ((
         Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        BotFace(s.task.id, size = 32.dp)
+        BotFace(
+            s.task.id, size = 32.dp,
+            look = BotFaces.faceOf(busy = s.item.busy, asking = LocalStore.current.isAsking(s.task), unread = s.item.status == "completed"),
+        )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 // The title and its PR take every free width, so the title is cut only where the rest
@@ -1112,7 +1115,7 @@ private fun TaskRow(server: String, key: SessionKey, onClick: () -> Unit) {
             when {
                 item.busy && !asking -> Orb(OrbKind.Working)
                 store.inBackground(key) && !asking -> Orb(OrbKind.Background)
-                else -> BotFace(key.id, size = 22.dp)
+                else -> BotFace(key.id, size = 22.dp, look = BotFaces.faceOf(asking = asking, unread = item.status == "completed"))
             }
         }
         Text(

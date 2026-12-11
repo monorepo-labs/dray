@@ -87,7 +87,8 @@ private val dot = PathParser().parsePathString("M12 17h.01").toPath()
 
 /**
  * An open question's face: the bot avatars' triangle with a question mark in it, since a question
- * has no asker to draw. Scaled as [BotFace] is, so it sits in a face's slot at a face's weight.
+ * has no asker to draw. Drawn 1.18 times its box, as the desktop's `QuestionGlyph`, so it sits in a
+ * face's slot at a face's weight.
  */
 @Composable
 fun QuestionGlyph(size: Dp, modifier: Modifier = Modifier) {
