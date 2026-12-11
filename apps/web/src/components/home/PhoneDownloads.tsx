@@ -28,7 +28,15 @@ function phone(): Phone {
 /// This phone's own store button: the App Store on an iPhone, the Android
 /// beta on Android, both where it can't tell. Renders both until it has read
 /// the user agent, so the server's HTML never guesses wrong.
-export function StoreButtons({ from, className = "" }: { from: "hero" | "cta"; className?: string }) {
+export function StoreButtons({
+  from,
+  className = "",
+  android = "Get the Android beta",
+}: {
+  from: "hero" | "cta";
+  className?: string;
+  android?: string;
+}) {
   const [os, setOs] = useState<Phone>("other");
   useEffect(() => setOs(phone()), []);
 
@@ -49,7 +57,7 @@ export function StoreButtons({ from, className = "" }: { from: "hero" | "cta"; c
       {os !== "ios" && (
         <a href="/download#android" className={`${os === "android" ? FILLED : OUTLINE} w-full justify-center`}>
           <AndroidGlyph className="size-4" />
-          Get the Android beta
+          {android}
         </a>
       )}
     </div>

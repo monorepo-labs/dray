@@ -57,7 +57,16 @@ fn idle_for(harness: Harness, idle: Option<Duration>) -> Duration {
 /// Whether `harness` can be compacted on request. fx's is a child of its own,
 /// started at its lowest threshold ([`crate::harness::fx::compact`]).
 pub fn compacts(harness: Harness) -> bool {
-    matches!(harness, Harness::ClaudeCode | Harness::Codex | Harness::Pi | Harness::Grok | Harness::OpenCode | Harness::Fx)
+    matches!(
+        harness,
+        Harness::ClaudeCode
+            | Harness::Codex
+            | Harness::Pi
+            | Harness::Grok
+            | Harness::OpenCode
+            | Harness::Fx
+            | Harness::Antigravity
+    )
 }
 
 /// The occupancy a chat's log last read, as the composer's ring reads it.

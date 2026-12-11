@@ -94,8 +94,12 @@ fun ReplyDock(key: SessionKey) {
     var modelsOf by remember { mutableStateOf("" to emptyList<Model>()) }
     var agents by remember { mutableStateOf(emptyList<com.yogesh.dray.model.AgentAvailability>()) }
     val connected = store.serverState[key.server] == ConnState.Connected
+    // A paused Cloud machine takes a send too: it is woken first (`Store.wake`).
+    val sendable = connected || store.canWake(key.server)
     val away = key.server in store.lost
     val draft = store.drafts[key].orEmpty()
+    // What a Reply put here, sent with the next message.
+    val reply = store.replies[key]
     // The agent and model picked for this reply. Another agent moves the chat: a task in place
     // through `switch_agent`, a bot chat to a new session.
     val pick = store.botState.unsent[key]
@@ -122,7 +126,7 @@ fun ReplyDock(key: SessionKey) {
     fun send() {
         val text = draft.trim()
         // Spoken words still on their way would land after this send, as a reply of their own.
-        if (text.isEmpty() || sending || !connected || Dictations.state(key) != Dictation.Idle) return
+        if (text.isEmpty() || sending || !sendable || Dictations.state(key) != Dictation.Idle) return
         sending = true
         failed = null
         scope.launch {
@@ -131,15 +135,17 @@ fun ReplyDock(key: SessionKey) {
             val level = if (moved) model?.let { Picks.usableEffort(it, effort) } ?: effort else null
             val chosen = if (moving) modelId else picks.model ?: pick?.model
             val ok = if (store.bot(key) != null) {
-                store.botSend(key, text, pick?.harness, chosen, level, picks.stance, picks.fast) != null
+                store.botSend(key, text, pick?.harness, chosen, level, picks.stance, picks.fast, reply) != null
             } else {
-                store.send(key, text, chosen, level, picks.stance, picks.fast, effortMoved = moved, harness = pick?.harness)
+                store.send(key, text, chosen, level, picks.stance, picks.fast, effortMoved = moved, harness = pick?.harness, replyTo = reply)
             }
             sending = false
             if (ok) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 // Words typed while the send was out stay.
                 if (store.drafts[key] == draft) store.drafts.remove(key)
+                // A Reply picked while the send was out stays for the next one.
+                if (store.replies[key] == reply) store.replies.remove(key)
                 picks = ReplyPicks()
             } else {
                 failed = store.lastError ?: "The server didn't answer."
@@ -150,7 +156,7 @@ fun ReplyDock(key: SessionKey) {
 
     VoiceDock(
         sending = sending,
-        ready = draft.isNotBlank() && connected && !sending,
+        ready = draft.isNotBlank() && sendable && !sending,
         failure = failed?.let { "Couldn't send. ${sentence(it)}" },
         clearFailure = { failed = null },
         start = ::send,
@@ -178,9 +184,10 @@ fun ReplyDock(key: SessionKey) {
         draft = key,
         words = DockWords.Reply,
         covers = false,
-        header = when {
-            moving -> ({
-                Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        header = {
+            reply?.let { ReplyStrip(it) { store.replies.remove(key) } }
+            when {
+                moving -> Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AgentMark(harness, 13.dp)
                     Text(
                         "Your next message goes to ${Picks.agentLabels[harness] ?: harness}",
@@ -188,9 +195,8 @@ fun ReplyDock(key: SessionKey) {
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
-            })
-            item.continueAt != null -> ({ AutoContinue(item.continueAt, item.continueOff == true) { store.setAutoContinue(key, it) } })
-            else -> null
+                item.continueAt != null -> AutoContinue(item.continueAt, item.continueOff == true) { store.setAutoContinue(key, it) }
+            }
         },
         menu = MenuSource(key.server, item.cwd, harness, files = store.bot(key) == null),
     )

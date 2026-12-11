@@ -12,7 +12,8 @@ private let defaultAvatar = BotAvatar(shape: "cloud", hue: 250)
 /// colour, with the agent and model it runs on. A new bot also picks its machine
 /// and starts its chat on them, the bot speaking first. Editing says where it
 /// runs; its agent and model go with the chat's next message, as the desktop's
-/// bot composer has them, another agent moving the chat to a new session.
+/// bot composer has them, another agent moving the chat to a new session. Its
+/// stance is picked here alone (#1846): the chat's dock draws none.
 struct BotSheet: View {
     @Environment(Store.self) private var store
     @Environment(NewTask.self) private var task
@@ -35,6 +36,10 @@ struct BotSheet: View {
     /// The machine `agents` was read from.
     @State private var agentsOf: UUID?
     @State private var models: [Model] = []
+    /// A new bot opens on Auto whatever the dock holds; an edit on its chat's.
+    @State private var stance = "auto"
+    /// The stance an edit opened on, so Save sends one only when the reader moved it.
+    @State private var openedStance: String?
 
     var body: some View {
         NavigationStack {
@@ -52,6 +57,7 @@ struct BotSheet: View {
                     shapes
                     colours
                     agentPicks
+                    stancePick
                     place
                     if let error {
                         Text(sentence(error)).font(Theme.Font.subhead).foregroundStyle(Theme.destructive)
@@ -85,6 +91,10 @@ struct BotSheet: View {
             harness = pick?.harness ?? task.harness
             modelId = pick?.model ?? task.modelId
             guard let editing else { return }
+            if let item = chat(of: editing).flatMap({ store.items[$0] }) {
+                stance = item.permissionMode
+                openedStance = stance
+            }
             name = editing.bot.name
             avatar = editing.bot.avatar ?? defaultAvatar
         }
@@ -115,6 +125,21 @@ struct BotSheet: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Absent for an edit of a bot with no chat, whose stance has nowhere to be kept yet.
+    @ViewBuilder private var stancePick: some View {
+        if Picks.offersStances(harness) && (editing == nil || openedStance != nil) {
+            PickSection(nil) {
+                PickCard {
+                    PickMenu("Permissions", value: Picks.stances.first { $0.0 == Picks.stanceFor(harness, stance) }?.1 ?? "") {
+                        Picker("Permissions", selection: Binding(get: { Picks.stanceFor(harness, stance) }, set: { stance = $0 })) {
+                            ForEach(Picks.stances.filter { Picks.honours(harness, $0.0) }, id: \.0) { Text($0.1).tag($0.0) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// When an edit's pick lands: with the next message, another agent moving the chat.
@@ -227,7 +252,11 @@ struct BotSheet: View {
         defer { busy = false }
         do {
             if let editing {
-                let _: Bot = try await store.call(at, "edit_bot", ["id": .string(editing.bot.id), "name": .string(name), "avatar": avatar.json])
+                var args: [String: JSON] = ["id": .string(editing.bot.id), "name": .string(name), "avatar": avatar.json]
+                if let openedStance, Picks.stanceFor(harness, stance) != Picks.stanceFor(harness, openedStance) {
+                    args["permissionMode"] = .string(Picks.stanceFor(harness, stance))
+                }
+                let _: Bot = try await store.call(at, "edit_bot", args)
                 if let key = chat(of: editing), let item = store.items[key] {
                     let pick = AgentPick(harness: harness, model: modelId)
                     store.unsent[key] = pick == AgentPick(harness: item.harness, model: item.model) ? nil : pick
@@ -288,7 +317,7 @@ struct BotSheet: View {
         }
     }
 
-    /// The picked agent and model; effort, fast mode and stance as the dock has them, where they apply.
+    /// The picked agent, model and stance; effort and fast mode as the dock has them, where they apply.
     private func startArgs(_ bot: Bot) -> [String: JSON] {
         let model = models.first { $0.id == modelId }
         let asDock = harness == task.harness && modelId == task.modelId
@@ -297,7 +326,7 @@ struct BotSheet: View {
             "harness": .string(harness),
             "model": .string(modelId),
             "effort": JSON(model.flatMap { Picks.usableEffort($0, asDock ? task.effort : nil) }),
-            "permissionMode": .string(Picks.stanceFor(harness, task.stance)),
+            "permissionMode": .string(Picks.stanceFor(harness, stance)),
             "fast": .bool(asDock && task.fast && Picks.offersFast(harness, model)),
         ]
     }

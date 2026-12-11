@@ -232,6 +232,10 @@ struct ReplyBubble: View {
     var reaction: String? = nil
     /// Takes the reader's pick. Nil where nothing reacts: a settled chat, a reply quoted in a sheet.
     var react: ((String) -> Void)? = nil
+    /// The message's event, which a quote jumps to.
+    var eventId: String? = nil
+    /// Puts it in the dock as a reply, on a swipe: the long press stays the reactions alone.
+    var reply: (() -> Void)? = nil
     @State private var viewing: Gallery?
 
     var body: some View {
@@ -249,6 +253,8 @@ struct ReplyBubble: View {
             // The press and the set are the bubble's own; the badge hangs outside both.
             .reactable(current: reaction, react)
             .reaction(reaction, mine: true)
+            .jumpTarget(eventId)
+            .swipeToReply(reply)
             .padding(.trailing, 32)
     }
 }
@@ -282,6 +288,7 @@ func chatTime(_ date: Date, now: Date = .now) -> String {
 
 private struct BotRowView: View {
     @Environment(Store.self) private var store
+    @Environment(\.reply) private var reply
     @Environment(\.openTask) private var openTask
     @Environment(\.openSession) private var openSession
     let key: SessionKey
@@ -295,14 +302,15 @@ private struct BotRowView: View {
             talk(targets)
         case .item(let item):
             switch item {
-            case .user(_, let text, let images, let reaction, _):
-                UserBubble(text: text, from: nil, images: images, reaction: reaction)
+            case .user(_, let text, let images, let reaction, _, let replyTo):
+                UserBubble(text: text, from: nil, images: images, reaction: reaction, replyTo: replyTo)
             case .assistant(let id, let text, let reaction, let sessionId, _):
                 // The session it was said in, which an earlier one of the chat's still holds.
                 let said = SessionKey(server: key.server, id: sessionId)
                 // A routine's run sits in its bot's folder and draws as its chat, but the server refuses a reaction there.
                 let closed = store.items[said].map { $0.archived == true || $0.routineRun != nil } ?? false
-                ReplyBubble(text: text, reaction: reaction, react: closed ? nil : { emoji in Task { await store.react(said, id, emoji) } })
+                ReplyBubble(text: text, reaction: reaction, react: closed ? nil : { emoji in Task { await store.react(said, id, emoji) } },
+                            eventId: id, reply: reply.map { r in { r(ReplyRef(eventId: id, text: text)) } })
             case .notice(_, let text, _):
                 FailureRow(text: text)
             case .card(_, let card, _):
@@ -927,7 +935,7 @@ extension Store {
     // when it turned ready as the desktop tracks; a PR that goes green late shows sooner.
     func stalls(_ tasks: [SessionKey], now: Date = .now) -> [Stall] {
         tasks.compactMap { key -> Stall? in
-            guard let item = items[key], !item.busy, !isAsking(key), !inBackground(key), item.aside != true,
+            guard let item = task(key), !item.busy, !isAsking(key), !inBackground(key), item.aside != true,
                   let touched = parseDate(item.modified), now.timeIntervalSince(touched) >= stallAfter else { return nil }
             let pr = prMark(key, item)
             // A draft's red check is stale by design, so it waits on the reader like any draft.
@@ -986,9 +994,13 @@ private let stallRowsShown = 2
 /// its chat (`bot_task_reply`). With none, the tap opens the task. The task's own
 /// message is never shown, being written for the bot. X puts the card away until
 /// one of them moves and stalls again.
+///
+/// The chat's open questions (#1937) come first, under the same cap, and a task's chat
+/// draws the card for them alone. A tap opens a question in place, with Reply and Dismiss.
 struct StalledCard: View {
     @Environment(Store.self) private var store
     @Environment(\.openTask) private var openTask
+    @Environment(\.reply) private var reply
     /// The bot's chat, whose server holds its replies.
     let chat: SessionKey
     /// The bot, whose server judges its card where it can.
@@ -1003,6 +1015,41 @@ struct StalledCard: View {
     @State private var read: Task<Void, Never>?
     /// Every row, in a sheet.
     @State private var all = false
+    /// Questions opened in place.
+    @State private var expanded: Set<String> = []
+
+    /// A row: an open question, or a waiting task.
+    private enum Entry: Identifiable {
+        case question(OpenQuestion)
+        case task(Stall)
+        var id: String {
+            switch self {
+            case .question(let q): "q:\(q.id)"
+            case .task(let s): s.id
+            }
+        }
+    }
+
+    /// The questions first, newest first; only this chat's, since only its own close on its reply.
+    private func entries(_ now: Date) -> [Entry] {
+        store.cardQuestions([chat]).map(Entry.question) + visible(now).map(Entry.task)
+    }
+
+    /// Puts `ref` in the dock, closing the sheet over it.
+    private func replying(_ ref: ReplyRef) -> (() -> Void)? {
+        reply.map { r in {
+            all = false
+            Haptic.tap()
+            r(ref)
+        } }
+    }
+
+    @ViewBuilder private func entry(_ e: Entry) -> some View {
+        switch e {
+        case .question(let q): questionRow(q)
+        case .task(let s): row(s)
+        }
+    }
 
     private struct Picked: Identifiable {
         let stall: Stall
@@ -1046,7 +1093,7 @@ struct StalledCard: View {
     var body: some View {
         // Stalls ripen with time alone, so the card looks again each minute.
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            let rows = visible(context.date)
+            let rows = entries(context.date)
             if !rows.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
@@ -1055,7 +1102,10 @@ struct StalledCard: View {
                         Button {
                             // Capped, so years of dismissals never grow the defaults without end.
                             let dismissed = dismissedRaw.split(separator: "\n").map(String.init)
-                            dismissedRaw = (dismissed + rows.map(\.id)).suffix(200).joined(separator: "\n")
+                            let tasks = rows.compactMap { if case .task(let s) = $0 { s.id } else { nil } }
+                            dismissedRaw = (dismissed + tasks).suffix(200).joined(separator: "\n")
+                            // A question goes for good, on every device.
+                            for case .question(let q) in rows { Task { await store.dismissQuestion(chat.server, q) } }
                         } label: {
                             Image(systemName: "xmark").font(Theme.Font.footnoteStrong.font).foregroundStyle(Theme.tertiary)
                                 .frame(width: 28, height: 28)
@@ -1063,7 +1113,7 @@ struct StalledCard: View {
                         .accessibilityLabel("Dismiss")
                     }
                     .padding(.leading, Theme.Space.s)
-                    ForEach(rows.prefix(stallRowsShown)) { row($0) }
+                    ForEach(rows.prefix(stallRowsShown)) { entry($0) }
                     if rows.count > stallRowsShown {
                         Button { all = true } label: {
                             Text("Show \(rows.count - stallRowsShown) more")
@@ -1098,13 +1148,13 @@ struct StalledCard: View {
             NavigationStack {
                 TimelineView(.periodic(from: .now, by: 60)) { context in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 2) { ForEach(visible(context.date)) { row($0) } }
+                        VStack(alignment: .leading, spacing: 2) { ForEach(entries(context.date)) { entry($0) } }
                             .padding(Theme.Space.s)
                     }
                 }
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .principal) { CountTitle(title: "Waiting on you", count: visible(.now).count) }
+                    ToolbarItem(placement: .principal) { CountTitle(title: "Waiting on you", count: entries(.now).count) }
                     ToolbarItem(placement: .primaryAction) { Button("Done") { all = false } }
                 }
                 .background(Theme.page.ignoresSafeArea())
@@ -1118,7 +1168,10 @@ struct StalledCard: View {
     private func row(_ s: Stall) -> some View {
         let need = s.judged.map(\.need) ?? s.item.need.flatMap { n in parseDate(n.at).flatMap { at in
             parseDate(s.item.modified).map { at >= $0 ? n.text : nil } } ?? nil }
-        return Button { if reading == nil { read = Task { await pick(s) } } } label: {
+        let go = replying(taskReply(s, need))
+        // Reply beside the row's button rather than in it, where the row would take its tap.
+        return HStack(alignment: .top, spacing: 0) {
+        Button { if reading == nil { read = Task { await pick(s) } } } label: {
             HStack(alignment: .top, spacing: 10) {
                 BotFace(seed: s.task.id, size: 32)
                 VStack(alignment: .leading, spacing: 3) {
@@ -1126,9 +1179,11 @@ struct StalledCard: View {
                         Text(s.item.title.isEmpty ? "Untitled" : s.item.title)
                             .font(Theme.Font.subhead).foregroundStyle(Theme.text).lineLimit(1)
                         if let pr = s.pr {
-                            PrGlyph(mark: pr, size: 13)
-                            Text("#\(String(pr.number))").font(Theme.Font.footnote.font.monospacedDigit())
-                                .foregroundStyle(s.ready ? Theme.add : Theme.secondary)
+                            HStack(spacing: 4) {
+                                PrGlyph(mark: pr, size: 13)
+                                Text("#\(String(pr.number))").font(Theme.Font.footnote.font.monospacedDigit())
+                                    .foregroundStyle(s.ready ? Theme.add : Theme.secondary)
+                            }
                         }
                         Spacer(minLength: 0)
                         if s.ready, let pr = s.pr {
@@ -1136,7 +1191,7 @@ struct StalledCard: View {
                                 Text("Checking…").font(Theme.Font.footnote).foregroundStyle(Theme.tertiary)
                             } else if s.offline, let repo = s.judged?.repo {
                                 // Its machine is down or out of the phone's reach: the bot's server merges by repo.
-                                MergeTaskButton(server: chat.server, taskId: s.task.id, cwd: "github:\(repo)",
+                                MergeTaskButton(server: chat.server, taskId: s.task.id, cwd: slugKey(repo),
                                                 number: pr.number, branch: pr.headRefName)
                             } else if !s.offline {
                                 MergeTaskButton(server: s.task.server, taskId: s.task.id, cwd: s.item.projectPath,
@@ -1161,11 +1216,93 @@ struct StalledCard: View {
                     }
                 }
             }
-            .padding(.horizontal, Theme.Space.s)
+            .padding(.leading, Theme.Space.s)
+            .padding(.trailing, go == nil ? Theme.Space.s : 2)
             .padding(.vertical, 6)
             .contentShape(.rect)
         }
         .buttonStyle(RowButtonStyle())
+        if let go {
+            Button(action: go) {
+                Image(systemName: "arrowshape.turn.up.left").font(Theme.Font.footnote.font).foregroundStyle(Theme.tertiary)
+                    .frame(width: 30, height: 30)
+            }
+            .padding(.top, 2)
+            .accessibilityLabel("Reply")
+            .accessibilityIdentifier("taskReply")
+        }
+        }
+        .swipeToReply(go)
+    }
+
+    /// A reply about a task: the bot is told which, and what its row said it needs.
+    private func taskReply(_ s: Stall, _ need: String?) -> ReplyRef {
+        ReplyRef(eventId: nil, text: s.item.title.isEmpty ? "Untitled" : s.item.title, taskId: s.task.id, need: need)
+    }
+
+    /// An open question: the triangle in a face's place and the question clamped to two lines.
+    /// A tap opens it in place with the message it was asked in, Reply and Dismiss.
+    private func questionRow(_ q: OpenQuestion) -> some View {
+        let open = expanded.contains(q.id)
+        let context = q.context?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let go = replying(ReplyRef(eventId: q.eventId, text: q.text, questionId: q.id))
+        return VStack(alignment: .leading, spacing: Theme.Space.s) {
+            Button {
+                withAnimation(Theme.motion) {
+                    if open { expanded.remove(q.id) } else { expanded.insert(q.id) }
+                }
+            } label: {
+                HStack(alignment: .top, spacing: 10) {
+                    QuestionGlyph(size: 32)
+                    Text(q.text)
+                        .font(Theme.Font.subhead).foregroundStyle(Theme.text)
+                        .lineLimit(open ? nil : 2)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let at = parseDate(q.askedAt) {
+                        Text(shortAge(at)).font(Theme.Font.footnote.font.monospacedDigit()).foregroundStyle(Theme.tertiary)
+                    }
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(RowButtonStyle())
+            if open {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
+                    if let context, !context.isEmpty, context != q.text.trimmingCharacters(in: .whitespacesAndNewlines) {
+                        Text(inlineMarkdown(context))
+                            .font(Theme.Font.subhead).foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: Theme.Space.s) {
+                        if let go { Button("Reply", action: go).buttonStyle(CardPillStyle()).accessibilityIdentifier("questionReply") }
+                        Button("Dismiss") {
+                            Haptic.tap()
+                            Task { await store.dismissQuestion(chat.server, q) }
+                        }
+                        .buttonStyle(CardPillStyle())
+                        .accessibilityIdentifier("questionDismiss")
+                    }
+                }
+                .padding(.leading, 42)
+                .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, Theme.Space.s)
+        .padding(.vertical, 6)
+        .swipeToReply(go)
+    }
+}
+
+/// A small action in a card's row: Reply and Dismiss under an opened question.
+private struct CardPillStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(Theme.Font.pill)
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 14)
+            .frame(height: 32)
+            .background(Theme.raised, in: Capsule())
+            .pressed(configuration.isPressed)
     }
 }
 
@@ -1240,8 +1377,44 @@ struct BotReplySheet: View {
 
 // MARK: Tasks
 
-/// A bot's tasks, which the list leaves out, grouped as the desktop Tasks tab
-/// does: pinned, then waiting on the reader, a PR ready to merge, one about to
+/// A group in a bot's Tasks sheet, in the order drawn: what the reader acts on first.
+private enum TaskState: Int, CaseIterable {
+    case pinned = -1, asking, ready, soon, idle, busy, aside
+
+    /// The desktop's `GROUP_LABEL`. Set aside takes none, its faded rows already say it.
+    var label: String? {
+        switch self {
+        case .pinned: "Pinned"
+        case .asking: "Needs you"
+        case .ready: "Ready to merge"
+        case .soon: "Almost ready"
+        case .idle: "Idle"
+        case .busy: "Working"
+        case .aside: nil
+        }
+    }
+}
+
+/// A group's heading, the desktop's `GroupLabel` in the Pinned heading's style: its count beside it only at two or more.
+private struct TaskGroupLabel: View {
+    let label: String
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label)
+            if count > 1 { Text("\(count)").monospacedDigit().foregroundStyle(Theme.tertiary) }
+        }
+        .font(Theme.Font.footnote).foregroundStyle(Theme.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.Space.m).padding(.bottom, Theme.Space.xs)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A bot's tasks, which the list leaves out, grouped and labelled as the desktop Tasks tab
+/// does (#1889): pinned, then waiting on the reader, a PR ready to merge, one about to
 /// be, idle, working, set-aside ones last and faded. A tap opens one over the bot's chat.
 struct BotTasksSheet: View {
     @Environment(Store.self) private var store
@@ -1265,17 +1438,11 @@ struct BotTasksSheet: View {
                             .multilineTextAlignment(.center).frame(maxWidth: 280)
                             .padding(.vertical, Theme.Space.xxl)
                     }
-                    let (pinned, groups) = taskRuns
-                    if !pinned.isEmpty {
-                        Text("Pinned").font(Theme.Font.footnote).foregroundStyle(Theme.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, Theme.Space.m).padding(.bottom, Theme.Space.xs)
-                        ForEach(pinned, id: \.self, content: draw)
-                    }
-                    // The desktop Tasks tab's break between runs.
-                    ForEach(Array(groups.enumerated()), id: \.offset) { i, run in
-                        if i > 0 || !pinned.isEmpty { Color.clear.frame(height: 16) }
-                        ForEach(run, id: \.self, content: draw)
+                    // The desktop Tasks tab's break between groups, each under its label.
+                    ForEach(Array(taskGroups.enumerated()), id: \.offset) { i, group in
+                        if i > 0 { Color.clear.frame(height: 16) }
+                        if let label = group.state.label { TaskGroupLabel(label: label, count: group.rows.count) }
+                        ForEach(group.rows, id: \.self, content: draw)
                     }
                     // The desktop More tab's order: runs, Library, attachments, routines.
                     if !runs.isEmpty { RunsSections(keys: runs) }
@@ -1291,7 +1458,7 @@ struct BotTasksSheet: View {
             .toolbar {
                 // Set-aside tasks are listed but not counted, as the desktop's Tasks tab counts.
                 ToolbarItem(placement: .principal) {
-                    CountTitle(title: "Tasks", count: tasks.filter { store.items[$0]?.aside != true }.count)
+                    CountTitle(title: "Tasks", count: tasks.filter { store.task($0)?.aside != true }.count)
                 }
                 ToolbarItem(placement: .primaryAction) { Button("Done") { dismiss() } }
             }
@@ -1309,46 +1476,35 @@ struct BotTasksSheet: View {
     }
 
     @ViewBuilder private func draw(_ key: SessionKey) -> some View {
-        if let item = store.items[key] { row(key, item) }
+        if let item = store.task(key) { row(key, item) }
     }
 
     /// The state a task files under, the desktop's `rowState`: asking, ready to merge,
     /// about to be, idle, working. The PR wins over working, since merging is what the reader came for.
-    private func rank(_ key: SessionKey, _ item: SessionItem) -> Int {
-        if store.isAsking(key) { return 0 }
+    private func state(_ key: SessionKey, _ item: SessionItem) -> TaskState {
+        if store.isAsking(key) { return .asking }
         if let pr = store.prMark(key, item), pr.state == "OPEN", !pr.isDraft {
-            if verdictOf(pr) == .ready { return 1 }
-            if ["checksRunning", "needsReview", "unknown"].contains(prStatus(pr)) { return 2 }
+            if verdictOf(pr) == .ready { return .ready }
+            if ["checksRunning", "needsReview", "unknown"].contains(prStatus(pr)) { return .soon }
         }
-        if item.busy || store.inBackground(key) { return 4 }
-        return 3
+        if item.busy || store.inBackground(key) { return .busy }
+        return .idle
     }
 
-    /// The desktop's `taskRuns`: pinned under their own heading, then a run per state with
-    /// neighbouring single rows sharing one, then set aside. Fewer than three draw as one run.
-    private var taskRuns: (pinned: [SessionKey], runs: [[SessionKey]]) {
-        let ranked = tasks.enumerated().compactMap { i, key in store.items[key].map { (key, $0, rank(key, $0), i) } }
-            .sorted { ($0.2, $0.3) < ($1.2, $1.3) }
+    /// The desktop's `taskRuns`: pinned under their own heading, then one group per state
+    /// that has rows, set aside last. A short list and lone rows still split, as the
+    /// desktop's tab does since #1889: the label is the heading a lone row used to read as.
+    private var taskGroups: [(state: TaskState, rows: [SessionKey])] {
+        let ranked = tasks.enumerated().compactMap { i, key in store.task(key).map { (key: key, item: $0, state: state(key, $0), at: i) } }
+            .sorted { ($0.state.rawValue, $0.at) < ($1.state.rawValue, $1.at) }
         // Setting aside unpins, so the two never meet.
-        let pinned = ranked.filter { $0.1.pinned == true && $0.1.aside != true }.map(\.0)
-        let aside = ranked.filter { $0.1.aside == true }.map(\.0)
-        let rest = ranked.filter { $0.1.aside != true && $0.1.pinned != true }
-        var runs: [[SessionKey]] = []
-        if rest.count < 3 {
-            if !rest.isEmpty { runs.append(rest.map(\.0)) }
-        } else {
-            // A run of one between two breaks reads as a heading, so single neighbours share one.
-            var into: Int?
-            for state in 0...4 {
-                let rows = rest.filter { $0.2 == state }.map(\.0)
-                if rows.isEmpty { continue }
-                if rows.count > 1 { runs.append(rows); into = nil }
-                else if let i = into { runs[i] += rows }
-                else { runs.append(rows); into = runs.count - 1 }
-            }
-        }
-        if !aside.isEmpty { runs.append(aside) }
-        return (pinned, runs)
+        let pinned = ranked.filter { $0.item.pinned == true && $0.item.aside != true }.map(\.key)
+        let aside = ranked.filter { $0.item.aside == true }.map(\.key)
+        let rest = ranked.filter { $0.item.aside != true && $0.item.pinned != true }
+        let groups: [(state: TaskState, rows: [SessionKey])] = [(.pinned, pinned)]
+            + TaskState.allCases.filter { $0.rawValue >= 0 && $0 != .aside }.map { s in (s, rest.filter { $0.state == s }.map(\.key)) }
+            + [(.aside, aside)]
+        return groups.filter { !$0.rows.isEmpty }
     }
 
     private func row(_ key: SessionKey, _ item: SessionItem) -> some View {
@@ -1377,9 +1533,11 @@ struct BotTasksSheet: View {
                         .accessibilityLabel("Runs on \(store.name(of: key.server))")
                 }
                 if let pr {
-                    if pr.state == "OPEN" && pr.checksState == "RUNNING" { ChecksSpinner().frame(width: 14, height: 14) }
-                    else { PrGlyph(mark: pr, size: 14) }
-                    Text("#\(String(pr.number))").font(Theme.Font.footnote.font.monospacedDigit()).foregroundStyle(Theme.secondary)
+                    HStack(spacing: 4) {
+                        if pr.state == "OPEN" && pr.checksState == "RUNNING" { ChecksSpinner().frame(width: 14, height: 14) }
+                        else { PrGlyph(mark: pr, size: 14) }
+                        Text("#\(String(pr.number))").font(Theme.Font.footnote.font.monospacedDigit()).foregroundStyle(Theme.secondary)
+                    }
                 }
             }
             .padding(.horizontal, Theme.Space.m)

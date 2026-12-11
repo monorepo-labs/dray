@@ -3,7 +3,6 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 
 import { openUrl } from "@tauri-apps/plugin-opener";
 
-import AgentIcon from "@/components/AgentIcon";
 import { CheckIcon, CloudIcon, FolderIcon, IntegrationsIcon, ServersIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import SettingsHeaderAction, { useOwnSettingsTitle } from "@/components/settings/headerAction";
@@ -21,7 +20,6 @@ import {
   ago,
   type BaseStatus,
   type BuildStep,
-  claudeLogin,
   clock,
   cloudApi,
   type CloudApp,
@@ -29,6 +27,7 @@ import {
   type CloudOrg,
   type CloudProjectConfig,
   type CloudProjectSummary,
+  detectSetup,
   dollars,
   namesOnly,
   type EnvEdit,
@@ -402,58 +401,50 @@ function BotsSection({ org }: { org: CloudOrg }) {
   return (
     <SettingsSection title="Bots">
       <SettingsCard>
-        <CardRow icon={<IconTile><ServersIcon /></IconTile>} title="Machine size">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="gap-1">
-                {current?.name}
-                <ChevronDown className="size-3.5" strokeWidth={2.4} />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-52">
-              {sizes.map((z) => (
-                <DropdownMenuItem key={z.id} disabled={!z.allowed} className="gap-3 text-ui" onSelect={() => pick(z.id)}>
-                  <span className="flex-1">{z.name}</span>
-                  <CheckIcon className={cn("size-3.5", z.id !== current?.id && "invisible")} />
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </CardRow>
+        <MachineSizeRow sizes={sizes} current={current?.id} onPick={pick} />
       </SettingsCard>
     </SettingsSection>
   );
 }
 
+/// The Machine size row: Cloud's for its bots, Sandboxes' for Boat tasks.
+export function MachineSizeRow({
+  sizes,
+  current,
+  onPick,
+  title = "Machine size",
+}: {
+  sizes: { id: string; name: string; allowed?: boolean }[];
+  current: string | undefined;
+  onPick: (id: string) => void;
+  title?: string;
+}) {
+  return (
+    <CardRow icon={<IconTile><ServersIcon /></IconTile>} title={title}>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" size="sm" className="gap-1">
+            {sizes.find((z) => z.id === current)?.name}
+            <ChevronDown className="size-3.5" strokeWidth={2.4} />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-52">
+          {sizes.map((z) => (
+            <DropdownMenuItem key={z.id} disabled={z.allowed === false} className="gap-3 text-ui" onSelect={() => onPick(z.id)}>
+              <span className="flex-1">{z.name}</span>
+              <CheckIcon className={cn("size-3.5", z.id !== current && "invisible")} />
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </CardRow>
+  );
+}
+
 function AccountsSection({ org, accounts }: { org: CloudOrg; accounts: CloudAccounts }) {
-  const [signingIn, setSigningIn] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
-  const signOut = () => {
-    setSigningOut(true);
-    void claudeLogin
-      .signOut()
-      .then(() => refreshCloudAccount())
-      .finally(() => setSigningOut(false));
-  };
   return (
     <SettingsSection title="Accounts">
       <SettingsCard>
-        <CardRow
-          icon={<IconTile><AgentIcon harness="claude_code" brand className="size-4" /></IconTile>}
-          title="Claude"
-          detail={accounts.claude ? "Signed in" : "Not signed in"}
-        >
-          {accounts.claude ? (
-            <Button variant="outline" size="sm" disabled={signingOut} onClick={signOut}>
-              Sign out
-            </Button>
-          ) : (
-            <Button variant="outline" size="sm" onClick={() => setSigningIn(true)}>
-              Sign in
-            </Button>
-          )}
-        </CardRow>
-        <ClaudeSignIn open={signingIn} onClose={() => setSigningIn(false)} />
         <CardRow
           icon={<IconTile><GitHubIcon className="size-4" /></IconTile>}
           title="GitHub"
@@ -622,7 +613,7 @@ function ProjectPage({
 
 /// A section heading with a count and actions at its end, as Paper draws the
 /// setup page's: tighter to its card than `SettingsSection`'s.
-function Heading({ title, count, children }: { title: string; count?: ReactNode; children?: ReactNode }) {
+export function Heading({ title, count, children }: { title: string; count?: ReactNode; children?: ReactNode }) {
   return (
     <div className="flex h-8 shrink-0 items-center gap-1.5 pl-1 text-ui">
       <span className="font-medium text-muted-foreground">{title}</span>
@@ -646,7 +637,7 @@ function Detected() {
 
 /// A command field: the input with Detected at its end while the value is
 /// still the one read off the checkout.
-function Field({
+export function Field({
   label,
   value,
   detected,
@@ -678,7 +669,7 @@ function Field({
   );
 }
 
-const MASK = "••••••••••••••••";
+export const MASK = "••••••••••••••••";
 
 function SetupView({
   org,
@@ -710,11 +701,11 @@ function SetupView({
   const [busy, setBusy] = useState(false);
   const touched = useRef(false);
 
-  // Read the checkout once; the saved setup wins wherever it says anything.
+  // Read the checkout, or GitHub without one, once; the saved setup wins
+  // wherever it says anything.
   useEffect(() => {
-    if (!checkout) return;
     let live = true;
-    cloudApi.detect(checkout.path, serverOfPath(checkout.path)).then(
+    detectSetup(slug, checkout).then(
       (found) => {
         if (!live || touched.current) return;
         const next = withDetected(config, found);
@@ -727,7 +718,7 @@ function SetupView({
     return () => {
       live = false;
     };
-  }, [checkout, config]);
+  }, [slug, checkout, config]);
 
   const edit = (change: (s: ProjectSave) => ProjectSave, undetect?: string) => {
     touched.current = true;
@@ -1038,16 +1029,25 @@ function NamesView({ slug, config, heading }: { slug: string; config: CloudProje
   );
 }
 
-function AppRow({
+export function AppRow({
   app,
   open,
   detected,
+  failed = null,
+  fixing = false,
+  onFix,
   onToggleOpen,
   onChange,
 }: {
   app: CloudApp;
   open: boolean;
   detected: Set<string>;
+  /// Its build's error from the last base build, where it failed.
+  failed?: string | null;
+  /// A Fix task for it is starting.
+  fixing?: boolean;
+  /// Starts a task that mends the base for this app, where one can.
+  onFix?: () => void;
   onToggleOpen: () => void;
   onChange: (change: Partial<CloudApp>, undetect?: string) => void;
 }) {
@@ -1072,7 +1072,19 @@ function AppRow({
           </>
         )}
         <span className="flex-1" />
-        {!open && app.enabled && summary && <span className="text-ui text-muted-foreground">{summary}</span>}
+        {failed ? (
+          <>
+            <span className="text-ui text-destructive">Failed</span>
+            {onFix && (
+              <Button variant="outline" size="sm" disabled={fixing} onClick={onFix}>
+                {fixing && <Spinner />}
+                Fix
+              </Button>
+            )}
+          </>
+        ) : (
+          !open && app.enabled && summary && <span className="text-ui text-muted-foreground">{summary}</span>
+        )}
         <button
           type="button"
           aria-label={open ? "Collapse" : "Expand"}
@@ -1097,102 +1109,14 @@ function AppRow({
             detected={detected.has(`${app.path}:test`)}
             onChange={(test) => onChange({ test }, `${app.path}:test`)}
           />
+          {failed && <p className="px-3 pt-1 pb-2 font-mono text-xs break-words whitespace-pre-wrap text-destructive">{failed}</p>}
         </>
       )}
     </div>
   );
 }
 
-/// Signs Cloud in to Claude: the local server starts `claude setup-token`,
-/// the reader opens its link, signs in, and pastes the code it shows here.
-function ClaudeSignIn({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const finished = useRef(false);
-
-  useEffect(() => {
-    if (!open) return;
-    finished.current = false;
-    setUrl(null);
-    setCode("");
-    setError(null);
-    let live = true;
-    claudeLogin.start().then(
-      (r) => live && setUrl(r.url),
-      (e) => live && setError(String(e)),
-    );
-    return () => {
-      live = false;
-      // A sign-in left open would keep claude waiting on this server.
-      if (!finished.current) void claudeLogin.cancel();
-    };
-  }, [open]);
-
-  const submit = () => {
-    if (!code.trim() || busy) return;
-    setBusy(true);
-    setError(null);
-    claudeLogin.finish(code.trim()).then(
-      () => {
-        finished.current = true;
-        void refreshCloudAccount();
-        onClose();
-      },
-      (e) => {
-        setError(String(e));
-        // setup-token takes one code; a fresh link for the next try.
-        setUrl(null);
-        setCode("");
-        void claudeLogin.start().then((r) => setUrl(r.url), (e2) => setError(`${e} · ${e2}`));
-      },
-    ).finally(() => setBusy(false));
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent showClose className="sm:max-w-100">
-        <DialogHeader>
-          <DialogTitle>Sign in to Claude</DialogTitle>
-        </DialogHeader>
-        <form
-          className="flex flex-col gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit();
-          }}
-        >
-          <Button type="button" variant="outline" disabled={!url} onClick={() => url && void openUrl(url)}>
-            {url ? <ArrowUpRight /> : <Spinner className="size-3.5" />}
-            Open Claude
-          </Button>
-          <Input
-            aria-label="Code"
-            placeholder="Code"
-            autoComplete="off"
-            spellCheck={false}
-            value={code}
-            disabled={!url || busy}
-            onChange={(e) => setCode(e.target.value)}
-          />
-          {error && <p className="text-ui break-words text-destructive">{error}</p>}
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={!url || !code.trim() || busy}>
-              {busy && <Spinner className="size-3.5" />}
-              Sign in
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function PasteEnv({ open, onClose, onAdd }: { open: boolean; onClose: () => void; onAdd: (vars: EnvEdit[]) => void }) {
+export function PasteEnv({ open, onClose, onAdd }: { open: boolean; onClose: () => void; onAdd: (vars: EnvEdit[]) => void }) {
   const [text, setText] = useState("");
   const vars = useMemo(() => parseDotenv(text), [text]);
   useEffect(() => {
@@ -1294,7 +1218,7 @@ function BaseView({
 
       <section className="flex flex-col">
         <Heading title="Base">{!failed && <span className="pr-2 text-ui text-muted-foreground">{clock(total)}</span>}</Heading>
-        <div className="flex flex-col rounded-xl bg-card pt-1">
+        <div className="flex flex-col rounded-xl bg-[var(--settings-card,var(--card))] pt-1">
           {build.steps.map((step) => (
             <div key={step.name} className="flex h-10 shrink-0 items-center gap-2.5 px-3 text-ui">
               <StepMark state={step.state} />

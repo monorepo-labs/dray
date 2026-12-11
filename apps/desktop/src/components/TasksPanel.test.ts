@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { taskCounts, taskRuns } from "@/components/TasksPanel";
+import { taskCounts, taskRuns, type TaskGroup } from "@/components/TasksPanel";
 import type { CrewRow } from "@/lib/crew";
 import type { PrMark, SessionIndexItem } from "@/types/events";
 
@@ -27,45 +27,45 @@ const mark = (over: Partial<PrMark> = {}): PrMark => ({
   ...over,
 });
 
-const ids = (runs: CrewRow[][]) => runs.map((run) => run.map((r) => r.item.sessionId));
+const ids = (groups: TaskGroup[]) => groups.map((g) => [g.state, ...g.rows.map((r) => r.item.sessionId)]);
 
 const none = () => undefined;
 
 describe("taskRuns", () => {
-  it("keeps a waiting task above a newer idle one in a list too short to split", () => {
-    const { runs } = taskRuns([row("idle"), row("ask", { asking: true })], none);
-    expect(ids(runs)).toEqual([["ask", "idle"]]);
+  it("splits even a two-row list, a waiting task above a newer idle one", () => {
+    const { groups } = taskRuns([row("idle"), row("ask", { asking: true })], none);
+    expect(ids(groups)).toEqual([["asking", "ask"], ["idle", "idle"]]);
   });
 
-  it("breaks between states, idle above working", () => {
-    const { runs } = taskRuns([
+  it("groups by state, idle above working, set aside last", () => {
+    const { groups } = taskRuns([
       row("idle1"),
       row("busy", { busy: true }),
       row("idle2"),
       row("ask", { asking: true }),
       row("old", {}, { aside: true }),
     ], none);
-    expect(ids(runs)).toEqual([["ask"], ["idle1", "idle2"], ["busy"], ["old"]]);
+    expect(ids(groups)).toEqual([["asking", "ask"], ["idle", "idle1", "idle2"], ["busy", "busy"], ["aside", "old"]]);
   });
 
   it("files a task with background work under working", () => {
-    const { runs } = taskRuns([row("idle1"), row("idle2"), row("bg", { background: true }), row("busy", { busy: true })], none);
-    expect(ids(runs)).toEqual([["idle1", "idle2"], ["bg", "busy"]]);
+    const { groups } = taskRuns([row("idle1"), row("idle2"), row("bg", { background: true }), row("busy", { busy: true })], none);
+    expect(ids(groups)).toEqual([["idle", "idle1", "idle2"], ["busy", "bg", "busy"]]);
   });
 
-  it("lets single rows in neighbouring states share a break", () => {
-    const { runs } = taskRuns([row("busy", { busy: true }), row("idle"), row("ask", { asking: true })], none);
-    expect(ids(runs)).toEqual([["ask", "idle", "busy"]]);
+  it("draws no group for a state with no rows", () => {
+    expect(taskRuns([], none).groups).toEqual([]);
+    expect(ids(taskRuns([row("busy", { busy: true })], none).groups)).toEqual([["busy", "busy"]]);
   });
 
-  it("leads pinned rows out of the runs, not counting them toward a split", () => {
-    const { pinned, runs } = taskRuns([
+  it("leads pinned rows out of the groups", () => {
+    const { pinned, groups } = taskRuns([
       row("pin", {}, { pinned: true }),
       row("idle"),
       row("busy", { busy: true }),
     ], none);
     expect(pinned.map((r) => r.item.sessionId)).toEqual(["pin"]);
-    expect(ids(runs)).toEqual([["idle", "busy"]]);
+    expect(ids(groups)).toEqual([["idle", "idle"], ["busy", "busy"]]);
   });
 
   it("leads with needs you, then ready to merge, then about to be ready, then idle, then working", () => {
@@ -78,7 +78,7 @@ describe("taskRuns", () => {
       draft: mark({ isDraft: true, checksState: "RUNNING" }),
       merged: mark({ state: "MERGED", mergeable: null, mergeStateStatus: null }),
     };
-    const { runs } = taskRuns(
+    const { groups } = taskRuns(
       [
         row("busy", { busy: true }),
         row("failing"),
@@ -92,12 +92,12 @@ describe("taskRuns", () => {
       ],
       (r) => prs[r.item.sessionId],
     );
-    expect(ids(runs)).toEqual([
-      ["ask"],
-      ["readyBusy", "ready"],
-      ["running", "review"],
-      ["failing", "merged", "draft"],
-      ["busy"],
+    expect(ids(groups)).toEqual([
+      ["asking", "ask"],
+      ["ready", "readyBusy", "ready"],
+      ["soon", "running", "review"],
+      ["idle", "failing", "merged", "draft"],
+      ["busy", "busy"],
     ]);
   });
 });

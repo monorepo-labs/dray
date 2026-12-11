@@ -206,6 +206,7 @@ fn update_args(harness: Harness) -> &'static [&'static str] {
         Harness::Fx => &["upgrade"],
         Harness::Grok => &["update"],
         Harness::OpenCode => &["upgrade"],
+        Harness::Antigravity => &["update"],
         Harness::Other(_) => &[],
     }
 }
@@ -286,6 +287,12 @@ async fn versions(harness: Harness, bin: &std::path::Path) -> Option<(String, St
             json_version("https://registry.npmjs.org/opencode-ai/latest").await?
         }
         Harness::OpenCode => json_version("https://registry.npmjs.org/@opencode/cli/latest").await?,
+        // The manifest Google's own installer reads; every platform's names
+        // the same version.
+        Harness::Antigravity => {
+            json_version("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json")
+                .await?
+        }
         _ => return None,
     };
     Some((current, version_in(&latest)?))

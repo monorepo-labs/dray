@@ -75,6 +75,26 @@ private val verbs: Map<String, Verb> = buildMap {
     set(listOf("scheduler_delete"), "Unscheduling", "Unscheduled", "task")
     set(listOf("enter_plan_mode"), "Entering plan mode", "Entered plan mode", "plan")
     set(listOf("exit_plan_mode"), "Presenting plan", "Presented plan", "plan")
+    // OpenCode's own; `bash`, `read`, `write`, `edit`, `grep` and `skill` are shared above.
+    set(listOf("glob"), "Searching", "Searched", "pattern")
+    set(listOf("list"), "Listing", "Listed", "directory")
+    set(listOf("patch"), "Editing", "Edited", "file")
+    set(listOf("webfetch"), "Fetching", "Fetched", "page")
+    set(listOf("websearch"), "Searching web", "Searched web", "query")
+    set(listOf("todowrite"), "Todo", "Todo", "todo list")
+    set(listOf("task"), "Delegating", "Delegated", "task")
+    // Antigravity's own, off agy 1.5.26's ACP `name`; `read_file`, `write_file`, `edit_file` and `list_dir` are shared above.
+    set(listOf("run_command"), "Bash", "Bash", "command")
+    set(listOf("view_file"), "Reading", "Read", "file")
+    set(listOf("write_to_file"), "Writing", "Wrote", "file")
+    set(listOf("replace_file_content", "multi_replace_file_content", "sed_file"), "Editing", "Edited", "file")
+    set(listOf("grep_search", "find_by_name"), "Searching", "Searched", "pattern")
+    set(listOf("search_web"), "Searching web", "Searched web", "query")
+    set(listOf("read_url_content"), "Fetching", "Fetched", "page")
+    set(listOf("ask_question"), "Asking", "Asked", "question")
+    set(listOf("invoke_subagent"), "Delegating", "Delegated", "task")
+    set(listOf("browser_subagent"), "Browsing", "Browsed", "task")
+    set(listOf("command_status"), "Reading output", "Read output", "output")
 }
 
 /** A group's verb where the row's would read wrong with a count after it. */
@@ -85,6 +105,7 @@ private val groupVerbs: Map<String, Pair<String, String>> = mapOf(
     "WebSearch" to ("Searching" to "Searched"), "web_search" to ("Searching" to "Searched"),
     "Skill" to ("Reading" to "Read"), "skill" to ("Reading" to "Read"), "read_tool_result" to ("Reading" to "Read"),
     "TodoWrite" to ("Updating" to "Updated"), "todo_write" to ("Updating" to "Updated"),
+    "run_command" to ("Running" to "Ran"), "search_web" to ("Searching" to "Searched"),
 )
 
 /** "Reading" live, "Read" once settled. An MCP tool reads "MCP", as a shell reads "Bash". */

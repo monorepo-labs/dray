@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use tokio::sync::{Mutex, Notify};
-use transcribe_cpp::{Model, ModelOptions, RunOptions, Session};
+use transcribe_cpp::{Feature, Model, ModelOptions, RunOptions, Session};
 
 /// How long a loaded model outlives its last use.
 ///
@@ -344,16 +344,32 @@ impl Engine {
 /// stream that could not answer reads the audio exactly as the batch run does.
 /// The trim happens here rather than at the stop, so the parked WAV stays the
 /// whole recording and a retry trims it afresh.
+///
+/// A model that does not split long audio itself (Canary) is handed it in
+/// [`super::vad::windows`]: given minutes at once it answers with a few
+/// sentences and nothing to say the rest went.
 pub(super) fn run_whole(session: &mut Session, audio: Vec<f32>) -> Result<String> {
     if audio.len() < super::vad::TARGET_RATE as usize / 4 {
         return Ok(String::new());
     }
     let audio = super::vad::trim_silence(audio);
-    let text = session
-        .run(&audio, &RunOptions::default())
-        .context("transcription failed")?
-        .text;
-    Ok(text.trim().to_string())
+    let runs = if session.model().supports(Feature::LongForm) {
+        vec![0..audio.len()]
+    } else {
+        super::vad::windows(&audio)
+    };
+    let mut text = Vec::new();
+    for run in runs {
+        let words = session
+            .run(&audio[run], &RunOptions::default())
+            .context("transcription failed")?
+            .text;
+        let words = words.trim();
+        if !words.is_empty() {
+            text.push(words.to_string());
+        }
+    }
+    Ok(text.join(" "))
 }
 
 async fn load(path: &Path) -> Result<Session> {

@@ -169,6 +169,10 @@ struct VoiceDock: View {
                             .font(Theme.Font.subhead).foregroundStyle(Theme.destructive)
                     }
                 }
+            } else if phase == .ready, Dictations.shared.heard[draft] != nil {
+                // The last recording is kept until this task is started or discarded.
+                Button("Transcribe again") { Task { await Dictations.shared.again(store, draft: draft) } }
+                    .font(Theme.Font.subhead).foregroundStyle(Theme.secondary)
             }
             HStack(spacing: Theme.Space.m) {
                 if confirming { confirmButtons } else { mainButtons }
@@ -605,8 +609,9 @@ struct AgentMark: View {
 
     var body: some View {
         if UIImage(named: "agent-" + harness) != nil {
-            Image("agent-" + harness).resizable().scaledToFit()
-                .foregroundStyle(harness == "claude_code" ? AnyShapeStyle(Theme.claude) : AnyShapeStyle(.foreground))
+            let mark = Image("agent-" + harness).resizable().scaledToFit()
+            // The rest inherit the text's colour; `.foreground` here drew them white on a picked chip's white.
+            if harness == "claude_code" { mark.foregroundStyle(Theme.claude) } else { mark }
         } else {
             Image(systemName: "sparkle").resizable().scaledToFit()
         }

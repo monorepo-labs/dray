@@ -1,37 +1,57 @@
-import type { ChangelogItem, Highlight } from "@/lib/changelog";
+import type { ChangelogHighlight, Highlight } from "@/lib/changelog";
+
+const card = (title: string, body: string, art: string, alt: string, action: ChangelogHighlight["action"] = null): Highlight => ({
+  version: "next",
+  item: {
+    title,
+    body,
+    media: [{ kind: "image", url: `/demo/whats-new/${art}-white.png`, alt }],
+    highlight: { apps: ["desktop"], action },
+  },
+});
+
+const SANDBOXES = { label: "Open Sandboxes settings", target: "settings/sandboxes" };
 
 /// The next release's highlights, as CHANGELOG.md will carry them. Pictures
 /// are drawn in code ([whatsNewIllustrations.tsx](whatsNewIllustrations.tsx))
 /// and captured at 2560×1440, white for What's New's white cards; for the
 /// release itself they move to apps/web/public/changelog/.
 export const NEXT_RELEASE: Highlight[] = [
-  // The relay as every server's default (#1669): a reader with Remote access
-  // on has phones and Macs pointing at the old address and must pair again,
-  // so for them it is the required action card; for anyone else, a plain
-  // card under `otherwise`. See `settle` in lib/changelog.ts.
-  {
-    version: "next",
-    item: {
-      title: "Reconnect your phone and other Macs. Remote access is now more reliable and faster",
-      body: "Each server has a new address. Scan its pairing code again on your phone, and add it again on your other Macs.",
-      media: [
-        {
-          kind: "image",
-          url: "/demo/whats-new/relay-link-white.png",
-          alt: "A MacBook and an iPhone, the old link between them broken, the new one in blue",
-        },
-      ] satisfies ChangelogItem["media"],
-      highlight: {
-        apps: ["desktop"],
-        action: { label: "Open Servers settings", target: "settings/servers" },
-        required: "remote-access",
-        otherwise: "Remote access is now more reliable and faster",
-        otherwiseMedia: {
-          kind: "image",
-          url: "/demo/whats-new/relay-comeback-white.png",
-          alt: "Back online after a network drop: about 20 seconds before, about 2 now",
-        },
-      },
-    },
-  },
+  // Bot faces (#2035).
+  card(
+    "Your bots got plastic surgery",
+    "Pick from ten shapes and twelve colours, and see at a glance when a bot is working.",
+    "bot-faces",
+    "Three bots, Developer, Designer and CTO, each a different shape and colour, Developer working",
+  ),
+  // Terminal tabs (#1989).
+  card(
+    "A terminal in every task",
+    "Open one beside the chat, and your agent can use it too.",
+    "terminal-tab",
+    "A Terminal tab picked beside Chat, a dev server running in it",
+  ),
+  // Instabox, Agent37 and E2B beside Boat (#1994).
+  card(
+    "Use your own Instabox, Agent37 or E2B",
+    "Connect your account, and tasks run in its sandboxes, as they do on Boat.",
+    "sandbox-accounts",
+    "Boat, Instabox, Agent37 and E2B listed, Instabox picked",
+    SANDBOXES,
+  ),
+  // Bases that detect, build and fix themselves (#2018).
+  card(
+    "Sandbox bases set themselves up",
+    "Dray finds what your project needs, builds the base, and fixes what fails.",
+    "base-build",
+    "A project's base, its build steps done, Auto fix among them",
+    SANDBOXES,
+  ),
+  // GitLab through glab (#2025, #2031).
+  card(
+    "Dray works with GitLab",
+    "Your GitLab issues and merge requests, with merge requests on the Pull requests page.",
+    "gitlab-requests",
+    "GitLab, with its merge requests and issues side by side",
+  ),
 ];

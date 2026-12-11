@@ -1,0 +1,3056 @@
+//! Bring your own sandbox (#1861): every task gets a fresh sandbox on the
+//! reader's own provider account, on their bill — Boat, Instabox, Agent37 or
+//! E2B, each behind [`sandbox::Conn`]. This server makes, wakes, stops and
+//! deletes those sandboxes with the reader's API key, which lives here alone,
+//! in `credentials.json`: Dray's site never sees it or the machines.
+//!
+//! A project's base is a sandbox the reader signs in on once — Claude, Codex,
+//! GitHub — saved as a snapshot in their account. Each task machine starts as
+//! a copy of it, so their logins ride their own provider. The base is driven
+//! through the provider's command API, and Dray reads back only a login's
+//! link and code: [login.sh] keeps the login itself on the machine.
+//!
+//! A task machine is a [`machines::Saved`] marked `byo`, reached at its
+//! published serve port with a token minted here, so forwarding, the sidebar
+//! and `--machine` treat it as any server. [`watch`] keeps a busy one awake,
+//! stops one idle ten minutes, and deletes one whose every session is
+//! settled; a stopped one stays until then. The provider's own idle stop is
+//! the backstop while this server is down.
+
+#[path = "agent37.rs"]
+mod agent37;
+#[path = "boat_api.rs"]
+mod boat_api;
+#[path = "e2b.rs"]
+mod e2b;
+#[cfg(test)]
+#[path = "fakes.rs"]
+mod fakes;
+#[path = "instabox.rs"]
+mod instabox;
+#[path = "sandbox.rs"]
+pub mod sandbox;
+
+use crate::analytics::{ConnectFailure, SandboxStep};
+use crate::harness::Harness;
+use crate::machines::{self, Saved};
+use crate::store;
+use sandbox::{Conn, Provider, Ran, Refusal, Snap, Source};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::time::Duration;
+use ts_rs::TS;
+
+#[path = "assist.rs"]
+pub mod assist;
+#[path = "sandbox_cli.rs"]
+pub mod sandbox_cli;
+
+/// Idle this long, a task machine is stopped.
+const IDLE_STOP: u64 = 600;
+const WATCH_EVERY: Duration = Duration::from_secs(60);
+/// A create's wait for the machine and then for dray-serve on it.
+const START: Duration = Duration::from_secs(6 * 60);
+const LOGIN_SH: &str = include_str!("login.sh");
+const RUN_SH: &str = include_str!("run.sh");
+const SEAL_SH: &str = include_str!("seal.sh");
+const PREPARE_SH: &str = include_str!("prepare.sh");
+const RELAY_PY: &str = include_str!("relay.py");
+/// Dray's machine image, made on a provider that shares none of its own.
+const CLOUD_IMAGE_SH: &str = include_str!("../../../scripts/cloud-image.sh");
+/// Clones `DRAY_REPO` to `~/dray/<name>`, where `clone_github_repo` attaches it.
+const CLONE_SH: &str = r#"n=${DRAY_REPO#*/}; mkdir -p "$HOME/dray" && cd "$HOME/dray" || exit 1
+[ -d "$n/.git" ] || gh repo clone "$DRAY_REPO" "$n" 2>/dev/null || git clone -q "https://github.com/$DRAY_REPO.git" "$n""#;
+/// Starts the machine's server again onto files just written: systemd's unit
+/// where the image has systemd, else the image's own start-up helper. The
+/// old process is ended by name: with no serve-port `dray server stop`
+/// answers success and stops nothing, and a server left up kept the old
+/// token (E2B, measured 2026-12-11). Outside systemd nothing reads the
+/// unit's `claude.env`, so the server is handed Claude's login here or every
+/// turn answers "Not logged in" (Agent37).
+const RESTART_SH: &str = r#"if [ -d /run/systemd/system ] && systemctl --user show-environment >/dev/null 2>&1; then systemctl --user restart dray
+else
+  f="$HOME/.config/dray/claude.env"; [ -f "$f" ] && { set -a; . "$f"; set +a; }
+  pkill -x dray-serve
+  for _ in $(seq 20); do pgrep -x dray-serve >/dev/null || break; sleep 0.5; done
+  "$HOME/.local/bin/dray-cloud" boot 2>/dev/null || dray server start
+fi"#;
+
+/// Starts a woken machine's server where nothing else will: no systemd, and
+/// no server answering.
+/// Claude's login rides along, as in [`RESTART_SH`].
+const ENSURE_SH: &str = r#"f="$HOME/.config/dray/claude.env"; [ -f "$f" ] && { set -a; . "$f"; set +a; }
+dray server status >/dev/null 2>&1 || "$HOME/.local/bin/dray-cloud" boot >/dev/null 2>&1 </dev/null; true"#;
+
+/// The snapshot Dray's image is saved under in the reader's account, on a
+/// provider Dray shares no image on.
+const IMAGE_NAME: &str = "dray-image";
+
+/// The reader's key on `provider`, or the sentence asking for one.
+async fn conn(provider: Provider) -> Result<Conn, String> {
+    crate::issues::credential(&provider.key_name())
+        .await
+        .filter(|k| !k.is_empty())
+        .map(|key| Conn { provider, key })
+        .ok_or_else(|| format!("Connect {} in Settings › Sandboxes first.", provider.label()))
+}
+/// A size as the composer and Settings draw it, named by spec as Cloud's are.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BoatSize {
+    pub id: String,
+    pub name: String,
+    pub vcpu: u32,
+    pub memory_gb: u32,
+}
+
+/// The sizes the reader's plan starts, and the one new tasks get.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BoatSizes {
+    pub sizes: Vec<BoatSize>,
+    pub picked: String,
+}
+
+fn size_of(p: Provider, id: &str) -> Option<BoatSize> {
+    p.size_spec(id).map(|(id, vcpu, memory_gb)| BoatSize {
+        id: id.into(),
+        name: format!("{vcpu} vCPU · {memory_gb} GB"),
+        vcpu,
+        memory_gb,
+    })
+}
+
+/// The size new tasks get, as Settings or the composer last picked it.
+async fn saved_size(p: Provider) -> String {
+    let settings = crate::settings::read().await;
+    let saved = match p {
+        Provider::Boat => settings.boat_size,
+        _ => settings.sandbox_sizes.get(p.id()).cloned(),
+    };
+    saved.filter(|s| p.rank(s).is_some()).unwrap_or_else(|| p.default_size().into())
+}
+
+async fn set_saved_size(p: Provider, size: &str) -> Result<(), String> {
+    crate::settings::update(|s| match p {
+        Provider::Boat => s.boat_size = Some(size.into()),
+        _ => {
+            s.sandbox_sizes.insert(p.id().into(), size.into());
+        }
+    })
+    .await
+    .map(drop)
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// What a base is built at: the default, or the reader's size where that is
+/// larger, since its install runs the same build the tasks will.
+async fn base_size(p: Provider) -> String {
+    let picked = saved_size(p).await;
+    if p.rank(&picked) > p.rank(p.default_size()) { picked } else { p.default_size().into() }
+}
+
+/// A provider refusing a size the plan doesn't start.
+fn plan_refused(e: &Refusal) -> bool {
+    matches!(e.code.as_str(), "machine_class_plan_required" | "plan_required" | "spec_not_allowed" | "tier_limit")
+}
+
+/// Turns a refusal into the reader's sentence. A size the plan doesn't start
+/// moves the saved size to the largest one it does, so trying again works.
+async fn size_refusal(c: &Conn, size: &str, e: Refusal) -> String {
+    if !plan_refused(&e) {
+        return e.into();
+    }
+    let p = c.provider;
+    let allowed = c.allowed_sizes().await;
+    let largest = allowed.iter().rev().find(|s| **s != size).copied().unwrap_or(p.default_size());
+    let _ = set_saved_size(p, largest).await;
+    let name = |id: &str| size_of(p, id).map_or_else(|| id.to_string(), |z| z.name);
+    format!("Your {} plan doesn't start {}. Switched to {}; try again.", c.label(), name(size), name(largest))
+}
+
+/// The sizes the plan starts and the one new tasks get. A saved size the
+/// plan no longer starts reads as the largest it does.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sizes(provider: Option<String>) -> Result<BoatSizes, String> {
+    let c = conn(Provider::from_arg(provider)?).await?;
+    let p = c.provider;
+    let allowed = c.allowed_sizes().await;
+    let saved = saved_size(p).await;
+    let picked = if allowed.contains(&saved.as_str()) { saved } else { allowed.last().copied().unwrap_or(p.default_size()).into() };
+    Ok(BoatSizes { sizes: allowed.iter().filter_map(|id| size_of(p, id)).collect(), picked })
+}
+
+/// Saves the size new tasks get, from Settings or a pick in the composer.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_set_size(size: String, provider: Option<String>) -> Result<(), String> {
+    let p = Provider::from_arg(provider)?;
+    if p.rank(&size).is_none() {
+        return Err(format!("{size} isn't a {} size", p.label()));
+    }
+    set_saved_size(p, &size).await
+}
+
+/// A serve token as dray-serve keeps one: 64 hex characters, or it mints its
+/// own over the one written.
+fn mint_token() -> String {
+    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+/// [`crate::cloud_machine::TASK_MACHINE_FILE`] under the sandbox's home.
+const TASK_MARK: &str = ".dray/task-machine.json";
+
+fn task_mark_body(p: Provider) -> String {
+    format!(r#"{{"provider":"{}"}}"#, p.id())
+}
+
+/// The files a machine's server waits for: its token, and an empty
+/// `cloud.json`, which names no control plane, so it heartbeats nowhere. A
+/// `task` machine is marked one, so its tasks branch in its checkout.
+fn server_files(p: Provider, token: &str, task: bool) -> Vec<(&'static str, String)> {
+    let mut files = vec![(".dray/serve-token", token.to_string()), (".dray/cloud.json", "{}".to_string())];
+    if task {
+        files.push((TASK_MARK, task_mark_body(p)));
+    }
+    files
+}
+
+/// A new sandbox from `from`, with `token` as its server's where the create
+/// takes files; [`seed`] writes them where it doesn't.
+async fn create(c: &Conn, from: Source<'_>, name: &str, token: &str, size: &str, task: bool) -> Result<String, Refusal> {
+    let files = server_files(c.provider, token, task);
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    c.create(from, name, size, &files).await
+}
+
+/// Writes a running machine's server files and starts its server again onto
+/// them: a fork, which takes no files and carries its source's sealed disk,
+/// and a create on a provider that takes none. `.dray/cloud-machine` goes
+/// last and names the sandbox, which Dray's image reads against the
+/// provider's own word on which machine it is before it trusts the rest.
+async fn seed(c: &Conn, id: &str, token: &str, task: bool) -> Result<(), String> {
+    for (path, text) in server_files(c.provider, token, task) {
+        c.put_file(id, path, &text).await?;
+    }
+    c.put_file(id, ".dray/cloud-machine", id).await?;
+    exec(c, id, RESTART_SH, json!({}), 120).await?;
+    relay(c, id).await
+}
+
+/// Starts [relay.py] where the provider's proxy needs it and it isn't
+/// running: after a create, and after a stop that dropped memory.
+async fn relay(c: &Conn, id: &str) -> Result<(), String> {
+    if !c.provider.relays() {
+        return Ok(());
+    }
+    c.put_file(id, ".cache/dray-relay.py", RELAY_PY).await?;
+    // Anchored to python3: on Agent37 the shell running this carries the
+    // text, the relay's own path included, and a bare pattern found it.
+    exec_detached(c, id, "pgrep -f '^python3 .*/dray-relay[.]py' >/dev/null || exec python3 \"$HOME/.cache/dray-relay.py\"", json!({})).await
+}
+
+/// Waits for the sandbox to run, then publishes its serve port, and answers
+/// the URL its server is reached at.
+async fn up(c: &Conn, id: &str) -> Result<String, String> {
+    c.wait_running(id, START).await?;
+    Ok(c.host(id).await?)
+}
+
+/// Deletes a sandbox a build leaves behind, trying again a little later
+/// where the provider refuses: one left on the reader's bill is never seen again.
+async fn delete_soon(c: &Conn, id: &str) {
+    for attempt in 0..4 {
+        match c.delete(id).await {
+            Ok(()) => return,
+            Err(e) => {
+                eprintln!("[byo {}] could not delete {id} (try {}): {e}", c.provider.id(), attempt + 1);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+    }
+}
+
+async fn exec(c: &Conn, id: &str, script: &str, env: Value, wait: u64) -> Result<Ran, String> {
+    Ok(c.exec(id, script, &env, wait).await?)
+}
+
+async fn exec_detached(c: &Conn, id: &str, command: &str, env: Value) -> Result<(), String> {
+    Ok(c.exec_detached(id, command, &env).await?)
+}
+
+// The account.
+
+/// What Settings shows of this server's connection to a provider. Never the key.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BoatAccount {
+    pub connected: bool,
+    /// Who the provider says the key belongs to, where it says.
+    pub login: Option<String>,
+    /// Why the saved key no longer works, where it doesn't.
+    pub error: Option<String>,
+}
+
+const NOT_A_KEY: &str = "That isn't a Boat API key.";
+/// Boat's own; the others say theirs ("Instabox didn't accept that key.").
+pub const KEY_REFUSED: &str = "Boat didn't accept that key.";
+pub const CANT_LIST: &str = "That key can't list sandboxes.";
+
+fn not_a_key(p: Provider) -> String {
+    match p {
+        Provider::Boat => NOT_A_KEY.into(),
+        _ => format!("That isn't an {} API key.", p.label()),
+    }
+}
+
+/// Counts a connect or disconnect `cmd` the app asked another server for,
+/// whose refusal reaches it as text alone; that server leaves the count to
+/// the app. A failed disconnect is no event.
+pub fn count_connection(cmd: &str, provider: Provider, answer: Result<(), &str>) {
+    let step = match (cmd, answer) {
+        ("boat_disconnect", Ok(())) => SandboxStep::Disconnected,
+        ("boat_disconnect", Err(_)) => return,
+        (_, Ok(())) => SandboxStep::Connected,
+        (_, Err(e)) => SandboxStep::Failed(failure_of(e)),
+    };
+    crate::analytics::sandbox(step, provider.id());
+}
+
+/// A connect's refusal, read back off [`boat_connect`]'s own sentences.
+fn failure_of(message: &str) -> ConnectFailure {
+    if message.ends_with("couldn't be reached.") || message.ends_with("didn't answer in time.") {
+        ConnectFailure::Unreachable
+    } else if message.starts_with("That isn't a") && message.ends_with("API key.") {
+        ConnectFailure::Malformed
+    } else if message.ends_with("didn't accept that key.") {
+        ConnectFailure::Rejected
+    } else if message.starts_with(CANT_LIST) {
+        ConnectFailure::NoAccess
+    } else {
+        ConnectFailure::Other
+    }
+}
+
+/// This server's connection to `provider`, checked with it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_account(provider: Option<String>) -> BoatAccount {
+    let Ok(p) = Provider::from_arg(provider) else {
+        return BoatAccount { connected: false, login: None, error: None };
+    };
+    let Ok(c) = conn(p).await else {
+        return BoatAccount { connected: false, login: None, error: None };
+    };
+    match c.verify().await {
+        Ok(login) => BoatAccount { connected: true, login, error: None },
+        Err((_, e)) => BoatAccount { connected: true, login: None, error: Some(e) },
+    }
+}
+
+/// Keeps `key` here once the provider accepts it, replacing any before.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_connect(key: String, provider: Option<String>) -> Result<BoatAccount, String> {
+    let p = Provider::from_arg(provider)?;
+    let connected = connect(p, key).await;
+    // A remote reader's app counts it instead, as it does a session.
+    if !crate::analytics::client_counts() {
+        let step = match &connected {
+            Ok(_) => SandboxStep::Connected,
+            Err((why, _)) => SandboxStep::Failed(*why),
+        };
+        crate::analytics::sandbox(step, p.id());
+    }
+    connected.map_err(|(_, e)| e)
+}
+
+async fn connect(p: Provider, key: String) -> Result<BoatAccount, (ConnectFailure, String)> {
+    let key = key.trim().to_string();
+    if key.is_empty() || key.contains(char::is_whitespace) {
+        return Err((ConnectFailure::Malformed, not_a_key(p)));
+    }
+    let c = Conn { provider: p, key };
+    let login = c.verify().await?;
+    crate::issues::set_credential(&p.key_name(), Some(&c.key)).await.map_err(|e| (ConnectFailure::Save, e))?;
+    Ok(BoatAccount { connected: true, login, error: None })
+}
+
+/// Forgets the key. Machines and bases already made stay in the account.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_disconnect(provider: Option<String>) -> Result<(), String> {
+    let p = Provider::from_arg(provider)?;
+    crate::issues::set_credential(&p.key_name(), None).await?;
+    if !crate::analytics::client_counts() {
+        crate::analytics::sandbox(SandboxStep::Disconnected, p.id());
+    }
+    Ok(())
+}
+
+// Sign-ins.
+
+/// The reader's one sandbox for sign-ins: Claude, Codex and GitHub are signed
+/// in on it once and it is kept stopped. Every base starts as a fork of it,
+/// so the logins ride the reader's own provider, from one of their sandboxes
+/// to the next, and Dray never reads or copies one. One per provider.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Home {
+    #[serde(default)]
+    sandbox: Option<String>,
+    /// When it was last stopped, for [`watch`]'s wake inside Boat's 14 days.
+    #[serde(default)]
+    kept_at: Option<String>,
+    #[serde(default)]
+    signed_in: SignIns,
+    /// The Dray release on it, read when it was made or last updated.
+    #[serde(default)]
+    dray: Option<String>,
+    /// Dray's image, saved in the reader's account as [`IMAGE_NAME`] once
+    /// made, on a provider Dray shares none on. Boat's is Dray's own.
+    #[serde(default)]
+    image: Option<String>,
+}
+
+/// What the home sandbox is signed in to, as each sign-in last finished there.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SignIns {
+    #[serde(default)]
+    pub claude: Option<SignedIn>,
+    #[serde(default)]
+    pub codex: Option<SignedIn>,
+    #[serde(default)]
+    pub github: Option<SignedIn>,
+    #[serde(default)]
+    pub grok: Option<SignedIn>,
+    #[serde(default)]
+    pub fx: Option<SignedIn>,
+    #[serde(default)]
+    pub pi: Option<SignedIn>,
+    #[serde(default)]
+    pub opencode: Option<SignedIn>,
+    #[serde(default)]
+    pub antigravity: Option<SignedIn>,
+    /// The agents beyond Claude, Codex and GitHub the reader added, by
+    /// [`login.sh`]'s name for each, in the order added. Each is on the
+    /// sandbox, installed there where Dray's image lacked it.
+    #[serde(default)]
+    pub added: Vec<String>,
+}
+
+impl SignIns {
+    fn slot(&mut self, agent: &str) -> &mut Option<SignedIn> {
+        match agent {
+            "claude" => &mut self.claude,
+            "codex" => &mut self.codex,
+            "grok" => &mut self.grok,
+            "fx" => &mut self.fx,
+            "pi" => &mut self.pi,
+            "opencode" => &mut self.opencode,
+            "antigravity" => &mut self.antigravity,
+            _ => &mut self.github,
+        }
+    }
+
+    /// Whether a base can be set up: GitHub to clone with, and an agent to
+    /// run its tasks (Yogesh: "connect gh and at least one agent").
+    fn ready_for_bases(&self) -> bool {
+        let agent = [&self.claude, &self.codex, &self.grok, &self.fx, &self.pi, &self.opencode, &self.antigravity];
+        self.github.is_some() && agent.iter().any(|a| a.is_some())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SignedIn {
+    /// Who, as the agent's own CLI reports it: GitHub's user name, Codex's
+    /// email. Claude's setup token carries no profile scope, so its CLI
+    /// cannot say and this is none.
+    #[serde(default)]
+    pub who: Option<String>,
+    /// The plan, as the CLI names it (`plus`, `pro`…). Codex's alone.
+    #[serde(default)]
+    pub plan: Option<String>,
+    pub at: String,
+}
+
+/// Codex's account as its own app-server reports it, `account/read` without
+/// a refresh, so no token moves and none is read.
+/// The server is held open until it answers, then killed; nothing of it may
+/// keep Boat's output open, or the command waits out the `sleep`.
+const CODEX_ACCOUNT_SH: &str = r#"f=$(mktemp)
+{ printf '%s\n' '{"id":0,"method":"initialize","params":{"clientInfo":{"name":"dray","version":"0"}}}' '{"method":"initialized"}' '{"id":1,"method":"account/read","params":{"refreshToken":false}}'; sleep 30; } 2>/dev/null </dev/null | codex app-server >"$f" 2>/dev/null &
+p=$!
+for _ in $(seq 60); do grep -m1 '"id":1' "$f" && break; sleep 0.5; done
+kill $p 2>/dev/null; rm -f "$f"; true"#;
+
+/// Email and plan out of Codex's `account/read` answer, where it has them.
+fn codex_account(line: &str) -> (Option<String>, Option<String>) {
+    let account = serde_json::from_str::<Value>(line.trim()).ok().and_then(|v| v.pointer("/result/account").cloned());
+    let field = |name: &str| {
+        account.as_ref().and_then(|a| a.get(name)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+    };
+    (field("email"), field("planType").filter(|p| p != "unknown"))
+}
+
+/// Who `agent` is signed in as on sandbox `id`, asked of its own CLI.
+async fn signed_in_as(c: &Conn, id: &str, agent: &str) -> (Option<String>, Option<String>) {
+    let ask = |script: &'static str| async move { exec(c, id, script, json!({}), 40).await.ok().map(|r| r.stdout) };
+    match agent {
+        "gh" => {
+            let who = ask("gh api user --jq .login 2>/dev/null").await.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            (who, None)
+        }
+        "codex" => ask(CODEX_ACCOUNT_SH).await.map(|s| codex_account(&s)).unwrap_or_default(),
+        // The Google account agy's own sign-in file names, and nothing else
+        // of the file.
+        "antigravity" => {
+            let script = "python3 -c 'import json,os; print(json.load(open(os.path.expanduser(\"~/.gemini/antigravity-cli/antigravity-oauth-token\"))).get(\"id_token_email\") or \"\")' 2>/dev/null";
+            let who = ask(script).await.map(|s| s.trim().to_string()).filter(|s| s.contains('@'));
+            (who, None)
+        }
+        _ => (None, None),
+    }
+}
+
+static HOME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn home_path(p: Provider) -> Result<std::path::PathBuf, String> {
+    Ok(store::config_dir().await.map_err(|e| format!("{e:#}"))?.join(p.file("home")))
+}
+
+async fn read_home(p: Provider) -> Home {
+    let Ok(path) = home_path(p).await else { return Home::default() };
+    store::read_json(&path).await.unwrap_or_default()
+}
+
+async fn edit_home<T>(p: Provider, change: impl FnOnce(&mut Home) -> T) -> Result<T, String> {
+    let _one = HOME.lock().await;
+    let _across = store::lock_across_processes(&p.file("home")).await;
+    let mut home = read_home(p).await;
+    let out = change(&mut home);
+    let body = serde_json::to_string_pretty(&home).map_err(|e| e.to_string())?;
+    store::write_atomic(&home_path(p).await?, body).await.map_err(|e| format!("{e:#}"))?;
+    Ok(out)
+}
+
+/// What the home sandbox is signed in to. Read off what Dray kept, so the
+/// page never wakes a sandbox to draw itself.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_ins(provider: Option<String>) -> Result<SignIns, String> {
+    Ok(read_home(Provider::from_arg(provider)?).await.signed_in)
+}
+
+/// One per provider, held while Dray's image is made there, so two sign-ins
+/// or builds never make it twice.
+static PREPARING: [tokio::sync::Mutex<()>; 4] = [const { tokio::sync::Mutex::const_new(()) }; 4];
+
+/// What a sandbox with no base starts from: Boat's shared image, else Dray's
+/// image in the reader's own account, made the first time it is wanted.
+async fn image(c: &Conn, step: &(impl Fn(&str) + Sync)) -> Result<String, String> {
+    if c.provider == Provider::Boat {
+        return Ok(boat_api::image());
+    }
+    let _one = PREPARING[c.provider as usize].lock().await;
+    if let Some(name) = read_home(c.provider).await.image {
+        if c.snapshot_state(&name).await? == Snap::Ready {
+            return Ok(name);
+        }
+    }
+    step("Preparing sandbox");
+    prepare_image(c).await?;
+    edit_home(c.provider, |h| h.image = Some(IMAGE_NAME.into())).await?;
+    Ok(IMAGE_NAME.into())
+}
+
+/// Where a sandbox with no base starts: `image`, as the provider names it.
+fn from_image(p: Provider, image: &str) -> Source<'_> {
+    match p {
+        Provider::Boat => Source::Image(image),
+        _ => Source::Snapshot(image),
+    }
+}
+
+/// The template a provider's stock sandbox starts from, where Dray's image
+/// is made.
+fn stock(p: Provider) -> &'static str {
+    match p {
+        Provider::Boat => "",
+        Provider::Instabox => instabox::STOCK,
+        Provider::Agent37 => agent37::STOCK,
+        Provider::E2b => e2b::STOCK,
+    }
+}
+
+/// Makes Dray's image in the reader's account: a stock sandbox runs Dray's
+/// own cloud-image.sh detached, ten minutes or more, then is sealed with no
+/// login on it, saved as [`IMAGE_NAME`] and deleted.
+async fn prepare_image(c: &Conn) -> Result<(), String> {
+    let size = c.provider.default_size();
+    let id = match c.create(Source::Image(stock(c.provider)), "dray-image", size, &[]).await {
+        Ok(id) => id,
+        Err(e) => return Err(Box::pin(size_refusal(c, size, e)).await),
+    };
+    let made = async {
+        c.wait_running(&id, START).await?;
+        c.put_file(&id, ".cache/dray-prepare/cloud-image.sh", CLOUD_IMAGE_SH).await?;
+        c.put_file(&id, ".cache/dray-prepare/prepare.sh", PREPARE_SH).await?;
+        exec_detached(c, &id, "bash -l $HOME/.cache/dray-prepare/prepare.sh", json!({})).await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(45 * 60);
+        let read = "cat \"$HOME/.cache/dray-prepare/status\" 2>/dev/null || echo running";
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            match exec(c, &id, read, json!({}), 30).await?.stdout.trim() {
+                "done" => break,
+                "failed" => {
+                    let tail = "grep -v '^\\s*$' \"$HOME/.cache/dray-prepare/log\" | tail -n 3 | cut -c1-300";
+                    let said = exec(c, &id, tail, json!({}), 30).await.map(|r| r.stdout).unwrap_or_default();
+                    return Err(format!("Couldn't make Dray's image on {}: {}", c.label(), said.trim()));
+                }
+                _ if tokio::time::Instant::now() > deadline => return Err("Making Dray's image took over 45 minutes.".into()),
+                _ => {}
+            }
+        }
+        let seal = format!("rm -rf \"$HOME/.cache/dray-prepare\"; \"$HOME/.local/bin/dray-cloud\" seal >/dev/null 2>&1\n{SEAL_SH}");
+        if !exec(c, &id, &seal, json!({}), 300).await?.stdout.contains("sealed") {
+            return Err("Couldn't ready Dray's image to save.".into());
+        }
+        c.delete_snapshot(IMAGE_NAME).await?;
+        c.save_snapshot(&id, IMAGE_NAME).await?;
+        saved_snapshot(c, IMAGE_NAME).await
+    }
+    .await;
+    delete_soon(c, &id).await;
+    made
+}
+
+/// The home sandbox, running: woken where it sleeps, made from Dray's image
+/// where there is none or the provider has dropped it. `step` hears which it
+/// is doing, for a sign-in to say so.
+async fn home_up(c: &Conn, step: &(impl Fn(&str) + Sync)) -> Result<String, String> {
+    let p = c.provider;
+    if let Some(id) = read_home(p).await.sandbox {
+        match c.get(&id).await {
+            Ok(sandbox) if !sandbox.failed() => {
+                if !sandbox.running() {
+                    step("Starting sandbox");
+                    c.resume(&id).await?;
+                }
+                c.wait_running(&id, START).await?;
+                return Ok(id);
+            }
+            Err(e) if !e.not_found() => return Err(e.into()),
+            // Gone, and its sign-ins with it.
+            _ => {}
+        }
+    }
+    let from = image(c, step).await?;
+    step("Creating sandbox");
+    let token = mint_token();
+    let id = create(c, from_image(p, &from), "Dray sign-ins", &token, p.default_size(), false).await?;
+    let image = read_home(p).await.image;
+    edit_home(p, |h| *h = Home { sandbox: Some(id.clone()), image, ..Default::default() }).await?;
+    c.wait_running(&id, START).await?;
+    if !p.files_at_create() {
+        seed(c, &id, &token, false).await?;
+    }
+    let dray = dray_on(c, &id).await;
+    edit_home(p, |h| h.dray = dray).await?;
+    Ok(id)
+}
+
+/// A sign-in under way: the page to open, and the code to type there where
+/// the login shows one.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BaseSignIn {
+    pub url: String,
+    pub code: Option<String>,
+}
+
+/// An agent Settings › Sandboxes signs in on Boat, as [login.sh] names it.
+struct Agent {
+    id: &'static str,
+    label: &'static str,
+    bin: &'static str,
+    /// What installs it where the sandbox lacks it. GitHub's CLI has no
+    /// installer here: Dray's image always carries it.
+    harness: Option<Harness>,
+    /// Whether its page hands back a code to paste into Dray: Claude's.
+    paste: bool,
+    /// Its login's command line as [login.sh] runs it, to end that one alone.
+    login: &'static str,
+}
+
+const AGENTS: [Agent; 8] = [
+    Agent { id: "claude", label: "Claude", bin: "claude", harness: Some(Harness::ClaudeCode), paste: true, login: "claude setup-token" },
+    Agent { id: "codex", label: "Codex", bin: "codex", harness: Some(Harness::Codex), paste: false, login: "codex login --device-auth" },
+    Agent { id: "gh", label: "GitHub", bin: "gh", harness: None, paste: false, login: "gh auth login" },
+    Agent { id: "grok", label: "Grok", bin: "grok", harness: Some(Harness::Grok), paste: false, login: "grok login --device-auth" },
+    Agent { id: "fx", label: "fx", bin: "fx", harness: Some(Harness::Fx), paste: false, login: "fx login vercel" },
+    Agent { id: "pi", label: "pi", bin: "pi", harness: Some(Harness::Pi), paste: false, login: "pi auth login openai-codex" },
+    Agent { id: "opencode", label: "OpenCode", bin: "opencode", harness: Some(Harness::OpenCode), paste: false, login: "opencode auth login openai" },
+    // Google's page hands back a code, as Claude's does. `agy` has no login
+    // subcommand: run bare, it signs in first.
+    Agent { id: "antigravity", label: "Antigravity", bin: "agy", harness: Some(Harness::Antigravity), paste: true, login: "agy" },
+];
+
+fn agent_of(id: &str) -> Result<&'static Agent, String> {
+    AGENTS.iter().find(|a| a.id == id).ok_or_else(|| format!("Dray can't sign in {id} on a sandbox."))
+}
+
+/// Where each vendor's installer puts its binary, for a shell whose `PATH`
+/// was read before the install.
+const AGENT_DIRS: &str = "$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.grok/bin:$HOME/.fx/bin:$HOME/.pi/bin";
+
+/// Puts `agent` on the sandbox where it is missing, with the vendor's own
+/// installer, and notes it added.
+async fn ensure_installed(c: &Conn, id: &str, agent: &Agent, step: &(impl Fn(&str) + Sync)) -> Result<(), String> {
+    let p = c.provider;
+    let find = format!("PATH=\"{AGENT_DIRS}:$PATH\"; command -v \"$DRAY_BIN\" >/dev/null && echo found; true");
+    let env = json!({ "DRAY_BIN": agent.bin });
+    let found = exec(c, id, &find, env.clone(), 30).await?.stdout.contains("found");
+    if !found {
+        let harness = agent.harness.ok_or_else(|| format!("{} isn't on the sandbox.", agent.label))?;
+        step(&format!("Installing {}", agent.label));
+        // Its last line is the installer's reason, where it failed.
+        let install = format!(
+            "{} >/tmp/dray-install.log 2>&1\n{find}\ngrep -v '^\\s*$' /tmp/dray-install.log | tail -n1 | cut -c1-300",
+            harness.unix_install_command()
+        );
+        let ran = exec(c, id, &install, env, 600).await?;
+        if !ran.stdout.lines().any(|l| l == "found") {
+            let said = ran.stdout.lines().filter(|l| *l != "found").next_back().unwrap_or_default().trim().to_string();
+            return Err(if said.is_empty() { format!("Couldn't install {}.", agent.label) } else { said });
+        }
+    }
+    if !matches!(agent.id, "claude" | "codex" | "gh") {
+        edit_home(p, |h| {
+            if !h.signed_in.added.iter().any(|a| a == agent.id) {
+                h.signed_in.added.push(agent.id.to_string());
+            }
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// Held while a sign-in readies the home sandbox and starts its login, so two
+/// at once never make two sandboxes, and a cancelled one has ended before the
+/// next begins.
+static OPENING: [tokio::sync::Mutex<()>; 4] = [const { tokio::sync::Mutex::const_new(()) }; 4];
+
+/// What [`open_sign_in`] answers for a sign-in cancelled before its login.
+const CANCELLED: &str = "Cancelled.";
+
+/// Starts `agent`'s login on the home sandbox, making, waking and installing
+/// as needed, and answers its link and code. `live` is asked once the sandbox
+/// is ready: false, and no login starts. Hold [`OPENING`] around it.
+async fn open_sign_in(
+    c: &Conn,
+    agent: &Agent,
+    step: &(impl Fn(&str) + Sync),
+    live: &(impl Fn() -> bool + Sync),
+) -> Result<(String, BaseSignIn), String> {
+    let id = home_up(c, step).await?;
+    ensure_installed(c, &id, agent, step).await?;
+    if !live() {
+        return Err(CANCELLED.into());
+    }
+    step("Starting sign-in");
+    c.put_file(&id, ".cache/dray-login/login.sh", LOGIN_SH).await?;
+    exec_detached(c, &id, &format!("bash -l $HOME/.cache/dray-login/login.sh {}", agent.id), json!({})).await?;
+    // Only the files the script writes for this are read.
+    let script = r#"
+d="$HOME/.cache/dray-login/$DRAY_AGENT"
+for _ in $(seq 100); do [ -s "$d/url" ] || [ -s "$d/status" ] && break; sleep 1; done
+[ -s "$d/url" ] && printf 'url=%s\n' "$(cat "$d/url")"
+[ -s "$d/code" ] && printf 'code=%s\n' "$(cat "$d/code")"
+[ -s "$d/error" ] && printf 'error=%s\n' "$(head -c 300 "$d/error")"
+true
+"#;
+    let ran = exec(c, &id, script, json!({ "DRAY_AGENT": agent.id }), 130).await?;
+    let field = |name: &str| ran.stdout.lines().find_map(|l| l.strip_prefix(&format!("{name}=")).map(str::to_string));
+    let Some(url) = field("url").filter(|u| u.starts_with("https://")) else {
+        return Err(field("error").unwrap_or_else(|| "The sign-in didn't show a link.".into()));
+    };
+    Ok((id, BaseSignIn { url, code: field("code") }))
+}
+
+/// Starts `agent`'s own login on the home sandbox and answers its link and
+/// code. The app since #1906 uses [`boat_sign_in_start`], which says each
+/// step as it goes; this stays for an app before it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in(agent: String, provider: Option<String>) -> Result<BaseSignIn, String> {
+    let p = Provider::from_arg(provider)?;
+    let agent = agent_of(&agent)?;
+    let c = conn(p).await?;
+    let _one = OPENING[p as usize].lock().await;
+    Ok(open_sign_in(&c, agent, &|_: &str| {}, &|| true).await?.1)
+}
+
+async fn home_sandbox(p: Provider) -> Result<String, String> {
+    read_home(p).await.sandbox.ok_or_else(|| "Start the sign-in again.".into())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub enum SignInState {
+    /// Making the sandbox ready and starting the login.
+    Working,
+    /// On the reader, at the login's page.
+    Waiting,
+    /// A pasted code on its way to the login.
+    Checking,
+    Done,
+    Failed,
+}
+
+/// One sign-in as its dialog draws it, read with [`boat_sign_in_progress`].
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SignInProgress {
+    pub agent: String,
+    /// The step it is on, labelled for the dialog: "Creating sandbox".
+    pub step: String,
+    pub state: SignInState,
+    pub url: Option<String>,
+    pub code: Option<String>,
+    /// Whether the page gives back a code to paste here.
+    pub paste: bool,
+    /// Why it failed: Boat's words, or the login's own.
+    pub error: Option<String>,
+}
+
+/// The sign-in under way here on each provider, one at a time, and its
+/// generation: a new start or a cancel moves it on, and a step from an older
+/// one is dropped.
+static PROGRESS: [std::sync::Mutex<(u64, Option<SignInProgress>)>; 4] = [const { std::sync::Mutex::new((0, None)) }; 4];
+/// When a waiting sign-in last asked the sandbox, so polling stays cheap.
+static ASKED: [std::sync::Mutex<Option<std::time::Instant>>; 4] = [const { std::sync::Mutex::new(None) }; 4];
+
+fn progress(p: Provider) -> Option<SignInProgress> {
+    PROGRESS[p as usize].lock().unwrap().1.clone()
+}
+
+/// Changes sign-in `generation`'s progress; false once a newer one took over.
+fn advance(p: Provider, generation: u64, change: impl FnOnce(&mut SignInProgress)) -> bool {
+    let mut held = PROGRESS[p as usize].lock().unwrap();
+    match (held.0 == generation, held.1.as_mut()) {
+        (true, Some(now)) => {
+            change(now);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn live_generation(p: Provider) -> u64 {
+    PROGRESS[p as usize].lock().unwrap().0
+}
+
+/// Starts `agent`'s sign-in and answers at once; the dialog follows it with
+/// [`boat_sign_in_progress`]. One already under way for `agent` is answered
+/// rather than started twice; one for another agent is left to the reader.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in_start(agent: String, provider: Option<String>) -> Result<SignInProgress, String> {
+    let p = Provider::from_arg(provider)?;
+    let found = agent_of(&agent)?;
+    let c = conn(p).await?;
+    if let Some(now) = progress(p).filter(|p| p.agent == agent && !matches!(p.state, SignInState::Done | SignInState::Failed)) {
+        return Ok(now);
+    }
+    let first = SignInProgress {
+        agent: agent.clone(),
+        step: "Starting sign-in".into(),
+        state: SignInState::Working,
+        url: None,
+        code: None,
+        paste: found.paste,
+        error: None,
+    };
+    let generation = {
+        let mut held = PROGRESS[p as usize].lock().unwrap();
+        held.0 += 1;
+        held.1 = Some(first.clone());
+        held.0
+    };
+    *ASKED[p as usize].lock().unwrap() = None;
+    tokio::spawn(async move {
+        let _one = OPENING[p as usize].lock().await;
+        let step = |label: &str| {
+            advance(p, generation, |p| p.step = label.to_string());
+        };
+        let live = || live_generation(p) == generation;
+        let opened = open_sign_in(&c, found, &step, &live).await;
+        let waiting = if found.paste { "Waiting for the code".to_string() } else { format!("Waiting for {}", found.label) };
+        let rest = match opened {
+            Ok((id, start)) => {
+                let kept = advance(p, generation, |p| {
+                    p.step = waiting;
+                    p.state = SignInState::Waiting;
+                    p.url = Some(start.url);
+                    p.code = start.code;
+                });
+                // Cancelled while its login started: ended here instead.
+                if !kept {
+                    stop_login(&c, &id, found).await;
+                }
+                !kept
+            }
+            // A newer sign-in, waiting on the lock, wants the sandbox up.
+            Err(e) if e == CANCELLED => progress(p).is_none(),
+            Err(e) => advance(p, generation, |p| {
+                p.state = SignInState::Failed;
+                p.error = Some(e);
+            }),
+        };
+        if rest {
+            if let Some(id) = read_home(p).await.sandbox {
+                rest_home(&c, &id).await;
+            }
+        }
+    });
+    Ok(first)
+}
+
+/// The sign-in under way here, none where there is none. While it waits on
+/// the reader, the sandbox is asked how it stands at most every 3 seconds.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in_progress(provider: Option<String>) -> Result<Option<SignInProgress>, String> {
+    let p = Provider::from_arg(provider)?;
+    let Some(now) = progress(p) else { return Ok(None) };
+    if now.state != SignInState::Waiting {
+        return Ok(Some(now));
+    }
+    {
+        let mut asked = ASKED[p as usize].lock().unwrap();
+        if asked.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) {
+            return Ok(Some(now));
+        }
+        *asked = Some(std::time::Instant::now());
+    }
+    let generation = live_generation(p);
+    let (c, id) = (conn(p).await?, home_sandbox(p).await?);
+    match settle(&c, &id, &now.agent).await? {
+        Settled::Waiting => {}
+        Settled::Done => {
+            advance(p, generation, |p| {
+                p.state = SignInState::Done;
+                p.step = "Signed in".into();
+            });
+        }
+        Settled::Failed(why) => {
+            advance(p, generation, |p| {
+                p.state = SignInState::Failed;
+                p.error = Some(why);
+            });
+        }
+    }
+    Ok(progress(p))
+}
+
+enum Settled {
+    Waiting,
+    Done,
+    Failed(String),
+}
+
+/// Where `agent`'s login on the home sandbox stands. A finished one is
+/// noted, and the sandbox stopped once no sign-in is left running on it.
+async fn settle(c: &Conn, id: &str, agent: &str) -> Result<Settled, String> {
+    let p = c.provider;
+    let script = "d=\"$HOME/.cache/dray-login/$DRAY_AGENT\"; cat \"$d/status\" 2>/dev/null || echo waiting; echo; head -c 300 \"$d/error\" 2>/dev/null; true";
+    let ran = exec(c, id, script, json!({ "DRAY_AGENT": agent }), 30).await?;
+    let mut lines = ran.stdout.lines();
+    let settled = match lines.next().unwrap_or_default().trim() {
+        "done" => Settled::Done,
+        "failed" => {
+            let why = lines.map(str::trim).find(|l| !l.is_empty()).unwrap_or("The sign-in didn't finish.");
+            Settled::Failed(why.to_string())
+        }
+        _ => return Ok(Settled::Waiting),
+    };
+    if matches!(settled, Settled::Done) {
+        let (who, plan) = signed_in_as(c, id, agent).await;
+        let signed = Some(SignedIn { who, plan, at: now_rfc3339() });
+        edit_home(p, |h| *h.signed_in.slot(agent) = signed).await?;
+    }
+    rest_home(c, id).await;
+    Ok(settled)
+}
+
+/// Types the pasted code into the login whose page gave it — Claude's or
+/// Antigravity's — through the login's own open pipe, `/proc/<pid>/fd/3`:
+/// Boat can retire a new sandbox's home while the login runs, and the path
+/// then names a copy nothing reads, so the write timed out. Then Enter on its
+/// own: Claude's terminal reads a run with
+/// a newline inside as text, and a newline is never Enter there, which left
+/// every sign-in waiting out its 15 minutes (#1906).
+/// Waits up to a minute for the login's verdict.
+/// Every write is bounded, so a login that stopped reading fails here at
+/// once (exit 4) rather than holding the command open, and one that drew
+/// nothing after the code fails as exit 5: both read as Claude not answering
+/// otherwise, a minute on.
+const CODE_SH: &str = r#"d="$HOME/.cache/dray-login/$DRAY_AGENT"
+pid=$(cat "$d/pid" 2>/dev/null) || exit 3
+p=/proc/$pid/fd/3; log=/proc/$pid/fd/4
+[ -p "$p" ] || exit 3
+before=$(stat -L -c %s "$log" 2>/dev/null || echo 0)
+timeout 5 sh -c 'printf "%s" "$DRAY_CODE" > "$1"' _ "$p" || exit 4
+sleep 0.3
+timeout 5 sh -c 'printf "\r" > "$1"' _ "$p" || exit 4
+for _ in $(seq 60); do [ -s "$d/status" ] && break; sleep 1; done
+[ -s "$d/status" ] || [ "$(stat -L -c %s "$log" 2>/dev/null || echo 0)" -gt "$before" ] || exit 5
+true"#;
+
+/// Hands Claude's sign-in the code its page showed, and waits for Claude's
+/// answer: its refusal comes back in its own words.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in_code(code: String, provider: Option<String>) -> Result<(), String> {
+    let p = Provider::from_arg(provider)?;
+    let code = code.trim().to_string();
+    if code.is_empty() || code.len() > 2000 || code.chars().any(char::is_control) {
+        return Err("Paste the code the page showed.".into());
+    }
+    let (c, id) = (conn(p).await?, home_sandbox(p).await?);
+    // The sign-in under way names whose page gave the code; Claude's where an
+    // older app sent one with none recorded.
+    let agent = progress(p)
+        .and_then(|p| AGENTS.iter().find(|a| a.id == p.agent && a.paste))
+        .unwrap_or(&AGENTS[0]);
+    let generation = live_generation(p);
+    advance(p, generation, |p| {
+        p.state = SignInState::Checking;
+        p.step = "Checking code".into();
+        p.error = None;
+    });
+    let sent = exec(&c, &id, CODE_SH, json!({ "DRAY_CODE": code, "DRAY_AGENT": agent.id }), 90).await;
+    let outcome = match sent {
+        Ok(ran) if ran.exit == 3 => Settled::Failed("That sign-in has ended. Start it again.".into()),
+        Ok(ran) if ran.exit == 4 || ran.exit == 5 => {
+            Settled::Failed(format!("{}'s sign-in didn't take the code. Start it again.", agent.label))
+        }
+        Ok(_) => settle(&c, &id, agent.id).await?,
+        Err(e) => Settled::Failed(e),
+    };
+    match outcome {
+        Settled::Done => {
+            advance(p, generation, |p| {
+                p.state = SignInState::Done;
+                p.step = "Signed in".into();
+            });
+            Ok(())
+        }
+        Settled::Waiting => {
+            let why = format!("{} didn't answer. Start the sign-in again.", agent.label);
+            stop_login(&c, &id, agent).await;
+            rest_home(&c, &id).await;
+            advance(p, generation, |p| {
+                p.state = SignInState::Failed;
+                p.error = Some(why.clone());
+            });
+            Err(why)
+        }
+        Settled::Failed(why) => {
+            advance(p, generation, |p| {
+                p.state = SignInState::Failed;
+                p.error = Some(why.clone());
+            });
+            Err(why)
+        }
+    }
+}
+
+/// Where `agent`'s sign-in stands: `waiting`, `done` or `failed`. The app
+/// since #1906 reads [`boat_sign_in_progress`]; this stays for one before it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in_state(agent: String, provider: Option<String>) -> Result<String, String> {
+    let p = Provider::from_arg(provider)?;
+    agent_of(&agent)?;
+    let (c, id) = (conn(p).await?, home_sandbox(p).await?);
+    Ok(match settle(&c, &id, &agent).await? {
+        Settled::Waiting => "waiting",
+        Settled::Done => "done",
+        Settled::Failed(_) => "failed",
+    }
+    .into())
+}
+
+/// Stops the home sandbox once no sign-in runs on it. Best effort: Boat's
+/// own auto-stop catches one left running.
+async fn rest_home(c: &Conn, id: &str) {
+    let p = c.provider;
+    let busy = exec(c, id, "pgrep -f 'dray-login/login[.]sh' >/dev/null && echo busy || true", json!({}), 30).await;
+    if busy.is_ok_and(|r| r.stdout.trim() == "busy") {
+        return;
+    }
+    if c.stop(id).await.is_ok() {
+        let _ = edit_home(p, |h| h.kept_at = Some(now_rfc3339())).await;
+    }
+}
+
+/// Ends `agent`'s login on the home sandbox, leaving any other running.
+async fn stop_login(c: &Conn, id: &str, agent: &Agent) {
+    let kill = "pkill -f \"dray-login/login.sh $DRAY_AGENT\"; pkill -f \"$DRAY_LOGIN\"; true";
+    let _ = exec(c, id, kill, json!({ "DRAY_AGENT": agent.id, "DRAY_LOGIN": agent.login }), 30).await;
+}
+
+/// Ends a sign-in the reader closed before it finished. One still making
+/// its sandbox is left to finish that, and ends itself before its login.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in_cancel(provider: Option<String>) -> Result<(), String> {
+    let p = Provider::from_arg(provider)?;
+    let was = {
+        let mut held = PROGRESS[p as usize].lock().unwrap();
+        held.0 += 1;
+        held.1.take()
+    };
+    // One still opening ends itself, holding the lock the next one waits on.
+    let Some(was) = was.filter(|p| p.state != SignInState::Working) else { return Ok(()) };
+    let (c, id) = (conn(p).await?, home_sandbox(p).await?);
+    if let Ok(agent) = agent_of(&was.agent) {
+        stop_login(&c, &id, agent).await;
+    }
+    rest_home(&c, &id).await;
+    Ok(())
+}
+
+/// Every repository the GitHub account signed in on the sign-ins sandbox can
+/// reach, newest push first: the account a base clones with. Read there,
+/// waking the sandbox, and kept ten minutes.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_github_repos(provider: Option<String>) -> Result<Vec<crate::projects::GithubRepo>, String> {
+    let p = Provider::from_arg(provider)?;
+    static READ: std::sync::Mutex<Option<(std::time::Instant, Vec<crate::projects::GithubRepo>)>> = std::sync::Mutex::new(None);
+    if read_home(p).await.signed_in.github.is_none() {
+        return Err("Sign in to GitHub first.".into());
+    }
+    if let Some((at, repos)) = READ.lock().unwrap().as_ref() {
+        if at.elapsed() < Duration::from_secs(600) {
+            return Ok(repos.clone());
+        }
+    }
+    let c = conn(p).await?;
+    let id = {
+        let _one = OPENING[p as usize].lock().await;
+        home_up(&c, &|_: &str| {}).await?
+    };
+    let list = "gh api --paginate 'user/repos?per_page=100&sort=pushed&affiliation=owner,collaborator,organization_member' --jq '.[] | {slug: .full_name, description}'";
+    let ran = exec(&c, &id, list, json!({}), 120).await;
+    rest_home(&c, &id).await;
+    let ran = ran?;
+    if ran.exit != 0 {
+        return Err("GitHub didn't list the repos. Sign in to GitHub again.".into());
+    }
+    let repos: Vec<crate::projects::GithubRepo> =
+        ran.stdout.lines().filter(|l| !l.trim().is_empty()).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    *READ.lock().unwrap() = Some((std::time::Instant::now(), repos.clone()));
+    Ok(repos)
+}
+
+/// The sign-ins sandbox's Dray, for Settings to offer an update: every new
+/// base starts as a fork of it, so a base is born on whatever it runs.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BoatHome {
+    /// None where there is no sandbox yet, or one from before Dray read it.
+    pub dray: Option<String>,
+    pub exists: bool,
+    pub updating: bool,
+    /// Why the last update failed.
+    pub error: Option<String>,
+}
+
+/// Whether an update of the sign-ins sandbox runs, and how the last one ended.
+static HOME_UPDATE: [std::sync::Mutex<(bool, Option<String>)>; 4] = [const { std::sync::Mutex::new((false, None)) }; 4];
+
+/// The sign-ins sandbox's Dray release and how its last update ended.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_home(provider: Option<String>) -> Result<BoatHome, String> {
+    Ok(home_state(Provider::from_arg(provider)?).await)
+}
+
+async fn home_state(p: Provider) -> BoatHome {
+    let home = read_home(p).await;
+    let (updating, error) = HOME_UPDATE[p as usize].lock().unwrap_or_else(|e| e.into_inner()).clone();
+    BoatHome { dray: home.dray, exists: home.sandbox.is_some(), updating, error }
+}
+
+/// Updates Dray on the sign-ins sandbox in the background, as on a base:
+/// woken, `dray update`, its server restarted and checked, stopped again.
+/// Its logins stay where they are.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_home_update_dray(channel: String, at_least: Option<String>, provider: Option<String>) -> Result<BoatHome, String> {
+    let p = Provider::from_arg(provider)?;
+    let c = conn(p).await?;
+    let channel = valid_channel(channel)?;
+    if read_home(p).await.sandbox.is_none() {
+        return Err(format!("Sign in on {} first.", p.label()));
+    }
+    let running = {
+        let mut held = HOME_UPDATE[p as usize].lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *held, (true, None)).0
+    };
+    if running {
+        return Ok(home_state(p).await);
+    }
+    tokio::spawn(async move {
+        let done = async {
+            let id = {
+                let _one = OPENING[p as usize].lock().await;
+                home_up(&c, &|_: &str| {}).await?
+            };
+            let ran = update_dray_on(&c, &id, &channel, at_least.as_deref()).await;
+            rest_home(&c, &id).await;
+            let version = ran?;
+            edit_home(p, |h| h.dray = Some(version)).await
+        }
+        .await;
+        *HOME_UPDATE[p as usize].lock().unwrap_or_else(|e| e.into_inner()) = (false, done.err());
+    });
+    Ok(home_state(p).await)
+}
+
+// Bases.
+
+/// One app of a project, as the setup page lists it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BaseApp {
+    pub name: String,
+    pub path: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub build: String,
+    #[serde(default)]
+    pub test: String,
+}
+
+/// A project's base setup as saved: the fields of Cloud's, env by name alone.
+/// The values live in this server's credentials, never beside the setup.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BaseSetup {
+    pub branch: String,
+    pub runtime: String,
+    pub install: String,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub apps: Vec<BaseApp>,
+    #[serde(default)]
+    pub env: Vec<String>,
+}
+
+/// One env var as the setup page saves it: `value` none keeps what is saved.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct EnvSave {
+    pub name: String,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SetupSave {
+    pub branch: String,
+    pub runtime: String,
+    pub install: String,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub apps: Vec<BaseApp>,
+    #[serde(default)]
+    pub env: Vec<EnvSave>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub enum StepState {
+    Waiting,
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BuildStep {
+    pub name: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+    pub state: StepState,
+}
+
+/// A project's base as Settings shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct BoatBase {
+    /// `owner/name` on GitHub.
+    pub repo: String,
+    pub status: BaseStatus,
+    #[serde(default)]
+    pub setup: Option<BaseSetup>,
+    /// The build's steps, the latest build's once it has ended.
+    #[serde(default)]
+    pub steps: Vec<BuildStep>,
+    /// The sandbox a build runs on, while it does.
+    #[serde(default)]
+    pub sandbox: Option<String>,
+    /// The saved snapshot task machines start from, where the plan keeps them.
+    #[serde(default)]
+    pub snapshot: Option<String>,
+    /// The stopped sandbox each task is forked from, where the reader's plan
+    /// keeps no saved snapshots ($100 and up since December 2026).
+    #[serde(default)]
+    pub kept: Option<String>,
+    /// When [`Self::kept`] was last stopped. Boat may drop a stopped
+    /// sandbox's disk after 14 days, so [`watch`] wakes it well before.
+    #[serde(default)]
+    pub kept_at: Option<String>,
+    /// When the base task machines start from was saved.
+    #[serde(default)]
+    pub built_at: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// The Dray release on the saved base, read at its save. None for a base
+    /// saved before Dray read it, which the app takes for behind.
+    #[serde(default)]
+    pub dray: Option<String>,
+    /// What runs on it now, while `status` is building.
+    #[serde(default)]
+    pub job: Option<BaseJob>,
+    /// When [`watch`] rebuilds it on its own, none for never (Yogesh: "I
+    /// might even want to rebuild it every day. At a certain time").
+    #[serde(default)]
+    pub auto: Option<AutoRebuild>,
+    /// When an auto rebuild last started, or the schedule was set: only a
+    /// slot after it is due, so setting one never rebuilds at once.
+    #[serde(default)]
+    pub auto_from: Option<String>,
+    /// Apps whose build failed in the last build. One app failing leaves the
+    /// rest of the base worth saving, so it is marked here, not the build.
+    #[serde(default)]
+    pub failed_apps: Vec<AppFailure>,
+}
+
+/// An app whose build failed, by its path in the setup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct AppFailure {
+    pub path: String,
+    /// The command and the last lines it printed.
+    pub error: String,
+}
+
+/// What a base's sandbox is doing: a build, or Dray alone updated on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub enum BaseJob {
+    Build,
+    Auto,
+    UpdateDray,
+}
+
+/// A base's rebuild schedule, in UTC: the app turns the reader's local day
+/// and time into these and back, since the server may sit in any zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct AutoRebuild {
+    pub every: Every,
+    /// Monday 0 to Sunday 6, read for a weekly one alone.
+    pub day: u8,
+    /// Minutes after midnight.
+    pub minute: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub enum Every {
+    Daily,
+    Weekly,
+}
+
+impl AutoRebuild {
+    /// The newest slot at or before `now`.
+    fn last_slot(&self, now: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
+        use chrono::{Datelike, Duration as D, Timelike};
+        let midnight = now - D::seconds(i64::from(now.num_seconds_from_midnight())) - D::nanoseconds(i64::from(now.nanosecond()));
+        let mut slot = midnight + D::minutes(i64::from(self.minute));
+        let period = match self.every {
+            Every::Daily => D::days(1),
+            Every::Weekly => {
+                slot -= D::days(i64::from(now.weekday().num_days_from_monday()) - i64::from(self.day));
+                D::days(7)
+            }
+        };
+        while slot > now {
+            slot -= period;
+        }
+        while slot + period <= now {
+            slot += period;
+        }
+        slot
+    }
+}
+
+impl BoatBase {
+    /// Whether there is a base for tasks to start from, whatever a later build did.
+    fn ready(&self) -> bool {
+        self.snapshot.is_some() || self.kept.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub enum BaseStatus {
+    /// A setup is saved and no base built from it yet.
+    Setup,
+    Building,
+    /// Built: new tasks start from it.
+    Ready,
+    Failed,
+}
+
+/// One writer of the bases file at a time, here and across processes.
+static BASES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn bases_path(p: Provider) -> Result<std::path::PathBuf, String> {
+    Ok(store::config_dir().await.map_err(|e| format!("{e:#}"))?.join(p.file("bases")))
+}
+
+async fn read_bases(p: Provider) -> Vec<BoatBase> {
+    let Ok(path) = bases_path(p).await else { return Vec::new() };
+    store::read_json(&path).await.unwrap_or_default()
+}
+
+/// Reads the bases, lets `change` edit them, and writes them back.
+async fn edit_bases<T>(p: Provider, change: impl FnOnce(&mut Vec<BoatBase>) -> T) -> Result<T, String> {
+    let _one = BASES.lock().await;
+    let _across = store::lock_across_processes(&p.file("bases")).await;
+    let mut bases = read_bases(p).await;
+    let out = change(&mut bases);
+    let body = serde_json::to_string_pretty(&bases).map_err(|e| e.to_string())?;
+    store::write_atomic(&bases_path(p).await?, body).await.map_err(|e| format!("{e:#}"))?;
+    if let Some(sink) = SINK.get() {
+        let _ = sink.emit(BASES_CHANGED, ());
+    }
+    Ok(out)
+}
+
+/// Said on every write of the bases file, so a Sandboxes page follows a build
+/// it did not start: one from the CLI, an agent's, an auto rebuild. The page
+/// polled only a build it had already seen running.
+pub const BASES_CHANGED: &str = "boat_bases_changed";
+/// Where [`BASES_CHANGED`] goes: this server's clients, set by [`watch`].
+static SINK: std::sync::OnceLock<crate::sink::Sink> = std::sync::OnceLock::new();
+
+/// Edits `repo`'s base in place, making one where there is none.
+async fn edit_base(p: Provider, repo: &str, change: impl FnOnce(&mut BoatBase)) -> Result<BoatBase, String> {
+    edit_bases(p, |bases| {
+        let at = match bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)) {
+            Some(at) => at,
+            None => {
+                bases.push(BoatBase {
+                    repo: repo.to_string(),
+                    status: BaseStatus::Setup,
+                    setup: None,
+                    steps: Vec::new(),
+                    sandbox: None,
+                    snapshot: None,
+                    kept: None,
+                    kept_at: None,
+                    built_at: None,
+                    error: None,
+                    dray: None,
+                    job: None,
+                    auto: None,
+                    auto_from: None,
+                    failed_apps: Vec::new(),
+                });
+                bases.sort_by(|a, b| a.repo.cmp(&b.repo));
+                bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)).unwrap_or_default()
+            }
+        };
+        change(&mut bases[at]);
+        bases[at].clone()
+    })
+    .await
+}
+
+fn valid_repo(repo: &str) -> bool {
+    let mut parts = repo.split('/');
+    let ok = |p: Option<&str>| {
+        p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
+    };
+    ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
+}
+
+fn base_of<'a>(bases: &'a [BoatBase], repo: &str) -> Option<&'a BoatBase> {
+    bases.iter().find(|b| b.repo.eq_ignore_ascii_case(repo))
+}
+
+/// Builds running in this server, by repo, so one can be cancelled and a
+/// build this server no longer runs, cut off by a restart, read as failed.
+static BUILDS: std::sync::Mutex<Vec<(String, tokio::task::AbortHandle)>> = std::sync::Mutex::new(Vec::new());
+
+fn builds() -> std::sync::MutexGuard<'static, Vec<(String, tokio::task::AbortHandle)>> {
+    BUILDS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A build's key in [`BUILDS`]: a repo may have a base on each provider.
+fn build_key(p: Provider, repo: &str) -> String {
+    format!("{}:{repo}", p.id())
+}
+
+fn building_here(p: Provider, repo: &str) -> bool {
+    builds().iter().any(|(r, h)| r.eq_ignore_ascii_case(&build_key(p, repo)) && !h.is_finished())
+}
+
+/// Every base. A build this server no longer runs reads as failed.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_bases(provider: Option<String>) -> Result<Vec<BoatBase>, String> {
+    let p = Provider::from_arg(provider)?;
+    let orphans: Vec<String> = read_bases(p)
+        .await
+        .into_iter()
+        .filter(|b| b.status == BaseStatus::Building && !building_here(p, &b.repo))
+        .map(|b| b.repo)
+        .collect();
+    for repo in orphans {
+        edit_base(p, &repo, |b| {
+            b.status = BaseStatus::Failed;
+            b.job = None;
+            b.error = Some("The build stopped with its server.".into());
+            for step in &mut b.steps {
+                if step.state == StepState::Running {
+                    step.state = StepState::Failed;
+                }
+            }
+        })
+        .await?;
+    }
+    Ok(read_bases(p).await)
+}
+
+fn env_key(p: Provider, repo: &str) -> String {
+    format!("{}:env:{}", p.id(), repo.to_ascii_lowercase())
+}
+
+async fn read_env(p: Provider, repo: &str) -> std::collections::BTreeMap<String, String> {
+    crate::issues::credential(&env_key(p, repo)).await.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+/// Saves `repo`'s setup. Env values go to this server's credentials, owner
+/// only; a variable sent with no value keeps the one saved.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_base_save_setup(repo: String, setup: SetupSave, provider: Option<String>) -> Result<BoatBase, String> {
+    let p = Provider::from_arg(provider)?;
+    if !valid_repo(&repo) {
+        return Err("That isn't a GitHub repo.".into());
+    }
+    let saved = read_env(p, &repo).await;
+    let mut env = std::collections::BTreeMap::new();
+    let mut names = Vec::new();
+    for var in setup.env {
+        let name = var.name.trim().to_string();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || names.contains(&name) {
+            continue;
+        }
+        let value = var.value.or_else(|| saved.get(&name).cloned()).unwrap_or_default();
+        env.insert(name.clone(), value);
+        names.push(name);
+    }
+    let body = serde_json::to_string(&env).map_err(|e| e.to_string())?;
+    crate::issues::set_credential(&env_key(p, &repo), (!env.is_empty()).then_some(body.as_str())).await?;
+    let next = BaseSetup {
+        branch: setup.branch,
+        runtime: setup.runtime,
+        install: setup.install,
+        workspace: setup.workspace,
+        apps: setup.apps,
+        env: names,
+    };
+    edit_base(p, &repo, |b| b.setup = Some(next)).await
+}
+
+/// `repo`'s env values, for the setup page's eye. They never leave this
+/// server otherwise but for a build's sandbox.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_base_reveal(repo: String, provider: Option<String>) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let p = Provider::from_arg(provider)?;
+    Ok(read_env(p, &repo).await)
+}
+
+/// Steps before the apps' builds: Sandbox, Clone, Sign-ins, Install.
+const FIRST_APP_STEP: usize = 4;
+
+/// The apps a build builds: switched on and naming a build.
+fn buildable(setup: &BaseSetup) -> Vec<&BaseApp> {
+    setup.apps.iter().filter(|a| a.enabled && !a.build.trim().is_empty()).collect()
+}
+
+/// The steps a build shows, in order: one per app built, its path beside it.
+fn plan(repo: &str, setup: &BaseSetup) -> Vec<BuildStep> {
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    let step = |name: String, detail: Option<String>| BuildStep { name, detail, state: StepState::Waiting };
+    let mut steps = vec![
+        step("Sandbox".into(), None),
+        step(format!("Clone {name}"), None),
+        step("Sign-ins".into(), None),
+        step("Install".into(), Some(setup.install.clone()).filter(|s| !s.is_empty())),
+    ];
+    for app in buildable(setup) {
+        steps.push(step(format!("Build {}", app.name), Some(app.path.clone()).filter(|p| p != ".")));
+    }
+    steps.push(step("Save base".into(), None));
+    steps
+}
+
+/// Starts building `repo`'s base from its saved setup and answers at once;
+/// [`boat_bases`] reads it on. `current` builds on the base there is, else
+/// fresh from the reader's sign-ins.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_base_build(repo: String, current: bool, provider: Option<String>) -> Result<BoatBase, String> {
+    let p = Provider::from_arg(provider)?;
+    let c = conn(p).await?;
+    if !read_home(p).await.signed_in.ready_for_bases() {
+        return Err("Sign in to GitHub and an agent first.".into());
+    }
+    start(c, repo, BaseJob::Build, Work::Build { current }).await
+}
+
+/// Updates Dray alone on `repo`'s base and saves it again, the project left
+/// as it was built. `channel` is the app's; `at_least` the release it saw
+/// out there, which the update must reach.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_base_update_dray(repo: String, channel: String, at_least: Option<String>, provider: Option<String>) -> Result<BoatBase, String> {
+    let p = Provider::from_arg(provider)?;
+    let c = conn(p).await?;
+    start(c, repo, BaseJob::UpdateDray, Work::Dray { channel: valid_channel(channel)?, at_least }).await
+}
+
+/// Sets `repo`'s auto rebuild, or turns it off with none. Only slots from
+/// now on count, so a time already past today waits for the next one.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_base_set_auto(repo: String, auto: Option<AutoRebuild>, provider: Option<String>) -> Result<BoatBase, String> {
+    let p = Provider::from_arg(provider)?;
+    if base_of(&read_bases(p).await, &repo).is_none() {
+        return Err("That project has no base.".into());
+    }
+    if auto.is_some_and(|a| a.day > 6 || a.minute >= 24 * 60) {
+        return Err("That isn't a time of the week.".into());
+    }
+    let now = now_rfc3339();
+    edit_base(p, &repo, |b| {
+        b.auto = auto;
+        b.auto_from = Some(now);
+    })
+    .await
+}
+
+fn valid_channel(channel: String) -> Result<String, String> {
+    match channel.as_str() {
+        "stable" | "beta" => Ok(channel),
+        _ => Err(format!("{channel} isn't a Dray channel")),
+    }
+}
+
+enum Work {
+    Build { current: bool },
+    Dray { channel: String, at_least: Option<String> },
+}
+
+/// Held from the check that no job runs on a base to that job's handle
+/// landing in [`BUILDS`], so two starts can't both pass it.
+static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Starts `work` on `repo`'s base in the background, one job per base.
+async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBase, String> {
+    let p = c.provider;
+    let _one = STARTING.lock().await;
+    if building_here(p, &repo) {
+        return Err("That base is building already.".into());
+    }
+    let base = base_of(&read_bases(p).await, &repo).cloned().ok_or("Save the setup first.")?;
+    let setup = base.setup.clone().ok_or("Save the setup first.")?;
+    // A cheap model helps where this server has one: before a base's first
+    // build, and once after a build some app failed.
+    let helper = match &work {
+        Work::Build { .. } => assist::assistant().await,
+        Work::Dray { .. } => None,
+    };
+    let precheck = helper.is_some() && base.built_at.is_none();
+    let steps = match &work {
+        Work::Build { .. } if precheck => {
+            let mut steps = vec![BuildStep { name: "Precheck".into(), detail: None, state: StepState::Waiting }];
+            steps.extend(plan(&repo, &setup));
+            steps
+        }
+        Work::Build { .. } => plan(&repo, &setup),
+        Work::Dray { .. } if base.ready() => dray_plan(),
+        Work::Dray { .. } => return Err("Build the base first.".into()),
+    };
+    let fresh = matches!(work, Work::Build { .. });
+    let started = edit_base(p, &repo, |b| {
+        b.status = BaseStatus::Building;
+        b.job = Some(job);
+        b.steps = steps;
+        b.sandbox = None;
+        b.error = None;
+        if fresh {
+            b.failed_apps.clear();
+        }
+    })
+    .await?;
+    let task = tokio::spawn({
+        let repo = repo.clone();
+        async move {
+            let done = match &work {
+                Work::Build { current } => assisted(&c, &repo, setup, *current && base.ready(), helper, precheck).await,
+                Work::Dray { channel, at_least } => update_base_dray(&c, &repo, channel, at_least.as_deref()).await,
+            };
+            if done.is_err() {
+                let sandbox = base_of(&read_bases(p).await, &repo).and_then(|b| b.sandbox.clone());
+                if let Some(id) = sandbox {
+                    delete_soon(&c, &id).await;
+                }
+            }
+            let _ = edit_base(p, &repo, |b| {
+                b.job = None;
+                let Err(e) = done else { return };
+                b.status = BaseStatus::Failed;
+                b.sandbox = None;
+                b.error = Some(e);
+                for step in &mut b.steps {
+                    if step.state == StepState::Running {
+                        step.state = StepState::Failed;
+                    }
+                }
+            })
+            .await;
+        }
+    });
+    builds().push((build_key(p, &repo), task.abort_handle()));
+    Ok(started)
+}
+
+/// Moves step `at` of `repo`'s build to `state`, and the one before it done.
+async fn step_to(p: Provider, repo: &str, at: usize, state: StepState, detail: Option<String>) -> Result<(), String> {
+    edit_base(p, repo, |b| {
+        if let Some(step) = b.steps.get_mut(at) {
+            step.state = state;
+            if detail.is_some() {
+                step.detail = detail;
+            }
+        }
+    })
+    .await
+    .map(drop)
+}
+
+/// A running sandbox to build `repo`'s base on, and where it came from: the
+/// base there is where `current`, else the reader's sign-ins, else Dray's
+/// bare image. Noted on the base, so a failure deletes it.
+async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> Result<(String, String), String> {
+    let p = c.provider;
+    let home = read_home(p).await.sandbox;
+    let size = base_size(p).await;
+    let name = format!("{repo} base");
+    let from_home = format!("From {}", c.label());
+    let made = if current && base.kept.is_some() {
+        c.fork(base.kept.as_deref().unwrap_or_default(), &size).await.map(|id| (id, "From base".to_string()))
+    } else if current && base.snapshot.is_some() {
+        let snapshot = base.snapshot.as_deref().unwrap_or_default();
+        create(c, Source::Snapshot(snapshot), &name, &mint_token(), &size, false).await.map(|id| (id, "From base".to_string()))
+    } else if let Some(home) = home {
+        c.fork(&home, &size).await.map(|id| (id, from_home))
+    } else {
+        let image = image(c, &|_: &str| {}).await?;
+        create(c, from_image(p, &image), &name, &mint_token(), &size, false).await.map(|id| (id, "None".to_string()))
+    };
+    let (id, from) = match made {
+        Ok(made) => made,
+        Err(e) => return Err(Box::pin(size_refusal(c, &size, e)).await),
+    };
+    edit_base(p, repo, |b| b.sandbox = Some(id.clone())).await?;
+    c.wait_running(&id, START).await?;
+    Ok((id, from))
+}
+
+/// A build with a cheap model's help where `helper` names one: the precheck
+/// first where asked, then the build, then — where an app failed — one auto
+/// fix and one rebuild on the base just saved. Either step failing costs only
+/// its help: the build goes on, and a failed app keeps its Fix button.
+async fn assisted(
+    c: &Conn,
+    repo: &str,
+    mut setup: BaseSetup,
+    current: bool,
+    helper: Option<crate::session::Harness>,
+    precheck: bool,
+) -> Result<(), String> {
+    let p = c.provider;
+    let mut lead = 0;
+    if let Some(harness) = helper.filter(|_| precheck) {
+        step_to(p, repo, 0, StepState::Running, None).await?;
+        let said = match assist::precheck(harness, repo, &setup).await {
+            Ok(Some((next, said))) => {
+                edit_base(p, repo, |b| b.setup = Some(next.clone())).await?;
+                setup = next;
+                said
+            }
+            Ok(None) => "Nothing to add".into(),
+            Err(e) => {
+                eprintln!("[byo {}] precheck of {repo}: {e}", p.id());
+                "Skipped".into()
+            }
+        };
+        step_to(p, repo, 0, StepState::Done, Some(said)).await?;
+        lead = 1;
+    }
+    build(c, repo, &setup, current, lead).await?;
+
+    let Some(harness) = helper else { return Ok(()) };
+    let failures = base_of(&read_bases(p).await, repo).map(|b| b.failed_apps.clone()).unwrap_or_default();
+    if failures.is_empty() {
+        return Ok(());
+    }
+    // A quiet step at the foot of the list while the model reads the errors.
+    edit_base(p, repo, |b| {
+        b.status = BaseStatus::Building;
+        b.steps.push(BuildStep { name: "Auto fix".into(), detail: None, state: StepState::Running });
+    })
+    .await?;
+    let fixed = assist::auto_fix(harness, repo, &setup, &failures).await;
+    let (next, said) = match fixed {
+        Ok(Some(found)) => found,
+        outcome => {
+            if let Err(e) = outcome {
+                eprintln!("[byo {}] auto fix of {repo}: {e}", p.id());
+            }
+            // Nothing to try: the base stays as saved, its failed apps on Fix.
+            return edit_base(p, repo, |b| {
+                b.status = BaseStatus::Ready;
+                if let Some(step) = b.steps.last_mut() {
+                    step.state = StepState::Done;
+                    step.detail = Some("No fix found".into());
+                }
+            })
+            .await
+            .map(drop);
+        }
+    };
+    // One rebuild, on the base just saved, led by the fix it tries.
+    edit_base(p, repo, |b| {
+        b.setup = Some(next.clone());
+        b.failed_apps.clear();
+        b.steps = std::iter::once(BuildStep { name: "Auto fix".into(), detail: Some(said), state: StepState::Done })
+            .chain(plan(repo, &next))
+            .collect();
+    })
+    .await?;
+    build(c, repo, &next, true, 1).await
+}
+
+/// Runs `setup`'s build on `repo`'s base, its steps `lead` places down the
+/// list where a precheck or an auto fix heads it.
+async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usize) -> Result<(), String> {
+    let p = c.provider;
+    let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
+    let step_to = |at: usize, state: StepState, detail: Option<String>| step_to(p, repo, lead + at, state, detail);
+
+    step_to(0, StepState::Running, None).await?;
+    let (id, from) = base_sandbox(c, repo, &base, current).await?;
+    step_to(0, StepState::Done, None).await?;
+
+    step_to(1, StepState::Running, None).await?;
+    // No branch named is the repo's default, which a fresh clone is on.
+    let clone = format!(
+        "{CLONE_SH}\ncd \"$HOME/dray/$n\" && git fetch -q origin && if [ -n \"$DRAY_BRANCH\" ]; then git checkout -q \"$DRAY_BRANCH\" && git pull -q --ff-only origin \"$DRAY_BRANCH\"; else git pull -q --ff-only; fi"
+    );
+    let ran = exec(c, &id, &clone, json!({ "DRAY_REPO": repo, "DRAY_BRANCH": setup.branch.trim() }), 300).await?;
+    if ran.exit != 0 {
+        return Err(format!("Couldn't clone {repo}. Sign in to GitHub for a private repo."));
+    }
+    step_to(1, StepState::Done, None).await?;
+
+    step_to(2, StepState::Done, Some(from)).await?;
+
+    step_to(3, StepState::Running, None).await?;
+    if !setup.install.trim().is_empty() {
+        run_step(c, &id, repo, "install", &setup.install).await?;
+    }
+    step_to(3, StepState::Done, None).await?;
+
+    // An app that fails to build is marked and passed over: the install and
+    // every other app still make a base worth starting tasks from.
+    let apps = buildable(setup);
+    for (i, app) in apps.iter().enumerate() {
+        let at = FIRST_APP_STEP + i;
+        step_to(at, StepState::Running, None).await?;
+        match run_step(c, &id, repo, &format!("build-{i}"), &app.build).await {
+            Ok(()) => step_to(at, StepState::Done, None).await?,
+            Err(error) => {
+                let path = app.path.clone();
+                edit_base(p, repo, |b| {
+                    if let Some(step) = b.steps.get_mut(lead + at) {
+                        step.state = StepState::Failed;
+                    }
+                    b.failed_apps.push(AppFailure { path, error });
+                })
+                .await?;
+            }
+        }
+    }
+
+    step_to(FIRST_APP_STEP + apps.len(), StepState::Running, None).await?;
+    save(c, repo, &base, &id).await
+}
+
+/// The steps an Update Dray shows, in order.
+fn dray_plan() -> Vec<BuildStep> {
+    let step = |name: &str| BuildStep { name: name.into(), detail: None, state: StepState::Waiting };
+    vec![step("Sandbox"), step("Update Dray"), step("Save base")]
+}
+
+/// Updates Dray on a copy of `repo`'s base and saves that as the base, with
+/// no clone or install: the project stays as it was built.
+async fn update_base_dray(c: &Conn, repo: &str, channel: &str, at_least: Option<&str>) -> Result<(), String> {
+    let p = c.provider;
+    let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
+    step_to(p, repo, 0, StepState::Running, None).await?;
+    let (id, from) = base_sandbox(c, repo, &base, true).await?;
+    step_to(p, repo, 0, StepState::Done, Some(from)).await?;
+
+    step_to(p, repo, 1, StepState::Running, None).await?;
+    // A fork of a kept base carries the sealed disk with no serve token, and
+    // the image's server waits for one before it starts. Seal takes it again.
+    c.put_file(&id, ".dray/serve-token", &mint_token()).await?;
+    c.put_file(&id, ".dray/cloud.json", "{}").await?;
+    let version = update_dray_on(c, &id, channel, at_least).await?;
+    step_to(p, repo, 1, StepState::Done, Some(version)).await?;
+
+    step_to(p, repo, 2, StepState::Running, None).await?;
+    save(c, repo, &base, &id).await
+}
+
+/// Runs `dray update` on a sandbox, restarts its server onto the new binary
+/// and waits for it, then prints the release now there. A server writes
+/// `serve-port` once it listens, so its coming back is the check that the
+/// new one started.
+const UPDATE_SH: &str = r#"export PATH="$HOME/.local/bin:$PATH"
+log=$(mktemp)
+dray update --channel "$DRAY_CHANNEL" >"$log" 2>&1 || { tail -n 3 "$log"; rm -f "$log"; exit 1; }
+rm -f "$log" "$HOME/.dray/serve-port"
+systemctl --user daemon-reload 2>/dev/null
+systemctl --user restart dray 2>/dev/null || { dray server stop; dray server start; } >/dev/null 2>&1
+for _ in $(seq 90); do [ -s "$HOME/.dray/serve-port" ] && break; sleep 1; done
+[ -s "$HOME/.dray/serve-port" ] || { echo "Dray's server didn't start after the update."; exit 2; }
+dray-serve --version"#;
+
+/// Updates Dray on sandbox `id` on `channel` and answers the release it
+/// landed, which must reach `at_least` where one is named.
+async fn update_dray_on(c: &Conn, id: &str, channel: &str, at_least: Option<&str>) -> Result<String, String> {
+    let ran = exec(c, id, UPDATE_SH, json!({ "DRAY_CHANNEL": channel }), 420).await?;
+    let said = ran.stdout.trim();
+    if ran.exit != 0 {
+        return Err(if said.is_empty() { "Couldn't update Dray.".into() } else { format!("Couldn't update Dray: {said}") });
+    }
+    let version = said.lines().last().and_then(release_of).ok_or("Dray's server didn't say its version.")?;
+    if let Some(want) = at_least.filter(|want| behind(&version, want)) {
+        return Err(format!("Dray is still {version} after the update, not {want}."));
+    }
+    Ok(version)
+}
+
+/// The release out of `dray-serve --version`'s line. A local build says
+/// `dev`, which is no release.
+fn release_of(line: &str) -> Option<String> {
+    let version = line.trim().strip_prefix("dray-serve ")?.trim();
+    semver::Version::parse(version).ok().map(|_| version.to_string())
+}
+
+/// Whether release `have` is older than `want`. Unreadable reads as not.
+fn behind(have: &str, want: &str) -> bool {
+    match (semver::Version::parse(have), semver::Version::parse(want)) {
+        (Ok(have), Ok(want)) => have < want,
+        _ => false,
+    }
+}
+
+/// The Dray release on sandbox `id`, where it says one.
+async fn dray_on(c: &Conn, id: &str) -> Option<String> {
+    let ran = exec(c, id, "\"$HOME/.local/bin/dray-serve\" --version 2>/dev/null", json!({}), 30).await.ok()?;
+    ran.stdout.lines().last().and_then(release_of)
+}
+
+/// Seals sandbox `id` and saves it as `repo`'s base: a saved snapshot where
+/// the plan keeps them, else the sandbox itself, stopped. The base before it
+/// goes once the new one is saved.
+async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str) -> Result<(), String> {
+    let p = c.provider;
+    let dray = dray_on(c, id).await;
+    let sealed = exec(c, id, SEAL_SH, json!({}), 120).await?;
+    if !sealed.stdout.contains("sealed") {
+        return Err("Couldn't ready the base to save.".into());
+    }
+    let mut snapshot = None;
+    if c.keeps_snapshots().await {
+        let name = p.snapshot_name(repo);
+        // A name is the account's once on Boat and Instabox, so the last
+        // build's goes first; Agent37 and E2B save a new revision of it.
+        if base.snapshot.is_some() && matches!(p, Provider::Boat | Provider::Instabox) {
+            c.delete_snapshot(&name).await?;
+            edit_base(p, repo, |b| b.snapshot = None).await?;
+        }
+        if c.save_snapshot(id, &name).await? {
+            saved_snapshot(c, &name).await?;
+            snapshot = Some(name);
+        }
+    }
+    let old_kept = base.kept.clone();
+    match &snapshot {
+        Some(_) => c.delete(id).await?,
+        None => c.stop(id).await?,
+    }
+    if let Some(old) = old_kept.filter(|old| old != id) {
+        let _ = c.delete(&old).await;
+    }
+    let now = now_rfc3339();
+    edit_base(p, repo, |b| {
+        b.status = BaseStatus::Ready;
+        b.sandbox = None;
+        b.kept = snapshot.is_none().then(|| id.to_string());
+        b.kept_at = snapshot.is_none().then(|| now.clone());
+        b.snapshot = snapshot.clone();
+        b.built_at = Some(now.clone());
+        b.error = None;
+        if dray.is_some() {
+            b.dray = dray.clone();
+        }
+        // An app's failed build stays failed on a saved base.
+        for step in b.steps.iter_mut().filter(|s| s.state != StepState::Failed) {
+            step.state = StepState::Done;
+        }
+    })
+    .await
+    .map(drop)
+}
+
+/// Waits for the provider to finish saving snapshot `name`, up to 20 minutes.
+async fn saved_snapshot(c: &Conn, name: &str) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20 * 60);
+    loop {
+        match c.snapshot_state(name).await {
+            Ok(Snap::Ready) => return Ok(()),
+            Ok(Snap::Failed(why)) => return Err(why),
+            _ => {}
+        }
+        if tokio::time::Instant::now() > deadline {
+            return Err(format!("{} took too long to save it.", c.label()));
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// Runs `command` on a build's sandbox in the project's clone, with the
+/// project's env vars, and waits for it, up to 30 minutes. Values ride the
+/// command's environment, which Boat keeps out of its history, and a failure
+/// reports the output's tail with each value masked.
+async fn run_step(c: &Conn, id: &str, repo: &str, step: &str, command: &str) -> Result<(), String> {
+    let p = c.provider;
+    let env = read_env(p, repo).await;
+    c.put_file(id, ".cache/dray-base/run.sh", RUN_SH).await?;
+    let mut vars = serde_json::Map::new();
+    for (name, value) in &env {
+        vars.insert(name.clone(), Value::String(value.clone()));
+    }
+    vars.insert("DRAY_REPO".into(), Value::String(repo.to_string()));
+    vars.insert("DRAY_CMD".into(), Value::String(command.to_string()));
+    exec_detached(c, id, &format!("bash -l $HOME/.cache/dray-base/run.sh {step}"), Value::Object(vars)).await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
+    let read = format!("cat \"$HOME/.cache/dray-base/{step}.status\" 2>/dev/null || echo running");
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        match exec(c, id, &read, json!({}), 30).await?.stdout.trim() {
+            "done" => return Ok(()),
+            "failed" => break,
+            _ if tokio::time::Instant::now() > deadline => return Err(format!("{command} took over 30 minutes.")),
+            _ => {}
+        }
+    }
+    // The first lines naming an error, then the last few: a stack trace alone
+    // filled the tail and hid why (pnpm's `ERR_PNPM_…` sat above it).
+    let log = format!("\"$HOME/.cache/dray-base/{step}.log\"");
+    let read = format!(
+        "{{ grep -m 5 -iE '(^|[^a-z])(error|err_)' {log}; tail -n 5 {log}; }} | grep -v '^ *at ' | awk '!seen[$0]++' | cut -c1-300"
+    );
+    let tail = exec(c, id, &read, json!({}), 30).await?.stdout;
+    let mut said = tail.trim().to_string();
+    for value in env.values().filter(|v| v.len() >= 4) {
+        said = said.replace(value, "••••");
+    }
+    Err(if said.is_empty() { format!("{command} failed.") } else { format!("{command} failed: {said}") })
+}
+
+/// Stops a build of `repo` this server runs, and deletes its sandbox.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_base_cancel(repo: String, provider: Option<String>) -> Result<BoatBase, String> {
+    let p = Provider::from_arg(provider)?;
+    let c = conn(p).await?;
+    let key = build_key(p, &repo);
+    builds().retain(|(r, handle)| {
+        let this = r.eq_ignore_ascii_case(&key);
+        if this {
+            handle.abort();
+        }
+        !this
+    });
+    let base = base_of(&read_bases(p).await, &repo).cloned().ok_or("That project has no base.")?;
+    if let Some(id) = &base.sandbox {
+        c.delete(id).await?;
+    }
+    edit_base(p, &repo, |b| {
+        b.status = if b.ready() { BaseStatus::Ready } else { BaseStatus::Setup };
+        b.job = None;
+        b.sandbox = None;
+        b.steps.clear();
+        b.error = None;
+    })
+    .await
+}
+
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// Deletes a base: a build under way, its kept sandbox, its saved snapshot
+/// and its env values.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_base_delete(repo: String, provider: Option<String>) -> Result<(), String> {
+    let p = Provider::from_arg(provider)?;
+    let c = conn(p).await?;
+    let Some(base) = base_of(&read_bases(p).await, &repo).cloned() else { return Ok(()) };
+    if base.status == BaseStatus::Building {
+        boat_base_cancel(repo.clone(), Some(p.id().into())).await?;
+    }
+    if let Some(id) = &base.kept {
+        c.delete(id).await?;
+    }
+    if let Some(name) = &base.snapshot {
+        c.delete_snapshot(name).await?;
+    }
+    crate::issues::set_credential(&env_key(p, &repo), None).await?;
+    edit_bases(p, |bases| bases.retain(|b| !b.repo.eq_ignore_ascii_case(&repo))).await
+}
+
+// Task machines.
+
+/// A new machine for one task in `repo`, from the project's base where it
+/// has a ready one, else Dray's image. Answers its machine id once its server
+/// answers, so the task can clone onto it straight away. A machine that never
+/// answers is deleted, so a retry starts clean.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_start_machine(repo: String, size: Option<String>, provider: Option<String>) -> Result<String, String> {
+    let p = Provider::from_arg(provider)?;
+    if !valid_repo(&repo) {
+        return Err("That isn't a GitHub repo.".into());
+    }
+    let size = match size {
+        Some(size) if p.rank(&size).is_none() => return Err(format!("{size} isn't a {} size", p.label())),
+        Some(size) => size,
+        None => saved_size(p).await,
+    };
+    let c = conn(p).await?;
+    let base = base_of(&read_bases(p).await, &repo).filter(|b| b.ready()).cloned();
+    let token = mint_token();
+    let kept = base.as_ref().and_then(|b| b.kept.clone()).filter(|_| base.as_ref().is_some_and(|b| b.snapshot.is_none()));
+    let snapshot = base.and_then(|b| b.snapshot);
+    let bare = kept.is_none() && snapshot.is_none();
+    let made = match (&kept, &snapshot) {
+        (Some(kept), _) => fork(&c, kept, &repo, &size).await,
+        (None, Some(snapshot)) => create(&c, Source::Snapshot(snapshot), &format!("{repo} task"), &token, &size, true).await,
+        (None, None) => {
+            let image = image(&c, &|_: &str| {}).await?;
+            create(&c, from_image(p, &image), &format!("{repo} task"), &token, &size, true).await
+        }
+    };
+    let id = match made {
+        Ok(id) => id,
+        Err(e) if e.code == "snapshot_data_expired" => return Err(expired(p, &repo).await),
+        Err(e) => return Err(Box::pin(size_refusal(&c, &size, e)).await),
+    };
+    let mark = p.byo_mark(&id);
+    let started = async {
+        let url = up(&c, &id).await?;
+        // A fork takes no files and carries the base's disk, sealed with no
+        // serve token, and some providers take none at create: this
+        // machine's own are written now, and its server restarted onto them,
+        // since one up first may have minted its own.
+        if kept.is_some() || !p.files_at_create() {
+            seed(&c, &id, &token, true).await?;
+        }
+        // A base holds the clone already. A bare machine has no GitHub login,
+        // and a released server clones through `gh` alone, which refuses
+        // without one, so a public repo is cloned here over plain git; the
+        // caller's clone then attaches it, or says why a private one failed.
+        if bare {
+            let _ = exec(&c, &id, CLONE_SH, json!({ "DRAY_REPO": repo }), 300).await;
+        }
+        let saved = machines::add_byo(&mark, p.id(), &url, &token).await?;
+        answers(&saved).await?;
+        Ok::<_, String>(saved.id)
+    };
+    match started.await {
+        Ok(id) => {
+            crate::analytics::track("feature_used", json!({ "feature": "byo_boat_machine_started", "provider": p.id() }));
+            Ok(id)
+        }
+        Err(e) => {
+            let _ = c.delete(&id).await;
+            if let Some(saved) = byo_machines(p).await.into_iter().find(|s| s.byo.as_deref() == Some(&mark)) {
+                let _ = machines::remove(&saved.id).await;
+            }
+            Err(e)
+        }
+    }
+}
+
+/// A task's machine forked from a kept base, keeping the logins on its disk.
+async fn fork(c: &Conn, base: &str, _repo: &str, size: &str) -> Result<String, Refusal> {
+    c.fork(base, size).await
+}
+
+/// A base Boat has dropped for age is marked failed, and says so rather than
+/// leaving a failed fork unexplained.
+async fn expired(p: Provider, repo: &str) -> String {
+    let _ = edit_base(p, repo, |b| {
+        b.status = BaseStatus::Failed;
+        b.kept = None;
+        b.kept_at = None;
+        b.error = Some("Boat dropped this base after 14 days stopped. Build it again.".into());
+    })
+    .await;
+    format!("{repo}'s base on Boat has expired. Build it again in Settings › Sandboxes.")
+}
+
+/// How long a kept base may sit stopped before [`watch`] wakes it: well
+/// inside Boat's 14 days, so a missed day or two still lands in time.
+const KEPT_REFRESH: chrono::TimeDelta = chrono::TimeDelta::days(10);
+
+/// Whether a base kept since `kept_at` is due a wake. An unreadable time is due.
+fn refresh_due(kept_at: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> bool {
+    kept_at
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .is_none_or(|at| now - at.with_timezone(&chrono::Utc) >= KEPT_REFRESH)
+}
+
+/// Wakes a stopped sandbox and stops it again, which leaves a new snapshot as
+/// its newest and so restarts Boat's 14 days.
+async fn wake_and_rest(c: &Conn, id: &str) -> Result<(), String> {
+    if !c.get(id).await?.running() {
+        c.resume(id).await?;
+    }
+    c.wait_running(id, START).await?;
+    Ok(c.stop(id).await?)
+}
+
+/// Wakes each kept base, and the home sandbox, due a refresh. A base being
+/// built on is left alone. Boat's alone: the others keep a stopped disk.
+async fn refresh_bases(c: &Conn) {
+    let p = c.provider;
+    if !p.drops_stopped_disks() {
+        return;
+    }
+    let now = chrono::Utc::now();
+    let due: Vec<BoatBase> = read_bases(p)
+        .await
+        .into_iter()
+        .filter(|b| b.status != BaseStatus::Building && b.kept.is_some() && refresh_due(b.kept_at.as_deref(), now))
+        .collect();
+    for base in due {
+        let Some(id) = base.kept.clone() else { continue };
+        match wake_and_rest(c, &id).await {
+            Ok(()) => {
+                let _ = edit_base(p, &base.repo, |b| b.kept_at = Some(now_rfc3339())).await;
+            }
+            Err(e) => eprintln!("[byo {}] could not wake {}'s base: {e}", p.id(), base.repo),
+        }
+    }
+    let home = read_home(p).await;
+    if let Some(id) = home.sandbox.filter(|_| refresh_due(home.kept_at.as_deref(), now)) {
+        // Running means in use, a sign-in most likely, and its own stop
+        // leaves the fresh snapshot. `rest_home` stops nothing a sign-in
+        // started while this woke it, and notes the stop.
+        let woken = match c.get(&id).await {
+            Ok(sandbox) if sandbox.running() => Ok(false),
+            Ok(_) => async {
+                c.resume(&id).await?;
+                c.wait_running(&id, START).await
+            }
+            .await
+            .map(|()| true),
+            Err(e) => Err(e.to_string()),
+        };
+        match woken {
+            Ok(true) => rest_home(c, &id).await,
+            Ok(false) => {}
+            Err(e) => eprintln!("[byo {}] could not wake the sign-ins sandbox: {e}", p.id()),
+        }
+    }
+}
+
+/// Whether a base's auto rebuild is due: its newest slot came after the
+/// schedule was set, the last auto run started and the last build saved, so
+/// a rebuild by hand since the slot counts as that slot's. A slot missed
+/// while the server was down runs once it is back, and only once.
+fn auto_due(base: &BoatBase, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let Some(auto) = base.auto else { return false };
+    let at = |s: &Option<String>| s.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+    let since = [at(&base.auto_from), at(&base.built_at)].into_iter().flatten().max();
+    since.is_none_or(|since| auto.last_slot(now) > since.with_timezone(&chrono::Utc))
+}
+
+/// Whether a turn runs on a task machine cloned from `repo`, read off its
+/// sessions' project folder, `~/dray/<name>`. A machine stopped or not
+/// answering runs none.
+async fn task_running(c: &Conn, repo: &str) -> bool {
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    for (saved, sandbox) in byo_sandboxes(c.provider).await {
+        if !c.get(&sandbox).await.is_ok_and(|s| s.running()) {
+            continue;
+        }
+        let Some(live) = rows(&saved, false).await else { continue };
+        let busy = live.iter().any(|row| {
+            let project = row.get("projectPath").and_then(Value::as_str).unwrap_or_default();
+            row.get("status").and_then(Value::as_str) == Some("in_progress")
+                && project.trim_end_matches('/').rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case(name))
+        });
+        if busy {
+            return true;
+        }
+    }
+    false
+}
+
+/// Starts the first auto rebuild due, if no job runs on any base here and
+/// no task from that base is mid-turn. One at a time: the next pass after
+/// it ends takes the next.
+async fn rebuild_due(c: &Conn) {
+    let p = c.provider;
+    if builds().iter().any(|(_, h)| !h.is_finished()) || !read_home(p).await.signed_in.ready_for_bases() {
+        return;
+    }
+    let now = chrono::Utc::now();
+    let due: Vec<BoatBase> = read_bases(p)
+        .await
+        .into_iter()
+        .filter(|b| b.status != BaseStatus::Building && b.ready() && b.setup.is_some() && auto_due(b, now))
+        .collect();
+    for base in due {
+        if task_running(c, &base.repo).await {
+            continue;
+        }
+        // Taken before the start, so a run cut off by a restart waits for
+        // the next slot rather than starting again every minute.
+        let _ = edit_base(p, &base.repo, |b| b.auto_from = Some(now_rfc3339())).await;
+        match start(c.clone(), base.repo.clone(), BaseJob::Auto, Work::Build { current: true }).await {
+            Ok(_) => return,
+            Err(e) => eprintln!("[byo {}] could not start {}'s auto rebuild: {e}", p.id(), base.repo),
+        }
+    }
+}
+
+/// Waits for dray-serve on a new or woken machine to take its token. The
+/// image's server waits up to a minute for the files a create writes. Asked
+/// something every released server knows: the image's is often older than
+/// `machine_idle`.
+async fn answers(saved: &Saved) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + START;
+    loop {
+        match machines::call(saved, "list_session_index_items", json!({ "archived": false })).await {
+            Ok(_) => return Ok(()),
+            Err(e) if tokio::time::Instant::now() > deadline => {
+                return Err(format!("The machine started, but Dray never answered on it. Last try: {e}"))
+            }
+            Err(_) => tokio::time::sleep(Duration::from_secs(3)).await,
+        }
+    }
+}
+
+/// This server's task machines on `p`.
+async fn byo_machines(p: Provider) -> Vec<Saved> {
+    machines::load().await.into_iter().filter(|s| s.byo.as_deref().is_some_and(|m| Provider::of_byo(m).0 == p)).collect()
+}
+
+/// [`byo_machines`] with each one's sandbox id on its provider.
+async fn byo_sandboxes(p: Provider) -> Vec<(Saved, String)> {
+    byo_machines(p)
+        .await
+        .into_iter()
+        .filter_map(|s| {
+            let sandbox = Provider::of_byo(s.byo.as_deref()?).1.to_string();
+            Some((s, sandbox))
+        })
+        .collect()
+}
+
+/// The provider and sandbox machine `id` (a machine id) is.
+async fn sandbox_for(id: &str) -> Result<(Provider, String), String> {
+    machines::load()
+        .await
+        .into_iter()
+        .find(|s| s.id == id)
+        .and_then(|s| s.byo)
+        .map(|mark| {
+            let (p, sandbox) = Provider::of_byo(&mark);
+            (p, sandbox.to_string())
+        })
+        .ok_or_else(|| "That isn't one of your sandbox machines.".into())
+}
+
+/// Whether a task machine's sandbox is stopped, by its `byo` mark, for a
+/// client that could not reach it. `None` where the provider could not say.
+pub async fn stopped(mark: &str) -> Option<bool> {
+    let (p, sandbox) = Provider::of_byo(mark);
+    let c = conn(p).await.ok()?;
+    c.get(sandbox).await.ok().map(|s| s.stopped())
+}
+
+/// Resumes a stopped task machine by its `byo` mark and answers once the
+/// provider runs it again; its address and token stay. Shared by every
+/// caller, so two sends waking one machine ask the provider once.
+pub async fn resume(mark: &str) -> Result<(), String> {
+    static WAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = WAKING.lock().await;
+    let (p, sandbox) = Provider::of_byo(mark);
+    let c = conn(p).await?;
+    if !c.get(sandbox).await?.running() {
+        c.resume(sandbox).await?;
+    }
+    up(&c, sandbox).await?;
+    // With no systemd (Agent37's VM) nothing starts the server after a stop
+    // that dropped memory, so it is started here where it isn't running.
+    if p != Provider::Boat {
+        exec(&c, sandbox, ENSURE_SH, json!({}), 120).await?;
+        relay(&c, sandbox).await?;
+    }
+    Ok(())
+}
+
+/// Deletes a task machine's sandbox by its `byo` mark, for the app dropping
+/// one whose task settled.
+pub async fn delete(mark: &str) -> Result<(), String> {
+    let (p, sandbox) = Provider::of_byo(mark);
+    Ok(conn(p).await?.delete(sandbox).await?)
+}
+
+/// Wakes `saved` where it is a task machine its provider says is stopped,
+/// and answers whether it is up again, so a request that found it down can
+/// retry.
+pub async fn wake_if_stopped(saved: &Saved) -> bool {
+    let Some(mark) = saved.byo.as_deref() else { return false };
+    if stopped(mark).await != Some(true) {
+        return false;
+    }
+    resume(mark).await.is_ok() && answers(saved).await.is_ok()
+}
+
+/// Wakes task machine `id` (a machine id), answering once its server does.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_wake(id: String) -> Result<(), String> {
+    let (p, sandbox) = sandbox_for(&id).await?;
+    resume(&p.byo_mark(&sandbox)).await?;
+    let saved = machines::on(&id).await?;
+    answers(&saved).await
+}
+
+/// Deletes task machine `id` (a machine id) and forgets it here.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_drop(id: String) -> Result<(), String> {
+    let (p, sandbox) = sandbox_for(&id).await?;
+    conn(p).await?.delete(&sandbox).await?;
+    crate::analytics::track("feature_used", json!({ "feature": "byo_boat_machine_dropped", "provider": p.id() }));
+    machines::remove(&id).await.map(drop)
+}
+
+/// What [`watch`] does to one machine, read off its idle report and sessions.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// Busy: the provider's own idle stop moved on.
+    KeepAwake,
+    Stop,
+    /// Every session it held is settled.
+    Delete,
+    Nothing,
+}
+
+/// `live` and `settled` count its sessions; `idle_seconds` is `None` while busy.
+/// One that never got a task — its placement failed or was cut off — holds
+/// nothing to keep, so it goes at the idle mark rather than stopping for good.
+fn step(idle_seconds: Option<u64>, live: usize, settled: usize) -> Step {
+    let idle_out = idle_seconds.is_some_and(|s| s >= IDLE_STOP);
+    if live == 0 && (settled > 0 || idle_out) {
+        return Step::Delete;
+    }
+    match idle_seconds {
+        None => Step::KeepAwake,
+        Some(s) if s >= IDLE_STOP => Step::Stop,
+        Some(_) => Step::Nothing,
+    }
+}
+
+async fn rows(saved: &Saved, archived: bool) -> Option<Vec<Value>> {
+    match machines::call(saved, "list_session_index_items", json!({ "archived": archived })).await.ok()? {
+        Value::Array(rows) => Some(rows),
+        _ => None,
+    }
+}
+
+/// When each machine whose server has no idle report of its own was first
+/// seen with no turn running, by sandbox.
+static QUIET_SINCE: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+fn quiet() -> std::sync::MutexGuard<'static, Vec<(String, std::time::Instant)>> {
+    QUIET_SINCE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Seconds idle, or `None` while busy. The machine's own report where its
+/// server has one; a released server has none yet, so it is read off the
+/// sessions there — a turn running is busy — and timed here.
+async fn idle_seconds(saved: &Saved, sandbox: &str, live: &[Value]) -> Option<u64> {
+    if let Ok(report) = machines::call(saved, "machine_idle", Value::Null).await {
+        let idle = report.get("idle").and_then(Value::as_bool).unwrap_or(false);
+        return idle.then(|| report.get("idleSeconds").and_then(Value::as_u64).unwrap_or(0));
+    }
+    let busy = live.iter().any(|row| row.get("status").and_then(Value::as_str) == Some("in_progress"));
+    let mut quiet = quiet();
+    if busy {
+        quiet.retain(|(s, _)| s != sandbox);
+        return None;
+    }
+    let since = match quiet.iter().find(|(s, _)| s == sandbox) {
+        Some((_, at)) => *at,
+        None => {
+            quiet.push((sandbox.to_string(), std::time::Instant::now()));
+            std::time::Instant::now()
+        }
+    };
+    Some(since.elapsed().as_secs())
+}
+
+/// One pass over this server's task machines on `c`'s provider.
+async fn tend(c: &Conn) {
+    for (saved, sandbox) in byo_sandboxes(c.provider).await {
+        // A stopped one is left alone until a send wakes it or its task
+        // settles, and its quiet clock starts again once it is woken.
+        if !c.get(&sandbox).await.is_ok_and(|s| s.running()) {
+            quiet().retain(|(s, _)| s != &sandbox);
+            continue;
+        }
+        let (Some(live), Some(settled)) = (rows(&saved, false).await, rows(&saved, true).await) else { continue };
+        let idle = idle_seconds(&saved, &sandbox, &live).await;
+        let result = match step(idle, live.len(), settled.len()) {
+            Step::KeepAwake => c.keep_awake(&sandbox).await,
+            Step::Stop => c.stop(&sandbox).await,
+            Step::Delete => match c.delete(&sandbox).await {
+                Ok(()) => machines::remove(&saved.id).await.map(drop).map_err(|e| Refusal::new(c.label(), &e)),
+                Err(e) => Err(e),
+            },
+            Step::Nothing => Ok(()),
+        };
+        if let Err(e) = result {
+            eprintln!("[byo {}] {}: {e}", c.provider.id(), saved.name);
+        }
+    }
+}
+
+/// Tends this server's task machines every minute, on each provider it holds
+/// a key for.
+pub async fn watch(sink: crate::sink::Sink) {
+    let _ = SINK.set(sink);
+    let mut every = tokio::time::interval(WATCH_EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        for p in Provider::ALL {
+            if let Ok(c) = conn(p).await {
+                tend(&c).await;
+                refresh_bases(&c).await;
+                rebuild_due(&c).await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each switched-on app with a build gets its own step between Install
+    /// and Save, which is where `build` counts its steps from.
+    #[test]
+    fn a_build_plans_one_step_per_app_it_builds() {
+        let app = |name: &str, path: &str, enabled: bool, build: &str| BaseApp {
+            name: name.into(),
+            path: path.into(),
+            enabled,
+            build: build.into(),
+            test: String::new(),
+        };
+        let setup = BaseSetup {
+            install: "pnpm install".into(),
+            apps: vec![
+                app("web", "apps/web", true, "pnpm --filter web build"),
+                app("off", "apps/off", false, "cargo build"),
+                app("nobuild", "apps/x", true, " "),
+                app("dray", "apps/desktop/src-tauri", true, "cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml"),
+            ],
+            ..Default::default()
+        };
+        let steps = plan("o/r", &setup);
+        let names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Sandbox", "Clone r", "Sign-ins", "Install", "Build web", "Build dray", "Save base"]);
+        assert_eq!(steps[FIRST_APP_STEP].name, "Build web");
+        assert_eq!(steps[FIRST_APP_STEP + 1].detail.as_deref(), Some("apps/desktop/src-tauri"));
+    }
+
+    /// The app reads a remote connect's failure off its sentence alone, so
+    /// each of `boat_connect`'s own refusals must read back as its kind.
+    #[test]
+    fn a_connect_refusal_reads_back_as_its_kind() {
+        let refused = |said: &str| Refusal::new("Boat", said);
+        for p in Provider::ALL {
+            assert_eq!(failure_of(&not_a_key(p)), ConnectFailure::Malformed, "{}", p.id());
+        }
+        assert_eq!(failure_of(KEY_REFUSED), ConnectFailure::Rejected);
+        assert_eq!(failure_of("Agent37 didn't accept that key."), ConnectFailure::Rejected);
+        let cant_list = format!("{CANT_LIST} {}", refused("answered 403 Forbidden"));
+        assert_eq!(failure_of(&cant_list), ConnectFailure::NoAccess);
+        let offline = format!("{CANT_LIST} {}", refused("couldn't be reached."));
+        assert_eq!(failure_of(&offline), ConnectFailure::Unreachable);
+        assert_eq!(failure_of("unknown command boat_connect"), ConnectFailure::Other);
+    }
+
+    #[test]
+    fn codex_account_reads_email_and_plan_off_account_read() {
+        let line = r#"{"id":1,"result":{"account":{"type":"chatgpt","email":"a@b.dev","planType":"plus"},"requiresOpenaiAuth":true}}"#;
+        assert_eq!(codex_account(line), (Some("a@b.dev".into()), Some("plus".into())));
+        // Signed out, an API key, or an unknown plan say nothing.
+        let none = r#"{"id":1,"result":{"account":null,"requiresOpenaiAuth":true}}"#;
+        assert_eq!(codex_account(none), (None, None));
+        assert_eq!(codex_account(r#"{"id":1,"result":{"account":{"type":"apiKey"}}}"#), (None, None));
+        let unknown = r#"{"id":1,"result":{"account":{"type":"chatgpt","email":null,"planType":"unknown"}}}"#;
+        assert_eq!(codex_account(unknown), (None, None));
+        assert_eq!(codex_account(""), (None, None));
+    }
+
+    #[test]
+    fn steps_follow_idle_and_settled_sessions() {
+        assert_eq!(step(None, 1, 0), Step::KeepAwake);
+        assert_eq!(step(Some(30), 1, 0), Step::Nothing);
+        assert_eq!(step(Some(IDLE_STOP), 1, 0), Step::Stop);
+        // A machine still being set up holds nothing yet, and is no settled one.
+        assert_eq!(step(Some(IDLE_STOP - 1), 0, 0), Step::Nothing);
+        assert_eq!(step(None, 0, 0), Step::KeepAwake);
+        // One that never got a task goes at the idle mark.
+        assert_eq!(step(Some(IDLE_STOP), 0, 0), Step::Delete);
+        assert_eq!(step(None, 0, 2), Step::Delete);
+        assert_eq!(step(Some(5), 0, 1), Step::Delete);
+    }
+
+    #[test]
+    fn a_kept_base_is_woken_inside_fourteen_days() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-20T00:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        assert!(!refresh_due(Some("2026-12-11T00:00:00Z"), now), "nine days");
+        assert!(refresh_due(Some("2026-12-10T00:00:00Z"), now), "ten days");
+        assert!(refresh_due(None, now), "never stopped here is due");
+        assert!(refresh_due(Some("yesterday"), now), "an unreadable time is due");
+    }
+
+    #[test]
+    fn a_base_waits_on_github_and_one_agent() {
+        let signed = || Some(SignedIn { who: None, plan: None, at: "2026-12-08T00:00:00Z".into() });
+        let mut s = SignIns::default();
+        assert!(!s.ready_for_bases());
+        s.github = signed();
+        assert!(!s.ready_for_bases(), "GitHub alone runs no task");
+        *s.slot("grok") = signed();
+        assert!(s.ready_for_bases(), "any agent will do");
+        s.github = None;
+        assert!(!s.ready_for_bases(), "no GitHub, no clone");
+    }
+
+    #[test]
+    fn every_agent_has_its_own_slot_and_a_linux_installer() {
+        for agent in &AGENTS {
+            let mut s = SignIns::default();
+            *s.slot(agent.id) = Some(SignedIn { who: None, plan: None, at: String::new() });
+            let filled = [&s.claude, &s.codex, &s.github, &s.grok, &s.fx, &s.pi, &s.opencode, &s.antigravity]
+                .iter()
+                .filter(|a| a.is_some())
+                .count();
+            assert_eq!(filled, 1, "{} lands in one slot", agent.id);
+            if let Some(h) = agent.harness {
+                assert!(h.unix_install_command().starts_with("curl -fsSL https://"), "{} installs on Linux", agent.id);
+            }
+            assert!(LOGIN_SH.contains(&format!("\n  {}) cmd=", agent.id)), "login.sh signs in {}", agent.id);
+        }
+        assert!(agent_of("gemini").is_err());
+    }
+
+    /// Claude's terminal reads Enter as a carriage return, and draws the
+    /// spaces in its retry prompt as cursor moves: a code sent with `\n`, or a
+    /// refusal grepped for plain spaces, hung the sign-in (#1906).
+    #[test]
+    fn claudes_code_ends_in_enter_and_its_refusal_is_read() {
+        assert!(CODE_SH.contains(r#"printf "%s" "$DRAY_CODE" > "$1"' _ "$p" || exit 4
+sleep 0.3
+timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
+        assert!(LOGIN_SH.contains(r"'s/\x1b\[[0-9]*[CG]/ /g'"));
+        assert!(LOGIN_SH.contains("Press +Enter +to +retry"));
+    }
+
+    /// login.sh's own lines run over `claude setup-token`'s success screen, as
+    /// 2.1.332 draws it: the token on its line, Ink's colours around it, and
+    /// "Store this token securely" on the next. Reading the lines joined took
+    /// that sentence in as token, and every task answered 401 (#1941). GNU
+    /// sed's `\x1b` is why it runs on Linux alone, as login.sh does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn claudes_token_is_read_off_its_own_line() {
+        let line = |start: &str| LOGIN_SH.lines().map(str::trim).find(|l| l.starts_with(start)).unwrap();
+        let token = "sk-ant-oat01-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcdefAA";
+        let screen = format!(
+            "\x1b[32m✓\x1b[39m Long-lived authentication token created\r\n\r\n\
+             Your OAuth token (valid for 1 year):\r\n\r\n\x1b[33m{token}\x1b[39m\r\n\r\n\
+             \x1b[2mStore this token securely. You won't be able to see it again.\x1b[22m\r\n\r\n\
+             \x1b[2mUse this token by setting: export CLAUDE_CODE_OAUTH_TOKEN=<token>\x1b[22m\r\n"
+        );
+        let dir = std::env::temp_dir().join(format!("dray-login-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("log");
+        std::fs::write(&log, screen).unwrap();
+        let script = format!("log=$1\n{}\n{}\nprintf %s \"$token\"", line("plain() {"), line("token=$(plain"));
+        let out = std::process::Command::new("bash").args(["-c", &script, "_"]).arg(&log).output().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), token);
+    }
+
+    /// Every provider answers the seam the same way, against a fake shaped as
+    /// its docs say its API answers: what one call writes the next reads, a
+    /// snapshot and a fork carry the disk, a stopped sandbox wakes, and a
+    /// delete is final. One test, since the fakes' addresses are process-wide.
+    #[tokio::test]
+    async fn every_provider_answers_the_seam() {
+        let fake = fakes::start().await;
+        for (var, prefix) in [
+            ("DRAY_BOAT_API", "boat"),
+            ("DRAY_INSTABOX_API", "instabox"),
+            ("DRAY_AGENT37_API", "agent37"),
+            ("DRAY_AGENT37_SANDBOX", "agent37sb"),
+            ("DRAY_E2B_API", "e2b"),
+            ("DRAY_E2B_ENVD", "envd"),
+        ] {
+            std::env::set_var(var, format!("{}/{prefix}", fake.url));
+        }
+        for p in Provider::ALL {
+            let c = Conn { provider: p, key: fakes::KEY.into() };
+            let who = p.id();
+            let bad = Conn { provider: p, key: "wrong".into() };
+            assert_eq!(bad.verify().await.err().map(|e| e.0), Some(ConnectFailure::Rejected), "{who}");
+            c.verify().await.unwrap_or_else(|e| panic!("{who}: {}", e.1));
+            assert!(!c.allowed_sizes().await.is_empty(), "{who}");
+
+            let size = p.default_size();
+            let from = if p == Provider::Boat { boat_api::image() } else { stock(p).to_string() };
+            let token = mint_token();
+            let id = create(&c, Source::Image(&from), "o/r task", &token, size, true).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            assert!(p.valid_id(&id), "{who}: {id}");
+            let url = up(&c, &id).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            assert!(url.starts_with("wss://") && url.contains("7317") || url.contains("slug"), "{who}: {url}");
+            if !p.files_at_create() {
+                seed(&c, &id, &token, true).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+                let mark = std::fs::read_to_string(fake.home(&id).join(".dray/cloud-machine")).unwrap();
+                assert_eq!(mark, id, "{who}: the mark names the machine");
+            }
+            let home = fake.home(&id);
+            assert_eq!(std::fs::read_to_string(home.join(".dray/serve-token")).unwrap(), token, "{who}");
+            assert_eq!(std::fs::read_to_string(home.join(TASK_MARK)).unwrap(), task_mark_body(p), "{who}");
+
+            let text = "it's \"$HOME\"\nand on";
+            c.put_file(&id, "notes/x.txt", text).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            let read = exec(&c, &id, "cat \"$HOME/notes/x.txt\"", json!({}), 30).await.unwrap();
+            assert_eq!((read.exit, read.stdout.as_str()), (0, text), "{who}");
+            let env = exec(&c, &id, "printf %s \"$A\"; exit 3", json!({ "A": "a 'b' $c" }), 30).await.unwrap();
+            assert_eq!((env.exit, env.stdout.as_str()), (3, "a 'b' $c"), "{who}");
+            exec_detached(&c, &id, "printf done > \"$HOME/$OUT\"", json!({ "OUT": "detached" })).await.unwrap();
+            let mut landed = false;
+            for _ in 0..50 {
+                landed = std::fs::read_to_string(home.join("detached")).is_ok_and(|s| s == "done");
+                if landed {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(landed, "{who}: a detached command runs");
+
+            c.keep_awake(&id).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            c.stop(&id).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            assert!(c.get(&id).await.unwrap().stopped(), "{who}");
+            c.resume(&id).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            c.wait_running(&id, START).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+
+            let name = p.snapshot_name("o/r");
+            assert!(c.keeps_snapshots().await, "{who}");
+            assert!(c.save_snapshot(&id, &name).await.unwrap_or_else(|e| panic!("{who}: {e}")), "{who}");
+            saved_snapshot(&c, &name).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            let copy = create(&c, Source::Snapshot(&name), "o/r task", &mint_token(), size, true).await.unwrap();
+            c.wait_running(&copy, START).await.unwrap();
+            assert_eq!(std::fs::read_to_string(fake.home(&copy).join("notes/x.txt")).unwrap(), text, "{who}: a snapshot carries the disk");
+
+            c.stop(&copy).await.unwrap();
+            let forked = c.fork(&copy, size).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            assert_eq!(std::fs::read_to_string(fake.home(&forked).join("notes/x.txt")).unwrap(), text, "{who}: a fork carries the disk");
+
+            c.delete_snapshot(&name).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            assert_eq!(c.snapshot_state(&name).await.unwrap(), Snap::Missing, "{who}");
+            c.delete_snapshot(&name).await.unwrap_or_else(|e| panic!("{who}: a second delete is no error: {e}"));
+            for gone in [&id, &copy, &forked] {
+                c.delete(gone).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+                c.delete(gone).await.unwrap_or_else(|e| panic!("{who}: a second delete is no error: {e}"));
+                assert!(c.get(gone).await.map_or_else(|e| e.not_found(), |s| s.failed()), "{who}: gone");
+            }
+        }
+    }
+
+    /// The seam against a real account: `DRAY_LIVE_PROVIDER` names it and
+    /// `DRAY_LIVE_KEY` holds the key. Makes, snapshots, forks and deletes real
+    /// sandboxes at the smallest size, so it runs only when asked:
+    /// `cargo test --lib live_provider_seam -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn live_provider_seam() {
+        let p = Provider::parse(&std::env::var("DRAY_LIVE_PROVIDER").unwrap()).unwrap();
+        let c = Conn { provider: p, key: std::env::var("DRAY_LIVE_KEY").unwrap() };
+        let t0 = std::time::Instant::now();
+        let say = |what: &str| eprintln!("[{:>6.1}s] {} {what}", t0.elapsed().as_secs_f32(), p.id());
+        let who = c.verify().await.unwrap_or_else(|e| panic!("verify: {}", e.1));
+        say(&format!("verified, login {who:?}"));
+        let sizes = c.allowed_sizes().await;
+        say(&format!("sizes {sizes:?}"));
+        let size = sizes.first().copied().unwrap_or(p.default_size());
+        let mut made = Vec::new();
+        let run = async {
+            let id = c.create(Source::Image(stock(p)), "dray-live-test", size, &[]).await?;
+            made.push(id.clone());
+            say(&format!("created {id}"));
+            c.wait_running(&id, START).await?;
+            say("running");
+            let url = c.host(&id).await?;
+            say(&format!("serve url {url}"));
+            c.put_file(&id, ".dray-live/x.txt", "it's \"live\"").await?;
+            let read = exec(&c, &id, "cat \"$HOME/.dray-live/x.txt\"; whoami; uname -m; nproc; free -m | sed -n 2p; df -h $HOME | tail -1; (command -v systemctl && [ -d /run/systemd/system ] && echo systemd) || echo no-systemd; sudo -n true 2>/dev/null && echo sudo || echo no-sudo", json!({}), 60).await?;
+            say(&format!("exec {} -> {:?}", read.exit, read.stdout));
+            let env = exec(&c, &id, "printf %s \"$A\"; exit 3", json!({ "A": "a 'b' $c" }), 30).await?;
+            assert_eq!((env.exit, env.stdout.as_str()), (3, "a 'b' $c"));
+            say("env and exit code ok");
+            exec_detached(&c, &id, "sleep 1; printf done > \"$HOME/.dray-live/d\"", json!({})).await?;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let d = exec(&c, &id, "cat \"$HOME/.dray-live/d\" 2>/dev/null || echo missing", json!({}), 30).await?;
+            say(&format!("detached -> {:?}", d.stdout.trim()));
+            c.keep_awake(&id).await?;
+            say("kept awake");
+            c.stop(&id).await?;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+            while !c.get(&id).await?.stopped() {
+                if tokio::time::Instant::now() > deadline {
+                    return Err("never stopped".to_string());
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            say("stopped");
+            c.resume(&id).await?;
+            c.wait_running(&id, START).await?;
+            say("resumed");
+            let still = exec(&c, &id, "cat \"$HOME/.dray-live/x.txt\"", json!({}), 30).await?;
+            assert_eq!(still.stdout, "it's \"live\"", "the disk survives a stop");
+            let name = "dray-live-test-snap";
+            let saved = c.save_snapshot(&id, name).await?;
+            say(&format!("snapshot asked: {saved}"));
+            saved_snapshot(&c, name).await?;
+            say("snapshot ready");
+            let copy = c.create(Source::Snapshot(name), "dray-live-copy", size, &[]).await?;
+            made.push(copy.clone());
+            c.wait_running(&copy, START).await?;
+            let carried = exec(&c, &copy, "cat \"$HOME/.dray-live/x.txt\"", json!({}), 60).await?;
+            say(&format!("from snapshot -> {:?}", carried.stdout));
+            let forked = c.fork(&copy, size).await?;
+            made.push(forked.clone());
+            c.wait_running(&forked, START).await?;
+            let carried = exec(&c, &forked, "cat \"$HOME/.dray-live/x.txt\"", json!({}), 60).await?;
+            say(&format!("fork -> {:?}", carried.stdout));
+            Ok::<_, String>(())
+        }
+        .await;
+        // Sandboxes before the snapshot: E2B refuses to delete a template
+        // sandboxes made from it still run on.
+        for id in &made {
+            let gone = c.delete(id).await;
+            say(&format!("delete {id}: {gone:?}"));
+        }
+        let snap = c.delete_snapshot("dray-live-test-snap").await;
+        say(&format!("snapshot delete {snap:?}, now {:?}", c.snapshot_state("dray-live-test-snap").await));
+        run.unwrap();
+        snap.unwrap();
+    }
+
+    /// A task machine's start against a real account, as far as its server
+    /// answering on its token: Dray's image (`dray-image`, made already),
+    /// seeded, the server reached at its public URL. Same variables as
+    /// [`live_provider_seam`]; deletes what it made.
+    #[tokio::test]
+    #[ignore]
+    async fn live_task_machine_answers() {
+        let p = Provider::parse(&std::env::var("DRAY_LIVE_PROVIDER").unwrap()).unwrap();
+        let c = Conn { provider: p, key: std::env::var("DRAY_LIVE_KEY").unwrap() };
+        let token = mint_token();
+        let size = c.allowed_sizes().await.first().copied().unwrap_or(p.default_size());
+        let id = create(&c, from_image(p, IMAGE_NAME), "dray-live-probe", &token, size, true).await.unwrap();
+        let run = async {
+            let url = up(&c, &id).await?;
+            seed(&c, &id, &token, true).await?;
+            let probe = "ps -eo pid,lstart,args | grep -E '[d]ray-serve|[d]ray-cloud' | cut -c1-160; \
+                         printf 'file token %s\\n' \"$(head -c 8 ~/.dray/serve-token)\"; \
+                         printf 'serve-port %s\\n' \"$(tr '\\n' ' ' < ~/.dray/serve-port)\"; tail -n 5 ~/.dray/server.log 2>/dev/null";
+            let seen = exec(&c, &id, probe, json!({}), 60).await?;
+            eprintln!("{url}\nwritten token {}\n{}", &token[..8], seen.stdout);
+            Ok::<_, String>(())
+        }
+        .await;
+        let _ = c.delete(&id).await;
+        run.unwrap();
+    }
+
+    #[test]
+    fn repos_are_checked() {
+        assert!(valid_repo("owner/name"));
+        assert!(!valid_repo("owner/name/extra"));
+        assert!(!valid_repo("owner/na me"));
+        assert!(!valid_repo("/name"));
+    }
+
+    #[test]
+    fn tokens_are_what_dray_serve_keeps() {
+        let token = mint_token();
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn sizes_are_named_by_spec_and_plan_refusals_read() {
+        assert_eq!(size_of(Provider::Boat, "large").unwrap().name, "8 vCPU · 16 GB");
+        assert_eq!(size_of(Provider::Agent37, "4cpu-16gb").unwrap().name, "4 vCPU · 16 GB");
+        assert!(Provider::Boat.rank("huge").is_none());
+        let refused = |code: &str| Refusal { code: code.into(), ..Refusal::new("Boat", "") };
+        for code in ["machine_class_plan_required", "plan_required", "spec_not_allowed", "tier_limit"] {
+            assert!(plan_refused(&refused(code)), "{code}");
+        }
+        assert!(!plan_refused(&refused("")));
+    }
+
+    #[test]
+    fn every_provider_has_its_default_size() {
+        for p in Provider::ALL {
+            assert!(p.rank(p.default_size()).is_some(), "{}", p.id());
+            assert!(p.basic_sizes().iter().all(|s| p.rank(s).is_some()), "{}", p.id());
+        }
+    }
+
+    #[test]
+    fn a_release_reads_off_dray_serve_version() {
+        assert_eq!(release_of("dray-serve 0.26.0\n").as_deref(), Some("0.26.0"));
+        assert_eq!(release_of("dray-serve 0.27.0-beta.2").as_deref(), Some("0.27.0-beta.2"));
+        assert_eq!(release_of("dray-serve dev"), None, "a local build is no release");
+        assert_eq!(release_of("command not found"), None);
+        assert!(behind("0.26.0", "0.27.0"));
+        assert!(behind("0.27.0-beta.2", "0.27.0"), "a beta sorts below its release");
+        assert!(!behind("0.27.0", "0.27.0"));
+        assert!(!behind("0.28.0", "0.27.0"), "ahead of the channel is not behind");
+    }
+
+    fn at(s: &str) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc)
+    }
+
+    #[test]
+    fn a_slot_is_the_newest_time_of_day_or_week_passed() {
+        // 2026-12-09 is a Wednesday.
+        let daily = AutoRebuild { every: Every::Daily, day: 0, minute: 3 * 60 };
+        assert_eq!(daily.last_slot(at("2026-12-09T03:00:00Z")), at("2026-12-09T03:00:00Z"));
+        assert_eq!(daily.last_slot(at("2026-12-09T02:59:59Z")), at("2026-12-08T03:00:00Z"));
+        let monday = AutoRebuild { every: Every::Weekly, day: 0, minute: 3 * 60 };
+        assert_eq!(monday.last_slot(at("2026-12-09T12:00:00Z")), at("2026-12-07T03:00:00Z"));
+        assert_eq!(monday.last_slot(at("2026-12-07T02:00:00Z")), at("2026-11-30T03:00:00Z"));
+        let sunday = AutoRebuild { every: Every::Weekly, day: 6, minute: 23 * 60 + 30 };
+        assert_eq!(sunday.last_slot(at("2026-12-09T12:00:00Z")), at("2026-12-06T23:30:00Z"));
+    }
+
+    #[test]
+    fn an_auto_rebuild_is_due_once_per_slot_after_it_was_set() {
+        let mut base = BoatBase {
+            repo: "o/r".into(),
+            status: BaseStatus::Ready,
+            setup: None,
+            steps: Vec::new(),
+            sandbox: None,
+            snapshot: Some("s".into()),
+            kept: None,
+            kept_at: None,
+            built_at: Some("2026-12-01T00:00:00Z".into()),
+            error: None,
+            dray: None,
+            job: None,
+            auto: None,
+            auto_from: None,
+            failed_apps: Vec::new(),
+        };
+        assert!(!auto_due(&base, at("2026-12-09T12:00:00Z")), "off is never due");
+        base.auto = Some(AutoRebuild { every: Every::Daily, day: 0, minute: 3 * 60 });
+        // Set at 11:00 for 03:00: today's slot has passed, so nothing until tomorrow's.
+        base.auto_from = Some("2026-12-09T11:00:00Z".into());
+        assert!(!auto_due(&base, at("2026-12-09T12:00:00Z")));
+        assert!(auto_due(&base, at("2026-12-10T03:00:00Z")));
+        // A started run takes its slot, failed or not.
+        base.auto_from = Some("2026-12-10T03:00:30Z".into());
+        assert!(!auto_due(&base, at("2026-12-10T09:00:00Z")));
+        // A rebuild by hand after the slot counts as that slot's.
+        base.auto_from = Some("2026-12-09T11:00:00Z".into());
+        base.built_at = Some("2026-12-10T04:00:00Z".into());
+        assert!(!auto_due(&base, at("2026-12-10T09:00:00Z")));
+        // A slot missed while the server was down still runs, once.
+        assert!(auto_due(&base, at("2026-12-12T08:00:00Z")));
+    }
+}

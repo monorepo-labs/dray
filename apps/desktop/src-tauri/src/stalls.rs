@@ -331,11 +331,76 @@ struct Judged<'a> {
     machine: Option<&'a Remote>,
 }
 
+/// Whether a task with these facts still has work of its own going: a turn,
+/// a background job, a card, or a usage-limit `continue` due.
+fn working(facts: &TaskFacts) -> bool {
+    facts.busy || facts.background || facts.asking || facts.item.continue_at.is_some()
+}
+
+/// The sessions among `tasks` waiting on a child they started rather than on
+/// anyone: one under a child still working, or one that finished after its
+/// parent last moved and whose report is on its way up (`report_to_parent`
+/// lands it as the parent's next turn, which moves the parent). A report that
+/// never lands holds its parent for one stall wait at most. Ancestors are held
+/// too, since a task waits on its child's child as much as on the child.
+fn waiting_on_children(tasks: &[&TaskFacts], now: i64) -> HashSet<String> {
+    let by_id: HashMap<&str, &SessionIndexItem> = tasks.iter().map(|f| (f.item.session_id.as_str(), &f.item)).collect();
+    let mut held = HashSet::new();
+    for f in tasks {
+        let child = &f.item;
+        let Some(parent) = child.parent_session_id.as_deref().and_then(|p| by_id.get(p)) else { continue };
+        let reporting = match (ms(&child.modified), ms(&parent.modified)) {
+            (Some(c), Some(p)) => c > p && now - c < stall_ms(),
+            _ => false,
+        };
+        if !(working(f) || reporting) {
+            continue;
+        }
+        let mut up = Some(*parent);
+        while let Some(p) = up {
+            if !held.insert(p.session_id.clone()) {
+                break;
+            }
+            up = p.parent_session_id.as_deref().and_then(|id| by_id.get(id)).copied();
+        }
+    }
+    held
+}
+
+/// Whether `task` waits on a live child of its own on this server, judged the
+/// way the stall pass judges it: for [`nudge_bot`](crate::orchestration::nudge_bot),
+/// so an app judging stalls itself beside this server never nudges the bot
+/// about a task its own tester is still working for.
+pub async fn waits_on_child(task: &SessionIndexItem) -> bool {
+    let items = store::read_index().await.unwrap_or_default();
+    let live = crate::serve::live_flags();
+    let state = STATE.lock().await;
+    let facts: Vec<TaskFacts> = crew(&items, &[task.session_id.as_str()])
+        .into_iter()
+        .chain(std::iter::once(task))
+        .map(|i| facts_of(i, &live, &state.marks, &state.moved_at))
+        .collect();
+    drop(state);
+    let refs: Vec<&TaskFacts> = facts.iter().collect();
+    waiting_on_children(&refs, now_ms()).contains(&task.session_id)
+}
+
 /// The tasks among `tasks` that have stalled, oldest first. `ready_since` is
 /// the desktop's `readySince`, kept across calls: when each task's PR was seen
 /// turning ready, `0` where it was ready when first seen, `-1` while it is not.
 fn stalled(tasks: &[Judged], ready_since: &mut HashMap<String, i64>, now: i64) -> Vec<Stall> {
     let mut stalls = Vec::new();
+    let on_child = waiting_on_children(&tasks.iter().map(|j| j.facts).collect::<Vec<_>>(), now);
+    // A task's sub-task idle with no PR to mend or merge waits on that task,
+    // which holds its report (or is held by it until the report lands): never
+    // on the reader. Nudged as one, it woke its task to say nothing.
+    let ids: HashSet<&str> = tasks.iter().map(|j| j.facts.item.session_id.as_str()).collect();
+    let sub_tasks: HashSet<&str> = tasks
+        .iter()
+        .map(|j| &j.facts.item)
+        .filter(|i| i.parent_session_id.as_deref().is_some_and(|p| ids.contains(p)))
+        .map(|i| i.session_id.as_str())
+        .collect();
     for Judged { facts, machine } in tasks {
         let item = &facts.item;
         let id = &item.session_id;
@@ -360,7 +425,7 @@ fn stalled(tasks: &[Judged], ready_since: &mut HashMap<String, i64>, now: i64) -
         }
         // Not judged until its repo has been read: unread, a ready PR looks
         // like a task idle on the reader.
-        if !facts.pr_known || facts.busy || facts.background || facts.asking || item.aside || item.continue_at.is_some() {
+        if !facts.pr_known || working(facts) || item.aside || on_child.contains(id) {
             continue;
         }
         // A merge elsewhere drops every open PR there to unknown for a poll.
@@ -399,13 +464,21 @@ fn stalled(tasks: &[Judged], ready_since: &mut HashMap<String, i64>, now: i64) -
                 let key = format!("{id}:{status}:{}", item.modified);
                 stalls.push(Stall { row: row(StallKind::Waiting, touched, key, false), fix: Some((status, problem)) });
             }
-        } else if idle {
+        } else if idle && !sub_tasks.contains(id.as_str()) {
             let key = format!("{id}:waiting:{}", item.modified);
             stalls.push(Stall { row: row(StallKind::Waiting, touched, key, false), fix: None });
         }
     }
     stalls.sort_by_key(|s| s.row.since);
     stalls
+}
+
+/// Whether a stall is the reader's to see: a PR ready to merge, or a task idle
+/// on the reader once its line says what for. A waiting row with no line was
+/// one nobody could act on, and often no wait on the reader at all; until the
+/// triage or the bot writes one, the stall is the bot's alone, as a fix is.
+fn on_card(stall: &Stall) -> bool {
+    stall.fix.is_none() && (stall.row.kind == StallKind::Ready || stall.row.need.is_some())
 }
 
 /// What the bot wrote the reader needs, written since the task last moved.
@@ -601,7 +674,7 @@ static POKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 /// card or take it off wakes the judge.
 pub fn poke(event: &str, payload: &Value) {
     let wakes = match event {
-        "session_status" | "session_changed" | "session_created" | "session_serving" => true,
+        "session_status" | "session_changed" | "session_created" | "session_serving" | "held_flags_changed" => true,
         "agent_event" => matches!(
             payload["payload"]["type"].as_str(),
             Some("permission_requested" | "questions_asked" | "permission_decided" | "background_tasks_changed")
@@ -697,20 +770,22 @@ pub async fn last_known(id: &str) -> Option<SessionIndexItem> {
 /// as a `github:` key, as their machines last described them: merged through
 /// that key, they are in no index here to match by branch.
 pub async fn remote_with_pr(cwd: &str, number: u64) -> Vec<SessionIndexItem> {
-    let Some(slug) = crate::github::slug_of(cwd) else { return Vec::new() };
+    let Some(slug) = crate::github::key_slug(cwd) else { return Vec::new() };
     let mut state = STATE.lock().await;
     load_remote(&mut state).await;
     state
         .remote
         .values()
         .flat_map(|r| &r.facts)
-        .filter(|f| {
-            f.pr.as_ref().is_some_and(|p| {
-                p.number == number && crate::github::slug_from_pr_url(&p.url).as_deref() == Some(slug)
-            })
-        })
+        .filter(|f| f.pr.as_ref().is_some_and(|p| names_pr(p, &slug, number)))
         .map(|f| f.item.clone())
         .collect()
+}
+
+/// Whether `mark` is PR `number` in the repo `slug` names, a `gitlab:` key
+/// included: two forges number their PRs apart, so the number alone is not it.
+fn names_pr(mark: &PrMark, slug: &str, number: u64) -> bool {
+    mark.number == number && crate::github::slug_from_pr_url(&mark.url).as_deref() == Some(slug)
 }
 
 /// A machine failed the reports poll, or is turned off: its tasks stay, from
@@ -895,12 +970,12 @@ async fn pass(sink: &Sink) {
         let down = remote.machine.as_ref().is_some_and(|m| m.offline);
         for f in remote.facts.iter().filter(|f| down || f.offline) {
             if let Some(slug) = f.pr.as_ref().and_then(|p| crate::github::slug_from_pr_url(&p.url)) {
-                repos.insert(format!("{}{slug}", crate::github::SLUG_PREFIX));
+                repos.insert(crate::github::slug_key(&slug));
             }
         }
         for f in &remote.facts {
             if let Some(slug) = f.pr.as_ref().and_then(|p| crate::github::slug_from_pr_url(&p.url)) {
-                kept.insert(format!("{}{slug}", crate::github::SLUG_PREFIX));
+                kept.insert(crate::github::slug_key(&slug));
             }
         }
     }
@@ -920,6 +995,11 @@ async fn pass(sink: &Sink) {
     let live = crate::serve::live_flags();
     let now = now_ms();
     let ours = ours_of(&here);
+    // Set aside, or merged and settled, from a client while the task's machine
+    // was down: that machine's facts still say live, and a deleted sandbox's
+    // always will, so the card and its nudges read the held flag over them.
+    let held: HashMap<String, crate::held_flags::Held> =
+        crate::held_flags::shown().await.into_iter().map(|h| (h.session_id.clone(), h)).collect();
     let mut state = STATE.lock().await;
     for item in &ours {
         let moved = state.moved_at.get(&item.session_id).is_none_or(|(m, _)| m != &item.modified);
@@ -943,7 +1023,10 @@ async fn pass(sink: &Sink) {
             // Only one no retry can mend answers "no PR" outright; any other
             // leaves an unread repo unread, its tasks unjudged until one lands.
             Ok(Err(e)) => {
-                let gave_up = matches!(e, crate::github::PrUnavailable::NoCli | crate::github::PrUnavailable::NoRemote);
+                let gave_up = matches!(
+                    e,
+                    crate::github::PrUnavailable::NoCli | crate::github::PrUnavailable::NoGlab | crate::github::PrUnavailable::NoRemote
+                );
                 marks.due = issued + if gave_up { MARKS_GAVE_UP } else { MARKS_RETRY };
                 marks.known |= gave_up;
             }
@@ -957,11 +1040,14 @@ async fn pass(sink: &Sink) {
         let Some(machine) = &r.machine else { continue };
         for f in &r.facts {
             let mut f = f.clone();
+            if let Some(h) = held.get(&f.item.session_id) {
+                h.overlay(&mut f.item);
+            }
             if machine.offline || f.offline {
                 // Liveness is as last known; the PR is read afresh by its repo.
                 let slug = f.pr.as_ref().and_then(|p| crate::github::slug_from_pr_url(&p.url));
                 if let (Some(slug), Some(old)) = (slug, f.pr.clone()) {
-                    if let Some(m) = state.marks.get(&format!("{}{slug}", crate::github::SLUG_PREFIX)).filter(|m| m.read_at > 0) {
+                    if let Some(m) = state.marks.get(&crate::github::slug_key(&slug)).filter(|m| m.read_at > 0) {
                         f.pr = pick_mark(m.prs.iter().filter(|p| p.head_ref_name == old.head_ref_name)).cloned().or(Some(old));
                     }
                 }
@@ -1015,7 +1101,7 @@ async fn pass(sink: &Sink) {
                 due_nudges.push((s.clone(), machine));
             }
         }
-        let rows: Vec<StallRow> = stalls.into_iter().filter(|s| s.fix.is_none()).map(|s| s.row).collect();
+        let rows: Vec<StallRow> = stalls.into_iter().filter(on_card).map(|s| s.row).collect();
         let count = tasks.iter().filter(|t| !t.aside).count() as u32;
         let judged = judged.iter().map(|j| j.facts.item.session_id.clone()).collect();
         cards.push(BotStalls { bot_id: bot.id.clone(), chat_id: chat_id.clone(), rows, tasks: count, fixes: Vec::new(), judged });
@@ -1210,6 +1296,62 @@ mod tests {
         assert_eq!(s[0].row.key, format!("a:waiting:{T0}"));
     }
 
+    /// A held settle takes a task off the bot's crew, a held aside off its
+    /// card, though the down machine's own facts still say live.
+    #[test]
+    fn held_flags_take_a_down_machines_task_off_the_card() {
+        let hold = |id: &str, aside: Option<bool>, archived: Option<bool>| crate::held_flags::Held {
+            machine: "m".into(),
+            session_id: id.into(),
+            aside,
+            pinned: None,
+            archived,
+            remove_worktree: false,
+            head: None,
+            at: T0.into(),
+            bot: None,
+            via: None,
+        };
+        let mut settled = item("a", T0);
+        hold("a", None, Some(true)).overlay(&mut settled);
+        let mut aside = item("b", T0);
+        aside.pinned = true;
+        crate::held_flags::Held { pinned: Some(false), ..hold("b", Some(true), None) }.overlay(&mut aside);
+        assert!(aside.aside && !aside.pinned && !aside.archived);
+        let chat = item("chat", T0);
+        let items = [chat, settled, aside.clone(), item("c", T0)];
+        let ids: Vec<&str> = crew(&items, &["chat"]).iter().map(|i| i.session_id.as_str()).collect();
+        assert_eq!(ids, ["b", "c"]);
+        let t = [facts(aside, None), facts(item("c", T0), None)];
+        let rows: Vec<String> = judge(&t, &mut HashMap::new(), at(10)).into_iter().map(|s| s.row.item.session_id).collect();
+        assert_eq!(rows, ["c"]);
+    }
+
+    /// Brought back while down: its clock restarts from the held time.
+    #[test]
+    fn a_held_bring_back_restarts_the_clock() {
+        let mut task = item("a", T0);
+        task.aside = true;
+        let back = crate::held_flags::Held {
+            machine: "m".into(),
+            session_id: "a".into(),
+            aside: Some(false),
+            pinned: None,
+            archived: None,
+            remove_worktree: false,
+            head: None,
+            at: "2026-01-01T00:05:00Z".into(),
+            bot: None,
+            via: None,
+        };
+        back.overlay(&mut task);
+        assert!(!task.aside);
+        assert_eq!(task.modified, "2026-01-01T00:05:00Z");
+        let t = [facts(task, None)];
+        assert!(judge(&t, &mut HashMap::new(), at(6)).is_empty());
+        assert_eq!(judge(&t, &mut HashMap::new(), at(7)).len(), 1);
+    }
+
     #[test]
     fn usage_limited_aside_busy_and_unread_marks_are_left_out() {
         let mut limited = item("a", T0);
@@ -1301,6 +1443,81 @@ mod tests {
         assert_eq!(need_line(&i).as_deref(), Some("Try it"));
     }
 
+    /// A task that handed its testing to a hidden tester and went idle waits
+    /// on the tester, not the reader (the case behind this rule).
+    #[test]
+    fn a_task_waiting_on_its_own_child_is_not_stalled() {
+        let child = |id: &str, parent: &str, modified: &str| {
+            let mut i = item(id, modified);
+            i.parent_session_id = Some(parent.into());
+            facts(i, None)
+        };
+        let ids = |s: Vec<Stall>| s.into_iter().map(|s| s.row.item.session_id).collect::<Vec<_>>();
+        let iso = |min: i64| chrono::DateTime::from_timestamp_millis(at(min)).unwrap().to_rfc3339();
+        let task = || facts(item("task", T0), None);
+
+        let mut tester = child("tester", "task", T0);
+        tester.busy = true;
+        assert!(judge(&[task(), tester.clone()], &mut HashMap::new(), at(30)).is_empty());
+        tester.busy = false;
+        tester.background = true;
+        assert!(judge(&[task(), tester], &mut HashMap::new(), at(30)).is_empty());
+
+        // Two levels down: the task waits on its child's child.
+        let mut deep = child("tester", "sub", T0);
+        deep.busy = true;
+        assert!(judge(&[task(), child("sub", "task", T0), deep], &mut HashMap::new(), at(30)).is_empty());
+
+        // Finished after the task last moved: its report is on its way up.
+        let done = child("tester", "task", &iso(20));
+        assert!(judge(&[task(), done.clone()], &mut HashMap::new(), at(21)).is_empty());
+        // One that never lands holds the task one stall wait at most.
+        assert_eq!(ids(judge(&[task(), done.clone()], &mut HashMap::new(), at(22))), ["task"]);
+        // Landed: the task moved since and is judged as any idle task. The
+        // tester, idle past its report, waits on the task and is never stalled.
+        let moved = facts(item("task", &iso(21)), None);
+        assert_eq!(ids(judge(&[moved, done], &mut HashMap::new(), at(23))), ["task"]);
+    }
+
+    /// An idle sub-task waits on its task, so it draws no row and nudges
+    /// nobody; a PR it can mend or merge is still judged.
+    #[test]
+    fn a_sub_task_idle_past_its_report_waits_on_its_task() {
+        let sub = |id: &str, pr: Option<PrMark>| {
+            let mut i = item(id, T0);
+            i.parent_session_id = Some("task".into());
+            facts(i, pr)
+        };
+        let t = [
+            facts(item("task", "2026-01-01T00:01:00Z"), None),
+            sub("idle", None),
+            sub("conflict", Some(mark(8, "CONFLICTING", "DIRTY", PrChecksState::Clear))),
+            sub("ready", Some(mark(9, "MERGEABLE", "CLEAN", PrChecksState::Clear))),
+        ];
+        let stalls = judge(&t, &mut HashMap::new(), at(10));
+        let ids: Vec<&str> = stalls.iter().map(|s| s.row.item.session_id.as_str()).collect();
+        assert!(!ids.contains(&"idle"));
+        assert!(ids.contains(&"task") && ids.contains(&"conflict") && ids.contains(&"ready"));
+    }
+
+    #[test]
+    fn a_waiting_row_reaches_the_card_only_with_a_line() {
+        let mut asked = item("a", T0);
+        asked.need = Some(store::TaskNeed { text: "Pick one".into(), at: "2026-01-01T00:01:00Z".into() });
+        let ready = mark(7, "MERGEABLE", "CLEAN", PrChecksState::Clear);
+        let t = [
+            facts(asked, None),
+            facts(item("b", T0), None),
+            facts(item("r", T0), Some(ready)),
+            facts(item("c", T0), Some(mark(8, "CONFLICTING", "DIRTY", PrChecksState::Clear))),
+        ];
+        let stalls = judge(&t, &mut HashMap::new(), at(10));
+        assert_eq!(stalls.len(), 4);
+        let shown: Vec<&str> = stalls.iter().filter(|s| on_card(s)).map(|s| s.row.item.session_id.as_str()).collect();
+        assert_eq!(shown.len(), 2);
+        assert!(shown.contains(&"a") && shown.contains(&"r"));
+    }
+
     #[test]
     fn crew_walks_through_a_settled_parent_by_adoption() {
         let mut task = item("task", T0);
@@ -1321,5 +1538,20 @@ mod tests {
         assert_eq!(nudge_mark(&i, None, Some(7)), format!("a:{T0}:ready:7"));
         assert_eq!(nudge_mark(&i, None, None), format!("a:{T0}:waiting"));
         assert_ne!(nudge_mark(&i, Some("x"), None), nudge_mark(&i, Some("y"), None));
+    }
+
+    #[test]
+    fn a_merged_pr_is_matched_by_repo_and_number_on_either_forge() {
+        let at = |url: &str, number| PrMark { url: url.into(), ..mark(number, "MERGEABLE", "CLEAN", PrChecksState::Clear) };
+        let key = "gitlab:gitlab.example.com/acme/platform/app";
+        let slug = crate::github::key_slug(key).unwrap();
+        let mr = at("https://gitlab.example.com/acme/platform/app/-/merge_requests/7", 7);
+        assert!(names_pr(&mr, &slug, 7));
+        assert!(!names_pr(&mr, &slug, 8));
+        assert!(!names_pr(&at("https://gitlab.example.com/acme/other/-/merge_requests/7", 7), &slug, 7));
+        assert!(!names_pr(&at("https://github.com/acme/app/pull/7", 7), &slug, 7));
+        let gh = crate::github::key_slug("github:acme/app").unwrap();
+        assert!(names_pr(&at("https://github.com/acme/app/pull/7", 7), &gh, 7));
+        assert!(!names_pr(&mr, &gh, 7));
     }
 }

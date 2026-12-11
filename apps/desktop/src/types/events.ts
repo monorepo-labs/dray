@@ -244,7 +244,13 @@ cwd: string | null,
  * The transcript draws no bubble for it; the log keeps it, being what
  * the agent was actually given.
  */
-kickoff?: boolean, } | { "type": "assistant_text", 
+kickoff?: boolean, 
+/**
+ * The message this one replies to, quoted, which the bubble draws
+ * above its text and a click jumps to. The child is given the quote
+ * ahead of `text`, never in it, as it is given the device tag.
+ */
+replyTo?: ReplyRef, } | { "type": "assistant_text", 
 /**
  * `Some` only when this content was also streamed, naming the preview
  * it supersedes. `None` — the common case, covering Claude Code
@@ -489,6 +495,15 @@ export type AnalyticsSetting = { enabled: boolean,
 locked: boolean, };
 
 /**
+ * An app whose build failed, by its path in the setup.
+ */
+export type AppFailure = { path: string, 
+/**
+ * The command and the last lines it printed.
+ */
+error: string, };
+
+/**
  * What is on disk.
  */
 export type AppSettings = { 
@@ -545,7 +560,24 @@ shareMachines: boolean,
  * `dray session new --machine cloud`, say (#1820). A `lib/plans.ts`
  * machine id (`4cpu-8gb`); `None` is the site's default.
  */
-cloudBotSize: string | null, };
+cloudBotSize: string | null, 
+/**
+ * The Boat size this server's task machines get where a start names
+ * none, and the composer's pick (`small`, `default`, `large`, `xlarge`);
+ * `None` is `default`. Kept by the server holding the Boat key.
+ */
+boatSize: string | null, 
+/**
+ * The same pick on every other sandbox provider, by its id (`instabox`,
+ * `agent37`, `e2b`): each names its sizes its own way.
+ */
+sandboxSizes: { [key in string]: string }, 
+/**
+ * Whether Claude Code is asked for its guess at the next prompt after
+ * each turn (#1894). Here because the server spawns the child, turns no
+ * client sent included.
+ */
+promptSuggestions: boolean, };
 
 /**
  * Permission stance a session *runs under*, in roughly increasing order of
@@ -635,6 +667,20 @@ command: string | null,
 hint: string | null, };
 
 /**
+ * A base's rebuild schedule, in UTC: the app turns the reader's local day
+ * and time into these and back, since the server may sit in any zone.
+ */
+export type AutoRebuild = { every: Every, 
+/**
+ * Monday 0 to Sunday 6, read for a weekly one alone.
+ */
+day: number, 
+/**
+ * Minutes after midnight.
+ */
+minute: number, };
+
+/**
  * One outstanding background task. The harness's wire shape is snake_case, so
  * the parser keeps its own struct and the mapper converts — sharing this one
  * would break on `task_id` vs `taskId`.
@@ -644,6 +690,30 @@ export type BackgroundTask = { taskId: string,
  * Free-form kind string — `local_agent` observed, set undocumented.
  */
 taskType: string, description: string, };
+
+/**
+ * One app of a project, as the setup page lists it.
+ */
+export type BaseApp = { name: string, path: string, enabled: boolean, build: string, test: string, };
+
+/**
+ * What a base's sandbox is doing: a build, or Dray alone updated on it.
+ */
+export type BaseJob = "build" | "auto" | "updateDray";
+
+/**
+ * A project's base setup as saved: the fields of Cloud's, env by name alone.
+ * The values live in this server's credentials, never beside the setup.
+ */
+export type BaseSetup = { branch: string, runtime: string, install: string, workspace: string | null, apps: Array<BaseApp>, env: Array<string>, };
+
+/**
+ * A sign-in under way: the page to open, and the code to type there where
+ * the login shows one.
+ */
+export type BaseSignIn = { url: string, code: string | null, };
+
+export type BaseStatus = "setup" | "building" | "ready" | "failed";
 
 /**
  * Joins streamed content to its committed counterpart. A message is often
@@ -661,9 +731,105 @@ export type BlockRef = { messageId: string, index: number, };
 export type BlockType = { "type": "text" } | { "type": "thinking" } | { "type": "tool_use", id: string, name: string, };
 
 /**
+ * What Settings shows of this server's connection to a provider. Never the key.
+ */
+export type BoatAccount = { connected: boolean, 
+/**
+ * Who the provider says the key belongs to, where it says.
+ */
+login: string | null, 
+/**
+ * Why the saved key no longer works, where it doesn't.
+ */
+error: string | null, };
+
+/**
+ * A project's base as Settings shows it.
+ */
+export type BoatBase = { 
+/**
+ * `owner/name` on GitHub.
+ */
+repo: string, status: BaseStatus, setup: BaseSetup | null, 
+/**
+ * The build's steps, the latest build's once it has ended.
+ */
+steps: Array<BuildStep>, 
+/**
+ * The sandbox a build runs on, while it does.
+ */
+sandbox: string | null, 
+/**
+ * The saved snapshot task machines start from, where the plan keeps them.
+ */
+snapshot: string | null, 
+/**
+ * The stopped sandbox each task is forked from, where the reader's plan
+ * keeps no saved snapshots ($100 and up since December 2026).
+ */
+kept: string | null, 
+/**
+ * When [`Self::kept`] was last stopped. Boat may drop a stopped
+ * sandbox's disk after 14 days, so [`watch`] wakes it well before.
+ */
+keptAt: string | null, 
+/**
+ * When the base task machines start from was saved.
+ */
+builtAt: string | null, error: string | null, 
+/**
+ * The Dray release on the saved base, read at its save. None for a base
+ * saved before Dray read it, which the app takes for behind.
+ */
+dray: string | null, 
+/**
+ * What runs on it now, while `status` is building.
+ */
+job: BaseJob | null, 
+/**
+ * When [`watch`] rebuilds it on its own, none for never (Yogesh: "I
+ * might even want to rebuild it every day. At a certain time").
+ */
+auto: AutoRebuild | null, 
+/**
+ * When an auto rebuild last started, or the schedule was set: only a
+ * slot after it is due, so setting one never rebuilds at once.
+ */
+autoFrom: string | null, 
+/**
+ * Apps whose build failed in the last build. One app failing leaves the
+ * rest of the base worth saving, so it is marked here, not the build.
+ */
+failedApps: Array<AppFailure>, };
+
+/**
+ * The sign-ins sandbox's Dray, for Settings to offer an update: every new
+ * base starts as a fork of it, so a base is born on whatever it runs.
+ */
+export type BoatHome = { 
+/**
+ * None where there is no sandbox yet, or one from before Dray read it.
+ */
+dray: string | null, exists: boolean, updating: boolean, 
+/**
+ * Why the last update failed.
+ */
+error: string | null, };
+
+/**
  * Where a boat sandbox is, as far as the reader is concerned.
  */
 export type BoatPhase = "running" | "stopped" | "resuming";
+
+/**
+ * A size as the composer and Settings draw it, named by spec as Cloud's are.
+ */
+export type BoatSize = { id: string, name: string, vcpu: number, memoryGb: number, };
+
+/**
+ * The sizes the reader's plan starts, and the one new tasks get.
+ */
+export type BoatSizes = { sizes: Array<BoatSize>, picked: string, };
 
 /**
  * What boat says about a server. Absent from a machine that is no sandbox, and
@@ -729,11 +895,30 @@ order?: number | null,
 autoMerge?: boolean, };
 
 /**
- * A Blobatar face: which silhouette and which hue. Strings and degrees rather
- * than the library's 0–1 trait positions, so a later generation of the
- * library moving its cut points cannot change a face somebody picked.
+ * A bot's face: which shape and which colour, by name. `hue` is the colour as
+ * degrees, the only thing a build from before colour names reads, so every
+ * pick writes the nearest one beside the name; a face saved with no name is
+ * read off its hue alone (#2034).
  */
-export type BotAvatar = { shape: string, hue: number, };
+export type BotAvatar = { shape: string, hue: number, colour?: string, };
+
+/**
+ * A packed bot, waiting on the server that packed it to be carried away.
+ */
+export type BotExport = { 
+/**
+ * Under `attachments`, so `/file` serves it.
+ */
+path: string, bytes: number, };
+
+/**
+ * What became of the bot left behind once its copy landed.
+ */
+export type BotLeft = { 
+/**
+ * Kept for its unsettled tasks, routines paused; else deleted.
+ */
+kept: boolean, tasks: number, };
 
 /**
  * A bot chat's inbox row: its newest line — the reader's own message, the
@@ -794,6 +979,8 @@ defaultBase: string | null,
  * changes". Zero switches without asking.
  */
 dirty: number, };
+
+export type BuildStep = { name: string, detail: string | null, state: StepState, };
 
 /**
  * Everything that changed between two snapshots.
@@ -988,7 +1175,14 @@ providers: Array<string>, };
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 
+/**
+ * One env var as the setup page saves it: `value` none keeps what is saved.
+ */
+export type EnvSave = { name: string, value: string | null, };
+
 export type ErrorSource = "harness" | "parser" | "process";
+
+export type Every = "daily" | "weekly";
 
 /**
  * An installed app a path can be handed to.
@@ -1128,7 +1322,7 @@ path: string | null, };
  *
  * [`SessionIndexItem.unknown`]: crate::store::SessionIndexItem
  */
-export type Harness = "claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode";
+export type Harness = "claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode" | "antigravity";
 
 export type ImageRef = { path: string | null, url: string | null, mimeType: string | null, };
 
@@ -1401,6 +1595,12 @@ settled: boolean, };
  * retitled issue keeps the old words here until the panel reads it back — and
  * that is the right way round, since the alternative is a row that cannot be
  * drawn while the workspace is unreachable.
+ *
+ * **A GitLab ref is written with `"tracker":"github"`**, and read back by its
+ * identifier's shape. It lands in `index.json` and every log's prompts, and a
+ * build from before GitLab fails a variant it cannot spell — the session, or
+ * the whole index, with it. Written as GitHub, an older build draws the tag
+ * and fails only on opening it.
  */
 export type IssueRef = { tracker: IssueTracker, 
 /**
@@ -1451,7 +1651,7 @@ export type IssueStateKind = "triage" | "backlog" | "unstarted" | "started" | "c
  * Who tracks the issue. On the wire and on disk, which is what kept a session
  * linked to a Linear issue readable when the second variant landed.
  */
-export type IssueTracker = "linear" | "github";
+export type IssueTracker = "linear" | "github" | "gitlab";
 
 /**
  * Why there is nothing to show.
@@ -1727,6 +1927,28 @@ model: string, inputTokens: number | null, outputTokens: number | null, cachedIn
 contextWindow: number | null, maxOutputTokens: number | null, };
 
 /**
+ * One question a session is waiting on the reader for.
+ */
+export type OpenQuestion = { id: string, sessionId: string, 
+/**
+ * The question itself, which the card's row draws.
+ */
+text: string, 
+/**
+ * The whole message it was asked in, which an expanded row draws.
+ */
+context: string | null, 
+/**
+ * That message's event, which a reply quotes and jumps to.
+ */
+eventId: string | null, 
+/**
+ * The tool card's request, while a harness's question tool holds it: the
+ * card answers it, so the row stays hidden until the card is gone.
+ */
+requestId: string | null, source: QuestionSource, askedAt: string, };
+
+/**
  * A code waiting to be typed into an assistant's sign-in page.
  */
 export type Pairing = { 
@@ -1937,7 +2159,12 @@ reviewDecision: string | null,
  * What the pull requests page draws on the row, on the open half alone.
  * Absent from a server older than the page.
  */
-listing?: PrListing, };
+listing?: PrListing, 
+/**
+ * A GitLab MR's own squash setting, which its merge menu starts on.
+ * Absent for GitHub, which has no such setting per PR.
+ */
+squashOnMerge?: boolean, };
 
 /**
  * Which of the two connections a mark came from.
@@ -1967,7 +2194,18 @@ viewer: string,
 /**
  * The organizations the reader belongs to, as GitHub lists them.
  */
-orgs: Array<string>, prs: Array<SearchedPr>, };
+orgs: Array<string>, 
+/**
+ * GitHub's pull requests, then the GitLab merge requests of every host
+ * glab is signed in to, newest activity first.
+ */
+prs: Array<SearchedPr>, 
+/**
+ * The GitLab hosts whose read failed, each with glab's sentence, and
+ * `github.com` where GitHub failed and merge requests still list. Where
+ * they do not, GitHub's failure is the command's error, as before.
+ */
+failed: Array<SearchFailed>, };
 
 /**
  * Why there is nothing to show, when the reason is not "this branch has no PR".
@@ -1977,7 +2215,7 @@ orgs: Array<string>, prs: Array<SearchedPr>, };
  * logged out keeps it and names the command that cures it — the reader is in
  * a GitHub repo, and the tab is the only place the app can say so.
  */
-export type PrUnavailable = { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_remote" } | { "kind": "other", "detail": string };
+export type PrUnavailable = { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_remote" } | { "kind": "no_glab" } | { "kind": "glab_not_authenticated", "detail": string } | { "kind": "other", "detail": string };
 
 /**
  * A directory the user attached, and the root a session runs in. Distinct from
@@ -2010,11 +2248,29 @@ space: string | null,
  */
 remote?: string, 
 /**
+ * Where a bot's tasks in this project start by default (#1861): a
+ * machine's id from this server's list, or `boat` for a fresh sandbox on
+ * the reader's own Boat account. `None` is this machine. The composer and
+ * the phone keep their last pick instead; a bot names another machine
+ * where the reader asks or the work cannot run here.
+ */
+runsOn?: string, 
+/**
  * Which project launch reopens, and nothing else. It was the sort key too,
  * which moved every picker's rows on each pick; order is now the file's
  * own, set by the reader in Settings.
  */
 lastSelected: string, };
+
+/**
+ * Emitted as `prompt_suggestion`: the harness's guess at the reader's next
+ * prompt, which the composer draws as ghost text. Never logged; `serve.rs`'s
+ * `Live` holds each session's latest, and the session going `in_progress`
+ * retires it there and on every client alike.
+ */
+export type PromptSuggestionEvent = { sessionId: string, text: string, };
+
+export type Provider = "boat" | "instabox" | "agent37" | "e2b";
 
 /**
  * A provider to offer in the Add-account flow.
@@ -2068,7 +2324,12 @@ comments: Array<PrComment>,
  * The same figures the changes panel shows for a turn, for the same
  * reason: a row naming a PR says nothing about how much of one it is.
  */
-additions: number, deletions: number, changedFiles: number, updatedAt: string, };
+additions: number, deletions: number, changedFiles: number, updatedAt: string, 
+/**
+ * A GitLab MR's own squash setting, which its merge menu starts on.
+ * Absent for GitHub, which has no such setting per PR.
+ */
+squashOnMerge?: boolean, };
 
 /**
  * One question from a [`QuestionsAsked`](AgentEventPayload::QuestionsAsked).
@@ -2118,6 +2379,17 @@ label: string, description: string | null,
  * questions only.
  */
 preview: string | null, };
+
+/**
+ * How a question reached the card.
+ */
+export type QuestionSource = "filed" | "tool" | "detected";
+
+/**
+ * Emitted as `questions_changed` with a session's whole open list, so a client
+ * replaces rather than merges. Never logged.
+ */
+export type QuestionsChanged = { sessionId: string, questions: Array<OpenQuestion>, };
 
 /**
  * Emitted as `queue_changed` with a session's whole queue each time it moves.
@@ -2192,6 +2464,34 @@ need: TailscaleNeed | null,
  */
 used: boolean, };
 
+/**
+ * What a user message replies to: a message in the chat, an open question
+ * from the "Waiting on you" card, or both.
+ */
+export type ReplyRef = { 
+/**
+ * The replied-to message's event, which the quote jumps to. `None` for a
+ * question the agent filed before writing the message that holds it.
+ */
+eventId: string | null, 
+/**
+ * The quoted text, kept whole: the bubble clamps it, the child reads it.
+ */
+text: string, 
+/**
+ * The open question this answers, which sending it closes.
+ */
+questionId?: string, 
+/**
+ * A bot's task the reader replies about from its "Waiting on you" row:
+ * `text` is then its title, and the bot is told which task it is.
+ */
+taskId?: string, 
+/**
+ * That task's need line, as the row showed it.
+ */
+need?: string, };
+
 export type ReviewerState = "requested" | "approved" | "changes_requested" | "commented";
 
 export type Routine = { id: string, botId: string, name: string, prompt: string, schedule: Schedule, check?: string, paused: boolean, created: string, 
@@ -2221,11 +2521,17 @@ export type SaveOutcome = "saved" | "stale";
 export type Schedule = { everyMinutes?: number, at?: string, days: Array<number>, };
 
 /**
+ * One forge the search could not read: a GitLab host, or `github.com`.
+ */
+export type SearchFailed = { host: string, detail: string, };
+
+/**
  * One pull request the search found, with the repo it lives in.
  */
 export type SearchedPr = { 
 /**
- * `owner/name`, the slug `github:` keys and `gh --repo` take.
+ * `owner/name`, the slug `github:` keys and `gh --repo` take; a GitLab
+ * merge request's whole `gitlab:host/path` key, as `prRepoSlug` spells it.
  */
 repo: string, 
 /**
@@ -2360,10 +2666,20 @@ cloudBot: boolean,
  */
 via: string | null, 
 /**
+ * Its id in that server's own list, which a held flag needs to be
+ * written through it (`held_flags::Via`).
+ */
+viaMachine: string | null, 
+/**
  * What machine it is, for Settings' icon: the live welcome's word, else
  * the last one saved, else `Server`.
  */
-kind: ServerKind, };
+kind: ServerKind, 
+/**
+ * The provider a task's sandbox is on, where it is one the reader
+ * brought their own account for: named by it wherever a machine is.
+ */
+provider?: Provider, };
 
 export type ServerKind = "mac" | "linux" | "windows" | "boat" | "cloud" | "server";
 
@@ -2396,7 +2712,13 @@ worktreeName: string | null,
  * keeps `branch` above authoritative: the shared checkout's HEAD describes
  * whatever else is going on in it, not this session's work.
  */
-worktreeRemoved: boolean, title: string, 
+worktreeRemoved: boolean, 
+/**
+ * A task on a machine made for it, given its branch in the checkout itself
+ * rather than a worktree (#1927). Once settled, the next task may move that
+ * checkout, so from then on `branch` is believed over its HEAD.
+ */
+inPlace: boolean, title: string, 
 /**
  * The reader renamed this session, so no generated title may replace it —
  * neither `title.rs`'s nor one a harness sends of its own (grok's
@@ -2592,7 +2914,13 @@ worktreeName: string | null,
  * keeps `branch` above authoritative: the shared checkout's HEAD describes
  * whatever else is going on in it, not this session's work.
  */
-worktreeRemoved: boolean, title: string, 
+worktreeRemoved: boolean, 
+/**
+ * A task on a machine made for it, given its branch in the checkout itself
+ * rather than a worktree (#1927). Once settled, the next task may move that
+ * checkout, so from then on `branch` is believed over its HEAD.
+ */
+inPlace: boolean, title: string, 
 /**
  * The reader renamed this session, so no generated title may replace it —
  * neither `title.rs`'s nor one a harness sends of its own (grok's
@@ -2769,15 +3097,59 @@ export type Settings = { model: string | null,
  */
 approvalPolicy: PermissionMode | null, sandbox: string | null, writableRoots: Array<string>, networkAccess: boolean | null, fastMode: string | null, };
 
+export type SetupSave = { branch: string, runtime: string, install: string, workspace: string | null, apps: Array<BaseApp>, env: Array<EnvSave>, };
+
 /**
  * How the reader chose to sign in, passed through to the site.
  */
 export type SignInMethod = "github" | "google" | "email";
 
 /**
+ * One sign-in as its dialog draws it, read with [`boat_sign_in_progress`].
+ */
+export type SignInProgress = { agent: string, 
+/**
+ * The step it is on, labelled for the dialog: "Creating sandbox".
+ */
+step: string, state: SignInState, url: string | null, code: string | null, 
+/**
+ * Whether the page gives back a code to paste here.
+ */
+paste: boolean, 
+/**
+ * Why it failed: Boat's words, or the login's own.
+ */
+error: string | null, };
+
+/**
  * What [`start`] answers: the page the app opens in the browser.
  */
 export type SignInStarted = { url: string, };
+
+export type SignInState = "working" | "waiting" | "checking" | "done" | "failed";
+
+/**
+ * What the home sandbox is signed in to, as each sign-in last finished there.
+ */
+export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github: SignedIn | null, grok: SignedIn | null, fx: SignedIn | null, pi: SignedIn | null, opencode: SignedIn | null, antigravity: SignedIn | null, 
+/**
+ * The agents beyond Claude, Codex and GitHub the reader added, by
+ * [`login.sh`]'s name for each, in the order added. Each is on the
+ * sandbox, installed there where Dray's image lacked it.
+ */
+added: Array<string>, };
+
+export type SignedIn = { 
+/**
+ * Who, as the agent's own CLI reports it: GitHub's user name, Codex's
+ * email. Claude's setup token carries no profile scope, so its CLI
+ * cannot say and this is none.
+ */
+who: string | null, 
+/**
+ * The plan, as the CLI names it (`plus`, `pro`…). Codex's alone.
+ */
+plan: string | null, at: string, };
 
 /**
  * One command the user may type. `name` carries no leading slash — the picker
@@ -2849,6 +3221,8 @@ repo?: string, };
  * Why a press could not start recording, or `None` where it did.
  */
 export type StartRefusal = { "kind": "needsModel" } | { "kind": "needsPermission" };
+
+export type StepState = "waiting" | "running" | "done" | "failed";
 
 /**
  * A running subagent, whose events interleave with the main conversation's on
@@ -3011,7 +3385,7 @@ export type TrackerAccount = { tracker: IssueTracker, userId: string, userName: 
  * `Deserialize` too: a desktop dictating on a server reads the server's answer
  * back into one.
  */
-export type TranscribeOutcome = { "kind": "text", "value": string } | { "kind": "needsModel", "value": { audioPath: string | null, } } | { "kind": "noAudio" } | { "kind": "empty" } | { "kind": "failed", "value": { message: string, audioPath: string | null, } };
+export type TranscribeOutcome = { "kind": "text", "value": string } | { "kind": "textKept", "value": { text: string, audioPath: string, } } | { "kind": "needsModel", "value": { audioPath: string | null, } } | { "kind": "noAudio" } | { "kind": "empty" } | { "kind": "failed", "value": { message: string, audioPath: string | null, } };
 
 /**
  * One downloadable model.

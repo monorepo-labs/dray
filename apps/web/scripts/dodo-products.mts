@@ -49,7 +49,7 @@ for (const plan of PAID_PLANS) {
   if (have.has(name)) continue;
   const product = await client.products.create({
     name: `Dray Cloud ${plan.name}`,
-    description: `$${plan.cloud} of Cloud each month`,
+    description: plan.id === "bots" ? "Your bots on the cloud, always available." : `$${plan.cloud} of Cloud each month`,
     tax_category: "saas",
     price: {
       type: "recurring_price",
@@ -57,6 +57,8 @@ for (const plan of PAID_PLANS) {
       price: plan.price * 100,
       discount: 0,
       purchasing_power_parity: false,
+      // Plans are priced before tax: the buyer's own tax is added at checkout.
+      tax_inclusive: false,
       payment_frequency_count: 1,
       payment_frequency_interval: "Month",
       subscription_period_count: 10,
@@ -71,7 +73,7 @@ if (!have.has("DODO_PRODUCT_CREDITS")) {
     name: "Dray Cloud credits",
     tax_category: "saas",
     // The checkout names the amount; this is the least it may be.
-    price: { type: "one_time_price", currency: "USD", price: 500, discount: 0, purchasing_power_parity: false, pay_what_you_want: true },
+    price: { type: "one_time_price", currency: "USD", price: 500, discount: 0, purchasing_power_parity: false, pay_what_you_want: true, tax_inclusive: false },
   });
   save("DODO_PRODUCT_CREDITS", product.product_id);
 }

@@ -13,6 +13,7 @@ import ThemeSwatches, { useRovingGroup } from "@/components/ThemeSwatches";
 import ChangelogSettings from "@/components/settings/ChangelogSettings";
 import {
   AgentsIcon,
+  BoatIcon,
   BoltIcon,
   CameraIcon,
   ChangelogIcon,
@@ -22,6 +23,7 @@ import {
   CloudIcon,
   DocumentIcon,
   FlaskIcon,
+  FolderIcon,
   GlobeIcon,
   HeartIcon,
   InfoIcon,
@@ -33,6 +35,7 @@ import {
   PaletteIcon,
   PanelSideIcon,
   PointerIcon,
+  PromptIcon,
   RefreshIcon,
   ServersIcon,
   SidePanelIcon,
@@ -77,10 +80,13 @@ import {
 } from "@/lib/openWith";
 import AccountCard from "@/components/settings/AccountCard";
 import AccountsSettings from "@/components/settings/AccountsSettings";
-import CloudSettings from "@/components/settings/CloudSettings";
+import CloudBotsSettings from "@/components/settings/CloudBotsSettings";
 import AppShell from "@/components/layout/AppShell";
 import WindowControls from "@/components/layout/WindowControls";
 import { SettingsHeaderSlot, SettingsOwnTitle } from "@/components/settings/headerAction";
+import ProjectsSettings from "@/components/settings/ProjectsSettings";
+import SandboxesSettings from "@/components/settings/SandboxesSettings";
+import type { BaseFix } from "@/lib/baseFix";
 import ServersSettings from "@/components/settings/ServersSettings";
 import SecretsSettings from "@/components/settings/SecretsSettings";
 import HandoffSettings from "@/components/settings/HandoffSettings";
@@ -96,6 +102,7 @@ import { SETTINGS_TABS as SETTINGS_TAB_IDS, type SettingsTab } from "@/lib/setti
 import { applyIsland, ISLAND_ENABLED, ISLAND_KEY, ISLAND_KEYS, type IslandKey } from "@/lib/island";
 import { captureCaps, captureFrom, decodeCapture, DEFAULT_CAPTURE, encodeCapture } from "@/lib/islandCapture";
 import { useWindowFocused } from "@/lib/focus";
+import { setPromptSuggestions, usePromptSuggestionsEnabled } from "@/lib/promptSuggestions";
 import { startSurveys } from "@/lib/surveys";
 import { invoke, LOCAL } from "@/lib/transport";
 import { hasLightMode, modeFor, type ThemeMode } from "@/lib/theme";
@@ -104,6 +111,7 @@ import type {
   AnalyticsSetting,
   ExternalApp,
   Project,
+  SessionIndexItem,
   UpdateChannel,
   UpdateStatus,
 } from "@/types/events";
@@ -144,6 +152,7 @@ export default function SettingsPage({
   spaces,
   startNamingSpace,
   onSetProjectSpace,
+  onSetProjectRunsOn,
   onRemoveProject,
   onCreateSpace,
   onRenameSpace,
@@ -163,6 +172,8 @@ export default function SettingsPage({
   updateChannel,
   onUpdateChannelChange,
   cwd,
+  onOpenChat,
+  onFixBaseApp,
 }: {
   open: boolean;
   onClose: () => void;
@@ -178,6 +189,7 @@ export default function SettingsPage({
   /// the sidebar's own "New space" lands.
   startNamingSpace?: boolean;
   onSetProjectSpace: (path: string, space: string | null) => void;
+  onSetProjectRunsOn: (path: string, runsOn: string | null) => void;
   onRemoveProject: (path: string) => void;
   onCreateSpace: (name: string) => void;
   onRenameSpace: (from: string, to: string) => void;
@@ -197,7 +209,7 @@ export default function SettingsPage({
   /// the same fields, and a second copy of the hook would run its own check.
   updateStatus: UpdateStatus | null;
   updateManual: ManualCheck;
-  /// A turn is in flight somewhere, so installing would kill a child mid-turn.
+  /// A turn is in flight on this machine, so installing would kill a child mid-turn.
   updateBlocked: boolean;
   onCheckUpdates: () => void;
   onInstallUpdate: () => void;
@@ -209,6 +221,10 @@ export default function SettingsPage({
   /// login terminal opens here, since a CLI resolves its own config against the
   /// directory it is started in.
   cwd: string;
+  /// Leaves Settings for a session: Cloud's setup opens the bot it made.
+  onOpenChat: (chat: SessionIndexItem) => void;
+  /// Fix on a base's failed app: starts the task that mends the base, and opens it.
+  onFixBaseApp?: (fix: BaseFix) => Promise<void>;
 }) {
   const transcription = useTranscriptionSettings(open);
 
@@ -234,7 +250,14 @@ export default function SettingsPage({
             </Section>
           </>
         ),
-        composer: <HandoffSettings />,
+        composer: (
+          <>
+            <Section>
+              <PromptSuggestionsRow />
+            </Section>
+            <HandoffSettings />
+          </>
+        ),
         breaks: <BreakRows />,
         shortcuts: <ShortcutsSettings onOpenIsland={() => goTo("island")} />,
         island: <IslandSettings />,
@@ -253,8 +276,11 @@ export default function SettingsPage({
           />
         ),
         servers: <ServersSettings />,
+        sandboxes: <SandboxesSettings projects={projects} channel={updateChannel} onFix={onFixBaseApp} />,
+        projects: <ProjectsSettings projects={projects} onSetRunsOn={onSetProjectRunsOn} />,
         accounts: <AccountsSettings cwd={cwd} />,
-        cloud: <CloudSettings projects={projects} />,
+        // Cloud is for bots alone while Cloud for tasks is on hold (#1862).
+        cloud: <CloudBotsSettings onOpenChat={onOpenChat} />,
         secrets: <SecretsSettings />,
         transcription: (
           <TranscriptionSettings t={transcription} />
@@ -732,7 +758,7 @@ function UpdatesRow({
         <Tooltip>
           <TooltipTrigger asChild>{button}</TooltipTrigger>
           <TooltipContent side="top">
-            Waiting for the running turn to finish.
+            Waiting for the turn running on this machine to finish.
           </TooltipContent>
         </Tooltip>
       ) : (
@@ -790,6 +816,22 @@ function AnalyticsRow() {
         checked={setting?.enabled ?? false}
         onCheckedChange={toggle}
       />
+    </SettingRow>
+  );
+}
+
+/// Claude Code's guess at the next prompt, drawn in an empty composer (#1894).
+/// Held by each server, since the server spawns the agent; this Mac's answer
+/// is the switch, and every connected server is told on a flip.
+function PromptSuggestionsRow() {
+  const id = useId();
+  const on = usePromptSuggestionsEnabled();
+  const toggle = (next: boolean) => {
+    setPromptSuggestions(next).catch((e) => console.error("[prompt suggestions]", e));
+  };
+  return (
+    <SettingRow id={id} icon={<PromptIcon />} label="Prompt suggestions">
+      <Switch id={id} disabled={on === null} checked={on ?? false} onCheckedChange={toggle} />
     </SettingRow>
   );
 }
@@ -1484,6 +1526,8 @@ const TAB_LOOKS: Record<SettingsTab, { label: string; Icon: typeof PaletteIcon }
   appearance: { label: "Appearance", Icon: PaletteIcon },
   spaces: { label: "Spaces", Icon: SpacesIcon },
   servers: { label: "Servers", Icon: ServersIcon },
+  sandboxes: { label: "Sandboxes", Icon: BoatIcon },
+  projects: { label: "Projects", Icon: FolderIcon },
   accounts: { label: "Agents", Icon: AgentsIcon },
   cloud: { label: "Cloud", Icon: CloudIcon },
   secrets: { label: "Vault", Icon: VaultIcon },

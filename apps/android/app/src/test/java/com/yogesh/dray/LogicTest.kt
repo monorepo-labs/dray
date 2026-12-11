@@ -169,6 +169,24 @@ class LogicTest {
     }
 
     @Test
+    fun openCodeAndAntigravityTakeEveryStanceAndNoFastMode() {
+        for (h in listOf("opencode", "antigravity")) {
+            assertTrue(Picks.offersStances(h))
+            assertEquals("plan", Picks.stanceFor(h, "plan"))
+            assertEquals("auto", Picks.stanceFor(h, "dontAsk"))
+            assertTrue(!Picks.offersFast(h, null))
+            assertTrue(Picks.lockedMidTurn(h, "stance", busy = true))
+            assertTrue(!Picks.lockedMidTurn(h, "effort", busy = true))
+        }
+        assertEquals("Antigravity", Picks.agentLabels["antigravity"])
+        assertEquals("gemini-4-hydrogen", Picks.defaultModel["antigravity"])
+        assertEquals("", Picks.defaultModel["opencode"])
+        assertEquals("Ran 2 commands", groupLabel("run_command", 2, pending = false))
+        assertEquals("Edited 2 files", groupLabel("replace_file_content", 2, pending = false))
+        assertEquals("Searched 2 patterns", groupLabel("glob", 2, pending = false))
+    }
+
+    @Test
     fun relayedPromptsNameTheSenderInsteadOfTheHeader() {
         val text = "[message from the Dray session \"Fix\" (abc) on mac]\n\nhello"
         assertEquals("hello", stripSender(text, "Fix", "abc"))

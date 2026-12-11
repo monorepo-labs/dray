@@ -7,7 +7,7 @@
 // A browser names its server by the page's URL: `?token=…`, plus
 // `&server=ws://…` for anything but the default. That server is `local` there.
 
-import { convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { Channel, convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type Event, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { channel } from "@/lib/channel";
@@ -121,6 +121,7 @@ const QUALIFIED = new Set([
   "clone_github_repo",
   "remove_project",
   "set_project_space",
+  "set_project_runs_on",
   "move_project",
   "retag_space",
   "list_session_index_items",
@@ -137,6 +138,7 @@ const QUALIFIED = new Set([
   "list_bots",
   "create_bot",
   "start_bot",
+  "import_bot",
 ]);
 
 /// Events whose payload names paths, and how to qualify it.
@@ -194,12 +196,14 @@ export const APP_COMMANDS = new Set([
   "reconnect_servers",
   "server_invoke",
   "server_cancel",
+  "terminal_events",
   "update_server",
   "restart_server_now",
   "servers_behind",
   "set_server_beta",
   "ignore_server_update",
   "check_server_update",
+  "latest_dray",
   "forward_port",
   "add_ssh_server",
   "cancel_add_server",
@@ -216,6 +220,7 @@ export const APP_COMMANDS = new Set([
   "note_merge_for_star",
   "star_dray",
   "upload_attachment",
+  "carry_bot",
   "resume_boat",
   "extend_boat",
   "cloud_info",
@@ -275,6 +280,7 @@ export const APP_COMMANDS = new Set([
   "transcription_level",
   "stop_transcription",
   "retry_transcription",
+  "discard_recording",
   "cancel_transcription",
 ]);
 
@@ -356,6 +362,15 @@ export function fileSrc(path: string): string {
 type Handler = (event: ServerEvent<unknown>) => void;
 const handlers = new Map<string, Set<Handler>>();
 let remoteEvents: Promise<UnlistenFn> | null = null;
+let terminalEvents: Promise<unknown> | null = null;
+
+/// Terminal events arrive on a channel of their own (servers.rs's
+/// `TERMINAL_EVENTS`), which carries a large chunk without making it a script.
+function openTerminalEvents(): Promise<unknown> {
+  const channel = new Channel<{ server: ServerId; event: string; payload: unknown }>();
+  channel.onmessage = (m) => deliver(m.event, m.payload, m.server);
+  return tauriInvoke("terminal_events", { channel });
+}
 
 function deliver(event: string, payload: unknown, server: ServerId): void {
   const set = handlers.get(event);
@@ -379,6 +394,7 @@ export async function listen<T>(event: string, handler: ServerEventCallback<T>):
     // failed open retries on its own while a listener is registered.
     connect(browser).catch(() => {});
   } else {
+    if (event.startsWith("terminal_")) terminalEvents ??= openTerminalEvents();
     remoteEvents ??= tauriListen<{ server: ServerId; event: string; payload: unknown }>("server_event", ({ payload }) =>
       deliver(payload.event, payload.payload, payload.server),
     );

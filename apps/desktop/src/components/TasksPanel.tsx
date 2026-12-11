@@ -2,13 +2,15 @@ import { SignalSlashIcon } from "@heroicons/react/16/solid";
 import { Check, ChevronDown, Ellipsis } from "lucide-react";
 import { useId, useState, useSyncExternalStore } from "react";
 
-import BotAvatar from "@/components/BotAvatar";
+import BotAvatar, { faceOf } from "@/components/BotAvatar";
+import { SubtaskMark, SubtaskSpinner } from "@/components/SubtaskIcons";
 import MachineMark from "@/components/MachineMark";
 import Orb from "@/components/Orb";
 import { MERGE_FILL, METHOD_DETAIL, METHOD_LABEL, TONE_TEXT } from "@/components/PrPanel";
 import PrStateIcon, { ChecksRunningIcon } from "@/components/PrStateIcon";
-import { RowAction, RowMenu, stageRuns } from "@/components/Sidebar";
+import { RowAction, RowMenu } from "@/components/Sidebar";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useFixAsks } from "@/hooks/useFixAsks";
 import { useHoverPrefetch } from "@/hooks/useHoverPrefetch";
 import {
@@ -22,7 +24,7 @@ import { burstConfetti } from "@/lib/confetti";
 import type { CrewRow } from "@/lib/crew";
 import { openLink } from "@/lib/openLink";
 import { isModClick } from "@/lib/platform";
-import { prStatus, readyToMerge, type PrStatusKey } from "@/lib/pr";
+import { defaultMergeMethod, prStatus, readyToMerge, type PrStatusKey } from "@/lib/pr";
 import { serverName, useServers } from "@/lib/servers";
 import { LOCAL, serverOfPath } from "@/lib/transport";
 import { fixLine, type FixAsk } from "@/lib/stalled";
@@ -39,10 +41,17 @@ type TaskState = "asking" | "ready" | "soon" | "idle" | "busy";
 /// sinks under all of them.
 const TASK_STATES: TaskState[] = ["asking", "ready", "soon", "idle", "busy"];
 
-/// Neighbouring single rows share a break, as the sidebar pairs needs you with
-/// unread: each row's own mark, yellow title, Merge, spinner or orb, tells
-/// them apart.
-const SHARED_BREAKS: TaskState[][] = [TASK_STATES];
+/// Each group's heading. Almost ready is checks running or a PR waiting on
+/// review: things that likely pass on their own. Set aside takes none, its
+/// faded rows already say it.
+const GROUP_LABEL: Record<TaskState | "aside", string | null> = {
+  asking: "Needs you",
+  ready: "Ready to merge",
+  soon: "Almost ready",
+  idle: "Idle",
+  busy: "Working",
+  aside: null,
+};
 
 /// Where Merge shows: GitHub says it can land.
 const canMerge = (pr: PrMark | undefined): boolean =>
@@ -89,29 +98,26 @@ export function taskCounts(rows: CrewRow[], prOf: (row: CrewRow) => PrMark | und
   return counts;
 }
 
-/// The Pinned rows, then the runs drawn under them with a break between each.
-/// Sorted by state first, since a short list draws as one run and would
-/// otherwise keep newest-first, an idle task above one waiting on the reader.
+export type TaskGroup = { state: TaskState | "aside"; rows: CrewRow[] };
+
+/// The Pinned rows, then one group per state that has rows, set aside last.
+/// Unlike the sidebar, a short list and lone rows still split: the group's
+/// label is the heading a lone row between breaks would otherwise read as.
 export function taskRuns(
   rows: CrewRow[],
   prOf: (row: CrewRow) => PrMark | undefined,
-): { pinned: CrewRow[]; runs: CrewRow[][] } {
+): { pinned: CrewRow[]; groups: TaskGroup[] } {
   const rank = new Map(rows.map((r) => [r, TASK_STATES.indexOf(rowState(r, prOf(r)))]));
   const sorted = [...rows].sort((a, b) => rank.get(a)! - rank.get(b)!);
-  // A run takes its strongest state, which only matters for the one run a
-  // short list draws.
-  const runState = (run: CrewRow[]) => TASK_STATES[Math.min(...run.map((r) => rank.get(r)!))];
   // Pinned under its own heading, as the sidebar draws it. Setting aside
   // unpins, so the two never meet.
   const pinned = sorted.filter((r) => r.item.pinned && !r.item.aside);
-  const aside = sorted.filter((r) => r.item.aside);
-  const byState = stageRuns(
-    sorted.filter((r) => !r.item.aside && !pinned.includes(r)).map((r) => [r]),
-    runState,
-    SHARED_BREAKS,
-  );
-  const runs = [...TASK_STATES.map((s) => byState.get(s) ?? []), aside].filter((run) => run.length);
-  return { pinned, runs };
+  const rest = sorted.filter((r) => !r.item.pinned && !r.item.aside);
+  const groups: TaskGroup[] = [
+    ...TASK_STATES.map((state, i) => ({ state, rows: rest.filter((r) => rank.get(r) === i) })),
+    { state: "aside", rows: sorted.filter((r) => r.item.aside) },
+  ];
+  return { pinned, groups: groups.filter((g) => g.rows.length) };
 }
 
 /// A bot's Tasks tab: every session it handed work to, at any depth. They run
@@ -164,7 +170,12 @@ export default function TasksPanel({
     );
   }
 
-  const { pinned, runs } = taskRuns(rows, prOf);
+  const { pinned, groups } = taskRuns(rows, prOf);
+  const titles = new Map(rows.map((r) => [r.item.sessionId, r.item.title]));
+  const labelled = [
+    ...(pinned.length ? [{ key: "pinned", label: "Pinned", rows: pinned }] : []),
+    ...groups.map((g) => ({ key: g.state, label: GROUP_LABEL[g.state], rows: g.rows })),
+  ];
   const draw = (row: CrewRow) => (
     <TaskRow
       key={row.item.sessionId}
@@ -179,23 +190,19 @@ export default function TasksPanel({
       mergeBlock={mergeBlock}
       onFixConflicts={onFixConflicts}
       fixAsk={fixAsks[row.item.sessionId]}
+      parentTitle={row.parent ? titles.get(row.parent) : undefined}
       now={now}
     />
   );
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-(--panel-foot)">
       <div className="flex shrink-0 flex-col px-1 py-2">
-      {pinned.length > 0 && (
-        <>
-          <div className="flex min-h-6 items-center px-2 text-ui text-muted-foreground/70">Pinned</div>
-          {pinned.map(draw)}
-        </>
-      )}
       {/* The sidebar's break between runs, `shrink-0` so it survives overflow.
-          Rows keep their keys across runs, so a task changing state moves. */}
-      {runs.flatMap((run, i) => [
-        (i > 0 || pinned.length > 0) && <div key={`gap ${i}`} aria-hidden className="h-4 shrink-0" />,
-        ...run.map(draw),
+          Rows keep their keys across groups, so a task changing state moves. */}
+      {labelled.flatMap((group, i) => [
+        i > 0 && <div key={`gap ${group.key}`} aria-hidden className="h-4 shrink-0" />,
+        group.label && <GroupLabel key={group.key} label={group.label} count={group.rows.length} />,
+        ...group.rows.map(draw),
       ])}
       </div>
       {children}
@@ -203,11 +210,30 @@ export default function TasksPanel({
   );
 }
 
-/// States a row says without words: the PR glyph carries merged, closed, draft
-/// and red checks, the spinner running ones, Merge the rest. Conflicts take
-/// words while Fix conflicts is off; put `conflict` back here with it.
-/// `unknown` is a few seconds' recompute, not worth a flicker.
-const DRAWN = new Set<PrStatusKey>(["merged", "closed", "draft", "checksFailing", "checksRunning", "ready", "unknown"]);
+/// The sidebar's project heading, as a group label. A count only where there
+/// is more than one row to count.
+function GroupLabel({ label, count }: { label: string; count: number }) {
+  return (
+    <div className="flex min-h-6 shrink-0 items-center gap-1.5 px-2 text-ui text-muted-foreground/70">
+      {label}
+      {count > 1 && <span className="text-muted-foreground/40 tabular-nums">{count}</span>}
+    </div>
+  );
+}
+
+/// States a row says without words: the PR glyph carries merged, closed, draft,
+/// red checks and conflicts (a red dot on it), the spinner running ones,
+/// Merge the rest. `unknown` is a few seconds' recompute, not worth a flicker.
+const DRAWN = new Set<PrStatusKey>([
+  "merged",
+  "closed",
+  "draft",
+  "checksFailing",
+  "checksRunning",
+  "conflict",
+  "ready",
+  "unknown",
+]);
 
 function TaskRow({
   row,
@@ -220,6 +246,7 @@ function TaskRow({
   onMerge,
   mergeBlock,
   fixAsk,
+  parentTitle,
   now,
 }: {
   row: CrewRow;
@@ -233,9 +260,10 @@ function TaskRow({
   mergeBlock: (row: CrewRow, pr: PrMark) => string | null;
   onFixConflicts: (row: CrewRow, pr: PrMark) => Promise<void>;
   fixAsk: FixAsk | undefined;
+  /// The listed task that started this one, which its subtask mark names and opens.
+  parentTitle: string | undefined;
   now: number;
 }) {
-  const [hovered, setHovered] = useState(false);
   // Read for the re-render alone: a server renamed moves the name in the row's tooltip.
   useServers();
   const { item } = row;
@@ -258,6 +286,7 @@ function TaskRow({
   // Words only where the glyph, the spinner or a button cannot say it.
   const words = status && !DRAWN.has(status.key) ? status : null;
   const fixing = fixLine(fixAsk, pr, now);
+  const up = row.parent && parentTitle !== undefined ? { parentId: row.parent, parentTitle } : null;
 
   return (
     <RowMenu
@@ -281,14 +310,8 @@ function TaskRow({
         tabIndex={0}
         onClick={(e) => onOpen(id, isModClick(e))}
         onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && onOpen(id, isModClick(e))}
-        onPointerEnter={(e) => {
-          setHovered(true);
-          prefetch.onPointerEnter(e);
-        }}
-        onPointerLeave={() => {
-          setHovered(false);
-          prefetch.onPointerLeave();
-        }}
+        onPointerEnter={prefetch.onPointerEnter}
+        onPointerLeave={prefetch.onPointerLeave}
         onPointerDown={prefetch.onPointerDown}
         className={cn(
           "group flex w-full cursor-pointer flex-col rounded-md px-2 text-left text-ui text-muted-foreground outline-none hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted/50",
@@ -301,8 +324,16 @@ function TaskRow({
             <Orb state="working" label="Working" />
           ) : row.background ? (
             <Orb state="background" variant="spiral" label="Background tasks running" />
+          ) : up ? (
+            // A subtask has no face of its own: the mark takes the face's place.
+            <SubtaskMark {...up} onOpen={onOpen} />
           ) : (
-            <BotAvatar seed={id} avatar={seededAvatar(id)} follow={hovered} className="block size-5 scale-[1.18]" />
+            <BotAvatar
+              seed={id}
+              avatar={seededAvatar(id)}
+              {...faceOf({ asking: row.asking, unread: row.unread })}
+              className="block size-5"
+            />
           )}
         </span>
         {/* ⋯ and Settle float over the title's tail, which fades out under
@@ -345,6 +376,12 @@ function TaskRow({
           </span>
         </span>
 
+        {/* The orb holds the face's place while a subtask runs, so the mark
+            moves here, before the server's, and still reads as a subtask. */}
+        {up && (working || row.background) && <SubtaskMark {...up} onOpen={onOpen} />}
+
+        {row.kids?.working && <SubtaskSpinner />}
+
         <MachineMark machine={machine} />
 
         {/* Idle, not working: the server waits on the reader to try it. */}
@@ -360,20 +397,7 @@ function TaskRow({
         {words && <span className={cn("shrink-0 text-[12px]", TONE_TEXT[words.tone])}>{words.label}</span>}
 
         {/* Opens the pull request in Dray's browser; ⌘-click, the system's. */}
-        {pr && status && (
-          <button
-            type="button"
-            className="flex shrink-0 cursor-pointer items-center gap-1 rounded px-0.5 text-[12px] text-muted-foreground tabular-nums hover:text-foreground"
-            title={`Pull request #${pr.number} · ${status.label.toLowerCase()}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (pr.url) openLink(pr.url, e);
-            }}
-          >
-            {status.key === "checksRunning" ? <ChecksRunningIcon /> : <PrStateIcon pr={pr} strokeWidth={1.5} />}
-            <span>#{pr.number}</span>
-          </button>
-        )}
+        {pr && status && <PrButton pr={pr} status={status} />}
 
         {mergeable && pr && (blocked ? (
           // Its machine is down and this one can't merge for it: the offline
@@ -382,7 +406,7 @@ function TaskRow({
             <SignalSlashIcon className="size-3.5 text-muted-foreground" aria-label={blocked} />
           </span>
         ) : (
-          <MergeControl onMerge={(method) => onMerge(row, pr, method)} />
+          <MergeControl onMerge={(method) => onMerge(row, pr, method)} pr={pr} />
         ))}
         {/* Off while the bot fixes conflicts itself, on its nudge. */}
         {/* {status?.key === "conflict" && pr && <FixConflicts onFix={() => onFixConflicts(row, pr)} />} */}
@@ -391,6 +415,42 @@ function TaskRow({
         {fixing && <span className="-mt-1 truncate pb-1.5 pl-7 text-ui text-foreground/50">{fixing}</span>}
       </div>
     </RowMenu>
+  );
+}
+
+/// The row's PR mark. Conflicts draw as a red dot on the glyph, in the red the
+/// word took, with the word in the tooltip: the word cost the row its width.
+function PrButton({ pr, status }: { pr: PrMark; status: ReturnType<typeof prStatus> }) {
+  const conflict = status.key === "conflict";
+  const button = (
+    <button
+      type="button"
+      className="flex shrink-0 cursor-pointer items-center gap-1 rounded px-0.5 text-[12px] text-muted-foreground tabular-nums hover:text-foreground"
+      title={conflict ? undefined : `Pull request #${pr.number} · ${status.label.toLowerCase()}`}
+      aria-label={conflict ? `Pull request #${pr.number}, conflicts` : undefined}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (pr.url) openLink(pr.url, e);
+      }}
+    >
+      <span className="relative flex">
+        {status.key === "checksRunning" ? <ChecksRunningIcon /> : <PrStateIcon pr={pr} strokeWidth={1.5} />}
+        {conflict && (
+          <span
+            aria-hidden
+            className="absolute -top-0.5 right-0 size-1.5 rounded-full bg-destructive ring-1 ring-sidebar"
+          />
+        )}
+      </span>
+      <span>#{pr.number}</span>
+    </button>
+  );
+  if (!conflict) return button;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent side="bottom">Conflicts</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -414,19 +474,22 @@ function setRun(key: string, run: MergeRun) {
 /// The PR panel's merge, cut to a row: a split button naming the method, and
 /// a confirm step, since a merge is the one thing here that cannot be undone.
 /// `keep` names the merge across remounts; `named` spells the method out on
-/// the button, as the PR panel's does, where there is room for it.
+/// the button, as the PR panel's does, where there is room for it. `pr` sets
+/// the first pick: a GitLab MR's own squash setting ([defaultMergeMethod]).
 export function MergeControl({
   onMerge,
+  pr,
   keep,
   named = false,
 }: {
   onMerge: (method: MergeMethod) => Promise<void>;
+  pr?: Pick<PrMark, "squashOnMerge"> | null;
   keep?: string;
   named?: boolean;
 }) {
   const own = useId();
   const key = keep ?? own;
-  const [method, setMethod] = useState<MergeMethod>("squash");
+  const [method, setMethod] = useState<MergeMethod>(() => defaultMergeMethod(pr));
   const [confirming, setConfirming] = useState(false);
   const { merging, error } = useSyncExternalStore(subscribe, () => runs.get(key) ?? IDLE);
 

@@ -169,11 +169,14 @@ async function liveSubscription(row: PlanRow | null): Promise<Subscription | nul
 /// upgrade is charged the prorated difference now and lands on `/plan/done`;
 /// a downgrade waits for the renewal date and Free cancels at it, both back
 /// to the org's Cloud page. Picking the plan the org is on undoes either.
-export async function checkoutUrl(org: Org, planId: PlanId, buyer: Buyer): Promise<string> {
+/// `back` sends every outcome there instead, the app's checkouts: a payment
+/// to `<back>/plan/<id>`, which thanks the buyer for it, anything else to
+/// `back` itself. A path, not a query, since Dodo appends its own.
+export async function checkoutUrl(org: Org, planId: PlanId, buyer: Buyer, back?: string): Promise<string> {
   const plan = planById(planId);
   if (!plan) throw new Error(`No plan ${planId}`);
-  const cloudPage = `/app/${org.slug}/cloud`;
-  const done = `/plan/done?${new URLSearchParams({ org: org.slug, plan: plan.id })}`;
+  const cloudPage = back ?? `/app/${org.slug}/cloud`;
+  const done = back ? `${back}/plan/${plan.id}` : `/plan/done?${new URLSearchParams({ org: org.slug, plan: plan.id })}`;
   const row = await planRow(pool, org.id);
   const sub = await liveSubscription(row);
   const current = planOf(row);
@@ -217,15 +220,15 @@ export async function cancelPlan(org: Org, buyer: Buyer): Promise<string> {
   return checkoutUrl(org, "free", buyer);
 }
 
-/// A checkout adding `dollars` of credit, back to the org's Cloud page.
-export async function creditsUrl(org: Org, dollars: number, buyer: Buyer): Promise<string> {
+/// A checkout adding `dollars` of credit, back to the org's Cloud page or `back`.
+export async function creditsUrl(org: Org, dollars: number, buyer: Buyer, back?: string): Promise<string> {
   if (!Number.isInteger(dollars) || dollars < CREDIT_MIN || dollars > CREDIT_MAX) {
     throw new Error(`Credits come in whole dollars from ${CREDIT_MIN} to ${CREDIT_MAX}`);
   }
   const product = creditsProduct();
   if (!product) throw new Error("No Dodo product for credits");
   const cents = dollars * 100;
-  return checkout(org, buyer, product, `/app/${org.slug}/cloud`, { kind: "credits", cents: String(cents) }, cents);
+  return checkout(org, buyer, product, back ?? `/app/${org.slug}/cloud`, { kind: "credits", cents: String(cents) }, cents);
 }
 
 /// The free trial's card check: $1 charged, refunded once the webhook lands,
@@ -238,15 +241,12 @@ export async function trialUrl(org: Org, buyer: Buyer): Promise<string | null> {
 
 /// Dodo's customer portal for the org's cards and invoices. Null before the
 /// org has paid for anything.
-export async function portalUrl(org: Org, buyer: Pick<Buyer, "origin">): Promise<string | null> {
+export async function portalUrl(org: Org, buyer: Pick<Buyer, "origin">, back?: string): Promise<string | null> {
   const row = await planRow(pool, org.id);
   if (!row?.dodoCustomerId) return null;
   const session = await dodo().customers.customerPortal.create(row.dodoCustomerId, {
-    return_url: new URL(`/app/${org.slug}/cloud`, buyer.origin).toString(),
+    return_url: new URL(back ?? `/app/${org.slug}/cloud`, buyer.origin).toString(),
   });
   return session.link;
 }
 
-/// "Open Dray" on the done page. The desktop app registers no URL scheme yet,
-/// so this is the address it will answer to once it does.
-export const OPEN_APP_URL = "dray://";

@@ -15,7 +15,7 @@ use clap::{Args, Subcommand};
 #[derive(Args)]
 pub struct Install {
     /// Install these without asking, which is how a run with no terminal
-    /// installs anything: git, gh, claude_code, codex, pi, fx, grok, opencode, and on
+    /// installs anything: git, gh, claude_code, codex, pi, fx, grok, opencode, antigravity, and on
     /// Linux browser and ffmpeg.
     #[arg(long, alias = "install", value_delimiter = ',', value_name = "TOOL")]
     tools: Vec<String>,
@@ -195,7 +195,7 @@ pub fn logout() -> Result<(), String> {
 fn pair() -> Result<(), String> {
     use qrcode::render::unicode::Dense1x2;
     let url = tunnel_address()?.ok_or("the server has no public address yet. Turn it on: dray server tunnel on")?;
-    let link = dray_proto::pair_link(&url, &serve_token()?, &dray_proto::machine_name());
+    let link = dray_proto::pair_link(&url, &serve_token()?, &dray_proto::pair_name(&dray_home()?));
     let code = qrcode::QrCode::new(link).map_err(|e| e.to_string())?;
     let art = code.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build();
     println!(
@@ -647,10 +647,11 @@ fn as_admin(cmd: &str, stdin: Stdio) -> Result<(), InstallError> {
 
 /// gh's own release tarball into ~/.local/bin, checked against the checksums
 /// file published beside it. No package manager: a distro's gh is often years
-/// old, and adding GitHub's apt repo wants root.
+/// old, and adding GitHub's apt repo wants root. The version comes off the
+/// `/releases/latest` redirect, never the API's 60 reads an hour an address.
 const GH_LINUX: &str = r#"set -eu
 case $(uname -m) in x86_64|amd64) a=amd64 ;; aarch64|arm64) a=arm64 ;; *) echo "no gh build for $(uname -m)" >&2; exit 1 ;; esac
-v=$(curl -fsSL https://api.github.com/repos/cli/cli/releases/latest | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\([^"]*\)".*/\1/p' | head -n 1)
+v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/cli/cli/releases/latest | sed -n 's#.*/tag/v##p')
 [ -n "$v" ] || { echo "could not find the latest gh release" >&2; exit 1; }
 n=gh_${v}_linux_$a
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
@@ -671,6 +672,14 @@ fn logins_to_do() -> Vec<String> {
     let mut todo = Vec::new();
     for agent in &dray_proto::AGENTS {
         let Some(bin) = find(agent.bin) else { continue };
+        // agy keeps its Google sign-in in a file, and has no status command.
+        if agent.id == "antigravity" {
+            let token = std::env::home_dir().map(|h| h.join(".gemini/antigravity-cli/antigravity-oauth-token"));
+            if !token.is_some_and(|t| t.is_file()) {
+                todo.push(agent.login.to_string());
+            }
+            continue;
+        }
         let probe: &[&str] = match agent.id {
             "claude_code" => &["auth", "status"],
             "codex" => &["login", "status"],

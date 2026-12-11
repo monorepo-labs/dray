@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { GitPullRequest, Play, X } from "lucide-react";
 
 import BotAvatar from "@/components/BotAvatar";
+import { seededAvatar } from "@/lib/botAvatar";
 
 /// The homepage's four bot tiles (apps/web's `home/Bots.tsx`), copied rather
 /// than imported since the two apps share no code. Dark only, like the rest of
@@ -44,8 +45,9 @@ function Tile({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/// A task's face here is always round, in the colour its name seeds.
 function Face({ seed, className }: { seed: string; className: string }) {
-  return <BotAvatar still seed={seed} avatar={null} className={`block shrink-0 scale-[1.18] ${className}`} />;
+  return <BotAvatar still seed={seed} avatar={{ ...seededAvatar(seed), shape: "round" }} className={`block shrink-0 ${className}`} />;
 }
 
 const CARD =

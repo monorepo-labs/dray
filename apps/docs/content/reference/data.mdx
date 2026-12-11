@@ -37,7 +37,7 @@ The folder is readable by your user alone, and Dray does not upload it. For what
 | `pi-sessions/` | pi's own transcript of each pi session, which is how pi resumes it. |
 | `opencode-rules/` | The instructions Dray gives each OpenCode session, written again each time it starts. |
 | `relay/`, `tunnel-url` | The identity behind your Remote access address, the key its encrypted connections end with, its certificate, and the current address. Deleting `relay/` gives you a new address. |
-| `opentunnel/` | The identity behind your public links' addresses. Deleting it gives you new ones. |
+| `share-links/` | One folder per public link: its identity, key and certificate, so sharing a port again gives the same link. `pool/` holds addresses ready for the next new links: a settled or deleted session's, with their old key removed, and one made ahead. Deleting it gives you new links. |
 | `serve-token` | The token other Macs use to reach this one through Remote access (`0600`). |
 | `serve-port`, `serve.lock`, `dray.sock` | The running server's port, its lock, and the socket the `dray` command talks to. |
 | `server.log` | The background server's log, Remote access and public links included. It starts over once it passes 10 MB. See [Troubleshooting](/reference/troubleshooting#logs-and-parse-failures). |
@@ -63,7 +63,7 @@ Deleting a session removes, from this machine:
 - its worktree and the worktree's branch, if it had one,
 - any hidden sessions it started, except the tasks a bot's task started, which keep running and report to the nearest task or bot still open.
 
-It does not remove the agent's own record of the conversation. Claude Code, Codex, fx, Grok Build and OpenCode keep their own transcripts in their own folders (below). A pushed branch and any pull request stay on GitHub.
+It does not remove the agent's own record of the conversation. Claude Code, Codex, fx, Grok Build, OpenCode and Antigravity keep their own transcripts in their own folders (below). A pushed branch and any pull request stay on GitHub.
 
 **Settling** a session is not deleting it. Settle stops it and removes its browser profile, so it starts signed out of websites if you unsettle it. The transcript, attachments and worktree stay until you delete the worktree or the session. A bot's task is the exception: settling it or merging its pull request in the app deletes its worktree. See [Sessions](/using-dray/sessions).
 
@@ -101,6 +101,7 @@ Dray runs each agent's own CLI and does not store agent logins. Each agent keeps
 | fx | `~/.fx` |
 | Grok Build | `~/.grok` |
 | OpenCode | `~/.local/share/opencode`, settings in `~/.config/opencode` |
+| Antigravity | `~/.gemini/antigravity-cli` (conversations in `conversations/`) |
 | GitHub CLI | `gh`'s own config. Dray uses it for pull requests and GitHub issues and stores no GitHub token. |
 
 Signing in from Settings → Agents runs the agent's own login, so the credential lands in that agent's folder. Two exceptions write there on your behalf:

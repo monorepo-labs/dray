@@ -179,7 +179,7 @@ const SANDBOX_INFO: ServerInfo = {
   restarting: false,
   boat: null,
   cloud: false, cloudBot: false,
-  via: null,
+  via: null, viaMachine: null,
   kind: "linux",
 };
 
@@ -634,9 +634,11 @@ const row = await until(() => byText("Dray", document.querySelector("aside") ?? 
 // A server's sessions are read when it says it is up, as on connect.
 void emit("server_event", { server: SANDBOX, event: "live_state", payload: { asks: [], tasks: [] } });
 row.click();
-// The dev build's branch label has no place in a video.
-const badge = [...document.querySelectorAll<HTMLElement>("aside div")].find((el) => /^Dev( · |$)/.test(el.textContent ?? ""));
-if (badge) badge.style.visibility = "hidden";
+// The dev strip (branch label, face switches) has no place in a video.
+// A rule rather than an inline style, so the strip stays hidden through a remount.
+const hideDev = document.createElement("style");
+hideDev.textContent = "[data-dev-badge]{visibility:hidden}";
+document.head.append(hideDev);
 await until(() => document.querySelector("[data-bot-chat]"));
 await sleep(300);
 // The pane may already be open on a bot; open it only where the task list is

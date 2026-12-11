@@ -16,9 +16,22 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Check, Cpu, MemoryStick } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
-import { cloudPicked, cloudSizeFor, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
+import SandboxIcon from "@/components/SandboxIcon";
+import {
+  PROVIDERS,
+  providerLabel,
+  refreshBoatSizes,
+  sandboxPicked,
+  setBoatSize,
+  setSandboxPick,
+  useBoatPicks,
+  useSandboxAccounts,
+  useSandboxSizes,
+  type SandboxProvider,
+} from "@/lib/byoBoat";
+import { CLOUD_TASKS, cloudPicked, cloudSizeFor, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
 import {
   chooseOrg,
   chosenOrg,
@@ -39,8 +52,10 @@ import { isNoProjectPick, NO_PROJECT_LABEL, noProjectPick } from "@/lib/scratch"
 import { displayPath, LOCAL, serverOfPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
-/// The Cloud entry's radio value, which no path can be.
+/// The Cloud and sandbox entries' radio values, which no path can be.
 const CLOUD = "cloud:";
+const sandboxValue = (p: SandboxProvider) => `sandbox:${p}`;
+const providerOfValue = (value: string) => PROVIDERS.find((p) => sandboxValue(p) === value) ?? null;
 
 
 /// This Mac's mark, from Paper's machine menu (v2 · 1).
@@ -82,6 +97,9 @@ export default function MachineSelector({
   const servers = useServers();
   useCloudPicks();
   useCloudSize();
+  useBoatPicks();
+  const accounts = useSandboxAccounts();
+  const sandboxSizes = useSandboxSizes();
   const [menuOpen, setMenuOpen] = useState(false);
   // No project runs on whichever machine is picked, in a scratch folder of its
   // own there, so every machine stands in as a checkout.
@@ -94,7 +112,7 @@ export default function MachineSelector({
       : [];
   const current = all.find((p) => p.path === value);
   const slug = githubSlug(current?.remote);
-  const { orgs } = useCloudAccount(!!slug);
+  const { orgs } = useCloudAccount(CLOUD_TASKS && !!slug);
   if (!current) return null;
   const checkouts = all.filter((p) => !cloudServer(serverOfPath(p.path)));
   // A draft or a session's project can still point at a cloud task's checkout.
@@ -102,12 +120,17 @@ export default function MachineSelector({
   const stranded = !checkouts.includes(current);
   if (stranded && !checkouts.length) return null;
 
-  const claimants = slug && orgs ? claimingOrgs(orgs, slug) : [];
+  const claimants = CLOUD_TASKS && slug && orgs ? claimingOrgs(orgs, slug) : [];
   const offersCloud = claimants.length > 0;
   const pick = slug && orgs ? orgForRepo(orgs, slug, chosenOrg(slug)) : { kind: "none" as const };
   const open = cloudOpen(pick);
   const picked = open && cloudPicked(projectKey(current));
-  const only = !stranded && checkouts.length === 1 && !offersCloud;
+  // The reader's own sandbox accounts, where any server here holds a key (#1861, #1957).
+  const offered = slug ? PROVIDERS.filter((p) => accounts[p].connected) : [];
+  const offersBoat = offered.length > 0;
+  const sandbox = sandboxPicked(projectKey(current));
+  const on = sandbox && offered.includes(sandbox) ? sandbox : null;
+  const only = !stranded && checkouts.length === 1 && !offersCloud && !offersBoat;
   if (only && serverOfPath(current.path) === LOCAL) return null;
   const org = pick.kind === "org" ? pick.org : null;
   const sole = claimants.length === 1 ? claimants[0] : null;
@@ -115,10 +138,14 @@ export default function MachineSelector({
   const sizes = org?.sizes ?? [];
   const size = slug ? cloudSizeFor(slug) : null;
   const pickedSize = sizes.find((z) => z.id === size);
+  const onSizes = on ? sandboxSizes[on] : null;
+  const onSize = onSizes?.sizes.find((z) => z.id === onSizes.picked);
 
   const choose = (next: string) => {
+    const provider = providerOfValue(next);
     setCloudPick(projectKey(current), next === CLOUD);
-    if (next !== CLOUD) onSelect(next);
+    setSandboxPick(projectKey(current), provider);
+    if (next !== CLOUD && !provider) onSelect(next);
   };
   const chooseCloudOrg = (id: string) => {
     if (!slug) return;
@@ -132,6 +159,7 @@ export default function MachineSelector({
       onOpenChange={(opened) => {
         setMenuOpen(opened);
         if (opened && offersCloud) void refreshCloudAccount();
+        if (opened) for (const p of offered) void refreshBoatSizes(p);
       }}
     >
       <Tooltip>
@@ -144,23 +172,19 @@ export default function MachineSelector({
               disabled={only}
               className="max-w-40 gap-1.5 px-1.5 text-ui text-muted-foreground disabled:opacity-100"
             >
-              {picked ? <CloudIcon className="size-3.5 shrink-0" /> : machineIcon(serverOfPath(current.path))}
-              {picked ? (
-                // The size, short: its vCPUs and GB beside their icons. The
-                // menu names it in full.
-                <span className="flex items-center gap-1 truncate">
-                  Cloud
-                  {pickedSize && (
-                    <>
-                      <Cpu className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
-                      {pickedSize.vcpu}
-                      <MemoryStick className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
-                      {pickedSize.memoryGb}
-                    </>
-                  )}
-                </span>
+              {on ? (
+                <SandboxIcon provider={on} className="size-3.5 shrink-0" />
+              ) : picked ? (
+                <CloudIcon className="size-3.5 shrink-0" />
               ) : (
-                <span className="truncate">{checkoutLabel(current, stranded ? all : checkouts, offersCloud, basename)}</span>
+                machineIcon(serverOfPath(current.path))
+              )}
+              {on ? (
+                <SizeLabel label={providerLabel(on)} size={onSize} />
+              ) : picked ? (
+                <SizeLabel label="Cloud" size={pickedSize} />
+              ) : (
+                <span className="truncate">{checkoutLabel(current, stranded ? all : checkouts, offersCloud || offersBoat, basename)}</span>
               )}
             </Button>
           </DropdownMenuTrigger>
@@ -176,7 +200,7 @@ export default function MachineSelector({
       </Tooltip>
 
       <DropdownMenuContent align="start" className="w-auto max-w-96 min-w-60">
-        <DropdownMenuRadioGroup value={picked ? CLOUD : current.path} onValueChange={choose}>
+        <DropdownMenuRadioGroup value={on ? sandboxValue(on) : picked ? CLOUD : current.path} onValueChange={choose}>
           {sole && (!hasPlan(sole) || !sizes.length) && (
             <DropdownMenuRadioItem value={CLOUD} disabled={!hasPlan(sole)} className="gap-2 text-ui">
               <CloudIcon className="size-3.5 text-foreground" />
@@ -186,43 +210,20 @@ export default function MachineSelector({
               </span>
             </DropdownMenuRadioItem>
           )}
-          {/* One row: hover opens the sizes, click picks Cloud at the last size,
-              as the model row opens its efforts. A size picked becomes the
-              next task's default. */}
           {sole && hasPlan(sole) && sizes.length > 0 && (
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger
-                className="cursor-pointer gap-2 text-ui"
-                trailingIcon={picked ? <Check className="ml-auto size-3.5" /> : undefined}
-                onClick={() => {
-                  choose(CLOUD);
-                  setMenuOpen(false);
-                }}
-              >
-                <CloudIcon className="size-3.5 text-foreground" />
-                <span className="flex-1">Cloud</span>
-                <span className="shrink-0 pl-3 text-xs text-muted-foreground">
-                  {[sole.slug, left !== null && `${left} h`].filter(Boolean).join(" · ")}
-                </span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-52">
-                {sizes.map((z) => (
-                  <DropdownMenuItem
-                    key={z.id}
-                    disabled={!z.allowed}
-                    className="gap-3 text-ui"
-                    onSelect={() => {
-                      setCloudSize(z.id);
-                      choose(CLOUD);
-                      setMenuOpen(false);
-                    }}
-                  >
-                    <span className="flex-1">{z.name}</span>
-                    <Check className={`size-3.5 ${picked && z.id === size ? "" : "invisible"}`} />
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
+            <SizedRow
+              icon={<CloudIcon className="size-3.5 text-foreground" />}
+              label="Cloud"
+              detail={[sole.slug, left !== null && `${left} h`].filter(Boolean).join(" · ")}
+              sizes={sizes}
+              size={size}
+              picked={picked}
+              onPick={(next) => {
+                if (next) setCloudSize(next);
+                choose(CLOUD);
+                setMenuOpen(false);
+              }}
+            />
           )}
           {/* A repo two orgs claim: the org first, then Cloud at the last size. */}
           {claimants.length > 1 && (
@@ -264,14 +265,102 @@ export default function MachineSelector({
                 className="gap-2 text-ui"
               >
                 <span className="text-muted-foreground">{machineIcon(server)}</span>
-                <span className="truncate">{checkoutLabel(checkout, checkouts, offersCloud, (path) => path)}</span>
+                <span className="truncate">{checkoutLabel(checkout, checkouts, offersCloud || offersBoat, (path) => path)}</span>
                 {!reachable && <span className="ml-auto shrink-0 pl-3 opacity-70">disconnected</span>}
+              </DropdownMenuRadioItem>
+            );
+          })}
+          {/* Each provider's sizes as Cloud's: the plan's own, the pick kept by the key's server. */}
+          {offered.map((p) => {
+            const sizes = sandboxSizes[p];
+            const icon = <SandboxIcon provider={p} className="size-3.5 text-muted-foreground" />;
+            return sizes?.sizes.length ? (
+              <SizedRow
+                key={p}
+                icon={icon}
+                label={providerLabel(p)}
+                sizes={sizes.sizes}
+                size={sizes.picked}
+                picked={on === p}
+                onPick={(next) => {
+                  if (next) setBoatSize(next, p);
+                  choose(sandboxValue(p));
+                  setMenuOpen(false);
+                }}
+              />
+            ) : (
+              <DropdownMenuRadioItem key={p} value={sandboxValue(p)} className="gap-2 text-ui">
+                {icon}
+                <span className="flex-1">{providerLabel(p)}</span>
               </DropdownMenuRadioItem>
             );
           })}
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+type Size = { id: string; name: string; vcpu: number; memoryGb: number; allowed?: boolean };
+
+/// A machine picked at a size, short in the button: its vCPUs and GB beside
+/// their icons. The menu names it in full.
+function SizeLabel({ label, size }: { label: string; size: Size | undefined }) {
+  return (
+    <span className="flex items-center gap-1 truncate">
+      {label}
+      {size && (
+        <>
+          <Cpu className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
+          {size.vcpu}
+          <MemoryStick className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
+          {size.memoryGb}
+        </>
+      )}
+    </span>
+  );
+}
+
+/// One row: hover opens the sizes, click picks the machine at the last size,
+/// as the model row opens its efforts. `onPick` hears the size where one was
+/// picked, which becomes the next task's default.
+function SizedRow({
+  icon,
+  label,
+  detail,
+  sizes,
+  size,
+  picked,
+  onPick,
+}: {
+  icon: ReactNode;
+  label: string;
+  detail?: string;
+  sizes: Size[];
+  size: string | null;
+  picked: boolean;
+  onPick: (size: string | null) => void;
+}) {
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger
+        className="cursor-pointer gap-2 text-ui"
+        trailingIcon={picked ? <Check className="ml-auto size-3.5" /> : undefined}
+        onClick={() => onPick(null)}
+      >
+        {icon}
+        <span className="flex-1">{label}</span>
+        {detail !== undefined && <span className="shrink-0 pl-3 text-xs text-muted-foreground">{detail}</span>}
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="min-w-52">
+        {sizes.map((z) => (
+          <DropdownMenuItem key={z.id} disabled={z.allowed === false} className="gap-3 text-ui" onSelect={() => onPick(z.id)}>
+            <span className="flex-1">{z.name}</span>
+            <Check className={`size-3.5 ${picked && z.id === size ? "" : "invisible"}`} />
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
   );
 }
 

@@ -55,23 +55,126 @@ pub async fn origin(cwd: &str) -> Option<String> {
     git_line(cwd, &["remote", "get-url", "origin"]).await.map(|url| repo_key(&url))
 }
 
-/// [`origin`], where it names a repository another machine could also have. A
-/// remote that is a path here says nothing about a path there, and two machines
-/// merged on `/srv/x.git` would hide a checkout.
+/// The repository a checkout names, where another machine could also have it:
+/// `origin` on GitHub, else any other remote on GitHub, else `origin` on any
+/// network host. A remote that is a path here says nothing about a path there,
+/// and two machines merged on `/srv/x.git` would hide a checkout. An SSH host
+/// alias is read through `ssh -G`, so `git@github-work:o/r` keys as GitHub.
 pub async fn shared_remote(cwd: &str) -> Option<String> {
     // Killed when a caller's timeout drops it, or a stalled checkout gathers one
     // git per list. Only here: other reads and writes must not die half way.
     let out = Command::new("git")
-        .args(["remote", "get-url", "origin"])
+        .args(["remote", "-v"])
         .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .kill_on_drop(true)
         .output()
         .await
         .ok()?;
-    let url = String::from_utf8_lossy(&out.stdout);
-    let url = url.trim();
-    (out.status.success() && is_network_url(url)).then(|| repo_key(url))
+    if !out.status.success() {
+        return None;
+    }
+    let listed = String::from_utf8_lossy(&out.stdout);
+    let (mut origin, mut github) = (None, None);
+    for (name, url) in fetch_urls(&listed) {
+        if !is_network_url(url) || (name != "origin" && github.is_some()) {
+            continue;
+        }
+        let key = resolved_key(url).await;
+        match (name == "origin", on_github(&key)) {
+            (true, true) => return Some(key),
+            (true, false) => origin = Some(key),
+            (false, true) => github = Some(key),
+            (false, false) => {}
+        }
+    }
+    github.or(origin)
+}
+
+/// Every network remote's [`repo_key`], `origin` first, an SSH host alias
+/// taken through `ssh -G` to the host it names. What GitLab is recognised by:
+/// its hosts are the reader's own, so no fixed name can stand in for one. A
+/// github.com remote is taken as it is, since it settles the question.
+pub(crate) async fn remote_keys(cwd: &str) -> Vec<String> {
+    let Some(listed) = git(cwd, &["remote", "-v"]).await else { return Vec::new() };
+    let mut remotes: Vec<(&str, &str)> = fetch_urls(&listed).filter(|(_, url)| is_network_url(url)).collect();
+    remotes.sort_by_key(|(name, _)| *name != "origin");
+    let mut keys = Vec::with_capacity(remotes.len());
+    for (_, url) in remotes {
+        let key = repo_key(url);
+        let real = match ssh_host(url).filter(|_| !on_github(&key)) {
+            Some(alias) => ssh_hostname(alias).await,
+            None => None,
+        };
+        let path = key.split_once('/').map_or("", |(_, path)| path);
+        keys.push(match real {
+            Some(real) if !path.is_empty() => format!("{}/{path}", real.to_lowercase()),
+            _ => key,
+        });
+    }
+    keys
+}
+
+/// `git remote -v`'s fetch URLs by remote name.
+fn fetch_urls(listed: &str) -> impl Iterator<Item = (&str, &str)> {
+    listed.lines().filter(|line| line.ends_with("(fetch)")).filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        Some((fields.next()?, fields.next()?))
+    })
+}
+
+/// Whether a [`repo_key`] is on github.com, which settles a checkout's forge.
+pub(crate) fn on_github(key: &str) -> bool {
+    key.starts_with("github.com/")
+}
+
+/// [`repo_key`], with an SSH remote's host taken through the reader's SSH
+/// config, which is where `github-work` becomes `github.com`.
+async fn resolved_key(url: &str) -> String {
+    let key = repo_key(url);
+    let Some(alias) = ssh_host(url).filter(|_| !on_github(&key)) else { return key };
+    let path = key.split_once('/').map_or("", |(_, path)| path);
+    // Only GitHub is taken through: another alias keys as it always has.
+    match ssh_hostname(alias).await.map(|real| repo_key(&format!("{real}:{path}"))) {
+        Some(real) if on_github(&real) => real,
+        _ => key,
+    }
+}
+
+/// The host of an SSH remote, scp form or `ssh://`; `None` for any other scheme.
+fn ssh_host(url: &str) -> Option<&str> {
+    let rest = match url.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("ssh") || scheme.eq_ignore_ascii_case("git+ssh") => rest,
+        Some(_) => return None,
+        None => url,
+    };
+    let rest = rest.split_once('@').map_or(rest, |(_, rest)| rest);
+    let host = rest.split([':', '/']).next()?;
+    (!host.is_empty()).then_some(host)
+}
+
+/// What `ssh -G` resolves `alias` to, held a few minutes: every project list
+/// reads every checkout's remote, and an SSH config rarely moves.
+async fn ssh_hostname(alias: &str) -> Option<String> {
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+    static SEEN: LazyLock<Mutex<std::collections::HashMap<String, (Instant, Option<String>)>>> = LazyLock::new(Default::default);
+    const HELD: Duration = Duration::from_secs(300);
+    if let Some((at, real)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(alias) {
+        if at.elapsed() < HELD {
+            return real.clone();
+        }
+    }
+    // `-G` prints the config that applies and connects to nothing.
+    let out = Command::new("ssh").args(["-G", "--", alias]).kill_on_drop(true).output().await.ok();
+    let real = out.filter(|o| o.status.success()).and_then(|o| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix("hostname ").map(|h| h.trim().to_string()))
+            .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case(alias))
+    });
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).insert(alias.to_string(), (Instant::now(), real.clone()));
+    real
 }
 
 /// Git's own rule: a scheme, or scp form's colon ahead of any slash. A lone
@@ -87,11 +190,32 @@ fn is_network_url(url: &str) -> bool {
 }
 
 pub(crate) fn repo_key(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let (scheme, rest) = url.split_once("://").map_or((None, url), |(scheme, rest)| (Some(scheme), rest));
     let rest = rest.split_once('@').map_or(rest, |(_, rest)| rest);
-    // scp form, `host:owner/repo`.
-    let rest = rest.replacen(':', "/", 1);
-    rest.trim_end_matches('/').trim_end_matches(".git").to_lowercase()
+    let rest = match scheme {
+        // `host:port/path`: the port names no repository.
+        Some(_) => match rest.split_once('/') {
+            Some((host, path)) => format!("{}/{path}", without_port(host)),
+            None => rest.to_string(),
+        },
+        // scp form, `host:owner/repo`.
+        None => rest.replacen(':', "/", 1),
+    };
+    let key = rest.trim_end_matches('/').trim_end_matches(".git").to_lowercase();
+    // GitHub's SSH-over-443 host and its `www` both reach github.com itself.
+    match key.split_once('/') {
+        Some(("ssh.github.com" | "www.github.com", path)) => format!("github.com/{path}"),
+        _ => key,
+    }
+}
+
+/// `host` with any `:port` taken off, a bracketed IPv6 address left whole:
+/// `[::1]:8929` is `[::1]`, where splitting on the first colon left `[`.
+pub(crate) fn without_port(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && (!name.contains(':') || name.ends_with(']')) => name,
+        _ => host,
+    }
 }
 
 /// A `rev-list --count` answer, or `None` where git gave none.
@@ -1695,6 +1819,51 @@ pub async fn create_worktree(project_path: &str, name: &str, base: &str) -> Resu
     Ok(path)
 }
 
+/// Whether `cwd` holds nothing uncommitted, untracked files included. Any git
+/// failure reads as dirty, since the answer is what lets a branch switch run.
+/// Our own worktrees are no change: a repo that ignores no `.claude` would
+/// otherwise read dirty for good after its first worktree.
+pub async fn is_clean(cwd: &str) -> bool {
+    git(cwd, &["status", "--porcelain", "--", ".", ":(exclude).claude/worktrees"])
+        .await
+        .is_some_and(|s| s.trim().is_empty())
+}
+
+/// Where the checkout at `cwd` is now, to come back to: its branch, else the
+/// commit it is detached on.
+pub async fn current_place(cwd: &str) -> Option<String> {
+    match head_branch(cwd).await {
+        Some(branch) => Some(branch),
+        None => resolve_commit(cwd, "HEAD").await,
+    }
+}
+
+/// Moves the checkout at `cwd` itself onto a new branch `branch` from `base`:
+/// [`create_worktree`] for a sandbox task, whose checkout already holds the
+/// base's install and build that a fresh tree would redo. `-c`, never `-C`,
+/// since the name resolver already refused a name whose branch exists.
+pub async fn branch_in_place(cwd: &str, branch: &str, base: &str) -> Result<()> {
+    let Some(commit) = resolve_commit(cwd, base).await else {
+        bail!("{base} is not a branch, tag or commit in this repository");
+    };
+    run(cwd, &["switch", "--no-track", "-c", branch, &commit]).await
+}
+
+/// Undoes [`branch_in_place`]: back to `place`, and the branch it made gone.
+pub async fn undo_branch_in_place(cwd: &str, branch: &str, place: &str) -> Result<()> {
+    let local = format!("refs/heads/{place}");
+    match git(cwd, &["show-ref", "--verify", "-q", &local]).await {
+        Some(_) => run(cwd, &["switch", place]).await?,
+        None => run(cwd, &["switch", "--detach", place]).await?,
+    }
+    run(cwd, &["branch", "-D", branch]).await
+}
+
+/// Deletes local branch `branch`, committed work and all.
+pub async fn delete_branch(cwd: &str, branch: &str) -> Result<()> {
+    run(cwd, &["branch", "-D", "--end-of-options", branch]).await
+}
+
 /// A pull request's head as the pull requests page names it, for a session
 /// started on it: the branch, and the repository as [`repo_key`] spells it.
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -2148,6 +2317,50 @@ mod tests {
         }
     }
 
+    /// GitHub's other hosts and a port in the URL still key as github.com.
+    #[test]
+    fn github_over_443_keys_as_github() {
+        for url in [
+            "ssh://git@ssh.github.com:443/monorepo-labs/dray.git",
+            "git@ssh.github.com:monorepo-labs/dray.git",
+            "https://www.github.com/monorepo-labs/dray",
+            "https://github.com:443/monorepo-labs/dray.git",
+        ] {
+            assert_eq!(repo_key(url), "github.com/monorepo-labs/dray", "{url}");
+        }
+        assert_eq!(repo_key("ssh://git@gitlab.example:2222/a/b.git"), "gitlab.example/a/b");
+        assert_eq!(repo_key("ssh://git@[::1]:2222/a/b.git"), "[::1]/a/b", "IPv6 keeps its address");
+        assert_eq!(repo_key("https://[fe80::1]/a/b"), "[fe80::1]/a/b");
+        assert_eq!(repo_key("file:///srv/x.git"), "/srv/x");
+    }
+
+    /// The host `ssh -G` is asked about: SSH remotes alone.
+    #[test]
+    fn an_ssh_remote_names_its_host() {
+        assert_eq!(ssh_host("git@github-work:a/b.git"), Some("github-work"));
+        assert_eq!(ssh_host("ssh://git@work:22/a/b"), Some("work"));
+        assert_eq!(ssh_host("git+ssh://work/a/b"), Some("work"));
+        assert_eq!(ssh_host("https://github.com/a/b"), None);
+    }
+
+    #[test]
+    fn remote_v_lists_each_fetch_url_once() {
+        let listed = "origin\tgit@work:a/b.git (fetch)\norigin\tgit@work:a/b.git (push)\nup\thttps://github.com/a/b (fetch)\nup\thttps://github.com/a/b (push)\n";
+        assert_eq!(fetch_urls(listed).collect::<Vec<_>>(), [("origin", "git@work:a/b.git"), ("up", "https://github.com/a/b")]);
+    }
+
+    /// A checkout whose only GitHub remote is not `origin` keys as GitHub.
+    #[tokio::test]
+    async fn a_github_remote_not_named_origin_is_found() {
+        let dir = scratch_repo().await;
+        let cwd = dir.to_str().unwrap();
+        assert_eq!(shared_remote(cwd).await, None);
+        git(cwd, &["remote", "add", "origin", "/srv/x.git"]).await.unwrap();
+        git(cwd, &["remote", "add", "upstream", "git@github.com:Monorepo-Labs/dray.git"]).await.unwrap();
+        assert_eq!(shared_remote(cwd).await.as_deref(), Some("github.com/monorepo-labs/dray"));
+        let _ = fs::remove_dir_all(&dir).await;
+    }
+
     #[test]
     fn only_a_network_remote_names_a_shared_repository() {
         for url in [
@@ -2368,6 +2581,31 @@ mod tests {
         run(at, &["commit", "-qm", "init"]).await.unwrap();
 
         dir
+    }
+
+    /// What GitLab is recognised by: every network remote, origin first, a
+    /// local path left out, nested groups kept whole.
+    #[tokio::test]
+    async fn remote_keys_list_network_remotes_origin_first() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        assert!(remote_keys(at).await.is_empty());
+        run(at, &["remote", "add", "backup", "/tmp/elsewhere.git"]).await.unwrap();
+        run(at, &["remote", "add", "mirror", "https://github.com/acme/app.git"]).await.unwrap();
+        run(at, &["remote", "add", "origin", "git@gitlab.example.com:acme/platform/app.git"]).await.unwrap();
+        assert_eq!(remote_keys(at).await, ["gitlab.example.com/acme/platform/app", "github.com/acme/app"]);
+        let _ = fs::remove_dir_all(&dir).await;
+    }
+
+    /// An SSH alias is taken through `ssh -G` to the host it names; one the
+    /// config says nothing about names itself.
+    #[tokio::test]
+    async fn an_ssh_alias_with_no_config_keys_as_itself() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        run(at, &["remote", "add", "origin", "gl-dray-test-alias:acme/app.git"]).await.unwrap();
+        assert_eq!(remote_keys(at).await, ["gl-dray-test-alias/acme/app"]);
+        let _ = fs::remove_dir_all(&dir).await;
     }
 
     /// The question asked where `gh` is missing, and the whole of what keeps a
@@ -2808,6 +3046,36 @@ mod tests {
 
         assert!(dir.join("keep.txt").exists(), "the checkout was deleted");
 
+        fs::remove_dir_all(&dir).await.ok();
+    }
+
+    /// A task machine's checkout moves onto the task's branch and keeps its
+    /// ignored build output, and a failed start puts it back where it was.
+    #[tokio::test]
+    async fn branches_a_checkout_in_place_and_back() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let home = head_branch(at).await.unwrap();
+        fs::write(dir.join(".gitignore"), "node_modules/\n").await.unwrap();
+        run(at, &["add", "-A"]).await.unwrap();
+        run(at, &["commit", "-qm", "ignore"]).await.unwrap();
+        fs::create_dir_all(dir.join("node_modules/x")).await.unwrap();
+        assert!(is_clean(at).await, "ignored output is no change");
+        create_worktree(at, "other-task", "HEAD").await.unwrap();
+        assert!(is_clean(at).await, "another task's worktree is no change");
+
+        branch_in_place(at, "worktree-calm-owl", "HEAD~1").await.unwrap();
+        assert_eq!(head_branch(at).await.as_deref(), Some("worktree-calm-owl"));
+        assert!(dir.join("node_modules/x").exists(), "the base's install stays");
+        assert!(branch_in_place(at, "worktree-calm-owl", "HEAD").await.is_err(), "never resets a branch");
+
+        undo_branch_in_place(at, "worktree-calm-owl", &home).await.unwrap();
+        assert_eq!(head_branch(at).await.as_deref(), Some(home.as_str()));
+        assert!(git(at, &["rev-parse", "--verify", "-q", "worktree-calm-owl"]).await.is_none());
+
+        fs::write(dir.join("keep.txt"), "edited\n").await.unwrap();
+        assert!(!is_clean(at).await);
+        assert!(!is_clean(dir.join("nowhere").to_str().unwrap()).await, "a failed read is not clean");
         fs::remove_dir_all(&dir).await.ok();
     }
 

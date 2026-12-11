@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
@@ -28,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.WifiOff
@@ -61,6 +63,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -73,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yogesh.dray.model.BotItem
 import com.yogesh.dray.model.BotRow
+import com.yogesh.dray.model.BotFaces
 import com.yogesh.dray.model.BotVerdict
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
@@ -93,14 +97,21 @@ import com.yogesh.dray.store.judgedStalls
 import com.yogesh.dray.store.marksRead
 import com.yogesh.dray.store.mergeTask
 import com.yogesh.dray.store.stalls
+import com.yogesh.dray.store.dismissQuestion
+import com.yogesh.dray.store.TaskState
+import com.yogesh.dray.store.task
+import com.yogesh.dray.store.taskGroups
 import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.ImageRef
 import com.yogesh.dray.wire.MergeCard
 import com.yogesh.dray.wire.PrMark
+import com.yogesh.dray.wire.ReplyRef
+import com.yogesh.dray.wire.OpenQuestion
 import com.yogesh.dray.wire.SessionItem
 import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.parseDate
 import com.yogesh.dray.wire.shortAge
+import com.yogesh.dray.wire.slugKey
 import com.yogesh.dray.wire.str
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.automirrored.outlined.Undo
@@ -133,8 +144,9 @@ private val unread = Color(0xFFCC272E)
 
 /**
  * A bot in the list, the desktop sidebar's inbox row: its face, its name over how long since it
- * last spoke, and one line of its newest reply — typing dots while it works. The face carries the
- * state: yellow while it waits on the reader, the unread count once a reply lands. A long press
+ * last spoke, and one line of its newest reply. The face carries the state ([BotFaces.faceOf]):
+ * typing-dot eyes while it works, alive while it waits on the reader or a reply sits unread, with
+ * a yellow dot or the unread count beside it. A long press
  * opens the desktop row's menu: Edit and Delete bot.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -162,7 +174,7 @@ fun BotListRow(server: String, bot: Bot, chat: SessionKey?, onClick: () -> Unit)
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box {
-                BotFace(bot, 48.dp)
+                BotFace(bot, 48.dp, look = BotFaces.faceOf(busy = item?.busy == true, asking = asking, unread = isUnread))
                 Box(Modifier.align(Alignment.BottomEnd)) { Badge(asking, isUnread, preview?.replies ?: 0) }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -179,9 +191,7 @@ fun BotListRow(server: String, bot: Bot, chat: SessionKey?, onClick: () -> Unit)
                 // A server that words the line sends it plain; an older one sends the raw reply.
                 val line = preview?.takeIf { it.plain }?.text
                     ?: previewLine(preview?.text ?: bot.greeting?.lastOrNull() ?: bot.welcome ?: "")
-                if (item?.busy == true && !asking) {
-                    Box(Modifier.heightIn(min = 20.dp), contentAlignment = Alignment.CenterStart) { TypingDots() }
-                } else if (line.isNotEmpty()) {
+                if (line.isNotEmpty()) {
                     Text(line, style = Dray.Font.subhead.copy(color = Dray.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -299,9 +309,9 @@ fun BotChatRow(key: SessionKey, rows: List<BotRow>, i: Int, items: List<BotItem>
  * jumped. It laps the bubble by its padding less the ring, so no text is under it.
  */
 @Composable
-fun ReplyBubble(text: String, reaction: String? = null, modifier: Modifier = Modifier) {
+fun ReplyBubble(text: String, reaction: String? = null, modifier: Modifier = Modifier, eventId: String? = null) {
     Box(Modifier.padding(end = 32.dp)) {
-        Box(modifier.clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.card).padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Box(modifier.ringWhenLit(eventId, Dray.Radius.xl).clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.card).padding(horizontal = 12.dp, vertical = 10.dp)) {
             MarkdownText(text)
         }
         reaction?.let { Box(Modifier.align(Alignment.BottomEnd).hung(x = (-8).dp, y = (-40).dp)) { ReactionBadge(it, mine = true) } }
@@ -329,7 +339,7 @@ fun NewDivider() {
  * its top corner, where it lands without moving anything — see [ReplyBubble].
  */
 @Composable
-fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: String? = null) {
+fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: String? = null, replyTo: ReplyRef? = null, eventId: String? = null) {
     Column(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         // A message of pictures alone has no bubble, so the badge sits on the first one's corner.
         if (images.isNotEmpty()) BoxWithConstraints {
@@ -339,11 +349,13 @@ fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: 
         }
         if (text.isNotEmpty()) {
             Box {
-                ClampedText(
-                    text,
-                    Dray.Font.body.copy(color = Dray.onSent),
-                    Modifier.clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.sent).padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+                Column(
+                    Modifier.ringWhenLit(eventId, Dray.Radius.xl).clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.sent)
+                        .padding(horizontal = 14.dp, vertical = 10.dp).width(IntrinsicSize.Max),
+                ) {
+                    replyTo?.let { ReplyQuote(it) }
+                    ClampedText(text, Dray.Font.body.copy(color = Dray.onSent))
+                }
                 reaction?.let { Box(Modifier.align(Alignment.TopStart).hung(x = (-32).dp)) { ReactionBadge(it) } }
             }
         } else if (images.isEmpty()) reaction?.let { ReactionBadge(it) }
@@ -416,9 +428,11 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, openTask: (S
             }
         }
         is BotRow.One -> when (val item = row.item) {
-            is BotItem.User -> BotUserBubble(item.text, item.images, item.reaction)
-            is BotItem.Assistant -> Reactable(SessionKey(key.server, item.sessionId ?: key.id), item.id, item.reaction) {
-                ReplyBubble(item.text, item.reaction, it)
+            is BotItem.User -> BotUserBubble(item.text, item.images, item.reaction, item.replyTo, item.id)
+            is BotItem.Assistant -> SwipeToReply(LocalReply.current?.let { r -> { r(ReplyRef(item.id, item.text)) } }) {
+                Reactable(SessionKey(key.server, item.sessionId ?: key.id), item.id, item.reaction) {
+                    ReplyBubble(item.text, item.reaction, it, item.id)
+                }
             }
             is BotItem.Notice -> FailureRow(item.text)
             is BotItem.Card -> MergeCardView(key.server, item.card, late, openTask, owner = store.bot(key))
@@ -752,14 +766,20 @@ fun MergeTaskButton(server: String, taskId: String, cwd: String, number: Int, br
 private const val STALL_ROWS_SHOWN = 2
 
 /**
- * The card at the foot of a bot's chat: its tasks that wait on the reader. A tap opens in a sheet
- * what the bot said about the task (`bot_task_reply`); with none, the tap opens the task. X puts
- * the card away until one of them moves and stalls again.
+ * The card at the foot of a chat: its open questions (#1937), then, in a bot's chat, its tasks that
+ * wait on the reader. A question opens in place, whole, with Reply and Dismiss. A task's tap opens
+ * in a sheet what the bot said about it (`bot_task_reply`); with none, the tap opens the task. X
+ * dismisses the questions for good and puts the tasks away until one moves and stalls again.
+ * `reply` puts a question or a task in the chat's composer.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StalledCard(chat: SessionKey, botId: String, tasks: List<SessionKey>, openTask: (SessionKey) -> Unit) {
+fun StalledCard(
+    chat: SessionKey, botId: String?, tasks: List<SessionKey>, openTask: (SessionKey) -> Unit,
+    questions: List<OpenQuestion> = emptyList(), reply: ((ReplyRef) -> Unit)? = null,
+) {
     val store = LocalStore.current
+    var opened by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var dismissed by remember { mutableStateOf(context.botPrefs().getString("dismissedStalls", "").orEmpty()) }
@@ -775,6 +795,7 @@ fun StalledCard(chat: SessionKey, botId: String, tasks: List<SessionKey>, openTa
     }
 
     fun visible(): List<Stall> {
+        if (botId == null) return emptyList()
         val gone = dismissed.split("\n").toSet()
         val card = store.judgedStalls(chat.server, botId, tasks, now) ?: store.stalls(tasks, now)
         return card.filter { it.id !in gone }
@@ -795,25 +816,38 @@ fun StalledCard(chat: SessionKey, botId: String, tasks: List<SessionKey>, openTa
     }
 
     val rows = visible()
-    if (rows.isNotEmpty()) {
+    val count = questions.size + rows.size
+    // A reply closes what it came from: the sheet over the composer, and the row it opened.
+    val answer = reply?.let { r -> { ref: ReplyRef -> all = false; opened = null; r(ref) } }
+
+    @Composable
+    fun question(q: OpenQuestion) = QuestionRowView(chat.server, q, opened == q.id, { opened = if (opened == q.id) null else q.id }, answer)
+
+    if (count > 0) {
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.lg)).border(1.dp, Dray.border, RoundedCornerShape(Dray.Radius.lg)).padding(4.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.lg)).border(1.dp, Dray.border, RoundedCornerShape(Dray.Radius.lg)).padding(4.dp)
+                .animateContentSize(),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Waiting on you", Modifier.weight(1f), style = Dray.Font.footnote.copy(color = Dray.secondary))
+                Text("Waiting on you", style = Dray.Font.footnote.copy(color = Dray.secondary))
+                if (count > 1) Text("$count", Modifier.padding(start = 6.dp), style = Dray.Font.footnote.copy(color = Dray.tertiary))
+                Spacer(Modifier.weight(1f))
                 Box(
                     Modifier.size(28.dp).clip(CircleShape).clickable {
                         // Capped, so years of dismissals never grow without end.
                         dismissed = (dismissed.split("\n").filter { it.isNotEmpty() } + rows.map { it.id }).takeLast(200).joinToString("\n")
                         context.botPrefs().edit().putString("dismissedStalls", dismissed).apply()
+                        questions.forEach { store.dismissQuestion(chat.server, it) }
                     }.semantics { contentDescription = "Dismiss" },
                     contentAlignment = Alignment.Center,
                 ) { Icon(Icons.Filled.Close, null, Modifier.size(14.dp), tint = Dray.tertiary) }
             }
-            for (s in rows.take(STALL_ROWS_SHOWN)) StallRowView(chat, s, reading == s.id) { pick(s) }
-            if (rows.size > STALL_ROWS_SHOWN) Text(
-                "Show ${rows.size - STALL_ROWS_SHOWN} more",
+            // Questions first, then tasks, under the one cap.
+            for (q in questions.take(STALL_ROWS_SHOWN)) question(q)
+            for (s in rows.take((STALL_ROWS_SHOWN - questions.size).coerceAtLeast(0))) StallRowView(chat, s, reading == s.id, answer) { pick(s) }
+            if (count > STALL_ROWS_SHOWN) Text(
+                "Show ${count - STALL_ROWS_SHOWN} more",
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).clickable { all = true }.padding(vertical = 8.dp),
                 style = Dray.Font.footnote.copy(color = Dray.secondary), textAlign = TextAlign.Center,
             )
@@ -822,8 +856,9 @@ fun StalledCard(chat: SessionKey, botId: String, tasks: List<SessionKey>, openTa
 
     if (all) ModalBottomSheet({ all = false }, containerColor = Dray.page) {
         Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 24.dp).verticalScroll(rememberScrollState())) {
-            CountTitle("Waiting on you", rows.size, Modifier.padding(start = 12.dp, bottom = 8.dp))
-            for (s in rows) StallRowView(chat, s, reading == s.id) { pick(s) }
+            CountTitle("Waiting on you", count, Modifier.padding(start = 12.dp, bottom = 8.dp))
+            for (q in questions) question(q)
+            for (s in rows) StallRowView(chat, s, reading == s.id, answer) { pick(s) }
         }
     }
     picked?.let { (s, text) ->
@@ -835,32 +870,70 @@ fun StalledCard(chat: SessionKey, botId: String, tasks: List<SessionKey>, openTa
     }
 }
 
+/**
+ * An open question as a row: the triangle in a face's place, the question clamped to two lines, and
+ * its age. A tap opens it in place, whole, with the message it was asked in, Reply and Dismiss.
+ */
 @Composable
-private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, onClick: () -> Unit) {
+private fun QuestionRowView(server: String, q: OpenQuestion, open: Boolean, toggle: () -> Unit, reply: ((ReplyRef) -> Unit)?) {
+    val store = LocalStore.current
+    val context = q.context?.trim()?.takeIf { it.isNotEmpty() && it != q.text.trim() }
+    SwipeToReply(reply?.let { r -> { r(ReplyRef(q.eventId, q.text, questionId = q.id)) } }, iconStart = 8.dp) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).background(if (open) Dray.card else Color.Transparent)) {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = toggle).padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            QuestionGlyph(32.dp)
+            Text(q.text, Modifier.weight(1f), style = Dray.Font.subhead, maxLines = if (open) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+            parseDate(q.askedAt)?.let { Text(shortAge(it), style = Dray.Font.footnote.copy(color = Dray.tertiary)) }
+        }
+        if (open) Column(Modifier.padding(start = 50.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            context?.let { MarkdownText(it, Dray.Font.subhead.copy(color = Dray.text.copy(alpha = 0.8f))) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                reply?.let { r -> CardPill("Reply", Icons.AutoMirrored.Filled.Reply) { r(ReplyRef(q.eventId, q.text, questionId = q.id)) } }
+                CardPill("Dismiss", Icons.Filled.Close) { store.dismissQuestion(server, q) }
+            }
+        }
+    }
+    }
+}
+
+@Composable
+private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, reply: ((ReplyRef) -> Unit)?, onClick: () -> Unit) {
     val need = s.judged?.need ?: s.item.need?.let { n ->
         val at = parseDate(n.at)
         val moved = parseDate(s.item.modified)
         if (at != null && moved != null && at >= moved) n.text else null
     }
+    // A swipe is the reply, as on a question; the bot is told which task it is about.
+    SwipeToReply(reply?.let { r -> { r(ReplyRef(null, s.item.title.ifEmpty { "Untitled" }, taskId = s.task.id, need = need)) } }, iconStart = 8.dp) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        BotFace(s.task.id, size = 32.dp)
+        BotFace(
+            s.task.id, size = 32.dp,
+            look = BotFaces.faceOf(busy = s.item.busy, asking = LocalStore.current.isAsking(s.task), unread = s.item.status == "completed"),
+        )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(s.item.title.ifEmpty { "Untitled" }, Modifier.weight(1f, fill = false), style = Dray.Font.subhead, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                s.pr?.let {
-                    PrGlyph(it, 13.dp)
-                    Text("#${it.number}", style = Dray.Font.footnote.copy(color = if (s.ready) Dray.add else Dray.secondary))
+                // The title and its PR take every free width, so the title is cut only where the rest
+                // needs the room; a spacer weighted beside it held the title to half the row.
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(s.item.title.ifEmpty { "Untitled" }, Modifier.weight(1f, fill = false), style = Dray.Font.subhead, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    s.pr?.let {
+                        PrGlyph(it, 13.dp)
+                        Text("#${it.number}", style = Dray.Font.footnote.copy(color = if (s.ready) Dray.add else Dray.secondary))
+                    }
                 }
-                Spacer(Modifier.weight(1f))
                 if (s.ready && s.pr != null) {
                     val repo = s.judged?.repo
                     when {
                         s.checking -> Text("Checking…", style = Dray.Font.footnote.copy(color = Dray.tertiary))
                         // Its machine is down or out of reach: the bot's server merges by repo.
-                        s.offline && repo != null -> MergeTaskButton(chat.server, s.task.id, "github:$repo", s.pr.number, s.pr.headRefName)
+                        s.offline && repo != null -> MergeTaskButton(chat.server, s.task.id, slugKey(repo), s.pr.number, s.pr.headRefName)
                         !s.offline -> MergeTaskButton(s.task.server, s.task.id, s.item.projectPath, s.pr.number, s.pr.headRefName)
                     }
                 }
@@ -874,6 +947,7 @@ private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, onClick: 
             // A need may never come (bot asleep, nothing to add), so no skeleton waits on one.
             else if (!s.ready) Text("Waiting for your reply", style = Dray.Font.subhead.copy(color = Dray.secondary))
         }
+    }
     }
 }
 
@@ -922,7 +996,7 @@ fun BotReplySheet(chat: SessionKey, task: SessionKey, title: String, text: Strin
 // Tasks
 
 /**
- * A bot's tasks, which the list leaves out, grouped as the desktop Tasks tab does: pinned, then
+ * A bot's tasks, which the list leaves out, grouped and labelled as the desktop Tasks tab does (#1889): pinned, then
  * waiting on the reader, a PR ready to merge, one about to be, idle, working, set-aside ones last
  * and faded. A tap opens one over the bot's chat.
  */
@@ -940,38 +1014,18 @@ fun BotTasksSheet(
     }
 
     /** The state a task files under, the desktop's `rowState`: the PR wins over working, since merging is what the reader came for. */
-    fun rank(key: SessionKey, item: SessionItem): Int {
-        if (store.isAsking(key)) return 0
+    fun state(key: SessionKey, item: SessionItem): TaskState {
+        if (store.isAsking(key)) return TaskState.Asking
         val pr = store.prMark(key, item)
         if (pr != null && pr.state == "OPEN" && !pr.isDraft) {
-            if (verdictOf(pr) == BotVerdict.Ready) return 1
-            if (prStatus(pr) in setOf("checksRunning", "needsReview", "unknown")) return 2
+            if (verdictOf(pr) == BotVerdict.Ready) return TaskState.Ready
+            if (prStatus(pr) in setOf("checksRunning", "needsReview", "unknown")) return TaskState.Soon
         }
-        if (item.busy || store.inBackground(key)) return 4
-        return 3
+        if (item.busy || store.inBackground(key)) return TaskState.Busy
+        return TaskState.Idle
     }
 
-    val ranked = tasks.mapIndexedNotNull { i, k -> store.items[k]?.let { Triple(k, it, rank(k, it) to i) } }
-        .sortedWith(compareBy({ it.third.first }, { it.third.second }))
-    // Setting aside unpins, so the two never meet.
-    val pinned = ranked.filter { it.second.pinned == true && it.second.aside != true }.map { it.first }
-    val aside = ranked.filter { it.second.aside == true }.map { it.first }
-    val rest = ranked.filter { it.second.aside != true && it.second.pinned != true }
-    val runs = mutableListOf<List<SessionKey>>()
-    if (rest.size < 3) {
-        if (rest.isNotEmpty()) runs += rest.map { it.first }
-    } else {
-        // A run of one between two breaks reads as a heading, so single neighbours share one.
-        var into: Int? = null
-        for (state in 0..4) {
-            val rows = rest.filter { it.third.first == state }.map { it.first }
-            if (rows.isEmpty()) continue
-            if (rows.size > 1) { runs += rows; into = null }
-            else if (into != null) runs[into] = runs[into] + rows
-            else { runs += rows; into = runs.lastIndex }
-        }
-    }
-    if (aside.isNotEmpty()) runs += aside
+    val groups = taskGroups(tasks.mapNotNull { k -> store.task(k)?.let { k to it } }, ::state)
 
     val routines = rememberBotRoutines(server, bot.id)
     var openRoutine by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1016,19 +1070,17 @@ fun BotTasksSheet(
         }
         Column(Modifier.padding(horizontal = 8.dp).padding(bottom = 24.dp).verticalScroll(rememberScrollState())) {
             // Set-aside tasks are listed but not counted, as the desktop's Tasks tab counts.
-            CountTitle("Tasks", tasks.count { store.items[it]?.aside != true }, Modifier.padding(start = 12.dp, bottom = 12.dp))
+            CountTitle("Tasks", tasks.count { store.task(it)?.aside != true }, Modifier.padding(start = 12.dp, bottom = 12.dp))
             if (tasks.isEmpty()) Text(
                 "Nothing handed off yet. Work this bot starts shows up here.",
                 Modifier.fillMaxWidth().padding(vertical = 32.dp).wrapContentWidth().widthIn(max = 280.dp),
                 style = Dray.Font.subhead.copy(color = Dray.secondary), textAlign = TextAlign.Center,
             )
-            if (pinned.isNotEmpty()) {
-                Text("Pinned", Modifier.padding(start = 12.dp, bottom = 4.dp), style = Dray.Font.footnote.copy(color = Dray.secondary))
-                for (k in pinned) TaskRow(server, k) { dismiss(); open(k) }
-            }
-            runs.forEachIndexed { i, run ->
-                if (i > 0 || pinned.isNotEmpty()) Spacer(Modifier.height(16.dp))
-                for (k in run) TaskRow(server, k) { dismiss(); open(k) }
+            // The desktop Tasks tab's break between groups, each under its label.
+            groups.forEachIndexed { i, group ->
+                if (i > 0) Spacer(Modifier.height(16.dp))
+                group.state.label?.let { TaskGroupLabel(it, group.rows.size) }
+                for (k in group.rows) TaskRow(server, k) { dismiss(); open(k) }
             }
             // The desktop More tab's order: Library, attachments, routines.
             BotLibrary(library, opener::open)
@@ -1038,10 +1090,19 @@ fun BotTasksSheet(
     }
 }
 
+/** A group's heading, the desktop's `GroupLabel` in the Pinned heading's style: its count beside it only at two or more. */
+@Composable
+private fun TaskGroupLabel(label: String, count: Int) {
+    Row(Modifier.padding(start = 12.dp, bottom = 4.dp).semantics(mergeDescendants = true) { heading() }, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, style = Dray.Font.footnote.copy(color = Dray.secondary))
+        if (count > 1) Text("$count", style = Dray.Font.footnote.copy(color = Dray.tertiary, fontFeatureSettings = "tnum"))
+    }
+}
+
 @Composable
 private fun TaskRow(server: String, key: SessionKey, onClick: () -> Unit) {
     val store = LocalStore.current
-    val item = store.items[key] ?: return
+    val item = store.task(key) ?: return
     val asking = store.isAsking(key)
     val pr = store.prMark(key, item)
     Row(
@@ -1054,7 +1115,7 @@ private fun TaskRow(server: String, key: SessionKey, onClick: () -> Unit) {
             when {
                 item.busy && !asking -> Orb(OrbKind.Working)
                 store.inBackground(key) && !asking -> Orb(OrbKind.Background)
-                else -> BotFace(key.id, size = 22.dp)
+                else -> BotFace(key.id, size = 22.dp, look = BotFaces.faceOf(asking = asking, unread = item.status == "completed"))
             }
         }
         Text(

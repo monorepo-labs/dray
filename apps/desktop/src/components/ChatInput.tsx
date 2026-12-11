@@ -7,6 +7,8 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { ReplyStrip } from "@/components/chat/Replies";
+import { clearReply, useReply } from "@/lib/replyTarget";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { CornerDownLeft, Paperclip, X } from "lucide-react";
 import SendButton from "@/components/composer/SendButton";
@@ -19,6 +21,7 @@ import RichInput from "@/components/composer/RichInput";
 import SessionMentionMenu from "@/components/composer/SessionMentionMenu";
 import SlashCommandMenu from "@/components/composer/SlashCommandMenu";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import {
   addAttachmentPaths,
   attachmentKey,
@@ -43,6 +46,7 @@ import { applyIssue, cutRange, insertIssue, issueSpan, rememberIssueTitle } from
 import { slugKey } from "@/lib/pr";
 import { chordFromKey, sameChord } from "@/lib/shortcuts";
 import { filterPrs, prEmptyNote, prIdentifier } from "@/lib/prMention";
+import { usePromptSuggestion } from "@/lib/promptSuggestions";
 import { placeSegments } from "@/lib/richText";
 import { LOCAL, serverOfPath } from "@/lib/transport";
 import { forget, keepUploading, MAX_UPLOAD_BYTES } from "@/lib/uploads";
@@ -286,6 +290,12 @@ export default function ChatInput({
   onRemoveWorktree,
 }: ChatInputProps) {
   const [message, setMessage] = useDraft(sessionId);
+  // What a Reply button put here, sent with the next message.
+  const reply = useReply(isNewTask ? null : sessionId);
+  const suggestion = usePromptSuggestion(isNewTask ? null : sessionId);
+  // Drawn in the placeholder's place while the box is empty, so typing anything
+  // replaces it. A split view's target line wins: it says where a send lands.
+  const ghost = message === "" && !target ? suggestion : null;
   const editorRef = useRef<HTMLDivElement | null>(null);
   const controlsRef = useRef<HTMLDivElement | null>(null);
   // Past one line the text takes the card's whole width and the controls drop
@@ -1029,6 +1039,7 @@ export default function ChatInput({
                 onPick={pickSession}
                 onHover={setActiveIndex}
                 bare={isNewTask}
+                faces={!!bots}
               />
             ) : (
               <SlashCommandMenu
@@ -1063,6 +1074,19 @@ export default function ChatInput({
               <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 rounded-2xl border-2 border-muted-foreground/25 bg-background/70 text-ui text-muted-foreground">
                 <Paperclip className="size-3.5" strokeWidth={2} />
                 Drop to attach
+              </div>
+            )}
+
+            {/* What this message answers, above everything it will carry. */}
+            {reply && (
+              <div className="px-2 pt-2">
+                <ReplyStrip
+                  reply={reply}
+                  onCancel={() => {
+                    clearReply(sessionId);
+                    editorRef.current?.focus();
+                  }}
+                />
               </div>
             )}
 
@@ -1131,7 +1155,8 @@ export default function ChatInput({
                   // session is what the index, the CLI and this file call the
                   // same thing.
                   placeholder={
-                    !isNewTask && target
+                    ghost ??
+                    (!isNewTask && target
                       ? target
                       : [
                           isNewTask ? "Describe a task." : "Follow-up.",
@@ -1141,7 +1166,7 @@ export default function ChatInput({
                           issuesConnected && (issueTrackers.github ? "#issues and PRs." : "#issues."),
                         ]
                           .filter(Boolean)
-                          .join(" ")
+                          .join(" "))
                   }
                   onKeyDown={(e) => {
                     // Enter is the composer's on its own and with Shift, and
@@ -1201,6 +1226,17 @@ export default function ChatInput({
                       }
                     }
 
+                    // Tab or → takes the ghost in as the draft. Bare keys only:
+                    // ⇧Tab is `model.next`.
+                    const bare = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
+                    if (ghost && bare && (e.key === "Tab" || e.key === "ArrowRight") && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      setMessage(ghost);
+                      setCaret(ghost.length);
+                      noteTyping(sessionId);
+                      return;
+                    }
+
                     // Esc is not read here — it is the document listener's, so it
                     // works with the composer unfocused too.
 
@@ -1248,8 +1284,22 @@ export default function ChatInput({
                       setCaret(at.start + 1);
                     }
                   }}
-                  className={cn("py-1 text-prompt", isNewTask ? "px-0" : "px-1")}
+                  // The ghost draws over the box below rather than as its own
+                  // placeholder, which as a pseudo-element can hold no keycap.
+                  className={cn("py-1 text-prompt", isNewTask ? "px-0" : "px-1", ghost && "before:content-none")}
                 />
+                {ghost && (
+                  <div
+                    aria-hidden
+                    className={cn(
+                      "pointer-events-none absolute inset-x-0 top-0 flex items-center gap-2 py-1 text-prompt",
+                      isNewTask ? "px-0" : "px-1",
+                    )}
+                  >
+                    <span className="truncate text-muted-foreground">{ghost}</span>
+                    <Kbd>Tab</Kbd>
+                  </div>
+                )}
               </div>
 
               {controls}

@@ -34,6 +34,277 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.46.0 · 2026-12-11 · notify
+
+### New
+
+- **Your bots got plastic surgery.** Pick from ten shapes and twelve
+  colours, and see at a glance when a bot is working.
+  ![Three bots, Developer, Designer and CTO, each a different shape and colour, Developer working](changelog/bot-faces.png)
+  <!-- highlight: desktop -->
+- **A terminal in every task.** Open one beside the chat, and your agent
+  can use it too.
+  ![A Terminal tab picked beside Chat, a dev server running in it](changelog/terminal-tab.png)
+  <!-- highlight: desktop -->
+- **Use your own Instabox, Agent37 or E2B.** Connect your account, and
+  tasks run in its sandboxes, as they do on Boat.
+  ![Boat, Instabox, Agent37 and E2B listed, Instabox picked](changelog/sandbox-accounts.png)
+  <!-- highlight: desktop · action: Open Sandboxes settings → settings/sandboxes -->
+- **Sandbox bases set themselves up.** Dray finds what your project needs,
+  builds the base, and fixes what fails.
+  ![A project's base, its build steps done, Auto fix among them](changelog/base-build.png)
+  <!-- highlight: desktop · action: Open Sandboxes settings → settings/sandboxes -->
+- **Dray works with GitLab.** Your GitLab issues and merge requests, with
+  merge requests on the Pull requests page.
+  ![GitLab, with its merge requests and issues side by side](changelog/gitlab-requests.png)
+  <!-- highlight: desktop -->
+
+### Improved
+
+- A task that starts subtasks shows them: an asterisk marks each one in a
+  bot's Tasks tab, and a Subtasks card above the composer opens them.
+- The `&` task picker in a bot's chat shows each task's face.
+- A pull request with conflicts shows as a red dot on its mark in the Tasks
+  tab.
+- pi and OpenCode write titles and run background checks on a cheap model
+  from the provider you are signed in to.
+- Replying to a message hands the agent its id instead of a long quote.
+- Dray's window refuses scripts that do not come from the app itself.
+
+### Fixed
+
+- A message that does not answer an open question no longer takes it off
+  Waiting on you.
+- A stopped Boat or Cloud task machine no longer shows a red error on the
+  Pull requests page.
+
+## 0.45.0 · 2026-12-10 · notify
+
+### Improved
+
+- **Share links run through Dray's own relay.** A link carries its own key,
+  so only someone you send it to can open it, and sharing again keeps the
+  same address. A link shared before this update ends; share again for a
+  new one.
+- The sidebar's icon rail has Settle, and Unsettle on a settled session, in
+  a session's right-click menu.
+- Waiting on you skips a task while its own tester is still working, and
+  shows a row only once it says what it needs.
+- Dray's connections now offer post-quantum key exchange.
+
+### Fixed
+
+- Browser tabs on Linux close again, with Ctrl+W, ×, or when idle.
+- A Boat task started through another server keeps its chat after a
+  restart, while its sandbox sleeps.
+- Right-clicking a bot no longer selects sidebar text.
+
+## 0.44.0 · 2026-12-09 · notify
+
+### Improved
+
+- **Boat tasks start in about 2 seconds.** With Boat picked in New task,
+  the machine, the clone and the agent start while you type, so a sent
+  task answers in about 2s instead of 15 to 20.
+- A sleeping Cloud bot's chats show from cache, even after a restart, and
+  sending wakes the machine and delivers your message.
+- Sidebar and panel edges are easier to grab, and the resize cursor stays
+  put while you drag.
+
+### Fixed
+
+- Open questions no longer pin to Waiting on you while the question is
+  still on screen, or after you've replied or the bot asked it again.
+- Long dictations keep every word, and a recording is kept with
+  Transcribe again until its text is sent or discarded.
+- Update checks no longer fail on GitHub's rate limit.
+
+## 0.43.0 · 2026-12-09 · notify
+
+### New
+
+- **Rebuild and update project bases.** In Settings → Sandboxes each ready
+  base has Rebuild, and Update Dray when its Dray is behind, with Update
+  all once two or more are. Auto rebuild in a base's ⋯ menu rebuilds it
+  daily or weekly.
+- **Bots read other bots' memory.** When a bot's own memory has nothing,
+  it looks through the other bots' memory on its machine, and on your
+  other machines linked to the same org. It asks you about what it finds
+  before acting on it or saving it.
+
+### Improved
+
+- The Cloud bots machine updates itself to the newest Dray when idle,
+  never mid-turn or mid-task.
+- Settings → Agents with Cloud picked wakes a sleeping Cloud machine and
+  shows its accounts.
+
+### Fixed
+
+- Boat shows in the composer's machine picker when the Boat key is kept
+  on another server, and the task starts there.
+- A project whose GitHub remote is an SSH host alias, or isn't named
+  `origin`, counts as GitHub.
+- Onboarding's agent cards wrap long names like Claude Code instead of
+  cutting them off, now that Antigravity is listed there too.
+
+## 0.42.0 · 2026-12-09 · notify
+
+### New
+
+- **Reply to a message.** Reply sits beside React on a bot's messages and
+  a task's. The quote rides above what you send, and a click on it jumps
+  back to the original. A two-finger swipe right on a message replies too.
+- **Open questions in Waiting on you.** A question an agent asked and you
+  haven't answered shows there, in bot chats and tasks. Reply to it or
+  dismiss it.
+- **Pick a Boat task's machine size**, in the composer's Boat row and in
+  Settings → Sandboxes, as for Cloud.
+
+### Improved
+
+- A task on a Boat task machine branches in the machine's checkout instead
+  of a new worktree, so it keeps the base's install and build and gets
+  going sooner.
+
+### Fixed
+
+- Boat tasks no longer fail with a 401: Claude's sign-in saved a broken
+  token.
+- Signing in on a sleeping Cloud machine wakes it first, instead of saying
+  Cloud is not connected. Moving a bot onto or off it wakes it too.
+- A bot's task machine that is down when Dray starts still lists its
+  tasks.
+- A task set aside while its machine is down stays set aside, and Waiting
+  on you no longer lists it.
+- A bot no longer repeats a secret or sign-in card's link and steps in
+  chat.
+
+## 0.41.0 · 2026-12-09 · notify
+
+### New
+
+- **Google Antigravity, now in Dray.**
+  ![The Antigravity logo](changelog/antigravity.png)
+  <!-- highlight: desktop -->
+- **Settings → Cloud walks you through setup after you buy the Bots plan.**
+  The machine starts at once. Sign in an agent there, connect GitHub or
+  skip it, then create a Cloud bot or move one of yours. Any agent can be
+  signed in, and one the machine lacks is installed first.
+
+### Improved
+
+- Restart to update waits only on turns running on this machine, not on
+  remote servers, Boat sandboxes or Cloud.
+
+### Fixed
+
+- Deleting a Cloud bot no longer deletes the Cloud machine and every
+  sign-in on it.
+- Signing in to GitHub from Settings → Cloud shows as signed in once it
+  finishes.
+
+## 0.40.1 · 2026-12-08
+
+### Improved
+
+- Boat sandbox sign-ins show the step they're on, and a failed one says
+  which step and what the agent's CLI said. Grok, fx, pi and OpenCode can
+  be signed in there too.
+- A Boat project base stays locked until GitHub and an agent are signed
+  in, and says what's missing. Add from GitHub lists every repo your
+  GitHub account reaches.
+- A server too old for something you tried says so, with an Update
+  button, instead of an `unknown command` error.
+
+### Fixed
+
+- Signing in to Claude on a Boat sandbox no longer hangs after the code
+  is pasted.
+- The server gives memory back to the system once it's done with it, so
+  it holds far less after opening long chats.
+
+## 0.40.0 · 2026-12-08 · notify
+
+### New
+
+- **Run tasks in your own Boat sandboxes.** Connect Boat once in
+  Settings, and each task gets a sandbox of its own.
+  ![The composer's machine menu with Boat picked, over a focused input and a New task button](changelog/boat-menu.png)
+  <!-- highlight: desktop · action: Open Sandboxes settings → settings/sandboxes -->
+- **Claude Code suggests your next prompt.** It waits in the empty
+  composer after each turn. Press Tab to use it. Can be turned off from
+  Settings.
+  ![Claude Code's reply, and under it the empty composer holding Open a pull request in grey, with Tab to take it](changelog/prompt-suggestion.png)
+  <!-- highlight: desktop -->
+
+### Improved
+
+- A bot's Tasks tab labels each group: Needs you, Ready to merge, Almost
+  ready, Idle and Working.
+
+### Fixed
+
+- Pictures in a chat stay put when you switch tasks and come back,
+  instead of going blank and reloading.
+- Switching from a chat to its Browser, Files or Diff tab and back keeps
+  your place in the chat.
+- A bot's task on another machine keeps reporting to the bot after the
+  bot's chat is settled and brought back.
+- Settling a bot's routine run no longer settles the bot's own chat.
+
+## 0.39.0 · 2026-12-07 · notify
+
+### New
+
+- **Run your bots on Dray Cloud, so they stay available when your computer
+  is off.** Pick Cloud when you create or edit a bot. $12 a month.
+  ![A phone reaching two bots, Developer and CTO, on Dray Cloud while the computer is off](changelog/cloud-bots.png)
+  <!-- highlight: desktop · action: Open Cloud settings → settings/cloud -->
+- **Agents ask for several secrets in one card.** Paste each value in its
+  own row and share them all at once. Each still lands in its own file.
+  ![One secret card with three named rows and a single Share button](changelog/secrets-card.png)
+  <!-- highlight: desktop -->
+- **Settings → Cloud.** Your plan, usage and credit, and the machine your
+  bots run on. Edit bot moves a bot between servers, with its data, and
+  Claude Code, Codex and `gh` sign in on the Cloud machine itself.
+- Videos with H.264 or AAC, such as those on X, play with sound in the
+  in-app browser.
+- `dray://` links open Dray and bring it to the front.
+
+### Improved
+
+- **Faster and lighter: new tasks answer sooner, and Dray uses less CPU
+  and fewer tokens.** A new task in your project starts on an agent Dray
+  warms up while you type: Claude Code's first word comes in 1.3s, down
+  from 2.6s. Idle CPU drops from 11.8% to 4.9%, and a new thread spends
+  fewer tokens.
+  ![First word 2.6s to 1.3s, idle CPU 11.8% to 4.9%, tokens to answer hi 36.2K to 19.4K](changelog/faster-lighter.png)
+  <!-- highlight: desktop -->
+- A long reply streams more smoothly and uses less memory while it does.
+- Turning Remote access on opens the pairing code by itself, so a phone
+  can scan it straight away. Turning it off, or switching between Dray
+  relay and Tailscale, asks first.
+- A bot's stance is set in New bot and Edit bot, so its chat no longer
+  shows the permission picker.
+- A fresh install opens in Dray's own theme, dark.
+- Signing in to the app lasts 90 days. drayhq.com's account page lists
+  your signed-in devices, each with its own Sign out. A server linked
+  with `dray login` stays linked while it is in use.
+
+### Fixed
+
+- Switching between sessions keeps where you had scrolled to in each.
+- A task whose pull request came from a branch it named itself gets its
+  merge card, and its bot hears of the merge.
+- Moving a bot to Bypass in Edit bot applies from its next turn.
+- Connecting over SSH starts a stopped server on Linux machines without
+  systemd.
+- OpenCode's question and permission cards close when you press Stop.
+- In a bot's Library, the search icon hides the field again, Show less
+  goes back after Load more, and a filter pick no longer leaves a
+  tooltip open.
+
 ## 0.38.1 · 2026-12-02
 
 ### Fixed

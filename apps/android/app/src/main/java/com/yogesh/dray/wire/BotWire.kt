@@ -3,9 +3,12 @@ package com.yogesh.dray.wire
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
-/** A Blobatar face: a shape name and hue degrees. iOS's `BotAvatar`. */
+/**
+ * A bot's face: a shape name, hue degrees and, from #2034, a colour name. The hue stays beside the
+ * name since it is what an older build draws.
+ */
 @Serializable
-data class BotAvatar(val shape: String, val hue: Double)
+data class BotAvatar(val shape: String, val hue: Double, val colour: String? = null)
 
 /** The bot's own face pick; absent for a bot made before there was one, which draws the face its id seeds. */
 val Bot.face: BotAvatar? get() = decodeOrNull<BotAvatar>(avatar)
@@ -17,6 +20,22 @@ data class BotPreview(
     val replies: Int = 0,
     /** `text` is one plain line already, drawn as it is; false from a server that sends the raw reply. */
     val plain: Boolean = false,
+)
+
+/**
+ * A flag a server holds for a session on a machine that is down (#1050, #1178): This Mac's, where
+ * the desktop set a task aside, or merged its PR and settled it, while its sandbox slept.
+ * `held_session_flags` answers them, `held_flags_changed` carries them under `held`.
+ */
+@Serializable
+data class HeldFlag(
+    val sessionId: String,
+    val aside: Boolean? = null,
+    val pinned: Boolean? = null,
+    /** Set on a held settle alone. */
+    val archived: Boolean? = null,
+    /** When it was held; bringing a task back restarts its clock from here, as the desktop does. */
+    val at: String? = null,
 )
 
 /** `dray session merge-card`'s card: the task, its repo and the PR to land. */
@@ -33,9 +52,16 @@ data class MergeCard(
     val machine: String? = null,
     val repo: String? = null,
 ) {
-    /** Where `pr_marks` and `merge_pr` run on the chat's server: the checkout, or for a task on another machine its GitHub slug. */
-    val prPath: String get() = repo?.let { "github:$it" } ?: projectPath
+    /** Where `pr_marks` and `merge_pr` run on the chat's server: the checkout, or for a task on another machine its repo's key. */
+    val prPath: String get() = repo?.let(::slugKey) ?: projectPath
 }
+
+/**
+ * The key a server reads a repo's PRs through with no checkout: `github:owner/name`, or a
+ * GitLab project's `gitlab:host/group/project` as it already is (`slugKey` in `pr.ts`).
+ */
+fun slugKey(slug: String): String = if (slug.startsWith("gitlab:")) slug else "github:$slug"
+
 
 /** `dray session issue-card`'s card: GitHub issues the bot showed the reader, as GitHub had them when posted. */
 @Serializable

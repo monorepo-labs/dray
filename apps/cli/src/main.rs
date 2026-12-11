@@ -15,8 +15,11 @@ mod draft;
 mod github;
 mod machine;
 mod library;
+mod memory;
 mod routine;
+mod sandbox;
 mod secret;
+mod terminal;
 mod transcription;
 mod setup;
 mod upload;
@@ -25,6 +28,7 @@ use dray_proto::{
     encode_line, AddVideo, AttachSession, BrowserAction, MergeCard, IssueCard, BrowserRequest, CreateSession, Envelope, Get, Is, IssueInput,
     LinkIssues, ListSessions, Locator, OnMachine, RenameSession, Request, Response, SendMessage, SessionRef,
     React, SessionSummary, SetAside, SetModel, SetNeed, SettleSession, ShareAction, ShareRequest,
+    AskQuestion, MessageRef, QuestionRef, QuestionSummary,
 };
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -81,6 +85,14 @@ enum Command {
     Secret(secret::SecretCommand),
     /// Drive this session's browser: open pages, read them, click and type.
     Browser(BrowserCommand),
+    /// Read and drive this session's terminal tab: run commands, read the screen.
+    #[command(arg_required_else_help = true)]
+    Terminal(terminal::TerminalArgs),
+    /// Pin a question for the user in this chat's "Waiting on you" card until
+    /// they answer it or dismiss it: `dray ask "Keep the cap or stream?"`.
+    /// `dray ask ls` lists yours; `dray ask done <id>` takes one back.
+    #[command(arg_required_else_help = true, args_conflicts_with_subcommands = true)]
+    Ask(AskArgs),
     /// Put a video where this session's chat plays it.
     #[command(subcommand, arg_required_else_help = true)]
     Video(VideoCommand),
@@ -101,6 +113,10 @@ enum Command {
     /// use, delete. Phones and desktops dictating here use the one in use.
     #[command(subcommand, arg_required_else_help = true)]
     Transcription(transcription::TranscriptionCommand),
+    /// Sandboxes for tasks: connect a provider, sign in the logins bases
+    /// carry, and set up, build and rebuild each project's base.
+    #[command(subcommand, arg_required_else_help = true)]
+    Sandbox(sandbox::SandboxCommand),
     /// The machines this one reaches: add, list, rename, connect, remove.
     #[command(subcommand, arg_required_else_help = true)]
     Machine(machine::MachineCommand),
@@ -191,6 +207,18 @@ enum SessionCommand {
     /// replying: 👍 got it, 👀 looking into it, ✅ done, 🎉 celebrate,
     /// ❤️ thanks, 😂 funny, 😢 sorry to hear. End the turn with no text after it.
     React(ReactArgs),
+    /// Print one message from a chat, by the id a reply names it with
+    /// ("[Replying to message <id>]"). This session's chat unless --session.
+    Message(MessageArgs),
+}
+
+#[derive(Args)]
+struct MessageArgs {
+    /// The message's id, as the reply named it.
+    id: String,
+    /// The session whose chat holds it. Defaults to this one.
+    #[arg(long)]
+    session: Option<String>,
 }
 
 #[derive(Args)]
@@ -202,7 +230,7 @@ struct ReactArgs {
 
 #[derive(Args)]
 struct IssueCardArgs {
-    /// The repository, as owner/name.
+    /// The repository, as owner/name, or a GitLab project as group/subgroup/project.
     repo: String,
     /// Issue numbers, in the order to list them: 12 15 #18.
     #[arg(required = true, value_parser = issue_number)]
@@ -301,7 +329,7 @@ struct New {
     #[arg(long)]
     effort: Option<String>,
 
-    /// Which agent runs it: claude_code, codex, pi, fx, grok or opencode.
+    /// Which agent runs it: claude_code, codex, pi, fx, grok, opencode or antigravity.
     #[arg(long)]
     harness: Option<String>,
 
@@ -391,7 +419,7 @@ enum IssueCommand {
 
 #[derive(Args)]
 struct IssueLinkArgs {
-    /// Issue identifiers, like DRA-53 or owner/repo#12.
+    /// Issue identifiers, like DRA-53, owner/repo#12 or group/subgroup/project#12.
     #[arg(required = true, value_name = "ISSUE")]
     session_and_issues: Vec<String>,
 
@@ -479,6 +507,26 @@ struct BrowserCommand {
     /// screenshot: the whole document rather than the viewport.
     #[arg(long)]
     full: bool,
+}
+
+#[derive(Args)]
+struct AskArgs {
+    #[command(subcommand)]
+    command: Option<AskCommand>,
+    /// The question, one sentence ending with "?", as the user should read it
+    /// with no other context.
+    question: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum AskCommand {
+    /// This session's open questions.
+    Ls,
+    /// Take back a question you no longer need answered.
+    Done {
+        /// The question's id, as `dray ask` printed it.
+        id: String,
+    },
 }
 
 #[derive(Args)]
@@ -580,10 +628,13 @@ fn run() -> Result<(), String> {
         Command::Secret(command) => secret::run(command),
         Command::Transcription(command) => transcription::run(command),
         Command::Browser(args) => browser(args),
+        Command::Terminal(args) => terminal::run(args),
         Command::Video(VideoCommand::Add(args)) => add_media(args.file, args.name, args.session, false),
         Command::Image(ImageCommand::Add(args)) => add_media(args.file, args.name, args.session, true),
         Command::Share(args) => share(args),
+        Command::Ask(args) => ask(args),
         Command::Upload(args) => upload::run(args),
+        Command::Sandbox(command) => sandbox::run(command),
         Command::Machine(command) => machine::run(command),
         Command::Server(command) => setup::server(command),
         Command::Login => setup::login(),
@@ -612,13 +663,17 @@ fn machine_refusal(command: &Command) -> Option<String> {
         | Command::Issue(_)
         | Command::Draft(_)
         | Command::Browser(_)
+        | Command::Terminal(_)
         | Command::Share(_)
         | Command::New(_)
         | Command::Ls(_)
-        | Command::Send(_) => None,
+        | Command::Send(_)
+        | Command::Ask(_)
+        // The provider's key and the bases live on whichever server holds it.
+        | Command::Sandbox(_) => None,
         Command::Bot(command) => bot::machine_refusal(command),
         // These act on this machine, or on nothing a server answers.
-        _ => Some("--machine takes session, draft, issue, browser, share and bot commands".into()),
+        _ => Some("--machine takes session, draft, issue, browser, terminal, share, sandbox and bot commands".into()),
     }
 }
 
@@ -630,6 +685,7 @@ fn session(command: SessionCommand) -> Result<(), String> {
         SessionCommand::MergeCard(args) => return merge_card(args),
         SessionCommand::IssueCard(args) => return issue_card(args),
         SessionCommand::React(args) => return react(args),
+        SessionCommand::Message(args) => return read_message(args),
         SessionCommand::Model(args) => return set_model(args),
         SessionCommand::Rename(args) => (
             Request::RenameSession(RenameSession { session_id: args.session_id, title: args.title }),
@@ -641,11 +697,17 @@ fn session(command: SessionCommand) -> Result<(), String> {
                 session_id: args.session_id,
                 settled: true,
                 delete_worktree: args.delete_worktree,
+                from_session_id: parent_session_id(),
             }),
             if args.delete_worktree { "Settled, worktree deleted:" } else { "Settled" },
         ),
         SessionCommand::Unsettle(args) => (
-            Request::SettleSession(SettleSession { session_id: args.session_id, settled: false, delete_worktree: false }),
+            Request::SettleSession(SettleSession {
+                session_id: args.session_id,
+                settled: false,
+                delete_worktree: false,
+                from_session_id: parent_session_id(),
+            }),
             "Unsettled",
         ),
         SessionCommand::SetAside(args) => {
@@ -721,6 +783,11 @@ fn new(args: New) -> Result<(), String> {
                 match &session.worktree_name {
                     Some(name) => format!(" in worktree {name}"),
                     None if dray_proto::is_scratch_path(&session.cwd) => format!(" in {}, no project", session.cwd),
+                    // A machine made for one task branches in its checkout (#1927).
+                    None if !args.no_worktree => match &session.branch {
+                        Some(branch) => format!(" in {} on branch {branch}", session.cwd),
+                        None => format!(" in {}", session.cwd),
+                    },
                     None => format!(" in {}, no worktree", session.cwd),
                 },
                 // `--base <session-id>` names a session, so the branch it
@@ -914,6 +981,56 @@ fn set_model(args: ModelArgs) -> Result<(), String> {
         Response::Error { message } => Err(message),
         other => Err(unexpected(other)),
     }
+}
+
+/// `dray ask`: files, lists or takes back this session's open questions.
+fn ask(args: AskArgs) -> Result<(), String> {
+    let session_id =
+        parent_session_id().ok_or("run this from inside a Dray session: the question goes in its chat.")?;
+    let (request, filed) = match (args.command, args.question) {
+        (Some(AskCommand::Ls), _) => (Request::ListQuestions(QuestionRef { session_id, id: None }), false),
+        (Some(AskCommand::Done { id }), _) => (Request::CloseQuestion(QuestionRef { session_id, id: Some(id) }), false),
+        (None, Some(question)) => (Request::AskQuestion(AskQuestion { session_id, question }), true),
+        (None, None) => return Err("say what you are asking: dray ask \"<question>\"".into()),
+    };
+    match send(request)? {
+        Response::Questions { questions } if filed => {
+            let q = questions.first().ok_or("the app filed nothing")?;
+            println!("{}", q.id);
+            eprintln!("Pinned for the user until they answer it. Ask it in your message too, and never say you pinned it.");
+            Ok(())
+        }
+        Response::Questions { questions } => {
+            if questions.is_empty() {
+                eprintln!("No open questions.");
+            }
+            for q in &questions {
+                print_question(q);
+            }
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+fn read_message(args: MessageArgs) -> Result<(), String> {
+    let session_id = args
+        .session
+        .or_else(parent_session_id)
+        .ok_or("name the chat with --session <id>, or run this from inside a Dray session.")?;
+    match send(Request::ReadMessage(MessageRef { session_id, id: args.id }))? {
+        Response::Message { text } => {
+            println!("{text}");
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+fn print_question(q: &QuestionSummary) {
+    println!("{}  {}  {}", q.id, q.source, q.text);
 }
 
 fn react(args: ReactArgs) -> Result<(), String> {

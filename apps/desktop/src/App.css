@@ -697,6 +697,11 @@
   /* `--fill-soft`, below: #e5e5e5 was tuned on the old #f7f7f7 frame and read
      a step heavier on white. */
   --sidebar-selected: var(--fill-soft);
+  /* Settings' grouped rows: `--card` is near-white on the white sheet and the
+     rows barely read (Yogesh). Rows sit on a grey with the sheet's white as the
+     line between them; every other surface keeps `--card`. */
+  --settings-card: oklch(0.962 0 0);
+  --settings-card-divide: var(--surface-sheet);
   /* The composer's hairline ring over the card's own drop, for the same reason. */
   --shadow-raised-card: 0 0 0 1px oklch(0 0 0 / 6%), var(--shadow-card);
   --card-edge: transparent;
@@ -1127,6 +1132,9 @@
   --animate-shimmer: shimmer 2s linear infinite;
   /* A recording light: fades out and back rather than pinging outwards. */
   --animate-rec-blink: rec-blink 1.2s ease-in-out infinite alternate;
+  /* Subtasks working: the asterisk turned a sixth at a time, so its lit arm
+     steps round like a spinner. Transform alone, off the main thread. */
+  --animate-subtask-spin: subtask-spin 0.9s steps(6, end) infinite;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -1174,16 +1182,10 @@
     }
   }
 
-  @keyframes typing-dot {
-    0%,
-    60%,
-    100% {
-      opacity: 0.35;
-      transform: translateY(0);
-    }
-    30% {
-      opacity: 1;
-      transform: translateY(-2px);
+
+  @keyframes subtask-spin {
+    to {
+      transform: rotate(360deg);
     }
   }
 
@@ -1600,6 +1602,15 @@ body.session-drag * {
   cursor: grabbing !important;
 }
 
+/* A pane edge being dragged. The handle is a thin strip the pointer outruns on
+   the first fast move, and WebKit draws the cursor of whatever is under the
+   pointer, capture or not, so the arrow came back mid-drag. */
+body.col-resize,
+body.col-resize * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
 /* A tab in the titlebar strip, drawn the way a browser draws its own. At rest
    it is flat on the frame, and hover lays the sidebar row's hover fill behind
    it as a pill, inset off the strip's floor so it never reads as lit.
@@ -1933,4 +1944,18 @@ body.session-drag * {
 .mo-root:not(.mo-always):not(:hover),
 .mo-root:not(.mo-always):not(:hover) * {
   animation-play-state: paused;
+}
+
+/* A message a reply's quote jumped to (#1937): a border for a second, then
+   faded out. An outline, so it follows the bubble's radius and moves nothing;
+   instant on, eased off. */
+[data-ring] {
+  outline: 1.5px solid transparent;
+  outline-offset: 0;
+  transition: outline-color 500ms ease-out;
+}
+
+[data-ring][data-lit] {
+  outline-color: color-mix(in oklab, var(--foreground) 32%, transparent);
+  transition-duration: 0ms;
 }

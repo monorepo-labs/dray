@@ -74,6 +74,10 @@ struct RootView: View {
     @State private var autoOpen: Bool
     /// Tasks opened over a bot's chat, so Back walks back to the bot.
     @State private var opened: [SessionKey] = []
+    /// The chat the switcher was entered from, while it is up.
+    @State private var switching: SessionKey?
+    /// Each chat as it last looked on entering the switcher, its card there.
+    @State private var shot: UIImage?
 
     init(launch: SessionKey?) {
         _selection = State(initialValue: launch)
@@ -99,6 +103,10 @@ struct RootView: View {
                             .navigationDestination(for: SessionKey.self) { TranscriptView(key: $0).id($0) }
                     }
                     .environment(\.openTask) { opened.append($0) }
+                    .environment(\.enterSwitcher) { key in
+                        shot = Switcher.snapshot()
+                        switching = key
+                    }
                     .environment(\.openSession) { self.selection = $0 }
                 } else if width == .regular && !store.live.isEmpty {
                     // The new task page: the phone's dock under its list, with the main pane to itself.
@@ -154,6 +162,15 @@ struct RootView: View {
             }
             #endif
             if let link = PairLink(url.absoluteString) { sheet = .add(link, scan: false) }
+        }
+        .overlay {
+            if let from = switching {
+                SwitcherView(from: from, keys: store.switcherKeys(from: from), shot: shot) { picked in
+                    // The bot under a task opened over it pops back to; anything else is a new selection.
+                    if let picked { if picked == selection { opened = [] } else { selection = picked } }
+                    switching = nil
+                }
+            }
         }
         .overlay(alignment: .top) { ErrorToast() }
         // Keyboard mode's field: dragging the list or a chat down takes the keyboard with it.

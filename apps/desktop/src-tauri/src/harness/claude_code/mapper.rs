@@ -243,6 +243,9 @@ impl Mapper {
             // Recorded by the read loop when unrecognized; nothing to draw.
             ClaudeCodeEvent::CommandLifecycle | ClaudeCodeEvent::Unrecognized => Ok(None),
 
+            // Taken by the read loop before it gets here; not a turn event.
+            ClaudeCodeEvent::PromptSuggestion { .. } => Ok(None),
+
             ClaudeCodeEvent::ControlRequest {
                 request_id,
                 request,
@@ -976,6 +979,7 @@ fn user_message(text: String) -> AgentEventPayload {
         // written against by definition. Only a fork records one.
         cwd: None,
         kickoff: false,
+        reply_to: None,
     }
 }
 

@@ -124,7 +124,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     // Starter takes up to 8 vCPU · 16 GB, but the provider here makes no 8 vCPU · 16 GB.
     assert.deepEqual(org.sizes.map((z) => [z.id, z.allowed]), [["2cpu-4gb", true], ["4cpu-8gb", true], ["8cpu-16gb", false], ["16cpu-32gb", false]]);
     assert.equal(fileOf(r.providerId, ".dray/serve-token"), machine.token);
-    assert.deepEqual(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")), { url: "http://site/api/cloud", secret: hmac(`machine:${machine.id}`), kind: "task" });
+    assert.deepEqual(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")), { url: "http://site/api/cloud", secret: hmac(`machine:${machine.id}`), kind: "task", machine: machine.id });
     const [run] = await runs(machine.id);
     assert.equal(run.perHourCents, 5);
     assert.equal(run.endedAt, null);
@@ -185,6 +185,24 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.equal(fake.held(p).state, "stopping");
     assert.notEqual((await runs(machine.id))[0].endedAt, null);
     assert.equal((await plane.listMachines(cloud, USER)).machines[0].state, "stopped");
+  });
+
+  test("a machine woken only to be looked at asks for a shorter pause, never a longer one", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Look" });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 599, pauseAfter: 3600 } });
+    assert.equal((await row(machine.id)).state, "awake");
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 299, pauseAfter: 300 } });
+    assert.equal((await row(machine.id)).state, "awake", "under five minutes stays up");
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 300, pauseAfter: 300 } });
+    assert.equal((await row(machine.id)).state, "paused", "five minutes, not ten");
+
+    fake.set(p, "stopped");
+    await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Look" });
+    fake.set(p, "running");
+    await beat(p, machine.id, { busy: false, idle: { idleSeconds: 600, pauseAfter: 3600 } });
+    assert.equal((await row(machine.id)).state, "paused", "a longer ask is held to ours");
   });
 
   test("a day idle snapshots a task's machine, deletes it once the snapshot is ready, and the next wake makes it from the snapshot", async () => {
@@ -261,15 +279,22 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.match(restore.sessions[0].url, /cloud-archives\/.+\/s1\.tar\.gz\?X-Amz-/);
   });
 
-  test("a bot's machine starts on a 10 GB disk, is listed by its bot, and only ever pauses", async () => {
-    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Ops" });
+  test("a user's bots share one 2 vCPU · 4 GB machine on a 20 GB disk, listed as Cloud, which only ever pauses", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Ops", size: "8cpu-16gb" });
     const r = await row(machine.id);
     assert.equal(r.kind, "bot");
     assert.equal(r.slug, "");
-    assert.equal(fake.held(r.providerId).diskGiB, 10);
+    assert.equal(r.size, "2cpu-4gb", "a bot machine has one size, whatever is asked");
+    assert.equal(fake.held(r.providerId).diskGiB, 20);
     assert.equal(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")).kind, "bot");
     const listed = (await plane.listMachines(cloud, USER)).machines.find((m) => m.id === machine.id);
-    assert.deepEqual([listed.kind, listed.name], ["bot", "Ops"]);
+    assert.deepEqual([listed.kind, listed.name], ["bot", "Cloud"]);
+    const [again, alongside] = await Promise.all([
+      plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Ops 2" }),
+      plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Ops 3" }),
+    ]);
+    assert.deepEqual([again.machine.id, alongside.machine.id], [machine.id, machine.id], "a second bot lands on the same machine");
+    assert.equal((await db.query(`select count(*)::int as n from cloud_machine where "userId" = $1 and kind = 'bot'`, [USER])).rows[0].n, 1);
 
     fake.set(r.providerId, "running");
     await beat(r.providerId, machine.id, { busy: false, idle: { idleSeconds: 600 } });
@@ -281,6 +306,47 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.equal((await row(machine.id)).state, "paused");
     assert.ok(fake.held(r.providerId), "never deleted for idleness");
     assert.equal(fake.calls.filter((c) => c.op === "snapshot").length, 0);
+  });
+
+  test("a paused machine wakes for a client holding its serve token, and for no other token", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Phone" });
+    const r = await row(machine.id);
+    fake.set(r.providerId, "running");
+    await beat(r.providerId, machine.id, { busy: false, idle: { idleSeconds: 600 } });
+    assert.equal((await row(machine.id)).state, "paused");
+    fake.set(r.providerId, "stopped");
+
+    assert.equal(JSON.parse(fileOf(r.providerId, ".dray/cloud.json")).machine, machine.id, "the machine names its row");
+
+    const wrongToken = hmac(`machine:${machine.id}`);
+    await assert.rejects(plane.resumeByToken(cloud, wrongToken, { machine: machine.id }, "http://site"), { code: "not_found" });
+    await assert.rejects(plane.resumeByToken(cloud, machine.token, { sandbox: "ib_nothing" }, "http://site"), { code: "not_found" });
+    assert.equal((await row(machine.id)).state, "paused");
+
+    // A cloud.json from before `machine` names the provider's id alone.
+    const woken = await plane.resumeByToken(cloud, machine.token, { sandbox: r.providerId }, "http://site");
+    assert.deepEqual(Object.keys(woken), ["state"], "answers no token or address");
+    assert.equal((await row(machine.id)).state, "awake");
+    assert.equal((await runs(machine.id)).at(-1).endedAt, null, "a wake opens a run");
+  });
+
+  test("a phone wakes an archived task by its row, whose provider machine is gone", async () => {
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { repo: REPO });
+    const first = (await row(machine.id)).providerId;
+    fake.set(first, "running");
+    await beat(first, machine.id, { busy: false, idle: { idleSeconds: 600 } });
+    fake.set(first, "stopped");
+    await db.query(`update cloud_machine set "idleSince" = now() - interval '25 hours' where id = $1`, [machine.id]);
+    await cloudMod.sweep(cloud);
+    await cloudMod.sweep(cloud);
+    assert.equal((await row(machine.id)).state, "archived");
+    assert.equal((await row(machine.id)).providerId, null);
+
+    await assert.rejects(plane.resumeByToken(cloud, machine.token, { sandbox: first }, "http://site"), { code: "not_found" });
+    await plane.resumeByToken(cloud, machine.token, { machine: machine.id, sandbox: first }, "http://site");
+    const r = await row(machine.id);
+    assert.equal(r.state, "awake");
+    assert.notEqual(r.providerId, first, "restored onto a new machine");
   });
 
   test("a bot's routine keeps it awake when near, and wakes it from pause just before it is due", async () => {
@@ -326,18 +392,53 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     assert.deepEqual([r.state, r.wakeAt], ["paused", null]);
   });
 
-  test("a disk past 90% grows: a bot's 10 to 15 to 20 GB, a task's by half up to the cap", async () => {
-    assert.deepEqual([10, 15, 20].map((gb) => cloudMod.grownDisk("bot", gb)), [15, 20, null]);
+  test("a disk past 90% grows: a bot machine made smaller to its 20 GB, a task's by half up to the cap", async () => {
+    assert.deepEqual([10, 15, 20].map((gb) => cloudMod.grownDisk("bot", gb)), [20, 20, null]);
     assert.deepEqual([20, 30, 190, 200].map((gb) => cloudMod.grownDisk("task", gb)), [30, 45, 200, null]);
 
     const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Disk" });
     const p = (await row(machine.id)).providerId;
     fake.set(p, "running");
     const GiB = 2 ** 30;
-    await beat(p, machine.id, { busy: true, disk: { usedBytes: 8 * GiB, totalBytes: 10 * GiB } });
-    assert.equal(fake.held(p).diskGiB, 10, "80% is left alone");
+    await beat(p, machine.id, { busy: true, disk: { usedBytes: 19 * GiB, totalBytes: 20 * GiB } });
+    assert.equal(fake.held(p).diskGiB, 20, "a full 20 GB is as big as it gets");
     await beat(p, machine.id, { busy: true, disk: { usedBytes: 9.5 * GiB, totalBytes: 10 * GiB } });
-    assert.equal(fake.held(p).diskGiB, 15);
+    assert.equal(fake.held(p).diskGiB, 20, "one made at 10 GB grows straight to 20");
+  });
+
+  test("Cloud for bots needs a plan, and a plan that ended a week ago takes the machine with it", async () => {
+    await setPlan({ plan: "free", credit: 5000, kind: "topup" });
+    await assert.rejects(plane.startMachine(cloud, USER, "http://site", { kind: "bot" }), (e) => e.status === 402 && e.code === "no_plan");
+    await setPlan({ plan: "bots", included: 1000 });
+    const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot" });
+    const p = (await row(machine.id)).providerId;
+    fake.set(p, "running");
+    await cloudMod.sweep(cloud);
+    assert.equal((await row(machine.id)).state, "awake", "a live plan keeps it");
+
+    // No plan, and none ever paid for: a machine from before bots needed a
+    // plan, on credit, is never deleted for it.
+    await db.query(`update cloud_plan set plan = 'free', "priceCents" = 0, "includedCents" = 0 where "organizationId" = $1`, [ORG]);
+    await cloudMod.sweep(cloud);
+    assert.notEqual((await row(machine.id)).state, "deleted", "never paid, never deleted");
+
+    // A paid plan that ended two days ago: inside the week's grace.
+    await db.query(`delete from cloud_period where "organizationId" = $1`, [ORG]);
+    await db.query(
+      `insert into cloud_period (id, "organizationId", "periodStart", "periodEnd", plan, "includedCents", "usedCents", "closedAt")
+       values ($1, $2, now() - interval '32 days', now() - interval '2 days', 'bots', 1000, 0, now() - interval '2 days')`,
+      [`${ORG}-period`, ORG],
+    );
+    await cloudMod.sweep(cloud);
+    assert.notEqual((await row(machine.id)).state, "deleted", "a failed renewal gets a week");
+
+    await db.query(`update cloud_period set "periodEnd" = now() - interval '8 days' where "organizationId" = $1`, [ORG]);
+    await cloudMod.sweep(cloud);
+    const r = await row(machine.id);
+    assert.deepEqual([r.state, r.providerId], ["deleted", null]);
+    assert.equal(fake.held(p), undefined, "the provider machine is gone");
+    assert.equal((await runs(machine.id)).filter((x) => x.endedAt === null).length, 0);
+    await db.query(`delete from cloud_period where "organizationId" = $1`, [ORG]);
   });
 
   test("a machine the provider stopped on its own ends its run; one gone ends its task", async () => {
@@ -422,7 +523,7 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
   });
 
   test("a bot's machine pauses the same way when its org runs out, and one org's zero pauses no other's", async () => {
-    await setPlan({ plan: "free", credit: 100, kind: "trial" });
+    await setPlan({ plan: "bots", included: 100 });
     const { machine } = await plane.startMachine(cloud, USER, "http://site", { kind: "bot", task: "Dray" });
     const p = (await row(machine.id)).providerId;
     fake.set(p, "running");
@@ -433,8 +534,8 @@ describe("cloud plane", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postg
     await beat(p, machine.id, { busy: true });
     assert.equal((await row(machine.id)).state, "awake");
     await db.query(`delete from organization where id = $1`, [other]);
-    // 20 hours at the default size's 10c/h is the trial's $1 twice over.
-    await db.query(`update machine_run set "startedAt" = now() - interval '20 hours' where "machineId" = $1`, [machine.id]);
+    // 40 hours at a bot machine's 5c/h is the plan's $1 twice over.
+    await db.query(`update machine_run set "startedAt" = now() - interval '40 hours' where "machineId" = $1`, [machine.id]);
     await beat(p, machine.id, { busy: true });
     const r = await row(machine.id);
     assert.deepEqual([r.state, r.kind, r.providerId], ["paused", "bot", p]);

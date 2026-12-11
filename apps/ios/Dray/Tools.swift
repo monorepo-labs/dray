@@ -77,6 +77,26 @@ private let verbs: [String: (String, String, String)] = {
     set(["scheduler_delete"], "Unscheduling", "Unscheduled", "task")
     set(["enter_plan_mode"], "Entering plan mode", "Entered plan mode", "plan")
     set(["exit_plan_mode"], "Presenting plan", "Presented plan", "plan")
+    // OpenCode's own; `bash`, `read`, `write`, `edit`, `grep` and `skill` are shared above.
+    set(["glob"], "Searching", "Searched", "pattern")
+    set(["list"], "Listing", "Listed", "directory")
+    set(["patch"], "Editing", "Edited", "file")
+    set(["webfetch"], "Fetching", "Fetched", "page")
+    set(["websearch"], "Searching web", "Searched web", "query")
+    set(["todowrite"], "Todo", "Todo", "todo list")
+    set(["task"], "Delegating", "Delegated", "task")
+    // Antigravity's own, off agy 1.5.26's ACP `name`; `read_file`, `write_file`, `edit_file` and `list_dir` are shared above.
+    set(["run_command"], "Bash", "Bash", "command")
+    set(["view_file"], "Reading", "Read", "file")
+    set(["write_to_file"], "Writing", "Wrote", "file")
+    set(["replace_file_content", "multi_replace_file_content", "sed_file"], "Editing", "Edited", "file")
+    set(["grep_search", "find_by_name"], "Searching", "Searched", "pattern")
+    set(["search_web"], "Searching web", "Searched web", "query")
+    set(["read_url_content"], "Fetching", "Fetched", "page")
+    set(["ask_question"], "Asking", "Asked", "question")
+    set(["invoke_subagent"], "Delegating", "Delegated", "task")
+    set(["browser_subagent"], "Browsing", "Browsed", "task")
+    set(["command_status"], "Reading output", "Read output", "output")
     return v
 }()
 
@@ -88,6 +108,7 @@ private let groupVerbs: [String: (String, String)] = [
     "WebSearch": ("Searching", "Searched"), "web_search": ("Searching", "Searched"),
     "Skill": ("Reading", "Read"), "skill": ("Reading", "Read"), "read_tool_result": ("Reading", "Read"),
     "TodoWrite": ("Updating", "Updated"), "todo_write": ("Updating", "Updated"),
+    "run_command": ("Running", "Ran"), "search_web": ("Searching", "Searched"),
 ]
 
 /// "Reading" live, "Read" once settled. An MCP tool reads "MCP", as a shell reads "Bash".

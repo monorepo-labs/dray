@@ -1,0 +1,1599 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { ArrowUpFromLine, ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Copy, Eye, EyeOff, Lock, Minimize2, MoreHorizontal, Plus, Repeat, Search, Trash2 } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+
+import AgentIcon from "@/components/AgentIcon";
+import { CheckIcon, FolderIcon } from "@/components/DrayIcons";
+import GitHubIcon from "@/components/GitHubIcon";
+import SandboxIcon from "@/components/SandboxIcon";
+import AddAgentMenu, { MORE_AGENTS } from "@/components/settings/AddAgentMenu";
+import { AppRow, Field, Heading, MachineSizeRow, MASK, PasteEnv } from "@/components/settings/CloudSettings";
+import { useOwnSettingsTitle } from "@/components/settings/headerAction";
+import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
+import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
+import { FailureLine, ServerUpdateLine } from "@/components/ServerUpdateLine";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import Spinner from "@/components/ui/spinner";
+import { useCopied } from "@/hooks/useCopied";
+import {
+  PROVIDERS,
+  providerLabel,
+  sandboxApi,
+  useSandboxAccounts,
+  type SandboxApi,
+  type SandboxProvider,
+  boatKeyServer,
+  boatServer,
+  autoLabel,
+  autoToLocal,
+  autoToUtc,
+  clockTime,
+  DAYS,
+  drayBehind,
+  latestDray,
+  refreshBoatAccount,
+  refreshBoatSizes,
+  setBoatServer,
+  signedInDetail,
+  type BoatAgent,
+} from "@/lib/byoBoat";
+import { githubSlug } from "@/lib/cloud";
+import type { BaseFix } from "@/lib/baseFix";
+import { detectSetup, withDetected, type CloudApp, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
+import { serverName, useServers } from "@/lib/servers";
+import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
+import { listen, LOCAL, type ServerId } from "@/lib/transport";
+import { cn } from "@/lib/utils";
+import type {
+  AutoRebuild,
+  BoatAccount,
+  BoatBase,
+  BoatHome,
+  BoatSizes,
+  BuildStep,
+  Every,
+  GithubRepo,
+  Project,
+  SignedIn,
+  SignInProgress,
+  SignIns,
+  UpdateChannel,
+} from "@/types/events";
+
+/// Each provider's calls, made once so an effect can depend on them.
+const APIS: Record<SandboxProvider, SandboxApi> = {
+  boat: sandboxApi("boat"),
+  instabox: sandboxApi("instabox"),
+  agent37: sandboxApi("agent37"),
+  e2b: sandboxApi("e2b"),
+};
+
+/// The provider a block of the page, and every dialog it opens, is about.
+const SandboxContext = createContext<SandboxProvider>("boat");
+
+function useSandbox() {
+  const provider = useContext(SandboxContext);
+  return { provider, api: APIS[provider], label: providerLabel(provider) };
+}
+
+/// Where a repo's base is edited or watched: on which provider, and which repo.
+type At = { provider: SandboxProvider; repo: string };
+
+/// Settings › Sandboxes (#1861): each sandbox provider the reader brings an
+/// account for — Boat, Instabox, Agent37, E2B — with its sign-ins and each
+/// project's base, on the server holding that provider's key. Boat always
+/// draws its block; another draws one once connected, and until then a row
+/// under More sandboxes. Paper: "Cloud for bots, Sandboxes", S1 to S8.
+export default function SandboxesSettings({
+  projects,
+  channel,
+  onFix,
+}: {
+  projects: Project[];
+  channel: UpdateChannel;
+  /// Starts a task that mends a base for one of its failed apps.
+  onFix?: (fix: BaseFix) => Promise<void>;
+}) {
+  const [servers, setServers] = useState<Record<SandboxProvider, ServerId>>(
+    () => Object.fromEntries(PROVIDERS.map((p) => [p, boatServer(p)])) as Record<SandboxProvider, ServerId>,
+  );
+  const [editing, setEditing] = useState<At | null>(null);
+  const [watching, setWatching] = useState<At | null>(null);
+  const accounts = useSandboxAccounts();
+  useOwnSettingsTitle(true);
+  if (editing) {
+    return (
+      <SandboxContext.Provider value={editing.provider}>
+        <BasePage
+          server={servers[editing.provider]}
+          repo={editing.repo}
+          checkout={projects.find((p) => sameRepo(githubSlug(p.remote) ?? "", editing.repo)) ?? null}
+          onFix={onFix}
+          onBack={() => setEditing(null)}
+          onBuilding={() => {
+            setWatching(editing);
+            setEditing(null);
+          }}
+        />
+      </SandboxContext.Provider>
+    );
+  }
+  const shown = PROVIDERS.filter((p) => p === "boat" || accounts[p].connected);
+  const more = PROVIDERS.filter((p) => !shown.includes(p));
+  const onServer = (p: SandboxProvider) => (next: ServerId) => {
+    setBoatServer(next, p);
+    setServers((all) => ({ ...all, [p]: next }));
+  };
+  return (
+    <>
+      <div className="flex flex-col gap-1">
+        <h1 className="text-lg font-medium tracking-[-0.01em]">Sandboxes</h1>
+        <p className="text-ui text-muted-foreground">Run tasks in the cloud, so they keep going while your Mac is off.</p>
+      </div>
+      {shown.map((p) => (
+        <SandboxContext.Provider key={p} value={p}>
+          <Overview
+            server={servers[p]}
+            onServer={onServer(p)}
+            projects={projects}
+            channel={channel}
+            watching={watching?.provider === p ? watching.repo : null}
+            onWatch={(repo) => setWatching(repo ? { provider: p, repo } : null)}
+            onEdit={(repo) => setEditing({ provider: p, repo })}
+          />
+        </SandboxContext.Provider>
+      ))}
+      {more.length > 0 && (
+        <SettingsSection title="More sandboxes">
+          <SettingsCard>
+            {more.map((p) => (
+              <SandboxContext.Provider key={p} value={p}>
+                <ConnectRow server={servers[p]} onServer={onServer(p)} />
+              </SandboxContext.Provider>
+            ))}
+          </SettingsCard>
+        </SettingsSection>
+      )}
+    </>
+  );
+}
+
+/// A provider not connected yet: its row and Connect, as Boat's own.
+function ConnectRow({ server, onServer }: { server: ServerId; onServer: (server: ServerId) => void }) {
+  const { provider, label } = useSandbox();
+  const [connecting, setConnecting] = useState(false);
+  return (
+    <>
+      <CardRow icon={<IconTile><SandboxIcon provider={provider} /></IconTile>} title={label}>
+        <Button size="sm" variant="outline" onClick={() => setConnecting(true)}>
+          Connect
+        </Button>
+      </CardRow>
+      <ConnectDialog
+        open={connecting}
+        server={server}
+        onClose={() => setConnecting(false)}
+        onConnected={(next) => {
+          setConnecting(false);
+          onServer(next);
+        }}
+      />
+    </>
+  );
+}
+
+function Overview({
+  server,
+  onServer,
+  projects,
+  channel,
+  watching,
+  onWatch,
+  onEdit,
+}: {
+  server: ServerId;
+  onServer: (server: ServerId) => void;
+  projects: Project[];
+  channel: UpdateChannel;
+  watching: string | null;
+  onWatch: (repo: string | null) => void;
+  onEdit: (repo: string) => void;
+}) {
+  const { provider, api, label } = useSandbox();
+  const [account, setAccount] = useState<BoatAccount | null>(null);
+  const [signIns, setSignIns] = useState<SignIns | null>(null);
+  const [bases, setBases] = useState<BoatBase[]>([]);
+  const [home, setHome] = useState<BoatHome | null>(null);
+  // The newest Dray on the app's channel, which a base's is measured by.
+  const [latest, setLatest] = useState<string | null>(null);
+  const [sizes, setSizes] = useState<BoatSizes | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [signing, setSigning] = useState<BoatAgent | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  // Older than the provider, by its release or by its answer: asked to
+  // update, and read again once it comes back on another release.
+  const release = useServers().find((s) => s.id === server)?.release;
+  const [refused, setRefused] = useState(false);
+  const tooOld = refused || olderThan({ id: server, release: release ?? null }, since(provider));
+  const upkeep = !olderThan({ id: server, release: release ?? null }, SINCE.boatUpkeep);
+
+  const follow = useRef(onServer);
+  follow.current = onServer;
+  const read = useCallback(async () => {
+    const next = await api.account(server).catch((e) => {
+      setRefused(e instanceof ServerTooOld);
+      return null;
+    });
+    if (next) setRefused(false);
+    const found = await refreshBoatAccount(provider);
+    // No key here but one on another server: show that one, as the composer
+    // starts its tasks there.
+    if (next && !next.connected && found.connected && boatKeyServer(provider) !== server) {
+      follow.current(boatKeyServer(provider));
+      return;
+    }
+    setAccount(next);
+    if (!next?.connected) return;
+    setSignIns(await api.signIns(server).catch(() => null));
+    setBases(await api.bases(server).catch(() => []));
+    setHome(await api.home(server).catch(() => null));
+    setSizes(await api.sizes(server).catch(() => null));
+  }, [server, provider, api]);
+  useEffect(() => void read(), [read, release]);
+
+  useEffect(() => {
+    let live = true;
+    void latestDray(channel).then((v) => live && setLatest(v));
+    return () => {
+      live = false;
+    };
+  }, [channel]);
+
+  // A build this page did not start (the CLI, an agent, an auto rebuild)
+  // is news from the server; the rest of the page stays as it was read.
+  useBasesChanged(server, () => {
+    if (account?.connected) void api.bases(server).then(setBases, () => {});
+  });
+
+  // A build moves on at the provider; its row and dialog follow it.
+  const building = bases.some((b) => b.status === "building") || !!home?.updating;
+  // An auto rebuild starts on the server unasked, so a page with one set
+  // looks again now and then to catch it.
+  const scheduled = bases.some((b) => !!b.auto);
+  useEffect(() => {
+    if (!building && !scheduled) return;
+    const timer = setInterval(() => void read(), building ? 2000 : 30_000);
+    return () => clearInterval(timer);
+  }, [building, scheduled, read]);
+
+  const act = (work: Promise<unknown>) => {
+    setError(null);
+    return work.catch(setError).then(() => read());
+  };
+  const pickSize = (size: string) => {
+    setSizes((now) => now && { ...now, picked: size });
+    setError(null);
+    void api
+      .setSize(server, size)
+      .then(() => refreshBoatSizes(provider))
+      .catch(setError);
+  };
+
+  // GitHub's own casing is kept: the base clones to `~/dray/<name>`, where a
+  // task's clone looks for it under that same spelling.
+  const repos: string[] = [];
+  for (const slug of [...projects.map((p) => githubSlug(p.remote)), ...bases.map((b) => b.repo)]) {
+    if (slug && !repos.some((r) => sameRepo(r, slug))) repos.push(slug);
+  }
+  repos.sort((a, b) => repoName(a).localeCompare(repoName(b)));
+  const baseOf = (repo: string) => bases.find((b) => sameRepo(b.repo, repo));
+  const added = MORE_AGENTS.filter((a) => signIns?.added?.includes(a.id)).sort(
+    (a, b) => (signIns?.added ?? []).indexOf(a.id) - (signIns?.added ?? []).indexOf(b.id),
+  );
+  const addable = MORE_AGENTS.filter((a) => !added.includes(a));
+  const missing = basesNeed(signIns);
+  const firstUnset = repos.find((r) => (baseOf(r)?.status ?? "setup") === "setup");
+  // Update Dray, per base and on the sign-ins sandbox new bases fork from.
+  const offerUpdate = (base: BoatBase | undefined) =>
+    upkeep && !!base && (!!base.snapshot || !!base.kept) && base.status !== "building" && drayBehind(base.dray, latest);
+  const behindBases = bases.filter(offerUpdate);
+  const homeBehind = !!home?.exists && !home.updating && drayBehind(home.dray, latest);
+  const updateBase = (repo: string) => latest && act(api.updateDray(server, repo, channel, latest));
+  const updateHome = () => latest && act(api.updateHomeDray(server, channel, latest));
+  const updateAll = () => {
+    for (const base of behindBases) void updateBase(base.repo);
+    if (homeBehind) void updateHome();
+  };
+  const watched = watching ? baseOf(watching) : undefined;
+
+  return (
+    <>
+      <SettingsCard>
+        {tooOld ? (
+          <CardRow
+            icon={<IconTile><SandboxIcon provider={provider} /></IconTile>}
+            title={label}
+            below={<ServerUpdateLine server={server} />}
+          >
+            <Button size="sm" variant="outline" onClick={() => setConnecting(true)}>
+              Connect
+            </Button>
+          </CardRow>
+        ) : account === null ? (
+          <CardRow icon={<IconTile><SandboxIcon provider={provider} /></IconTile>} title={label}>
+            <Spinner />
+          </CardRow>
+        ) : account.connected ? (
+          <CardRow
+            icon={
+              <IconTile status={account.error ? "disconnected" : "connected"}>
+                <SandboxIcon provider={provider} />
+              </IconTile>
+            }
+            title={label}
+            detail={
+              account.error ? (
+                <span className="text-destructive">{account.error}</span>
+              ) : (
+                [account.login, `key on ${serverName(server)}`].filter(Boolean).join(" · ")
+              )
+            }
+          >
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon-sm" aria-label={label}>
+                  <MoreHorizontal />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem className="text-ui" onSelect={() => setConnecting(true)}>
+                  Replace key
+                </DropdownMenuItem>
+                <DropdownMenuItem className="text-ui" onSelect={() => void act(api.disconnect(server))}>
+                  Remove
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </CardRow>
+        ) : (
+          <CardRow icon={<IconTile><SandboxIcon provider={provider} /></IconTile>} title={label}>
+            <Button size="sm" onClick={() => setConnecting(true)}>
+              Connect
+            </Button>
+          </CardRow>
+        )}
+        {account?.connected && !tooOld && !!sizes?.sizes.length && (
+          <MachineSizeRow title="Default size" sizes={sizes.sizes} current={sizes.picked} onPick={pickSize} />
+        )}
+      </SettingsCard>
+
+      {account?.connected && !tooOld && (
+        <>
+          <SettingsSection
+            title="Sign-ins"
+            action={
+              <>
+                {home?.updating ? (
+                  <Spinner className="size-4" />
+                ) : (
+                  homeBehind && latest && <UpdateChip label={latest} onClick={() => void updateHome()} />
+                )}
+                <AddAgentMenu agents={addable} onPick={setSigning} />
+              </>
+            }
+          >
+            <SettingsCard>
+              {[...BASE_AGENTS, ...added].map((agent) => {
+                const done = signIns?.[agent.id === "gh" ? "github" : agent.id] ?? null;
+                return (
+                  <CardRow
+                    key={agent.id}
+                    icon={<IconTile>{agent.icon}</IconTile>}
+                    title={agent.label}
+                    detail={signedInDetail(done)}
+                  >
+                    <Button variant="outline" size="sm" onClick={() => setSigning(agent.id)}>
+                      {done ? "Change" : "Sign in"}
+                    </Button>
+                  </CardRow>
+                );
+              })}
+            </SettingsCard>
+          </SettingsSection>
+
+          <SettingsSection
+            title="Project bases"
+            action={behindBases.length >= 2 && <UpdateChip label="Update all" onClick={updateAll} />}
+          >
+            <div className="-mt-1 flex flex-col gap-1 px-1 pb-2 text-xs text-muted-foreground">
+              <p>A sandbox with your project built and env set. Each task forks from it, so it starts fast and its builds and tests work.</p>
+              {missing && (
+                <p className="flex items-center gap-1">
+                  <Lock className="size-3 shrink-0" />
+                  {missing}
+                </p>
+              )}
+            </div>
+            <SettingsCard>
+              {repos.map((repo) => {
+                const base = baseOf(repo);
+                return (
+                  <BaseRow
+                    key={repo}
+                    name={projectName(projects, repo)}
+                    base={base ?? null}
+                    locked={!!missing}
+                    primary={!missing && repo === firstUnset}
+                    update={offerUpdate(base) ? latest : null}
+                    upkeep={upkeep}
+                    onEdit={() => onEdit(repo)}
+                    onWatch={() => onWatch(repo)}
+                    onRebuild={() => {
+                      onWatch(repo);
+                      void act(api.build(server, repo, true));
+                    }}
+                    onUpdate={() => void updateBase(repo)}
+                    onAuto={(local) => {
+                      const auto = local && autoToUtc(local);
+                      setBases((all) => all.map((b) => (sameRepo(b.repo, repo) ? { ...b, auto } : b)));
+                      void act(api.setAuto(server, repo, auto));
+                    }}
+                  />
+                );
+              })}
+              <button
+                type="button"
+                disabled={!!missing}
+                onClick={() => setPicking(true)}
+                className="cursor-pointer rounded-xl text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 enabled:hover:bg-(--veil-raised) disabled:cursor-default"
+              >
+                <CardRow
+                  icon={
+                    <IconTile dim={!!missing}>
+                      <GitHubIcon />
+                    </IconTile>
+                  }
+                  title="Add from GitHub"
+                  dim={!!missing}
+                />
+              </button>
+            </SettingsCard>
+          </SettingsSection>
+        </>
+      )}
+
+      <FailureLine error={error ?? home?.error} className="px-1" />
+
+      <ConnectDialog
+        open={connecting}
+        server={server}
+        onClose={() => setConnecting(false)}
+        onConnected={(next) => {
+          setConnecting(false);
+          onServer(next);
+          void read();
+        }}
+      />
+      {signing && (
+        <SignInDialog
+          server={server}
+          agent={signing}
+          onClose={() => {
+            setSigning(null);
+            void read();
+          }}
+        />
+      )}
+      {picking && (
+        <RepoDialog
+          server={server}
+          bases={bases}
+          onClose={() => setPicking(false)}
+          onPick={(repo) => {
+            setPicking(false);
+            onEdit(repo);
+          }}
+        />
+      )}
+      {watched && (watched.status === "building" || watched.status === "failed") && (
+        <BuildDialog
+          base={watched}
+          name={projectName(projects, watched.repo)}
+          onCancel={() => void act(api.cancel(server, watched.repo)).then(() => onWatch(null))}
+          onClose={() => onWatch(null)}
+        />
+      )}
+    </>
+  );
+}
+
+type AgentLook = { id: BoatAgent; label: string; icon: ReactNode };
+
+const BASE_AGENTS: AgentLook[] = [
+  { id: "claude", label: "Claude", icon: <AgentIcon harness="claude_code" brand className="size-4" /> },
+  { id: "codex", label: "Codex", icon: <AgentIcon harness="codex" brand className="size-4" /> },
+  { id: "gh", label: "GitHub", icon: <GitHubIcon className="size-4" /> },
+];
+
+const lookOf = (agent: BoatAgent) => [...BASE_AGENTS, ...MORE_AGENTS].find((a) => a.id === agent) ?? BASE_AGENTS[0];
+
+/// What a base still waits on, in a line, or null once GitHub and an agent
+/// are signed in (Yogesh: "connect gh and at least one agent").
+function basesNeed(signIns: SignIns | null): string | null {
+  const agents: (SignedIn | null | undefined)[] = signIns
+    ? [signIns.claude, signIns.codex, signIns.grok, signIns.fx, signIns.pi, signIns.opencode, signIns.antigravity]
+    : [];
+  const agent = agents.some(Boolean);
+  const github = !!signIns?.github;
+  if (github && agent) return null;
+  if (!github && !agent) return "Sign in to GitHub and an agent to set up a base.";
+  return github ? "Sign in to an agent to set up a base." : "Sign in to GitHub to set up a base.";
+}
+
+const repoName = (repo: string) => repo.split("/").pop() ?? repo;
+
+const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/// A base's name: its checkout's, where the reader has one, as Projects shows it.
+const projectName = (projects: Project[], repo: string) =>
+  projects.find((p) => sameRepo(githubSlug(p.remote) ?? "", repo))?.name ?? repoName(repo);
+
+const shortDate = (at: string) => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+function BaseRow({
+  name,
+  base,
+  locked,
+  primary,
+  update,
+  upkeep,
+  onEdit,
+  onWatch,
+  onRebuild,
+  onUpdate,
+  onAuto,
+}: {
+  name: string;
+  base: BoatBase | null;
+  /// GitHub or an agent not signed in yet: a new base can't be set up.
+  locked: boolean;
+  primary: boolean;
+  /// The newer Dray out, where this base's is behind it.
+  update: string | null;
+  /// The server answers Update Dray and auto rebuilds.
+  upkeep: boolean;
+  onEdit: () => void;
+  onWatch: () => void;
+  onRebuild: () => void;
+  onUpdate: () => void;
+  /// The reader's local schedule, none for off.
+  onAuto: (local: AutoRebuild | null) => void;
+}) {
+  const ready = !!base && (!!base.snapshot || !!base.kept);
+  const building = base?.status === "building";
+  // Kept through a job on a built base: a save drops the old snapshot
+  // before the new one lands, so `ready` blinks off mid-save.
+  const built = ready || (building && !!base?.builtAt);
+  const auto = base?.auto ? autoToLocal(base.auto) : null;
+  const failedApps = base?.failedApps?.length ?? 0;
+  const detail = building ? (
+    base?.job === "updateDray" ? "Updating" : "Building"
+  ) : base?.status === "failed" ? (
+    <button type="button" className="cursor-pointer text-destructive" onClick={onWatch}>
+      Failed
+    </button>
+  ) : ready && base?.builtAt ? (
+    <span className="flex items-center gap-1">
+      Ready · {shortDate(base.builtAt)}
+      {failedApps > 0 && (
+        <>
+          <span>·</span>
+          <span className="text-destructive">{failedApps === 1 ? "1 app failed" : `${failedApps} apps failed`}</span>
+        </>
+      )}
+      {auto && (
+        <>
+          <span>·</span>
+          <Repeat className="size-3" aria-label="Auto rebuild" />
+          {autoLabel(auto)}
+        </>
+      )}
+    </span>
+  ) : null;
+  return (
+    <CardRow icon={<IconTile><FolderIcon /></IconTile>} title={name} detail={detail}>
+      {building ? (
+        <Button variant="outline" size="sm" onClick={onWatch}>
+          <Spinner />
+        </Button>
+      ) : ready ? (
+        <>
+          {update && <UpdateChip label={update} onClick={onUpdate} />}
+          <Button variant="outline" size="sm" onClick={onRebuild}>
+            Rebuild
+          </Button>
+        </>
+      ) : (
+        <Button variant={primary ? "default" : "outline"} size="sm" disabled={locked} onClick={onEdit}>
+          Set up
+        </Button>
+      )}
+      {built && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label={`${name} base`}>
+              <MoreHorizontal />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-46">
+            <DropdownMenuItem className="text-ui" onSelect={onEdit}>
+              Edit
+            </DropdownMenuItem>
+            {upkeep && (
+              <>
+                <DropdownMenuSeparator />
+                <AutoRebuildMenu auto={auto} onChange={onAuto} />
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </CardRow>
+  );
+}
+
+/// A new schedule starts at 03:00 on a Monday, the quiet end of the week.
+const AUTO_START: AutoRebuild = { every: "daily", day: 0, minute: 3 * 60 };
+
+const HOURS = Array.from({ length: 24 }, (_, h) => h * 60);
+
+/// Auto rebuild in a base's ⋯ menu: Off, Daily or Weekly, then the day and
+/// time, all in the reader's own zone. Paper: "Cloud for bots, Sandboxes", S23.
+function AutoRebuildMenu({ auto, onChange }: { auto: AutoRebuild | null; onChange: (next: AutoRebuild | null) => void }) {
+  const every = auto?.every ?? "off";
+  // The pick sits beside the chevron, as Paper draws it, not pushed apart from it.
+  const value = (v: string) => (
+    <span className="ml-auto flex items-center gap-1.5 pl-3 text-muted-foreground">
+      {v}
+      <ChevronRight />
+    </span>
+  );
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger className="text-ui" trailingIcon={value(every === "off" ? "Off" : every === "daily" ? "Daily" : "Weekly")}>
+        Auto rebuild
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="w-42">
+        <DropdownMenuRadioGroup
+          value={every}
+          onValueChange={(next) => onChange(next === "off" ? null : { ...(auto ?? AUTO_START), every: next as Every })}
+        >
+          <DropdownMenuRadioItem className="text-ui" value="off" onSelect={(e) => e.preventDefault()}>
+            Off
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem className="text-ui" value="daily" onSelect={(e) => e.preventDefault()}>
+            Daily
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem className="text-ui" value="weekly" onSelect={(e) => e.preventDefault()}>
+            Weekly
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+        {auto && (
+          <>
+            <DropdownMenuSeparator />
+            {auto.every === "weekly" && (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger className="text-ui" trailingIcon={value(DAYS[auto.day])}>
+                  Day
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  <DropdownMenuRadioGroup value={String(auto.day)} onValueChange={(d) => onChange({ ...auto, day: Number(d) })}>
+                    {DAYS.map((day, i) => (
+                      <DropdownMenuRadioItem key={day} className="text-ui" value={String(i)}>
+                        {day}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className="text-ui" trailingIcon={value(clockTime(auto.minute))}>
+                At
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="max-h-80 overflow-y-auto">
+                <DropdownMenuRadioGroup value={String(auto.minute)} onValueChange={(m) => onChange({ ...auto, minute: Number(m) })}>
+                  {HOURS.map((minute) => (
+                    <DropdownMenuRadioItem key={minute} className="text-ui" value={String(minute)}>
+                      {clockTime(minute)}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          </>
+        )}
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
+}
+
+/// Update Dray, as Settings › Servers' row offers a newer release.
+function UpdateChip({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={onClick}
+      aria-label={label.startsWith("Update") ? label : `Update Dray to ${label}`}
+      className="bg-accent-mention/15 pl-2 text-accent-mention hover:bg-accent-mention/25 hover:text-accent-mention dark:hover:bg-accent-mention/25"
+    >
+      <ArrowUpFromLine />
+      {label}
+    </Button>
+  );
+}
+
+/// The release a server needs for `p`: Boat's first, the others since each
+/// call took a provider.
+const since = (p: SandboxProvider) => (p === "boat" ? SINCE.boat : SINCE.sandboxes);
+
+/// Where each provider makes an API key.
+const KEYS: Record<SandboxProvider, string> = {
+  boat: "https://boat.dev/dashboard?tab=api-keys",
+  instabox: "https://dashboard.instabox.sh/api-keys",
+  agent37: "https://www.agent37.com/dashboard",
+  e2b: "https://e2b.dev/dashboard?tab=keys",
+};
+
+/// Connecting a provider: open it to make a key, or paste one, kept on the server
+/// picked — This Mac, or one a bot lives on.
+function ConnectDialog({
+  open,
+  server,
+  onClose,
+  onConnected,
+}: {
+  open: boolean;
+  server: ServerId;
+  onClose: () => void;
+  onConnected: (server: ServerId) => void;
+}) {
+  const { provider, api, label } = useSandbox();
+  const servers = useServers().filter((s) => !s.cloud && !s.via && s.status === "connected");
+  const [step, setStep] = useState<"choose" | "key">("choose");
+  const [key, setKey] = useState("");
+  const [on, setOn] = useState<ServerId>(server);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const old = (id: ServerId) => olderThan(servers.find((s) => s.id === id), since(provider));
+  const tooOld = old(on) || (error instanceof ServerTooOld && error.server === on);
+  // Back on a newer release, the refusal no longer holds.
+  const onRelease = servers.find((s) => s.id === on)?.release;
+  useEffect(() => setError(null), [onRelease]);
+  useEffect(() => {
+    if (!open) return;
+    setStep("choose");
+    setKey("");
+    setOn(server);
+    setError(null);
+  }, [open, server]);
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!key.trim()) return;
+    setBusy(true);
+    setError(null);
+    api
+      .connect(on, key)
+      .then(() => onConnected(on), setError)
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      {step === "choose" ? (
+        <DialogContent className="sm:max-w-100">
+          <DialogTitle className="sr-only">Connect {label}</DialogTitle>
+          <div className="flex flex-col items-center gap-5 px-3 pt-6 pb-3">
+            <span className="flex size-14 items-center justify-center rounded-2xl bg-(--veil-raised) [&>svg]:size-7">
+              <SandboxIcon provider={provider} />
+            </span>
+            <p className="text-lg font-medium tracking-[-0.01em]">Connect {label}</p>
+            <div className="flex w-60 flex-col gap-2">
+              <Button
+                onClick={() => {
+                  void openUrl(KEYS[provider]).catch(console.error);
+                  setStep("key");
+                }}
+              >
+                Open {label}
+                <ArrowUpRight />
+              </Button>
+              <Button variant="ghost" onClick={() => setStep("key")}>
+                I have a key
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      ) : (
+        <DialogContent className="sm:max-w-110">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 [&>svg]:size-4">
+              <SandboxIcon provider={provider} />
+              Connect {label}
+            </DialogTitle>
+          </DialogHeader>
+          <form onSubmit={submit} className="flex flex-col gap-4">
+            <label className="flex flex-col gap-2">
+              <span className="text-ui font-medium">API key</span>
+              <Input
+                type="password"
+                autoComplete="off"
+                autoFocus
+                aria-label="API key"
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
+              />
+            </label>
+            <div className="flex items-center gap-2">
+              <span className="flex-1 text-ui font-medium">Keep the key on</span>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" variant="outline" size="sm">
+                    <ServerMark server={on} />
+                    {serverName(on)}
+                    <ChevronDown />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="min-w-56">
+                  {[LOCAL, ...servers.map((s) => s.id)].map((id) => (
+                    <DropdownMenuItem
+                      key={id}
+                      className="gap-2 text-ui"
+                      onSelect={() => {
+                        setOn(id);
+                        setError(null);
+                      }}
+                    >
+                      <ServerMark server={id} />
+                      <span className="flex-1">{serverName(id)}</span>
+                      {old(id) && <span className="text-xs whitespace-nowrap text-muted-foreground">Needs update</span>}
+                      {id === on && <Check className="size-3.5" />}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+            {tooOld ? <ServerUpdateLine server={on} /> : <FailureLine error={error} />}
+            <div className="flex justify-end gap-2 pt-1">
+              <Button type="button" variant="outline" size="sm" onClick={() => setStep("choose")}>
+                Back
+              </Button>
+              <Button type="submit" size="sm" disabled={busy || !key.trim() || tooOld}>
+                {busy ? <Spinner /> : "Connect"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      )}
+    </Dialog>
+  );
+}
+
+function ServerMark({ server }: { server: ServerId }) {
+  const kind = useServers().find((s) => s.id === server)?.kind;
+  return server === LOCAL ? <LaptopIcon className="size-3.5" /> : <KindIcon kind={kind} className="size-3.5" />;
+}
+
+/// One agent's sign-in on the reader's sandbox: the step it is on while the
+/// sandbox is made, woken and the agent installed, then its page, its code
+/// where it shows one, and for Claude the code its page gives back. Paper:
+/// "Cloud for bots, Sandboxes", S11 to S15.
+function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: BoatAgent; onClose: () => void }) {
+  const { api, label } = useSandbox();
+  const look = lookOf(agent);
+  const [attempt, setAttempt] = useState(0);
+  const [progress, setProgress] = useState<SignInProgress | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [code, setCode] = useState("");
+  const [copied, copy] = useCopied();
+
+  useEffect(() => {
+    let live = true;
+    setProgress(null);
+    setError(null);
+    setCode("");
+    api.signInStart(server, agent).then(
+      (p) => live && setProgress(p),
+      (e) => live && setError(e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [server, agent, attempt]);
+
+  // Each answer arms the next ask; the server asks the sandbox at most every
+  // 3 seconds while the reader is at the page.
+  const state = progress?.state;
+  useEffect(() => {
+    if (!progress || state === "done" || state === "failed") return;
+    let live = true;
+    const timer = setTimeout(
+      () =>
+        void api.signInProgress(server).then(
+          (next) => {
+            if (!live) return;
+            if (next?.agent === agent) setProgress(next);
+            else setError("The sign-in ended. Start it again.");
+          },
+          () => live && setProgress({ ...progress }),
+        ),
+      state === "waiting" ? 1500 : 1000,
+    );
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [progress, state, server, agent]);
+
+  useEffect(() => {
+    if (state !== "done") return;
+    const timer = setTimeout(onClose, 600);
+    return () => clearTimeout(timer);
+  }, [state, onClose]);
+
+  // A code on its way is never walked away from: Claude's answer to it is
+  // what the reader is waiting on.
+  const checking = state === "checking";
+  const close = () => {
+    if (checking) return;
+    if (!error && state !== "done" && state !== "failed") void api.signInCancel(server).catch(() => {});
+    onClose();
+  };
+
+  const sendCode = (e: FormEvent) => {
+    e.preventDefault();
+    if (!code.trim() || !progress) return;
+    setProgress({ ...progress, state: "checking", step: "Checking code", error: null });
+    // The server moves the progress on to its answer, which the next read
+    // brings; a refusal arrives there in Claude's words.
+    void api.signInCode(server, code).catch(() => {});
+  };
+
+  const atPage = !!progress?.url && (state === "waiting" || checking);
+  // A device flow waits on its vendor; a pasted code needs no line saying so.
+  const line = !!progress && state !== "failed" && !(state === "waiting" && progress.paste);
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && close()}>
+      <DialogContent className="sm:max-w-100" showClose={!checking} dismissible={!checking}>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 [&>svg]:size-4">
+            {look.icon}
+            {look.label} on {label}
+          </DialogTitle>
+        </DialogHeader>
+        <div className="flex flex-col gap-3">
+          {!progress && !error && <StepLine state="running" label="Starting sign-in" />}
+          {atPage && progress?.url && (
+            <>
+              <Button disabled={checking} onClick={() => void openUrl(progress.url!).catch(console.error)}>
+                Open sign-in page
+                <ArrowUpRight />
+              </Button>
+              {progress.code && (
+                <div className="flex items-center gap-2">
+                  <Input readOnly aria-label="Code" value={progress.code} className="flex-1 text-center text-base font-medium tracking-widest" />
+                  <Button variant="outline" size="icon" aria-label="Copy code" onClick={() => void copy(progress.code!)}>
+                    {copied ? <Check /> : <Copy />}
+                  </Button>
+                </div>
+              )}
+              {progress.paste && (
+                <form onSubmit={sendCode} className="flex items-center gap-2">
+                  <Input
+                    autoComplete="off"
+                    placeholder="Code"
+                    aria-label="Code"
+                    type="password"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    disabled={checking}
+                    className="flex-1"
+                  />
+                  <Button type="submit" disabled={checking || !code.trim()}>
+                    Done
+                  </Button>
+                </form>
+              )}
+            </>
+          )}
+          {line && progress && (
+            <StepLine
+              state={state === "done" ? "done" : "running"}
+              label={progress.step}
+              dim={state === "waiting" || checking}
+            />
+          )}
+          {state === "failed" && progress && (
+            <>
+              <StepLine state="failed" label={progress.step} />
+              {progress.error && <p className="text-ui break-words text-destructive">{progress.error}</p>}
+            </>
+          )}
+          {error !== null && <FailureLine error={error} />}
+          {(state === "failed" || (error !== null && !(error instanceof ServerTooOld))) && (
+            <div className="flex justify-end">
+              <Button variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+                Try again
+              </Button>
+            </div>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/// A sign-in's step, as a short label with its state's mark.
+function StepLine({ state, label, dim = false }: { state: BuildStep["state"]; label: string; dim?: boolean }) {
+  return (
+    <p className={cn("flex h-8 items-center gap-2 text-ui font-medium", dim && "text-muted-foreground")}>
+      <StepMark state={state} />
+      {label}
+    </p>
+  );
+}
+
+/// Picks a repo the reader's GitHub account reaches, as signed in there,
+/// to set up a base for: any repo, not only one Dray has a checkout of.
+/// Paper: "Cloud for bots, Sandboxes", S17.
+function RepoDialog({
+  server,
+  bases,
+  onClose,
+  onPick,
+}: {
+  server: ServerId;
+  bases: BoatBase[];
+  onClose: () => void;
+  onPick: (repo: string) => void;
+}) {
+  const { api } = useSandbox();
+  const [repos, setRepos] = useState<GithubRepo[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    api.githubRepos(server).then(
+      (list) => live && setRepos(list),
+      (e) => live && setError(e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [server]);
+
+  const wanted = query.trim().toLowerCase();
+  const shown = (repos ?? []).filter((r) => !wanted || r.slug.toLowerCase().includes(wanted));
+  const hasBase = (slug: string) => bases.some((b) => sameRepo(b.repo, slug) && (b.snapshot || b.kept));
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-110">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 [&>svg]:size-4">
+            <GitHubIcon />
+            Base from GitHub
+          </DialogTitle>
+        </DialogHeader>
+        <div className="flex flex-col gap-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              autoFocus
+              aria-label="Search repos"
+              placeholder="Search repos"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              className="pl-8"
+            />
+          </div>
+          {repos === null && !error && <StepLine state="running" label="Reading GitHub repos" dim />}
+          <FailureLine error={error} />
+          {repos !== null && (
+            <div className="-mx-1 flex max-h-80 flex-col overflow-y-auto px-1">
+              {shown.length === 0 ? (
+                <p className="flex h-12 items-center px-2 text-ui text-muted-foreground">No repos</p>
+              ) : (
+                shown.map((repo) => {
+                  const [owner, name] = repo.slug.split("/");
+                  return (
+                    <button
+                      key={repo.slug}
+                      type="button"
+                      onClick={() => setPicked(repo.slug)}
+                      onDoubleClick={() => onPick(repo.slug)}
+                      className={cn(
+                        "flex h-12 shrink-0 cursor-pointer items-center gap-3 rounded-lg px-2 text-left outline-none hover:bg-(--veil-raised) focus-visible:ring-3 focus-visible:ring-ring/50",
+                        picked === repo.slug && "bg-(--veil-raised)",
+                      )}
+                    >
+                      <IconTile>
+                        <FolderIcon />
+                      </IconTile>
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate text-ui font-medium">{name}</span>
+                        <span className="truncate text-xs text-muted-foreground">{owner}</span>
+                      </span>
+                      {hasBase(repo.slug) && <CheckIcon className="size-4 shrink-0 text-accent-add" />}
+                      {picked === repo.slug && <Check className="size-3.5 shrink-0" />}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
+          <div className="flex justify-end">
+            <Button size="sm" disabled={!picked} onClick={() => picked && onPick(picked)}>
+              Set up
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function StepMark({ state }: { state: BuildStep["state"] }) {
+  if (state === "done") return <CheckIcon className="size-4 shrink-0 text-accent-add" />;
+  if (state === "running") return <Spinner className="size-4 shrink-0" />;
+  if (state === "failed") return <span className="size-4 shrink-0 rounded-full bg-destructive" />;
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden className="size-4 shrink-0 text-muted-foreground/40">
+      <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" strokeWidth="2" />
+    </svg>
+  );
+}
+
+/// A base building, step by step, over the Sandboxes page.
+function BuildDialog({
+  base,
+  name,
+  onCancel,
+  onClose,
+}: {
+  base: BoatBase;
+  name: string;
+  onCancel: () => void;
+  onClose: () => void;
+}) {
+  const { provider, label } = useSandbox();
+  const failed = base.status === "failed";
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-120" showClose={failed}>
+        <DialogHeader>
+          <DialogTitle className={cn("flex items-center gap-2 [&>svg]:size-4", failed && "pr-8")}>
+            <FolderIcon />
+            <span className="flex-1">{name} base</span>
+            <span className="flex h-5 items-center gap-1 rounded-md bg-(--veil-raised) px-1.5 text-xs font-medium text-muted-foreground [&>svg]:size-3">
+              <SandboxIcon provider={provider} />
+              {label}
+            </span>
+          </DialogTitle>
+        </DialogHeader>
+        <SettingsCard className="min-w-0 bg-(--veil-raised)">
+          {base.steps.map((step, i) => (
+            <div key={i} className="flex h-10 items-center gap-3 px-3">
+              <StepMark state={step.state} />
+              <span className={cn("flex-1 text-ui font-medium whitespace-nowrap", step.state === "waiting" && "text-muted-foreground")}>
+                {step.name}
+              </span>
+              {/* Install's detail is the whole command, a line of cargo fetches long on a repo with many crates. */}
+              {step.detail && (
+                <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground [&>svg]:size-3 [&>svg]:shrink-0">
+                  {step.detail === `From ${label}` && <SandboxIcon provider={provider} />}
+                  <span className="truncate">{step.detail}</span>
+                </span>
+              )}
+            </div>
+          ))}
+        </SettingsCard>
+        {failed && base.error && <p className="text-ui break-words text-destructive">{base.error}</p>}
+        <div className="flex justify-end gap-2">
+          {failed ? (
+            <Button variant="outline" size="sm" onClick={onClose}>
+              Close
+            </Button>
+          ) : (
+            <>
+              <Button variant="outline" size="sm" onClick={onCancel}>
+                Cancel
+              </Button>
+              <Button size="sm" className="pl-2" onClick={onClose}>
+                <Minimize2 />
+                Run in background
+              </Button>
+            </>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/// Runs `onChange` whenever `server` writes its bases file.
+function useBasesChanged(server: ServerId, onChange: () => void) {
+  const latest = useRef(onChange);
+  latest.current = onChange;
+  useEffect(() => {
+    const unlisten = listen("boat_bases_changed", ({ server: from }) => {
+      if (from === server) latest.current();
+    });
+    return () => void unlisten.then((stop) => stop());
+  }, [server]);
+}
+
+/// A project's base setup, as Cloud's project page has it: env vars, how the
+/// base starts, runtime and install, and each app's build and test.
+function BasePage({
+  server,
+  repo,
+  checkout,
+  onFix,
+  onBack,
+  onBuilding,
+}: {
+  server: ServerId;
+  repo: string;
+  checkout: Project | null;
+  onFix?: (fix: BaseFix) => Promise<void>;
+  onBack: () => void;
+  onBuilding: () => void;
+}) {
+  const { api, label } = useSandbox();
+  useOwnSettingsTitle(true);
+  const machineName = useServers().find((s) => s.id === server)?.name ?? null;
+  const [fixing, setFixing] = useState<string | null>(null);
+  // The base alone, never the setup being edited: a build's failed apps and
+  // status move under the page.
+  useBasesChanged(server, () => {
+    void api.bases(server).then((all) => setBase(all.find((b) => sameRepo(b.repo, repo)) ?? null), () => {});
+  });
+  const [base, setBase] = useState<BoatBase | null | undefined>(undefined);
+  const [setup, setSetup] = useState<ProjectSave>(() => withDetected(null, null).setup);
+  const [detected, setDetected] = useState<Set<string>>(new Set());
+  const [revealed, setRevealed] = useState<Record<string, string> | null>(null);
+  const [shown, setShown] = useState<Set<string>>(new Set());
+  const [openApps, setOpenApps] = useState<Set<string>>(new Set());
+  const [from, setFrom] = useState<"new" | "current">("new");
+  const [pasting, setPasting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const touched = useRef(false);
+
+  useEffect(() => {
+    let live = true;
+    api.bases(server).then(
+      (all) => {
+        if (!live) return;
+        const found = all.find((b) => sameRepo(b.repo, repo)) ?? null;
+        setBase(found);
+        if (found && (found.snapshot || found.kept)) setFrom("current");
+        const saved = found?.setup
+          ? {
+              slug: repo,
+              branch: found.setup.branch,
+              status: "not_set_up" as const,
+              runtime: found.setup.runtime,
+              install: found.setup.install,
+              workspace: found.setup.workspace,
+              apps: found.setup.apps,
+              env: found.setup.env,
+              build: null,
+            }
+          : null;
+        const apply = (detect: Parameters<typeof withDetected>[1]) => {
+          if (!live || touched.current) return;
+          const next = withDetected(saved, detect);
+          setSetup({ ...next.setup, branch: saved?.branch || next.setup.branch });
+          setDetected(next.detected);
+          setOpenApps(new Set(next.setup.apps.filter((a) => a.enabled).slice(0, 1).map((a) => a.path)));
+        };
+        apply(null);
+        detectSetup(repo, checkout).then(apply, () => {});
+      },
+      (e) => live && setError(e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [server, repo, checkout]);
+
+  const edit = (change: (s: ProjectSave) => ProjectSave, undetect?: string) => {
+    touched.current = true;
+    setSetup(change);
+    if (undetect) {
+      setDetected((d) => {
+        const next = new Set(d);
+        next.delete(undetect);
+        return next;
+      });
+    }
+  };
+  const setEnv = (index: number, change: Partial<EnvEdit>) =>
+    edit((s) => ({ ...s, env: s.env.map((e, i) => (i === index ? { ...e, ...change } : e)) }));
+  const addEnv = (vars: EnvEdit[]) =>
+    edit((s) => {
+      const env = [...s.env];
+      for (const v of vars) {
+        const at = env.findIndex((e) => e.name === v.name);
+        if (at >= 0) env[at] = v;
+        else env.push(v);
+      }
+      return { ...s, env };
+    });
+  const reveal = async (name: string) => {
+    let values = revealed;
+    if (!values) {
+      values = await api.reveal(server, repo).catch(() => ({}));
+      setRevealed(values);
+    }
+    setShown((s) => {
+      const next = new Set(s);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
+
+  const save = () =>
+    api.saveSetup(server, repo, {
+      branch: setup.branch.trim(),
+      runtime: setup.runtime,
+      install: setup.install,
+      workspace: setup.workspace,
+      apps: setup.apps,
+      env: setup.env.filter((e) => e.name.trim()).map((e) => ({ name: e.name.trim(), value: e.value })),
+    });
+  const run = (work: () => Promise<unknown>, after: () => void) => {
+    setBusy(true);
+    setError(null);
+    work()
+      .then(after, setError)
+      .finally(() => setBusy(false));
+  };
+
+  const hasBase = !!base && (!!base.snapshot || !!base.kept);
+  // The task runs on This Mac and reaches the base's server by name.
+  const fix = (app: CloudApp, error: string) => {
+    if (!onFix) return;
+    setFixing(app.path);
+    setError(null);
+    onFix({ repo, app: { name: app.name, path: app.path, build: app.build }, error, machine: server === LOCAL ? null : machineName })
+      .catch(setError)
+      .finally(() => setFixing(null));
+  };
+
+  return (
+    <>
+      <div className="flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={onBack}
+          className="flex h-5 cursor-pointer items-center gap-1 self-start text-ui text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+        >
+          <ChevronLeft className="size-3" strokeWidth={2.4} />
+          Sandboxes
+        </button>
+        <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <h1 className="truncate text-lg font-semibold">{checkout?.name ?? repoName(repo)}</h1>
+            <span className="truncate text-ui text-muted-foreground">
+              {[repo, setup.branch.trim(), label].filter(Boolean).join(" · ")}
+            </span>
+          </div>
+          <Button variant="outline" disabled={busy || base === undefined} onClick={() => run(save, onBack)}>
+            Save
+          </Button>
+          <Button
+            disabled={busy || base === undefined}
+            onClick={() => run(() => save().then(() => api.build(server, repo, from === "current")), onBuilding)}
+          >
+            Build base
+          </Button>
+        </div>
+      </div>
+      <FailureLine error={error} className="px-1" />
+
+      <section className="flex flex-col">
+        <Heading title="Environment" count={setup.env.length}>
+          <Button variant="ghost" size="sm" onClick={() => setPasting(true)}>
+            <ClipboardList />
+            Paste .env
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => addEnv([{ name: "", value: "" }])}>
+            <Plus />
+            Add
+          </Button>
+        </Heading>
+        <SettingsCard>
+          {setup.env.length === 0 ? (
+            <CardRow title="None" dim />
+          ) : (
+            setup.env.map((v, i) => {
+              const saved = v.value === null;
+              const visible = saved && shown.has(v.name);
+              const value = saved ? (visible ? (revealed?.[v.name] ?? "") : "") : (v.value ?? "");
+              return (
+                <div key={i} className="flex h-12 shrink-0 items-center gap-2 pr-2 pl-3">
+                  {saved ? (
+                    <span className="w-46 shrink-0 truncate text-ui">{v.name}</span>
+                  ) : (
+                    <Input
+                      aria-label="Name"
+                      value={v.name}
+                      autoFocus={!v.name}
+                      onChange={(e) => setEnv(i, { name: e.target.value.replace(/[^A-Za-z0-9_]/g, "") })}
+                      spellCheck={false}
+                      className="w-46 shrink-0 bg-card"
+                    />
+                  )}
+                  <div className="relative min-w-0 flex-1">
+                    <Input
+                      aria-label={v.name || "Value"}
+                      type={visible || !saved ? "text" : "password"}
+                      value={value}
+                      placeholder={saved && !visible ? MASK : undefined}
+                      onChange={(e) => setEnv(i, { value: e.target.value })}
+                      spellCheck={false}
+                      className={cn("bg-card", saved && "pr-8")}
+                    />
+                    {saved && (
+                      <button
+                        type="button"
+                        aria-label={visible ? "Hide" : "Show"}
+                        onClick={() => void reveal(v.name)}
+                        className="absolute inset-y-0 right-2 flex cursor-pointer items-center text-muted-foreground hover:text-foreground"
+                      >
+                        {visible ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                      </button>
+                    )}
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={`Remove ${v.name}`}
+                    onClick={() => edit((s) => ({ ...s, env: s.env.filter((_, j) => j !== i) }))}
+                    className="text-muted-foreground/70"
+                  >
+                    <Trash2 />
+                  </Button>
+                </div>
+              );
+            })
+          )}
+        </SettingsCard>
+      </section>
+
+      <section className="flex flex-col">
+        <Heading title="Setup" />
+        <SettingsCard>
+          <div className="flex h-12 shrink-0 items-center gap-2 px-3">
+            <span className="w-14 shrink-0 text-ui text-muted-foreground">Base</span>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild disabled={!hasBase}>
+                <button
+                  type="button"
+                  className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-card px-2.5 text-left text-ui ring-1 ring-border outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-default"
+                >
+                  <span className="flex-1">{from === "current" ? "Current" : "New"}</span>
+                  <ChevronDown className="size-3 text-muted-foreground" strokeWidth={2.4} />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="min-w-60">
+                {(["new", "current"] as const).map((pick) => (
+                  <DropdownMenuItem key={pick} className="text-ui" onSelect={() => setFrom(pick)}>
+                    <span className="flex-1">{pick === "current" ? "Current" : "New"}</span>
+                    {from === pick && <Check className="size-3.5" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+          <Field
+            label="Runtime"
+            value={setup.runtime}
+            detected={detected.has("runtime")}
+            onChange={(runtime) => edit((s) => ({ ...s, runtime }), "runtime")}
+          />
+          <Field
+            label="Install"
+            value={setup.install}
+            detected={detected.has("install")}
+            onChange={(install) => edit((s) => ({ ...s, install }), "install")}
+          />
+        </SettingsCard>
+      </section>
+
+      <section className="flex flex-col">
+        <Heading title="Apps" count={[setup.apps.length, setup.workspace].filter((x) => x !== null && x !== "").join(" · ")}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              const path = `app-${setup.apps.length + 1}`;
+              edit((s) => ({ ...s, apps: [...s.apps, { name: "", path, enabled: true, build: "", test: "" }] }));
+              setOpenApps((o) => new Set(o).add(path));
+            }}
+          >
+            <Plus />
+            Add
+          </Button>
+        </Heading>
+        <SettingsCard>
+          {setup.apps.length === 0 ? (
+            <CardRow title="None" dim />
+          ) : (
+            setup.apps.map((app) => (
+              <AppRow
+                key={app.path}
+                app={app}
+                open={openApps.has(app.path)}
+                detected={detected}
+                failed={base?.failedApps?.find((f) => f.path === app.path)?.error ?? null}
+                fixing={fixing === app.path}
+                onFix={
+                  onFix &&
+                  (() => {
+                    const failed = base?.failedApps?.find((f) => f.path === app.path);
+                    if (failed) fix(app, failed.error);
+                  })
+                }
+                onToggleOpen={() =>
+                  setOpenApps((o) => {
+                    const next = new Set(o);
+                    if (next.has(app.path)) next.delete(app.path);
+                    else next.add(app.path);
+                    return next;
+                  })
+                }
+                onChange={(change, key) =>
+                  edit((s) => ({ ...s, apps: s.apps.map((a) => (a.path === app.path ? { ...a, ...change } : a)) }), key)
+                }
+              />
+            ))
+          )}
+        </SettingsCard>
+      </section>
+
+      <PasteEnv
+        open={pasting}
+        onClose={() => setPasting(false)}
+        onAdd={(vars) => {
+          addEnv(vars);
+          setPasting(false);
+        }}
+      />
+    </>
+  );
+}

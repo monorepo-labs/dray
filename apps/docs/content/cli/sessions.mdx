@@ -38,7 +38,7 @@ Write the prompt for someone who has not read your conversation. The new session
 | `--no-worktree` | Run in the project folder as it is, with no worktree or branch. See [Worktree or not](#worktree-or-not). | Off. |
 | `--model <alias>` | A model the agent knows, like `opus`, `sonnet`, `fable` or `haiku` on Claude Code, or a `provider/model` id on pi. | The calling session's model, if the agent is the same. Otherwise the agent's own default. |
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. | The calling session's effort, if the agent is the same. Otherwise the model's default. |
-| `--harness <name>` | Which agent runs it: `claude_code`, `codex`, `pi`, `fx`, `grok` or `opencode`. | The calling session's agent, else Claude Code. |
+| `--harness <name>` | Which agent runs it: `claude_code`, `codex`, `pi`, `fx`, `grok`, `opencode` or `antigravity`. | The calling session's agent, else Claude Code. |
 | `--base <session\|ref>` | Start the worktree from existing work: a session id, a branch, a tag or a commit. Committed work only. See [Start from existing work](#start-from-existing-work). | `origin/<default branch>` |
 | `--title <title>` | The session's title. | One generated from the prompt. |
 | `--issue <ID>` | An issue this work is against, like `DRA-53` or `owner/repo#12`. Repeat for several. | None. |
@@ -170,7 +170,7 @@ dray session unset-aside <id>
 |---|---|
 | `rename <id> <title>` | Renames the session. Your title stays: no generated one replaces it. |
 | `stop <id>` | Stops the running turn, like the Stop button. |
-| `settle <id>` | Stops the session and moves it out of the active list. Its worktree stays. Refused while a turn is running: stop it first, or wait. |
+| `settle <id>` | Stops the session and moves it out of the active list. Its worktree stays. Refused while a turn is running: stop it first, or wait. Also refused for a bot's own chat, and from inside a session for that session or one above it. |
 | `settle <id> --delete-worktree` | Also deletes the worktree and its branch, whatever they hold, uncommitted and unpushed work included. Nothing asks first. Refused for a session with no worktree of its own. |
 | `unsettle <id>` | Brings a settled session back to the active list. |
 | `set-aside <id>` | Sinks the session to the bottom of the sidebar: started, not wanted now. |

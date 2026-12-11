@@ -1,0 +1,175 @@
+{
+  "slug": "capy",
+  "name": "Capy",
+  "website": "https://capy.ai",
+  "repo": null,
+  "logo_source": "https://capy.ai/_marketing/favicon/favicon.svg (dark-scheme variant)",
+  "brand": {"tile": "#FFFFFF", "mark": "#000000", "source": "https://capy.ai/_marketing/favicon/web-app-manifest-192x192.png (white tile, black capybara)"},
+  "checked_on": "2026-12-07",
+  "identity": "Capy at capy.ai, built by Scrapybara, Inc. (YC F24): a cloud agent platform with web and desktop apps. No other coding product with this name came up.",
+  "one_line": "A cloud-first agent platform for engineering teams: threads run on isolated cloud VMs or your own machines, Captains lead swarms of agents, and Capy opens, fixes and merges pull requests.",
+  "best_for": "Teams who want hosted agents that keep working with every laptop closed, start from Slack or Linear, review every PR, and share one org plan with unlimited members.",
+  "tagline": "Capy runs its own agent, in its cloud or on your machines. Dray is open source and runs Claude Code, Codex and more on your own machines.",
+  "blurb": "Your own machines and agent CLIs, or Capy's cloud and agent.",
+  "differences": [],
+  "strengths": [
+    { "title": "You want hosted machines.", "line": "Cloud VMs keep agents working with your laptop closed, up to 64 large machines at once on Max." },
+    { "title": "You're buying for a team.", "line": "Shared threads, Slack and Linear delegation, SSO and SOC 2 Type II, one plan per org with unlimited members." }
+  ],
+  "pricing": {
+    "title": "Both are free on your own machines.",
+    "amount": "$0",
+    "line": "Free on your own computers.",
+    "notes": ["Lite $20, Pro $100, Max $200 a month per org", "Cloud machines use machine minutes or credits"]
+  },
+  "faq": [
+    { "q": "Is Capy free?", "a": "On your own computers, yes, with 100 review credits a month. Cloud machines need a paid plan or balance: Lite $20, Pro $100 or Max $200 a month per org. Dray is free." },
+    { "q": "Does Capy have a mobile app?", "a": "Capy's own FAQ says no: open capy.ai in your phone's browser, and on an iPhone add it to the Home Screen for notifications. Dray has iOS and Android apps." },
+    { "q": "Is Capy a desktop app, IDE or CLI?", "a": "Capy is a web and desktop app for macOS, Windows and Linux, where its agent works in threads on Capy's cloud machines or your own. Its Dock CLI pairs your other machines, and a REST API drives threads." },
+    { "q": "Is Capy open source?", "a": "No. Capy is closed source. Its Open Source Program gives free usage to open-source projects. Dray is Apache-2.0." },
+    { "q": "Is Capy a harness?", "a": "Capy runs its own agent on models you connect, such as a Claude or ChatGPT plan; it doesn't run the Claude Code or Codex CLIs. Dray runs those CLIs themselves: Claude Code, Codex, OpenCode, fx, pi, Grok Build and Antigravity." }
+  ],
+  "rows": {
+    "orchestrator": {
+      "value": "yes",
+      "label": "Captains",
+      "detail": "Captains: long-lived orchestrator agents that run threads, track the work and tell you only what needs you.",
+      "source": "https://capy.ai/features/captains",
+      "note": "Captains on cloud machines use machine minutes; a Captain can also run on your device (docs.capy.ai/desktop)."
+    },
+    "agent_control": {
+      "value": "yes",
+      "label": "REST API",
+      "detail": "REST API for threads, messages, subagents, Captains, issues, automations and reviews, on every plan.",
+      "source": "https://docs.capy.ai/api-reference/overview",
+      "note": "'API access' listed on every plan at https://capy.ai/pricing."
+    },
+    "parallel_worktrees": {
+      "value": "yes",
+      "label": null,
+      "detail": "On your computer a thread defaults to a new git worktree; in the cloud each thread gets its own VM and branch.",
+      "source": "https://docs.capy.ai/desktop",
+      "note": null
+    },
+    "keeps_running": {
+      "value": "yes",
+      "label": "In its cloud",
+      "detail": "Cloud threads keep working with your laptop closed. Threads on your computer wait while it sleeps (up to 24 hours).",
+      "source": "https://docs.capy.ai/desktop",
+      "note": null
+    },
+    "built_in_browser": {
+      "value": "yes",
+      "label": "On cloud VMs",
+      "detail": "Each cloud machine has a desktop with Google Chrome, streamed to the thread; port previews.",
+      "source": "https://docs.capy.ai/machines",
+      "note": null
+    },
+    "remote_machines": {
+      "value": "yes",
+      "label": "Dock CLI",
+      "detail": "Pair any Linux, macOS or Windows machine with the Dock CLI and run threads on it.",
+      "source": "https://docs.capy.ai/dock",
+      "note": null
+    },
+    "sandbox": {
+      "value": "no",
+      "label": "Capy's own VMs",
+      "detail": "Every cloud thread runs on Capy's own Linux microVM; no outside sandbox provider. Your own cloud only on request.",
+      "source": "https://docs.capy.ai/machines",
+      "note": "Checked 2026-12-08."
+    },
+    "managed_cloud": {
+      "value": "yes",
+      "label": null,
+      "detail": "Isolated Linux microVMs, billed in machine minutes.",
+      "source": "https://capy.ai/pricing",
+      "note": "Row held off the page with Dray's (see dray.json)."
+    },
+    "github_prs": {
+      "value": "yes",
+      "label": null,
+      "detail": "Opens PRs, fixes failing CI, review comments and conflicts, stacks branches, merges from the app when you ask, auto-merge.",
+      "source": "https://docs.capy.ai/pull-requests",
+      "note": "Works through the Capy GitHub App."
+    },
+    "issue_trackers": {
+      "value": "Linear, Capy issues",
+      "label": null,
+      "detail": "Delegate Linear issues; Capy has its own issues too. Slack starts tasks as well.",
+      "source": "https://capy.ai/integrations/linear",
+      "note": null
+    },
+    "agent_harnesses": {
+      "value": "Capy's own agent",
+      "label": null,
+      "detail": "Capy's agent runs models from Anthropic, OpenAI, Google, xAI and others; a Claude plan runs on the Claude Agent SDK.",
+      "source": "https://docs.capy.ai/models-and-pricing",
+      "note": "The desktop app can import local Claude Code and Codex sessions (docs FAQ); it doesn't run those CLIs."
+    },
+    "own_subscription": {
+      "value": "yes",
+      "label": null,
+      "detail": "Claude Pro/Max, ChatGPT (Codex), GitHub Copilot, SuperGrok, or API keys and gateways, with no markup. Cloud machine time uses plan machine minutes, then credits.",
+      "source": "https://docs.capy.ai/models-and-pricing",
+      "note": "capy.ai, /pricing and llms.txt list only ChatGPT (Codex), Copilot and SuperGrok; Claude Pro/Max appears in the docs and docs FAQ (`claude setup-token`, Claude Agent SDK)."
+    },
+    "gui": {
+      "value": "yes",
+      "label": "Web and desktop",
+      "detail": "Web and desktop apps; each thread is a conversation, a shell opens as a tab.",
+      "source": "https://docs.capy.ai/threads",
+      "note": "Checked 2026-12-08."
+    },
+    "good_ui": {
+      "value": "yes",
+      "label": null,
+      "detail": null,
+      "source": "Dray's view",
+      "note": "Yogesh's judgement, not sourced (2026-12-08)."
+    },
+    "open_source": {
+      "value": "no",
+      "label": null,
+      "detail": "Closed-source hosted product.",
+      "source": "https://capy.ai/llms.txt",
+      "note": "The 'Open Source Program' is free Capy usage for OSS projects. capy.ai/llm-info says not to describe it as open source."
+    },
+    "price": {
+      "value": "Free locally; $20–$200/mo",
+      "label": null,
+      "detail": "Free on your own computers; Lite $20, Pro $100, Max $200 per org per month (20% off yearly); Enterprise custom.",
+      "source": "https://capy.ai/pricing",
+      "note": "Capy asks that prices be cited from the page because they change. Lite's first week is $1. The Free plan also has 3 built-in free models (two ad-supported, 6 countries)."
+    },
+    "account_required": {
+      "value": "yes",
+      "label": null,
+      "detail": "Sign in with Google, GitHub or email; the desktop app pairs your computer as a device.",
+      "source": "https://docs.capy.ai/desktop",
+      "note": null
+    },
+    "platforms": {
+      "value": "macOS, Windows, Linux, web",
+      "label": null,
+      "detail": "Desktop app on macOS (Apple silicon and Intel), Windows x64, Linux x64 and arm64 (.deb, AppImage, .tar.gz); web app at capy.ai, usable in a phone browser.",
+      "source": "https://docs.capy.ai/desktop",
+      "note": "docs.capy.ai/faq: 'Is there a mobile app? No'."
+    }
+  },
+  "sources": [
+    "https://capy.ai",
+    "https://capy.ai/pricing",
+    "https://capy.ai/llms.txt",
+    "https://capy.ai/llm-info",
+    "https://capy.ai/features/captains",
+    "https://capy.ai/integrations/linear",
+    "https://docs.capy.ai/desktop",
+    "https://docs.capy.ai/dock",
+    "https://docs.capy.ai/machines",
+    "https://docs.capy.ai/faq",
+    "https://docs.capy.ai/models-and-pricing",
+    "https://docs.capy.ai/api-reference/overview",
+    "https://docs.capy.ai/pull-requests"
+  ]
+}

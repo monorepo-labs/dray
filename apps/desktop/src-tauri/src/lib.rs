@@ -64,6 +64,7 @@ pub mod files;
 pub mod git;
 pub mod idle;
 pub mod github;
+pub mod gitlab;
 #[path = "harness/harness.rs"]
 pub mod harness;
 #[cfg(target_os = "linux")]
@@ -76,8 +77,10 @@ pub mod models;
 pub mod notifications;
 pub mod orchestration;
 pub mod bots;
+pub mod cheap_model;
 pub mod drafts;
 pub mod projects;
+pub mod questions;
 pub mod push;
 pub mod remote_reports;
 pub mod remote_asks;
@@ -93,9 +96,13 @@ pub mod launchd;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod serve;
 #[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod heap;
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod remote_access;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod relay;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub mod releases;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod tailscale;
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -108,13 +115,16 @@ pub mod org_link;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod dray_account;
 #[cfg(any(feature = "serve", feature = "desktop"))]
-pub mod cloud_login;
+pub mod agent_login;
 pub mod cloud_setup;
 // Every server reaches other machines on its own (#760).
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod machines;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod cloud_machine;
+#[cfg(any(feature = "serve", feature = "desktop"))]
+#[path = "byo_boat/byo_boat.rs"]
+pub mod byo_boat;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod archive;
 #[cfg(feature = "desktop")]
@@ -132,7 +142,6 @@ pub mod servers;
 pub mod scratch;
 pub mod session;
 pub mod share;
-pub mod tunnel;
 mod netwatch;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod ssh;
@@ -142,6 +151,7 @@ pub mod sink;
 pub mod star;
 pub mod store;
 pub mod task_pr;
+pub mod terminal;
 pub mod thin;
 pub mod title;
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -221,18 +231,23 @@ impl serde::Serialize for Fail {
     }
 }
 
+/// Makes aws-lc-rs the process's rustls provider, for X25519MLKEM768 on
+/// every connection that takes the default: reqwest, the updater, `wss://`.
+/// Called first thing in `main`, since the first install wins.
+pub fn install_tls() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// The app's one HTTP client, shared because a `Client` owns the connection
 /// pool. No timeout here: each caller sets its own on the request. Every
 /// request goes through it, never `reqwest::Client::new()` or `reqwest::get`:
 /// `reqwest` is built with `rustls-no-provider` and panics building a client
-/// before a provider is installed, and this is the one place that installs it.
+/// before a provider is installed.
 pub fn http() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
 
     CLIENT.get_or_init(|| {
-        // Ring, not reqwest's own aws-lc-rs: opentunnel and the updater already
-        // use ring. Err means one of them installed it first.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_tls();
         reqwest::Client::builder()
             .user_agent(concat!("Dray/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -270,6 +285,8 @@ async fn send_msg(
     device: Option<session::Device>,
     // The client's clock with its offset, told to a bot alone.
     sent_at: Option<String>,
+    // The message or open question this replies to, from the composer's quote.
+    reply_to: Option<events::ReplyRef>,
     sink: Sink,
 ) -> Result<SendOutcome, Fail> {
     // The tolerant `Deserialize` reads a name this build doesn't know as
@@ -315,6 +332,11 @@ async fn send_msg(
             Some(session::Origin::new(device, sent_at, chrono::Local::now().date_naive()))
         }
         None => None,
+    };
+    let origin = match (origin, reply_to) {
+        (Some(origin), reply) => Some(session::Origin { reply, ..origin }),
+        (None, Some(reply)) => Some(session::Origin { device: session::Device::Other, time: None, reply: Some(reply) }),
+        (None, None) => None,
     };
 
     let outcome = manager()
@@ -490,8 +512,8 @@ fn with_push_line(prompt: &str, branch: &str, remote: &str, held: bool) -> Strin
 /// The cure travels with the answer. A row saying "not installed" and nothing
 /// else is the errno reworded; naming the command and the page is the whole
 /// point of asking.
-/// Readies a warm agent for the reader's next new thread on these picks.
-/// See [`session::prewarm`].
+/// Readies a warm agent for the reader's next new thread on these picks, or
+/// with `worktree` their next task. See [`session::prewarm`].
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn prewarm_session(
     harness: Harness,
@@ -500,8 +522,9 @@ async fn prewarm_session(
     permission_mode: ApprovalPolicy,
     fast: bool,
     cwd: String,
+    worktree: Option<bool>,
 ) -> Result<(), Fail> {
-    session::prewarm(harness, &model, effort, permission_mode, fast, &cwd).await?;
+    session::prewarm(harness, &model, effort, permission_mode, fast, &cwd, worktree.unwrap_or(false)).await?;
     Ok(())
 }
 
@@ -603,6 +626,7 @@ async fn list_models(sink: Sink, harness: Option<harness::Harness>) -> Vec<Model
         }
         harness::Harness::Grok => harness::grok::models::list().await,
         harness::Harness::OpenCode => harness::opencode::models::list().await,
+        harness::Harness::Antigravity => harness::antigravity::models::list().await,
         harness::Harness::Codex => harness::codex::models::list().await,
         harness::Harness::ClaudeCode => harness::claude_code::models::list(&sink).await,
         other => models::models_for(other),
@@ -624,6 +648,7 @@ async fn refresh_models() {
     // asks again.
     harness::grok::models::forget();
     harness::opencode::models::forget();
+    harness::antigravity::models::forget();
     harness::codex::models::forget();
     harness::claude_code::models::forget();
 }
@@ -718,6 +743,9 @@ async fn list_slash_commands(cwd: &str, harness: Harness) -> Result<Vec<SlashCom
         Harness::Grok => harness::grok::commands::list_commands(cwd).await?,
         // grok's shape: the wire's list, cached once a session opens.
         Harness::OpenCode => harness::opencode::commands::list_commands(cwd).await?,
+        // Published with a session's first prompt, so borrowed from the last
+        // folder that published until this one has.
+        Harness::Antigravity => harness::antigravity::commands::list_commands(cwd).await?,
         Harness::Other(_) => Vec::new(),
     })
 }
@@ -861,6 +889,8 @@ async fn set_session_flags(
     orchestration::announce_change(&[settling.as_slice(), adopted.as_slice()].concat(), &sink).await;
     if archived == Some(true) {
         for id in &settling {
+            // Its shells go with it, and the dev servers they were running.
+            terminal::close_session(id, &sink).await;
             if let Err(e) = manager().settle(id).await {
                 eprintln!("could not stop settled session {id}: {e}");
             }
@@ -899,6 +929,7 @@ async fn delete_session(
         },
         false => Vec::new(),
     };
+    terminal::close_session(session_id, &sink).await;
     let deleted = manager().delete(session_id, !keeps, &sink).await;
     // A delete that failed before the entry went leaves the parent live, and
     // its children back under it. One that failed after keeps the adoption.
@@ -1270,12 +1301,14 @@ pub fn run() {
             servers::reconnect_servers,
             servers::server_invoke,
             servers::server_cancel,
+            servers::terminal_events,
             servers::update_server,
             servers::restart_server_now,
             servers::servers_behind,
             servers::set_server_beta,
             servers::ignore_server_update,
             servers::check_server_update,
+            servers::latest_dray,
             servers::forward_port,
             servers::add_ssh_server,
             servers::cancel_add_server,
@@ -1292,6 +1325,7 @@ pub fn run() {
             star::note_merge_for_star,
             star::star_dray,
             servers::upload_attachment,
+            servers::carry_bot,
             servers::resume_boat,
             servers::extend_boat,
             servers::cloud_info,
@@ -1369,6 +1403,7 @@ pub fn run() {
             transcription::recorder::transcription_level,
             transcription::recorder::stop_transcription,
             transcription::recorder::retry_transcription,
+            transcription::recorder::discard_recording,
             transcription::recorder::cancel_transcription,
         ])
         .build(tauri::generate_context!())
@@ -1416,5 +1451,13 @@ mod tests {
         let detached = with_push_line(prompt, "fix", "upstream", true);
         assert!(detached.contains("`git push upstream HEAD:fix`"), "{detached}");
         assert!(!detached.contains("This tree is on fix"));
+    }
+
+    /// Cloudflare's trace names the key exchange the client got.
+    #[tokio::test]
+    #[ignore = "reaches pq.cloudflareresearch.com"]
+    async fn the_app_client_offers_post_quantum_tls() {
+        let trace = super::http().get("https://pq.cloudflareresearch.com/cdn-cgi/trace").send().await.unwrap().text().await.unwrap();
+        assert!(trace.lines().any(|l| l == "kex=X25519MLKEM768"), "{trace}");
     }
 }

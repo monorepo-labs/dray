@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MACHINE } from "@/lib/platform";
 import { invoke, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
-import { serverName, useServers } from "@/lib/servers";
+import { cloudServer, serverName, useServers } from "@/lib/servers";
+import { asleepById, resumeToLook } from "@/lib/boat";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowLeft,
@@ -378,7 +379,7 @@ function SignInForm({
 
   return (
     <form
-      className="@container flex flex-col gap-3 rounded-xl bg-card p-3"
+      className="@container flex flex-col gap-3 rounded-xl bg-[var(--settings-card,var(--card))] p-3"
       onSubmit={(e) => {
         e.preventDefault();
         if (!ready || !picked?.needsKey) return;
@@ -625,8 +626,11 @@ export default function AccountsSettings({
   const askIn = serverOfPath(cwd) === server ? cwd : "";
   const { agents, busy: agentsBusy, error, refresh: refreshAgents, addAccount, signOut } = useAgentAccounts(askIn, server);
   const github = useGithub(server);
-  const busy = agentsBusy || github.busy;
   const refresh = () => Promise.all([refreshAgents(), github.refresh()]);
+  const wake = useCloudWake(server, refresh);
+  const busy = agentsBusy || github.busy || wake.starting;
+  // Asleep or waking, the reads' "not connected" is no news: Start says it.
+  const away = wake.asleep || wake.starting;
   // A sign-in in Terminal sends nothing back, but coming back to this window
   // is the reader saying it is done.
   const refreshGithub = github.refresh;
@@ -742,9 +746,23 @@ export default function AccountsSettings({
 
       {!signingIn && !only && <BotAutoMerge />}
 
-      {error && <p className="px-1 text-ui text-destructive">{error}</p>}
+      {!away && error && <p className="px-1 text-ui text-destructive">{error}</p>}
+      {wake.error && <p className="px-1 text-ui text-destructive">{wake.error}</p>}
 
-      {agents === null ? (
+      {away ? (
+        <div className="flex items-center gap-2 px-1 py-4 text-ui text-muted-foreground">
+          {wake.starting ? (
+            <>
+              <Spinner className="size-3.5" />
+              Starting
+            </>
+          ) : (
+            <Button variant="outline" size="sm" onClick={() => void wake.wake()}>
+              Start
+            </Button>
+          )}
+        </div>
+      ) : agents === null ? (
         // The probes spawn four children, so the first open has a real wait in
         // it. A spinner rather than empty rows: an empty list here would read
         // as "no agent is signed in", which is a claim rather than a delay.
@@ -893,7 +911,7 @@ export default function AccountsSettings({
         })
       )}
 
-      {!signingIn && (only ? github.account || github.error : github.account !== null || github.error) && (
+      {!signingIn && !away && (only ? github.account || github.error : github.account !== null || github.error) && (
         <SettingsSection icon={<GitHubIcon />} title="GitHub">
           <SettingsCard>
           {github.account ? (
@@ -930,6 +948,43 @@ export default function AccountsSettings({
       )}
     </div>
   );
+}
+
+/// Wakes a sleeping Cloud machine when it is picked here, then reads it again.
+/// Once per pick: left open, the page never wakes it a second time, so the
+/// machine pauses after five minutes idle from the wake (a brief wake),
+/// or the usual ten from anything done there after it. Settings › Servers,
+/// the first page, never wakes it; it keeps its Resume.
+function useCloudWake(server: ServerId, onAwake: () => unknown) {
+  useServers();
+  const asleep = cloudServer(server) && asleepById(server);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const onAwakeRef = useRef(onAwake);
+  onAwakeRef.current = onAwake;
+  const generation = useRef(0);
+  const wake = useCallback(async () => {
+    const mine = ++generation.current;
+    setStarting(true);
+    setError(null);
+    try {
+      await resumeToLook(server, true);
+      if (mine === generation.current) void onAwakeRef.current();
+    } catch (e) {
+      if (mine === generation.current) setError(`Couldn't start ${serverName(server)}: ${e}`);
+    } finally {
+      if (mine === generation.current) setStarting(false);
+    }
+  }, [server]);
+  useEffect(() => {
+    setError(null);
+    if (cloudServer(server) && asleepById(server)) void wake();
+    else {
+      generation.current++;
+      setStarting(false);
+    }
+  }, [server, wake]);
+  return { asleep, starting, error, wake };
 }
 
 /// `gh` on the picked machine, drawn as one more account row beside the agents.

@@ -357,7 +357,12 @@ pub fn providers_of(harness: Harness) -> Vec<ProviderChoice> {
             .collect(),
         // One credential, so there is nothing to pick between. OpenCode serves
         // dozens of providers and its own login asks which.
-        Harness::ClaudeCode | Harness::Codex | Harness::Grok | Harness::OpenCode | Harness::Other(_) => Vec::new(),
+        Harness::ClaudeCode
+        | Harness::Codex
+        | Harness::Grok
+        | Harness::OpenCode
+        | Harness::Antigravity
+        | Harness::Other(_) => Vec::new(),
     }
 }
 
@@ -505,6 +510,9 @@ fn options(harness: Harness, provider: Option<&str>, headless: bool) -> Vec<Auth
             };
             vec![option("oauth", "Sign in", Some(&command), Some("OpenCode asks for a key or opens a sign-in."))]
         }
+        // agy has no login subcommand: run bare, it signs in before anything
+        // else. Over SSH it prints a link and takes the code back.
+        Harness::Antigravity => vec![option("oauth", "Google account", Some("agy"), None)],
         Harness::Other(_) => Vec::new(),
     }
 }
@@ -517,6 +525,7 @@ async fn probe(harness: Harness, cwd: &str) -> anyhow::Result<Vec<Account>> {
         Harness::Fx => fx(cwd).await,
         Harness::Grok => grok().await,
         Harness::OpenCode => opencode().await,
+        Harness::Antigravity => antigravity().await,
         // Nothing to ask: this build cannot name the CLI, let alone drive it.
         Harness::Other(_) => Ok(Vec::new()),
     }
@@ -1009,6 +1018,35 @@ fn pi_edit_store(edit: impl FnOnce(&mut Map<String, Value>) -> Result<(), String
 /// moment ago is a credential pi has before it is a model list pi serves.
 fn pi_store_providers() -> Vec<String> {
     pi_auth().keys().cloned().collect()
+}
+
+/// The providers `harness` holds a credential for, by its own provider id, for
+/// [`crate::cheap_model`] to pick a background model on. Read off the same
+/// stores the Accounts rows are, never asking a model list, since a job runs
+/// per message. Empty for any harness but pi and OpenCode.
+pub(crate) async fn signed_in_providers(harness: Harness) -> Vec<String> {
+    match harness {
+        Harness::Pi => pi_store_providers(),
+        Harness::OpenCode if binpath::opencode_v2().await => {
+            let Ok(cwd) = crate::title::scratch_dir().await else { return Vec::new() };
+            match opencode_integrations(&cwd.to_string_lossy()).await {
+                Ok(all) => held_providers(opencode_rows(&all)),
+                Err(err) => {
+                    eprintln!("[cheap model] OpenCode's sign-ins: {err:#}");
+                    Vec::new()
+                }
+            }
+        }
+        Harness::OpenCode => held_providers(opencode().await.unwrap_or_default()),
+        _ => Vec::new(),
+    }
+}
+
+fn held_providers(rows: Vec<Account>) -> Vec<String> {
+    rows.into_iter()
+        .filter(|row| row.state == AccountState::LoggedIn)
+        .filter_map(|row| row.provider)
+        .collect()
 }
 
 /// Writes one provider's API key into pi's own store, leaving the rest alone.
@@ -1559,6 +1597,48 @@ async fn grok() -> anyhow::Result<Vec<Account>> {
     }])
 }
 
+/// agy's Google sign-in, read off the file it keeps it in:
+/// `~/.gemini/antigravity-cli/antigravity-oauth-token`, whose `id_token_email`
+/// names the account (measured on 1.5.26; the docs say the OS keyring, but the
+/// CLI writes this file). No file is signed out. A Gemini API key or ADC
+/// sign-in lives in the reader's environment and settings, which this does
+/// not read.
+async fn antigravity() -> anyhow::Result<Vec<Account>> {
+    #[derive(serde::Deserialize)]
+    struct Token {
+        #[serde(default)]
+        id_token_email: Option<String>,
+        #[serde(default)]
+        auth_method: Option<String>,
+    }
+    let path = std::env::home_dir()
+        .ok_or_else(|| anyhow::anyhow!("no home directory to look for ~/.gemini in"))?
+        .join(".gemini/antigravity-cli/antigravity-oauth-token");
+    let token: Option<Token> = match tokio::fs::read_to_string(&path).await {
+        Ok(raw) => Some(serde_json::from_str(&raw).map_err(|err| anyhow::anyhow!("couldn't read agy's sign-in: {err}"))?),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err.into()),
+    };
+    Ok(vec![Account {
+        provider: None,
+        label: "Google".to_string(),
+        state: if token.is_some() {
+            AccountState::LoggedIn
+        } else {
+            AccountState::LoggedOut
+        },
+        detail: token.as_ref().and_then(|t| t.id_token_email.clone()),
+        auth_type: token.and_then(|t| match t.auth_method.as_deref() {
+            Some("consumer") => Some("Google account".to_string()),
+            Some(other) if !other.is_empty() => Some(other.to_string()),
+            _ => None,
+        }),
+        can_sign_out: false,
+        can_change_method: false,
+        signs_in_elsewhere: false,
+    }])
+}
+
 /// Signs one credential out, where the CLI can do it without a terminal.
 ///
 /// All five can: `claude auth logout`, `codex logout` and `grok logout` drop
@@ -1603,6 +1683,8 @@ pub async fn sign_out_agent(harness: Harness, provider: Option<String>) -> Resul
             return Ok(());
         }
         Harness::OpenCode => return Err("Sign out in a terminal: opencode auth logout".to_string()),
+        // `/logout` lives inside agy's own TUI alone; `can_sign_out` is false.
+        Harness::Antigravity => return Err("Sign out in a terminal: run agy and type /logout".to_string()),
         Harness::Other(_) => return Err("Dray cannot drive that agent.".to_string()),
     };
 

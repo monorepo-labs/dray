@@ -17,9 +17,11 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
+import { SubtaskSpinner } from "@/components/SubtaskIcons";
+import type { Kids } from "@/lib/crew";
 import Orb from "@/components/Orb";
-import BotAvatar from "@/components/BotAvatar";
-import { TypingDots } from "@/components/chat/BotTranscript";
+import BotAvatar, { faceOf } from "@/components/BotAvatar";
+import { setFaceFinish, setGlossEyes, useFaceFinish, useGlossEyes } from "@/lib/faceFinish";
 import { botAt, greetingOf, moveBot, previewLine, type BotEntry } from "@/lib/bots";
 
 import PrStateIcon, { ChecksRunningIcon, prStateLabel } from "@/components/PrStateIcon";
@@ -122,6 +124,9 @@ type SidebarProps = {
   // status machine still reads these as `in_progress`, and it is right to —
   // the turn is open, it is only the agent that has stopped.
   askingSessions: Set<string>;
+  /// Each session's hidden subtasks, which have no row here, for the spinner
+  /// that says the session is waiting on one at work.
+  subtasks?: ReadonlyMap<string, Kids>;
   /// The pull request this session's branch is marked with — open, draft or
   /// merged — or nothing. A lookup rather than a field on the item, because
   /// pull requests are read per repo and the index knows nothing about them.
@@ -211,7 +216,7 @@ type SidebarProps = {
   /// hidden once a session exists.
   onNewSessionInProject: (projectPath: string) => void;
   updateStatus: UpdateStatus | null;
-  // Any session mid-turn, not just the open one — installing relaunches the
+  // Any session mid-turn on this machine, not just the open one — installing relaunches the
   // whole app.
   updateBlocked: boolean;
   updateManual: ManualCheck;
@@ -1048,14 +1053,32 @@ function devBadgeLabel(branch: string | null): string {
 /// not beside the app's name, and the orange it wore made the corner's quietest
 /// fact its loudest. One line — a long branch truncates rather than pushing the
 /// row, with `title` restoring it.
+///
+/// Beside it, two dev build switches for the bot faces, so a look can be
+/// judged in the running app before anyone picks one: the finish, flat or
+/// gradient, and the gradient's eyes in the dark theme, light or dark.
 function DevBadge() {
+  const finish = useFaceFinish();
+  const eyes = useGlossEyes();
   return (
-    <div
-      data-rail-hide
-      title={__DEV_BRANCH__ ?? undefined}
-      className="shrink-0 truncate px-3.5 pb-2 font-mono text-[10px] leading-none text-muted-foreground/60"
-    >
-      {devBadgeLabel(__DEV_BRANCH__)}
+    <div data-rail-hide data-dev-badge className="flex shrink-0 items-center gap-2 px-3.5 pb-2 font-mono text-[10px] leading-none text-muted-foreground/60">
+      <span title={__DEV_BRANCH__ ?? undefined} className="min-w-0 truncate">
+        {devBadgeLabel(__DEV_BRANCH__)}
+      </span>
+      <button
+        type="button"
+        onClick={() => setFaceFinish(finish === "flat" ? "gradient" : "flat")}
+        className="shrink-0 cursor-pointer underline-offset-2 hover:text-muted-foreground hover:underline"
+      >
+        Faces: {finish}
+      </button>
+      <button
+        type="button"
+        onClick={() => setGlossEyes(eyes === "light" ? "dark" : "light")}
+        className="shrink-0 cursor-pointer underline-offset-2 hover:text-muted-foreground hover:underline"
+      >
+        Eyes: {eyes}
+      </button>
     </div>
   );
 }
@@ -1115,6 +1138,7 @@ export default function Sidebar({
   statusBySession,
   unreadWorking,
   askingSessions,
+  subtasks,
   prFor,
   selectedSessionId,
   collapsed,
@@ -1579,6 +1603,7 @@ export default function Sidebar({
                           attachBots={onAttach && attachTargets(bots, item)}
                           onAttach={onAttach}
                           onMarkUnread={onMarkUnread}
+                          rail
                         >
                           {trigger}
                         </SessionMenu>
@@ -1795,6 +1820,7 @@ export default function Sidebar({
                     opens={opens}
                     status={statusBySession[item.sessionId] ?? item.status}
                     asking={askingSessions.has(item.sessionId)}
+                    kids={archivedShown ? undefined : subtasks?.get(item.sessionId)}
                     pr={prFor(item.projectPath, sessionBranch(item))}
                     active={item.sessionId === selectedSessionId}
                     // The settled list is a history, and the question asked of it is
@@ -2112,7 +2138,6 @@ function BotRow({
   onEdit: () => void;
 }) {
   const digit = useJumpDigit(sessionId ?? "");
-  const [hovered, setHovered] = useState(false);
   const badge = asking ? "asking" : unread ? "unread" : null;
   const mask = badge === "asking" ? DOT_CUTOUT : badge === "unread" ? COUNT_CUTOUT : undefined;
   // Before its first chat, Dray Bot's greeting is what its chat opens on.
@@ -2134,14 +2159,8 @@ function BotRow({
         <button
           type="button"
           onClick={onOpen}
-          onPointerEnter={(e) => {
-            setHovered(true);
-            prefetch.onPointerEnter(e);
-          }}
-          onPointerLeave={() => {
-            setHovered(false);
-            prefetch.onPointerLeave();
-          }}
+          onPointerEnter={prefetch.onPointerEnter}
+          onPointerLeave={prefetch.onPointerLeave}
           onPointerDown={(e) => {
             prefetch.onPointerDown();
             onDragStart?.(e);
@@ -2149,7 +2168,9 @@ function BotRow({
           style={transform ? { transform } : undefined}
           aria-label={iconOnly ? bot.name : undefined}
           className={cn(
-            "group relative flex w-full cursor-pointer touch-none items-center gap-2 rounded-md text-left",
+            // The drag hook holds back a left press's selection, not a right
+            // press's, which WebKit takes as "select this word".
+            "group relative flex w-full cursor-pointer touch-none items-center gap-2 rounded-md text-left select-none",
             // One height both ways, so a snap never moves the rows under it.
             "h-11", iconOnly ? "justify-center px-1" : "pr-[5px] pl-1",
             "transition-[color,background-color] focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none",
@@ -2172,7 +2193,12 @@ function BotRow({
                   : undefined
               }
             >
-              <BotAvatar seed={bot.id} avatar={bot.avatar} follow={hovered} className="block size-8 scale-[1.18]" />
+              <BotAvatar
+                seed={bot.id}
+                avatar={bot.avatar}
+                {...faceOf({ busy: status === "in_progress", asking, unread })}
+                className="block size-8"
+              />
             </span>
             {badge === "asking" && (
               <span
@@ -2224,14 +2250,8 @@ function BotRow({
                   taller than the time, and swapping them moved the whole row. */}
               {digit && <Kbd className="absolute top-1/2 right-0 -translate-y-1/2">{digit}</Kbd>}
             </span>
-            {/* A messenger's typing dots stand in for the last message while it works. */}
-            {status === "in_progress" && !asking ? (
-              <span className="flex h-[1lh] items-center text-ui">
-                <TypingDots small />
-              </span>
-            ) : (
-              glimpse && <span className="truncate text-ui text-foreground/70">{glimpse}</span>
-            )}
+            {/* The face's typing-dot eyes say it works; the line keeps its last message. */}
+            {glimpse && <span className="truncate text-ui text-foreground/70">{glimpse}</span>}
           </span>}
         </button>
         </TooltipTrigger>
@@ -2836,6 +2856,7 @@ export function RowMenu({
   onAttach,
   onMarkUnread,
   onSettle,
+  onUnsettle,
   pin,
   children,
 }: {
@@ -2861,9 +2882,11 @@ export function RowMenu({
   /// row with no Completed run to rejoin, and one already unread or mid-turn
   /// has nothing to take back.
   onMarkUnread?: () => void;
-  /// Absent where the row draws Settle itself, as every sidebar row does.
+  /// Absent where the row draws Settle itself, as every full sidebar row does.
   onSettle?: () => void;
-  pin?: { pinned: boolean; toggle: () => void };
+  /// Settle's reverse, absent for the same reason.
+  onUnsettle?: () => void;
+  pin?:{ pinned: boolean; toggle: () => void };
   /// Whether the row reads as set aside, and so which way the item turns.
   /// Absent where the item would move nothing.
   aside?: boolean;
@@ -2998,6 +3021,13 @@ export function RowMenu({
               <ContextMenuItem className="text-ui" onSelect={onSettle}>
                 <Check />
                 Settle
+              </ContextMenuItem>
+            )}
+
+            {onUnsettle && (
+              <ContextMenuItem className="text-ui" onSelect={onUnsettle}>
+                <Undo2 />
+                Unsettle
               </ContextMenuItem>
             )}
 
@@ -3179,6 +3209,7 @@ function SessionMenu({
   attachBots,
   onAttach,
   onMarkUnread,
+  rail = false,
   children,
 }: Pick<
   React.ComponentProps<typeof SessionRow>,
@@ -3194,7 +3225,11 @@ function SessionMenu({
   | "attachBots"
   | "onAttach"
   | "onMarkUnread"
-> & { children: React.ReactNode }) {
+> & {
+  /// The rail's dot, which has no room for the row's own Settle button.
+  rail?: boolean;
+  children: React.ReactNode;
+}) {
   return (
     <RowMenu
       onFork={(worktree) => void onFork(item.sessionId, worktree)}
@@ -3226,6 +3261,13 @@ function SessionMenu({
           ? () => onMarkUnread(item.sessionId)
           : undefined
       }
+      // Never mid-turn, for the reason the row's own button is hidden then.
+      onSettle={
+        rail && !item.archived && status !== "in_progress"
+          ? () => void onSetFlags(item.sessionId, { archived: true })
+          : undefined
+      }
+      onUnsettle={rail && item.archived ? () => void onSetFlags(item.sessionId, { archived: false }) : undefined}
       // Absent on a row that follows a pinned ancestor: it sits in Pinned
       // whichever way its own flag reads, so the verb would move nothing and
       // leave a flag behind. Absent on a settled row too, where the list draws
@@ -3255,6 +3297,7 @@ function SessionRow({
   opens,
   status,
   asking,
+  kids,
   pr,
   active,
   faded = false,
@@ -3281,6 +3324,8 @@ function SessionRow({
   opens: boolean;
   status: SessionStatus;
   asking: boolean;
+  /// Its hidden subtasks, drawn as a spinner while any works.
+  kids?: Kids;
   /// The pull request this row is marked with, already narrowed to one where
   /// the branch carries several. Undefined covers both "no PR" and "we couldn't
   /// ask" — the mark is decoration, so the two read the same.
@@ -3541,6 +3586,10 @@ function SessionRow({
             <PrStateIcon pr={pr} strokeWidth={1.5} />
           </span>
         )}
+
+        {/* Its hidden subtasks at work, beside the PR's mark for the same
+            reason: taking no room where there is nothing to say. */}
+        {kids?.working && <SubtaskSpinner className="mr-1" />}
 
         {/* The hover buttons float over this title's tail, and a mask fades
             the text out under them. A mask rather than a filled backdrop: the

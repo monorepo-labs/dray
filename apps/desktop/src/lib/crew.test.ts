@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { crewRows, crewSeen, hiddenChildren, inSidebar, leftToParent, withHiddenAsks } from "@/lib/crew";
+import { crewRows, crewSeen, hiddenChildren, inSidebar, kidsByParent, leftToParent, withHiddenAsks } from "@/lib/crew";
 import type { BackgroundTask, SessionIndexItem, SessionStatus } from "@/types/events";
 
 const item = (
@@ -15,6 +15,7 @@ const item = (
   branch: null,
   worktreeName: null,
   worktreeRemoved: false,
+  inPlace: false,
   title: sessionId,
   titleLocked: false,
   model: "opus",
@@ -259,5 +260,52 @@ describe("leftToParent", () => {
     expect(leftToParent(hidden, undefined)).toBe(false);
     expect(leftToParent(item("v", "p"), "completed")).toBe(false);
     expect(leftToParent(undefined, "completed")).toBe(false);
+  });
+});
+
+describe("kidsByParent", () => {
+  it("counts unsettled children and says whether one is mid-turn", () => {
+    const items = [
+      item("bot", null),
+      item("t1", "bot"),
+      item("t2", "bot"),
+      item("c1", "t1", { hidden: true }),
+      item("c2", "t1", { hidden: true }),
+      item("c3", "t2", { hidden: true, archived: true }),
+      item("r", "t2", { routineRun: "routine" }),
+    ];
+    const kids = kidsByParent(items, { statusBySession: { c2: "in_progress" }, askingSessions: new Set() });
+    expect(kids.get("bot")).toEqual({ count: 2, working: false });
+    expect(kids.get("t1")).toEqual({ count: 2, working: true });
+    // Settled children and routine runs count for nothing.
+    expect(kids.get("t2")).toBeUndefined();
+  });
+
+  it("reads a child standing on a card as not working", () => {
+    const items = [item("t", null), item("c", "t")];
+    const kids = kidsByParent(items, { statusBySession: { c: "in_progress" }, askingSessions: new Set(["c"]) });
+    expect(kids.get("t")).toEqual({ count: 1, working: false });
+  });
+
+  it("narrows to the children `only` lets through", () => {
+    const items = [item("t", null), item("shown", "t"), item("hid", "t", { hidden: true })];
+    expect(kidsByParent(items, quiet, (i) => !!i.hidden).get("t")).toEqual({ count: 1, working: false });
+  });
+
+  it("counts a child of a settled parent under the session that adopted it", () => {
+    const items = [item("bot", null), item("t", "bot", { archived: true }), item("c", "t", { adoptedBy: "bot" })];
+    expect(kidsByParent(items, quiet).get("bot")).toEqual({ count: 1, working: false });
+  });
+});
+
+describe("crewRows lineage", () => {
+  it("names a nested row's parent and carries each row's children", () => {
+    const items = [item("bot", null), item("t", "bot"), item("c", "t", { hidden: true })];
+    const [t, c] = crewRows(items, "bot", { statusBySession: { c: "in_progress" }, askingSessions: new Set() });
+    expect(t.parent).toBeUndefined();
+    expect(t.kids).toEqual({ count: 1, working: true });
+    expect(c.nested).toBe(true);
+    expect(c.parent).toBe("t");
+    expect(c.kids).toBeUndefined();
   });
 });

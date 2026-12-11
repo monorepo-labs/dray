@@ -1,4 +1,4 @@
-//! Issue cards: GitHub issues an agent shows the reader with `dray session
+//! Issue cards: GitHub or GitLab issues an agent shows the reader with `dray session
 //! issue-card`, one or several. A row opens its issue in the issues view, and
 //! its Work on it hands the issue back to the agent, the way a reader's
 //! reaction reaches it, so it can start.
@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use anyhow::{bail, Context, Result};
 use dray_proto::Response;
 
-use super::github;
+use super::{github, gitlab, IssueTracker};
 use crate::events::{AgentEvent, AgentEventPayload, IssueCardRow};
 use crate::{session::manager, sink::Sink, store, Fail};
 
@@ -24,9 +24,15 @@ pub async fn post(card: dray_proto::IssueCard, app: &Sink) -> Result<Response> {
     let chat = store::get_session_index_item(&card.session_id)
         .await?
         .with_context(|| format!("no session {}", card.session_id))?;
-    let repo = card.repo.trim().trim_end_matches(".git").trim_start_matches("https://github.com/");
-    if github::split_identifier(&format!("{repo}#1")).is_none() {
-        bail!("name the repository as owner/name, not \"{}\"", card.repo);
+    let repo = card_repo(&card.repo, &chat.cwd).await;
+    let repo = repo.as_str();
+    let tracker = IssueTracker::of(&format!("{repo}#1"));
+    let named = match tracker {
+        IssueTracker::Gitlab => gitlab::split_identifier(&format!("{repo}#1")).is_some(),
+        _ => github::split_identifier(&format!("{repo}#1")).is_some(),
+    };
+    if !named {
+        bail!("name the repository as owner/name, or a GitLab project as group/subgroup/project, not \"{}\"", card.repo);
     }
     let mut numbers = card.numbers.clone();
     let mut seen = std::collections::HashSet::new();
@@ -38,7 +44,12 @@ pub async fn post(card: dray_proto::IssueCard, app: &Sink) -> Result<Response> {
         bail!("a card holds {MAX_ROWS} issues at most; post the most important ones");
     }
 
-    let reads = numbers.iter().map(|&n| github::get_row(repo, n));
+    let reads = numbers.iter().map(|&n| async move {
+        match tracker {
+            IssueTracker::Gitlab => gitlab::get_row(repo, n).await,
+            _ => github::get_row(repo, n).await,
+        }
+    });
     let mut issues = Vec::with_capacity(numbers.len());
     for (number, read) in numbers.iter().zip(futures_util::future::join_all(reads).await) {
         let (issue, body) = read.map_err(|e| anyhow::anyhow!("could not read {repo}#{number}: {e}"))?;
@@ -57,6 +68,24 @@ pub async fn post(card: dray_proto::IssueCard, app: &Sink) -> Result<Response> {
     let payload = AgentEventPayload::IssueCard { title, repo: repo.to_string(), issues };
     manager().post_event(&chat.session_id, chat.harness, payload, app).await?;
     Ok(Response::IssueCard { issues: said })
+}
+
+/// The repo as a card names it. A URL loses its scheme, so a GitLab one keeps
+/// its host in front; a two-segment name that is the chat's own GitLab
+/// project takes that project's host, since `group/project` alone reads as
+/// GitHub's.
+async fn card_repo(said: &str, cwd: &str) -> String {
+    let repo = said.trim().trim_end_matches('/').trim_end_matches(".git");
+    let repo = repo.trim_start_matches("https://github.com/");
+    let repo = repo.trim_start_matches("https://").trim_start_matches("http://");
+    if repo.split('/').count() == 2 {
+        if let Some(project) = crate::gitlab::project_of(cwd).await {
+            if project.path.eq_ignore_ascii_case(repo) {
+                return gitlab::repo_name(&project);
+            }
+        }
+    }
+    repo.to_string()
 }
 
 /// A description's opening as one paragraph of prose: markdown headings,
@@ -243,5 +272,19 @@ mod tests {
         let long = "word ".repeat(100);
         let cut = excerpt(&long).unwrap();
         assert!(cut.ends_with('…') && cut.chars().count() <= EXCERPT_CAP + 1);
+    }
+
+    #[tokio::test]
+    async fn a_card_repo_is_spelled_the_way_its_tracker_reads_it() {
+        let nowhere = "/dray-no-such-checkout";
+        assert_eq!(card_repo("https://github.com/acme/app.git", nowhere).await, "acme/app");
+        assert_eq!(card_repo("acme/app/", nowhere).await, "acme/app");
+        assert_eq!(card_repo("https://gitlab.example.com/acme/platform/app", nowhere).await, "gitlab.example.com/acme/platform/app");
+        // Two segments read as GitHub, unless they are the chat's own GitLab
+        // project, which takes its host in front.
+        let gitlab = "gitlab:gitlab.example.com/acme/app";
+        assert_eq!(card_repo("acme/app", gitlab).await, "gitlab.example.com/acme/app");
+        assert_eq!(card_repo("other/app", gitlab).await, "other/app");
+        assert_eq!(card_repo("acme/platform/app", "gitlab:gitlab.example.com/acme/platform/app").await, "acme/platform/app");
     }
 }

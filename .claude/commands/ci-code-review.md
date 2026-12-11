@@ -2,7 +2,9 @@
 # Copy of code-review@claude-plugins-official (commands/code-review.md at
 # c905cd8f), run by .github/workflows/claude-code-review.yml. The plugin
 # skips any PR Claude has commented on, so fix pushes went unreviewed; this
-# copy re-reviews each push instead. Changes: step 1, "Re-review mode", the
+# copy re-reviews each push instead, reading the PR's own commits since the
+# last review rather than the compare, whose base-branch merges buried them
+# (#1976). Changes: step 1, "Re-review mode", the
 # sha marker in step 7's comment, `gh api` in allowed-tools, the
 # foreground-agents rule, and step 1's Skipped comment.
 allowed-tools: Bash(gh issue view:*), Bash(gh search:*), Bash(gh issue list:*), Bash(gh pr comment:*), Bash(gh pr diff:*), Bash(gh pr view:*), Bash(gh pr list:*), Bash(gh api:*), mcp__github_inline_comment__create_inline_comment
@@ -49,8 +51,17 @@ Skipped: <one-line reason>.
 
 Note: Still review Claude generated PR's.
 
-**Re-review mode.** If step 1 returned any earlier Claude comments, this is a re-review. Get the PR's head sha with `gh pr view <PR> --json headRefOid`. If there is a last reviewed commit, get what changed since it with `gh api repos/<owner>/<repo>/compare/<last-reviewed-sha>...<head-sha>`. If there is none, or the compare fails (e.g. a force-push dropped that commit), review the whole PR as on a first review. If the compare shows no changes, stop without posting anything. Otherwise:
-   - Steps 3 and 4 get both the full PR diff and this incremental diff. Agents focus on the incremental diff and use the rest as context. Flag an issue outside the incremental diff only when the new changes caused it. Ignore changes that came in from merging the base branch.
+**Re-review mode.** If step 1 returned any earlier Claude comments, this is a re-review. Get the PR's head sha with `gh pr view <PR> --json headRefOid`. If there is no last reviewed commit, review the whole PR as on a first review. If the head sha is the last reviewed commit, stop without posting anything: that push already has its comment.
+
+   Never judge the push by its newest commit or by the compare's file list. A push often holds a commit of the PR's own followed by a merge of the base branch, and the compare then lists every commit and file the base gained, which buries the PR's commit. Build the incremental diff from the PR's own commits instead:
+   1. The PR's own commits, which never include what a merge brought in from the base: `gh api repos/<owner>/<repo>/pulls/<number>/commits --paginate --jq '.[] | "\(.sha) \(.parents | length) \(.parents | map(.sha) | join(" "))"'` (sha, parent count, parents).
+   2. Which of those are new: `gh api "repos/<owner>/<repo>/compare/<last-reviewed-sha>...<head-sha>?per_page=100" --paginate --jq '.status, (.commits[] | select(.sha | IN("<sha>", "<sha>", …)) | .sha)'`, the `IN` list holding every sha from 1. If the call fails or the status is not `ahead` (a force-push dropped the last reviewed commit), review the whole PR as on a first review.
+   3. Each new commit with one parent is the PR's own work, however small and wherever it sits in the push: get its diff with `gh api -H "Accept: application/vnd.github.diff" repos/<owner>/<repo>/commits/<sha>`. These diffs, oldest first, are the incremental diff.
+   4. A new commit with two parents is a merge. Skip what it brought in from the base, but check its conflict resolution: `gh api repos/<owner>/<repo>/compare/<first-parent>...<merge-sha> --jq '.files[] | select(.filename | IN(<the PR's files, from gh pr diff --name-only>)) | .filename + "\n" + (.patch // "")'` shows the merge's changes to files the PR also touches. A hunk there that is not the base branch's own change is a resolution: add it to the incremental diff. No such hunk means a pure merge, which adds nothing.
+   5. If the incremental diff is empty, every new commit was a pure merge of the base: skip steps 2 to 6 and post the no-issues comment of step 7 with its marker.
+
+   Otherwise:
+   - Steps 3 and 4 get both the full PR diff and this incremental diff. Agents focus on the incremental diff and use the rest as context. Flag an issue outside the incremental diff only when the new changes caused it.
    - Steps 4 and 5 get the list of Claude's earlier findings. Drop any issue an earlier Claude comment already raised, whether its thread is resolved or not: an open one is still on the PR, and a resolved one was fixed or dismissed by the author.
 
 2. Launch a haiku agent to return a list of file paths (not their contents) for all relevant CLAUDE.md files including:
@@ -122,7 +133,7 @@ Notes:
 - Use gh CLI to interact with GitHub (e.g., fetch pull requests, create comments). Do not use web fetch.
 - Create a todo list before starting.
 - You must cite and link each issue in inline comments (e.g., if referring to a CLAUDE.md, include a link to it).
-- If no issues are found and `--comment` argument is provided, post a comment with the following format, `<head-sha>` being the PR's full head sha. The marker is how the next re-review finds where this one stopped, so never leave it out. On a re-review, say "No new issues found since `<first 7 chars of last-reviewed-sha>`." instead of "No issues found."
+- If no issues are found and `--comment` argument is provided, post a comment with the following format, `<head-sha>` being the PR's full head sha. The marker is how the next re-review finds where this one stopped, so never leave it out. On a re-review, say "No new issues found since `<first 7 chars of last-reviewed-sha>`." instead of "No issues found.", and add one line naming what was reviewed: "Reviewed: `<first 7 chars of each own commit>`." plus "Skipped merges of the base branch: `<first 7 chars of each pure merge>`." when there were any.
 
 ---
 

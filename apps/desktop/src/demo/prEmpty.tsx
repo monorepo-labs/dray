@@ -77,6 +77,22 @@ const CASES: {
     loading: false,
   },
   {
+    id: "no_glab",
+    title: "No glab",
+    note: "A checkout on GitLab with no glab (#2007): the same pane, glab's install.",
+    prs: [],
+    error: { kind: "no_glab" },
+    loading: false,
+  },
+  {
+    id: "glab_not_authenticated",
+    title: "glab, logged out of this host",
+    note: "glab is not signed in to the checkout's GitLab, so the login names that host.",
+    prs: [],
+    error: { kind: "glab_not_authenticated", detail: "gitlab.example.com" },
+    loading: false,
+  },
+  {
     id: "loading",
     title: "Asking",
     note: "Reachable with the tab open from a sidebar mark, before the first answer lands.",

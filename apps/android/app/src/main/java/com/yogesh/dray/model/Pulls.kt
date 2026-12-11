@@ -13,22 +13,38 @@ import kotlinx.serialization.Serializable
  */
 data class PullRow(val server: String, val key: String, val repo: String, val mark: PrMark, val listing: PrListing) {
     val id: String get() = mark.url ?: "$repo#${mark.number}"
-    /** `owner/name`, for the row and the repository filter. */
-    val repoName: String get() = prRepoSlug(mark.url) ?: repo
+    /** `owner/name`, for the row and the repository filter; a GitLab project's whole path. */
+    val repoName: String get() = mergeRequestProject(mark.url)?.second ?: prRepoSlug(mark.url) ?: repo
     val owner: String get() = repoName.substringBefore('/')
 }
 
 private val prUrl = Regex("""^https?://[^/]+/[^/]+/[^/]+(?=/pull/\d+)""")
+private val mrUrl = Regex("""^https?://([^/]+)/(.+?)/-/merge_requests/\d+""")
 private val scheme = Regex("""^https?://""")
+private val trailingPort = Regex(""":\d+$""")
 
-/** `host/owner/name`, lowercased, off a PR's link: `marksRepo` in `pr.ts`. */
+/** A GitLab merge request's host and project path off its link: `mergeRequestProject` in `pr.ts`. */
+fun mergeRequestProject(url: String?): Pair<String, String>? {
+    val m = url?.let { mrUrl.find(it) } ?: return null
+    return m.groupValues[1].lowercase() to m.groupValues[2]
+}
+
+/**
+ * `host/owner/name`, lowercased, off a PR's link: `marksRepo` in `pr.ts`. A GitLab MR's is its host,
+ * without the port as git's remote key spells it, and its whole path.
+ */
 fun marksRepo(url: String?): String? {
+    mergeRequestProject(url)?.let { (host, path) -> return "${host.replace(trailingPort, "")}/$path".lowercase() }
     val m = url?.let { prUrl.find(it) } ?: return null
     return m.value.replace(scheme, "").lowercase()
 }
 
-/** `owner/name` off a PR's link, the host kept only where it is not github.com: `prRepoSlug`. */
+/**
+ * `owner/name` off a PR's link, the host kept only where it is not github.com: `prRepoSlug`. A GitLab
+ * MR's is its `gitlab:host/path` key, which the server clones and reads through glab.
+ */
 fun prRepoSlug(url: String?): String? {
+    mergeRequestProject(url)?.let { (host, path) -> return "gitlab:$host/$path" }
     val repo = marksRepo(url) ?: return null
     val parts = url!!.replace(scheme, "").split('/').take(3)
     if (parts.size != 3) return repo
@@ -135,12 +151,28 @@ fun prInitial(row: PullRow, all: List<PrCheckout>): PrCheckout =
         ?: all.firstOrNull()
         ?: PrCheckout(PrCheckout.Kind.Clone, row.server, "")
 
-/** `pr_search`'s answer: the reader's open PRs across GitHub and the owners to narrow by. */
+/**
+ * `pr_search`'s answer: the reader's open PRs across GitHub, then the merge requests of every GitLab
+ * host the server's glab is signed in to, and the owners to narrow by. `failed` names the forges
+ * whose read failed.
+ */
 @Serializable
-data class PrSearch(val viewer: String = "", val orgs: List<String> = emptyList(), val prs: List<SearchedPr> = emptyList())
+data class PrSearch(
+    val viewer: String = "",
+    val orgs: List<String> = emptyList(),
+    val prs: List<SearchedPr> = emptyList(),
+    val failed: List<SearchFailed> = emptyList(),
+)
 
 @Serializable
-data class SearchedPr(val repo: String = "", val ownerIsOrg: Boolean = false, val mark: PrMark)
+data class SearchFailed(val host: String = "", val detail: String = "")
+
+/** `repo` is `owner/name`, or a GitLab merge request's whole `gitlab:host/path` key. */
+@Serializable
+data class SearchedPr(val repo: String = "", val ownerIsOrg: Boolean = false, val mark: PrMark) {
+    /** Who the owner menu narrows it by: a GitLab project's top-level group. */
+    val owner: String get() = (mergeRequestProject(mark.url)?.second ?: repo).substringBefore('/')
+}
 
 @Serializable
 data class PrLabel(val name: String = "", val color: String = "")

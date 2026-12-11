@@ -21,29 +21,38 @@ pub enum BotCommand {
     /// What a bot files in its Library, which the user opens from its side panel.
     #[command(subcommand)]
     Library(crate::library::LibraryCommand),
+    /// Read other bots' memory, on this machine and every machine of its org,
+    /// when your own has nothing. Read-only.
+    #[command(subcommand)]
+    Memory(crate::memory::MemoryCommand),
 }
 
-/// The colours a face can take, as the app's picker names them.
-const COLOURS: [(&str, f64); 8] = [
+/// The colours a face can take, as the app's picker names them, each with the
+/// hue an app from before colour names draws it with.
+const COLOURS: [(&str, f64); 12] = [
+    ("white", 250.0),
+    ("brown", 50.0),
     ("red", 25.0),
     ("orange", 50.0),
     ("amber", 80.0),
+    ("yellow", 80.0),
     ("green", 145.0),
     ("teal", 185.0),
     ("blue", 250.0),
     ("purple", 295.0),
     ("pink", 340.0),
+    ("grey", 250.0),
 ];
 
 #[derive(Args)]
 pub struct NewBot {
     name: String,
-    /// Its face: round, organic, boxy, capsule, nub, cloud, hexagon, sun or
-    /// triangle. Picked at random without it.
+    /// Its face: round, boxy, capsule, nub, cloud, hexagon, triangle, clover,
+    /// ghost or brain. Picked at random without it.
     #[arg(long)]
     shape: Option<String>,
-    /// Its colour: red, orange, amber, green, teal, blue, purple, pink, or a
-    /// hue in degrees. Picked at random without it.
+    /// Its colour: white, brown, red, orange, amber, yellow, green, teal, blue,
+    /// purple, pink, grey, or a hue in degrees. Picked at random without it.
     #[arg(long, alias = "color")]
     colour: Option<String>,
 }
@@ -85,6 +94,7 @@ pub fn machine_refusal(command: &BotCommand) -> Option<String> {
     match command {
         BotCommand::Routine(command) => crate::routine::machine_refusal(command),
         BotCommand::Library(command) => crate::library::machine_refusal(command),
+        BotCommand::Memory(_) => Some("`bot memory` already looks on every machine of this org — drop --machine".into()),
         _ => None,
     }
 }
@@ -92,8 +102,11 @@ pub fn machine_refusal(command: &BotCommand) -> Option<String> {
 pub fn run(command: BotCommand) -> Result<(), String> {
     match command {
         BotCommand::New(args) => {
-            let hue = args.colour.as_deref().map(hue).transpose()?;
-            let request = Request::CreateBot(CreateBot { name: args.name, shape: args.shape, hue });
+            let (colour, hue) = match args.colour.as_deref().map(colour).transpose()? {
+                Some((name, hue)) => (name, Some(hue)),
+                None => (None, None),
+            };
+            let request = Request::CreateBot(CreateBot { name: args.name, shape: args.shape, hue, colour });
             let bot = answered(send(request)?)?;
             println!("{}", bot.id);
             // A bot made on Cloud lives on a machine of its own, named for it.
@@ -162,6 +175,7 @@ pub fn run(command: BotCommand) -> Result<(), String> {
         }
         BotCommand::Routine(command) => crate::routine::run(command),
         BotCommand::Library(command) => crate::library::run(command),
+        BotCommand::Memory(command) => crate::memory::run(command),
     }
 }
 
@@ -179,13 +193,14 @@ fn project_name(path: &str) -> &str {
     path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|n| !n.is_empty()).unwrap_or(path)
 }
 
-/// A colour by name, or a hue in degrees.
-fn hue(colour: &str) -> Result<f64, String> {
+/// A colour by name, with the hue an older app draws it with, or a hue in
+/// degrees, which names none.
+fn colour(colour: &str) -> Result<(Option<String>, f64), String> {
     let colour = colour.trim().to_lowercase();
-    if let Some((_, hue)) = COLOURS.iter().find(|(name, _)| *name == colour) {
-        return Ok(*hue);
+    if let Some((name, hue)) = COLOURS.iter().find(|(name, _)| *name == colour) {
+        return Ok((Some(name.to_string()), *hue));
     }
-    colour.parse::<f64>().map_err(|_| {
+    colour.parse::<f64>().map(|hue| (None, hue)).map_err(|_| {
         let names: Vec<_> = COLOURS.iter().map(|(name, _)| *name).collect();
         format!("no colour {colour:?} — try {}, or a hue in degrees", names.join(", "))
     })
@@ -216,9 +231,10 @@ mod tests {
 
     #[test]
     fn a_colour_is_a_name_or_degrees() {
-        assert_eq!(hue("Teal"), Ok(185.0));
-        assert_eq!(hue("200"), Ok(200.0));
-        assert!(hue("mauve").unwrap_err().contains("teal"));
+        assert_eq!(colour("Teal"), Ok((Some("teal".into()), 185.0)));
+        assert_eq!(colour("yellow"), Ok((Some("yellow".into()), 80.0)));
+        assert_eq!(colour("200"), Ok((None, 200.0)));
+        assert!(colour("mauve").unwrap_err().contains("grey"));
     }
 
     #[test]

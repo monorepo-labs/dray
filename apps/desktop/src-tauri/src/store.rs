@@ -54,6 +54,11 @@ pub struct SessionIndexItem {
     /// whatever else is going on in it, not this session's work.
     #[serde(default)]
     pub worktree_removed: bool,
+    /// A task on a machine made for it, given its branch in the checkout itself
+    /// rather than a worktree (#1927). Once settled, the next task may move that
+    /// checkout, so from then on `branch` is believed over its HEAD.
+    #[serde(default)]
+    pub in_place: bool,
     pub title: String,
     /// The reader renamed this session, so no generated title may replace it —
     /// neither `title.rs`'s nor one a harness sends of its own (grok's
@@ -753,6 +758,7 @@ impl SessionIndexItem {
             },
             worktree_name: worktree_name.map(str::to_string),
             worktree_removed: false,
+            in_place: false,
             title: title_from_prompt(first_prompt),
             title_locked: false,
             model,
@@ -832,6 +838,7 @@ impl SessionIndexItem {
             // same reason the parent carries the flag. A fork into a new tree
             // has one of its own and reads HEAD straight.
             worktree_removed: worktree_name.is_none() && self.worktree_removed,
+            in_place: worktree_name.is_none() && self.in_place,
             title: fork_title(&self.title),
             // Inherited: a name the reader gave the conversation still names it.
             title_locked: self.title_locked,
@@ -1361,7 +1368,7 @@ fn live(item: &SessionIndexItem, gone: Option<&str>) -> bool {
 }
 
 /// Bounded at 8 like every tree walk here, so a cycle costs a wrong answer.
-fn live_from_in<'a>(
+pub(crate) fn live_from_in<'a>(
     items: &'a [SessionIndexItem],
     from: &'a SessionIndexItem,
     gone: Option<&str>,
@@ -2113,6 +2120,71 @@ pub async fn get_session_calls(session_id: &str, call_ids: Vec<String>) -> Resul
         .filter(|line| needles.iter().any(|needle| memchr::memmem::find(line, needle.as_bytes()).is_some()))
         .filter_map(parse_line::<AgentEvent>)
         .collect())
+}
+
+/// Whether `session_id`'s log holds an event `hit` accepts, parsing only the
+/// lines that contain `needle`. Read a chunk at a time, so a long chat costs
+/// one buffer rather than its whole parse (#1896).
+pub async fn log_holds(session_id: &str, needle: &[u8], hit: impl Fn(&AgentEvent) -> bool) -> Result<bool> {
+    let Some((mut file, _)) = open_log(session_id).await? else { return Ok(false) };
+    holds(&mut file, 256 * 1024, needle, hit).await
+}
+
+/// The text of the message `id` names in `session_id`'s chat, for an agent
+/// told only that id when the reader replied to it (#2020). A reply naming it
+/// wins, since its text is what the reader saw quoted — a folded turn's whole
+/// closing text, or a question with no message of its own — and the message
+/// itself answers an id nobody replied to.
+pub async fn find_message(session_id: &str, id: &str) -> Result<Option<String>> {
+    let Some((mut file, _)) = open_log(session_id).await? else { return Ok(None) };
+    message_in(&mut file, 256 * 1024, id).await
+}
+
+async fn message_in(
+    file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
+    chunk: usize,
+    id: &str,
+) -> Result<Option<String>> {
+    let finder = memchr::memmem::Finder::new(id.as_bytes());
+    let (mut quoted, mut own) = (None, None);
+    scan_forward(file, 0, chunk, |line| {
+        if finder.find(line).is_none() {
+            return true;
+        }
+        let Some(event) = parse_line::<AgentEvent>(line) else { return true };
+        match event.payload {
+            AgentEventPayload::UserMessage { reply_to: Some(reply), .. }
+                if reply.event_id.as_deref() == Some(id) || reply.question_id.as_deref() == Some(id) =>
+            {
+                quoted = Some(reply.text);
+            }
+            AgentEventPayload::AssistantText { text, .. } | AgentEventPayload::UserMessage { text, .. }
+                if event.id == id =>
+            {
+                own = Some(text);
+            }
+            _ => {}
+        }
+        quoted.is_none()
+    })
+    .await?;
+    Ok(quoted.or(own))
+}
+
+async fn holds(
+    file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
+    chunk: usize,
+    needle: &[u8],
+    hit: impl Fn(&AgentEvent) -> bool,
+) -> Result<bool> {
+    let finder = memchr::memmem::Finder::new(needle);
+    let mut found = false;
+    scan_forward(file, 0, chunk, |line| {
+        found = finder.find(line).is_some() && parse_line::<AgentEvent>(line).is_some_and(|event| hit(&event));
+        !found
+    })
+    .await?;
+    Ok(found)
 }
 
 /// The last thing a session's main thread said, and how many replies it has
@@ -3034,7 +3106,7 @@ pub async fn copy_session_log(from: &str, to: &str, from_cwd: &str) -> Result<Ve
 
 /// Rewrites a copied log to belong to `to`. Split out from the copy so it can be
 /// tested without a `~/.dray` to write into.
-fn repoint_events(
+pub(crate) fn repoint_events(
     events: &mut [AgentEvent],
     to: &str,
     from_dir: &Path,
@@ -3694,6 +3766,7 @@ mod tests {
             "branch": "worktree-calm-owl",
             "worktreeName": "calm-owl",
             "worktreeRemoved": true,
+            "inPlace": true,
             "title": "Add the issue panel (fork)",
             "titleLocked": true,
             "model": "gpt56_sol",
@@ -4375,6 +4448,7 @@ mod tests {
                 from: None,
                 cwd: None,
                 kickoff: false,
+                reply_to: None,
             }),
             // Already carried a cwd, so this copy is a fork of a fork. The
             // first ancestor to record one is the tree the message was
@@ -4388,6 +4462,7 @@ mod tests {
                 from: None,
                 cwd: Some("/repo/grandparent".into()),
                 kickoff: false,
+                reply_to: None,
             }),
             event(AgentEventPayload::ToolCallCompleted {
                 call_id: "c1".into(),
@@ -4896,6 +4971,47 @@ mod page_tests {
         assert_eq!(seqs, (0..10).collect::<Vec<_>>());
     }
 
+    /// Lines straddling chunks are still found, and a line holding the needle
+    /// only counts where the parsed event is the one asked about.
+    #[tokio::test]
+    async fn finds_an_event_by_needle_across_chunks() {
+        let log: String = (0..5u64).flat_map(|t| [prompt(t * 2, false), text(t * 2 + 1, false)]).collect();
+        let holds_seq = |seq: u64, needle: &'static str| {
+            let mut file = std::io::Cursor::new(log.clone().into_bytes());
+            async move { holds(&mut file, 7, needle.as_bytes(), |e| e.seq == seq).await.unwrap() }
+        };
+
+        assert!(holds_seq(9, r#""type":"assistant_text""#).await);
+        assert!(!holds_seq(8, r#""type":"assistant_text""#).await, "seq 8 is a prompt");
+        assert!(!holds_seq(9, "nowhere in the log").await);
+    }
+
+    /// A message is read back by its own id, or as the reply naming it quoted
+    /// it, that quote winning; a question with no message is found by its id.
+    #[tokio::test]
+    async fn reads_a_message_back_by_id() {
+        let reply = |seq: u64, reply_to: Value| {
+            line(seq, false, serde_json::json!({
+                "type": "user_message", "text": "yes", "images": [], "issues": [], "replyTo": reply_to,
+            }))
+        };
+        let log = [
+            line(1, false, serde_json::json!({ "type": "assistant_text", "text": "Done. Ship it?" })),
+            line(11, false, serde_json::json!({ "type": "assistant_text", "text": "eleven" })),
+            reply(12, serde_json::json!({ "eventId": "e11", "text": "Whole turn\n\neleven" })),
+            reply(13, serde_json::json!({ "eventId": null, "text": "Ship it?", "questionId": "q1" })),
+        ]
+        .concat();
+        let find = |id: &'static str| {
+            let mut file = std::io::Cursor::new(log.clone().into_bytes());
+            async move { message_in(&mut file, 9, id).await.unwrap() }
+        };
+        assert_eq!(find("e1").await.as_deref(), Some("Done. Ship it?"));
+        assert_eq!(find("e11").await.as_deref(), Some("Whole turn\n\neleven"));
+        assert_eq!(find("q1").await.as_deref(), Some("Ship it?"));
+        assert_eq!(find("e9").await, None);
+    }
+
     /// A kept copy gets back what follows the newest event it holds, whatever
     /// older ids it also names, and nothing where none of them were logged.
     #[tokio::test]
@@ -4993,6 +5109,7 @@ mod inbox_tests {
             from: from.map(|title| serde_json::from_value(serde_json::json!({"sessionId": "t", "title": title})).unwrap()),
             cwd: None,
             kickoff,
+            reply_to: None,
         })
     }
 

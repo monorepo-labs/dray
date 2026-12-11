@@ -20,6 +20,9 @@ const LIVE: Record<Harness, readonly Control[]> = {
   fx: ["model", "effort", "stance", "fast"],
   codex: [],
   opencode: ["model", "effort"],
+  // agy takes model and thinking level mid-prompt. Its stance moves in place
+  // too, but Bypass is a spawn flag, so the stance waits for the turn.
+  antigravity: ["model", "effort"],
 };
 
 /// Locked while a turn runs where the harness cannot apply the control to the

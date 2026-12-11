@@ -269,6 +269,7 @@ const ChatRow = memo(function ChatRow({ item, time, tight, isNew, bots, taskOf, 
           images={item.event.payload.images}
           issues={item.event.payload.issues}
           cwd={item.event.payload.cwd}
+          replyTo={item.event.payload.replyTo}
           reaction={item.reaction}
           onOpenSession={onOpenSession}
           onOpenBot={onOpenBot}
@@ -412,6 +413,7 @@ export function BotBubble({
 }) {
   return (
     <div
+      data-ring
       className={cn(
         "bot-bubble max-w-[85%] self-start rounded-xl bg-muted/50 px-3 py-2",
         tight && "-mt-2.5",
@@ -581,27 +583,5 @@ function BotLine({
       <span className="shrink-0">{verb}</span>
       <PartyChip parties={[party]} onClick={() => bot && onOpenBot?.(bot)} />
     </div>
-  );
-}
-
-/// Three dots taking turns, the way a messenger says the other side is typing.
-export function TypingDots({ small = false }: { small?: boolean }) {
-  return (
-    <span
-      role="img"
-      aria-label="Working"
-      className={cn("flex items-center", small ? "gap-0.5" : "h-[1lh] gap-1 text-ui")}
-    >
-      {[0, 160, 320].map((delay) => (
-        <span
-          key={delay}
-          className={cn(
-            "rounded-full bg-muted-foreground/70 motion-safe:animate-[typing-dot_1.2s_ease-in-out_infinite]",
-            small ? "size-1" : "size-1.5",
-          )}
-          style={{ animationDelay: `${delay}ms` }}
-        />
-      ))}
-    </span>
   );
 }

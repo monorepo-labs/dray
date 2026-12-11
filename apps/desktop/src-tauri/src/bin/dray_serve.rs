@@ -5,6 +5,8 @@
 const DEFAULT_PORT: u16 = dray_proto::SERVE_PORT;
 
 fn main() {
+    // First, before anything can start a thread.
+    ade_lib::heap::tune();
     // What `dray update` compares the installer's pick against, since beside
     // the Mac app the `dray` next to this one no longer says what it is.
     if std::env::args().nth(1).as_deref() == Some("--version") {
@@ -23,6 +25,7 @@ fn main() {
             }
         }
     }
+    ade_lib::install_tls();
     #[cfg(unix)]
     ade_lib::cloud_machine::prepare_github();
     serve(port);

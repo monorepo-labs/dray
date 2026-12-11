@@ -149,7 +149,7 @@ const serverInfo = (over: Partial<ServerInfo> & Pick<ServerInfo, "id" | "name">)
   release: null,
   beta: false,
   latest: null,
-  app: false, transcription: false, restarting: false, boat: null, cloud: false, cloudBot: false, via: null, kind: "linux",
+  app: false, transcription: false, restarting: false, boat: null, cloud: false, cloudBot: false, via: null, viaMachine: null, kind: "linux",
   ...over,
 });
 
@@ -945,6 +945,7 @@ function Demo() {
             projects={[]}
             spaces={[]}
             onSetProjectSpace={() => {}}
+            onSetProjectRunsOn={() => {}}
             onRemoveProject={() => {}}
             onCreateSpace={() => {}}
             onRenameSpace={() => {}}
@@ -964,6 +965,7 @@ function Demo() {
             updateChannel="stable"
             onUpdateChannelChange={() => {}}
             cwd={picked.scenario.cwd ?? "/Users/you/code/dray"}
+            onOpenChat={() => {}}
           />
           {picked.scenario.attach && (
             <AttachProjectDialog

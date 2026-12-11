@@ -159,6 +159,7 @@ function Gap({ sessionId, left, right, at }: { sessionId: string; left: TabKey; 
     const x0 = e.clientX;
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
+    document.body.classList.add("col-resize");
     const move = (ev: PointerEvent) => {
       if (lo > hi) return;
       const w = Math.min(Math.max(w0 + ev.clientX - x0, lo), hi);
@@ -168,13 +169,16 @@ function Gap({ sessionId, left, right, at }: { sessionId: string; left: TabKey; 
       ]);
     };
     const end = () => {
+      document.body.classList.remove("col-resize");
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", end);
       el.removeEventListener("pointercancel", end);
+      el.removeEventListener("lostpointercapture", end);
     };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", end);
     el.addEventListener("pointercancel", end);
+    el.addEventListener("lostpointercapture", end);
   };
   return (
     <div className="relative w-1.5 shrink-0 bg-surface-frame" style={{ order: cardOrder(at) + 1 }}>

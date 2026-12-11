@@ -66,6 +66,10 @@ pub struct Saved {
     /// gets a row in Settings like any server, and only ever pauses.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cloud_bot: bool,
+    /// The sandbox on the reader's own Boat account this task machine is
+    /// (#1861), made by this server and drawn, like a Cloud one, as no row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byo: Option<String>,
     /// The `os` its last welcome said, so Settings draws the right machine
     /// while it is off or unreachable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +94,20 @@ impl Saved {
     /// What a reader typed to add it: the SSH line, else the address.
     pub fn address(&self) -> String {
         self.ssh.as_ref().map(ssh::Target::line).unwrap_or_else(|| self.url.clone())
+    }
+
+    /// The sandbox provider that made it: `cloud` for Dray Cloud, `boat` for a
+    /// boat sandbox or one on the reader's own Boat. `None` for a kept machine.
+    pub fn sandbox(&self) -> Option<&'static str> {
+        if self.cloud.is_some() {
+            Some("cloud")
+        } else if let Some(mark) = &self.byo {
+            Some(crate::byo_boat::sandbox::Provider::of_byo(mark).0.id())
+        } else if self.boat.is_some() {
+            Some("boat")
+        } else {
+            None
+        }
     }
 
     /// The name it gets when the reader gives none.
@@ -152,12 +170,24 @@ async fn write(list: &[Saved]) -> Result<(), String> {
 /// What `share_machines` answers and `machines_shared` carries: whether this
 /// server shares its machines (#847), and which a client holding its token
 /// reaches through it, by id and name. Off, those are the machines holding a
-/// task of one of this server's bots (#1660): the bot reaches them already,
-/// so its reader gains no reach, and a client following this list is how the
-/// bot's Tasks tab finds a task one hop further away.
+/// task of one of this server's bots (#1660), and the Boat task machines this
+/// server made with its key (#1957): either the bot reaches them already, or
+/// the client asked for the machine itself, so its reader gains no reach, and
+/// a client following this list is how it finds a task one hop further away.
+/// `byo` marks a Boat task machine, which the client wakes and drops here.
 pub async fn sharing() -> Value {
     let on = crate::settings::read().await.share_machines;
-    let machines: Vec<Value> = relayed(on).await.iter().map(|s| json!({ "id": s.id, "name": s.name })).collect();
+    let machines: Vec<Value> = relayed(on)
+        .await
+        .iter()
+        .map(|s| match &s.byo {
+            Some(mark) => {
+                let provider = crate::byo_boat::sandbox::Provider::of_byo(mark).0.id();
+                json!({ "id": s.id, "name": s.name, "byo": true, "provider": provider })
+            }
+            None => json!({ "id": s.id, "name": s.name }),
+        })
+        .collect();
     json!({ "on": on, "machines": machines })
 }
 
@@ -171,9 +201,9 @@ async fn relayed(on: bool) -> Vec<Saved> {
 }
 
 /// [`relayed`]'s rule on a list in hand: every machine on with sharing on,
-/// else the ones in `tasks`, and never one turned off.
+/// else the ones in `tasks` and the Boat task machines, and never one turned off.
 fn relayable(list: Vec<Saved>, on: bool, tasks: &std::collections::HashSet<String>) -> Vec<Saved> {
-    list.into_iter().filter(|s| !s.off && (on || tasks.contains(&s.id))).collect()
+    list.into_iter().filter(|s| !s.off && (on || s.byo.is_some() || tasks.contains(&s.id))).collect()
 }
 
 /// The switch on Settings → Servers and `dray machine share`.
@@ -275,7 +305,7 @@ pub type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTls
 /// The server's first frame once admitted: its core version, the CLI release
 /// it shipped in, and whether an update already landed on disk that it is not
 /// running yet. A server from before sends none of them.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Welcome {
     #[serde(default)]
     pub version: Option<String>,
@@ -458,8 +488,16 @@ pub fn explain(failure: ssh::Failure, login: &str) -> String {
     }
 }
 
-async fn admit(url: &str, token: &str) -> Result<(Socket, Welcome), String> {
-    admit_with(url, json!({ "v": crate::serve::PROTOCOL, "token": token })).await
+/// `counts`: a server that reports claims the sessions it starts on another
+/// machine, so that one must not count them too. One with no key leaves them
+/// to that machine, which may have one.
+async fn admit(url: &str, token: &str, via: Option<&str>) -> Result<(Socket, Welcome), String> {
+    let counts = crate::analytics::reports();
+    let mut hello = json!({ "v": crate::serve::PROTOCOL, "token": token, "counts": counts });
+    if let Some(machine) = via {
+        hello["via"] = machine.into();
+    }
+    admit_with(url, hello).await
 }
 
 /// An admitted socket to `saved`. A kept login the server refuses — its token
@@ -467,17 +505,27 @@ async fn admit(url: &str, token: &str) -> Result<(Socket, Welcome), String> {
 /// and logged into afresh at once: failing the call instead made every machine
 /// read as holding nothing to a bare id's sweep after a laptop woke.
 async fn connect(saved: &Saved) -> Result<Socket, String> {
+    connect_met(saved).await.map(|(ws, _)| ws)
+}
+
+/// [`connect`], with what the server said on admitting it.
+async fn connect_met(saved: &Saved) -> Result<(Socket, Welcome), String> {
+    connect_via(saved, None).await
+}
+
+/// [`connect_met`], or with `via` its machine of that id, through its relay.
+async fn connect_via(saved: &Saved, via: Option<&str>) -> Result<(Socket, Welcome), String> {
     let was_kept = saved.ssh.is_some() && kept(&saved.id).is_some();
     let (url, token) = reach(saved).await?;
-    match admit(&url, &token).await {
-        Ok((ws, _)) => Ok(ws),
+    match admit(&url, &token, via).await {
+        Ok(admitted) => Ok(admitted),
         Err(e) => {
             drop_login(&saved.id, &url);
             if !was_kept {
                 return Err(e);
             }
             let (url, token) = reach(saved).await?;
-            admit(&url, &token).await.map(|(ws, _)| ws).inspect_err(|_| drop_login(&saved.id, &url))
+            admit(&url, &token, via).await.inspect_err(|_| drop_login(&saved.id, &url))
         }
     }
 }
@@ -517,7 +565,24 @@ pub(crate) fn private_url(url: &str) -> bool {
 
 /// Runs serve command `cmd` on `saved`: connect, ask, close.
 pub async fn call(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String> {
-    let mut ws = connect(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
+    call_met(saved, cmd, args).await.map(|(answer, _)| answer)
+}
+
+/// [`call`], with the server's welcome beside its answer.
+pub async fn call_met(saved: &Saved, cmd: &str, args: Value) -> Result<(Value, Welcome), String> {
+    let (ws, met) = connect_met(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
+    ask(ws, &saved.name, cmd, args).await.map(|answer| (answer, met))
+}
+
+/// [`call`] on machine `machine` of `parent`, through `parent`'s relay (#1660):
+/// one this server holds no token for, only a server that reaches it.
+pub async fn call_via(parent: &Saved, machine: &str, cmd: &str, args: Value) -> Result<Value, String> {
+    let (ws, _) = connect_via(parent, Some(machine)).await.map_err(|e| format!("{}: {e}", parent.name))?;
+    ask(ws, &parent.name, cmd, args).await
+}
+
+/// Sends `cmd` on an admitted socket, answers its reply and closes it.
+async fn ask(mut ws: Socket, name: &str, cmd: &str, args: Value) -> Result<Value, String> {
     ws.send(Message::text(json!({ "id": 1, "cmd": cmd, "args": args }).to_string()))
         .await
         .map_err(|e| e.to_string())?;
@@ -534,11 +599,11 @@ pub async fn call(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String
                 None => Ok(frame.get("ok").cloned().unwrap_or(Value::Null)),
             };
         }
-        Err(format!("{} closed the connection before it answered", saved.name))
+        Err(format!("{name} closed the connection before it answered"))
     };
     let answered = tokio::time::timeout(CALL, answer)
         .await
-        .unwrap_or_else(|_| Err(format!("{} did not answer in time", saved.name)));
+        .unwrap_or_else(|_| Err(format!("{name} did not answer in time")));
     ws.close(None).await.ok();
     answered
 }
@@ -642,7 +707,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
             if token.is_empty() {
                 return Err("a token is required — it is in the server's serve-token file".into());
             }
-            admit(&url, &token).await?.0.close(None).await.ok();
+            admit(&url, &token, None).await?.0.close(None).await.ok();
             let saved = Saved {
                 id: String::new(),
                 name: String::new(),
@@ -654,6 +719,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
                 boat: None,
                 cloud: None,
                 cloud_bot: false,
+                byo: None,
                 os: None,
                 unknown: Default::default(),
             };
@@ -663,7 +729,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
             let target = ssh::parse(&address)?;
             let tunnel = ssh::open(&target, |_| {}).await.map_err(|f| explain(f, &target.line()))?;
             let url = format!("ws://127.0.0.1:{}", tunnel.port);
-            if let Err(e) = admit(&url, &tunnel.token).await.map(|(ws, _)| drop(ws)) {
+            if let Err(e) = admit(&url, &tunnel.token, None).await.map(|(ws, _)| drop(ws)) {
                 return Err(tunnel.said().unwrap_or(e));
             }
             // The Remote access address, with the token, is the way in when a
@@ -682,6 +748,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
                 boat: None,
                 cloud: None,
                 cloud_bot: false,
+                byo: None,
                 os: None,
                 unknown: Default::default(),
             };
@@ -721,6 +788,38 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
         tunnels().insert(saved.id.clone(), tunnel);
     }
     Ok(Row { saved, status: "connected", error: None })
+}
+
+/// Saves a task machine this server made on the reader's own sandbox account
+/// (#1861): the sandbox `mark` names, answering at `url` with `token`. Not
+/// admitted first, since its server is still starting; the caller waits on it.
+pub async fn add_byo(mark: &str, provider: &str, url: &str, token: &str) -> Result<Saved, String> {
+    let url = normalize(url)?;
+    let _guard = SAVE.lock().await;
+    let mut list = load().await;
+    let saved = Saved {
+        id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
+        // The sandbox's id is a name no other machine has, and the app reads
+        // the row as its provider wherever a machine is named.
+        name: format!("{provider}-{}", mark.rsplit(':').next().unwrap_or(mark)),
+        url,
+        ssh: None,
+        off: false,
+        beta: false,
+        ignored: None,
+        boat: None,
+        cloud: None,
+        cloud_bot: false,
+        byo: Some(mark.to_string()),
+        os: Some("linux".into()),
+        unknown: Default::default(),
+    };
+    refuse_taken(&list, &saved.name, None)?;
+    // The token before the row: an app reading the row connects at once.
+    crate::issues::set_credential(&credential_name(&saved.id), Some(token)).await?;
+    list.push(saved.clone());
+    write(&list).await?;
+    Ok(saved)
 }
 
 /// Takes the token and any open login with it.
@@ -830,7 +929,7 @@ mod tests {
     /// Sharing off still relays a machine holding a bot's task (#1660), or
     /// that bot's Tasks tab reads empty on every client one hop away.
     #[test]
-    fn sharing_off_relays_the_machines_holding_a_bots_task_alone() {
+    fn sharing_off_relays_bot_task_and_boat_machines_alone() {
         let saved = |id: &str, off: bool| Saved {
             id: id.into(),
             name: id.into(),
@@ -842,14 +941,16 @@ mod tests {
             boat: None,
             cloud: None,
             cloud_bot: false,
+            byo: None,
             os: None,
             unknown: Default::default(),
         };
-        let list = || vec![saved("task", false), saved("idle", false), saved("off-task", true)];
+        let boat = Saved { byo: Some("sbx".into()), ..saved("boat", false) };
+        let list = || vec![saved("task", false), saved("idle", false), saved("off-task", true), boat.clone()];
         let tasks = ["task".to_string(), "off-task".to_string()].into_iter().collect();
         let ids = |l: Vec<Saved>| l.into_iter().map(|s| s.id).collect::<Vec<_>>();
-        assert_eq!(ids(relayable(list(), false, &tasks)), ["task"]);
-        assert_eq!(ids(relayable(list(), true, &Default::default())), ["task", "idle"]);
+        assert_eq!(ids(relayable(list(), false, &tasks)), ["task", "boat"]);
+        assert_eq!(ids(relayable(list(), true, &Default::default())), ["task", "idle", "boat"]);
     }
 
     /// A kept login whose forward went dead — a dropped link, a restart there —
@@ -882,6 +983,7 @@ mod tests {
             boat: None,
             cloud: None,
             cloud_bot: false,
+            byo: None,
             os: None,
             unknown: Default::default(),
         };
@@ -932,6 +1034,7 @@ mod tests {
             boat: None,
             cloud: None,
             cloud_bot: false,
+            byo: None,
             os: None,
             unknown: Default::default(),
         };

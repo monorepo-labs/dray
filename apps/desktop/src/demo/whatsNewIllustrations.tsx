@@ -1,8 +1,18 @@
 import React, { type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
+import { CommandLineIcon } from "@heroicons/react/16/solid";
+import { CircleDot, GitPullRequest, Plus } from "lucide-react";
 
 import AgentIcon from "@/components/AgentIcon";
+import SandboxIcon from "@/components/SandboxIcon";
+import Spinner from "@/components/ui/spinner";
+import { PROVIDERS, providerLabel } from "@/lib/byoBoat";
+import { TERMINAL_FONT } from "@/lib/terminalEngine";
+import { BoatIcon, ChatIcon, CheckIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
+import GitHubIcon from "@/components/GitHubIcon";
 import type { Harness } from "@/types/events";
+import BotAvatar from "@/components/BotAvatar";
+import BotFacesArt from "@/components/BotFacesArt";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import DemoThemeBar from "@/demo/ThemeBar";
@@ -30,17 +40,46 @@ const CLAUDE = "#D97757";
 /// captures carry a `-white` suffix.
 const WHITE = new URLSearchParams(location.search).get("tile") === "white";
 
+/// `?art=` is a capture, so a take that moves holds still for it; the listing
+/// draws it live, as the app's What's New does.
+const CAPTURE = new URLSearchParams(location.search).has("art");
+
 /// The tile, #1C1C1C or white: the What's New card's own fill, so a picture
 /// and the title under it read as one surface. `zoom` 6.4 is the 2560×1440
 /// capture; the listing draws smaller so takes sit side by side.
-function Frame({ zoom = 6.4, children }: { zoom?: number; children: ReactNode }) {
+function Frame({
+  zoom = 6.4,
+  ground,
+  card,
+  bleed,
+  children,
+}: {
+  zoom?: number;
+  ground?: boolean;
+  /// Drawn at a What's New card's own width, 552px, so its edges are card
+  /// pixels: 24px left, right and bottom, none on top, where the card's own
+  /// 24px under the title is that side. The take inside is laid out at 352px
+  /// and zoomed to the 504px between.
+  card?: boolean;
+  /// As `card`, the take drawing its own edges.
+  bleed?: boolean;
+  children: ReactNode;
+}) {
+  if (card || bleed)
+    return (
+      <div style={{ width: 400 * zoom, height: 225 * zoom }} className="shrink-0 overflow-hidden bg-white">
+        <div style={{ zoom: (400 * zoom) / 552 }} className={cn("h-[310.5px] w-[552px] bg-white antialiased", card && "px-6 pb-6")}>
+          {bleed ? children : <div style={{ zoom: 504 / 352 }}>{children}</div>}
+        </div>
+      </div>
+    );
   return (
     <div style={{ width: 400 * zoom, height: 225 * zoom }} className="shrink-0 overflow-hidden bg-black">
       <div
         style={{ zoom }}
         className={cn(
           "relative flex h-[225px] w-[400px] items-center justify-center overflow-hidden p-6 text-white antialiased",
-          WHITE ? "bg-white" : "bg-[#1C1C1C]",
+          WHITE ? "bg-white" : ground ? "bg-[#0A0A0A]" : "bg-[#1C1C1C]",
         )}
       >
         {children}
@@ -649,7 +688,807 @@ function RelayComeback() {
   );
 }
 
-const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode }> }[] = [
+/// The look the 0.39 takes are drawn in: square cards 2px apart on a
+/// near-black ground, Dray blue the only colour, mono for the UI drawn inside
+/// and Inter light for the one big word or number. On white, pale grey cards
+/// on the white card itself.
+const DRAY_BLUE = "#1414FF";
+function brandInk() {
+  const light = WHITE;
+  return {
+    card: light ? "bg-[#F4F4F5]" : "bg-[#1C1C1C]",
+    well: light ? "bg-white" : "bg-[#0A0A0A]",
+    ink: light ? "text-[#0A0A0A]" : "text-white",
+    dim: light ? "text-[#71717A]" : "text-[#8A8A8A]",
+    faint: light ? "#D4D4D8" : "#3A3A3A",
+  };
+}
+const HEAD: React.CSSProperties = { fontFamily: "Inter, sans-serif", fontWeight: 300, letterSpacing: "-0.03em" };
+
+/// Bots on Cloud: this Mac off, the Cloud column still answering. Off and
+/// Available are the two words; the blue is Cloud and the bot at work.
+function CloudBots() {
+  const { card, ink, dim, faint } = brandInk();
+  const bot = (name: string, status: string, line: string, working: boolean) => (
+    <div className={cn("flex items-center gap-2.5 px-3 py-2.5", card)}>
+      <span
+        className={cn(MONO, "flex size-6 shrink-0 items-center justify-center text-[11px]", working ? "text-white" : dim)}
+        style={{ background: working ? DRAY_BLUE : faint }}
+      >
+        {name[0]}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex items-center justify-between">
+          <span className={cn(MONO, "text-[11px] leading-[14px]", ink)}>{name}</span>
+          <span className={cn(MONO, "text-[9px] leading-3", working ? ink : dim)}>{status}</span>
+        </div>
+        <span className={cn(MONO, "truncate text-[9px] leading-3", dim)}>{line}</span>
+      </div>
+    </div>
+  );
+  return (
+    <div aria-hidden className="grid w-[352px] grid-cols-[116px_1fr] gap-[2px]">
+      <div className={cn("flex flex-col justify-between p-3", card)}>
+        <div className="flex flex-col gap-2">
+          <svg width="34" height="24" viewBox="0 0 40 28">
+            <rect x="6" y="2" width="28" height="19" fill="none" stroke={faint} strokeWidth="2.5" />
+            <rect x="1" y="23" width="38" height="3" fill={faint} />
+          </svg>
+          <span className={cn(MONO, "text-[10px] leading-3", dim)}>This Mac</span>
+        </div>
+        <span className={cn("text-[34px] leading-9", dim)} style={HEAD}>
+          Off
+        </span>
+      </div>
+      <div className="flex flex-col gap-[2px]">
+        <div className={cn("flex flex-col gap-2 p-3", card)}>
+          <div className="flex items-center gap-1.5">
+            <span className="flex size-4 items-center justify-center" style={{ background: DRAY_BLUE }}>
+              <CloudIcon className="size-2.5 text-white" />
+            </span>
+            <span className={cn(MONO, "text-[10px] leading-3", ink)}>Cloud</span>
+          </div>
+          <span className={cn("text-[26px] leading-7", ink)} style={HEAD}>
+            Available
+          </span>
+        </div>
+        {bot("Scout", "Working", "Fixing the login loop", true)}
+        {bot("Ledger", "Replied", "Invoices sent for May", false)}
+      </div>
+    </div>
+  );
+}
+
+function Laptop({ stroke, size = 34 }: { stroke: string; size?: number }) {
+  return (
+    <svg width={size} height={(size * 28) / 40} viewBox="0 0 40 28" className="shrink-0">
+      <rect x="6" y="2" width="28" height="19" fill="none" stroke={stroke} strokeWidth="2.5" />
+      <rect x="1" y="23" width="38" height="3" fill={stroke} />
+    </svg>
+  );
+}
+
+function PhoneGlyph({ stroke }: { stroke: string }) {
+  return (
+    <svg width="16" height="26" viewBox="0 0 20 32" className="shrink-0">
+      <rect x="1.5" y="1.5" width="17" height="29" fill="none" stroke={stroke} strokeWidth="2.5" />
+      <rect x="7" y="25" width="6" height="2" fill={stroke} />
+    </svg>
+  );
+}
+
+function CloudChip({ label = "Cloud" }: { label?: string }) {
+  const { ink } = brandInk();
+  return (
+    <span className="flex items-center gap-1.5">
+      <span className="flex size-4 shrink-0 items-center justify-center" style={{ background: DRAY_BLUE }}>
+        <CloudIcon className="size-2.5 text-white" />
+      </span>
+      <span className={cn(MONO, "text-[10px] leading-3", ink)}>{label}</span>
+    </span>
+  );
+}
+
+/// Cloud A: the bot's chat itself, answering. This Mac sits off beside it,
+/// and the chat's header says where the bot runs.
+function CloudChat() {
+  const { card, well, ink, dim, faint } = brandInk();
+  return (
+    <div aria-hidden className="grid w-[352px] grid-cols-[104px_1fr] gap-[2px]">
+      <div className={cn("flex flex-col justify-between p-3", card)}>
+        <div className="flex flex-col gap-2">
+          <Laptop stroke={faint} />
+          <span className={cn(MONO, "text-[10px] leading-3", dim)}>This Mac</span>
+        </div>
+        <span className={cn("text-[34px] leading-9", dim)} style={HEAD}>
+          Off
+        </span>
+      </div>
+      <div className="flex flex-col gap-[2px]">
+        <div className={cn("flex h-9 items-center justify-between px-3", card)}>
+          <span className="flex items-center gap-2">
+            <span className={cn(MONO, "flex size-5 items-center justify-center text-[10px] text-white")} style={{ background: DRAY_BLUE }}>
+              S
+            </span>
+            <span className={cn(MONO, "text-[11px] leading-[14px]", ink)}>Scout</span>
+          </span>
+          <CloudChip />
+        </div>
+        <div className={cn("flex flex-col gap-2.5 p-3", card)}>
+          <span className={cn(MONO, "self-end px-2 py-1 text-[10px] leading-[13px]", well, ink)}>Is the hotfix out?</span>
+          <span className={cn(MONO, "text-[10px] leading-[14px]", ink)}>
+            Merged and deployed.
+            <br />
+            <span className={dim}>Checkout works again.</span>
+          </span>
+          <span className={cn(MONO, "self-end px-2 py-1 text-[10px] leading-[13px]", well, ink)}>Thanks</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/// Cloud B, the pick: where things run. The phone reaches the bots on Cloud
+/// along a blue line; the line to the computer is broken, since it is off.
+/// Devices are named generically, since Cloud serves any computer and phone.
+function CloudPath() {
+  const { card, ink, dim, faint } = brandInk();
+  const line = (on: boolean) => (
+    <div className="flex w-6 shrink-0 items-center">
+      {on ? (
+        <div className="h-[2px] w-full" style={{ background: DRAY_BLUE }} />
+      ) : (
+        <svg width="24" height="2" className="overflow-visible">
+          <line x1="0" y1="1" x2="24" y2="1" stroke={faint} strokeWidth="2" strokeDasharray="3 3" />
+        </svg>
+      )}
+    </div>
+  );
+  return (
+    <div aria-hidden className="flex w-[360px] items-stretch">
+      <div className={cn("flex w-[76px] shrink-0 flex-col items-center justify-center gap-2.5 py-4", card)}>
+        <Laptop stroke={faint} size={30} />
+        <span className={cn(MONO, "text-center text-[10px] leading-3", dim)}>
+          Computer
+          <br />
+          Off
+        </span>
+      </div>
+      {line(false)}
+      <div className={cn("flex flex-1 flex-col gap-[2px] p-[2px]")} style={{ background: DRAY_BLUE }}>
+        <div className="flex h-8 items-center gap-1.5 px-2.5">
+          <CloudIcon className="size-3 text-white" />
+          <span className={cn(MONO, "text-[10px] leading-3 text-white")}>Dray Cloud</span>
+        </div>
+        {/* Real bot faces, on the app's own Green and Orange picks. */}
+        {[
+          { name: "Developer", face: { shape: "round", hue: 145, colour: "green" } },
+          { name: "CTO", face: { shape: "boxy", hue: 50, colour: "orange" } },
+        ].map(({ name, face }) => (
+          <div key={name} className={cn("flex h-9 items-center gap-2 px-2.5", card)}>
+            <BotAvatar seed={name} avatar={face} className="size-6 shrink-0" />
+            <span className={cn(MONO, "text-[10px] leading-3", ink)}>{name}</span>
+          </div>
+        ))}
+      </div>
+      {line(true)}
+      <div className={cn("flex w-[76px] shrink-0 flex-col items-center justify-center gap-2.5 py-4", card)}>
+        <PhoneGlyph stroke={WHITE ? "#0A0A0A" : "#FFFFFF"} />
+        <span className={cn(MONO, "text-[10px] leading-3", ink)}>Phone</span>
+      </div>
+    </div>
+  );
+}
+
+/// Cloud C: overnight. The Mac went to sleep at 23:40; at 03:12 the bot on
+/// Cloud is still working and reporting, the newest line in blue.
+function CloudNight() {
+  const { card, ink, dim } = brandInk();
+  const row = (time: string, text: string, now?: boolean) => (
+    <div className={cn("flex h-8 items-center gap-3 px-3", card)}>
+      <span className={cn(MONO, "w-9 shrink-0 text-[10px] leading-3", now ? ink : dim)}>{time}</span>
+      <span className={cn(MONO, "flex-1 truncate text-[10px] leading-3", now ? ink : dim)}>{text}</span>
+      {now && <span className="size-1.5 shrink-0" style={{ background: DRAY_BLUE }} />}
+    </div>
+  );
+  return (
+    <div aria-hidden className="flex w-[340px] flex-col gap-[2px]">
+      <div className={cn("flex items-end justify-between px-3 pt-3 pb-2.5", card)}>
+        <span className={cn("text-[34px] leading-9", ink)} style={HEAD}>
+          03:12
+        </span>
+        <div className="flex flex-col items-end gap-1.5">
+          <CloudChip label="Scout on Cloud" />
+          <span className={cn(MONO, "text-[9px] leading-3", dim)}>This Mac asleep since 23:40</span>
+        </div>
+      </div>
+      {row("02:40", "Nightly tests failed on main")}
+      {row("02:58", "Opened a fix: flaky date parse")}
+      {row("03:12", "Checks pass. Ready for you", true)}
+    </div>
+  );
+}
+
+/// Three measurements, a card each: the number now in Inter, what it was in
+/// mono, and a bar whose grey track is before and blue fill is now. From the
+/// release's own runs: a warm start's first word (Claude Code, haiku), idle
+/// CPU on a Mac, and every token of a new thread's "hi" on Opus.
+function FasterLighter() {
+  const { card, ink, dim, faint } = brandInk();
+  const row = (label: string, now: string, was: string, share: number) => (
+    <div className={cn("flex flex-col gap-2 px-3 pt-2.5 pb-3", card)}>
+      <div className="flex items-end justify-between">
+        <span className={cn(MONO, "text-[10px] leading-3", dim)}>{label}</span>
+        <span className="flex items-baseline gap-2">
+          <span className={cn(MONO, "text-[10px] leading-3 line-through", dim)}>{was}</span>
+          <span className={cn("text-[24px] leading-6", ink)} style={HEAD}>
+            {now}
+          </span>
+        </span>
+      </div>
+      <div className="h-[3px] w-full" style={{ background: faint }}>
+        <div className="h-full" style={{ width: `${share * 100}%`, background: DRAY_BLUE }} />
+      </div>
+    </div>
+  );
+  return (
+    <div aria-hidden className="flex w-[340px] flex-col gap-[2px]">
+      {row("New task, first word", "1.3s", "2.6s", 1.337 / 2.642)}
+      {row("Idle CPU", "4.9%", "11.8%", 4.9 / 11.8)}
+      {row("Tokens to answer “hi”", "19.4K", "36.2K", 19.4 / 36.2)}
+    </div>
+  );
+}
+
+/// The grouped secret card: one heading, a row per name with its masked
+/// field, and one Share in blue for all of them.
+function SecretsCard() {
+  const { card, well, ink, dim } = brandInk();
+  const row = (name: string, dots: number, caret?: boolean) => (
+    <div className={cn("flex h-[34px] items-center gap-2 px-3", card)}>
+      <span className={cn(MONO, "w-[128px] shrink-0 text-[10px] leading-3", ink)}>{name}</span>
+      <div className={cn("flex h-[22px] min-w-0 flex-1 items-center px-2", well)}>
+        <span className={cn(MONO, "text-[10px] leading-3 tracking-[0.1em]", ink)}>{"•".repeat(dots)}</span>
+        {caret && <span className={cn("ml-px h-3 w-px", WHITE ? "bg-[#0A0A0A]" : "bg-white")} />}
+      </div>
+    </div>
+  );
+  return (
+    <div aria-hidden className="flex w-[340px] flex-col gap-[2px]">
+      <div className={cn("flex h-[34px] items-center justify-between px-3", card)}>
+        <span className={cn(MONO, "text-[11px] leading-[14px]", ink)}>Cloudflare R2</span>
+        <span className={cn(MONO, "text-[10px] leading-3", dim)}>3 secrets</span>
+      </div>
+      {row("R2_ACCOUNT_ID", 12)}
+      {row("R2_ACCESS_KEY_ID", 16)}
+      {row("R2_SECRET_ACCESS_KEY", 9, true)}
+      <div className={cn("flex h-[38px] items-center justify-end px-3", card)}>
+        <span className={cn(MONO, "flex h-6 items-center px-3 text-[10px] leading-3 text-white")} style={{ background: DRAY_BLUE }}>
+          Share
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/// The 0.40 takes: `brandInk`'s cards, with Inter for every word, light for
+/// the headline and regular for the UI's own labels.
+const UI = "[font-family:Inter,sans-serif] tracking-[-0.01em]";
+
+/// A task's sandbox as a row: the Boat glyph and the task's name, blue for
+/// the one at work.
+function SandboxRow({ name, on }: { name: string; on?: boolean }) {
+  const { card, ink, dim } = brandInk();
+  return (
+    <div className={cn("flex h-8 items-center gap-2 px-3", on ? "text-white" : card)} style={on ? { background: DRAY_BLUE } : undefined}>
+      <BoatIcon className={cn("size-3 shrink-0", on ? "text-white" : dim)} />
+      <span className={cn(UI, "truncate text-[10px] leading-4", on ? "text-white" : ink)}>{name}</span>
+    </div>
+  );
+}
+
+/// Bring your own Boat A: the whole setup in order. Boat connected across the
+/// top, then the agents signed in once, the project's base, and a sandbox per
+/// task, the one at work in blue.
+function BoatPath() {
+  const { card, ink, dim } = brandInk();
+  const head = (text: string) => (
+    <span className={cn("text-[18px] leading-6", ink)} style={HEAD}>
+      {text}
+    </span>
+  );
+  const agents: [ReactNode, string][] = [
+    [<AgentIcon harness="claude_code" className="size-3" />, "Claude"],
+    [<AgentIcon harness="codex" className="size-3" />, "Codex"],
+    [<GitHubIcon className="size-3" />, "GitHub"],
+  ];
+  return (
+    <div aria-hidden className="flex w-[352px] flex-col gap-[2px]">
+      <div className={cn("flex h-12 items-center justify-between px-3", card)}>
+        <span className="flex items-center gap-2">
+          <span className="flex size-6 items-center justify-center bg-white">
+            <BoatIcon className="size-4 text-[#0A0A0A]" />
+          </span>
+          <span className={cn("text-[22px] leading-7", ink)} style={HEAD}>
+            Boat
+          </span>
+        </span>
+        <span className={cn(UI, "flex items-center gap-1.5 text-[10px] leading-4", dim)}>
+          <span className="size-1.5" style={{ background: DRAY_BLUE }} />
+          Connected
+        </span>
+      </div>
+      <div className="grid grid-cols-[100px_100px_1fr] gap-[2px]">
+        <div className={cn("flex flex-col gap-3 p-3", card)}>
+          {head("Sign-ins")}
+          <div className="flex flex-col gap-2">
+            {agents.map(([mark, name]) => (
+              <span key={name} className={cn(UI, "flex items-center gap-2 text-[10px] leading-4", ink)}>
+                <span className={cn("flex", dim)}>{mark}</span>
+                {name}
+              </span>
+            ))}
+          </div>
+        </div>
+        <div className={cn("flex flex-col gap-3 p-3", card)}>
+          {head("Base")}
+          <span className={cn(UI, "flex items-center gap-2 text-[10px] leading-4", ink)}>
+            <FolderIcon className={cn("size-3 shrink-0", dim)} />
+            Hello-World
+          </span>
+        </div>
+        <div className="flex flex-col gap-[2px]">
+          <div className={cn("flex h-12 items-center px-3", card)}>{head("Tasks")}</div>
+          <SandboxRow name="Fix login loop" on />
+          <SandboxRow name="Add dark mode" />
+          <SandboxRow name="Bump dependencies" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/// Bring your own Boat B: where it is picked. The composer's machine menu
+/// open on Boat, the one blue, over the message it will run, its field held
+/// by a focus ring so it reads as an input and its send button saying what
+/// pressing it does.
+function BoatMenu() {
+  const { card, well, ink, dim } = brandInk();
+  // Dray's --ring: oklch(0.55 0 0) in light, oklch(0.62 0 0) in dark.
+  const RING = WHITE ? "#737373" : "#8E8E8E";
+  const rows: [ReactNode, string, boolean][] = [
+    [<LaptopIcon className="size-4 shrink-0" />, "This Mac", false],
+    [<BoatIcon className="size-4 shrink-0" />, "Boat", true],
+  ];
+  return (
+    <div aria-hidden className={cn("flex w-[320px] flex-col gap-3 p-3", card)}>
+      <div className="flex flex-col gap-[2px]">
+        {rows.map(([icon, name, on]) => (
+          <span
+            key={name}
+            className={cn("flex h-10 items-center gap-3 px-3", on ? "text-white" : cn(well, ink))}
+            style={on ? { background: DRAY_BLUE } : undefined}
+          >
+            <span className={cn("flex", !on && dim)}>{icon}</span>
+            <span className="text-[18px] leading-6" style={HEAD}>
+              {name}
+            </span>
+          </span>
+        ))}
+      </div>
+      {/* The app's own focus ring (`focus-visible:border-ring ring-3
+          ring-ring/50`): a 1px edge and a soft 3px halo at half strength, in
+          the Dray theme's --ring, which is grey rather than blue. */}
+      <div
+        className={cn("flex h-12 items-center gap-2 pr-2 pl-3", well)}
+        style={{ boxShadow: `0 0 0 1px ${RING}, 0 0 0 4px ${RING}80` }}
+      >
+        <span className={cn(UI, "text-[11px] leading-4", ink)}>Fix login loop</span>
+        <span className={cn("-ml-1 h-4 w-px", WHITE ? "bg-[#0A0A0A]" : "bg-white")} />
+        <span
+          className={cn(
+            UI,
+            "ml-auto flex h-8 items-center gap-1 px-3 text-[11px] leading-4",
+            WHITE ? "bg-[#0A0A0A] text-white" : "bg-white text-[#0A0A0A]",
+          )}
+        >
+          New task
+          <svg width="12" height="12" viewBox="0 0 24 24" className="shrink-0">
+            <path d="M4 12h14M12 5l7 7-7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" />
+          </svg>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/// Prompt suggestions: Claude Code's last reply, and under it the empty
+/// composer, focused, holding the next prompt it expects as grey ghost text,
+/// with Tab in blue to take it.
+function PromptSuggestion() {
+  const { card, well, ink, dim } = brandInk();
+  const RING = WHITE ? "#737373" : "#8E8E8E";
+  return (
+    <div aria-hidden className="flex w-[320px] flex-col gap-[2px]">
+      <div className={cn("flex items-center gap-2 px-3 py-3", card)}>
+        <span className={cn("flex size-5 shrink-0 items-center justify-center", WHITE ? "bg-[#E4E4E7]" : "bg-[#262626]")}>
+          <AgentIcon harness="claude_code" className={cn("size-3", dim)} />
+        </span>
+        <span className={cn(UI, "text-[11px] leading-4", ink)}>Fixed the redirect. Tests pass.</span>
+      </div>
+      <div className={cn("p-3", card)}>
+        <div
+          className={cn("flex h-14 items-center gap-3 pr-3 pl-3", well)}
+          style={{ boxShadow: `0 0 0 1px ${RING}, 0 0 0 4px ${RING}80` }}
+        >
+          <span className={cn("h-5 w-px shrink-0", WHITE ? "bg-[#0A0A0A]" : "bg-white")} />
+          <span className={cn("-ml-2 flex-1 truncate text-[18px] leading-6", dim)} style={HEAD}>
+            Open a pull request
+          </span>
+          <span className={cn(UI, "flex h-6 items-center px-2 text-[10px] leading-4 text-white")} style={{ background: DRAY_BLUE }}>
+            Tab
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/// A bot's Tasks panel, a card per status group under its label in the order
+/// the tab sorts by: Needs you across the top in blue, then Ready to merge,
+/// Almost ready, Idle and Working, a task each.
+function TasksLabels() {
+  const { card, ink, dim, faint } = brandInk();
+  const task = (name: string, on?: boolean) => (
+    <span className={cn(UI, "flex items-center gap-2 text-[10px] leading-4", on ? "text-white" : dim)}>
+      <span className="size-2 shrink-0" style={{ background: on ? "#FFFFFF" : faint }} />
+      {name}
+    </span>
+  );
+  const label = (text: string, on?: boolean) => (
+    <span className={cn("text-[16px] leading-5", on ? "text-white" : ink)} style={HEAD}>
+      {text}
+    </span>
+  );
+  const group = (text: string, name: string) => (
+    <div className={cn("flex flex-col gap-1 p-3", card)}>
+      {label(text)}
+      {task(name)}
+    </div>
+  );
+  return (
+    <div aria-hidden className="grid w-[352px] grid-cols-2 gap-[2px]">
+      <div className="col-span-2 flex h-10 items-center justify-between px-3" style={{ background: DRAY_BLUE }}>
+        {label("Needs you", true)}
+        {task("Bump dependencies", true)}
+      </div>
+      {group("Ready to merge", "Fix login loop")}
+      {group("Almost ready", "Add dark mode")}
+      {group("Idle", "Rename CLI flags")}
+      {group("Working", "Write onboarding docs")}
+    </div>
+  );
+}
+
+/// Antigravity A: where it is picked. The composer's agent menu, all seven
+/// with Antigravity last and blue, beside the model it brings and that
+/// model's effort ladder, High picked. Cards 4px apart on a 4px grid.
+function AgyPicker() {
+  const { card, well, ink, dim } = brandInk();
+  return (
+    <div aria-hidden className="flex w-[352px] gap-1">
+      <div className={cn("flex w-[120px] shrink-0 flex-col p-1", card)}>
+        {HARNESS_ORDER.map((h) => {
+          const on = h === "antigravity";
+          return (
+            <span
+              key={h}
+              className={cn(UI, "flex h-6 items-center gap-2 px-2 text-xs leading-4 whitespace-nowrap", on ? "text-white" : ink)}
+              style={on ? { background: DRAY_BLUE } : undefined}
+            >
+              <AgentIcon harness={h} className={cn("size-3", on ? "text-white" : dim)} />
+              {AGENT_LABELS[h]}
+            </span>
+          );
+        })}
+      </div>
+      <div className="flex flex-1 flex-col gap-1">
+        <div className={cn("flex flex-1 flex-col justify-between p-3", card)}>
+          <span className={cn(UI, "text-xs leading-4", dim)}>Model</span>
+          <span className={cn("text-[20px] leading-6", ink)} style={HEAD}>
+            Gemini 4 Hydrogen
+          </span>
+        </div>
+        <div className={cn("flex flex-col gap-2 p-3", card)}>
+          <span className={cn(UI, "text-xs leading-4", dim)}>Effort</span>
+          <div className="grid grid-cols-4 gap-1">
+            {["Low", "Medium", "High", "XHigh"].map((level) => {
+              const on = level === "High";
+              return (
+                <span
+                  key={level}
+                  className={cn(UI, "flex h-8 items-center justify-center text-xs leading-4", on ? "text-white" : cn(well, ink))}
+                  style={on ? { background: DRAY_BLUE } : undefined}
+                >
+                  {level}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/// Antigravity B: the mark in Google's four colours, the only colour on the
+/// tile, and the three places it now runs beside it: tasks, bots and Boat.
+function AgyMark() {
+  const { card, ink, dim } = brandInk();
+  const places: [ReactNode, string][] = [
+    [<ChatIcon className={cn("size-4", dim)} />, "Tasks"],
+    [
+      <BotAvatar seed="Developer" avatar={{ shape: "round", hue: 145, colour: "green" }} still className="size-5" />,
+      "Bots",
+    ],
+    [<BoatIcon className={cn("size-4", dim)} />, "Boat"],
+  ];
+  return (
+    <div aria-hidden className="flex w-[352px] gap-1">
+      <div className={cn("flex w-[176px] shrink-0 flex-col items-center justify-center gap-4", card)}>
+        <AgentIcon harness="antigravity" brand className="size-16" />
+        <span className={cn("text-[22px] leading-7", ink)} style={HEAD}>
+          Antigravity
+        </span>
+      </div>
+      <div className="flex flex-1 flex-col gap-1">
+        {places.map(([icon, name]) => (
+          <div key={name} className={cn("flex flex-1 items-center gap-3 px-4", card)}>
+            <span className="flex size-5 items-center justify-center">{icon}</span>
+            <span className={cn("text-[18px] leading-6", ink)} style={HEAD}>
+              {name}
+            </span>
+            <AgentIcon harness="antigravity" brand className="ml-auto size-4" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/// Antigravity's mark alone, centred, in Google's four colours, as
+/// `OpenCodeLogo` draws OpenCode's.
+function AgyLogo() {
+  return <AgentIcon harness="antigravity" brand className="size-[88px]" />;
+}
+
+/// The 0.46 takes, in `brandInk`'s look on white whatever the theme: flat
+/// square blocks 2px apart, Inter Light for the key word, Dray blue on the one
+/// thing that matters where it suits, brand or app colours elsewhere. The
+/// terminal's lines alone are mono.
+const INK = { card: "bg-[#F4F4F5]", well: "bg-white", ink: "text-[#0A0A0A]", dim: "text-[#71717A]" };
+const BLUE_FILL = { background: DRAY_BLUE };
+/// What a `card` frame leaves inside its edges, in the 352px a take is laid
+/// out at, which every 0.46 take fills whole.
+const BOX = "h-[200px] w-[352px]";
+
+/// Terminal tabs: the task's tabs, Terminal picked in blue and + beside it, over the
+/// terminal itself, a dev server up in its own mono type.
+function TerminalTab() {
+  const { card, well, ink, dim } = INK;
+  const tab = (icon: ReactNode, name: string, on?: boolean) => (
+    <span
+      className={cn("flex h-12 items-center gap-2 px-3", on ? "text-white" : cn(card, dim))}
+      style={on ? BLUE_FILL : undefined}
+    >
+      {icon}
+      <span className="text-[18px] leading-6" style={HEAD}>
+        {name}
+      </span>
+    </span>
+  );
+  const line = "whitespace-pre text-[11px] leading-4";
+  return (
+    <div aria-hidden className={cn("flex flex-col gap-[2px]", BOX)}>
+      {/* Each tab as wide as its label, and + for a new one, so the row reads as tabs. */}
+      <div className="flex gap-[2px]">
+        {tab(<ChatIcon className="size-4 shrink-0" />, "Chat")}
+        {tab(<CommandLineIcon className="size-4 shrink-0" />, "Terminal", true)}
+        <span className={cn("flex size-12 items-center justify-center", card, dim)}>
+          <Plus className="size-4" strokeWidth={2} />
+        </span>
+      </div>
+      <div className={cn("flex flex-1 flex-col p-3", card)}>
+        <div className={cn("flex flex-1 flex-col px-3 py-2", well, ink)} style={{ fontFamily: TERMINAL_FONT }}>
+          <span className={line}>
+            <span className={dim}>pennant $</span> pnpm dev
+          </span>
+          <span className={line}> </span>
+          <span className={line}>{"  Ready in 412 ms"}</span>
+          <span className={line}>
+            {"  Local  "}
+            <span style={{ color: DRAY_BLUE }}>http://localhost:3000</span>
+          </span>
+          <span className={line}> </span>
+          <span className={line}>
+            <span className={dim}>pennant $</span>{" "}
+            <span className="inline-block h-4 w-[7px] bg-[#0A0A0A] align-top" />
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/// Your own sandbox account: the providers to run tasks on, Boat among them,
+/// Instabox picked in blue. Each mark's inner strokes take its row's fill.
+function SandboxPick() {
+  const { card, well, ink, dim } = INK;
+  return (
+    <div aria-hidden className={cn("flex flex-col gap-[2px] p-3", BOX, card)}>
+      {PROVIDERS.map((p) => {
+        const on = p === "instabox";
+        return (
+          <span
+            key={p}
+            className={cn("flex flex-1 items-center gap-3 px-3", on ? "text-white" : cn(well, ink))}
+            style={{ ...(on ? BLUE_FILL : null), ["--card" as string]: on ? DRAY_BLUE : "#FFFFFF" }}
+          >
+            <SandboxIcon provider={p} className={cn("size-4 shrink-0", !on && dim)} />
+            <span className="text-[18px] leading-6" style={HEAD}>
+              {providerLabel(p)}
+            </span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+/// Bases that set themselves up: a base's build as its steps, the done ones
+/// checked in the app's green, Auto fix at work under the app's spinner and
+/// Save base still to come.
+function BaseSetup() {
+  const { card, ink, dim } = INK;
+  const steps: [string, "done" | "running" | "waiting"][] = [
+    ["Clone", "done"],
+    ["Install", "done"],
+    ["Build web", "done"],
+    ["Auto fix", "running"],
+    ["Save base", "waiting"],
+  ];
+  return (
+    <div aria-hidden className={cn("flex flex-col gap-[2px]", BOX)}>
+      {steps.map(([step, state]) => (
+        <span key={step} className={cn("flex flex-1 items-center gap-3 px-3", card, state === "waiting" ? dim : ink)}>
+          {state === "done" ? (
+            // The app's light --accent-add, fixed: a capture frame has no theme to read it from.
+            <CheckIcon className="size-4 shrink-0" style={{ color: "oklch(0.585 0.174 163)" }} />
+          ) : state === "running" ? (
+            <Spinner className="size-4 shrink-0" />
+          ) : (
+            <svg viewBox="0 0 24 24" aria-hidden className="size-4 shrink-0 text-[#D4D4D8]">
+              <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" strokeWidth="2" />
+            </svg>
+          )}
+          <span className="text-[18px] leading-6" style={HEAD}>
+            {step}
+          </span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/// GitLab's tanuki in its own three oranges, as its press kit draws it.
+function GitLabLogo({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 25 24" aria-hidden className={className}>
+      <path
+        d="m24.507 9.5-.034-.09L21.082.562a.896.896 0 0 0-1.694.091l-2.29 7.01H7.825L5.535.653a.898.898 0 0 0-1.694-.09L.451 9.411.416 9.5a6.297 6.297 0 0 0 2.09 7.278l.012.01.03.022 5.16 3.867 2.56 1.935 1.554 1.176a1.051 1.051 0 0 0 1.268 0l1.555-1.176 2.56-1.935 5.197-3.89.014-.01A6.297 6.297 0 0 0 24.507 9.5Z"
+        fill="#E24329"
+      />
+      <path
+        d="m24.507 9.5-.034-.09a11.44 11.44 0 0 0-4.56 2.051l-7.447 5.632 4.742 3.584 5.197-3.89.014-.01A6.297 6.297 0 0 0 24.507 9.5Z"
+        fill="#FC6D26"
+      />
+      <path
+        d="m7.707 20.677 2.56 1.935 1.555 1.176a1.051 1.051 0 0 0 1.268 0l1.555-1.176 2.56-1.935-4.743-3.584-4.755 3.584Z"
+        fill="#FCA326"
+      />
+      <path
+        d="M5.01 11.461a11.43 11.43 0 0 0-4.56-2.05L.416 9.5a6.297 6.297 0 0 0 2.09 7.278l.012.01.03.022 5.16 3.867 4.745-3.584-7.444-5.632Z"
+        fill="#FC6D26"
+      />
+    </svg>
+  );
+}
+
+/// GitLab: its tanuki in its own colours and its name across the top, its
+/// merge requests and issues side by side under it.
+function GitLabWork() {
+  const { card, well, ink, dim } = INK;
+  const column = (title: string, icon: ReactNode, rows: string[]) => (
+    <div className={cn("flex flex-col gap-2 p-3", card)}>
+      <span className={cn("text-[16px] leading-5", ink)} style={HEAD}>
+        {title}
+      </span>
+      <div className="flex flex-1 flex-col gap-[2px]">
+        {rows.map((row) => (
+          <span key={row} className={cn(UI, "flex flex-1 items-center gap-2 px-2 text-[11px] leading-4", well, ink)}>
+            <span className={cn("flex", dim)}>{icon}</span>
+            <span className="truncate">{row}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+  return (
+    <div aria-hidden className={cn("flex flex-col gap-3", BOX)}>
+      {/* Straight on the white card, at the tile's top edge like every other take. */}
+      <div className={cn("flex items-center gap-3", ink)}>
+        <GitLabLogo className="size-6" />
+        <span className="text-[22px] leading-6" style={HEAD}>
+          GitLab
+        </span>
+      </div>
+      <div className="grid flex-1 grid-cols-2 gap-[2px]">
+        {column("Merge requests", <GitPullRequest className="size-3" strokeWidth={2} />, ["Fix login loop", "Add dark mode"])}
+        {column("Issues", <CircleDot className="size-3" strokeWidth={2} />, ["Login loops on Safari", "Export to CSV"])}
+      </div>
+    </div>
+  );
+}
+
+const ROWS: {
+  title: string;
+  takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean }>;
+}[] = [
+  { title: "Bot faces", takes: { "bot-faces": { name: "Developer, Designer and CTO on white, Developer working", Art: () => <BotFacesArt still={CAPTURE} />, bleed: true } } },
+  { title: "Terminal tabs", takes: { "terminal-tab": { name: "Chat and Terminal tabs, + for another, a dev server in it", Art: TerminalTab, card: true } } },
+  { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Boat, Instabox, Agent37, E2B; Instabox picked", Art: SandboxPick, card: true } } },
+  { title: "Bases that set themselves up", takes: { "base-build": { name: "A base's steps: done, Auto fix at work, Save base to come", Art: BaseSetup, card: true } } },
+  { title: "GitLab", takes: { "gitlab-requests": { name: "GitLab, its merge requests and issues", Art: GitLabWork, card: true } } },
+  {
+    title: "Google Antigravity",
+    takes: {
+      "agy-logo": { name: "C, the pick · The logo alone", Art: AgyLogo, ground: true },
+      "agy-picker": { name: "Rejected · Picked in the agent menu, its model and effort", Art: AgyPicker, ground: true },
+      "agy-mark": { name: "Rejected · The mark, and tasks, bots and Boat", Art: AgyMark, ground: true },
+    },
+  },
+  {
+    title: "Bring your own Boat",
+    takes: {
+      "boat-menu": { name: "B, the pick · Boat picked in the composer, New task to send", Art: BoatMenu, ground: true },
+      "boat-path": { name: "Rejected · Connected, signed in, a base, a sandbox per task", Art: BoatPath, ground: true },
+    },
+  },
+  {
+    title: "Prompt suggestions",
+    takes: { "prompt-suggestion": { name: "The next prompt as ghost text, Tab to take it", Art: PromptSuggestion, ground: true } },
+  },
+  {
+    title: "Status labels in a bot's Tasks",
+    takes: { "tasks-labels": { name: "Rejected, no highlight for it · A card per status", Art: TasksLabels, ground: true } },
+  },
+  {
+    title: "Bots on Dray Cloud",
+    takes: {
+      "cloud-chat": { name: "A · The bot's chat answering, this Mac off", Art: CloudChat, ground: true },
+      "cloud-path": { name: "B · Phone to Cloud in blue, the Mac's line broken", Art: CloudPath, ground: true },
+      "cloud-night": { name: "C · 03:12, the Mac asleep, the bot still reporting", Art: CloudNight, ground: true },
+      "cloud-bots": { name: "Rejected · This Mac off, bots on Cloud still at work", Art: CloudBots, ground: true },
+    },
+  },
+  {
+    title: "Faster and lighter",
+    takes: { "faster-lighter": { name: "First word, idle CPU and tokens, before and now", Art: FasterLighter, ground: true } },
+  },
+  {
+    title: "Several secrets in one card",
+    takes: { "secrets-card": { name: "One card, a row per secret, one Share", Art: SecretsCard, ground: true } },
+  },
   {
     title: "Reconnect your servers (the relay)",
     takes: {
@@ -688,9 +1527,9 @@ function Demo() {
   const one = new URLSearchParams(location.search).get("art");
   const art = ROWS.flatMap((r) => Object.entries(r.takes)).find(([id]) => id === one);
   if (art) {
-    const { Art } = art[1];
+    const { Art, ground, card, bleed } = art[1];
     return (
-      <Frame>
+      <Frame ground={ground} card={card} bleed={bleed}>
         <Art />
       </Frame>
     );
@@ -701,9 +1540,9 @@ function Demo() {
         <section key={title} className="flex flex-col gap-4">
           <h2 className="text-lg text-white">{title}</h2>
           <div className="flex flex-wrap gap-6">
-            {Object.entries(takes).map(([id, { name, Art }]) => (
+            {Object.entries(takes).map(([id, { name, Art, ground, card, bleed }]) => (
               <figure key={id} className="flex flex-col gap-2">
-                <Frame zoom={1.4}>
+                <Frame zoom={1.4} ground={ground} card={card} bleed={bleed}>
                   <Art />
                 </Frame>
                 <figcaption className="text-ui text-white/60">

@@ -1,4 +1,11 @@
+/// The site's one public origin. Sitemap, robots and structured data name it
+/// outright, since a preview deploy must still point crawlers at the real site.
+export const SITE = "https://www.drayhq.com";
+
 export const REPO = "https://github.com/monorepo-labs/dray";
+
+/// Opens and focuses the desktop app, which reads nothing past the scheme.
+export const OPEN_APP = "dray://";
 
 /// The newest stable dmg, off the R2 mirror rather than GitHub, whose release
 /// CDN has had 42MB take 45 minutes. release.yml overwrites this one key on

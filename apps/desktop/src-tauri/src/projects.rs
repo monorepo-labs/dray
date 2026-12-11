@@ -46,6 +46,14 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub remote: Option<String>,
+    /// Where a bot's tasks in this project start by default (#1861): a
+    /// machine's id from this server's list, or `boat` for a fresh sandbox on
+    /// the reader's own Boat account. `None` is this machine. The composer and
+    /// the phone keep their last pick instead; a bot names another machine
+    /// where the reader asks or the work cannot run here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub runs_on: Option<String>,
     /// Which project launch reopens, and nothing else. It was the sort key too,
     /// which moved every picker's rows on each pick; order is now the file's
     /// own, set by the reader in Settings.
@@ -153,6 +161,7 @@ pub async fn add_project(path: &str) -> Result<Vec<Project>, Fail> {
             path,
             space: None,
             remote: None,
+            runs_on: None,
             last_selected: now,
         }),
     }
@@ -216,6 +225,42 @@ pub async fn set_project_space(path: &str, space: Option<String>) -> Result<Vec<
 
     Ok(with_remotes(projects))
 }
+
+/// The machine a bot's tasks in project `path` start on: a machine id, `boat`,
+/// or `None` for this machine. An id this server does not list is refused,
+/// since a task sent there would fail long after the pick was made.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn set_project_runs_on(path: &str, runs_on: Option<String>) -> Result<Vec<Project>, Fail> {
+    let runs_on = runs_on.map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m != RUNS_HERE);
+    #[cfg(any(feature = "serve", feature = "desktop"))]
+    if let Some(machine) = runs_on.as_deref().filter(|m| crate::byo_boat::sandbox::Provider::parse(m).is_none()) {
+        if !crate::machines::load().await.iter().any(|s| s.id == machine) {
+            return Err(anyhow!("this server lists no machine {machine}").into());
+        }
+    }
+    refresh_remotes().await;
+    let _guard = PROJECTS_LOCK.lock().await;
+    let _across = crate::store::lock_across_processes("projects.json").await;
+    let mut projects = read_projects().await?;
+    let Some(i) = projects.iter().position(|p| p.path == path) else {
+        return Err(anyhow!("no project at {path}").into());
+    };
+    projects[i].runs_on = runs_on;
+    write_projects(&projects).await?;
+    Ok(with_remotes(projects))
+}
+
+/// [`Project::runs_on`] for the project at `path`, however the caller spelled it.
+pub async fn runs_on_for(path: &str) -> Option<String> {
+    let path = canonical(path).await.unwrap_or_else(|_| path.to_string());
+    read_projects().await.ok()?.into_iter().find(|p| p.path == path)?.runs_on
+}
+
+/// [`Project::runs_on`]'s word for a fresh sandbox on the reader's own Boat account;
+/// `instabox`, `agent37` and `e2b` name theirs the same way.
+pub const RUNS_ON_BOAT: &str = "boat";
+/// `--machine`'s word for this machine, past any project default.
+pub const RUNS_HERE: &str = "here";
 
 /// Steps a project `delta` places in the order every picker draws. Past either
 /// end is a no-op rather than a wrap, matching the spaces list beside it.
@@ -404,14 +449,31 @@ async fn local_copies(home: &Path) -> HashMap<String, String> {
 /// reader cloned it before, or picked it twice — and refused otherwise, since
 /// cloning beside it is impossible and over it would destroy something.
 #[cfg_attr(feature = "desktop", tauri::command)]
+///
+/// A `gitlab:host/group/project` key clones the GitLab project through glab,
+/// the pull requests page's Start session on a merge request with no checkout.
 pub async fn clone_github_repo(slug: String, sink: Sink) -> Result<Vec<Project>, Fail> {
-    let name = repo_name(&slug).ok_or_else(|| anyhow!("not a GitHub repository: {slug}"))?;
+    let gitlab = crate::gitlab::key_of(&slug);
+    let name = match &gitlab {
+        Some(project) => gitlab_repo_name(project),
+        None => repo_name(&slug),
+    }
+    .ok_or_else(|| anyhow!("not a GitHub or GitLab repository: {slug}"))?;
     let parent = home()?.join(CLONE_DIR);
     let dir = parent.join(name);
     let path = dir.to_string_lossy().into_owned();
     let shown = format!("~/{CLONE_DIR}/{name}");
 
     if fs::try_exists(&dir).await.unwrap_or(false) {
+        if let Some(project) = &gitlab {
+            let key = format!("{}/{}", project.host, project.path);
+            let keys = git::remote_keys(&path).await;
+            return match keys.first() {
+                _ if keys.iter().any(|k| crate::gitlab::names_project(k, project)) => add_project(&path).await,
+                Some(found) => Err(anyhow!("{shown} already holds {found}. Move it aside, or attach it by path.").into()),
+                None => Err(anyhow!("{shown} already exists and is not a clone of {key}. Move it aside, or attach it by path.").into()),
+            };
+        }
         return match clone_of(&path).await {
             Some(found) if found.eq_ignore_ascii_case(&slug) => add_project(&path).await,
             Some(found) => {
@@ -435,7 +497,12 @@ pub async fn clone_github_repo(slug: String, sink: Sink) -> Result<Vec<Project>,
     let staging = parent.join(STAGING_DIR).join(name);
     let _ = fs::remove_dir_all(&staging).await;
     fs::create_dir_all(staging.parent().unwrap_or(&parent)).await.map_err(anyhow::Error::from)?;
-    clone(&slug, &staging, &sink).await.map_err(|e| anyhow!(e))?;
+    let command = match &gitlab {
+        Some(project) => crate::gitlab::clone_command(project, &staging).await,
+        None => github_clone_command(&slug, &staging).await,
+    }
+    .map_err(|e| anyhow!(e))?;
+    clone(command, &slug, &sink).await.map_err(|e| anyhow!(e))?;
     fs::rename(&staging, &dir).await.map_err(|e| anyhow!("could not move the clone into {shown}: {e}"))?;
     add_project(&path).await
 }
@@ -478,19 +545,28 @@ async fn clone_of(dir: &str) -> Option<String> {
 /// `gh`, so a `..` or a leading `-` must never reach either.
 fn repo_name(slug: &str) -> Option<&str> {
     let (owner, name) = slug.split_once('/')?;
-    let fits = |s: &str| {
-        !s.is_empty()
-            && !s.starts_with('-')
-            && s != "."
-            && s != ".."
-            && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-    };
     (fits(owner) && fits(name)).then_some(name)
 }
 
-/// `gh repo clone`, on gh's own protocol and login. `Err` is the tail of what
-/// gh and git said, the sentence the reader would have seen in a terminal.
-async fn clone(slug: &str, dir: &Path, sink: &Sink) -> Result<(), String> {
+fn fits(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.starts_with('-')
+        && segment != "."
+        && segment != ".."
+        && segment.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+/// A GitLab project's directory name, its last path segment, where the host
+/// and every segment are spelled as [`repo_name`] requires. The host's port,
+/// as glab names `localhost:8929`, is no part of that spelling.
+fn gitlab_repo_name(project: &crate::gitlab::Project) -> Option<&str> {
+    let all_fit = fits(git::without_port(&project.host)) && project.path.split('/').all(fits);
+    all_fit.then(|| project.path.rsplit('/').next()).flatten()
+}
+
+/// `gh repo clone`, on gh's own protocol and login, or plain git over https
+/// with no login.
+async fn github_clone_command(slug: &str, dir: &Path) -> Result<Command, String> {
     let gh = binpath::gh().await;
     // A GitHub login reaches private repos; with none, `gh` refuses even a
     // public one, which plain git over https clones. A Cloud machine without
@@ -520,9 +596,15 @@ async fn clone(slug: &str, dir: &Path, sink: &Sink) -> Result<(), String> {
         }
         (None, true) => return Err(github::NO_CLI.into()),
     };
+    command.env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1");
+    Ok(command)
+}
+
+/// Runs a clone, streaming git's progress as `clone_progress`. `Err` is the
+/// tail of what the CLI and git said, the sentence the reader would have seen
+/// in a terminal.
+async fn clone(mut command: Command, slug: &str, sink: &Sink) -> Result<(), String> {
     let mut child = command
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
         // A credential prompt nobody can answer is a clone that never returns.
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
@@ -563,7 +645,7 @@ async fn clone(slug: &str, dir: &Path, sink: &Sink) -> Result<(), String> {
         return Ok(());
     }
     let tail = said[said.len().saturating_sub(4)..].join("\n");
-    Err(if tail.is_empty() { "gh repo clone failed".to_string() } else { tail })
+    Err(if tail.is_empty() { "the clone failed".to_string() } else { tail })
 }
 
 /// Trailing path segment. Mirrors the frontend's `basename` so a project's
@@ -604,6 +686,7 @@ mod tests {
             name: path.into(),
             space: space.map(Into::into),
             remote: None,
+            runs_on: None,
             last_selected: "2026-08-01T00:00:00Z".into(),
         }
     }
@@ -667,6 +750,18 @@ mod tests {
         assert!(Running::claim("one-clone-test").is_none());
         drop(first);
         assert!(Running::claim("one-clone-test").is_some());
+    }
+
+    #[test]
+    fn a_gitlab_project_clones_under_its_last_segment() {
+        let name = |key: &str| crate::gitlab::key_of(key).and_then(|p| gitlab_repo_name(&p).map(str::to_string));
+        assert_eq!(name("gitlab:gitlab.example.com/acme/platform/app").as_deref(), Some("app"));
+        assert_eq!(name("gitlab:gitlab.example.com/acme/../app"), None);
+        assert_eq!(name("gitlab:gitlab.example.com/acme/-rf"), None);
+        assert_eq!(name("gitlab:-x/acme/app"), None);
+        // glab names a self-hosted GitLab on a port by its port.
+        assert_eq!(name("gitlab:localhost:8929/acme/app").as_deref(), Some("app"));
+        assert_eq!(name("gitlab:localhost:x/acme/app"), None);
     }
 
     #[test]
