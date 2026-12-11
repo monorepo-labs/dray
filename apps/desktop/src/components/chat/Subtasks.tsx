@@ -64,7 +64,7 @@ function SubtaskRow({ row, onOpen }: { row: CrewRow; onOpen: (sessionId: string,
         ) : row.background ? (
           <Orb state="background" variant="spiral" size={24} label="Background tasks running" />
         ) : (
-          <SubtaskIcon className="size-6" />
+          <SubtaskIcon className="size-5" />
         )}
       </span>
       <span className="min-w-0 flex-1 truncate text-ui text-foreground">{row.item.title}</span>
