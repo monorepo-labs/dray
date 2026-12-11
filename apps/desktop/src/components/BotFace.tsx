@@ -92,6 +92,8 @@ export default function BotFace({
   const [light, mid, deep] = glossStops(face);
   const lightEyes = gloss && !PALE.has(colour ?? "");
   const eyeFill = lightEyes ? `url(#${id}e)` : gloss ? "#1d2440" : EYE_INK;
+  // Flat eyes go light in the light theme too, bar on the pale colours (BotFace.css).
+  const ink = !gloss && !PALE.has(colour ?? "") ? "bf-ink" : undefined;
   return (
     <svg
       ref={svg}
@@ -152,11 +154,11 @@ export default function BotFace({
             {[50 - EYE.gap / 2 - EYE.width, 50 + EYE.gap / 2].map((x, i) => (
               <g key={x} ref={(el) => void (eyes.current[i] = el)}>
                 <g className={i ? "bf-eye-r" : "bf-eye-l"}>
-                  <rect className="bf-blink" x={x} y={top} width={EYE.width} height={EYE.height} rx={EYE.width / 2} fill={eyeFill} />
+                  <rect className={cn("bf-blink", ink)} x={x} y={top} width={EYE.width} height={EYE.height} rx={EYE.width / 2} fill={eyeFill} />
                 </g>
               </g>
             ))}
-            <EyeDots eye={EYE} fill={eyeFill} />
+            <EyeDots eye={EYE} fill={eyeFill} ink={ink} />
           </g>
         </g>
       </g>
@@ -169,13 +171,13 @@ export default function BotFace({
 /// shows three. Always drawn, so BotFace.css can fade them in and out.
 /// Sized off the face's own eyes: a dot a little wider than an eye, the outer
 /// two a little past where the eyes were.
-function EyeDots({ eye, fill }: { eye: (typeof EYES)[keyof typeof EYES]; fill: string }) {
+function EyeDots({ eye, fill, ink }: { eye: (typeof EYES)[keyof typeof EYES]; fill: string; ink?: string }) {
   const r = eye.width * 0.54;
   const step = (eye.gap + eye.width) / 2 + 3 * (eye.width / 12);
   return (
     <g className="bf-eye-dots">
       {[-1, 0, 1].map((i) => (
-        <circle key={i} className="bf-dot" cx={50 + i * step} cy={eye.centre} r={r} fill={fill} />
+        <circle key={i} className={cn("bf-dot", ink)} cx={50 + i * step} cy={eye.centre} r={r} fill={fill} />
       ))}
     </g>
   );

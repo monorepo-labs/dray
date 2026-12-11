@@ -93,6 +93,12 @@
   animation-delay: 0.3s;
 }
 
+/* In the light theme a flat face's eyes are light, as the gradient's are;
+   BotFace marks only the eyes of colours light eyes show on. */
+[data-mode="light"] .bot-face .bf-ink {
+  fill: rgb(255 255 255 / 0.92);
+}
+
 /* Following the pointer: the eyes are BotFace's, and the body's motion holds
    where it is rather than jump back to rest, picking up again on leave. */
 .bot-face[data-rolling] .bf-breathe,
