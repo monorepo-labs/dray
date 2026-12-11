@@ -336,7 +336,7 @@ function StalledRow({
                     Checking…
                   </span>
                 ) : (
-                  !blocked && <MergeControl onMerge={(method) => onMerge(row, pr, method, stall)} />
+                  !blocked && <MergeControl onMerge={(method) => onMerge(row, pr, method, stall)} pr={pr} />
                 ))}
             </span>
             {offline ? (

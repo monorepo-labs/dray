@@ -47,7 +47,9 @@ export async function startSurveys(): Promise<void> {
     }
     // Loaded only on a yes: it is ~300KB, parsed otherwise on every launch of a
     // build that sends nothing.
-    const sdk = (await import("posthog-js")).default;
+    // The SDK fetches its survey renderer as a `<script>` off PostHog's CDN,
+    // which the CSP refuses; bundled, it registers itself and nothing loads.
+    const [{ default: sdk }] = await Promise.all([import("posthog-js"), import("posthog-js/dist/surveys")]);
     if (mine !== generation || posthog) return;
     posthog = sdk;
 
@@ -70,6 +72,7 @@ export async function startSurveys(): Promise<void> {
       capture_pageview: false,
       capture_pageleave: false,
       disable_session_recording: true,
+      disable_external_dependency_loading: true,
       loaded: (ph) => {
         // The SDK keeps its own opt-out in local storage, so one left by a
         // switch turned off in an earlier run would outlive the switch.

@@ -19,6 +19,10 @@ describe("issueRepo", () => {
   it("answers none for Linear", () => {
     expect(issueRepo({ tracker: "linear", identifier: "DRA-53" })).toBeNull();
   });
+  it("answers none for a GitLab ref, which is stored as github for older builds", () => {
+    expect(issueRepo({ tracker: "github", identifier: "group/sub/project#12" })).toBeNull();
+    expect(issueRepo({ tracker: "gitlab", identifier: "group/sub/project#12" })).toBeNull();
+  });
 });
 
 describe("projectForIssue", () => {

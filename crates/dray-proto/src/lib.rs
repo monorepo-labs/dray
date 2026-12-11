@@ -68,9 +68,10 @@ pub mod login;
 /// like success. v37 added `github_repo_token`, a bot's Cloud machine's token
 /// for one repo, which an older server reads as a broken CLI. v38 added
 /// `dray ask`, the questions an agent files for the reader (#1937). v39
-/// added `dray bot memory`, for v30's reason. v40 added `dray sandbox`, for
-/// the same.
-pub const PROTOCOL_VERSION: u32 = 40;
+/// added `dray bot memory`, for v30's reason. v40 added `dray session
+/// message`, the text of a message a reply names by id (#2020). v41 added
+/// `dray sandbox`, for v30's reason.
+pub const PROTOCOL_VERSION: u32 = 41;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -184,7 +185,8 @@ impl Request {
             Request::GithubRepoToken(_) => 37,
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
             Request::BotMemory(_) => 39,
-            Request::Sandbox(_) => 40,
+            Request::ReadMessage(_) => 40,
+            Request::Sandbox(_) => 41,
         }
     }
 }
@@ -279,10 +281,21 @@ pub enum Request {
     /// other machines (#1967). Never writes. This machine only, since it
     /// reaches the others through this machine's own links.
     BotMemory(BotMemory),
+    /// `dray session message <id>`: one message's text, for an agent told
+    /// only the id of the message the reader replied to (#2020).
+    ReadMessage(MessageRef),
     /// `dray sandbox`: what Settings › Sandboxes does — the provider's key,
     /// the sign-ins a base carries, and each project's base — so an agent can
     /// set one up as a person would (#2015).
     Sandbox(SandboxRequest),
+}
+
+/// A message in a session's chat, by the id a reply names.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageRef {
+    pub session_id: String,
+    pub id: String,
 }
 
 /// One `dray sandbox` verb. Answered with [`Response::Sandbox`], whose data is
@@ -1599,6 +1612,8 @@ pub enum Response {
     /// What `dray bot memory` found. `skipped` names each machine not looked
     /// on and why: another org, unlinked, or no answer.
     BotMemory { bots: Vec<BotMemoryBot>, skipped: Vec<String> },
+    /// What `dray session message` read.
+    Message { text: String },
     /// What a `dray sandbox` verb touched, as the server's own JSON for it.
     Sandbox { data: serde_json::Value },
     Error { message: String },
@@ -2107,8 +2122,10 @@ mod tests {
         ];
         let memory = Request::BotMemory(Default::default());
         assert_eq!(Envelope::new(memory.clone()).v, 39);
+        let message = Request::ReadMessage(Default::default());
+        assert_eq!(Envelope::new(message.clone()).v, 40);
         let sandbox = Request::Sandbox(SandboxRequest::Status);
-        assert_eq!(Envelope::new(sandbox.clone()).v, 40);
+        assert_eq!(Envelope::new(sandbox.clone()).v, 41);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2129,7 +2146,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &sandbox])
+            .chain([&memory, &message, &sandbox])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));
@@ -2140,7 +2157,7 @@ mod tests {
     #[test]
     fn sandbox_verbs_round_trip() {
         let line = encode_line(&Envelope::new(Request::Sandbox(SandboxRequest::Status))).unwrap();
-        assert_eq!(line.trim(), r#"{"v":40,"cmd":"sandbox","verb":"status"}"#);
+        assert_eq!(line.trim(), r#"{"v":41,"cmd":"sandbox","verb":"status"}"#);
         let set = Request::Sandbox(SandboxRequest::Set {
             repo: "o/r".into(),
             change: SandboxSetupChange { install: Some("make".into()), ..Default::default() },
