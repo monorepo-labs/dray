@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 
 import { type Colour, bodyColour, colourOf, seededAvatar, shapeOf } from "@/lib/botAvatar";
 import { EYES, SHAPE_PATHS } from "@/lib/botShapes";
-import { type FaceFinish, useFaceFinish, useGlossEyes } from "@/lib/faceFinish";
+import { type FaceFinish, type GlossGlow, useFaceFinish, useGlossEyes, useGlossGlow } from "@/lib/faceFinish";
 import { cn } from "@/lib/utils";
 import type { BotAvatar as Avatar } from "@/types/events";
 import "./BotFace.css";
@@ -17,11 +17,19 @@ const mix = (colour: string, other: string, amount: number) => `color-mix(in okl
 
 /// The stops of a glossy body, top left first. White shades white to a light
 /// grey, so it reads as a soft ball rather than white on white.
-function glossStops(avatar: Avatar): [string, string, string] {
+function glossStops(avatar: Avatar, glow: GlossGlow = "now"): [string, string, string] {
   if (colourOf(avatar)?.name === "white") return ["#ffffff", "#e3e3e8", "#a3a3ad"];
   const base = bodyColour(avatar);
-  return [mix(base, "white", 30), base, mix(base, "black", 22)];
+  return [mix(base, "white", GLOW[glow].highlight), base, mix(base, "black", 22)];
 }
+
+/// The highlight's share of white and the edge glow's opacity, per dev glow
+/// setting: `now` is what ships, `before` the first take, a third stronger.
+const GLOW: Record<GlossGlow, { highlight: number; rim: number }> = {
+  now: { highlight: 30, rim: 0.47 },
+  middle: { highlight: 37.5, rim: 0.585 },
+  before: { highlight: 45, rim: 0.7 },
+};
 
 /// A picker swatch in the same finish as the faces.
 export function swatchBackground(colour: Colour, finish: FaceFinish = "flat"): string {
@@ -71,6 +79,7 @@ export default function BotFace({
   const name = shapeOf(face);
   const devFinish = useFaceFinish();
   const glossEyes = useGlossEyes();
+  const glow = useGlossGlow();
   const svg = useRef<SVGSVGElement>(null);
   const [small, setSmall] = useState(motion === "subtle");
   useLayoutEffect(() => {
@@ -90,7 +99,7 @@ export default function BotFace({
   const id = `bf${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const gloss = (finish ?? devFinish) === "gradient";
   const colour = colourOf(face)?.name;
-  const [light, mid, deep] = glossStops(face);
+  const [light, mid, deep] = glossStops(face, glow);
   const lightEyes = gloss && !PALE.has(colour ?? "");
   const eyeFill = lightEyes ? `url(#${id}e)` : gloss ? "#1d2440" : EYE_INK;
   // Flat eyes go light in the light theme too, bar on yellow; white is drawn
@@ -148,7 +157,7 @@ export default function BotFace({
               fill="none"
               strokeWidth="9"
               style={{ stroke: colour === "white" ? "#d8d8de" : mix(light, "white", 30) }}
-              opacity="0.47"
+              opacity={GLOW[glow].rim}
               clipPath={`url(#${id}c)`}
               filter={`url(#${id}g)`}
             />
