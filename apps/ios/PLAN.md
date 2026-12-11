@@ -219,6 +219,50 @@ xcodebuild -exportArchive -archivePath build/Dray.xcarchive \
 `ExportOptions.plist` uploads as it exports and lets App Store Connect number
 the build, so `CURRENT_PROJECT_VERSION` never needs bumping by hand.
 
+## Testing on a simulator
+
+**Clone the base simulator rather than setting one up.** `Dray Base` is an
+iPhone with the app installed, paired with a dev server and past the
+notification prompt, saved shut down. A clone boots straight onto the list.
+
+**Start the base's server first**, or the clone opens with its server offline.
+The base is paired with a scratch `dray-serve` whose home is
+`~/.dray-ios-base`, outside `/tmp` so the token survives a reboot:
+
+```bash
+DRAY_HOME=~/.dray-ios-base dray-serve --port 7461   # same home, same port: the saved pairing still holds
+```
+
+Then clone:
+
+```bash
+udid=$(apps/ios/scripts/base-sim.sh clone my-task path/to/Dray.app)   # boots, installs over the base's build
+xcrun simctl launch "$udid" com.yogesh.dray.ios
+xcodebuild test -destination "id=$udid" …                             # or a test run, which installs its own build
+apps/ios/scripts/base-sim.sh clean                                   # deletes every clone, never the base
+```
+
+**A test opts into the paired server by leaving out `-servers ""`.** Most
+`DrayUITests` launch with `app.launchArguments = ["-servers", ""]`, which hides
+saved servers so a run starts empty; that test then pairs by hand as before,
+and a clone saves it only the device creation and first boot. Drop the
+argument, or launch with none, and the app comes up on the base's server:
+
+```swift
+let app = XCUIApplication()
+app.launch()   // no "-servers", "": the clone's saved server is used
+```
+
+**Refresh it when the app's state or Xcode's runtime moves**, or to pair a
+different server: `base-sim.sh refresh <ws://host:port> <token>` makes a new
+base on the newest runtime that takes an iPhone 17 Pro (`DEVICE`, `RUNTIME`
+override) and pairs it through `BaseSimTests/testPair`, a UI test no suite
+runs. The old base goes only once the new one has paired. For the usual base:
+
+```bash
+apps/ios/scripts/base-sim.sh refresh ws://127.0.0.1:7461 "$(cat ~/.dray-ios-base/serve-token)"
+```
+
 ## Design
 
 Dark only, one palette: the desktop's dark tokens, its one yellow and its
