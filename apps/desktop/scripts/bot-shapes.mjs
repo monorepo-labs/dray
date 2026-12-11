@@ -4,12 +4,12 @@
 // apps/desktop after a change here; it needs ffmpeg and the network.
 //
 // Most outlines are traced from Yogesh's front-view references (#2034): the
-// body is the red, the two holes in it are the eyes. Every reference is scaled
-// by its eyes, which the set draws the same size on every shape, so the bodies
-// keep the sizes they were drawn at against each other. A trace is a polar
+// body is the red, the two holes in it are the eyes. A trace is a polar
 // outline from the body's centre, folded into its symmetry, then fitted with
-// Catmull-Rom curves. The output is plain strings so iOS, Android and the
-// island can copy it as it is.
+// Catmull-Rom curves. Every body is then sized to fill the box the same way,
+// its longer side FIT units, and the eyes are one size everywhere, in the
+// round reference's proportion to its body. The output is plain strings so
+// iOS, Android and the island can copy it as it is.
 
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
@@ -21,12 +21,10 @@ const REF = "https://img.drayhq.com/";
 /// lobes, each mirrored too; `first` is the first lobe's angle, in degrees
 /// from straight right, so a tilted drawing comes out upright.
 const TRACED = {
-  organic: { ref: "6094e981fa3c7cbde8e550eba6fc01d7", fold: "mirror", points: 64 },
   cloud: { ref: "d8e708a374e5a37c21bbb5ddeacfdaa3", fold: "mirror", points: 72 },
   nub: { ref: "8a55db15b77836adc481bafef9c8418a", fold: 4, first: -90, points: 72 },
   hexagon: { ref: "f5b4e06d8a6bb7113991e169b1b71ec6", fold: 6, first: -90, points: 72 },
   triangle: { ref: "ef1a0bdd6339c0a92e253a3cebb6ba99", fold: "mirror", points: 60 },
-  sun: { ref: "ca7822586400c5f7a16f95ddd6a1d423", fold: 6, first: -90, points: 72 },
   clover: { ref: "e8a595d5f5c01089f41c3e636ef7246d", fold: 4, first: -45, points: 72 },
 };
 /// Measured, then drawn exactly: the round and capsule references are a
@@ -38,8 +36,8 @@ const MEASURED = {
 
 const SAMPLES = 720;
 const TAU = Math.PI * 2;
-/// The largest body's longest side, in the box. Every shape scales with it.
-const FIT = 96;
+/// Every body's longer side, in the box: room left for the breath to grow it.
+const FIT = 92;
 
 async function load(id) {
   const png = Buffer.from(await (await fetch(`${REF}${id}.png`)).arrayBuffer());
@@ -223,41 +221,41 @@ for (const [name, id] of Object.entries(MEASURED)) {
   };
 }
 
-// One scale for every shape, in box units per eye height.
-let largest = Math.max(...Object.values(measured).flatMap((s) => [s.w, s.h]));
-for (const { pts } of Object.values(traced)) {
-  const xs = pts.map((p) => p[0]);
-  const ys = pts.map((p) => p[1]);
-  largest = Math.max(largest, Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+/// Sizes points to fill the box: longer side FIT, centred on their bounds.
+/// `at` maps a point, `y` maps a height alone, for an eye.
+function fit(pts, side = FIT) {
+  const [xs, ys] = [pts.map((p) => p[0]), pts.map((p) => p[1])];
+  const [cx, cy] = [(Math.max(...xs) + Math.min(...xs)) / 2, (Math.max(...ys) + Math.min(...ys)) / 2];
+  const k = side / Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+  return { at: ([x, y]) => [50 + (x - cx) * k, 50 + (y - cy) * k], y: (y) => r1(50 + (y - cy) * k) };
 }
-const scale = FIT / largest;
 
 const shapes = {};
 const eyes = {};
 for (const [name, { pts, eyeY, step }] of Object.entries(traced)) {
-  // Centred in the box on its bounding box, the eyes riding along.
-  const ys = pts.map((p) => p[1]);
-  const dy = 50 - ((Math.max(...ys) + Math.min(...ys)) / 2) * scale;
-  const kept = pts.filter((_, i) => i % Math.round(step) === 0).map(([x, y]) => [50 + x * scale, dy + y * scale]);
-  shapes[name] = toPath(kept);
-  eyes[name] = r1(dy + eyeY * scale);
+  const f = fit(pts);
+  shapes[name] = toPath(pts.filter((_, i) => i % Math.round(step) === 0).map(f.at));
+  eyes[name] = f.y(eyeY);
 }
 {
   const { w, eyeY } = measured.round;
-  const r = r1((w * scale) / 2);
-  shapes.round = `M50 ${r1(50 - r)}A${r} ${r} 0 1 1 50 ${r1(50 + r)}A${r} ${r} 0 1 1 50 ${r1(50 - r)}Z`;
-  eyes.round = r1(50 + eyeY * scale);
+  const r = FIT / 2;
+  shapes.round = `M50 ${50 - r}A${r} ${r} 0 1 1 50 ${50 + r}A${r} ${r} 0 1 1 50 ${50 - r}Z`;
+  eyes.round = r1(50 + (eyeY * FIT) / w);
 }
 {
+  // Wide, so it matches by width and stands shorter than the rest.
   const { w, h, eyeY } = measured.capsule;
-  const [hw, hh] = [(w * scale) / 2, r1((h * scale) / 2)];
-  const [left, right, top, bottom] = [r1(50 - hw + hh), r1(50 + hw - hh), r1(50 - hh), r1(50 + hh)];
+  const k = FIT / w;
+  const hh = r1((h * k) / 2);
+  const [left, right, top, bottom] = [r1(50 - FIT / 2 + hh), r1(50 + FIT / 2 - hh), r1(50 - hh), r1(50 + hh)];
   shapes.capsule = `M${left} ${top}H${right}A${hh} ${hh} 0 0 1 ${right} ${bottom}H${left}A${hh} ${hh} 0 0 1 ${left} ${top}Z`;
-  eyes.capsule = r1(50 + eyeY * scale);
+  eyes.capsule = r1(50 + eyeY * k);
 }
 {
-  // No reference: a rounded square the round face's size, with its eyes.
-  const half = (measured.round.w * scale) / 2;
+  // No reference: a rounded square, drawn a tenth smaller than FIT, since a
+  // square that fills the box reads larger than the round one beside it.
+  const half = (FIT * 0.9) / 2;
   const [lo, hi, k] = [r1(50 - half), r1(50 + half), r1(half * 0.42)];
   shapes.boxy =
     `M${r1(lo + k)} ${lo}H${r1(hi - k)}A${k} ${k} 0 0 1 ${hi} ${r1(lo + k)}V${r1(hi - k)}` +
@@ -266,12 +264,19 @@ for (const [name, { pts, eyeY, step }] of Object.entries(traced)) {
   eyes.boxy = eyes.round;
 }
 {
-  // No reference: a ghost drawn by hand, a domed head over three round
-  // hem lobes, the notches between them softened by small arcs.
+  // No reference: a ghost drawn by hand, a domed head over three round hem
+  // lobes, the notches between them softened by small arcs. Tall, so it
+  // matches by height. Drawn in a 68 by 81 frame, then sized.
+  const k = FIT / 81;
+  const X = (x) => r1(50 + (x - 50) * k);
+  const Y = (y) => r1(50 + (y - 50.5) * k);
+  const R = (r) => r1(r * k);
   shapes.ghost =
-    "M16 82V44A34 34 0 0 1 84 44V82A9 9 0 0 1 66 82A3.5 3.5 0 0 0 59 82" +
-    "A9 9 0 0 1 41 82A3.5 3.5 0 0 0 34 82A9 9 0 0 1 16 82Z";
-  eyes.ghost = 47;
+    `M${X(16)} ${Y(82)}V${Y(44)}A${R(34)} ${R(34)} 0 0 1 ${X(84)} ${Y(44)}V${Y(82)}` +
+    `A${R(9)} ${R(9)} 0 0 1 ${X(66)} ${Y(82)}A${R(3.5)} ${R(3.5)} 0 0 0 ${X(59)} ${Y(82)}` +
+    `A${R(9)} ${R(9)} 0 0 1 ${X(41)} ${Y(82)}A${R(3.5)} ${R(3.5)} 0 0 0 ${X(34)} ${Y(82)}` +
+    `A${R(9)} ${R(9)} 0 0 1 ${X(16)} ${Y(82)}Z`;
+  eyes.ghost = Y(47);
 }
 {
   // Our own brain, in the proportions of Yogesh's reference: about 1.4 times
@@ -303,12 +308,14 @@ for (const [name, { pts, eyeY, step }] of Object.entries(traced)) {
     const t = (i / SAMPLES) * TAU;
     return [centre[0] + r * Math.cos(t), centre[1] + r * Math.sin(t)];
   });
-  shapes.brain = toPath(pts.filter((_, i) => i % 6 === 0));
-  eyes.brain = 47;
+  const f = fit(pts);
+  shapes.brain = toPath(pts.filter((_, i) => i % 6 === 0).map(f.at));
+  eyes.brain = f.y(47);
 }
 
 const mean = (i) => ratios.reduce((s, r) => s + r[i], 0) / ratios.length;
-const ORDER = ["round", "organic", "boxy", "capsule", "nub", "cloud", "hexagon", "sun", "triangle", "clover", "ghost", "brain"];
+const eye = FIT / measured.round.w;
+const ORDER = ["round", "boxy", "capsule", "nub", "cloud", "hexagon", "triangle", "clover", "ghost", "brain"];
 const out = `// Generated by scripts/bot-shapes.mjs. Edit that, then rerun it.
 
 /// Every bot face's body as an SVG path in a 100-unit box, keyed by the shape
@@ -322,9 +329,10 @@ export const EYE_CENTRE: Record<keyof typeof SHAPE_PATHS, number> = {
 ${ORDER.map((n) => `  ${n}: ${eyes[n]},`).join("\n")}
 };
 
-/// The eyes, the same size on every face: tall pills, close together.
-export const EYE = { width: ${r1(scale * mean(0))}, height: ${r1(scale)}, gap: ${r1(scale * mean(1))} } as const;
+/// The eyes, the same size on every face: tall pills, close together, in
+/// the round reference's proportion to its body.
+export const EYE = { width: ${r1(eye * mean(0))}, height: ${r1(eye)}, gap: ${r1(eye * mean(1))} } as const;
 `;
 
 writeFileSync(fileURLToPath(new URL("../src/lib/botShapes.ts", import.meta.url)), out);
-console.log({ scale: r1(scale), width: r1(scale * mean(0)), gap: r1(scale * mean(1)), eyes });
+console.log({ eye: r1(eye), width: r1(eye * mean(0)), gap: r1(eye * mean(1)), eyes });

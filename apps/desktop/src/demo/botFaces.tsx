@@ -153,12 +153,12 @@ const STATES = [
   {
     name: "Working",
     how: "State: Working.",
-    what: "Needs attention's motion at its middle pace and half its reach, beside a three-dot typing bubble at the bottom right whose dots rise and brighten one after another, 1.2s a round. The bubble is larger against the face at row sizes so it reads at 16px.",
+    what: "Needs attention's motion at its middle pace and half its reach, beside three big typing dots at the bottom right that rise and brighten one after another, 1.2s a round, in the theme's text colour. They are larger against the face at row sizes so they read at 16px.",
   },
   {
     name: "Follow",
     how: "Move the pointer over a face, in any state.",
-    what: "The body's motion pauses and the eyes turn toward the pointer on a critically damped spring: halfway in 35ms, 90% in 81ms, settled within 2% by 121ms. Move off and they glide home the same way and the motion picks up where it paused.",
+    what: "The body's motion pauses, the face grows 6% and the eyes turn toward the pointer, both on a critically damped spring: halfway in 35ms, 90% in 81ms, settled within 2% by 121ms. Move off and both glide back the same way and the motion picks up where it paused.",
   },
   {
     name: "Small sizes",

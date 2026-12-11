@@ -6,9 +6,12 @@ import { cn } from "@/lib/utils";
 import type { BotAvatar as Avatar } from "@/types/events";
 import "./BotFace.css";
 
-/// Every shape a face can take, in picker order: Blobatar's nine, then the
-/// clover, ghost and brain it never had.
-export const FACE_SHAPES = [...SHAPES.map((s) => s.name), "clover", "ghost", "brain"] as const;
+/// Every shape a face can take, in picker order: Blobatar's nine bar the heart
+/// and the sun, then the clover, ghost and brain it never had.
+export const FACE_SHAPES = [...SHAPES.map((s) => s.name).filter((n) => n in SHAPE_PATHS), "clover", "ghost", "brain"];
+
+/// Shapes no longer drawn, and the one a bot saved with them now takes.
+const RETIRED: Record<string, keyof typeof SHAPE_PATHS> = { organic: "round", sun: "nub" };
 
 const isShape = (name: string): name is keyof typeof SHAPE_PATHS => name in SHAPE_PATHS;
 
@@ -75,7 +78,7 @@ export type FaceMotion = "full" | "subtle";
 
 /// What the bot is doing, as its face shows it: `idle` holds still,
 /// `attention` breathes, glances and blinks, and `working` does the same at
-/// half the reach beside a three-dot typing bubble.
+/// half the reach beside three typing dots.
 export type FaceState = "idle" | "working" | "attention";
 
 /// A bot's face drawn from our own shapes: an upright body and two upright
@@ -101,11 +104,12 @@ export default function BotFace({
   pace?: number;
 }) {
   const face = avatar ?? seededAvatar(seed);
-  const name = isShape(face.shape) ? face.shape : "round";
+  const name = isShape(face.shape) ? face.shape : (RETIRED[face.shape] ?? "round");
   const top = EYE_CENTRE[name] - EYE.height / 2;
   const eyes = useRef<(SVGGElement | null)[]>([]);
   const [rolling, setRolling] = useState(false);
-  const follow = useFollow(name, eyes, setRolling);
+  const grown = useRef<SVGGElement>(null);
+  const follow = useFollow(name, eyes, grown, setRolling);
   // Faces side by side must not breathe and blink in step.
   const delay = useMemo(() => `${-(hashSeed(seed) % 5000) / 1000}s`, [seed]);
   // useId hands out characters a url(#…) reference trips on.
@@ -149,50 +153,49 @@ export default function BotFace({
           </defs>
         </>
       )}
-      <g className="bf-breathe">
-        {/* White alone gets a hairline flat, or it melts into a light background. */}
-        <path
-          d={SHAPE_PATHS[name]}
-          fill={gloss ? `url(#${id}b)` : bodyColour(face.hue)}
-          {...(face.hue === WHITE && !gloss && { stroke: "rgb(0 0 0 / 0.14)", strokeWidth: 2, paintOrder: "stroke" })}
-        />
-        {gloss && (
+      <g ref={grown}>
+        <g className="bf-breathe">
+          {/* White alone gets a hairline flat, or it melts into a light background. */}
           <path
             d={SHAPE_PATHS[name]}
-            fill="none"
-            strokeWidth="9"
-            style={{ stroke: face.hue === WHITE ? "#d8d8de" : mix(light, "white", 30) }}
-            opacity="0.7"
-            clipPath={`url(#${id}c)`}
-            filter={`url(#${id}g)`}
+            fill={gloss ? `url(#${id}b)` : bodyColour(face.hue)}
+            {...(face.hue === WHITE && !gloss && { stroke: "rgb(0 0 0 / 0.14)", strokeWidth: 2, paintOrder: "stroke" })}
           />
-        )}
-        <g className="bf-glance">
-          {[50 - EYE.gap / 2 - EYE.width, 50 + EYE.gap / 2].map((x, i) => (
-            <g key={x} ref={(el) => void (eyes.current[i] = el)}>
-              <rect className="bf-blink" x={x} y={top} width={EYE.width} height={EYE.height} rx={EYE.width / 2} fill={lightEyes ? `url(#${id}e)` : gloss ? "#1d2440" : EYE_INK} />
-            </g>
-          ))}
+          {gloss && (
+            <path
+              d={SHAPE_PATHS[name]}
+              fill="none"
+              strokeWidth="9"
+              style={{ stroke: face.hue === WHITE ? "#d8d8de" : mix(light, "white", 30) }}
+              opacity="0.7"
+              clipPath={`url(#${id}c)`}
+              filter={`url(#${id}g)`}
+            />
+          )}
+          <g className="bf-glance">
+            {[50 - EYE.gap / 2 - EYE.width, 50 + EYE.gap / 2].map((x, i) => (
+              <g key={x} ref={(el) => void (eyes.current[i] = el)}>
+                <rect className="bf-blink" x={x} y={top} width={EYE.width} height={EYE.height} rx={EYE.width / 2} fill={lightEyes ? `url(#${id}e)` : gloss ? "#1d2440" : EYE_INK} />
+              </g>
+            ))}
+          </g>
         </g>
       </g>
-      {state === "working" && <TypingBubble small={motion === "subtle"} />}
+      {state === "working" && <TypingDots small={motion === "subtle"} />}
     </svg>
   );
 }
 
-/// Three dots in a bubble at the face's bottom right, over its edge, the way
-/// a chat shows someone typing. Larger against the face at row sizes, so its
-/// dots still read at 16px. White with a hairline, so it holds on light and
-/// dark alike.
-function TypingBubble({ small }: { small: boolean }) {
-  const k = small ? 1.35 : 1;
-  const [w, h] = [34 * k, 19 * k];
-  const [x, y] = [104 - w, 100 - h];
+/// Three big dots at the face's bottom right, over its edge, the way a chat
+/// shows someone typing. Larger against the face at row sizes, so they still
+/// read at 16px. Drawn in the theme's text colour, which stands out on its
+/// background in light and dark alike.
+function TypingDots({ small }: { small: boolean }) {
+  const [r, step] = small ? [8, 19] : [6, 15];
   return (
-    <g>
-      <rect x={x} y={y} width={w} height={h} rx={h / 2} fill="#ffffff" stroke="rgb(0 0 0 / 0.18)" strokeWidth={1.5} />
-      {[-1, 0, 1].map((i) => (
-        <circle key={i} className="bf-dot" cx={x + w / 2 + i * 9 * k} cy={y + h / 2} r={3.2 * k} fill="#5f5f66" />
+    <g style={{ fill: "var(--foreground, #888)" }}>
+      {[2, 1, 0].map((i) => (
+        <circle key={i} className="bf-dot" cx={104 - i * step} cy={100} r={r} />
       ))}
     </g>
   );
@@ -238,6 +241,13 @@ type Affine = [number, number, number, number, number, number];
 const REACH = 32;
 const TILT = 0.6;
 const HOME: Gaze = { yaw: 0, pitch: 0, roll: 0 };
+
+/// How much a pointed-at face grows, in percent, riding the eyes' spring.
+const GROW = 6;
+
+/// Everything the pointer moves: where the eyes look, and `grow`, in percent.
+type Pose = Gaze & { grow: number };
+const REST: Pose = { ...HOME, grow: 0 };
 
 function turn([x, y, z]: number[], { yaw, pitch, roll }: Gaze): [number, number] {
   const [a, b, c] = [(yaw * Math.PI) / 180, (pitch * Math.PI) / 180, (-roll * Math.PI) / 180];
@@ -293,15 +303,17 @@ function eyeTransform(centre: [number, number], gaze: Gaze): Affine {
 /// toward each new target restarted from a standstill and read as a stutter.
 const SPRING = 48;
 
-/// Drives the eyes while the pointer is over the face: they turn toward it,
-/// eased every frame, and glide home once it leaves. Writes transforms
-/// straight onto the eye groups, so a frame renders nothing.
+/// Drives the face while the pointer is over it: the eyes turn toward it and
+/// the face grows a little, eased every frame, and both glide back once it
+/// leaves. Writes transforms straight onto the eye and grow groups, so a frame
+/// renders nothing.
 function useFollow(
   name: keyof typeof SHAPE_PATHS,
   eyes: React.RefObject<(SVGGElement | null)[]>,
+  grow: React.RefObject<SVGGElement | null>,
   setRolling: (on: boolean) => void,
 ) {
-  const state = useRef<{ frame: number; gaze: Gaze; speed: Gaze; target: Gaze; last: number } | null>(null);
+  const state = useRef<{ frame: number; pose: Pose; speed: Pose; target: Pose; last: number } | null>(null);
   const centres = useMemo<[number, number][]>(
     () => [
       [50 - EYE.gap / 2 - EYE.width / 2, EYE_CENTRE[name]],
@@ -311,35 +323,40 @@ function useFollow(
   );
   useEffect(() => () => cancelAnimationFrame(state.current?.frame ?? 0), []);
 
-  const paint = (gaze: Gaze) => {
+  const paint = (pose: Pose) => {
     centres.forEach((centre, i) => {
-      const m = eyeTransform(centre, gaze).map((v) => v.toFixed(3));
+      const m = eyeTransform(centre, pose).map((v) => v.toFixed(3));
       eyes.current?.[i]?.setAttribute("transform", `matrix(${m.join(" ")})`);
     });
+    const k = (1 + pose.grow / 100).toFixed(4);
+    grow.current?.setAttribute("transform", `translate(50 50) scale(${k}) translate(-50 -50)`);
   };
 
   const tick = (now: number) => {
     const s = state.current;
     if (!s) return;
-    // A tab in the background hands back one long frame; cap it.
-    const dt = Math.min(now - s.last, 64) / 1000;
+    // A tab in the background hands back one long frame, so cap it; and a
+    // frame's timestamp can fall before the pointer event that started the
+    // spring, a negative step that blew the face up, so floor it at zero.
+    const dt = Math.min(Math.max(now - s.last, 0), 64) / 1000;
     s.last = now;
     // The exact step of a critically damped spring, so no frame rate can
     // make it ring or blow up.
     const decay = Math.exp(-SPRING * dt);
     let rest = 0;
-    for (const key of ["yaw", "pitch", "roll"] as const) {
-      const off = s.gaze[key] - s.target[key];
+    for (const key of ["yaw", "pitch", "roll", "grow"] as const) {
+      const off = s.pose[key] - s.target[key];
       const v = s.speed[key];
       const pull = v + SPRING * off;
-      s.gaze[key] = s.target[key] + (off + pull * dt) * decay;
+      s.pose[key] = s.target[key] + (off + pull * dt) * decay;
       s.speed[key] = (v - SPRING * pull * dt) * decay;
-      rest += Math.abs(s.gaze[key] - s.target[key]) + Math.abs(s.speed[key]) / SPRING;
+      rest += Math.abs(s.pose[key] - s.target[key]) + Math.abs(s.speed[key]) / SPRING;
     }
-    paint(s.gaze);
+    paint(s.pose);
     const settled = rest < 0.05;
-    if (settled && s.target === HOME) {
+    if (settled && s.target === REST) {
       eyes.current?.forEach((el) => el?.removeAttribute("transform"));
+      grow.current?.removeAttribute("transform");
       state.current = null;
       setRolling(false);
       return;
@@ -353,17 +370,17 @@ function useFollow(
       const clamp = (v: number) => Math.max(-1, Math.min(1, v));
       const x = clamp(((event.clientX - box.left) / box.width - 0.5) * 2);
       const y = clamp(((event.clientY - box.top) / box.height - 0.5) * 2);
-      const target = { yaw: x * REACH, pitch: -y * REACH, roll: x * REACH * TILT };
+      const target = { yaw: x * REACH, pitch: -y * REACH, roll: x * REACH * TILT, grow: GROW };
       if (state.current) {
         state.current.target = target;
         return;
       }
-      state.current = { frame: 0, gaze: { ...HOME }, speed: { ...HOME }, target, last: performance.now() };
+      state.current = { frame: 0, pose: { ...REST }, speed: { ...REST }, target, last: performance.now() };
       setRolling(true);
       state.current.frame = requestAnimationFrame(tick);
     },
     home: () => {
-      if (state.current) state.current.target = HOME;
+      if (state.current) state.current.target = REST;
     },
   };
 }
