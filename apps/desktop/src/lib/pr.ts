@@ -1,5 +1,5 @@
 import { basename } from "@/lib/format";
-import type { PrCheck, PrChecksState, PrMark, PrUnavailable, PullRequest } from "@/types/events";
+import type { PrCheck, PrChecksState, PrMark, PrUnavailable, PullRequest, ServerKind } from "@/types/events";
 
 /// The branch a session's work lands on, for the PR lookup and the header.
 ///
@@ -219,16 +219,27 @@ export function cliMissing(error: PrUnavailable | null | undefined): CliMissing 
   }
 }
 
+/// The OS a missing CLI is installed on, for [cliFixCommand].
+export type CliOs = "mac" | "linux" | "windows";
+
+/// A server's OS off its kind. A Boat or Cloud machine is Linux underneath,
+/// and so is a server that never said: only an old `dray-serve` says nothing.
+export function cliOsOf(kind: ServerKind | undefined): CliOs {
+  return kind === "mac" ? "mac" : kind === "windows" ? "windows" : "linux";
+}
+
 /// The command that cures a missing or logged-out CLI. Homebrew on this Mac,
 /// since that is how `gh` arrives here; `dray setup` for `gh` on a server,
-/// which installs it whatever the distribution. glab is Homebrew's on both
-/// (#2007), and its login names the host it is logged out of.
-export function cliFixCommand(kind: CliMissing["kind"], local: boolean, host?: string): string {
+/// which installs it whatever the distribution. glab by the machine's own OS
+/// (#2007): Homebrew on a Mac, winget on Windows, and the Snap Store on Linux,
+/// the one way glab's docs give that does not depend on the distribution. Its
+/// login names the host it is logged out of.
+export function cliFixCommand(kind: CliMissing["kind"], local: boolean, host?: string, os: CliOs = "mac"): string {
   switch (kind) {
     case "glab_not_authenticated":
       return `glab auth login${host ? ` -h ${host}` : ""}`;
     case "no_glab":
-      return "brew install glab";
+      return os === "windows" ? "winget install glab.glab" : os === "linux" ? "sudo snap install glab" : "brew install glab";
     case "not_authenticated":
       return "gh auth login";
     case "no_cli":

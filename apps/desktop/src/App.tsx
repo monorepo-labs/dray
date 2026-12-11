@@ -2896,7 +2896,7 @@ function App() {
       if (prRepoSlug(issue.url)) return openLink(issue.url);
       // A GitHub issue opened from the Linear list would sit beside a list
       // about something else: the page moves to the issue's own repo.
-      const repo = issue.tracker === "github" ? issue.identifier.split("#")[0] : null;
+      const repo = issueRepo(issue);
       if (repo && readIssueTracker() !== "github") {
         setIssueRepo(repo);
         setIssueTracker("github");
