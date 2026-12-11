@@ -62,20 +62,25 @@ const CLOUD_IMAGE_SH: &str = include_str!("../../../scripts/cloud-image.sh");
 const CLONE_SH: &str = r#"n=${DRAY_REPO#*/}; mkdir -p "$HOME/dray" && cd "$HOME/dray" || exit 1
 [ -d "$n/.git" ] || gh repo clone "$DRAY_REPO" "$n" 2>/dev/null || git clone -q "https://github.com/$DRAY_REPO.git" "$n""#;
 /// Starts the machine's server again onto files just written: systemd's unit
-/// where the image has systemd, else the image's own start-up helper. With no
-/// serve-port `dray server stop` answers success and stops nothing, so the
-/// process is ended too: left up, it kept the old token and the new one,
-/// finding it, exited (E2B, measured 2026-12-11).
+/// where the image has systemd, else the image's own start-up helper. The
+/// old process is ended by name: with no serve-port `dray server stop`
+/// answers success and stops nothing, and a server left up kept the old
+/// token (E2B, measured 2026-12-11). Outside systemd nothing reads the
+/// unit's `claude.env`, so the server is handed Claude's login here or every
+/// turn answers "Not logged in" (Agent37).
 const RESTART_SH: &str = r#"if [ -d /run/systemd/system ] && systemctl --user show-environment >/dev/null 2>&1; then systemctl --user restart dray
 else
-  dray server stop >/dev/null 2>&1; pkill -x dray-serve
+  f="$HOME/.config/dray/claude.env"; [ -f "$f" ] && { set -a; . "$f"; set +a; }
+  pkill -x dray-serve
   for _ in $(seq 20); do pgrep -x dray-serve >/dev/null || break; sleep 0.5; done
   "$HOME/.local/bin/dray-cloud" boot 2>/dev/null || dray server start
 fi"#;
 
 /// Starts a woken machine's server where nothing else will: no systemd, and
 /// no server answering.
-const ENSURE_SH: &str = "dray server status >/dev/null 2>&1 || \"$HOME/.local/bin/dray-cloud\" boot >/dev/null 2>&1 </dev/null; true";
+/// Claude's login rides along, as in [`RESTART_SH`].
+const ENSURE_SH: &str = r#"f="$HOME/.config/dray/claude.env"; [ -f "$f" ] && { set -a; . "$f"; set +a; }
+dray server status >/dev/null 2>&1 || "$HOME/.local/bin/dray-cloud" boot >/dev/null 2>&1 </dev/null; true"#;
 
 /// The snapshot Dray's image is saved under in the reader's account, on a
 /// provider Dray shares no image on.

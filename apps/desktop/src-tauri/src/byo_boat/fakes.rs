@@ -341,10 +341,16 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
                     true => answer(202, op(id)),
                     false => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
                 },
-                ("POST", ["v1", "machines", id, "fork"]) => match fork(&mut world.lock().unwrap(), "instabox", id) {
-                    Some(new) => answer(202, json!({ "id": format!("op_{new}"), "machineId": new, "state": "queued" })),
-                    None => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
-                },
+                ("POST", ["v1", "machines", id, "fork"]) => {
+                    let mut w = world.lock().unwrap();
+                    if state(&mut w, id).as_deref() == Some("stopped") {
+                        return answer(409, json!({ "error": { "code": "conflict", "message": "sandbox is suspended; resume it, then fork" } }));
+                    }
+                    match fork(&mut w, "instabox", id) {
+                        Some(new) => answer(202, json!({ "id": format!("op_{new}"), "machineId": new, "state": "queued" })),
+                        None => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
+                    }
+                }
                 ("POST", ["v1", "machines", id, "exec"]) => {
                     if body["noHistory"] != json!(true) {
                         return answer(400, json!({ "error": { "code": "bad_request", "message": "history" } }));

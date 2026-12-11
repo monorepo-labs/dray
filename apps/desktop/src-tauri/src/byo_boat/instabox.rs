@@ -249,12 +249,31 @@ pub async fn put_file(key: &str, id: &str, path: &str, text: &str) -> Result<Ran
 }
 
 /// A fork carries its source's disk and, given its own metadata, none of
-/// the source's labels.
+/// the source's labels. A suspended source can't be forked (409), so one is
+/// started for it and suspended again.
 pub async fn fork(key: &str, source: &str, size: &str) -> Result<String, Refusal> {
     let (vcpus, mem) = spec(size).ok_or_else(|| Refusal::new(WHO, "isn't asked for that size."))?;
+    let stopped = get(key, source).await?.stopped();
+    if stopped {
+        let started = call(key, Method::POST, &format!("/v1/machines/{source}/start"), Some(json!({})), QUICK).await?;
+        settled(key, started).await?;
+    }
     let body = json!({ "metadata": { "dray": "byo" }, "vcpus": vcpus, "memMiB": mem, "autoSuspendAfterSeconds": AWAKE_TTL });
-    let op = call(key, Method::POST, &format!("/v1/machines/{source}/fork"), Some(body), Duration::from_secs(60)).await?;
-    settled(key, op).await
+    let forked = match call(key, Method::POST, &format!("/v1/machines/{source}/fork"), Some(body), Duration::from_secs(60)).await {
+        Ok(op) => settled(key, op).await,
+        Err(e) => Err(e),
+    };
+    // Refused while the fork's own work on the source finishes, so tried for
+    // half a minute; the source's auto-suspend is the backstop.
+    if stopped {
+        for _ in 0..10 {
+            match stop(key, source).await {
+                Err(e) if !e.not_found() => tokio::time::sleep(Duration::from_secs(3)).await,
+                _ => break,
+            }
+        }
+    }
+    forked
 }
 
 /// A suspended sandbox can't be saved (409), so it is started first.
