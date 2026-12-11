@@ -1,6 +1,6 @@
 package com.yogesh.dray
 
-import com.yogesh.dray.model.Blobatar
+import com.yogesh.dray.model.BotFaces
 import com.yogesh.dray.model.BotItem
 import com.yogesh.dray.model.BotRow
 import com.yogesh.dray.model.SentTo
@@ -35,6 +35,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.serialization.decodeFromString
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 
@@ -265,24 +266,93 @@ class BotTest {
         assertTrue(chatTime(at(10, 18), now, zone).endsWith("18:05"))
     }
 
-    /** Held to Blobatar's own output: `blobatar_faces.gen.js` wrote the file from the island's `botface.js`. */
     @Test
-    fun facesMatchTheJavaScript() {
-        val text = javaClass.classLoader!!.getResource("blobatar_faces.json")!!.readText()
-        val cases = wireJson.parseToJsonElement(text).arr
-        assertTrue(cases.size > 30)
-        for (c in cases) {
-            val (seed, pick, svg) = c.arr
-            val avatar = pick["shape"].str?.let { BotAvatar(it, pick["hue"].double!!) }
-            val body = svg.str!!.substringAfter("height=\"64\">").removeSuffix("</svg>")
-            assertEquals("${seed.str} $avatar", body, Blobatar.svg(Blobatar.face(seed.str!!, avatar)))
+    fun drawsEveryShapeItOffers() {
+        for (shape in BotFaces.shapes) {
+            assertTrue(shape, BotFaces.paths[shape]!!.startsWith("M"))
+            assertTrue(shape, BotFaces.eyes[shape]!!.height > 0)
         }
     }
 
     @Test
-    fun seededFacesAreStable() {
-        assertEquals(Blobatar.seededAvatar("abc"), Blobatar.seededAvatar("abc"))
-        assertTrue(Blobatar.shapes.any { it.first == Blobatar.seededAvatar("3f0c2a9e").shape })
+    fun drawsARetiredShapeAsItsHeirAndAnUnknownOneAsRound() {
+        assertEquals("round", BotFaces.shapeOf(BotAvatar("organic", 25.0)))
+        assertEquals("nub", BotFaces.shapeOf(BotAvatar("sun", 25.0)))
+        assertEquals("round", BotFaces.shapeOf(BotAvatar("droplet", 25.0)))
+        assertEquals("ghost", BotFaces.shapeOf(BotAvatar("ghost", 25.0)))
+    }
+
+    @Test
+    fun readsAFaceSavedBeforeColourNamesOffItsHue() {
+        assertEquals("teal", BotFaces.colourOf(BotAvatar("round", 185.0))?.name)
+        assertEquals("orange", BotFaces.colourOf(BotAvatar("round", 50.0))?.name)
+        assertEquals("blue", BotFaces.colourOf(BotAvatar("round", 250.0))?.name)
+        // A name wins over its hue.
+        assertEquals("yellow", BotFaces.colourOf(BotAvatar("round", 80.0, "yellow"))?.name)
+        assertEquals("grey", BotFaces.colourOf(BotAvatar("round", 250.0, "grey"))?.name)
+        // A bare hue names none, and paints near the palette's lightness: oklch(0.68 0.15 200).
+        assertNull(BotFaces.colourOf(BotAvatar("round", 200.0)))
+        assertEquals(0xFF00B2BDL, BotFaces.bodyColour(BotAvatar("round", 200.0)))
+    }
+
+    @Test
+    fun writesTheHueAnOlderBuildDrawsBesideAPickedName() {
+        val yellow = BotFaces.colours.first { it.name == "yellow" }
+        assertEquals(BotAvatar("round", 80.0, "yellow"), BotFaces.withColour(BotAvatar("round", 25.0), yellow))
+        assertEquals(BotAvatar("round", 250.0, "white"), BotFaces.defaultAvatar)
+        // Sent with the colour beside the hue, read back with it.
+        assertEquals(BotAvatar("nub", 80.0, "yellow"), wireJson.decodeFromString<BotAvatar>("""{"shape":"nub","hue":80,"colour":"yellow"}"""))
+        assertEquals(BotAvatar("nub", 80.0), wireJson.decodeFromString<BotAvatar>("""{"shape":"nub","hue":80}"""))
+    }
+
+    /** The desktop's `seededAvatar` and `hashSeed`, run in node for these seeds. */
+    @Test
+    fun seedsTheDesktopsFaces() {
+        val want = mapOf(
+            "abc" to Triple("capsule", "purple", 1354L), "new-bot" to Triple("cloud", "purple", 3682L),
+            "3f0c2a9e" to Triple("hexagon", "purple", 3577L), "01a1d000-0000-7000-8000-000000000007" to Triple("cloud", "amber", 381L),
+            "Developer" to Triple("triangle", "yellow", 1954L), "🤖x" to Triple("clover", "red", 1218L),
+        )
+        for ((seed, w) in want) {
+            val face = BotFaces.seededAvatar(seed)
+            assertEquals(seed, w.first to w.second, face.shape to face.colour)
+            assertEquals(seed, BotFaces.colourOf(face)!!.hue, face.hue, 0.0)
+            assertEquals(seed, w.third, BotFaces.hashSeed(seed) % 5000)
+        }
+        val colours = (0 until 9).map { BotFaces.seededAvatar("01a1d000-0000-7000-8000-00000000000$it").colour }.toSet()
+        assertTrue(colours.size > 3)
+    }
+
+    @Test
+    fun facesShowTheBotsState() {
+        assertEquals(BotFaces.Look(BotFaces.State.Working), BotFaces.faceOf(busy = true, asking = true, unread = true))
+        assertEquals(BotFaces.Look(BotFaces.State.Alive, 0.5), BotFaces.faceOf(asking = true, unread = true))
+        assertEquals(BotFaces.Look(BotFaces.State.Alive, 0.0), BotFaces.faceOf(unread = true))
+        assertEquals(BotFaces.Look(BotFaces.State.Idle), BotFaces.faceOf())
+    }
+
+    /** `paceVars`: chillest is half speed, urgent double; working the reference's speed at half reach; rows 0.4 of it. */
+    @Test
+    fun paceTimesTheMotion() {
+        assertEquals(BotFaces.Motion(10.0, 4.0, 1.045f, -3.6f, 2.4f), BotFaces.motion(false, 0.0))
+        assertEquals(BotFaces.Motion(5.0, 2.0, 1.075f, -6f, 4f), BotFaces.motion(false, 0.5))
+        assertEquals(BotFaces.Motion(2.5, 1.0, 1.105f, -8.4f, 5.6f), BotFaces.motion(false, 1.0))
+        val working = BotFaces.motion(false, null)
+        assertEquals(5.0 to 2.0, working.cycle to working.blink)
+        assertEquals(-3f, working.left, 1e-5f)
+        assertEquals(-1.2f, BotFaces.motion(true, null).left, 1e-5f)
+    }
+
+    /** CSS `color-mix(in oklab, …)` as Chromium resolves it for the gradient's stops. */
+    @Test
+    fun glossMixesInOklab() {
+        val blue = BotAvatar("round", 250.0, "blue")
+        assertEquals(listOf(0xFF80AFFBL, 0xFF3E82F4L, 0xFF2A5CAFL), BotFaces.glossStops(blue))
+        assertEquals(0xFFA6C7FEL, BotFaces.rimColour(blue))
+        assertEquals(listOf(0xFFFFFFFFL, 0xFFD4D7E7L, 0xFF8589A8L), BotFaces.glossStops(BotAvatar("round", 250.0, "white")))
+        assertTrue(BotFaces.lightEyes(blue))
+        assertFalse(BotFaces.lightEyes(BotAvatar("round", 80.0, "yellow")))
+        assertFalse(BotFaces.lightEyes(BotAvatar("round", 250.0, "white")))
     }
 
     @Test
