@@ -184,8 +184,6 @@ function drop(row: string, key: string) {
   changed();
 }
 
-// ── the emulators ────────────────────────────────────────────────────────────
-
 /// The server's name for a terminal, `terminal.rs`'s `key`.
 const terminalId = (row: string, home: boolean) => (home ? `${row}:home` : row);
 const liveKey = (server: ServerId, terminal: string) => `${server}|${terminal}`;
@@ -264,7 +262,8 @@ export function wake(live: Live, theme: EngineTheme): Engine {
   live.engine = engine;
   engine.onData((data) => {
     // A key after the shell exited starts a fresh one, as a terminal app's does.
-    if (live.exited) return void attach(live);
+    // Once: every key while the reopen is out sent an open of its own.
+    if (live.exited) return void (live.opening || attach(live));
     live.queue += data;
     void flush(live);
   });
@@ -432,8 +431,6 @@ function startEvents() {
     for (const live of lives.values()) if (live.server === server && live.engine) void attach(live);
   });
 }
-
-// ── colours ──────────────────────────────────────────────────────────────────
 
 /// Any CSS colour as `#rrggbb`, which is what the emulator takes.
 function hex(css: string): string {

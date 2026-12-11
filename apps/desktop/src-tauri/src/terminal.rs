@@ -62,7 +62,9 @@ impl Screen {
 
 struct Term {
     cwd: String,
-    writer: Box<dyn Write + Send>,
+    /// Its own lock, never `TERMS`: a write blocks while the program in front
+    /// reads no input, and every other terminal call waited behind it.
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     screen: Arc<Mutex<Screen>>,
@@ -210,42 +212,53 @@ fn spawn(id: &str, session_id: &str, cwd: &str, size: (u16, u16), sink: &Sink) -
             // Under the lock, so a snapshot lands wholly before or after it.
             let _ = sink.emit("terminal_output", Output { terminal: &id, start, end: s.end, data: &text });
         }
-        let code = exit_code(&id);
+        // A shell closed or replaced says nothing: the id may name a new one.
+        let Some(code) = exit_code(&id, &shared) else { return };
         shared.lock().unwrap_or_else(|e| e.into_inner()).exited = Some(code);
         let _ = sink.emit("terminal_exit", serde_json::json!({ "terminal": id, "code": code }));
     })?;
-    Ok(Term { cwd: cwd.to_string(), writer, master: pair.master, child, screen })
+    Ok(Term { cwd: cwd.to_string(), writer: Arc::new(Mutex::new(writer)), master: pair.master, child, screen })
 }
 
-/// The shell's exit code once its output has closed; -1 where it was killed.
-fn exit_code(id: &str) -> i32 {
-    let mut terms = TERMS.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(term) = terms.get_mut(id) else { return -1 };
+/// The shell's exit code once its output has closed, -1 where it can't be
+/// read; None where `screen`'s terminal is no longer the one under `id`.
+fn exit_code(id: &str, screen: &Arc<Mutex<Screen>>) -> Option<i32> {
     for _ in 0..20 {
-        if let Ok(Some(status)) = term.child.try_wait() {
-            return status.exit_code() as i32;
+        {
+            let mut terms = TERMS.lock().unwrap_or_else(|e| e.into_inner());
+            let term = terms.get_mut(id).filter(|t| Arc::ptr_eq(&t.screen, screen))?;
+            if let Ok(Some(status)) = term.child.try_wait() {
+                return Some(status.exit_code() as i32);
+            }
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    -1
+    Some(-1)
+}
+
+/// Whether `id` names a shell still running.
+fn running(terms: &HashMap<String, Term>, id: &str) -> bool {
+    terms.get(id).is_some_and(|t| t.screen.lock().unwrap_or_else(|e| e.into_inner()).exited.is_none())
 }
 
 /// Starts the terminal where none runs or the last one exited, and answers
 /// whether it was new. `size` is rows, cols.
 async fn ensure(session_id: &str, home: bool, size: Option<(u16, u16)>, sink: &Sink) -> Result<(String, bool)> {
     let id = key(session_id, home);
-    {
-        let mut terms = TERMS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(term) = terms.get(&id) {
-            if term.screen.lock().unwrap_or_else(|e| e.into_inner()).exited.is_none() {
-                return Ok((id, false));
-            }
-            terms.remove(&id);
-        }
+    if running(&TERMS.lock().unwrap_or_else(|e| e.into_inner()), &id) {
+        return Ok((id, false));
     }
     let cwd = cwd_of(session_id, home).await;
-    let term = spawn(&id, session_id, &cwd, size.unwrap_or(DEFAULT_SIZE), sink)?;
-    TERMS.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), term);
+    {
+        // Checked again under the lock it spawns under: two opens racing past
+        // the first check started two shells, the second dropping the first.
+        let mut terms = TERMS.lock().unwrap_or_else(|e| e.into_inner());
+        if running(&terms, &id) {
+            return Ok((id, false));
+        }
+        let term = spawn(&id, session_id, &cwd, size.unwrap_or(DEFAULT_SIZE), sink)?;
+        terms.insert(id.clone(), term);
+    }
     // Every client puts a tab up for it, an agent's opening included.
     let _ = sink.emit("terminal_started", serde_json::json!({ "terminal": id, "sessionId": session_id, "home": home }));
     Ok((id, true))
@@ -280,18 +293,24 @@ pub async fn terminal_open(session_id: String, home: bool, rows: u16, cols: u16,
     .map_err(|e| e.to_string())
 }
 
+/// Sends keystrokes or pasted text to the shell.
 pub async fn terminal_write(session_id: String, home: bool, data: String) -> Result<(), String> {
-    write(&key(&session_id, home), data.as_bytes()).map_err(|e| e.to_string())
+    write(&key(&session_id, home), data.into_bytes()).await.map_err(|e| e.to_string())
 }
 
-fn write(id: &str, bytes: &[u8]) -> Result<()> {
-    with(id, |term| {
-        term.writer.write_all(bytes)?;
-        term.writer.flush()?;
+/// Writes off the async workers and outside `TERMS`, on the terminal's own lock.
+async fn write(id: &str, bytes: Vec<u8>) -> Result<()> {
+    let writer = with(id, |term| Ok(term.writer.clone()))?;
+    tokio::task::spawn_blocking(move || {
+        let mut writer = writer.lock().unwrap_or_else(|e| e.into_inner());
+        writer.write_all(&bytes)?;
+        writer.flush()?;
         Ok(())
     })
+    .await?
 }
 
+/// Sizes the shell's PTY and the agent's screen model to the client's grid.
 pub async fn terminal_resize(session_id: String, home: bool, rows: u16, cols: u16) -> Result<(), String> {
     let (rows, cols) = (rows.max(2), cols.max(10));
     with(&key(&session_id, home), |term| {
@@ -302,11 +321,15 @@ pub async fn terminal_resize(session_id: String, home: bool, rows: u16, cols: u1
     .map_err(|e| e.to_string())
 }
 
-/// Bytes the terminal has sent so far, 0 where none runs: where a client
+/// Bytes the terminal has sent so far, 0 where none runs or the shell exited,
+/// since an open then starts a fresh one counting from 0: where a client
 /// that opens it now starts counting what it has parsed.
 pub fn end_of(id: &str) -> u64 {
     let terms = TERMS.lock().unwrap_or_else(|e| e.into_inner());
-    terms.get(id).map_or(0, |t| t.screen.lock().unwrap_or_else(|e| e.into_inner()).end)
+    terms.get(id).map_or(0, |t| {
+        let s = t.screen.lock().unwrap_or_else(|e| e.into_inner());
+        if s.exited.is_some() { 0 } else { s.end }
+    })
 }
 
 /// Ends the terminal: the shell and everything it started, which the hangup
@@ -411,9 +434,10 @@ fn key_bytes(name: &str) -> Result<Vec<u8>> {
 }
 
 /// Waits for the output to settle: `quiet` with nothing new, after at least
-/// something new since `from`, or `text` on screen; `timeout` at most.
-/// Answers whether it settled rather than ran out.
-async fn settle(id: &str, from: u64, quiet: Duration, text: Option<&str>, timeout: Duration) -> Result<bool> {
+/// something new since `from` — past the line echoing `typed`, where given —
+/// or `text` on screen; `timeout` at most. Answers whether it settled rather
+/// than ran out.
+async fn settle(id: &str, from: u64, quiet: Duration, text: Option<&str>, typed: Option<&str>, timeout: Duration) -> Result<bool> {
     let started = Instant::now();
     let mut last = (from, Instant::now());
     loop {
@@ -428,7 +452,7 @@ async fn settle(id: &str, from: u64, quiet: Duration, text: Option<&str>, timeou
         }
         if end != last.0 {
             last = (end, Instant::now());
-        } else if text.is_none() && end > from && last.1.elapsed() >= quiet {
+        } else if text.is_none() && end > from && last.1.elapsed() >= quiet && past_echo(id, from, typed)? {
             return Ok(true);
         }
         if started.elapsed() >= timeout {
@@ -437,10 +461,30 @@ async fn settle(id: &str, from: u64, quiet: Duration, text: Option<&str>, timeou
     }
 }
 
+/// Whether the terminal drew anything after its echo of `typed`. The echo
+/// alone is output, so a command silent for a while before printing read as
+/// finished on it.
+fn past_echo(id: &str, from: u64, typed: Option<&str>) -> Result<bool> {
+    let Some(typed) = typed.and_then(|t| t.lines().last()).map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(true);
+    };
+    // The command's tail: a long line wraps, and only its end is sure to sit
+    // on the echo's last row.
+    let tail: String = typed.chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect();
+    let text = since(id, from)?;
+    Ok(match text.find(&tail) {
+        Some(at) => !text[at + tail.len()..].trim().is_empty(),
+        // No echo to find (a program reading without one): any output counts.
+        None => true,
+    })
+}
+
 /// `dray terminal`: the session's own terminal, opened first where none runs.
 /// Never a home one: those belong to the New task page, not to a task.
 pub async fn answer_cli(request: TerminalRequest, sink: &Sink) -> Result<Response> {
-    let session_id = crate::bots::browser_owner(&request.session_id).await;
+    // The caller's session as it stands, the id the app keys a bot row's tab
+    // on; a bot's browser owner is its oldest chat, which no row shows.
+    let session_id = request.session_id;
     crate::store::get_session_index_item(&session_id).await?.with_context(|| format!("no session {session_id}"))?;
     let (id, _) = ensure(&session_id, false, None, sink).await?;
     let end_of = |id: &str| with(id, |t| Ok(t.screen.lock().unwrap_or_else(|e| e.into_inner()).end));
@@ -454,22 +498,21 @@ pub async fn answer_cli(request: TerminalRequest, sink: &Sink) -> Result<Respons
             Ok(text)
         })?,
         TerminalAction::Type { text, enter } => {
-            write(&id, text.as_bytes())?;
+            write(&id, text.into_bytes()).await?;
             if enter {
-                write(&id, b"\r")?;
+                write(&id, b"\r".to_vec()).await?;
             }
             String::new()
         }
         TerminalAction::Press { key } => {
-            write(&id, &key_bytes(&key)?)?;
+            write(&id, key_bytes(&key)?).await?;
             String::new()
         }
         TerminalAction::Run { command, timeout_ms } => {
             let from = end_of(&id)?;
-            write(&id, command.as_bytes())?;
-            write(&id, b"\r")?;
-            let settled =
-                settle(&id, from, Duration::from_millis(800), None, Duration::from_millis(timeout_ms.unwrap_or(30_000))).await?;
+            write(&id, format!("{command}\r").into_bytes()).await?;
+            let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000));
+            let settled = settle(&id, from, Duration::from_millis(800), None, Some(&command), timeout).await?;
             let mut text = since(&id, from)?;
             if !settled {
                 text.push_str("\n[still running: `dray terminal read` to look again, `dray terminal press ctrl-c` to stop it]");
@@ -479,7 +522,7 @@ pub async fn answer_cli(request: TerminalRequest, sink: &Sink) -> Result<Respons
         TerminalAction::Wait { text, timeout_ms } => {
             let from = end_of(&id)?;
             let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000));
-            if !settle(&id, from, Duration::from_millis(800), text.as_deref(), timeout).await? {
+            if !settle(&id, from, Duration::from_millis(800), text.as_deref(), None, timeout).await? {
                 bail!("timed out after {}ms", timeout.as_millis());
             }
             with(&id, |term| Ok(screen_text(&mut term.screen.lock().unwrap_or_else(|e| e.into_inner()).parser, None)))?
@@ -546,9 +589,15 @@ mod tests {
         let term = spawn(&id, &session, &home_dir(), (24, 80), &sink).unwrap();
         TERMS.lock().unwrap().insert(id.clone(), term);
         let from = snapshot_end(&id);
-        write(&id, b"echo dray-$((40+2))\r").unwrap();
-        assert!(settle(&id, from, Duration::from_millis(500), Some("dray-42"), Duration::from_secs(10)).await.unwrap());
+        write(&id, b"echo dray-$((40+2))\r".to_vec()).await.unwrap();
+        assert!(settle(&id, from, Duration::from_millis(500), Some("dray-42"), None, Duration::from_secs(10)).await.unwrap());
         assert!(since(&id, from).unwrap().contains("dray-42"));
+        // Silent longer than the quiet window: the echo alone must not settle it.
+        let from = snapshot_end(&id);
+        let command = "sleep 1; echo late-$((1+1))";
+        write(&id, format!("{command}\r").into_bytes()).await.unwrap();
+        assert!(settle(&id, from, Duration::from_millis(300), None, Some(command), Duration::from_secs(10)).await.unwrap());
+        assert!(since(&id, from).unwrap().contains("late-2"));
         terminal_close(session, true, sink).await.unwrap();
         assert!(TERMS.lock().unwrap().get(&id).is_none());
     }

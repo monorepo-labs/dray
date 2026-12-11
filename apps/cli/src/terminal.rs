@@ -50,6 +50,7 @@ enum TerminalCommand {
     },
 }
 
+/// Sends one `dray terminal` step to the session's terminal and prints its answer.
 pub fn run(args: TerminalArgs) -> Result<(), String> {
     let session_id = args.session.or_else(parent_session_id).ok_or(
         "which session's terminal? Pass --session <id>, or run this from inside a Dray session.",
