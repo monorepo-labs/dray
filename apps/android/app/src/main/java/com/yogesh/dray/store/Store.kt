@@ -7,6 +7,9 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.yogesh.dray.model.Entry
+import com.yogesh.dray.model.Kids
+import com.yogesh.dray.model.kidsByParent
+import com.yogesh.dray.model.subtasksOf
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.ProjectKey
 import com.yogesh.dray.model.Run
@@ -826,6 +829,14 @@ class Store(private val context: Context) {
 
     /** Background work the agent waits on: tasks, unless they are only a server left up for the reader. */
     fun inBackground(key: SessionKey) = !tasks[key].isNullOrEmpty() && serving[key].isNullOrEmpty()
+
+    private fun shownEntries(): List<Entry> = covered.let { c -> items.filter { it.key.server !in c }.map { Entry(it.key, it.value) } }
+
+    /** Every session's unsettled subtasks by the id they hang under; `only` narrows which count. */
+    fun kids(only: (SessionItem) -> Boolean = { true }): Map<String, Kids> = kidsByParent(shownEntries(), ::isAsking, only)
+
+    /** A task's direct unsettled subtasks, newest started first. */
+    fun subtasks(key: SessionKey): List<SessionKey> = subtasksOf(shownEntries(), key.id).map { it.key }
 
     suspend fun open(key: SessionKey) {
         load(key)
