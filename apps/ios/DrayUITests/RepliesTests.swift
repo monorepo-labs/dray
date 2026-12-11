@@ -107,19 +107,19 @@ final class RepliesTests: XCTestCase {
             snap(app, "bot-5-question-swiped")
             app.buttons["Stop replying"].tap()
         }
-        // A waiting task's row has Reply, once the task has sat five minutes; questions come first.
+        // A waiting task's row has no Reply button and swipes to reply, once the task has sat a while; questions come first.
+        XCTAssertFalse(app.buttons["taskReply"].exists, "a task row carries a Reply button")
         let more = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Show ")).firstMatch
         if more.exists { more.tap() }
-        let taskReply = app.buttons["taskReply"].firstMatch
-        if taskReply.waitForExistence(timeout: 3) {
-            snap(app, "bot-6-all")
-            taskReply.tap()
-            XCTAssertTrue(app.buttons["Stop replying"].waitForExistence(timeout: 3), "a task's Reply put no strip in the dock")
+        let task = app.buttons["taskRow"].firstMatch
+        if task.waitForExistence(timeout: 3) {
+            drag(app, task)
+            XCTAssertTrue(app.buttons["Stop replying"].waitForExistence(timeout: 3), "a swipe on a task put no strip in the dock")
             sleep(1)
-            snap(app, "bot-7-task-reply")
+            snap(app, "bot-6-task-swiped")
             send(app, "Net refunds out of the chart.")
             waitForTurn(app)
-            snap(app, "bot-8-task-sent")
+            snap(app, "bot-7-task-sent")
         }
     }
 
