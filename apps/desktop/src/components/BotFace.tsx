@@ -18,11 +18,11 @@ const mix = (colour: string, other: string, amount: number) => `color-mix(in okl
 /// The stops of a glossy body, top left first. White shades white to a light
 /// grey, so it reads as a soft ball rather than white on white.
 function glossStops(avatar: Avatar): [string, string, string] {
-  // Pearly, after Yogesh's reference: pale blue through lavender, its edge
-  // glow pink. Through variables, so the dark theme can deepen them
+  // Pearly, after Yogesh's reference but half as tinted: a hint of blue
+  // through lavender, its edge glow faintly pink. Through variables, so the dark theme can deepen them
   // (BotFace.css).
   if (colourOf(avatar)?.name === "white")
-    return ["#ffffff", "var(--bf-white-mid, #e6eafb)", "var(--bf-white-deep, #b4bdea)"];
+    return ["#ffffff", "var(--bf-white-mid, #e5e7f2)", "var(--bf-white-deep, #acb0cc)"];
   const base = bodyColour(avatar);
   return [mix(base, "white", GLOW.highlight), base, mix(base, "black", 22)];
 }
@@ -32,7 +32,7 @@ function glossStops(avatar: Avatar): [string, string, string] {
 const GLOW = { highlight: 34, rim: 0.53 };
 
 /// A picker swatch in the same finish as the faces.
-export function swatchBackground(colour: Colour, finish: FaceFinish = "flat"): string {
+export function swatchBackground(colour: Colour, finish: FaceFinish = "gradient"): string {
   const avatar = { shape: "round", hue: colour.hue, colour: colour.name };
   if (finish === "flat") return colour.fill;
   const [light, mid, deep] = glossStops(avatar);
@@ -155,7 +155,7 @@ export default function BotFace({
               d={SHAPE_PATHS[name]}
               fill="none"
               strokeWidth="9"
-              style={{ stroke: colour === "white" ? "var(--bf-white-rim, #f2c2e8)" : mix(light, "white", 30) }}
+              style={{ stroke: colour === "white" ? "var(--bf-white-rim, #e5cde3)" : mix(light, "white", 30) }}
               opacity={GLOW.rim}
               clipPath={`url(#${id}c)`}
               filter={`url(#${id}g)`}

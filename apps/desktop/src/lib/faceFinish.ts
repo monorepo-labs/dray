@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react";
 
-/// How a face is painted: the palette's flat fill, or the glossy take after
-/// Yogesh's reference: lighter top left, deeper at the foot, a soft glow
-/// inside the edge.
+/// How a face is painted: the glossy take after Yogesh's reference, lighter
+/// top left, deeper at the foot, a soft glow inside the edge, which ships; or
+/// the palette's flat fill, kept for a dev build's switch.
 export type FaceFinish = "flat" | "gradient";
 
 /// The gradient's eyes in the dark theme: light as built, or dark to compare.
@@ -31,10 +31,10 @@ function devSwitch<T extends string>(key: string, values: readonly T[]) {
   };
 }
 
-const finish = devSwitch<FaceFinish>("dray.dev.faceFinish", ["flat", "gradient"]);
+const finish = devSwitch<FaceFinish>("dray.dev.faceFinish", ["gradient", "flat"]);
 const glossEyes = devSwitch<GlossEyes>("dray.dev.glossEyes", ["light", "dark"]);
 
-/// Which finish every face in the app draws: flat, bar a dev build's switch.
+/// Which finish every face in the app draws: gradient, bar a dev build's switch.
 export const useFaceFinish = finish.use;
 export const setFaceFinish = finish.set;
 

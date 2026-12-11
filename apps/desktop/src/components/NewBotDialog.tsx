@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import AgentSignIn from "@/components/AgentSignIn";
 import BotAvatar from "@/components/BotAvatar";
+import { swatchBackground } from "@/components/BotFace";
 import { CloudIcon } from "@/components/DrayIcons";
 import ServerFilledIcon from "@/components/icons/ServerFilledIcon";
 import { FailureLine } from "@/components/ServerUpdateLine";
@@ -18,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import PermissionSelector, { offersPermissionModes } from "@/components/composer/PermissionSelector";
 import { COLOURS, DEFAULT_AVATAR, SHAPES, colourOf, shapeOf, withColour } from "@/lib/botAvatar";
+import { useFaceFinish } from "@/lib/faceFinish";
 import { refreshBots, serverOfBot } from "@/lib/bots";
 import { moveBot, type SignInAgent, signedIn, startBotMachine, subscribe, useCloudBots } from "@/lib/cloudBots";
 import { stanceFor } from "@/lib/permission";
@@ -83,6 +85,7 @@ export default function NewBotDialog({
 }) {
   const [name, setName] = useState("");
   const [avatar, setAvatar] = useState<Avatar>(DEFAULT_AVATAR);
+  const finish = useFaceFinish();
   const [permissionMode, setPermissionMode] = useState<ApprovalPolicy>("auto");
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -267,13 +270,13 @@ export default function NewBotDialog({
               aria-checked={colourOf(avatar)?.name === colour.name}
               aria-label={colour.label}
               onClick={() => setAvatar((a) => withColour(a, colour))}
-              style={{ background: colour.fill }}
+              style={{ background: swatchBackground(colour, finish) }}
               className={cn(
                 // White needs an edge on a white sheet.
                 "size-7 cursor-pointer rounded-full shadow-[inset_0_0_0_1px_rgb(0_0_0/0.12)] ring-offset-2 ring-offset-popover",
                 colourOf(avatar)?.name === colour.name && "ring-2 ring-ring/70",
-                // White faces draw black on the light theme, so its swatch does too.
-                colour.name === "white" && "[[data-mode=light]_&]:bg-[#1f1f1f]!",
+                // Flat white faces draw black on the light theme, so its swatch does too.
+                finish === "flat" && colour.name === "white" && "[[data-mode=light]_&]:bg-[#1f1f1f]!",
               )}
             />
           ))}

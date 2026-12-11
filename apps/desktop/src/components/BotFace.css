@@ -107,12 +107,12 @@
 
 /* Gradient white on a dark sheet: next to near-black its pale tints read as
    plain white, and a light edge glow lit the edges where the shade is
-   deepest, so it looked flat. Here the blues go deeper and the pink glow
+   deepest, so it looked flat. Here its tints go deeper and the pink glow
    darker. */
 [data-mode="dark"] .bot-face {
-  --bf-white-mid: #d6dcf6;
-  --bf-white-deep: #8890c4;
-  --bf-white-rim: #c98fc0;
+  --bf-white-mid: #d4d7e7;
+  --bf-white-deep: #8589a8;
+  --bf-white-rim: #b295b2;
 }
 
 /* Flat white would vanish on the light theme's sheet, so it is drawn black
