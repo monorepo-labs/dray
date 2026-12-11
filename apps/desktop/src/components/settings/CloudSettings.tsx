@@ -1117,7 +1117,7 @@ export function AppRow({
             detected={detected.has(`${app.path}:test`)}
             onChange={(test) => onChange({ test }, `${app.path}:test`)}
           />
-          {failed && <p className="px-3 pt-1 pb-2 font-mono text-xs break-words whitespace-pre-wrap text-destructive">{failed}</p>}
+          {failed && <p className="px-3 pt-1 pb-2 text-xs break-words whitespace-pre-wrap text-destructive">{failed}</p>}
         </>
       )}
     </div>
