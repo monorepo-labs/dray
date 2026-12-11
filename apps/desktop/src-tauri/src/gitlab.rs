@@ -31,7 +31,7 @@ use tokio::process::Command;
 use crate::binpath;
 use crate::github::{
     CheckState, CommentKind, MergeAccess, MergeMethod, PrCheck, PrChecksState, PrComment, PrDetail, PrListing, PrMark,
-    PrMarkState, PrReviewer, PullRequest, ReviewerState,
+    PrMarkState, PrReviewer, PrSearchFilter, PullRequest, ReviewerState, SearchedPr,
 };
 
 /// Where a `cwd` names a GitLab project by host and path rather than by
@@ -1237,50 +1237,7 @@ fn read_marks(project: &Project, out: &str) -> Result<Vec<PrMark>, String> {
     // The reader's own alone: a sidebar poll asking GitLab to recompute every
     // colleague's MR in the project, once a minute each, is load nobody wanted.
     recheck_unchecked(project, open.iter().filter(|mr| !viewer.is_empty() && mr.author.as_ref().is_some_and(|a| a.username == viewer)));
-    let open = open.into_iter().map(|mr| {
-        let (mergeable, merge_state_status) = mr.merge_fields();
-        let review_decision = mr.review_decision();
-        let pipeline = mr.head_pipeline.as_ref();
-        let checks_state = checks_state(pipeline.and_then(|p| p.status.as_deref()));
-        let check_count = Some(pipeline.and_then(|p| p.jobs.as_ref()).and_then(|j| j.count).unwrap_or(0));
-        let listing = mr.title.clone().map(|title| {
-            let (author, author_avatar) = person(project, &mr.author);
-            let stats = mr.diff_stats_summary.as_ref();
-            let asked = mr.reviewers.as_ref().and_then(|r| r.nodes.as_ref()).is_some_and(|r| {
-                r.iter().any(|r| {
-                    r.username == viewer
-                        && r.merge_request_interaction.as_ref().and_then(|i| i.review_state.as_deref()) != Some("APPROVED")
-                })
-            });
-            PrListing {
-                title,
-                viewer_did_author: !viewer.is_empty() && author == viewer,
-                author,
-                author_avatar,
-                updated_at: mr.updated_at.clone(),
-                additions: stats.map_or(0, |s| s.additions),
-                deletions: stats.map_or(0, |s| s.deletions),
-                comment_count: mr.user_notes_count.unwrap_or(0),
-                is_cross_repository: mr.cross(),
-                review_requested: !viewer.is_empty() && asked,
-            }
-        });
-        PrMark {
-            number: mr.number(),
-            url: mr.web_url,
-            head_ref_name: mr.source_branch,
-            head_oid: mr.diff_head_sha.filter(|s| !s.is_empty()),
-            is_draft: mr.draft,
-            state: PrMarkState::Open,
-            checks_state,
-            check_count,
-            mergeable: Some(mergeable),
-            merge_state_status: Some(merge_state_status),
-            review_decision,
-            listing,
-            squash_on_merge: mr.squash_on_merge,
-        }
-    });
+    let open = open.into_iter().map(|mr| open_mark(project, mr, &viewer));
     let merged = take(found.merged).into_iter().map(|mr| PrMark {
         number: mr.number(),
         url: mr.web_url,
@@ -1297,6 +1254,54 @@ fn read_marks(project: &Project, out: &str) -> Result<Vec<PrMark>, String> {
         squash_on_merge: None,
     });
     Ok(open.chain(merged).collect())
+}
+
+/// One open merge request as a sidebar mark, its listing too where the read
+/// asked for one. `viewer` is the reader's own username, for "mine" and
+/// "review requested".
+fn open_mark(project: &Project, mr: RawMr, viewer: &str) -> PrMark {
+    let (mergeable, merge_state_status) = mr.merge_fields();
+    let review_decision = mr.review_decision();
+    let pipeline = mr.head_pipeline.as_ref();
+    let checks_state = checks_state(pipeline.and_then(|p| p.status.as_deref()));
+    let check_count = Some(pipeline.and_then(|p| p.jobs.as_ref()).and_then(|j| j.count).unwrap_or(0));
+    let listing = mr.title.clone().map(|title| {
+        let (author, author_avatar) = person(project, &mr.author);
+        let stats = mr.diff_stats_summary.as_ref();
+        let asked = mr.reviewers.as_ref().and_then(|r| r.nodes.as_ref()).is_some_and(|r| {
+            r.iter().any(|r| {
+                r.username == viewer
+                    && r.merge_request_interaction.as_ref().and_then(|i| i.review_state.as_deref()) != Some("APPROVED")
+            })
+        });
+        PrListing {
+            title,
+            viewer_did_author: !viewer.is_empty() && author == viewer,
+            author,
+            author_avatar,
+            updated_at: mr.updated_at.clone(),
+            additions: stats.map_or(0, |s| s.additions),
+            deletions: stats.map_or(0, |s| s.deletions),
+            comment_count: mr.user_notes_count.unwrap_or(0),
+            is_cross_repository: mr.cross(),
+            review_requested: !viewer.is_empty() && asked,
+        }
+    });
+    PrMark {
+        number: mr.number(),
+        url: mr.web_url,
+        head_ref_name: mr.source_branch,
+        head_oid: mr.diff_head_sha.filter(|s| !s.is_empty()),
+        is_draft: mr.draft,
+        state: PrMarkState::Open,
+        checks_state,
+        check_count,
+        mergeable: Some(mergeable),
+        merge_state_status: Some(merge_state_status),
+        review_decision,
+        listing,
+        squash_on_merge: mr.squash_on_merge,
+    }
 }
 
 /// When each MR was last asked to recheck, so a poll asks once a minute at most.
@@ -1350,6 +1355,142 @@ pub(crate) async fn marks(project: &Project, listing: bool) -> Result<Vec<PrMark
     let vars = [("path", project.path.as_str())];
     let out = with_checks(&project.host, &query, |query| graphql_out(&project.host, query, &vars)).await?;
     read_marks(project, &out)
+}
+
+/// The reader's open merge requests on one host, `github::QUERY_SEARCH`'s twin:
+/// `$LISTS` is one aliased `currentUser` connection per list the filter wants.
+/// The node is the marks read's with its listing, so a row is drawn the same
+/// whether it came from here or from a project's marks. All three lists at 50
+/// measured 212 of GitLab's 250 complexity, so a field added here wants
+/// measuring with `queryComplexity{score}` first.
+const QUERY_SEARCH: &str = r#"
+query{currentUser{username $LISTS}}
+fragment mr on MergeRequest{
+ iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus $CHECKS conflicts approved squashOnMerge
+ reviewers{nodes{username mergeRequestInteraction{reviewState}}} headPipeline{status jobs(retried:false){count}} $LISTING
+}
+"#;
+
+/// The `currentUser` lists a search reads. GitLab has no `involves:`, so
+/// involving the reader is having written it, being assigned it or being asked
+/// to review it.
+fn search_lists(filter: PrSearchFilter) -> &'static [&'static str] {
+    match filter {
+        PrSearchFilter::Involves => &["authoredMergeRequests", "assignedMergeRequests", "reviewRequestedMergeRequests"],
+        PrSearchFilter::Author => &["authoredMergeRequests"],
+        PrSearchFilter::ReviewRequested => &["reviewRequestedMergeRequests"],
+    }
+}
+
+fn search_query(filter: PrSearchFilter) -> String {
+    let lists: String = search_lists(filter)
+        .iter()
+        .enumerate()
+        .map(|(i, list)| format!(" l{i}: {list}(state:opened,first:50,sort:UPDATED_DESC){{nodes{{...mr}}}}"))
+        .collect();
+    QUERY_SEARCH.replace("$LISTS", &lists).replace("$LISTING", LISTING)
+}
+
+/// What [`search`] found across GitLab: the merge requests, and each signed-in
+/// host whose read failed, by name with glab's sentence.
+#[derive(Default)]
+pub(crate) struct Searched {
+    pub prs: Vec<SearchedPr>,
+    pub failed: Vec<(String, String)>,
+}
+
+/// How long one host's search may take before the page goes on without it,
+/// so a self-hosted GitLab behind a VPN that is off never holds GitHub's rows.
+const SEARCH_WAIT: Duration = Duration::from_secs(8);
+
+/// The reader's open merge requests on every host glab is signed in to, as
+/// `filter` picks them, for `github::pr_search`. A host glab holds no sign-in
+/// for is never asked, and no glab at all is no hosts: both are quiet, as the
+/// marks are. Every host is asked at once.
+pub(crate) async fn search(filter: PrSearchFilter) -> Searched {
+    // glab's sign-ins are read once in ten minutes, a host at a time up to
+    // 10s; GitHub's rows never wait for that, the next poll lists GitLab.
+    // Spawned, so a read given up on here still finishes and is kept.
+    let Ok(Ok(hosts)) = tokio::time::timeout(SEARCH_WAIT, tokio::spawn(hosts())).await else {
+        return Searched::default();
+    };
+    let hosts = hosts.signed_in;
+    let query = search_query(filter);
+    let reads = futures_util::future::join_all(hosts.iter().map(|host| {
+        let query = &query;
+        async move {
+            let read = with_checks(host, query, |query| graphql_out(host, query, &[]));
+            match tokio::time::timeout(SEARCH_WAIT, read).await {
+                Ok(out) => out.and_then(|out| read_search(host, &out, filter)),
+                // Quiet, not a red row: the first read after a launch ran
+                // past this while the server was still starting, and the
+                // next poll listed it. The cost is a host that never answers
+                // going unnamed here, as it does in glab's sign-in reading.
+                Err(_) => {
+                    eprintln!("[pr_search] GitLab at {host} took over {}s; listed next poll", SEARCH_WAIT.as_secs());
+                    Ok(Vec::new())
+                }
+            }
+        }
+    }))
+    .await;
+    let mut found = Searched::default();
+    for (host, read) in hosts.iter().zip(reads) {
+        match read {
+            Ok(prs) => found.prs.extend(prs),
+            // Signed out since glab's sign-ins were read: quiet, as a host
+            // never signed in to is.
+            Err(said) if said.starts_with(LOGGED_OUT) => {}
+            Err(said) => found.failed.push((host.clone(), said)),
+        }
+    }
+    found
+}
+
+/// Splits parsing off the spawn, like [`read_marks`]. One merge request on
+/// several lists is listed once; review requested keeps only those still
+/// waiting on the reader, as GitHub's `review-requested:@me` drops a PR once
+/// reviewed.
+fn read_search(host: &str, out: &str, filter: PrSearchFilter) -> Result<Vec<SearchedPr>, String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Data {
+        current_user: Option<SearchUser>,
+    }
+    #[derive(Deserialize)]
+    struct SearchUser {
+        #[serde(default)]
+        username: String,
+        #[serde(flatten)]
+        lists: HashMap<String, serde_json::Value>,
+    }
+    let data: Data = read_graphql(out)?;
+    let Some(user) = data.current_user else { return Err(format!("{LOGGED_OUT}{host}")) };
+    let mut lists: Vec<(String, serde_json::Value)> = user.lists.into_iter().collect();
+    lists.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut seen = std::collections::HashSet::new();
+    let mut prs = Vec::new();
+    for (_, list) in lists {
+        let Ok(nodes) = serde_json::from_value::<Nodes<RawMr>>(list) else { continue };
+        for mr in take(Some(nodes)) {
+            let Some(found) = project_from_mr_url(&mr.web_url) else { continue };
+            if !seen.insert(mr.web_url.clone()) {
+                continue;
+            }
+            // glab's own spelling of the host, which avatars are made absolute
+            // against; the path is the one GitLab linked.
+            let project = Project { host: host.to_string(), path: found.path };
+            if !user.username.is_empty() && mr.author.as_ref().is_some_and(|a| a.username == user.username) {
+                recheck_unchecked(&project, std::iter::once(&mr));
+            }
+            let mark = open_mark(&project, mr, &user.username);
+            if matches!(filter, PrSearchFilter::ReviewRequested) && !mark.listing.as_ref().is_some_and(|l| l.review_requested) {
+                continue;
+            }
+            prs.push(SearchedPr { repo: project.key(), owner_is_org: false, mark });
+        }
+    }
+    Ok(prs)
 }
 
 /// What `$CHECKS` asks for in a query: every merge check, which
@@ -2051,6 +2192,47 @@ mod tests {
         let merged = &prs[1];
         assert_eq!((merged.number, merged.state.as_str()), (1700, "MERGED"));
         assert!(!merged.head_ref_exists);
+    }
+
+    #[test]
+    fn reads_the_search_fixture_once_per_merge_request() {
+        // MR 1 is authored by, assigned to and awaiting review from the reader,
+        // so it comes back on all three lists; MR 2 is a draft of theirs.
+        let out = include_str!("fixtures/gitlab_search.json");
+        let found = read_search("gitlab.example.com", out, PrSearchFilter::Involves).unwrap();
+        assert_eq!(found.iter().map(|f| f.mark.number).collect::<Vec<_>>(), [1, 2]);
+        let ready = &found[0];
+        assert_eq!(ready.repo, "gitlab:gitlab.example.com/acme/platform/api");
+        assert!(!ready.mark.is_draft && found[1].mark.is_draft);
+        assert_eq!(ready.mark.mergeable.as_deref(), Some("MERGEABLE"));
+        let listing = ready.mark.listing.as_ref().expect("listing asked for");
+        assert_eq!(listing.title, "Add the ready change");
+        assert!(listing.viewer_did_author && listing.review_requested && !listing.is_cross_repository);
+        assert_eq!((listing.additions, listing.deletions, listing.comment_count), (3, 0, 1));
+        assert_eq!(
+            listing.author_avatar.as_deref(),
+            Some("https://gitlab.example.com/uploads/-/system/user/avatar/24/avatar.png?v=1")
+        );
+
+        let mine = read_search("gitlab.example.com", out, PrSearchFilter::Author).unwrap();
+        assert_eq!(mine.len(), 2);
+        let asked = read_search("gitlab.example.com", out, PrSearchFilter::ReviewRequested).unwrap();
+        assert_eq!(asked.iter().map(|f| f.mark.number).collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn a_search_asks_only_the_lists_its_filter_wants() {
+        let involves = search_query(PrSearchFilter::Involves);
+        assert!(["authored", "assigned", "reviewRequested"].iter().all(|l| involves.contains(&format!("{l}MergeRequests("))));
+        let mine = search_query(PrSearchFilter::Author);
+        assert!(mine.contains("authoredMergeRequests(") && !mine.contains("assignedMergeRequests("));
+        assert!(!mine.contains("$LISTS") && !mine.contains("$LISTING") && mine.contains("userNotesCount"));
+    }
+
+    #[test]
+    fn a_signed_out_reader_is_no_search_answer() {
+        let said = read_search("gitlab.example.com", r#"{"data":{"currentUser":null}}"#, PrSearchFilter::Involves);
+        assert_eq!(said.err().as_deref(), Some("glab is not logged in to gitlab.example.com"));
     }
 
     #[test]

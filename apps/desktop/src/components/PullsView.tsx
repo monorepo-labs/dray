@@ -37,7 +37,7 @@ import {
 } from "@/lib/prInbox";
 import { cn } from "@/lib/utils";
 import type { Bot, SessionIndexItem } from "@/types/events";
-import type { CliMissing } from "@/lib/pr";
+import { mergeRequestProject, type CliMissing } from "@/lib/pr";
 
 /// Which workspace's projects the page lists: the active space's, or every one.
 export type PullsScope = "space" | "all";
@@ -175,6 +175,11 @@ export default function PullsView({
   const ownerList = [...new Set([...owners, ...rows.map((row) => rowRepoName(row).split("/")[0])])];
   const [search, setSearch] = useState("");
   const query = useDebouncedSearch(search.trim());
+  // GitLab's mark on a menu whose pick names merge requests alone; an
+  // unpicked menu spans both forges and keeps GitHub's.
+  const onGitLab = (picked: InboxRow[]) => picked.length > 0 && picked.every((row) => !!mergeRequestProject(row.mark.url));
+  const ownerOnGitLab = !!owner && onGitLab(rows.filter((row) => rowRepoName(row).split("/")[0].toLowerCase() === owner.toLowerCase()));
+  const repoOnGitLab = !!repoShown && onGitLab(rows.filter((row) => rowRepoName(row) === repoShown));
   const shown = rows.filter(
     (row) =>
       (!owner || rowRepoName(row).split("/")[0].toLowerCase() === owner.toLowerCase()) &&
@@ -248,6 +253,7 @@ export default function PullsView({
               placeholder="All owners"
               anyLabel="All owners"
               heading="Owner"
+              gitlab={ownerOnGitLab}
             />
           )}
           {repos.length > 0 && (
@@ -257,6 +263,7 @@ export default function PullsView({
               onPick={setRepo}
               placeholder="All repositories"
               anyLabel="All repositories"
+              gitlab={repoOnGitLab}
             />
           )}
           <Tooltip>
@@ -302,7 +309,7 @@ export default function PullsView({
       <div className="@container min-h-0 flex-1 overflow-y-auto pb-2">
         {!hasRepos ? (
           <p className="px-3 py-4 text-ui text-muted-foreground">
-            Attach a project with a GitHub remote to see its pull requests.
+            Attach a project with a GitHub or GitLab remote to see its pull requests.
           </p>
         ) : !loaded ? (
           <p className="px-3 py-2 text-ui text-muted-foreground">Reading…</p>
