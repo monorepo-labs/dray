@@ -113,6 +113,8 @@ fun ListScreen(
     // A picked project that leaves the list is ignored rather than showing nothing.
     val filter = project?.takeIf { it in names }
     val runs = if (drafts) emptyList() else store.runs(filter, settled)
+    // Hidden subtasks alone, which have no row: the list draws the rest nested under their parent.
+    val hiddenKids = if (settled || drafts) emptyMap() else store.kids { it.hidden == true }
     val hasSettled = store.items.values.any { it.archived == true && it.hidden != true }
     val connected = store.live.count { store.serverState[it.id] == ConnState.Connected }
 
@@ -266,7 +268,7 @@ fun ListScreen(
                             var menu by remember { mutableStateOf(false) }
                             Box {
                                 Box(Modifier.alpha(if (run.stage == Stage.Aside) 0.3f else 1f)) {
-                                    SessionRow(rowsHere, i, longPress = { menu = true }) { openSession(row.key) }
+                                    SessionRow(rowsHere, i, hiddenKids[row.key.id]?.working == true, longPress = { menu = true }) { openSession(row.key) }
                                 }
                                 RowMenu(
                                     menu, { menu = false }, row,
@@ -315,7 +317,7 @@ private fun ProjectStrip(names: List<String>, picked: String?, pick: (String?) -
 /** One task: its rail mark, the elbows hanging it under its parent, its PR glyph, title and what it is doing. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SessionRow(rows: List<ListRow>, i: Int, longPress: () -> Unit, onClick: () -> Unit) {
+private fun SessionRow(rows: List<ListRow>, i: Int, kidsWorking: Boolean, longPress: () -> Unit, onClick: () -> Unit) {
     val store = LocalStore.current
     val haptics = LocalHapticFeedback.current
     val row = rows[i]
@@ -351,6 +353,8 @@ private fun SessionRow(rows: List<ListRow>, i: Int, longPress: () -> Unit, onCli
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        // Its hidden subtasks at work, taking no room where there is nothing to say.
+        if (kidsWorking) Box(Modifier.padding(start = 8.dp)) { SubtaskSpinner() }
         Box(Modifier.widthIn(min = 36.dp), contentAlignment = Alignment.CenterEnd) {
             when {
                 row.key.server in store.lost -> Icon(Icons.Outlined.WifiOff, "Server offline", Modifier.size(15.dp), tint = Dray.tertiary)
