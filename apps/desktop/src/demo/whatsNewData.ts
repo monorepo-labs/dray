@@ -15,9 +15,15 @@ const SANDBOXES = { label: "Open Sandboxes settings", target: "settings/sandboxe
 /// The next release's highlights, as CHANGELOG.md will carry them. Pictures
 /// are drawn in code ([whatsNewIllustrations.tsx](whatsNewIllustrations.tsx))
 /// and captured at 2560×1440, white for What's New's white cards; for the
-/// release itself they move to apps/web/public/changelog/. The new bot faces
-/// join once that PR merges.
+/// release itself they move to apps/web/public/changelog/.
 export const NEXT_RELEASE: Highlight[] = [
+  // Bot faces (#2035).
+  card(
+    "Your bots have new faces",
+    "Pick from ten shapes and twelve colours, and see at a glance when a bot is working.",
+    "bot-faces",
+    "Four bots, Developer, Designer, CTO and Marketer, each a different shape and colour, Developer working",
+  ),
   // Terminal tabs (#1989).
   card(
     "A terminal in every task",
