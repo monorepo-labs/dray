@@ -21,6 +21,7 @@ import type { BuildStep } from "@/lib/cloudAccount";
 import type { CrewRow } from "@/lib/crew";
 import type { InboxRow } from "@/lib/prInbox";
 import { themeFor } from "@/lib/terminal";
+import { TERMINAL_FONT } from "@/lib/terminalEngine";
 import { BoatIcon, ChatIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import type { Harness, PrListing, PrMark, SessionIndexItem } from "@/types/events";
@@ -1247,7 +1248,7 @@ function AgyLogo() {
 
 /// The 0.46 takes: the app's own components as they draw on screen, in the
 /// theme the page starts in, with only their inputs faked. Labels alone, no
-/// mono, every gap on the 4px grid.
+/// mono bar the terminal's own lines, every gap on the 4px grid.
 /// `scale` shrinks a tall one so it keeps the tile's 24px margin.
 function Real({ scale, children }: { scale?: number; children: ReactNode }) {
   useTheme();
@@ -1291,19 +1292,28 @@ function TerminalTabs() {
         </div>
         <div
           ref={box}
-          className="flex h-32 flex-col gap-1 px-3 py-2 text-ui text-foreground"
-          style={theme ? { background: theme.background, color: theme.foreground } : undefined}
+          className="flex h-32 flex-col px-3 py-2 text-foreground"
+          // The terminal's own type: a terminal is the one picture where mono is the real look.
+          style={{
+            fontFamily: TERMINAL_FONT,
+            fontSize: 12,
+            lineHeight: 1.2,
+            ...(theme && { background: theme.background, color: theme.foreground }),
+          }}
         >
-          <span>
-            <span style={{ color: theme?.green }}>pennant</span> pnpm dev
+          <span className="whitespace-pre">
+            <span style={{ color: theme?.green }}>pennant</span> $ pnpm dev
           </span>
-          <span>Ready in 412 ms</span>
-          <span>
-            Local <span style={{ color: theme?.cyan }}>localhost:3000</span>
+          <span className="whitespace-pre"> </span>
+          <span className="whitespace-pre">  Ready in 412 ms</span>
+          <span className="whitespace-pre">
+            {"  Local  "}
+            <span style={{ color: theme?.cyan }}>http://localhost:3000</span>
           </span>
-          <span className="mt-1 flex items-center gap-1">
-            <span style={{ color: theme?.green }}>pennant</span>
-            <span className="h-4 w-2" style={{ background: theme?.cursor }} />
+          <span className="whitespace-pre"> </span>
+          <span className="whitespace-pre">
+            <span style={{ color: theme?.green }}>pennant</span> ${" "}
+            <span className="inline-block h-[1.2em] w-[0.6em] align-top" style={{ background: theme?.cursor }} />
           </span>
         </div>
       </Sheet>
