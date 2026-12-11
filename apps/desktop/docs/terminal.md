@@ -43,6 +43,15 @@ it away, and could push a client past `EVENT_BACKLOG`, which drops it. A
 client that falls behind a flood skips ahead instead; the jump in `start`
 makes it fetch the screen again.
 
+**A connection runs at most 1MB ahead of its emulator** (`TERMINAL_WINDOW`).
+The client acks what xterm has parsed (`terminal_ack`, every 256KB and on
+catching up); past the window the server skips, and answers the next ack with
+`terminal_gap`, since a burst can end inside the skipped part. Unchecked, a
+`yes` burst queued faster than WebKit drew it, and WebContent grew by 340MB
+on a Mac. WebKit keeps what a burst made it allocate and gives it back
+slowly, closed tab or not; the window keeps that a one-off high-water mark
+rather than something every burst adds to.
+
 **Output goes out at most every 5ms per terminal** (`COALESCE`). An idle
 terminal's echo goes at once; under a flood reads gather, 122 events for
 17MB where it had been 31,000.
@@ -59,8 +68,9 @@ Measured on the Linux box, release `dray-serve`, a debug app:
 - Server: ~0.3MB per terminal plus the shell (~6MB for bash). A terminal that
   has scrolled through 17MB holds ~7MB more: the 512KB tail and 1000 lines of
   `vt100` cells for the agent (`SCROLLBACK`).
-- Webview: the first terminal ~128MB (xterm and a WebGL context, drawn in
-  software on a box with no GPU), each further one ~30MB.
+- Webview: the first terminal ~128MB on a fresh page (xterm and a WebGL
+  context, drawn in software on a box with no GPU), ~30MB later on; a further
+  one ~7MB while hidden. The emulator keeps 2000 lines of scrollback.
 - Keystroke echo: 0.26ms median through the server; 3ms to reach the page and
   8ms to the next drawn frame in the app (p95 7ms and 18ms).
 - Output: 24–27MB/s through the server. A 17MB `seq` floods the webview at
@@ -83,6 +93,16 @@ no seam. Under real vibrancy on a Mac this can differ by a shade.
 
 **Opening one from the + menu keeps focus in it** (`onCloseAutoFocus`). Handed
 back to +, the reader's first space reopened the menu and Enter picked Diff.
+
+**Picking a terminal claims the keyboard until its pane has focus**
+(`claimKeys`). The view takes a render to switch, and in that gap the chat
+composer's type-to-focus took the first keys, so a command's first word
+landed in the chat and the terminal looked deaf. Held keys go to the
+terminal in order; the claim ends on the first key that reaches xterm itself,
+on any click, or after 1.5s.
+
+**A hidden terminal gives up its WebGL renderer** (`setVisible`): each
+context and glyph atlas cost ~30MB. A second terminal, hidden, now adds ~7MB.
 
 ## The agent's side
 

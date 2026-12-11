@@ -118,6 +118,29 @@ const EVENT_BACKLOG: usize = 4096;
 /// gap makes the client fetch the screen again.
 const TERMINAL_BACKLOG: usize = 256;
 
+/// How far a terminal's output may run ahead of what a client's emulator has
+/// parsed (`terminal_ack`). Past it the rest is skipped and the client fetches
+/// the screen again: unchecked, a `yes` flood queued faster than WebKit drew
+/// it, and the WebContent process grew 340MB and kept most of it after.
+const TERMINAL_WINDOW: u64 = 1024 * 1024;
+
+/// What a connection knows of a terminal it opened: how far its emulator has
+/// parsed, and whether output was skipped since, which its next ack is
+/// answered with a `terminal_gap` for — a flood can end in the skipped part,
+/// leaving no later chunk to show the client the hole.
+#[derive(Default)]
+struct Watch {
+    parsed: u64,
+    skipped: bool,
+}
+
+/// One chunk of a terminal's output: its id, where it ends, its frame.
+struct TerminalChunk {
+    id: String,
+    end: u64,
+    frame: String,
+}
+
 /// How long a connection may take to prove itself — the `/file` head, or the
 /// handshake plus hello — before it is dropped. Everything before the token is
 /// checked is somebody unknown spending this process's memory.
@@ -790,7 +813,7 @@ pub struct Hub {
     /// forwards only the terminals it opened (#1988). Broadcast whole, a
     /// `seq` flood in one terminal held every client's webview at full CPU
     /// throwing it away, and could push a client past `EVENT_BACKLOG`.
-    terminals: broadcast::Sender<Arc<(String, String)>>,
+    terminals: broadcast::Sender<Arc<TerminalChunk>>,
     live: Arc<Mutex<Live>>,
 }
 
@@ -810,8 +833,13 @@ impl Hub {
         // `terminal_open`, which answers its own replay.
         if event == "terminal_output" {
             if self.terminals.receiver_count() > 0 {
-                let id = payload["terminal"].as_str().unwrap_or_default().to_string();
-                let _ = self.terminals.send(Arc::new((id, event_frame(event, payload))));
+                let start = payload["start"].as_u64().unwrap_or_default();
+                let len = payload["data"].as_str().map_or(0, str::len) as u64;
+                let _ = self.terminals.send(Arc::new(TerminalChunk {
+                    id: payload["terminal"].as_str().unwrap_or_default().to_string(),
+                    end: start + len,
+                    frame: event_frame(event, payload),
+                }));
             }
             return;
         }
@@ -1137,9 +1165,10 @@ struct Call {
     args: Value,
 }
 
-/// The terminal a `terminal_open` or `terminal_close` names, as terminal.rs keys it.
+/// The terminal a `terminal_open`, `terminal_ack` or `terminal_close` names,
+/// as terminal.rs keys it.
 fn terminal_watch(call: &Call) -> Option<String> {
-    if call.cmd != "terminal_open" && call.cmd != "terminal_close" {
+    if !matches!(call.cmd.as_str(), "terminal_open" | "terminal_close" | "terminal_ack") {
         return None;
     }
     let session = call.args["sessionId"].as_str()?;
@@ -1890,8 +1919,9 @@ async fn connection(
         (hub.events.subscribe(), live.snapshot())
     };
     let mut terminal_out = hub.terminals.subscribe();
-    // The terminals this connection opened, which alone it is sent output of.
-    let watching: Arc<Mutex<std::collections::HashSet<String>>> = Default::default();
+    // The terminals this connection opened, which alone it is sent output of,
+    // each with how far its emulator has parsed.
+    let watching: Arc<Mutex<HashMap<String, Watch>>> = Default::default();
     let watched = watching.clone();
     // `release` is the CLI release this binary shipped in, which is what the
     // app compares with the newest one out. Set by release-cli.yml alone, so a
@@ -1949,9 +1979,19 @@ async fn connection(
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
                 chunk = terminal_out.recv() => match chunk {
-                    Ok(chunk) if watched.lock().unwrap_or_else(|e| e.into_inner()).contains(&chunk.0) => chunk.1.clone(),
+                    Ok(chunk) => {
+                        let mut watched = watched.lock().unwrap_or_else(|e| e.into_inner());
+                        match watched.get_mut(&chunk.id) {
+                            Some(watch) if chunk.end <= watch.parsed + TERMINAL_WINDOW => chunk.frame.clone(),
+                            Some(watch) => {
+                                watch.skipped = true;
+                                continue;
+                            }
+                            None => continue,
+                        }
+                    }
                     // Not this connection's, or skipped: the client reads the gap off the offsets.
-                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             };
@@ -2018,11 +2058,27 @@ async fn connection(
         // Answered off the connection, which is whose word it is.
         if let Some(id) = terminal_watch(&call) {
             let mut watching = watching.lock().unwrap_or_else(|e| e.into_inner());
-            // Before the open runs, so no chunk after its snapshot is missed.
-            if call.cmd == "terminal_open" {
-                watching.insert(id);
-            } else {
-                watching.remove(&id);
+            match call.cmd.as_str() {
+                // Before the open runs, so no chunk after its snapshot is
+                // missed, and counted from where it stands: the snapshot
+                // carries everything before.
+                "terminal_open" => {
+                    watching.insert(id.clone(), Watch { parsed: crate::terminal::end_of(&id), skipped: false });
+                }
+                "terminal_ack" => {
+                    if let (Some(watch), Some(end)) = (watching.get_mut(&id), call.args["end"].as_u64()) {
+                        watch.parsed = watch.parsed.max(end);
+                        if std::mem::take(&mut watch.skipped) {
+                            let gap = json!({ "event": "terminal_gap", "payload": { "terminal": id } });
+                            let _ = replies.send(gap.to_string());
+                        }
+                    }
+                    let _ = replies.send(reply(&call.id, Ok(Json::from(Value::Null))));
+                    continue;
+                }
+                _ => {
+                    watching.remove(&id);
+                }
             }
         }
         if call.cmd == "set_viewing" {

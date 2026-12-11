@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 
-import { attach, liveFor, themeFor, useTerminalTabs } from "@/lib/terminal";
+import { attach, liveFor, releaseKeys, themeFor, useTerminalTabs } from "@/lib/terminal";
 import type { ServerId } from "@/lib/transport";
 
 /// One terminal, drawn into this box. The emulator outlives the pane: it is
@@ -49,10 +49,20 @@ function TerminalPane({
   }, [server, row, home]);
 
   useEffect(() => {
-    if (!active || !box.current) return;
+    if (!box.current) return;
     const live = liveFor(server, row, home, themeFor(box.current));
+    live.engine.setVisible(active);
+    if (!active) return;
     live.engine.fit();
     live.engine.focus();
+    releaseKeys(row, live);
+    // Again once the view is drawn, should anything take it during the switch:
+    // keys then went nowhere until the reader clicked in.
+    const frame = requestAnimationFrame(() => live.engine.focus());
+    return () => {
+      cancelAnimationFrame(frame);
+      live.engine.setVisible(false);
+    };
   }, [active, server, row, home]);
 
   return <div ref={box} className="min-h-0 flex-1 overflow-hidden rounded-b-[8px] px-3 py-2 text-foreground" />;

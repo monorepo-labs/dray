@@ -57,13 +57,99 @@ export const litTerminal = (row: string): TermTab | null =>
 export function openTerminal(row: string, tab: TermTab, quiet = false) {
   const list = rows.get(row) ?? [];
   if (!list.some((t) => t.key === tab.key)) rows.set(row, [...list, tab]);
-  if (!quiet) lit.set(row, tab.key);
+  if (!quiet) {
+    lit.set(row, tab.key);
+    claimKeys(row);
+  }
   changed();
 }
 
 export function lightTerminal(row: string, key: string) {
   lit.set(row, key);
+  claimKeys(row);
   changed();
+}
+
+/// Keys typed between picking a terminal and its pane taking focus. The view
+/// takes a render to switch, and meanwhile the chat composer's type-to-focus
+/// took them, so the first word of a command landed in the chat instead.
+let claim: {
+  row: string;
+  /// Held until the terminal is known; then each key goes straight to it.
+  typed: string;
+  live: Live | null;
+  until: number;
+  timer: ReturnType<typeof setTimeout>;
+} | null = null;
+let claimListening = false;
+
+function claimKeys(row: string) {
+  if (claim) clearTimeout(claim.timer);
+  // A tab already on screen mounts nothing, so nothing would take the keys:
+  // past this they go to the row's lit terminal, which takes focus.
+  const timer = setTimeout(() => {
+    const tab = litTerminal(row);
+    const live = tab && lives.get(liveKey(tab.server, terminalId(row, tab.home)));
+    if (!live) {
+      if (claim?.row === row) claim = null;
+      return;
+    }
+    releaseKeys(row, live);
+    live.engine.focus();
+  }, 400);
+  claim = { row, typed: "", live: null, until: performance.now() + 1500, timer };
+  if (claimListening) return;
+  claimListening = true;
+  // A click anywhere says where the reader's keys go next.
+  window.addEventListener(
+    "pointerdown",
+    () => {
+      if (claim?.live) {
+        clearTimeout(claim.timer);
+        claim = null;
+      }
+    },
+    true,
+  );
+  // Capture, on the window: ahead of the composer's own listener on `document`.
+  // The claim ends with the first key that reaches the terminal itself.
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (!claim) return;
+      if (performance.now() > claim.until || (e.target as Element | null)?.closest?.(".xterm")) {
+        clearTimeout(claim.timer);
+        claim = null;
+        return;
+      }
+      if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+      const data = e.key === "Enter" ? "\r" : e.key === "Backspace" ? "\x7f" : e.key.length === 1 ? e.key : null;
+      if (data === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!claim.live) {
+        claim.typed += data;
+        return;
+      }
+      claim.live.queue += data;
+      void flush(claim.live);
+      claim.live.engine.focus();
+    },
+    true,
+  );
+}
+
+/// Hands the row's held keys to its terminal, which is on screen now; keys
+/// still arriving before its focus settles follow them there.
+export function releaseKeys(row: string, live: Live) {
+  if (claim?.row !== row || claim.live) return;
+  clearTimeout(claim.timer);
+  claim.live = live;
+  const typed = claim.typed;
+  claim.typed = "";
+  if (!typed) return;
+  live.queue += typed;
+  void flush(live);
 }
 
 /// Puts the keyboard in the row's lit terminal. A menu that opened it calls
@@ -104,7 +190,7 @@ function drop(row: string, key: string) {
 const terminalId = (row: string, home: boolean) => (home ? `${row}:home` : row);
 const liveKey = (server: ServerId, terminal: string) => `${server}|${terminal}`;
 
-type Live = {
+export type Live = {
   engine: Engine;
   server: ServerId;
   row: string;
@@ -124,7 +210,25 @@ type Live = {
   queue: string;
   sending: boolean;
   resizeTimer?: ReturnType<typeof setTimeout>;
+  /// Bytes the emulator has parsed, and the last count told to the server,
+  /// which sends no further than a window past it (`TERMINAL_WINDOW`).
+  parsed: number;
+  acked: number;
 };
+
+/// Parsed bytes between acks. A quarter of the server's 1MB window, so a
+/// flood keeps flowing while the emulator keeps up.
+const ACK_EVERY = 256 * 1024;
+
+/// Tells the server how far the emulator has got: every `ACK_EVERY` bytes,
+/// and once it has caught up with all that arrived.
+function parsedTo(live: Live, end: number) {
+  live.parsed = Math.max(live.parsed, end);
+  if (live.parsed - live.acked < ACK_EVERY && live.parsed < live.end) return;
+  if (live.parsed === live.acked) return;
+  live.acked = live.parsed;
+  void invoke("terminal_ack", { sessionId: live.row, home: live.home, end: live.parsed }, live.server).catch(() => {});
+}
 
 const lives = new Map<string, Live>();
 const encoder = new TextEncoder();
@@ -134,7 +238,7 @@ export function liveFor(server: ServerId, row: string, home: boolean, theme: Eng
   const found = lives.get(key);
   if (found) return found;
   const engine = createEngine(theme);
-  const live: Live = { engine, server, row, home, end: 0, pending: [], exited: false, attached: false, opening: null, queue: "", sending: false };
+  const live: Live = { engine, server, row, home, end: 0, pending: [], exited: false, attached: false, opening: null, queue: "", sending: false, parsed: 0, acked: 0 };
   engine.onData((data) => {
     // A key after the shell exited starts a fresh one, as a terminal app's does.
     if (live.exited) return void attach(live);
@@ -187,8 +291,9 @@ async function open(live: Live) {
       live.server,
     );
     live.engine.reset();
-    live.engine.write(snap.data);
     live.end = snap.end;
+    live.parsed = live.acked = 0;
+    live.engine.write(snap.data, () => parsedTo(live, snap.end));
     live.exited = snap.exited !== null;
     const held = live.pending ?? [];
     live.pending = null;
@@ -204,8 +309,9 @@ function apply(live: Live, start: number, data: string) {
   // Output skipped: the server let this client fall behind a flood rather
   // than drop it. The screen is fetched again whole.
   if (start > live.end) return void attach(live);
-  live.engine.write(data);
-  live.end = start + encoder.encode(data).length;
+  const end = start + encoder.encode(data).length;
+  live.end = end;
+  live.engine.write(data, () => parsedTo(live, end));
 }
 
 function endLive(key: string) {
@@ -230,6 +336,11 @@ function startEvents() {
     if (!live) return;
     live.exited = true;
     live.engine.write(`\r\n\x1b[2m[exited ${payload.code}]\x1b[0m\r\n`);
+  });
+  // The server skipped output this client was too far behind on.
+  void listen<{ terminal: string }>("terminal_gap", ({ payload, server }) => {
+    const live = lives.get(liveKey(server, payload.terminal));
+    if (live && !live.pending) void attach(live);
   });
   // An agent opening one puts its tab up, unlit, wherever its row is.
   void listen<{ terminal: string; sessionId: string; home: boolean }>("terminal_started", ({ payload, server }) => {

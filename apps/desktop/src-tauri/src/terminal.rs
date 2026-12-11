@@ -300,6 +300,13 @@ pub async fn terminal_resize(session_id: String, home: bool, rows: u16, cols: u1
     .map_err(|e| e.to_string())
 }
 
+/// Bytes the terminal has sent so far, 0 where none runs: where a client
+/// that opens it now starts counting what it has parsed.
+pub fn end_of(id: &str) -> u64 {
+    let terms = TERMS.lock().unwrap_or_else(|e| e.into_inner());
+    terms.get(id).map_or(0, |t| t.screen.lock().unwrap_or_else(|e| e.into_inner()).end)
+}
+
 /// Ends the terminal: the shell and everything it started, which the hangup
 /// from the master closing reaches.
 pub async fn terminal_close(session_id: String, home: bool, sink: Sink) -> Result<(), String> {
