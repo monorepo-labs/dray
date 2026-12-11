@@ -948,9 +948,11 @@ const tasks = {
 };
 void emit("live_state", { asks: STORY ? [] : [ASK], tasks: [tasks], secrets: [], questions: [] });
 row.click();
-// The dev build's branch label has no place in a product shot.
-const badge = [...document.querySelectorAll<HTMLElement>("aside div")].find((el) => /^Dev( · |$)/.test(el.textContent ?? ""));
-if (badge) badge.style.visibility = "hidden";
+// The dev strip (branch label, face switches) has no place in a product shot.
+// A rule rather than an inline style, so the strip stays hidden through a remount.
+const hideDev = document.createElement("style");
+hideDev.textContent = "[data-dev-badge]{visibility:hidden}";
+document.head.append(hideDev);
 // macOS draws the traffic lights natively, so a page leaves their slot empty.
 // `?lights=0` leaves it empty here too.
 if (new URLSearchParams(location.search).get("lights") !== "0") {

@@ -1060,7 +1060,7 @@ function DevBadge() {
   const finish = useFaceFinish();
   const eyes = useGlossEyes();
   return (
-    <div data-rail-hide className="flex shrink-0 items-center gap-2 px-3.5 pb-2 font-mono text-[10px] leading-none text-muted-foreground/60">
+    <div data-rail-hide data-dev-badge className="flex shrink-0 items-center gap-2 px-3.5 pb-2 font-mono text-[10px] leading-none text-muted-foreground/60">
       <span title={__DEV_BRANCH__ ?? undefined} className="min-w-0 truncate">
         {devBadgeLabel(__DEV_BRANCH__)}
       </span>
@@ -1078,8 +1078,6 @@ function DevBadge() {
       >
         Eyes: {eyes}
       </button>
-
-
     </div>
   );
 }
