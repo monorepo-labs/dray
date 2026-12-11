@@ -1393,7 +1393,8 @@ function GitLabWork() {
   );
   return (
     <div aria-hidden className="flex w-[352px] flex-col gap-[2px]">
-      <div className={cn("flex h-12 items-center gap-3 px-3", card, ink)}>
+      {/* Straight on the white card, its edge in line with the column titles. */}
+      <div className={cn("flex h-12 items-center gap-3 px-3", ink)}>
         <GitLabLogo className="size-6" />
         <span className="text-[22px] leading-7" style={HEAD}>
           GitLab
