@@ -322,7 +322,8 @@ const SKIP: [&str; 9] = ["target", "vendor", "dist", "build", "fixtures", "testd
 
 /// Files that name a project's language or its version, read wherever the
 /// walk finds them.
-const MARKERS: [&str; 5] = ["Cargo.toml", "go.mod", "rust-toolchain", "rust-toolchain.toml", ".python-version"];
+const MARKERS: [&str; 7] =
+    ["Cargo.toml", "go.mod", "rust-toolchain", "rust-toolchain.toml", ".python-version", "requirements.txt", "pyproject.toml"];
 
 /// Where a repo says which env vars it needs, values left out.
 const ENV_FILES: [&str; 5] = [".env.example", ".env.sample", ".env.template", ".env.dist", ".env.local.example"];
@@ -504,6 +505,114 @@ fn is_ci_file(path: &str) -> bool {
     }
 }
 
+/// What in a project's manifests names a framework.
+#[derive(Clone, Copy)]
+enum Uses {
+    /// A Cargo dependency, or one named with it as a prefix (`gpui-…`, `iced_…`).
+    Crate(&'static str),
+    /// An npm dependency; one ending in `/` is a whole scope.
+    Npm(&'static str),
+    /// Text in `requirements.txt` or `pyproject.toml`, lowercased.
+    Python(&'static str),
+    /// A module path in `go.mod`.
+    Go(&'static str),
+    /// A file in the project's folder.
+    File(&'static str),
+}
+
+/// The Linux packages a framework's build or tests need beyond the image, by
+/// what names it. Package names are Ubuntu's, and `-dev` ones where a library
+/// was renamed for 64-bit time in 24.04, since those kept their names.
+const FRAMEWORK_PACKAGES: &[(&[Uses], &[&str])] = &[
+    (
+        &[Uses::Crate("tauri"), Uses::Npm("@tauri-apps/")],
+        &["libgtk-3-dev", "libwebkit2gtk-4.1-dev", "libsoup-3.0-dev", "librsvg2-dev", "libayatana-appindicator3-dev"],
+    ),
+    (
+        &[Uses::Crate("winit"), Uses::Crate("gpui"), Uses::Crate("egui"), Uses::Crate("eframe"), Uses::Crate("iced")],
+        &["libx11-dev", "libx11-xcb-dev", "libxkbcommon-dev", "libxkbcommon-x11-dev", "libvulkan-dev", "libgl-dev", "libegl-dev"],
+    ),
+    (
+        &[Uses::Npm("electron")],
+        &["libgtk-3-dev", "libnss3-dev", "libxss-dev", "libxtst-dev", "libgbm-dev", "libasound2-dev", "xvfb"],
+    ),
+    (&[Uses::Python("tkinter")], &["python3-tk"]),
+    (
+        &[Uses::Python("pyqt5"), Uses::Python("pyqt6"), Uses::Python("pyside2"), Uses::Python("pyside6")],
+        &["libgl1", "libegl1", "libxkbcommon-x11-0", "libxcb-cursor0", "libdbus-1-3"],
+    ),
+    (&[Uses::Python("psycopg2")], &["libpq-dev"]),
+    (
+        &[Uses::Go("fyne.io/fyne"), Uses::Go("gioui.org")],
+        &["libx11-dev", "libxcursor-dev", "libxrandr-dev", "libxinerama-dev", "libxi-dev", "libxxf86vm-dev", "libxkbcommon-x11-dev", "libgl-dev", "libegl-dev"],
+    ),
+    (&[Uses::Npm("node-gyp"), Uses::File("binding.gyp")], &["build-essential", "python3"]),
+];
+
+/// Dependency names in a Cargo.toml's dependency tables, read by line.
+fn cargo_deps(toml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in toml.lines().map(str::trim) {
+        if let Some(header) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            let header = header.trim();
+            // `[dependencies.tauri]` names one; `[target.'…'.dependencies]` opens a table.
+            if let Some((_, name)) = header.rsplit_once('.').filter(|(t, _)| t.ends_with("dependencies")) {
+                out.push(name.trim_matches('"').to_string());
+                inside = false;
+            } else {
+                inside = header.ends_with("dependencies");
+            }
+        } else if inside {
+            if let Some((name, _)) = line.split_once('=') {
+                out.push(name.trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The packages [`FRAMEWORK_PACKAGES`] names for the frameworks used at the
+/// root or in any app's folder, in table order.
+fn framework_packages(tree: &dyn Tree, apps: &[DetectedApp]) -> Vec<String> {
+    let mut dirs = vec![""];
+    dirs.extend(apps.iter().map(|a| a.path.as_str()).filter(|p| *p != "."));
+    let mut crates = Vec::new();
+    let mut npm = Vec::new();
+    let mut python = String::new();
+    let mut gomod = String::new();
+    for dir in &dirs {
+        if let Some(toml) = read_text(tree, &join(dir, "Cargo.toml")) {
+            crates.extend(cargo_deps(&toml));
+        }
+        if let Some(manifest) = read_json(tree, &join(dir, "package.json")) {
+            for table in ["dependencies", "devDependencies", "optionalDependencies"] {
+                npm.extend(manifest[table].as_object().into_iter().flat_map(|o| o.keys().cloned()));
+            }
+        }
+        for file in ["requirements.txt", "pyproject.toml"] {
+            python.push_str(&read_text(tree, &join(dir, file)).unwrap_or_default().to_lowercase());
+        }
+        gomod.push_str(&read_text(tree, &join(dir, "go.mod")).unwrap_or_default());
+    }
+    let uses = |u: &Uses| match *u {
+        Uses::Crate(name) => crates.iter().any(|c| {
+            c == name || c.strip_prefix(name).is_some_and(|rest| rest.starts_with(['-', '_']))
+        }),
+        Uses::Npm(name) => npm.iter().any(|n| if name.ends_with('/') { n.starts_with(name) } else { n == name }),
+        Uses::Python(text) => python.contains(text),
+        Uses::Go(module) => gomod.contains(module),
+        Uses::File(file) => dirs.iter().any(|d| tree.exists(&join(d, file))),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for (signals, packages) in FRAMEWORK_PACKAGES {
+        if signals.iter().any(uses) {
+            out.extend(packages.iter().map(|p| p.to_string()).filter(|p| !out.contains(p)).collect::<Vec<_>>());
+        }
+    }
+    out
+}
+
 /// Every package an `apt-get install` or `apt install` in the repo's CI names,
 /// in the order first met. apt runs on Linux alone, so a macOS or Windows
 /// job's setup never lands here. Read by line rather than as YAML: the
@@ -586,7 +695,12 @@ fn detect_in(tree: &dyn Tree) -> DetectedSetup {
     }
     // System packages go first: a crate's build script or a native npm
     // module reaches for them during the project's own install.
-    let packages = ci_packages(tree);
+    let mut packages = ci_packages(tree);
+    for name in framework_packages(tree, &found.apps) {
+        if !packages.contains(&name) {
+            packages.push(name);
+        }
+    }
     if !packages.is_empty() {
         install.insert(0, format!("sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y {}", packages.join(" ")));
     }
@@ -975,6 +1089,30 @@ mod tests {
         let files = blobs.into_iter().map(|(p, _)| p).collect();
         let remote = Remote { name: "x".into(), files, dirs, contents };
         assert_eq!(ci_packages(&remote), ["libgtk-3-dev"]);
+    }
+
+    /// Frameworks a manifest names bring their packages, after CI's and
+    /// without repeating one.
+    #[test]
+    fn installs_the_packages_a_framework_needs() {
+        let dir = Scratch::new();
+        let root = dir.path();
+        write(root, "package.json", r#"{"workspaces":["apps/*"],"devDependencies":{"@tauri-apps/cli":"2"}}"#);
+        write(root, "apps/ui/package.json", r#"{"name":"ui","dependencies":{"electron":"30"}}"#);
+        write(root, "apps/native/package.json", r#"{"name":"native"}"#);
+        write(root, "apps/native/binding.gyp", "{}");
+        write(root, "apps/win/Cargo.toml", "[package]\nname = \"win\"\n[dependencies]\ngpui-pre-macos = \"0.3\"\n[dependencies.tauri]\nversion = \"2\"\n");
+        write(root, ".github/workflows/ci.yml", "- run: sudo apt-get install -y libgtk-3-dev ripgrep\n");
+        let found = detect(root);
+        let install = found.install.unwrap();
+        let list = install.split(" && ").find(|c| c.contains("apt-get install")).unwrap();
+        let names: Vec<&str> = list.split_whitespace().skip_while(|w| *w != "-y").skip(1).collect();
+        assert_eq!(&names[..2], ["libgtk-3-dev", "ripgrep"]);
+        for wanted in ["libwebkit2gtk-4.1-dev", "libxkbcommon-x11-dev", "libnss3-dev", "xvfb", "build-essential"] {
+            assert!(names.contains(&wanted), "{wanted} missing from {names:?}");
+        }
+        assert_eq!(names.iter().filter(|n| **n == "libgtk-3-dev").count(), 1);
+        assert!(!names.contains(&"libpq-dev"));
     }
 
     #[test]

@@ -2061,7 +2061,13 @@ async fn run_step(key: &str, id: &str, repo: &str, step: &str, command: &str) ->
             _ => {}
         }
     }
-    let tail = exec(key, id, &format!("tail -n 5 \"$HOME/.cache/dray-base/{step}.log\""), json!({}), 30).await?.stdout;
+    // The first lines naming an error, then the last few: a stack trace alone
+    // filled the tail and hid why (pnpm's `ERR_PNPM_…` sat above it).
+    let log = format!("\"$HOME/.cache/dray-base/{step}.log\"");
+    let read = format!(
+        "{{ grep -m 5 -iE '(^|[^a-z])(error|err_)' {log}; tail -n 5 {log}; }} | grep -v '^ *at ' | awk '!seen[$0]++' | cut -c1-300"
+    );
+    let tail = exec(key, id, &read, json!({}), 30).await?.stdout;
     let mut said = tail.trim().to_string();
     for value in env.values().filter(|v| v.len() >= 4) {
         said = said.replace(value, "••••");
