@@ -9,7 +9,6 @@ import {
   DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import ShortcutKeys from "@/components/ShortcutKeys";
@@ -136,12 +135,9 @@ export default function ProjectSelector({
             }}
           >
             {noProject && (
-              <>
-                <DropdownMenuRadioItem value={NO_PROJECT_KEY} className="text-ui">
-                  {NO_PROJECT_LABEL}
-                </DropdownMenuRadioItem>
-                {groups.length > 0 && <DropdownMenuSeparator />}
-              </>
+              <DropdownMenuRadioItem value={NO_PROJECT_KEY} className="text-ui">
+                {NO_PROJECT_LABEL}
+              </DropdownMenuRadioItem>
             )}
             {groups.map(({ key, name, checkouts }) => {
               const reachable = checkouts.some((p) => serverConnected(serverOfPath(p.path)));
