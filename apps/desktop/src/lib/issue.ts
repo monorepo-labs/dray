@@ -202,16 +202,28 @@ export function parseIdentifier(text: string): string | null {
   //
   // Case is kept where Linear's is uppercased: GitHub is case-insensitive on a
   // slug, so uppercasing one would reach the same issue and leave the reader's
-  // own sentence disagreeing with the repository they typed.
+  // own sentence disagreeing with the repository they typed. A GitLab host is
+  // the exception, lowercased as Rust names the issue.
   //
   // GitLab's nested groups add segments: `group/subgroup/project#12`.
   const repo = /^([A-Za-z0-9][\w.-]*(?::\d+)?(?:\/[\w.-]+)+)#(\d+)/.exec(text);
-  if (repo) return `${repo[1]}#${repo[2]}`;
+  if (repo) return `${gitlabHostLowered(repo[1])}#${repo[2]}`;
 
   const match = /^([A-Za-z][A-Za-z0-9]*)-(\d+)/.exec(text);
   if (!match) return null;
 
   return `${match[1].toUpperCase()}-${match[2]}`;
+}
+
+/// A GitLab repo's leading host lowercased, its path as typed: Rust's
+/// `split_identifier` reads a host so and names an issue by it, so a tag typed
+/// `Git.Corp:8443/g/p#5` must say the same to find its title. A segment with a
+/// dot or port leads three or more is a host; a GitHub owner never holds one.
+function gitlabHostLowered(repo: string): string {
+  const slash = repo.indexOf("/");
+  const first = repo.slice(0, slash);
+  const gitlab = repo.split("/").length >= 3 && /[.:]/.test(first);
+  return gitlab ? first.toLowerCase() + repo.slice(slash) : repo;
 }
 
 /// What a row calls an issue when every row beside it is in the same

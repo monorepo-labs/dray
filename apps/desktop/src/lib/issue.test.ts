@@ -120,6 +120,13 @@ describe("parseIdentifier", () => {
     expect(parseIdentifier("a/b#1),")).toBe("a/b#1");
   });
 
+  /// A GitLab host is lowercased as Rust names the issue by it; the path stays.
+  it("lowercases a GitLab host and keeps its path as typed", () => {
+    expect(parseIdentifier("Git.Corp:8443/g/p#5")).toBe("git.corp:8443/g/p#5");
+    expect(parseIdentifier("GitLab.com/Acme/App#3")).toBe("gitlab.com/Acme/App#3");
+    expect(parseIdentifier("Acme/Platform/App#2")).toBe("Acme/Platform/App#2");
+  });
+
   /// **A bare `#123` is refused on purpose.** A number alone is meaningful only
   /// relative to a repository, and prose is full of them.
   it("refuses a number with no repository, and a path with no number", () => {
