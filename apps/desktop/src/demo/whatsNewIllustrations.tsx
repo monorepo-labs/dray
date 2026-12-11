@@ -1,30 +1,19 @@
-import React, { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import React, { type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
 import { Blobatar } from "@blobatar/react";
 import { idle } from "blobatar/expression";
-import { ChatBubbleOvalLeftIcon, CommandLineIcon, DocumentPlusIcon } from "@heroicons/react/16/solid";
-import { MoreHorizontal } from "lucide-react";
+import { CommandLineIcon, DocumentPlusIcon } from "@heroicons/react/16/solid";
+import { CircleDot, GitPullRequest } from "lucide-react";
 
 import AgentIcon from "@/components/AgentIcon";
-import { ItemTab } from "@/components/layout/ViewTabs";
-import { ListGroup, RepoMenu } from "@/components/ListGroup";
-import { PullRow } from "@/components/PullsView";
+import GitLabIcon from "@/components/GitLabIcon";
 import SandboxIcon from "@/components/SandboxIcon";
-import { CardRow, IconTile, SettingsCard } from "@/components/settings/SettingsCard";
-import { StepMark } from "@/components/settings/SandboxesSettings";
-import Subtasks from "@/components/chat/Subtasks";
-import { Button } from "@/components/ui/button";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import { useTheme } from "@/hooks/useTheme";
-import { PROVIDERS, providerLabel, type SandboxProvider } from "@/lib/byoBoat";
-import type { BuildStep } from "@/lib/cloudAccount";
-import type { CrewRow } from "@/lib/crew";
-import type { InboxRow } from "@/lib/prInbox";
-import { themeFor } from "@/lib/terminal";
+import { SubtaskIcon } from "@/components/SubtaskIcons";
+import { PROVIDERS, providerLabel } from "@/lib/byoBoat";
 import { TERMINAL_FONT } from "@/lib/terminalEngine";
-import { BoatIcon, ChatIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
+import { BoatIcon, ChatIcon, CheckIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
-import type { Harness, PrListing, PrMark, SessionIndexItem } from "@/types/events";
+import type { Harness } from "@/types/events";
 import { avatarProps } from "@/lib/botAvatar";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { cn } from "@/lib/utils";
@@ -1246,228 +1235,184 @@ function AgyLogo() {
   return <AgentIcon harness="antigravity" brand className="size-[88px]" />;
 }
 
-/// The 0.46 takes: the app's own components as they draw on screen, in the
-/// theme the page starts in, with only their inputs faked. Labels alone, no
-/// mono bar the terminal's own lines, every gap on the 4px grid.
-/// `scale` shrinks a tall one so it keeps the tile's 24px margin.
-function Real({ scale, children }: { scale?: number; children: ReactNode }) {
-  useTheme();
-  return (
-    <TooltipProvider>
-      <div aria-hidden style={{ zoom: scale }} className="pointer-events-none flex text-foreground subpixel-antialiased">
-        {children}
-      </div>
-    </TooltipProvider>
-  );
-}
+/// The 0.46 takes, in `brandInk`'s look on white whatever the theme: flat
+/// square blocks 2px apart, Inter Light for the key word, Dray blue on the one
+/// thing that matters and nowhere else. The terminal's lines alone are mono.
+const INK = { card: "bg-[#F4F4F5]", well: "bg-white", ink: "text-[#0A0A0A]", dim: "text-[#71717A]" };
+const BLUE_FILL = { background: DRAY_BLUE };
 
-/// The app's window sheet, which every 0.46 take sits on.
-function Sheet({ className, children }: { className?: string; children: ReactNode }) {
+/// Terminal tabs: the task's tab row with Terminal picked in blue, over the
+/// terminal itself, a dev server up in its own mono type.
+function TerminalTab() {
+  const { card, well, ink, dim } = INK;
+  const tab = (icon: ReactNode, name: string, on?: boolean) => (
+    <span
+      className={cn("flex h-12 items-center gap-2 px-3", on ? "text-white" : cn(card, dim))}
+      style={on ? BLUE_FILL : undefined}
+    >
+      {icon}
+      <span className="text-[18px] leading-6" style={HEAD}>
+        {name}
+      </span>
+    </span>
+  );
+  const line = "whitespace-pre text-[11px] leading-4";
   return (
-    <div className={cn("flex flex-col overflow-hidden rounded-xl bg-background shadow-card ring-1 ring-border", className)}>
-      {children}
+    <div aria-hidden className="flex w-[352px] flex-col gap-[2px]">
+      <div className="grid grid-cols-[1fr_1fr_1.4fr] gap-[2px]">
+        {tab(<ChatIcon className="size-4 shrink-0" />, "Chat")}
+        {tab(<DocumentPlusIcon className="size-4 shrink-0" />, "Diff")}
+        {tab(<CommandLineIcon className="size-4 shrink-0" />, "Terminal", true)}
+      </div>
+      <div className={cn("p-3", card)}>
+        <div className={cn("flex flex-col px-3 py-2", well, ink)} style={{ fontFamily: TERMINAL_FONT }}>
+          <span className={line}>
+            <span className={dim}>pennant $</span> pnpm dev
+          </span>
+          <span className={line}> </span>
+          <span className={line}>{"  Ready in 412 ms"}</span>
+          <span className={line}>
+            {"  Local  "}
+            <span style={{ color: DRAY_BLUE }}>http://localhost:3000</span>
+          </span>
+          <span className={line}> </span>
+          <span className={line}>
+            <span className={dim}>pennant $</span>{" "}
+            <span className="inline-block h-4 w-[7px] bg-[#0A0A0A] align-top" />
+          </span>
+        </div>
+      </div>
     </div>
   );
 }
 
-const TAB_MARK = "size-4 shrink-0 text-muted-foreground";
-const noop = () => {};
-
-/// Terminal tabs: a task's tab row, its chat and Diff with Terminal lit, over
-/// the terminal's sheet in the terminal's own colours (`themeFor`): a dev
-/// server started and up.
-function TerminalTabs() {
-  const box = useRef<HTMLDivElement>(null);
-  const [theme, setTheme] = useState<ReturnType<typeof themeFor> | null>(null);
-  useLayoutEffect(() => {
-    if (box.current) setTheme(themeFor(box.current));
-  }, []);
+/// Your own sandbox account: the providers to run tasks on, Boat among them,
+/// Instabox picked in blue. Each mark's inner strokes take its row's fill.
+function SandboxPick() {
+  const { card, well, ink, dim } = INK;
   return (
-    <Real>
-      <Sheet className="w-[352px]">
-        <div className="flex h-10 items-center gap-1 border-b border-border px-2">
-          <ItemTab icon={<ChatBubbleOvalLeftIcon className={TAB_MARK} />} label="Fix login loop" active={false} onPick={noop} />
-          <ItemTab icon={<DocumentPlusIcon className={TAB_MARK} />} label="Diff" active={false} fixed onPick={noop} />
-          <ItemTab icon={<CommandLineIcon className={TAB_MARK} />} label="Terminal" active fixed onPick={noop} onClose={noop} />
-        </div>
-        <div
-          ref={box}
-          className="flex h-32 flex-col px-3 py-2 text-foreground"
-          // The terminal's own type: a terminal is the one picture where mono is the real look.
-          style={{
-            fontFamily: TERMINAL_FONT,
-            fontSize: 12,
-            lineHeight: 1.2,
-            ...(theme && { background: theme.background, color: theme.foreground }),
-          }}
-        >
-          <span className="whitespace-pre">
-            <span style={{ color: theme?.green }}>pennant</span> $ pnpm dev
+    <div aria-hidden className={cn("flex w-[320px] flex-col gap-[2px] p-3", card)}>
+      {PROVIDERS.map((p) => {
+        const on = p === "instabox";
+        return (
+          <span
+            key={p}
+            className={cn("flex h-9 items-center gap-3 px-3", on ? "text-white" : cn(well, ink))}
+            style={{ ...(on ? BLUE_FILL : null), ["--card" as string]: on ? DRAY_BLUE : "#FFFFFF" }}
+          >
+            <SandboxIcon provider={p} className={cn("size-4 shrink-0", !on && dim)} />
+            <span className="text-[18px] leading-6" style={HEAD}>
+              {providerLabel(p)}
+            </span>
           </span>
-          <span className="whitespace-pre"> </span>
-          <span className="whitespace-pre">  Ready in 412 ms</span>
-          <span className="whitespace-pre">
-            {"  Local  "}
-            <span style={{ color: theme?.cyan }}>http://localhost:3000</span>
-          </span>
-          <span className="whitespace-pre"> </span>
-          <span className="whitespace-pre">
-            <span style={{ color: theme?.green }}>pennant</span> ${" "}
-            <span className="inline-block h-[1.2em] w-[0.6em] align-top" style={{ background: theme?.cursor }} />
-          </span>
-        </div>
-      </Sheet>
-    </Real>
+        );
+      })}
+    </div>
   );
 }
 
-/// Your own sandbox account: Settings › Sandboxes' card, a row per provider
-/// as the page draws it, Instabox connected and the rest ready to connect.
-function SandboxAccounts() {
-  const tile = (p: SandboxProvider, connected = false) => (
-    <IconTile status={connected ? "connected" : undefined}>
-      <SandboxIcon provider={p} />
-    </IconTile>
-  );
+/// Bases that set themselves up: the project beside its base's build, each
+/// step done, Auto fix the one in blue.
+function BaseSetup() {
+  const { card, ink, dim } = INK;
+  const steps = ["Clone", "Install", "Build web", "Auto fix", "Save base"];
   return (
-    <Real scale={0.8}>
-      <Sheet className="w-[400px] p-3">
-        <SettingsCard>
-          {PROVIDERS.map((p) =>
-            p === "instabox" ? (
-              <CardRow key={p} icon={tile(p, true)} title={providerLabel(p)}>
-                <Button variant="ghost" size="icon-sm">
-                  <MoreHorizontal />
-                </Button>
-              </CardRow>
-            ) : (
-              <CardRow key={p} icon={tile(p)} title={providerLabel(p)}>
-                <Button size="sm" variant="outline">
-                  Connect
-                </Button>
-              </CardRow>
-            ),
-          )}
-        </SettingsCard>
-      </Sheet>
-    </Real>
-  );
-}
-
-/// Bases that set themselves up: a base's build as its dialog lists it, step
-/// by step, Auto fix done and the base being saved.
-function BaseBuild() {
-  const steps: [BuildStep["state"], string][] = [
-    ["done", "Sandbox"],
-    ["done", "Clone pennant"],
-    ["done", "Install"],
-    ["done", "Build web"],
-    ["done", "Auto fix"],
-    ["running", "Save base"],
-  ];
-  return (
-    <Real scale={0.8}>
-      <Sheet className="w-[400px] gap-3 p-4">
-        <span className="flex items-center gap-2 text-ui font-medium [&>svg]:size-4">
-          <FolderIcon />
-          <span className="flex-1">pennant base</span>
-          <span className="flex h-5 items-center gap-1 rounded-md bg-(--veil-raised) px-1.5 text-xs font-medium text-muted-foreground [&>svg]:size-3">
-            <SandboxIcon provider="boat" />
-            Boat
-          </span>
+    <div aria-hidden className="grid w-[352px] grid-cols-[128px_1fr] gap-[2px]">
+      <div className={cn("flex flex-col justify-between p-3", card)}>
+        <FolderIcon className={cn("size-5", dim)} />
+        <span className={cn("text-[22px] leading-7", ink)} style={HEAD}>
+          pennant
         </span>
-        <SettingsCard className="min-w-0 bg-(--veil-raised)">
-          {steps.map(([state, name]) => (
-            <div key={name} className="flex h-6 items-center gap-3 px-3">
-              <StepMark state={state} />
-              <span className="flex-1 text-ui font-medium">{name}</span>
-            </div>
-          ))}
-        </SettingsCard>
-      </Sheet>
-    </Real>
+      </div>
+      <div className="flex flex-col gap-[2px]">
+        {steps.map((step) => {
+          const on = step === "Auto fix";
+          return (
+            <span
+              key={step}
+              className={cn("flex h-8 items-center gap-3 px-3", on ? "text-white" : cn(card, ink))}
+              style={on ? BLUE_FILL : undefined}
+            >
+              <CheckIcon className={cn("size-3.5 shrink-0", !on && dim)} />
+              <span className="text-[16px] leading-5" style={HEAD}>
+                {step}
+              </span>
+            </span>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
-const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
-const mr = (number: number, title: string, mark: Partial<PrMark> = {}, listing: Partial<PrListing> = {}): InboxRow => ({
-  key: `pennant/pennant!${number}`,
-  repo: "pennant/pennant",
-  mark: {
-    number,
-    url: "",
-    headRefName: "",
-    isDraft: false,
-    state: "OPEN",
-    checksState: "PASSING" as PrMark["checksState"],
-    mergeable: null,
-    mergeStateStatus: null,
-    reviewDecision: null,
-    ...mark,
-  },
-  listing: {
-    title,
-    author: "Sam Lee",
-    authorAvatar: null,
-    updatedAt: ago(12),
-    additions: 0,
-    deletions: 0,
-    commentCount: 0,
-    isCrossRepository: false,
-    viewerDidAuthor: true,
-    reviewRequested: false,
-    ...listing,
-  },
-});
-
-/// GitLab: the Pull requests page on a GitLab project, GitLab's mark on the
-/// repo pick and its merge requests listed as pull requests are.
-function GitLabRequests() {
-  const row = (r: InboxRow) => (
-    <PullRow key={r.key} row={r} sessions={[]} botOf={() => undefined} onOpenSession={noop} showRepo={false} picked={false} onPick={noop} />
+/// GitLab: its mark and name in blue across the top, its merge requests and
+/// issues side by side under it.
+function GitLabWork() {
+  const { card, well, ink, dim } = INK;
+  const column = (title: string, icon: ReactNode, rows: string[]) => (
+    <div className={cn("flex flex-col gap-2 p-3", card)}>
+      <span className={cn("text-[16px] leading-5", ink)} style={HEAD}>
+        {title}
+      </span>
+      <div className="flex flex-col gap-[2px]">
+        {rows.map((row) => (
+          <span key={row} className={cn(UI, "flex h-8 items-center gap-2 px-2 text-[11px] leading-4", well, ink)}>
+            <span className={cn("flex", dim)}>{icon}</span>
+            <span className="truncate">{row}</span>
+          </span>
+        ))}
+      </div>
+    </div>
   );
   return (
-    <Real scale={0.9}>
-      <Sheet className="w-[392px] py-2 @container">
-        <div className="flex items-center px-3 pb-2">
-          <RepoMenu gitlab repo="pennant/pennant" repos={[{ id: "pennant/pennant", name: "pennant/pennant" }]} onPick={noop} placeholder="" />
-        </div>
-        <ListGroup label="Open" count={3}>
-          {row(mr(128, "Fix login loop"))}
-          {row(mr(127, "Add dark mode", { isDraft: true }, { author: "Ana Ruiz", updatedAt: ago(140) }))}
-          {row(mr(124, "Bump dependencies", {}, { author: "Ana Ruiz", updatedAt: ago(1560) }))}
-        </ListGroup>
-      </Sheet>
-    </Real>
+    <div aria-hidden className="flex w-[352px] flex-col gap-[2px]">
+      <div className="flex h-12 items-center gap-2 px-3 text-white" style={BLUE_FILL}>
+        <GitLabIcon className="size-5" />
+        <span className="text-[22px] leading-7" style={HEAD}>
+          GitLab
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-[2px]">
+        {column("Merge requests", <GitPullRequest className="size-3" strokeWidth={2} />, ["Fix login loop", "Add dark mode"])}
+        {column("Issues", <CircleDot className="size-3" strokeWidth={2} />, ["Login loops on Safari", "Export to CSV"])}
+      </div>
+    </div>
   );
 }
 
-const subtask = (title: string, busy = false): CrewRow => ({
-  item: { sessionId: title, title } as SessionIndexItem,
-  busy,
-  asking: false,
-  unread: false,
-  background: false,
-  serving: [],
-});
-
-/// Subtasks: the card a task draws over its composer, one subtask working.
-function SubtasksCard() {
+/// Subtasks: a task, and under it in a blue frame the tasks it started, each
+/// with the subtask mark.
+function SubtaskTree() {
+  const { card, ink, dim } = INK;
   return (
-    <Real>
-      <Sheet className="w-[352px] pt-3">
-        <Subtasks rows={[subtask("Write API tests", true), subtask("Update the docs"), subtask("Add a migration")]} onOpen={noop} />
-      </Sheet>
-    </Real>
+    <div aria-hidden className="flex w-[320px] flex-col gap-1">
+      <div className={cn("flex h-11 items-center gap-3 px-3", card, ink)}>
+        <ChatIcon className={cn("size-4 shrink-0", dim)} />
+        <span className="text-[20px] leading-6" style={HEAD}>
+          Ship the billing page
+        </span>
+      </div>
+      <div className="ml-6 flex flex-col gap-[2px] p-[2px]" style={BLUE_FILL}>
+        <span className="flex h-8 items-center px-3 text-[16px] leading-5 text-white" style={HEAD}>
+          Subtasks
+        </span>
+        {["Write API tests", "Update the docs", "Add a migration"].map((t) => (
+          <span key={t} className={cn("flex h-7 items-center gap-3 px-3", card, ink)}>
+            <SubtaskIcon className={cn("size-3.5", dim)} />
+            <span className={cn(UI, "text-[11px] leading-4")}>{t}</span>
+          </span>
+        ))}
+      </div>
+    </div>
   );
 }
 
 const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean }> }[] = [
-  { title: "Terminal tabs", takes: { "terminal-tab": { name: "A task's Terminal tab, lit beside its chat and Diff", Art: TerminalTabs } } },
-  { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Settings › Sandboxes, Instabox connected", Art: SandboxAccounts } } },
-  { title: "Bases that set themselves up", takes: { "base-build": { name: "A base's build, Auto fix done, saving", Art: BaseBuild } } },
-  { title: "GitLab", takes: { "gitlab-requests": { name: "Merge requests on the Pull requests page", Art: GitLabRequests } } },
-  { title: "Subtasks", takes: { "subtasks-card": { name: "The Subtasks card, one working", Art: SubtasksCard } } },
+  { title: "Terminal tabs", takes: { "terminal-tab": { name: "Terminal picked in the tab row, a dev server in it", Art: TerminalTab } } },
+  { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Boat, Instabox, Agent37, E2B; Instabox picked", Art: SandboxPick } } },
+  { title: "Bases that set themselves up", takes: { "base-build": { name: "A base's steps done, Auto fix in blue", Art: BaseSetup } } },
+  { title: "GitLab", takes: { "gitlab-requests": { name: "GitLab, its merge requests and issues", Art: GitLabWork } } },
+  { title: "Subtasks", takes: { "subtasks-card": { name: "A task and the subtasks it started", Art: SubtaskTree } } },
   {
     title: "Google Antigravity",
     takes: {
@@ -1541,10 +1486,6 @@ const ROWS: { title: string; takes: Record<string, { name: string; Art: () => Re
     },
   },
 ];
-
-// A capture is zoomed 6.4 times, so a canvas (the working orb) paints at that
-// density too, or it comes out as blurred pixels.
-if (new URLSearchParams(location.search).has("art")) Object.defineProperty(window, "devicePixelRatio", { get: () => 6.4 });
 
 function Demo() {
   const one = new URLSearchParams(location.search).get("art");
