@@ -323,6 +323,13 @@ impl Conn {
         conn
     }
 
+    /// A Dray Cloud machine or a Boat task machine, made here or by the server
+    /// it is relayed through: drawn as a task's machine, and its transcripts
+    /// kept here. One rule for both, so a machine drawn as one is kept as one.
+    fn task_machine(&self) -> bool {
+        self.saved.cloud.is_some() || self.saved.byo.is_some() || self.via.as_ref().is_some_and(|v| v.byo)
+    }
+
     /// Whether the frontend hears of it. A relayed one waits for its first
     /// welcome, which is what tells a copy of a server already listed.
     fn shown(&self) -> bool {
@@ -387,7 +394,7 @@ fn info(conn: &Conn) -> ServerInfo {
             note: row.note.clone(),
         }),
         // A Boat task machine is one task's as a Cloud one is, and drawn alike.
-        cloud: conn.saved.cloud.is_some() || conn.saved.byo.is_some() || conn.via.as_ref().is_some_and(|v| v.byo),
+        cloud: conn.task_machine(),
         cloud_bot: conn.saved.cloud_bot,
         via: conn.via.as_ref().map(|v| v.parent.clone()),
         via_machine: conn.via.as_ref().map(|v| v.machine.clone()),
@@ -1753,7 +1760,6 @@ async fn apply_listing(listing: cloud::Listing) {
     for id in &gone {
         let _ = crate::issues::set_credential(&credential_name(id), None).await;
         forget_cache(id).await;
-        forget_transcripts(id).await;
     }
     // Only on a change: the list is read every 30s, and each write tells the
     // Mac's server to read the file again.
@@ -1909,12 +1915,12 @@ async fn forget_transcripts(server: &str) {
     }
 }
 
-/// Keeps a cloud task's transcript as last seen. Refused for any other
+/// Keeps a cloud or Boat task's transcript as last seen. Refused for any other
 /// server, whose transcripts its own disk holds.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn save_cloud_transcript(server: String, session_id: String, snapshot: Value) -> Result<(), String> {
-    if !conns().iter().any(|c| c.saved.id == server && (c.saved.cloud.is_some() || c.saved.byo.is_some())) {
-        return Err(format!("{server} is not a Dray Cloud machine"));
+    if !conns().iter().any(|c| c.saved.id == server && c.task_machine()) {
+        return Err(format!("{server} is not a task's machine"));
     }
     let path = transcript_path(&server, &session_id).await.ok_or("no transcript file for that session")?;
     if let Some(dir) = path.parent() {
@@ -2317,11 +2323,14 @@ async fn cache_path(id: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Every path that drops a server or a relayed machine comes through here, so
-/// a relayed one is forgotten (`relayed.json`) along with its rows.
+/// a relayed one is forgotten (`relayed.json`) along with its rows, and a
+/// task's machine with its kept transcripts: a Boat machine another server
+/// made goes when that server stops listing it.
 async fn forget_cache(id: &str) {
     if let Some(path) = cache_path(id).await {
         let _ = tokio::fs::remove_file(path).await;
     }
+    forget_transcripts(id).await;
     if id.starts_with("via-") {
         edit_met_relayed(|list| list.retain(|m| relayed_id(&m.parent, &m.machine) != id)).await;
     }
@@ -3470,6 +3479,14 @@ mod tests {
         assert_eq!(list[0].status, ServerStatus::Disconnected);
     }
 
+    /// A Boat machine another server made is a task's machine here too, so its
+    /// transcript is kept while it sleeps; a machine merely shared is not.
+    #[tokio::test]
+    async fn a_relayed_boat_machine_keeps_its_transcripts() {
+        assert!(Conn::relayed("parent", "machine", "boat-bx_1", Some(Provider::Boat)).task_machine());
+        assert!(!Conn::relayed("parent", "machine", "vps", None).task_machine());
+    }
+
     /// A listing parks and wakes rows, but never closes a resume: the waiter on
     /// it reads any other phase as the resume having failed.
     #[test]
@@ -4030,7 +4047,7 @@ mod tests {
         start(Sink::new(|_, _| {})).await;
         let token = on_server("cat ~/.dray/serve-token");
         let first = address();
-        assert!(first.ends_with(".opentunnel.xyz"), "is the tunnel on? {first}");
+        assert!(first.contains(".relay.drayhq.com"), "is the tunnel on? {first}");
 
         // By address alone, as another Mac with no SSH would add it.
         let added = add_server(first.clone(), token.clone(), Some("tunnel".into()), None).await.unwrap();

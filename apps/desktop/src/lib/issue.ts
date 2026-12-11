@@ -203,7 +203,9 @@ export function parseIdentifier(text: string): string | null {
   // Case is kept where Linear's is uppercased: GitHub is case-insensitive on a
   // slug, so uppercasing one would reach the same issue and leave the reader's
   // own sentence disagreeing with the repository they typed.
-  const repo = /^([A-Za-z0-9][\w.-]*\/[\w.-]+)#(\d+)/.exec(text);
+  //
+  // GitLab's nested groups add segments: `group/subgroup/project#12`.
+  const repo = /^([A-Za-z0-9][\w.-]*(?::\d+)?(?:\/[\w.-]+)+)#(\d+)/.exec(text);
   if (repo) return `${repo[1]}#${repo[2]}`;
 
   const match = /^([A-Za-z][A-Za-z0-9]*)-(\d+)/.exec(text);
@@ -231,8 +233,14 @@ export function shortIdentifier(identifier: string): string {
 /// The frontend's copy of Rust's `IssueTracker::of`, and it decides what a tag
 /// *opens* where that one decides what is *read*. Pinned on both sides, since
 /// neither can call the other.
+///
+/// Three path segments or more is GitLab — `group/subgroup/project#12`, or
+/// `gitlab.example.com/group/project#12` for a project with no subgroup —
+/// since a GitHub repo is always `owner/name`.
 export function trackerOf(identifier: string): IssueTracker {
-  return identifier.includes("#") ? "github" : "linear";
+  const hash = identifier.lastIndexOf("#");
+  if (hash < 0) return "linear";
+  return identifier.slice(0, hash).split("/").length >= 3 ? "gitlab" : "github";
 }
 
 /// The status buckets the issues page draws, in the order it draws them.

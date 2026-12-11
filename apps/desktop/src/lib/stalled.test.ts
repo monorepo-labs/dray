@@ -11,6 +11,7 @@ import {
   needLine,
   onCard,
   stalledTasks,
+  waitingOnChildren,
   type Stall,
 } from "@/lib/stalled";
 import type { PrMark, SessionIndexItem } from "@/types/events";
@@ -171,22 +172,57 @@ describe("stalledTasks", () => {
   it("reads a need only where the bot wrote it since the task moved", () => {
     const stall = (need?: { text: string; at: string }) =>
       stalledTasks([row("a", {}, { need })], () => undefined, new Map(), T0 + STALL_MS, fresh)[0];
-    expect(onCard(stall())).toBe(true);
+    expect(onCard(stall())).toBe(false);
     expect(needLine(stall())).toBeUndefined();
+    expect(onCard(stall({ text: "Pick one", at: new Date(T0 + 1000).toISOString() }))).toBe(true);
     expect(needLine(stall({ text: "Pick one", at: new Date(T0 + 1000).toISOString() }))).toBe("Pick one");
     expect(needLine(stall({ text: "Pick one", at: new Date(T0 - 1000).toISOString() }))).toBeUndefined();
     expect(onCard(stalledTasks([row("a")], () => pr(), new Map(), T0 + STALL_MS, fresh)[0])).toBe(true);
     expect(onCard(stalledTasks([row("a")], () => pr({ mergeable: "CONFLICTING" }), new Map(), T0, fresh)[0])).toBe(false);
   });
 
-  it("counts the card's rows alone: no fix, nothing dismissed", () => {
-    const rows = [row("a"), row("b"), row("c")];
+  it("counts the card's rows alone: no fix, no waiting row without a line, nothing dismissed", () => {
+    const need = { need: { text: "Pick one", at: new Date(T0 + 1000).toISOString() } };
+    const rows = [row("a", {}, need), row("b"), row("c"), row("e")];
     const prs: Record<string, PrMark> = { b: pr({ mergeable: "CONFLICTING" }), c: pr({ checksState: "FAILING" }) };
-    const stalls = stalledTasks([...rows, row("d")], (r) => prs[r.item.sessionId], new Map(), T0 + STALL_MS, fresh);
-    expect(stalls).toHaveLength(4);
-    const waiting = stalls.filter((s) => s.kind === "waiting");
+    const stalls = stalledTasks([...rows, row("d", {}, need)], (r) => prs[r.item.sessionId], new Map(), T0 + STALL_MS, fresh);
+    expect(stalls).toHaveLength(5);
+    const waiting = stalls.filter((s) => s.kind === "waiting" && s.row.item.sessionId !== "e");
     expect(cardRows(stalls, []).map((s) => s.row.item.sessionId)).toEqual(["a", "d"]);
     expect(cardRows(stalls, [waiting[0].key])).toEqual([waiting[1]]);
+  });
+
+  it("leaves out a task waiting on a child of its own, and its ancestors", () => {
+    const child = (id: string, parent: string, over: Partial<CrewRow> = {}, at = T0) =>
+      row(id, over, { parentSessionId: parent, modified: new Date(at).toISOString() });
+    const later = T0 + 10 * STALL_MS;
+    const judge = (rows: CrewRow[], now = later) =>
+      stalledTasks(rows, () => undefined, new Map(), now, fresh).map((s) => s.row.item.sessionId);
+    // The tester is working: the task waits on it, not on the reader.
+    expect(judge([row("task"), child("tester", "task", { busy: true })])).toEqual([]);
+    expect(judge([row("task"), child("tester", "task", { background: true })])).toEqual([]);
+    // Two levels down: the task waits on its child's child.
+    expect(judge([row("task"), child("sub", "task"), child("tester", "sub", { busy: true })])).toEqual([]);
+    // The tester finished after the task last moved: its report is on its way.
+    const done = T0 + 9 * STALL_MS;
+    expect(judge([row("task"), child("tester", "task", {}, done)], done + STALL_MS - 1)).toEqual([]);
+    // A report that never lands holds the task one stall wait at most.
+    expect(judge([row("task"), child("tester", "task", {}, done)], done + STALL_MS)).toEqual(["task"]);
+    // The report landed and the task moved since: judged as any idle task.
+    // The tester, idle past its report, waits on the task and is never stalled.
+    const moved = row("task", {}, { modified: new Date(done + 1).toISOString() });
+    expect(judge([moved, child("tester", "task", {}, done)], done + 1 + STALL_MS)).toEqual(["task"]);
+    // A sub-task's PR to mend or merge is still judged.
+    const prs: Record<string, PrMark> = { c: pr({ mergeable: "CONFLICTING" }), r: pr({ number: 9 }) };
+    const kinds = stalledTasks(
+      [moved, child("c", "task"), child("r", "task")],
+      (r) => prs[r.item.sessionId],
+      new Map(),
+      done + 1 + STALL_MS,
+      fresh,
+    ).map((s) => `${s.row.item.sessionId}:${s.kind}`);
+    expect(kinds.sort()).toEqual(["c:fix", "r:ready", "task:waiting"]);
+    expect([...waitingOnChildren([row("task"), child("tester", "task", { asking: true })], later)]).toEqual(["task"]);
   });
 
   it("hands each stall to the banner once", () => {

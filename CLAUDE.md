@@ -80,7 +80,7 @@ apps/island/        Dray Island, the Mac companion panel: SwiftUI, XcodeGen — 
 apps/island-linux/  Dray Island on Linux and Windows: Rust + GPUI, own crate — read apps/island-linux/PLAN.md
 apps/cli/           the `dray` CLI: own crate, own `cli-v*` release tag
 apps/upload-worker/ `dray upload`'s endpoint: a Cloudflare Worker writing to R2, deployed by hand with wrangler
-apps/relay/         Remote access's blind relay in place of opentunnel (#1669), own crate, a VPS — read apps/relay/README.md
+apps/relay/         the blind relay behind Remote access and share links, in place of opentunnel (#1669), own crate, a VPS — read apps/relay/README.md
 crates/dray-proto/  the CLI's socket protocol, compiled into the CLI and the app
 crates/dray-relay/  the relay's wire and stream pump, compiled into the relay and dray-serve
 charts/             standalone benchmark chart pages, built by nothing
@@ -144,6 +144,7 @@ That = real entry point. `pnpm tauri` = shim ([scripts/tauri.mjs](apps/desktop/s
 What a sandbox run take, measured:
 
 - **Image already carry WebKitGTK, GTK and ffmpeg.** Fresh worktree need `pnpm install` at root (~25s), then `DISPLAY=:0 pnpm tauri dev` from `apps/desktop`. Sandbox's untracked `~/dray/.cargo/config.toml` share one cargo `build-dir` across worktrees, so a worktree rebuild Dray alone: ~1 min to a window. Empty build dir: ~7 min (`jobs = 2`).
+- **Seed test state instead of building it**: `pnpm seed <scenario>` from `apps/desktop` writes a bot with tasks in every state, projects with history, down and Boat machines or a merge card into the dev server in about a second; `pnpm seed reset` takes it out ([test-setups.md](apps/desktop/docs/test-setups.md)).
 - **Dev home is `~/.dray-worktrees/<name>`, empty at start.** No project = no send: Attach project → Enter path, a scratch `git init` repo in `/tmp` will do. A real turn run, so check what it did and wait on that with a capped loop, not a sleep.
 - **AT-SPI see nothing inside WebKitGTK** — tree is the window alone. Act by pixel off `get_window_state`'s screenshot, which is window-relative.
 - **Every input want `delivery_mode: "foreground"`**; background delivery is refused.
@@ -367,7 +368,7 @@ Several things are deliberately unfinished — don't mistake them for bugs.
 - **The repo view reads — no fetch, no pull, no discard.** The ahead count is against the *last known* upstream, so a branch someone else pushed to reads as level until the push itself fails.
 - **Sidebar PR marks say open, draft or merged; checks say running or failing.** No number, no per-check detail, no merge readiness, nothing at all for passing.
 - **Spawned sessions inherit permission mode, so most block immediately.** The default stance is `auto`, so a fanned-out session stops at its first `Write` waiting for a card nobody is next to. `--permission-mode` on `dray session new` and `draft new` (v29) names one, capped at the caller's own stance (Plan < Ask every time < Auto < Bypass), or a bot's Auto where looser, and the CLI says when it lowered one: only a Bypass session starts a Bypass task. A bot's tasks and routine runs start on Auto instead of inheriting the chat's stance ([bots.md](apps/desktop/docs/bots.md)).
-- **No reading a transcript back.** Create, list, send, rename, stop and settle exist; reading what another session said does not, and a parent cannot learn a child finished except by polling `dray session ls`.
+- **No reading a transcript back.** Create, list, send, rename, stop and settle exist; reading what another session said does not — bar one message by id, `dray session message`, which a reply names instead of quoting (#2020) — and a parent cannot learn a child finished except by polling `dray session ls`.
 - **TS event types are generated, not written.** `ts-rs` derives them into `src/types/events.ts`, checked in so the frontend build needs no Rust toolchain. `cargo test` regenerates; never edit the output. Two settings live in `src-tauri/.cargo/config.toml`: the export path, and `TS_RS_LARGE_INT = "number"`, because `u64` otherwise becomes `bigint`, which `JSON.parse` never produces.
 
 ## Subsystem notes
@@ -402,6 +403,8 @@ Detail per subsystem lives in [apps/desktop/docs/](apps/desktop/docs/). **Read t
 - [secrets.md](apps/desktop/docs/secrets.md) — `dray secret`: the masked card, owner-only files, one-time vs saved, Settings → Vault, masking.
 - [cloud.md](apps/desktop/docs/cloud.md) — Dray Cloud: one machine per task as a hidden connection, the Settings row, the Cloud pick, delete on settle, kept transcripts, archiving a task and restoring it on a fresh machine.
 - [byo-boat.md](apps/desktop/docs/byo-boat.md) — Bring your own Boat: the key on the device, one sandbox per task from a base, its machine size, sign-ins on the base, the idle stop; Instabox, Agent37 and E2B behind the same seam.
+- [test-setups.md](apps/desktop/docs/test-setups.md) — `pnpm seed`: scenarios, how seeding reaches every client, reset, adding one.
+- [csp.md](apps/desktop/docs/csp.md) — The webview's CSP: why each source is there, styles' `unsafe-inline`, dev's `<meta>` copy, adding a host.
 
 ## Known issues
 

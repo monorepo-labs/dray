@@ -652,6 +652,7 @@ fn session_named(request: &Request) -> Option<&str> {
         Request::SetNeed(r) => Some(&r.session_id),
         Request::AskQuestion(r) => Some(&r.session_id),
         Request::CloseQuestion(r) | Request::ListQuestions(r) => Some(&r.session_id),
+        Request::ReadMessage(r) => Some(&r.session_id),
         Request::React(r) => Some(&r.session_id),
         Request::SetModel(r) => Some(&r.session_id),
         // Never `AddVideo` or `AddImage`: its path is this machine's, and forwarded it would
@@ -1414,6 +1415,7 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
         Request::RequestSecret(ask) => crate::secrets::request(ask, app).await,
         Request::SecretPath(secret) => crate::secrets::path_of(&secret.name).await,
         Request::ListSecrets => crate::secrets::list().await,
+        Request::Sandbox(sandbox) => Ok(crate::byo_boat::sandbox_cli::answer(sandbox).await),
         Request::GithubToken => crate::cloud_machine::github_token(None)
             .await
             .map(|(token, expires_at)| Response::GithubToken { token, expires_at }),
@@ -1472,6 +1474,19 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             Ok(Response::Questions {
                 questions: crate::questions::for_session(&close.session_id).iter().map(crate::questions::summary).collect(),
             })
+        }
+        Request::ReadMessage(read) => {
+            let id = read.id.trim();
+            let text = match crate::store::find_message(&read.session_id, id).await? {
+                Some(text) => text,
+                // A question still open that no reply has named yet.
+                None => crate::questions::for_session(&read.session_id)
+                    .into_iter()
+                    .find(|q| q.id == id)
+                    .map(|q| q.text)
+                    .with_context(|| format!("no message {id} in session {}", read.session_id))?,
+            };
+            Ok(Response::Message { text })
         }
         Request::ListQuestions(list) => Ok(Response::Questions {
             questions: crate::questions::for_session(&list.session_id).iter().map(crate::questions::summary).collect(),
@@ -3612,6 +3627,11 @@ pub async fn nudge_bot(
     if task.status == store::SessionStatus::InProgress || judged.is_some_and(|m| m != task.modified) {
         return Ok(false);
     }
+    // Waiting on its own tester or sub-task, not on anyone: the child's
+    // report wakes it. An app judging stalls itself cannot see that here.
+    if crate::stalls::waits_on_child(&task).await {
+        return Ok(false);
+    }
     let chat = bots::bot_chat_of(&task).await;
     let owed = chat.is_none() && crate::remote_reports::owed(&session_id).await;
     let bot = chat.as_ref().map(|c| (c.session_id.clone(), c.harness));
@@ -3621,6 +3641,13 @@ pub async fn nudge_bot(
         Some(chat) if chat.session_id != task.session_id => store::live_ancestor(&task).await?.or(Some(chat.clone())),
         _ => chat,
     };
+    // A sub-task idle with nothing to mend or merge waits on the task above
+    // it, which already holds its report: an app judging stalls itself would
+    // otherwise wake that task to be told so.
+    let to_task = to.as_ref().zip(bot.as_ref()).is_some_and(|(to, (chat, _))| &to.session_id != chat);
+    if to_task && problem.is_none() && ready.is_none() {
+        return Ok(false);
+    }
     let Some(route) = nudge_route(&task, to.as_ref(), owed) else { return Ok(false) };
     // The server judges stalls itself now (#1259), and an older app still
     // nudges beside it: whichever asks second is told it went.

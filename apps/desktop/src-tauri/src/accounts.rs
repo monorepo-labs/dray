@@ -1020,6 +1020,35 @@ fn pi_store_providers() -> Vec<String> {
     pi_auth().keys().cloned().collect()
 }
 
+/// The providers `harness` holds a credential for, by its own provider id, for
+/// [`crate::cheap_model`] to pick a background model on. Read off the same
+/// stores the Accounts rows are, never asking a model list, since a job runs
+/// per message. Empty for any harness but pi and OpenCode.
+pub(crate) async fn signed_in_providers(harness: Harness) -> Vec<String> {
+    match harness {
+        Harness::Pi => pi_store_providers(),
+        Harness::OpenCode if binpath::opencode_v2().await => {
+            let Ok(cwd) = crate::title::scratch_dir().await else { return Vec::new() };
+            match opencode_integrations(&cwd.to_string_lossy()).await {
+                Ok(all) => held_providers(opencode_rows(&all)),
+                Err(err) => {
+                    eprintln!("[cheap model] OpenCode's sign-ins: {err:#}");
+                    Vec::new()
+                }
+            }
+        }
+        Harness::OpenCode => held_providers(opencode().await.unwrap_or_default()),
+        _ => Vec::new(),
+    }
+}
+
+fn held_providers(rows: Vec<Account>) -> Vec<String> {
+    rows.into_iter()
+        .filter(|row| row.state == AccountState::LoggedIn)
+        .filter_map(|row| row.provider)
+        .collect()
+}
+
 /// Writes one provider's API key into pi's own store, leaving the rest alone.
 ///
 /// **Shape read out of pi's bundle, not out of a document pi published**:

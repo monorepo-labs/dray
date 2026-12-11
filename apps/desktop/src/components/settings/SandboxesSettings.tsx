@@ -52,10 +52,11 @@ import {
   type BoatAgent,
 } from "@/lib/byoBoat";
 import { githubSlug } from "@/lib/cloud";
-import { cloudApi, withDetected, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
+import type { BaseFix } from "@/lib/baseFix";
+import { detectSetup, withDetected, type CloudApp, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
-import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
+import { listen, LOCAL, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type {
   AutoRebuild,
@@ -97,7 +98,16 @@ type At = { provider: SandboxProvider; repo: string };
 /// project's base, on the server holding that provider's key. Boat always
 /// draws its block; another draws one once connected, and until then a row
 /// under More sandboxes. Paper: "Cloud for bots, Sandboxes", S1 to S8.
-export default function SandboxesSettings({ projects, channel }: { projects: Project[]; channel: UpdateChannel }) {
+export default function SandboxesSettings({
+  projects,
+  channel,
+  onFix,
+}: {
+  projects: Project[];
+  channel: UpdateChannel;
+  /// Starts a task that mends a base for one of its failed apps.
+  onFix?: (fix: BaseFix) => Promise<void>;
+}) {
   const [servers, setServers] = useState<Record<SandboxProvider, ServerId>>(
     () => Object.fromEntries(PROVIDERS.map((p) => [p, boatServer(p)])) as Record<SandboxProvider, ServerId>,
   );
@@ -112,6 +122,7 @@ export default function SandboxesSettings({ projects, channel }: { projects: Pro
           server={servers[editing.provider]}
           repo={editing.repo}
           checkout={projects.find((p) => sameRepo(githubSlug(p.remote) ?? "", editing.repo)) ?? null}
+          onFix={onFix}
           onBack={() => setEditing(null)}
           onBuilding={() => {
             setWatching(editing);
@@ -252,6 +263,12 @@ function Overview({
       live = false;
     };
   }, [channel]);
+
+  // A build this page did not start (the CLI, an agent, an auto rebuild)
+  // is news from the server; the rest of the page stays as it was read.
+  useBasesChanged(server, () => {
+    if (account?.connected) void api.bases(server).then(setBases, () => {});
+  });
 
   // A build moves on at the provider; its row and dialog follow it.
   const building = bases.some((b) => b.status === "building") || !!home?.updating;
@@ -573,6 +590,7 @@ function BaseRow({
   // before the new one lands, so `ready` blinks off mid-save.
   const built = ready || (building && !!base?.builtAt);
   const auto = base?.auto ? autoToLocal(base.auto) : null;
+  const failedApps = base?.failedApps?.length ?? 0;
   const detail = building ? (
     base?.job === "updateDray" ? "Updating" : "Building"
   ) : base?.status === "failed" ? (
@@ -582,6 +600,12 @@ function BaseRow({
   ) : ready && base?.builtAt ? (
     <span className="flex items-center gap-1">
       Ready · {shortDate(base.builtAt)}
+      {failedApps > 0 && (
+        <>
+          <span>·</span>
+          <span className="text-destructive">{failedApps === 1 ? "1 app failed" : `${failedApps} apps failed`}</span>
+        </>
+      )}
       {auto && (
         <>
           <span>·</span>
@@ -1177,15 +1201,18 @@ function BuildDialog({
             </span>
           </DialogTitle>
         </DialogHeader>
-        <SettingsCard className="bg-(--veil-raised)">
-          {base.steps.map((step) => (
-            <div key={step.name} className="flex h-10 items-center gap-3 px-3">
+        <SettingsCard className="min-w-0 bg-(--veil-raised)">
+          {base.steps.map((step, i) => (
+            <div key={i} className="flex h-10 items-center gap-3 px-3">
               <StepMark state={step.state} />
-              <span className={cn("flex-1 text-ui font-medium", step.state === "waiting" && "text-muted-foreground")}>{step.name}</span>
+              <span className={cn("flex-1 text-ui font-medium whitespace-nowrap", step.state === "waiting" && "text-muted-foreground")}>
+                {step.name}
+              </span>
+              {/* Install's detail is the whole command, a line of cargo fetches long on a repo with many crates. */}
               {step.detail && (
-                <span className="flex items-center gap-1 text-xs text-muted-foreground [&>svg]:size-3">
+                <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground [&>svg]:size-3 [&>svg]:shrink-0">
                   {step.detail === `From ${label}` && <SandboxIcon provider={provider} />}
-                  {step.detail}
+                  <span className="truncate">{step.detail}</span>
                 </span>
               )}
             </div>
@@ -1214,23 +1241,44 @@ function BuildDialog({
   );
 }
 
+/// Runs `onChange` whenever `server` writes its bases file.
+function useBasesChanged(server: ServerId, onChange: () => void) {
+  const latest = useRef(onChange);
+  latest.current = onChange;
+  useEffect(() => {
+    const unlisten = listen("boat_bases_changed", ({ server: from }) => {
+      if (from === server) latest.current();
+    });
+    return () => void unlisten.then((stop) => stop());
+  }, [server]);
+}
+
 /// A project's base setup, as Cloud's project page has it: env vars, how the
 /// base starts, runtime and install, and each app's build and test.
 function BasePage({
   server,
   repo,
   checkout,
+  onFix,
   onBack,
   onBuilding,
 }: {
   server: ServerId;
   repo: string;
   checkout: Project | null;
+  onFix?: (fix: BaseFix) => Promise<void>;
   onBack: () => void;
   onBuilding: () => void;
 }) {
   const { api, label } = useSandbox();
   useOwnSettingsTitle(true);
+  const machineName = useServers().find((s) => s.id === server)?.name ?? null;
+  const [fixing, setFixing] = useState<string | null>(null);
+  // The base alone, never the setup being edited: a build's failed apps and
+  // status move under the page.
+  useBasesChanged(server, () => {
+    void api.bases(server).then((all) => setBase(all.find((b) => sameRepo(b.repo, repo)) ?? null), () => {});
+  });
   const [base, setBase] = useState<BoatBase | null | undefined>(undefined);
   const [setup, setSetup] = useState<ProjectSave>(() => withDetected(null, null).setup);
   const [detected, setDetected] = useState<Set<string>>(new Set());
@@ -1272,7 +1320,7 @@ function BasePage({
           setOpenApps(new Set(next.setup.apps.filter((a) => a.enabled).slice(0, 1).map((a) => a.path)));
         };
         apply(null);
-        if (checkout) cloudApi.detect(checkout.path, serverOfPath(checkout.path)).then(apply, () => {});
+        detectSetup(repo, checkout).then(apply, () => {});
       },
       (e) => live && setError(e),
     );
@@ -1336,6 +1384,15 @@ function BasePage({
   };
 
   const hasBase = !!base && (!!base.snapshot || !!base.kept);
+  // The task runs on This Mac and reaches the base's server by name.
+  const fix = (app: CloudApp, error: string) => {
+    if (!onFix) return;
+    setFixing(app.path);
+    setError(null);
+    onFix({ repo, app: { name: app.name, path: app.path, build: app.build }, error, machine: server === LOCAL ? null : machineName })
+      .catch(setError)
+      .finally(() => setFixing(null));
+  };
 
   return (
     <>
@@ -1503,6 +1560,15 @@ function BasePage({
                 app={app}
                 open={openApps.has(app.path)}
                 detected={detected}
+                failed={base?.failedApps?.find((f) => f.path === app.path)?.error ?? null}
+                fixing={fixing === app.path}
+                onFix={
+                  onFix &&
+                  (() => {
+                    const failed = base?.failedApps?.find((f) => f.path === app.path);
+                    if (failed) fix(app, failed.error);
+                  })
+                }
                 onToggleOpen={() =>
                   setOpenApps((o) => {
                     const next = new Set(o);

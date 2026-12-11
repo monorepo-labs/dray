@@ -34,6 +34,27 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.45.0 · 2026-12-10 · notify
+
+### Improved
+
+- **Share links run through Dray's own relay.** A link carries its own key,
+  so only someone you send it to can open it, and sharing again keeps the
+  same address. A link shared before this update ends; share again for a
+  new one.
+- The sidebar's icon rail has Settle, and Unsettle on a settled session, in
+  a session's right-click menu.
+- Waiting on you skips a task while its own tester is still working, and
+  shows a row only once it says what it needs.
+- Dray's connections now offer post-quantum key exchange.
+
+### Fixed
+
+- Browser tabs on Linux close again, with Ctrl+W, ×, or when idle.
+- A Boat task started through another server keeps its chat after a
+  restart, while its sandbox sleeps.
+- Right-clicking a bot no longer selects sidebar text.
+
 ## 0.44.0 · 2026-12-09 · notify
 
 ### Improved

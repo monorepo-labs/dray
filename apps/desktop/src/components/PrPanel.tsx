@@ -35,12 +35,19 @@ import type { PrDetailRead } from "@/hooks/usePrDetail";
 import type { usePullRequest, PrActing, PrAction } from "@/hooks/usePullRequest";
 import { relativeTime } from "@/lib/format";
 import { TERMINAL_OPENER } from "@/lib/openWith";
+import { IS_LINUX, IS_WINDOWS } from "@/lib/platform";
+import { remoteServers } from "@/lib/servers";
 import {
+  cliFixCommand,
+  cliMissing,
+  cliOsOf,
+  defaultMergeMethod,
   firstLine,
   mergeReadiness,
   stripBotMarkers,
   summarizeChecks,
   threadLabel,
+  type CliMissing,
   type Tone,
 } from "@/lib/pr";
 import { commentKey } from "@/lib/prInbox";
@@ -90,17 +97,11 @@ const UNAVAILABLE: Record<PrUnavailable["kind"], string> = {
   no_cli: "GitHub CLI (gh) is not installed.",
   not_authenticated: "GitHub CLI is not logged in. Run `gh auth login` to see pull requests here.",
   no_remote: "This directory has no GitHub remote.",
+  no_glab: "GitLab CLI (glab) is not installed.",
+  glab_not_authenticated: "GitLab CLI is not logged in. Run `glab auth login` to see merge requests here.",
   other: "",
 };
 
-/// Homebrew, because this app is macOS only and that is how `gh` arrives here.
-/// A reader without it has the command to search for, which is the same place
-/// GitHub's own install page would have sent them.
-const INSTALL_COMMAND = "brew install gh";
-/// On a server, `dray setup`'s pick-list, which installs `gh` from its release
-/// tarball whatever the distribution.
-const SERVER_INSTALL_COMMAND = "dray setup";
-const LOGIN_COMMAND = "gh auth login";
 
 /// The pull requests opened from this session's branch, one collapsible row
 /// each — the shape the changes panel already uses, because the question is the
@@ -128,8 +129,9 @@ export default function PrPanel({
   // An error only takes the pane when there is nothing to take it from. A
   // refresh that failed against rows already on screen is reported under the
   // header instead, where it can't hide what it failed to update.
-  if (!prs.length && (error?.kind === "no_cli" || error?.kind === "not_authenticated")) {
-    return <MissingCli kind={error.kind} cwd={cwd} loading={loading} refresh={refresh} />;
+  const missing = cliMissing(error);
+  if (!prs.length && missing) {
+    return <MissingCli kind={missing.kind} host={"detail" in missing ? missing.detail : undefined} cwd={cwd} loading={loading} refresh={refresh} />;
   }
   if (!prs.length && error) {
     return <Empty tone="error">{UNAVAILABLE[error.kind] || errorText(error)}</Empty>;
@@ -209,12 +211,15 @@ function errorText(error: PrUnavailable): string {
 /// run, the recheck asks its `gh`, and no Mac terminal is offered.
 export function MissingCli({
   kind,
+  host,
   cwd,
   loading,
   refresh,
   lead,
 }: {
-  kind: "no_cli" | "not_authenticated";
+  kind: CliMissing["kind"];
+  /// The GitLab host glab is logged out of, for `glab_not_authenticated`.
+  host?: string;
   cwd: string;
   loading: boolean;
   refresh: () => void;
@@ -226,13 +231,27 @@ export function MissingCli({
   const [stillMissing, setStillMissing] = useState(false);
 
   const server = serverOfPath(cwd);
-  const command =
-    kind === "not_authenticated" ? LOGIN_COMMAND : server === LOCAL ? INSTALL_COMMAND : SERVER_INSTALL_COMMAND;
+  const gitlab = kind === "no_glab" || kind === "glab_not_authenticated";
+  const cli = gitlab ? "glab" : "gh";
+  const os =
+    server === LOCAL
+      ? IS_WINDOWS
+        ? "windows"
+        : IS_LINUX
+          ? "linux"
+          : "mac"
+      : cliOsOf(remoteServers().find((s) => s.id === server)?.kind);
+  const command = cliFixCommand(kind, server === LOCAL, host, os);
 
   const recheck = async () => {
-    // Logging in changes nothing about where `gh` is, so that half only asks
-    // GitHub again.
-    if (kind !== "no_cli") return refresh();
+    // Logging in changes nothing about where the CLI is, so that half only
+    // asks the forge again — through the recheck, which also forgets glab's
+    // host list, read before the login.
+    if (kind === "glab_not_authenticated") {
+      await invoke("recheck_gh", {}, server).catch(() => {});
+      return refresh();
+    }
+    if (kind !== "no_cli" && kind !== "no_glab") return refresh();
 
     setChecking(true);
     setStillMissing(false);
@@ -240,7 +259,7 @@ export function MissingCli({
       // A rejection is the bridge failing, which is no answer about `gh` — but
       // it leaves the reader on this same pane either way, so it reads as the
       // miss it is indistinguishable from.
-      if (await invoke<boolean>("recheck_gh", {}, server)) refresh();
+      if (await invoke<boolean>(gitlab ? "recheck_glab" : "recheck_gh", {}, server)) refresh();
       else setStillMissing(true);
     } catch {
       setStillMissing(true);
@@ -255,7 +274,11 @@ export function MissingCli({
         {lead ??
           (kind === "no_cli"
             ? "This branch's pull requests belong here. Dray reads them through GitHub's CLI."
-            : "GitHub's CLI is here but not logged in.")}
+            : kind === "no_glab"
+              ? "This branch's merge requests belong here. Dray reads them through GitLab's CLI."
+              : kind === "glab_not_authenticated"
+                ? `GitLab's CLI is here but not logged in${host ? ` to ${host}` : ""}.`
+                : "GitHub's CLI is here but not logged in.")}
       </p>
 
       {/* The copy rides the command rather than sitting with the buttons
@@ -292,7 +315,7 @@ export function MissingCli({
 
       {stillMissing && (
         <p className="max-w-64 text-balance text-center text-ui text-muted-foreground">
-          Still no <code className="text-foreground">gh</code> — Dray looks where your login shell
+          Still no <code className="text-foreground">{cli}</code> — Dray looks where your login shell
           looks.
         </p>
       )}
@@ -670,7 +693,7 @@ function Readiness({
   /// Off where [PrBody] already names base and head.
   showBase: boolean;
 }) {
-  const [method, setMethod] = useState<MergeMethod>("squash");
+  const [method, setMethod] = useState<MergeMethod>(() => defaultMergeMethod(pr));
   const [confirming, setConfirming] = useState(false);
 
   const readiness = mergeReadiness(pr);

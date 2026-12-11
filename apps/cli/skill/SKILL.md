@@ -1,6 +1,6 @@
 ---
 name: dray
-description: Create, list and message Dray sessions, and drive this session's browser, from the command line. Use when the user asks to work on several things at once — a batch of issues, tickets, or tasks — and each deserves its own agent, its own branch, and its own place in the sidebar; for checking on sessions you started and messaging between them; and whenever a page needs looking at or acting on — a dev server, a deployed site, docs — through `dray browser`, never a headless browser or a browser MCP.
+description: Create, list and message Dray sessions, drive this session's browser, and set projects up on sandboxes, from the command line. Use when the user asks to work on several things at once — a batch of issues, tickets, or tasks — and each deserves its own agent, its own branch, and its own place in the sidebar; for checking on sessions you started and messaging between them; and whenever a page needs looking at or acting on — a dev server, a deployed site, docs — through `dray browser`, never a headless browser or a browser MCP; and when the user asks for a project set up on a sandbox — connecting a provider, signing in, building or fixing its base — through `dray sandbox`.
 ---
 
 # Dray sessions
@@ -143,12 +143,18 @@ dray issue unlink DRA-54
 dray issue link DRA-53 --session <session-id> --title "Add the issue panel"
 
 dray issue link owner/repo#12 --title "Paste images into the composer" --url https://github.com/owner/repo/issues/12
+dray issue link group/subgroup/project#12 --title "Fix the export" --url https://gitlab.example.com/group/subgroup/project/-/issues/12
 ```
 
 A GitHub issue is named `owner/repo#12`, GitHub's own cross-repo spelling, and
 **never a bare `#12`** — a number alone means nothing without a repository, so
 it is refused rather than guessed at. That shape is also what tells the trackers
 apart, since nothing here asks one which issue this is.
+
+A GitLab issue or work item is named by GitLab's own reference with its full
+path, nested groups and all: `group/subgroup/project#12`. A project sitting
+straight under a group or user has only two segments, which reads as GitHub, so
+put its host in front: `gitlab.example.com/group/project#12`.
 
 `link` and `unlink` tag **your own session** when you do not name one, so you
 never have to write `$DRAY_SESSION_ID` — and you must not, because Claude Code
@@ -167,7 +173,7 @@ describe one issue, so name one issue when you use them.
 That line is deliberately thin. **Read the issue yourself** through the tracker's
 own MCP server — `linear-server` for Linear — which is where the description,
 the comments, the links and the current status live. For GitHub the `gh` CLI is
-the same answer: `gh issue view owner/repo#12`. The line in the prompt is an
+the same answer: `gh issue view owner/repo#12`, and `glab issue view` for GitLab. The line in the prompt is an
 address, not a briefing.
 
 If that MCP server is not connected, say so rather than guessing: you have the
@@ -326,6 +332,24 @@ A prompt can name a session as `&Title (id)`, picked from the composer's `&`
 menu. The id in the parentheses is the address — use it as written rather than
 looking the session up again.
 
+### A reply names its message by id
+
+When the user replies to one of your messages, or answers a question, their
+words arrive after a marker carrying the id alone, not the text:
+
+```
+[Replying to message <id>; `dray session message <id>` prints it]
+[Answering your question <id>; `dray session message <id>` prints it]
+```
+
+You wrote that message and usually still have it. When you can't tell which
+one they mean, read it back:
+
+```bash
+dray session message <id>                      # from this chat
+dray session message <id> --session <chat-id>  # from another chat
+```
+
 ## Managing a session
 
 ```bash
@@ -367,21 +391,27 @@ session started with `--no-worktree` has none, and refuses the flag.
 dray session merge-card <task-id>   # a card in your chat for that task's open PR
 ```
 
-Dray posts this card in your chat on its own once GitHub says a task you started
-has a pull request ready to merge, on this machine or another. So don't post one
+Dray posts this card in your chat on its own once GitHub (or GitLab, for a
+merge request) says a task you started has a pull request ready to merge, on
+this machine or another. So don't post one
 yourself; run the command only when the user asks for a card. It lands in your own chat with the task's
 title, its live status, a Merge button (Fix conflicts when the branch
 conflicts) and the PR number, which opens the PR. It is refused when the task's branch has no open pull request, and while
 the task is still mid-turn.
 
-## Showing the user GitHub issues
+## Showing the user GitHub or GitLab issues
 
 ```bash
 dray session issue-card owner/repo 12              # one issue
 dray session issue-card owner/repo 12 15 18
+dray session issue-card group/subgroup/project 7   # GitLab, read through glab
+dray session issue-card gitlab.example.com/group/project 7
 ```
 
-Whenever you show the user GitHub issues, one or several, post them as a card
+A GitLab project is named as in `dray issue link`: its full path, with its host
+in front where the path has only two segments.
+
+Whenever you show the user GitHub or GitLab issues, one or several, post them as a card
 instead of writing them out. It lands in your own chat: each issue's number,
 purple once closed, its title and its labels, in the order given, 20 at
 most. The user opens an issue in Dray from the card, or presses Work on it,
@@ -409,7 +439,7 @@ message and pin it with `dray ask`, one question each, written so it reads on
 its own. It stays in the "Waiting on you" card above the user's composer until
 they reply to it, answer it in a message, or dismiss it, so it is not lost when
 the chat scrolls on. Never say you pinned or filed it: the card already shows
-it. Their reply reaches you quoting the question. A task
+it. Their reply reaches you naming the question by id. A task
 started by another session asks in its final message instead, for that session
 to put to the user.
 
@@ -679,14 +709,15 @@ first, then open it. `--json` on any verb answers as JSON for scripting.
 ## Sharing a dev server
 
 ```bash
-dray share start 5173    # prints a public https://….opentunnel.xyz link
+dray share start 5173    # prints a public https://….relay.drayhq.com/?dray=… link
 dray share ls            # this project's live links; --all, --json
 dray share stop 5173
 ```
 
 A public link to one of this session's own dev servers — the ones
 the user's Browser tab lists for it, nothing else on the machine. **Anyone with
-the link can open it**, so share when the user asked for a link they can open
+the link can open it**, and only with all of it: hand it on as printed, its
+`?dray=` key included. Share when the user asked for a link they can open
 elsewhere or send on, and not to check your own work: `dray browser` does that
 without publishing anything. The link shows on that server's row in the app,
 where the user can stop it, and it goes when the session is settled or deleted.
@@ -697,7 +728,7 @@ Sharing the same port from the same session again gives the same link.
 ```bash
 dray machine add vps root@203.0.113.7                   # or ssh -p 2222 …, or an ~/.ssh/config alias
 dray machine add --token-file t vps ws://127.0.0.1:7317  # a token from stdin works too
-dray machine add --token-file t mac wss://….opentunnel.xyz   # a Mac, by its Remote access address
+dray machine add --token-file t mac wss://….relay.drayhq.com # a Mac, by its Remote access address
 dray machine ls                                          # name, address, connected or not, OS, sandbox; --json
 dray machine rename vps box                              # '' puts back the host
 dray machine disconnect vps                              # stays listed; requests to it are refused
@@ -750,6 +781,54 @@ only if it added this one too. A session you start there can message you back
 with `dray session send <your-id>` where it can — otherwise check on it with
 `dray session ls --machine <name>`, and ask it to open a PR or push a branch
 when its result should come back.
+
+## Sandboxes and project bases
+
+```bash
+dray sandbox ls                                   # providers, the sign-ins bases carry, every base
+dray sandbox connect boat --key-file "$file"      # the provider's API key, from a `dray secret request` file
+dray sandbox signin add gh                        # sign GitHub in on the sign-ins sandbox; claude, codex… likewise
+dray sandbox signin code --file "$file"           # the code the sign-in page showed the user
+dray sandbox base detect acme/app --save          # read the setup off a checkout here, else GitHub, and save it
+dray sandbox base show acme/app                   # setup, env names, apps, last build, each failed app's error
+dray sandbox base set acme/app --install "…"      # change what is named, keep the rest
+dray sandbox base set acme/app --app apps/api --build "cargo build" --on
+dray sandbox base set acme/app --env-file "$file" # env vars from a dotenv file, `-` for stdin
+dray sandbox base build acme/app --no-wait        # start a build; `wait` follows it
+dray sandbox base wait acme/app --max-minutes 1   # follow it, a line per step, then how each app did
+dray sandbox base rm acme/app                     # delete the base and its snapshot
+```
+
+What Settings → Sandboxes does, for when the user asks you to set a project up
+on a sandbox. A **base** is a sandbox with the project cloned, installed and
+built, saved once; each task on that project starts from it. Its **setup** is a
+runtime, one install command and the apps it builds, each with a build and a
+test command and switched on or off. Detection fills it: the system packages
+the repo's CI installs and its frameworks need, then each language's install,
+then every project it finds. What you set is kept; detection only fills what is
+empty.
+
+The order a person would take: `ls` to see what is connected, `connect` where
+nothing is, `signin add` until GitHub and one agent read signed in (a base
+needs both), `base detect <repo> --save`, `base show` to check it, then `base
+build`. **Keys and env values never go in arguments**: ask the user with `dray
+secret request` and pass the file it names (`--key-file`, `--env-file`,
+`signin code --file`). A sign-in prints the page the user must open; tell them,
+and where it says the page hands back a code, ask for that code the same way.
+
+**A build takes from minutes to most of an hour**, longer than a shell call may
+run. Start it with `--no-wait` and follow it with `base wait --max-minutes 1`,
+again until it ends, or run the waiting form in the background. A build ends
+ready even when some apps fail: each failed app is printed with its error, and
+the rest of the base is saved. **Fixing one** is reading that error, changing
+the setup — a missing system package goes in `--install`, before the project's
+own install; a wrong command in that app's `--build` — and building again,
+which starts from the base there is (`--fresh` starts from the sign-ins). Turn
+an app `--off` only where it cannot build on Linux at all, and say so.
+
+The provider's key and the bases live on the server that holds the key; where
+that is another machine, add `--machine <name>`. A server too old for these
+answers that `dray sandbox` needs a newer Dray server.
 
 ## This machine's server
 
@@ -852,7 +931,8 @@ the cure is safe.
   session running it and nothing else; downloads, file pickers and native
   dialogs are out of reach.
 - **No reading transcripts.** You can create, list and message. You cannot read
-  what another session said — ask it to send you a summary instead.
+  what another session said — ask it to send you a summary instead. The one
+  exception is a single message by id: `dray session message`.
 - **Another machine answers only where it can reach this one.** A session
   there can be started, messaged and listed from here; it can message you back
   only if its machine added this one — see *Working on another machine*.

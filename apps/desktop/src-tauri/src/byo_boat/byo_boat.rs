@@ -41,6 +41,11 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use ts_rs::TS;
 
+#[path = "assist.rs"]
+pub mod assist;
+#[path = "sandbox_cli.rs"]
+pub mod sandbox_cli;
+
 /// Idle this long, a task machine is stopped.
 const IDLE_STOP: u64 = 600;
 const WATCH_EVERY: Duration = Duration::from_secs(60);
@@ -1324,6 +1329,20 @@ pub struct BoatBase {
     /// slot after it is due, so setting one never rebuilds at once.
     #[serde(default)]
     pub auto_from: Option<String>,
+    /// Apps whose build failed in the last build. One app failing leaves the
+    /// rest of the base worth saving, so it is marked here, not the build.
+    #[serde(default)]
+    pub failed_apps: Vec<AppFailure>,
+}
+
+/// An app whose build failed, by its path in the setup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct AppFailure {
+    pub path: String,
+    /// The command and the last lines it printed.
+    pub error: String,
 }
 
 /// What a base's sandbox is doing: a build, or Dray alone updated on it.
@@ -1419,8 +1438,18 @@ async fn edit_bases<T>(p: Provider, change: impl FnOnce(&mut Vec<BoatBase>) -> T
     let out = change(&mut bases);
     let body = serde_json::to_string_pretty(&bases).map_err(|e| e.to_string())?;
     store::write_atomic(&bases_path(p).await?, body).await.map_err(|e| format!("{e:#}"))?;
+    if let Some(sink) = SINK.get() {
+        let _ = sink.emit(BASES_CHANGED, ());
+    }
     Ok(out)
 }
+
+/// Said on every write of the bases file, so a Sandboxes page follows a build
+/// it did not start: one from the CLI, an agent's, an auto rebuild. The page
+/// polled only a build it had already seen running.
+pub const BASES_CHANGED: &str = "boat_bases_changed";
+/// Where [`BASES_CHANGED`] goes: this server's clients, set by [`watch`].
+static SINK: std::sync::OnceLock<crate::sink::Sink> = std::sync::OnceLock::new();
 
 /// Edits `repo`'s base in place, making one where there is none.
 async fn edit_base(p: Provider, repo: &str, change: impl FnOnce(&mut BoatBase)) -> Result<BoatBase, String> {
@@ -1443,6 +1472,7 @@ async fn edit_base(p: Provider, repo: &str, change: impl FnOnce(&mut BoatBase)) 
                     job: None,
                     auto: None,
                     auto_from: None,
+                    failed_apps: Vec::new(),
                 });
                 bases.sort_by(|a, b| a.repo.cmp(&b.repo));
                 bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)).unwrap_or_default()
@@ -1558,17 +1588,29 @@ pub async fn boat_base_reveal(repo: String, provider: Option<String>) -> Result<
     Ok(read_env(p, &repo).await)
 }
 
-/// The steps a build shows, in order.
-fn plan(repo: &str, install: &str) -> Vec<BuildStep> {
+/// Steps before the apps' builds: Sandbox, Clone, Sign-ins, Install.
+const FIRST_APP_STEP: usize = 4;
+
+/// The apps a build builds: switched on and naming a build.
+fn buildable(setup: &BaseSetup) -> Vec<&BaseApp> {
+    setup.apps.iter().filter(|a| a.enabled && !a.build.trim().is_empty()).collect()
+}
+
+/// The steps a build shows, in order: one per app built, its path beside it.
+fn plan(repo: &str, setup: &BaseSetup) -> Vec<BuildStep> {
     let name = repo.rsplit('/').next().unwrap_or(repo);
     let step = |name: String, detail: Option<String>| BuildStep { name, detail, state: StepState::Waiting };
-    vec![
+    let mut steps = vec![
         step("Sandbox".into(), None),
         step(format!("Clone {name}"), None),
         step("Sign-ins".into(), None),
-        step("Install".into(), Some(install.to_string()).filter(|s| !s.is_empty())),
-        step("Save base".into(), None),
-    ]
+        step("Install".into(), Some(setup.install.clone()).filter(|s| !s.is_empty())),
+    ];
+    for app in buildable(setup) {
+        steps.push(step(format!("Build {}", app.name), Some(app.path.clone()).filter(|p| p != ".")));
+    }
+    steps.push(step("Save base".into(), None));
+    steps
 }
 
 /// Starts building `repo`'s base from its saved setup and answers at once;
@@ -1638,24 +1680,40 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
     }
     let base = base_of(&read_bases(p).await, &repo).cloned().ok_or("Save the setup first.")?;
     let setup = base.setup.clone().ok_or("Save the setup first.")?;
+    // A cheap model helps where this server has one: before a base's first
+    // build, and once after a build some app failed.
+    let helper = match &work {
+        Work::Build { .. } => assist::assistant().await,
+        Work::Dray { .. } => None,
+    };
+    let precheck = helper.is_some() && base.built_at.is_none();
     let steps = match &work {
-        Work::Build { .. } => plan(&repo, &setup.install),
+        Work::Build { .. } if precheck => {
+            let mut steps = vec![BuildStep { name: "Precheck".into(), detail: None, state: StepState::Waiting }];
+            steps.extend(plan(&repo, &setup));
+            steps
+        }
+        Work::Build { .. } => plan(&repo, &setup),
         Work::Dray { .. } if base.ready() => dray_plan(),
         Work::Dray { .. } => return Err("Build the base first.".into()),
     };
+    let fresh = matches!(work, Work::Build { .. });
     let started = edit_base(p, &repo, |b| {
         b.status = BaseStatus::Building;
         b.job = Some(job);
         b.steps = steps;
         b.sandbox = None;
         b.error = None;
+        if fresh {
+            b.failed_apps.clear();
+        }
     })
     .await?;
     let task = tokio::spawn({
         let repo = repo.clone();
         async move {
             let done = match &work {
-                Work::Build { current } => build(&c, &repo, &setup, *current && base.ready()).await,
+                Work::Build { current } => assisted(&c, &repo, setup, *current && base.ready(), helper, precheck).await,
                 Work::Dray { channel, at_least } => update_base_dray(&c, &repo, channel, at_least.as_deref()).await,
             };
             if done.is_err() {
@@ -1726,15 +1784,93 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
     Ok((id, from))
 }
 
-async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool) -> Result<(), String> {
+/// A build with a cheap model's help where `helper` names one: the precheck
+/// first where asked, then the build, then — where an app failed — one auto
+/// fix and one rebuild on the base just saved. Either step failing costs only
+/// its help: the build goes on, and a failed app keeps its Fix button.
+async fn assisted(
+    c: &Conn,
+    repo: &str,
+    mut setup: BaseSetup,
+    current: bool,
+    helper: Option<crate::session::Harness>,
+    precheck: bool,
+) -> Result<(), String> {
+    let p = c.provider;
+    let mut lead = 0;
+    if let Some(harness) = helper.filter(|_| precheck) {
+        step_to(p, repo, 0, StepState::Running, None).await?;
+        let said = match assist::precheck(harness, repo, &setup).await {
+            Ok(Some((next, said))) => {
+                edit_base(p, repo, |b| b.setup = Some(next.clone())).await?;
+                setup = next;
+                said
+            }
+            Ok(None) => "Nothing to add".into(),
+            Err(e) => {
+                eprintln!("[byo {}] precheck of {repo}: {e}", p.id());
+                "Skipped".into()
+            }
+        };
+        step_to(p, repo, 0, StepState::Done, Some(said)).await?;
+        lead = 1;
+    }
+    build(c, repo, &setup, current, lead).await?;
+
+    let Some(harness) = helper else { return Ok(()) };
+    let failures = base_of(&read_bases(p).await, repo).map(|b| b.failed_apps.clone()).unwrap_or_default();
+    if failures.is_empty() {
+        return Ok(());
+    }
+    // A quiet step at the foot of the list while the model reads the errors.
+    edit_base(p, repo, |b| {
+        b.status = BaseStatus::Building;
+        b.steps.push(BuildStep { name: "Auto fix".into(), detail: None, state: StepState::Running });
+    })
+    .await?;
+    let fixed = assist::auto_fix(harness, repo, &setup, &failures).await;
+    let (next, said) = match fixed {
+        Ok(Some(found)) => found,
+        outcome => {
+            if let Err(e) = outcome {
+                eprintln!("[byo {}] auto fix of {repo}: {e}", p.id());
+            }
+            // Nothing to try: the base stays as saved, its failed apps on Fix.
+            return edit_base(p, repo, |b| {
+                b.status = BaseStatus::Ready;
+                if let Some(step) = b.steps.last_mut() {
+                    step.state = StepState::Done;
+                    step.detail = Some("No fix found".into());
+                }
+            })
+            .await
+            .map(drop);
+        }
+    };
+    // One rebuild, on the base just saved, led by the fix it tries.
+    edit_base(p, repo, |b| {
+        b.setup = Some(next.clone());
+        b.failed_apps.clear();
+        b.steps = std::iter::once(BuildStep { name: "Auto fix".into(), detail: Some(said), state: StepState::Done })
+            .chain(plan(repo, &next))
+            .collect();
+    })
+    .await?;
+    build(c, repo, &next, true, 1).await
+}
+
+/// Runs `setup`'s build on `repo`'s base, its steps `lead` places down the
+/// list where a precheck or an auto fix heads it.
+async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usize) -> Result<(), String> {
     let p = c.provider;
     let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
+    let step_to = |at: usize, state: StepState, detail: Option<String>| step_to(p, repo, lead + at, state, detail);
 
-    step_to(p, repo, 0, StepState::Running, None).await?;
+    step_to(0, StepState::Running, None).await?;
     let (id, from) = base_sandbox(c, repo, &base, current).await?;
-    step_to(p, repo, 0, StepState::Done, None).await?;
+    step_to(0, StepState::Done, None).await?;
 
-    step_to(p, repo, 1, StepState::Running, None).await?;
+    step_to(1, StepState::Running, None).await?;
     // No branch named is the repo's default, which a fresh clone is on.
     let clone = format!(
         "{CLONE_SH}\ncd \"$HOME/dray/$n\" && git fetch -q origin && if [ -n \"$DRAY_BRANCH\" ]; then git checkout -q \"$DRAY_BRANCH\" && git pull -q --ff-only origin \"$DRAY_BRANCH\"; else git pull -q --ff-only; fi"
@@ -1743,17 +1879,38 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool) -> Result
     if ran.exit != 0 {
         return Err(format!("Couldn't clone {repo}. Sign in to GitHub for a private repo."));
     }
-    step_to(p, repo, 1, StepState::Done, None).await?;
+    step_to(1, StepState::Done, None).await?;
 
-    step_to(p, repo, 2, StepState::Done, Some(from)).await?;
+    step_to(2, StepState::Done, Some(from)).await?;
 
-    step_to(p, repo, 3, StepState::Running, None).await?;
+    step_to(3, StepState::Running, None).await?;
     if !setup.install.trim().is_empty() {
         run_step(c, &id, repo, "install", &setup.install).await?;
     }
-    step_to(p, repo, 3, StepState::Done, None).await?;
+    step_to(3, StepState::Done, None).await?;
 
-    step_to(p, repo, 4, StepState::Running, None).await?;
+    // An app that fails to build is marked and passed over: the install and
+    // every other app still make a base worth starting tasks from.
+    let apps = buildable(setup);
+    for (i, app) in apps.iter().enumerate() {
+        let at = FIRST_APP_STEP + i;
+        step_to(at, StepState::Running, None).await?;
+        match run_step(c, &id, repo, &format!("build-{i}"), &app.build).await {
+            Ok(()) => step_to(at, StepState::Done, None).await?,
+            Err(error) => {
+                let path = app.path.clone();
+                edit_base(p, repo, |b| {
+                    if let Some(step) = b.steps.get_mut(lead + at) {
+                        step.state = StepState::Failed;
+                    }
+                    b.failed_apps.push(AppFailure { path, error });
+                })
+                .await?;
+            }
+        }
+    }
+
+    step_to(FIRST_APP_STEP + apps.len(), StepState::Running, None).await?;
     save(c, repo, &base, &id).await
 }
 
@@ -1878,7 +2035,8 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str) -> Result<(), Str
         if dray.is_some() {
             b.dray = dray.clone();
         }
-        for step in &mut b.steps {
+        // An app's failed build stays failed on a saved base.
+        for step in b.steps.iter_mut().filter(|s| s.state != StepState::Failed) {
             step.state = StepState::Done;
         }
     })
@@ -1928,7 +2086,13 @@ async fn run_step(c: &Conn, id: &str, repo: &str, step: &str, command: &str) -> 
             _ => {}
         }
     }
-    let tail = exec(c, id, &format!("tail -n 5 \"$HOME/.cache/dray-base/{step}.log\""), json!({}), 30).await?.stdout;
+    // The first lines naming an error, then the last few: a stack trace alone
+    // filled the tail and hid why (pnpm's `ERR_PNPM_…` sat above it).
+    let log = format!("\"$HOME/.cache/dray-base/{step}.log\"");
+    let read = format!(
+        "{{ grep -m 5 -iE '(^|[^a-z])(error|err_)' {log}; tail -n 5 {log}; }} | grep -v '^ *at ' | awk '!seen[$0]++' | cut -c1-300"
+    );
+    let tail = exec(c, id, &read, json!({}), 30).await?.stdout;
     let mut said = tail.trim().to_string();
     for value in env.values().filter(|v| v.len() >= 4) {
         said = said.replace(value, "••••");
@@ -2410,7 +2574,8 @@ async fn tend(c: &Conn) {
 
 /// Tends this server's task machines every minute, on each provider it holds
 /// a key for.
-pub async fn watch() {
+pub async fn watch(sink: crate::sink::Sink) {
+    let _ = SINK.set(sink);
     let mut every = tokio::time::interval(WATCH_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -2428,6 +2593,34 @@ pub async fn watch() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each switched-on app with a build gets its own step between Install
+    /// and Save, which is where `build` counts its steps from.
+    #[test]
+    fn a_build_plans_one_step_per_app_it_builds() {
+        let app = |name: &str, path: &str, enabled: bool, build: &str| BaseApp {
+            name: name.into(),
+            path: path.into(),
+            enabled,
+            build: build.into(),
+            test: String::new(),
+        };
+        let setup = BaseSetup {
+            install: "pnpm install".into(),
+            apps: vec![
+                app("web", "apps/web", true, "pnpm --filter web build"),
+                app("off", "apps/off", false, "cargo build"),
+                app("nobuild", "apps/x", true, " "),
+                app("dray", "apps/desktop/src-tauri", true, "cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml"),
+            ],
+            ..Default::default()
+        };
+        let steps = plan("o/r", &setup);
+        let names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Sandbox", "Clone r", "Sign-ins", "Install", "Build web", "Build dray", "Save base"]);
+        assert_eq!(steps[FIRST_APP_STEP].name, "Build web");
+        assert_eq!(steps[FIRST_APP_STEP + 1].detail.as_deref(), Some("apps/desktop/src-tauri"));
+    }
 
     /// The app reads a remote connect's failure off its sentence alone, so
     /// each of `boat_connect`'s own refusals must read back as its kind.
@@ -2800,6 +2993,7 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             job: None,
             auto: None,
             auto_from: None,
+            failed_apps: Vec::new(),
         };
         assert!(!auto_due(&base, at("2026-12-09T12:00:00Z")), "off is never due");
         base.auto = Some(AutoRebuild { every: Every::Daily, day: 0, minute: 3 * 60 });
