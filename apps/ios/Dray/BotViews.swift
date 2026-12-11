@@ -1124,6 +1124,8 @@ struct StalledCard: View {
                     }
                 }
                 .padding(Theme.Space.xs)
+                // A row swiped to reply slides inside the card, never over its border.
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.border))
                 // The chat's last row: the transcript's row spacing down to the dock, drawn only with the card.
                 .padding(.bottom, 28)
@@ -1168,10 +1170,7 @@ struct StalledCard: View {
     private func row(_ s: Stall) -> some View {
         let need = s.judged.map(\.need) ?? s.item.need.flatMap { n in parseDate(n.at).flatMap { at in
             parseDate(s.item.modified).map { at >= $0 ? n.text : nil } } ?? nil }
-        let go = replying(taskReply(s, need))
-        // Reply beside the row's button rather than in it, where the row would take its tap.
-        return HStack(alignment: .top, spacing: 0) {
-        Button { if reading == nil { read = Task { await pick(s) } } } label: {
+        return Button { if reading == nil { read = Task { await pick(s) } } } label: {
             HStack(alignment: .top, spacing: 10) {
                 BotFace(seed: s.task.id, size: 32)
                 VStack(alignment: .leading, spacing: 3) {
@@ -1216,23 +1215,14 @@ struct StalledCard: View {
                     }
                 }
             }
-            .padding(.leading, Theme.Space.s)
-            .padding(.trailing, go == nil ? Theme.Space.s : 2)
+            .padding(.horizontal, Theme.Space.s)
             .padding(.vertical, 6)
             .contentShape(.rect)
         }
         .buttonStyle(RowButtonStyle())
-        if let go {
-            Button(action: go) {
-                Image(systemName: "arrowshape.turn.up.left").font(Theme.Font.footnote.font).foregroundStyle(Theme.tertiary)
-                    .frame(width: 30, height: 30)
-            }
-            .padding(.top, 2)
-            .accessibilityLabel("Reply")
-            .accessibilityIdentifier("taskReply")
-        }
-        }
-        .swipeToReply(go)
+        .accessibilityIdentifier("taskRow")
+        // A task row replies by swipe alone; only a question carries a Reply button.
+        .swipeToReply(replying(taskReply(s, need)))
     }
 
     /// A reply about a task: the bot is told which, and what its row said it needs.
