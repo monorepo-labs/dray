@@ -86,6 +86,7 @@ import com.yogesh.dray.model.lessonKind
 import com.yogesh.dray.model.prStatus
 import com.yogesh.dray.model.previewLine
 import com.yogesh.dray.model.runningLabel
+import com.yogesh.dray.model.treeParent
 import com.yogesh.dray.model.verdictOf
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.store.Stall
@@ -1076,11 +1077,22 @@ fun BotTasksSheet(
                 Modifier.fillMaxWidth().padding(vertical = 32.dp).wrapContentWidth().widthIn(max = 280.dp),
                 style = Dray.Font.subhead.copy(color = Dray.secondary), textAlign = TextAlign.Center,
             )
+            // A task another listed task started is its subtask, flat in the list: its mark opens the one above it.
+            val kids = store.kids()
+            val byId = tasks.associateBy { it.id }
+            val live = store.items.values.filter { it.archived != true }.map { it.sessionId }.toSet()
+            fun parentOf(k: SessionKey) = store.task(k)?.let { treeParent(it, live) }?.let(byId::get)
             // The desktop Tasks tab's break between groups, each under its label.
             groups.forEachIndexed { i, group ->
                 if (i > 0) Spacer(Modifier.height(16.dp))
                 group.state.label?.let { TaskGroupLabel(it, group.rows.size) }
-                for (k in group.rows) TaskRow(server, k) { dismiss(); open(k) }
+                for (k in group.rows) {
+                    val parent = parentOf(k)
+                    TaskRow(
+                        server, k, kidsWorking = kids[k.id]?.working == true,
+                        parent = parent?.let { p -> (store.task(p)?.title ?: "") to { dismiss(); open(p) } },
+                    ) { dismiss(); open(k) }
+                }
             }
             // The desktop More tab's order: Library, attachments, routines.
             BotLibrary(library, opener::open)
@@ -1100,11 +1112,20 @@ private fun TaskGroupLabel(label: String, count: Int) {
 }
 
 @Composable
-private fun TaskRow(server: String, key: SessionKey, onClick: () -> Unit) {
+private fun TaskRow(
+    server: String, key: SessionKey,
+    /** One of its own subtasks is mid-turn: the asterisk spins on the right. */
+    kidsWorking: Boolean,
+    /** The listed task that started it, by title, and the way to it: a subtask carries the asterisk for a face. */
+    parent: Pair<String, () -> Unit>?,
+    onClick: () -> Unit,
+) {
     val store = LocalStore.current
     val item = store.task(key) ?: return
     val asking = store.isAsking(key)
     val pr = store.prMark(key, item)
+    val working = item.busy && !asking
+    val background = store.inBackground(key) && !asking
     Row(
         Modifier.fillMaxWidth().height(48.dp).alpha(if (item.aside == true) 0.3f else 1f).clip(RoundedCornerShape(Dray.Radius.md))
             .clickable(onClick = onClick).padding(horizontal = 12.dp),
@@ -1113,8 +1134,10 @@ private fun TaskRow(server: String, key: SessionKey, onClick: () -> Unit) {
     ) {
         Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
             when {
-                item.busy && !asking -> Orb(OrbKind.Working)
-                store.inBackground(key) && !asking -> Orb(OrbKind.Background)
+                working -> Orb(OrbKind.Working)
+                background -> Orb(OrbKind.Background)
+                // A subtask has no face of its own: the mark takes the face's place.
+                parent != null -> SubtaskMark(parent.first, openParent = parent.second)
                 else -> BotFace(key.id, size = 22.dp, look = BotFaces.faceOf(asking = asking, unread = item.status == "completed"))
             }
         }
@@ -1122,6 +1145,9 @@ private fun TaskRow(server: String, key: SessionKey, onClick: () -> Unit) {
             item.title.ifEmpty { "Untitled" }, Modifier.weight(1f),
             style = Dray.Font.body.copy(color = if (asking) Dray.accent else Dray.text), maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
+        // The orb holds the face's place while a subtask runs, so the mark moves here and the row still reads as one.
+        if (parent != null && (working || background)) SubtaskMark(parent.first, openParent = parent.second)
+        if (kidsWorking) SubtaskSpinner()
         // Asked of the bot's server, not `key`: a machine paired directly and shared too can hand the shared copy of a task that runs right here.
         if (store.items[SessionKey(server, key.id)] == null) Icon(Icons.Outlined.Dns, "Runs on ${store.name(key.server)}", Modifier.size(12.dp), tint = Dray.secondary)
         pr?.let {

@@ -173,7 +173,9 @@ fun App(incoming: PairLink?, consumed: () -> Unit) {
                     val bot = store.bot(route.key)
                     if (bot != null) BotChatScreen(route.key, bot, ::pop, openTask = { push(Route.Session(it)) },
                         openSession = { push(Route.Session(it)) }) { push(Route.ServerSettings(it)) }
-                    else TranscriptScreen(route.key, ::pop, openChanges = { push(Route.Changes(route.key)) }) { push(Route.ServerSettings(it)) }
+                    else TranscriptScreen(
+                        route.key, ::pop, openChanges = { push(Route.Changes(route.key)) }, openSession = { push(Route.Session(it)) },
+                    ) { push(Route.ServerSettings(it)) }
                 }
                 is Route.Changes -> ChangesScreen(route.key, ::pop)
                 is Route.BotStart -> store.bots[route.server]?.firstOrNull { it.id == route.botId }?.let { bot ->

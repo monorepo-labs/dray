@@ -161,6 +161,14 @@ reads and drives it over the same WebSocket the desktop and iOS use
   picking a branch runs `checkout_branch` at once, so the task starts on it.
   Uncommitted files ask Bring changes or Stash changes first, counted afresh;
   git refusing is said under Where, naming the files.
+- **Subtasks** (#2060, the desktop's #2005, `model/Subtasks.kt`): a task
+  another listed task started carries the six-point asterisk in a bot's Tasks
+  sheet where its face sits (the orb while it works, the asterisk then moving
+  to the right); a tap on the asterisk opens its parent. A row spins the
+  asterisk on its right only while one of its subtasks works; the list does
+  the same for hidden subtasks alone. Above a task's composer, a Subtasks card
+  in Waiting on you's shape and cap lists its unsettled subtasks; never in a
+  bot's chat. Read off the index's `parentSessionId` and `adoptedBy`.
 
 Left for the tasks building on this: New task (Run with), bots and bot chat,
 Changes, the rest of Settings, the PR sheet, the runs sheet behind "N
