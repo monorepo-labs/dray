@@ -2,7 +2,14 @@ import React, { createContext, useContext, useState } from "react";
 import ReactDOM from "react-dom/client";
 
 import BotAvatar from "@/components/BotAvatar";
-import BotFace, { COLOURS, FACE_SHAPES, type FaceFinish, swatchBackground } from "@/components/BotFace";
+import BotFace, {
+  COLOURS,
+  FACE_SHAPES,
+  type FaceFinish,
+  type FaceState,
+  type WorkStyle,
+  swatchBackground,
+} from "@/components/BotFace";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
 import { SHAPES } from "@/lib/botAvatar";
@@ -13,12 +20,25 @@ import "../App.css";
 /// every hue, at each size the app draws a face, and in the new-bot picker.
 /// Nothing in the app uses the new faces yet.
 
-/// Flat or gradient, from the switch at the top, for every face on the page;
-/// `?finish=gradient` opens on the gradient one.
-const Finish = createContext<FaceFinish>("flat");
+/// What every face on the page shows, from the switches at the top. The
+/// query opens on any of it: `?finish=gradient&state=working&work=think&pace=0.8`.
+type Look = { finish: FaceFinish; state: FaceState; work: WorkStyle; pace: number };
 
-function Face(props: Omit<React.ComponentProps<typeof BotFace>, "finish">) {
-  return <BotFace {...props} finish={useContext(Finish)} />;
+function lookFromQuery(): Look {
+  const q = new URLSearchParams(location.search);
+  const state = q.get("state");
+  return {
+    finish: q.get("finish") === "gradient" ? "gradient" : "flat",
+    state: state === "working" || state === "attention" ? state : "idle",
+    work: q.get("work") === "think" ? "think" : "read",
+    pace: Math.min(1, Math.max(0, Number(q.get("pace") ?? 0.5))),
+  };
+}
+
+const LookContext = createContext<Look>(lookFromQuery());
+
+function Face(props: Omit<React.ComponentProps<typeof BotFace>, keyof Look>) {
+  return <BotFace {...props} {...useContext(LookContext)} />;
 }
 
 /// The clover, ghost and brain are ours alone, so their Blobatar cells stay empty.
@@ -120,33 +140,37 @@ function EveryHue() {
   );
 }
 
-/// Every state the faces move through, as Grok Bot's face does in Yogesh's
-/// video, with how to bring each one on.
+/// Every state a face shows, with how to bring each one on.
 const STATES = [
   {
     name: "Idle",
-    how: "Always, on its own.",
-    what: "A slow breath every 5s: up 7.5% over 1.3s, held, back over 1.3s, easing in and out. At the top of it the eyes glance left, then right, then home.",
+    how: "State: Idle. The default.",
+    what: "Still: no breath, no glance, no blink.",
   },
   {
-    name: "Blink",
-    how: "Every 2s, idle or hovered.",
-    what: "Shut in 110ms, held 30ms, open in 150ms, eased: the pill squashes to a dot, then a dash, then back.",
+    name: "Needs attention",
+    how: "State: Needs attention.",
+    what: "Grok Bot's motion: a breath (up 7.5%, held, back) with a glance left then right at its peak, and a blink that squashes the pill to a dot, a dash and back. The pace slider runs it from Chill (10s breath, 4s blink, 0.6 of the reach: barely moving) through the middle (5s, 2s, Grok Bot's own) to Urgent (2.5s, 1s, 1.4 of the reach).",
+  },
+  {
+    name: "Working: reading",
+    how: "State: Working, Reading.",
+    what: "The eyes run along a line left to right in 1.1s, hop back to the next line down, three lines, then back to the top: a 4.2s loop. One quick blink a loop.",
+  },
+  {
+    name: "Working: thinking",
+    how: "State: Working, Thinking.",
+    what: "The face bobs 3px every 1.4s while the eyes, turned up, drift slowly from one side to the other and back over 5.6s. A quick blink every 2.8s.",
   },
   {
     name: "Follow",
-    how: "Move the pointer over a face.",
-    what: "The breath pauses and the eyes turn toward the pointer, riding a critically damped spring: halfway in 35ms, 90% in 81ms, settled within 2% by 121ms, never overshooting. They slide over the face like a ball turning and the face tilts a little as they look aside.",
-  },
-  {
-    name: "Home",
-    how: "Move the pointer off.",
-    what: "The eyes glide back to the middle the same way and the breath picks up where it paused.",
+    how: "Move the pointer over a face, in any state.",
+    what: "The body's motion pauses and the eyes turn toward the pointer on a critically damped spring: halfway in 35ms, 90% in 81ms, settled within 2% by 121ms. Move off and they glide home the same way and the motion picks up where it paused.",
   },
   {
     name: "Small sizes",
     how: "Rows, chips, the @ menu: 20px and under.",
-    what: "The same motion at less than half the breath and glance, which at full size reads as twitching there.",
+    what: "Every state at 0.4 of its reach, which at full size reads as twitching there.",
   },
 ];
 
@@ -180,7 +204,7 @@ function Motion({ hue }: { hue: number }) {
 
 /// The new-bot dialog's preview and shape grid, drawn with the new faces.
 function Picker() {
-  const finish = useContext(Finish);
+  const { finish } = useContext(LookContext);
   const [shape, setShape] = useState<string>("cloud");
   const [hue, setHue] = useState<number>(250);
   return (
@@ -245,13 +269,66 @@ const FINISHES: { value: FaceFinish; label: string }[] = [
   { value: "gradient", label: "Gradient" },
 ];
 
+const FACE_STATES: { value: FaceState; label: string }[] = [
+  { value: "idle", label: "Idle" },
+  { value: "working", label: "Working" },
+  { value: "attention", label: "Needs attention" },
+];
+
+const WORK_STYLES: { value: WorkStyle; label: string }[] = [
+  { value: "read", label: "Reading" },
+  { value: "think", label: "Thinking" },
+];
+
+function Controls({ look, set }: { look: Look; set: (change: Partial<Look>) => void }) {
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      {FINISHES.map((f) => (
+        <Chip key={f.value} on={look.finish === f.value} onClick={() => set({ finish: f.value })}>
+          {f.label}
+        </Chip>
+      ))}
+      <span className="mx-1 h-4 w-px bg-border" />
+      {FACE_STATES.map((f) => (
+        <Chip key={f.value} on={look.state === f.value} onClick={() => set({ state: f.value })}>
+          {f.label}
+        </Chip>
+      ))}
+      {look.state === "working" && (
+        <>
+          <span className="mx-1 h-4 w-px bg-border" />
+          {WORK_STYLES.map((w) => (
+            <Chip key={w.value} on={look.work === w.value} onClick={() => set({ work: w.value })}>
+              {w.label}
+            </Chip>
+          ))}
+        </>
+      )}
+      {look.state === "attention" && (
+        <label className="ml-2 flex items-center gap-2 text-xs text-muted-foreground">
+          Chill
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={look.pace}
+            onChange={(e) => set({ pace: Number(e.target.value) })}
+            aria-label="Pace"
+            className="w-40"
+          />
+          Urgent
+        </label>
+      )}
+    </div>
+  );
+}
+
 function Demo() {
   const [hue, setHue] = useState<number>(185);
-  const [finish, setFinish] = useState<FaceFinish>(() =>
-    new URLSearchParams(location.search).get("finish") === "gradient" ? "gradient" : "flat",
-  );
+  const [look, setLook] = useState<Look>(lookFromQuery);
   return (
-    <Finish.Provider value={finish}>
+    <LookContext.Provider value={look}>
     <TooltipProvider>
       <div className="flex min-h-screen flex-col gap-8 bg-background p-8 pb-48 text-foreground">
         <header className="flex flex-col gap-1">
@@ -259,16 +336,10 @@ function Demo() {
           <p className="text-ui text-muted-foreground">
             Our own upright faces, traced from Yogesh's front views. Same shape names and hues, so every saved bot keeps its pick.
           </p>
-          <div className="mt-2 flex items-center gap-2">
-            {FINISHES.map((f) => (
-              <Chip key={f.value} on={finish === f.value} onClick={() => setFinish(f.value)}>
-                {f.label}
-              </Chip>
-            ))}
-          </div>
+          <Controls look={look} set={(change) => setLook((l) => ({ ...l, ...change }))} />
         </header>
 
-        <Section title="Motion" note="Every face on this page moves. Move the pointer over one and its eyes follow.">
+        <Section title="Motion" note="Every face on this page shows the state picked at the top. Move the pointer over one and its eyes follow.">
           <Motion hue={hue} />
         </Section>
 
@@ -293,7 +364,7 @@ function Demo() {
       </div>
       <DemoThemeBar />
     </TooltipProvider>
-    </Finish.Provider>
+    </LookContext.Provider>
   );
 }
 
@@ -301,11 +372,9 @@ function Demo() {
 /// Grok Bot's in Yogesh's video, on the video's backdrop, so a recording of it
 /// can play beside the video frame for frame.
 function Solo({ shape }: { shape: string }) {
-  const params = new URLSearchParams(location.search);
-  const finish = params.get("finish") === "gradient" ? "gradient" : "flat";
   return (
     <div className="flex h-screen items-center justify-center" style={{ background: "#1e1e1e" }}>
-      <BotFace seed="solo" avatar={{ shape, hue: 361 }} motion="full" finish={finish} className="block size-[272px]" />
+      <BotFace seed="solo" avatar={{ shape, hue: 361 }} motion="full" {...lookFromQuery()} className="block size-[272px]" />
     </div>
   );
 }

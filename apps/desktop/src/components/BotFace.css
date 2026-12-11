@@ -1,19 +1,9 @@
-/* A bot face's idle life, taken off Grok Bot's face (#2034): a slow breath
-   with a glance left then right at its peak, and a quick blink every two
-   seconds. Hover swaps the breath and glance for BotFace's own roll. */
-
-.bot-face {
-  --bf-breathe: 1.075;
-  --bf-left: -6px;
-  --bf-right: 4px;
-}
-
-/* At row sizes the same motion reads as twitching. */
-.bot-face[data-motion="subtle"] {
-  --bf-breathe: 1.03;
-  --bf-left: -3px;
-  --bf-right: 2px;
-}
+/* A bot face's life by state (#2034). Idle is still. Needs attention is
+   Grok Bot's own motion: a breath with a glance left then right at its peak,
+   and a blink, at a pace BotFace sets through --bf-cycle and --bf-blink.
+   Working reads as busy: eyes scanning lines, or a bob with eyes looking up.
+   The pointer's follow runs over any of them. Amplitudes come in as
+   variables BotFace sets for the face's size and pace. */
 
 .bot-face .bf-breathe,
 .bot-face .bf-glance,
@@ -33,23 +23,52 @@
   transform-origin: center;
 }
 
-.bot-face[data-motion] .bf-breathe {
+.bot-face[data-motion][data-state="attention"] .bf-breathe {
   animation-name: bf-breathe;
-  animation-duration: 5s;
+  animation-duration: var(--bf-cycle, 5s);
 }
 
-.bot-face[data-motion] .bf-glance {
+.bot-face[data-motion][data-state="attention"] .bf-glance {
   animation-name: bf-glance;
-  animation-duration: 5s;
+  animation-duration: var(--bf-cycle, 5s);
 }
 
-.bot-face[data-motion] .bf-blink {
+.bot-face[data-motion][data-state="attention"] .bf-blink {
   animation-name: bf-blink;
-  animation-duration: 2s;
+  animation-duration: var(--bf-blink, 2s);
 }
 
-/* Rolling: the eyes are BotFace's to move, and the breath and glance hold
-   where they are rather than jump back to rest, picking up again on leave. */
+/* Reading: the eyes run along a line, hop back to the next one down, three
+   lines, then up to the top again; blinks are rarer, as when absorbed. */
+.bot-face[data-motion][data-state="working"][data-work="read"] .bf-glance {
+  animation-name: bf-read;
+  animation-duration: 4.2s;
+}
+
+.bot-face[data-motion][data-state="working"][data-work="read"] .bf-blink {
+  animation-name: bf-blink-short;
+  animation-duration: 4.2s;
+}
+
+/* Thinking: the whole face bobs steadily while the eyes, turned up, drift
+   from one side to the other and back. */
+.bot-face[data-motion][data-state="working"][data-work="think"] .bf-breathe {
+  animation-name: bf-bob;
+  animation-duration: 1.4s;
+}
+
+.bot-face[data-motion][data-state="working"][data-work="think"] .bf-glance {
+  animation-name: bf-think;
+  animation-duration: 5.6s;
+}
+
+.bot-face[data-motion][data-state="working"][data-work="think"] .bf-blink {
+  animation-name: bf-blink-short;
+  animation-duration: 2.8s;
+}
+
+/* Following the pointer: the eyes are BotFace's, and the body's motion holds
+   where it is rather than jump back to rest, picking up again on leave. */
 .bot-face[data-rolling] .bf-breathe,
 .bot-face[data-rolling] .bf-glance {
   animation-play-state: paused;
@@ -89,9 +108,56 @@
   }
 }
 
-/* Shut in 110ms easing in, held 30ms, open in 150ms easing out: a pill, a
-   dot, a dash, and back. A little slower than the video's 200ms, so it reads
-   as a glide rather than a flicker. */
+@keyframes bf-read {
+  0% {
+    transform: translate(calc(var(--bf-amp) * -6px), calc(var(--bf-amp) * -3px));
+  }
+  27% {
+    transform: translate(calc(var(--bf-amp) * 6px), calc(var(--bf-amp) * -3px));
+  }
+  33% {
+    transform: translate(calc(var(--bf-amp) * -6px), 0);
+  }
+  60% {
+    transform: translate(calc(var(--bf-amp) * 6px), 0);
+  }
+  66% {
+    transform: translate(calc(var(--bf-amp) * -6px), calc(var(--bf-amp) * 3px));
+  }
+  93% {
+    transform: translate(calc(var(--bf-amp) * 6px), calc(var(--bf-amp) * 3px));
+  }
+  100% {
+    transform: translate(calc(var(--bf-amp) * -6px), calc(var(--bf-amp) * -3px));
+  }
+}
+
+@keyframes bf-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(calc(var(--bf-amp) * -3px));
+  }
+}
+
+@keyframes bf-think {
+  0%,
+  100% {
+    transform: translate(calc(var(--bf-amp) * 5px), calc(var(--bf-amp) * -7px));
+  }
+  40%,
+  50% {
+    transform: translate(calc(var(--bf-amp) * -5px), calc(var(--bf-amp) * -7px));
+  }
+  90% {
+    transform: translate(calc(var(--bf-amp) * 5px), calc(var(--bf-amp) * -7px));
+  }
+}
+
+/* Shut in about a seventh of a blink cycle, eased in and out: a pill, a dot,
+   a dash, and back. A slow cycle gives a lazy blink, a fast one a quick one. */
 @keyframes bf-blink {
   0%,
   40% {
@@ -106,6 +172,25 @@
     animation-timing-function: cubic-bezier(0.1, 0.55, 0.45, 1);
   }
   54.5%,
+  100% {
+    transform: scaleY(1);
+  }
+}
+
+/* The same blink in a narrower slice of its cycle, for the working loops,
+   whose long cycles would otherwise draw it out: about 270ms in 4.2s. */
+@keyframes bf-blink-short {
+  0%,
+  44% {
+    transform: scaleY(1);
+    animation-timing-function: cubic-bezier(0.55, 0, 0.9, 0.45);
+  }
+  46.5%,
+  47.2% {
+    transform: scaleY(0.12);
+    animation-timing-function: cubic-bezier(0.1, 0.55, 0.45, 1);
+  }
+  50.5%,
   100% {
     transform: scaleY(1);
   }

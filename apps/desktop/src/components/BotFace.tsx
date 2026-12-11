@@ -69,25 +69,41 @@ export function swatchBackground(hue: number, finish: FaceFinish = "flat"): stri
 }
 
 /// How a face moves: `full` at chat-header and dialog sizes, `subtle` at row
-/// sizes, where the same motion reads as twitching. Without one it is still.
+/// sizes, where the same motion reads as twitching. Without one it is still
+/// whatever its state, and its eyes do not follow the pointer.
 export type FaceMotion = "full" | "subtle";
+
+/// What the bot is doing, as its face shows it: `idle` holds still,
+/// `working` looks busy, `attention` breathes, glances and blinks.
+export type FaceState = "idle" | "working" | "attention";
+
+/// How a working face looks busy: eyes scanning lines, or a bob with the
+/// eyes turned up.
+export type WorkStyle = "read" | "think";
 
 /// A bot's face drawn from our own shapes: an upright body and two upright
 /// pill eyes, the same size on every shape. A bot with no pick takes one
-/// seeded from `seed`. With `motion` it breathes, glances and blinks, and its
-/// eyes follow the pointer while it is over the face.
+/// seeded from `seed`. With `motion` it moves as its `state` says, and its
+/// eyes follow the pointer while it is over the face. `pace`, 0 to 1, takes
+/// needs-attention from chill to urgent.
 export default function BotFace({
   seed,
   avatar,
   className,
   motion,
   finish = "flat",
+  state = "idle",
+  work = "read",
+  pace = 0.5,
 }: {
   seed: string;
   avatar: Avatar | null | undefined;
   className?: string;
   motion?: FaceMotion;
   finish?: FaceFinish;
+  state?: FaceState;
+  work?: WorkStyle;
+  pace?: number;
 }) {
   const face = avatar ?? seededAvatar(seed);
   const name = isShape(face.shape) ? face.shape : "round";
@@ -108,8 +124,10 @@ export default function BotFace({
       aria-hidden
       className={cn("bot-face shrink-0", className)}
       data-motion={motion}
+      data-state={state}
+      data-work={work}
       data-rolling={rolling || undefined}
-      style={{ "--bf-delay": delay } as React.CSSProperties}
+      style={{ "--bf-delay": delay, ...paceVars(motion, pace) } as React.CSSProperties}
       onPointerEnter={motion ? follow.track : undefined}
       onPointerMove={motion ? follow.track : undefined}
       onPointerLeave={motion ? follow.home : undefined}
@@ -165,6 +183,24 @@ export default function BotFace({
       </g>
     </svg>
   );
+}
+
+/// The CSS variables that size and time a face's motion. Pace runs the
+/// needs-attention cycle from half speed (10s breath, 4s blink: barely
+/// moving) through Grok Bot's own (5s, 2s) to double (2.5s, 1s), and its reach
+/// from 0.6 to 1.4 of Grok Bot's. Row sizes move at 0.4 of the reach.
+function paceVars(motion: FaceMotion | undefined, pace: number) {
+  const size = motion === "subtle" ? 0.4 : 1;
+  const speed = 2 ** (2 * (pace - 0.5));
+  const reach = (0.6 + 0.8 * pace) * size;
+  return {
+    "--bf-amp": size,
+    "--bf-cycle": `${(5 / speed).toFixed(2)}s`,
+    "--bf-blink": `${(2 / speed).toFixed(2)}s`,
+    "--bf-breathe": (1 + 0.075 * reach).toFixed(4),
+    "--bf-left": `${(-6 * reach).toFixed(2)}px`,
+    "--bf-right": `${(4 * reach).toFixed(2)}px`,
+  };
 }
 
 function hashSeed(seed: string): number {
