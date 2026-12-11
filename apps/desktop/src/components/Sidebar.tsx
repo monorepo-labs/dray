@@ -22,7 +22,6 @@ import type { Kids } from "@/lib/crew";
 import Orb from "@/components/Orb";
 import BotAvatar, { faceOf } from "@/components/BotAvatar";
 import { setFaceFinish, setGlossEyes, useFaceFinish, useGlossEyes } from "@/lib/faceFinish";
-import { TypingDots } from "@/components/chat/BotTranscript";
 import { botAt, greetingOf, moveBot, previewLine, type BotEntry } from "@/lib/bots";
 
 import PrStateIcon, { ChecksRunningIcon, prStateLabel } from "@/components/PrStateIcon";
@@ -2252,14 +2251,8 @@ function BotRow({
                   taller than the time, and swapping them moved the whole row. */}
               {digit && <Kbd className="absolute top-1/2 right-0 -translate-y-1/2">{digit}</Kbd>}
             </span>
-            {/* A messenger's typing dots stand in for the last message while it works. */}
-            {status === "in_progress" && !asking ? (
-              <span className="flex h-[1lh] items-center text-ui">
-                <TypingDots small />
-              </span>
-            ) : (
-              glimpse && <span className="truncate text-ui text-foreground/70">{glimpse}</span>
-            )}
+            {/* The face's typing-dot eyes say it works; the line keeps its last message. */}
+            {glimpse && <span className="truncate text-ui text-foreground/70">{glimpse}</span>}
           </span>}
         </button>
         </TooltipTrigger>
