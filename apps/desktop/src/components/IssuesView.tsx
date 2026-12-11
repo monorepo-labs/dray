@@ -104,6 +104,20 @@ const SCOPES: Record<IssueTracker, { value: IssueScope; label: string }[]> = {
   gitlab: [],
 };
 
+/// GitHub's chips with no repository picked, where the list is a search of all
+/// of GitHub (#2048). "All" there would be everybody's issues, so the reader's
+/// own wide question, what involves them, takes its place and leads.
+const ALL_REPOS_SCOPES: { value: IssueScope; label: string }[] = [
+  { value: "involved", label: "Involves me" },
+  { value: "assigned", label: "Assigned to me" },
+];
+
+/// The scope a repository pick lands on: the new chips' first, every time. A
+/// scope carried across would be the other view's default worn as a choice.
+function scopeForRepo(repo: string | null): IssueScope {
+  return (repo ? SCOPES.github : ALL_REPOS_SCOPES)[0].value;
+}
+
 /// GitHub's two states, as a switch rather than as two headings.
 ///
 /// **It has exactly two, which is what makes a heading per state the wrong
@@ -203,10 +217,10 @@ export default function IssuesView({
   /// down the wire. Empty until that read lands, which draws a plain glyph.
   const statesFor = (issue: Issue) =>
     (issue.team && filters?.teamStates[issue.team]) || [];
-  /// Whether the GitHub half has nothing it could read. Not an error and not a
-  /// failed read — the page simply has no repository named yet, which is the
-  /// state it opens in the first time.
-  const needsRepo = tracker === "github" && !query.teamId;
+  /// GitHub with no repository picked: a search across all of them, so each
+  /// row names its own.
+  const allRepos = tracker === "github" && !query.teamId;
+  const scopes = allRepos ? ALL_REPOS_SCOPES : SCOPES[tracker];
 
   // **The row the keys act on: the open one, or the one last opened.** Kept
   // after the pane shuts, so ⌘E and Return have something to reopen, and synced
@@ -321,7 +335,7 @@ export default function IssuesView({
             somebody finds that out. */}
         <IssueTrackerChips tracker={tracker} className="mr-1" />
 
-        {SCOPES[tracker].map((scope) => (
+        {scopes.map((scope) => (
           // Chips rather than a menu, because these are the two questions worth
           // one press: what is mine to do, and what did I ask for. Everything
           // that narrows *within* an answer is behind the control beside them.
@@ -359,12 +373,10 @@ export default function IssuesView({
             fit on its own, so a row an icon's width too long wrapped a lone
             spinner onto a second line under a first that still looked full.
 
-            **The repository is a control on the row, not a row in a menu.** It
-            is not a filter narrowing a list the page can already draw — under
-            GitHub it *is* the list, so with none picked there is nothing on
-            screen at all. Buried behind the sliders icon it was both invisible
-            when set and unfindable when not, and the label filter beside it was
-            the same story one menu deeper. */}
+            **The repository is a control on the row, not a row in a menu.**
+            Under GitHub it decides what the list is — every repository's issues
+            or one's — and buried behind the sliders icon it was both invisible
+            when set and unfindable when not. */}
         {/* A growing spacer rather than `ml-auto` on the group, and the
             difference is what happens on the *second* line. `ml-auto` is the
             group's own margin, so it right-aligns it wherever it lands and a
@@ -385,8 +397,11 @@ export default function IssuesView({
                 // repository, so a pick carried across would narrow the new
                 // list by a name it has never heard of and draw nothing, with a
                 // lit control as the only clue why.
-                onPick={(teamId) => teamId && set({ teamId, label: null, issueType: null })}
-                placeholder="Choose a repository"
+                onPick={(teamId) =>
+                  set({ teamId, label: null, issueType: null, scope: scopeForRepo(teamId) })
+                }
+                placeholder="All repositories"
+                anyLabel="All repositories"
               />
               <LabelMenu
                 title="Type"
@@ -449,49 +464,6 @@ export default function IssuesView({
           the window's: with the pane open the list is narrow in a wide window,
           and viewport breakpoints kept every chip and left the title a letter. */}
       <div ref={listRef} className="@container min-h-0 flex-1 overflow-y-auto">
-        {/* **Nothing is read until a repository is picked**, and that is the
-            GitHub half's own resting state rather than a failure: an issue
-            number means nothing without one, and reading every attached project
-            would be a `gh` spawn per repo for a list nobody asked for. Above the
-            reading line, since there is no read to report on. */}
-        {needsRepo ? (
-          // **The repositories are the empty state, not a sentence about
-          // them.** "Choose a repository" with no repositories on screen is an
-          // instruction the reader then has to go and work out how to follow —
-          // and the control that would have answered it was a row inside a menu
-          // behind a glyph. The list this page cannot draw without is the one
-          // thing worth putting in the space where that list goes.
-          <div className="flex flex-col items-start gap-1 px-3 py-4">
-            {filters === null ? (
-              <p className="text-ui text-muted-foreground">Reading…</p>
-            ) : filters.teams.length > 0 ? (
-              <>
-                <p className="pb-1 text-ui text-muted-foreground">
-                  Choose a repository to see its issues.
-                </p>
-                {filters.teams.map((option) => (
-                  <button
-                    key={option.id}
-                    type="button"
-                    onClick={() => set({ teamId: option.id })}
-                    className="flex items-center gap-2 rounded-md px-2 py-1.5 text-ui transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
-                  >
-                    <GitHubIcon className="size-3.5 text-muted-foreground" />
-                    {option.name}
-                  </button>
-                ))}
-              </>
-            ) : (
-              // The cure is attaching a project, which happens elsewhere — so
-              // this one stays a sentence, and names what makes a project
-              // count rather than leaving the reader to guess.
-              <p className="text-ui text-muted-foreground">
-                Attach a project with a GitHub remote to see its issues.
-              </p>
-            )}
-          </div>
-        ) : (
-          <>
             {/* Nothing else while the first read is out — not even the settled
                 headings, which are the one part of this list that can be drawn
                 without an answer and so were the only thing on screen. A page
@@ -506,12 +478,16 @@ export default function IssuesView({
                   : query.settled
                     ? query.scope === "all"
                       ? "No closed issues in this repository."
-                      : "Nothing closed is assigned to you."
+                      : query.scope === "involved"
+                        ? "Nothing closed involves you."
+                        : "Nothing closed is assigned to you."
                     : query.scope === "created"
                       ? "Nothing you filed is open."
                       : query.scope === "all"
                         ? "No open issues in this repository."
-                        : "Nothing assigned to you."}
+                        : query.scope === "involved"
+                          ? "Nothing open involves you."
+                          : "Nothing assigned to you."}
               </p>
             )}
 
@@ -526,6 +502,7 @@ export default function IssuesView({
                     key={issue.id}
                     issue={issue}
                     picked={issue.identifier === cursor?.identifier}
+                    showRepo={allRepos}
                     scopedToMe={query.scope === "assigned"}
                     states={statesFor(issue)}
                     onPick={onPick}
@@ -592,8 +569,6 @@ export default function IssuesView({
                   </ListGroup>
                 );
               })}
-          </>
-        )}
       </div>
     </div>
   );
@@ -992,12 +967,15 @@ function FilterMenu({
 function IssueRow({
   issue,
   picked,
+  showRepo = false,
   scopedToMe,
   states,
   onPick,
 }: {
   issue: Issue;
   picked: boolean;
+  /// The list spans repositories, so the row names its own.
+  showRepo?: boolean;
   /// Whether the list this row is in was narrowed to the reader's own issues,
   /// which is what makes the assignee's face a second copy of the chip above.
   scopedToMe: boolean;
@@ -1055,11 +1033,11 @@ function IssueRow({
           rows are all the same width without it, so nothing goes ragged. */}
       {issue.tracker === "linear" && <PriorityMenu issue={issue} priority={issue.priority} />}
 
-      {/* Every row here is in the one repository the page is reading, so a
-          GitHub identifier would spend this column saying the slug over and
-          over. The number is what tells the rows apart — and the column is
-          narrower for it, or the width a `DRA-123` needs sits as a gap beside
-          every `#108` on a page that has already dropped the priority glyph. */}
+      {/* The number alone under GitHub, the slug saying itself over and over
+          otherwise — the repository goes by the title when the list spans
+          several. Narrower for it, or the width a `DRA-123` needs sits as a gap
+          beside every `#108` on a page that has already dropped the priority
+          glyph. */}
       <span
         className={cn(
           "shrink-0 truncate text-muted-foreground tabular-nums",
@@ -1084,6 +1062,14 @@ function IssueRow({
           pane, which carries the same menu. */}
       {issue.tracker !== "github" && (
         <StatusMenu issue={issue} state={issue.state} states={states} />
+      )}
+
+      {/* A column of its own before the title: after it, the row's tail (PR
+          chip, faces) is a different width on every row and the name wandered. */}
+      {showRepo && (
+        <span className="hidden w-24 shrink-0 truncate text-muted-foreground @md:inline">
+          {issue.team?.split("/").pop()}
+        </span>
       )}
 
       <span className="min-w-0 flex-1 truncate">{issue.title}</span>

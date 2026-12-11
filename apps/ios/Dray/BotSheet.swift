@@ -1,12 +1,7 @@
 import SwiftUI
 
-/// The desktop's `SHAPES` and `HUES` (botAvatar.ts), in its order.
-private let botShapes = ["round", "organic", "boxy", "capsule", "nub", "cloud", "hexagon", "sun", "triangle"]
-private let botHues: [(name: String, hue: Double)] = [
-    ("Red", 25), ("Orange", 50), ("Amber", 80), ("Green", 145), ("Teal", 185), ("Blue", 250), ("Purple", 295), ("Pink", 340),
-]
 /// `DEFAULT_AVATAR`: where a bot made before there was a pick starts.
-private let defaultAvatar = BotAvatar(shape: "cloud", hue: 250)
+private let defaultAvatar = BotAvatar.standard
 
 /// The desktop's New bot / Edit bot dialog: a face, a name, a shape and a
 /// colour, with the agent and model it runs on. A new bot also picks its machine
@@ -46,7 +41,7 @@ struct BotSheet: View {
             ScrollView {
                 VStack(spacing: Theme.Space.xl) {
                     // A fixed seed, so the faces differ by shape and colour alone, as on the desktop.
-                    BotFace(seed: "new-bot", avatar: avatar, size: 96)
+                    BotFace(seed: "new-bot", avatar: avatar, size: 96, state: .alive, pace: 0)
                     TextField("Name your bot", text: $name)
                         .font(Theme.Font.headline)
                         .multilineTextAlignment(.center)
@@ -178,31 +173,36 @@ struct BotSheet: View {
 
     private var shapes: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5), spacing: Theme.Space.s) {
-            ForEach(botShapes, id: \.self) { shape in
-                Button { avatar = BotAvatar(shape: shape, hue: avatar.hue) } label: {
-                    BotFace(seed: "new-bot", avatar: BotAvatar(shape: shape, hue: avatar.hue), size: 36)
+            ForEach(BotAvatar.shapes, id: \.self) { shape in
+                let picked = avatar.shapeName == shape
+                let face = BotAvatar(shape: shape, hue: avatar.hue, colour: avatar.colour)
+                Button { avatar = face } label: {
+                    BotFace(seed: "new-bot", avatar: face, size: 36)
                         .frame(width: 52, height: 52)
-                        .overlay(Circle().strokeBorder(Theme.text.opacity(avatar.shape == shape ? 0.6 : 0), lineWidth: 2))
+                        .overlay(Circle().strokeBorder(Theme.text.opacity(picked ? 0.6 : 0), lineWidth: 2))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(shape)
-                .accessibilityAddTraits(avatar.shape == shape ? .isSelected : [])
+                .accessibilityAddTraits(picked ? .isSelected : [])
             }
         }
     }
 
     private var colours: some View {
-        HStack(spacing: 10) {
-            ForEach(botHues, id: \.hue) { c in
-                Button { avatar = BotAvatar(shape: avatar.shape, hue: c.hue) } label: {
-                    Circle().fill(swatch(c.hue)).frame(width: 28, height: 28)
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: Theme.Space.s) {
+            ForEach(BotAvatar.colours, id: \.name) { c in
+                let picked = avatar.named == c
+                Button { avatar = avatar.with(c) } label: {
+                    Circle().fill(swatch(c)).frame(width: 28, height: 28)
+                        // White needs an edge on a white sheet.
+                        .overlay(Circle().strokeBorder(.black.opacity(0.12), lineWidth: 1))
                         .padding(3)
-                        .overlay(Circle().strokeBorder(Theme.text.opacity(avatar.hue == c.hue ? 0.7 : 0), lineWidth: 2))
+                        .overlay(Circle().strokeBorder(Theme.text.opacity(picked ? 0.7 : 0), lineWidth: 2))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(c.name)
-                .accessibilityAddTraits(avatar.hue == c.hue ? .isSelected : [])
+                .accessibilityLabel(c.label)
+                .accessibilityAddTraits(picked ? .isSelected : [])
             }
         }
     }
@@ -333,19 +333,17 @@ struct BotSheet: View {
 }
 
 extension BotAvatar {
-    var json: JSON { .object(["shape": .string(shape), "hue": .number(hue)]) }
+    var json: JSON {
+        var o: [String: JSON] = ["shape": .string(shape), "hue": .number(hue)]
+        if let colour { o["colour"] = .string(colour) }
+        return .object(o)
+    }
 }
 
-/// `swatch()`: `oklch(0.68 0.16 hue)`, a picked face's own colour.
-private func swatch(_ hue: Double) -> Color {
-    let h = hue * .pi / 180
-    let (l, a, b) = (0.68, 0.16 * cos(h), 0.16 * sin(h))
-    let l_ = pow(l + 0.3963377774 * a + 0.2158037573 * b, 3)
-    let m_ = pow(l - 0.1055613458 * a - 0.0638541728 * b, 3)
-    let s_ = pow(l - 0.0894841775 * a - 1.2914855480 * b, 3)
-    // Linear sRGB; Color's .sRGBLinear space applies the transfer curve itself.
-    let r = 4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_
-    let g = -1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_
-    let bl = -0.0041960863 * l_ - 0.7034186147 * m_ + 1.7076147010 * s_
-    return Color(.sRGBLinear, red: max(0, min(1, r)), green: max(0, min(1, g)), blue: max(0, min(1, bl)))
+/// `swatchBackground`: a colour in the faces' own gloss.
+private func swatch(_ c: BotAvatar.Colour) -> RadialGradient {
+    let s = BotFace.stops(BotAvatar.standard.with(c), dark: false)
+    // CSS's `circle at 32% 24%` reaches the far corner, 1.02 of the side away.
+    return RadialGradient(stops: [.init(color: s[0], location: 0), .init(color: s[1], location: 0.55), .init(color: s[2], location: 1)],
+                          center: UnitPoint(x: 0.32, y: 0.24), startRadius: 0, endRadius: 28 * 1.02)
 }

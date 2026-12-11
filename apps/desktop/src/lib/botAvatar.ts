@@ -57,7 +57,7 @@ export function withColour(avatar: BotAvatar, colour: Colour): BotAvatar {
   return { ...avatar, hue: colour.hue, colour: colour.name };
 }
 
-export const DEFAULT_AVATAR: BotAvatar = { shape: "round", hue: 250, colour: "blue" };
+export const DEFAULT_AVATAR: BotAvatar = { shape: "round", hue: 250, colour: "white" };
 
 /// A face for something with no pick of its own, such as a task a bot started:
 /// a shape and colour from the seed.

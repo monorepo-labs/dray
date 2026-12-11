@@ -199,6 +199,16 @@ handful they happened to open themselves — a smaller question than anybody ope
 this page to ask. Where Linear's list is a whole workspace and "everything"
 there is a firehose, one repository's open issues is exactly the useful list.
 
+**With no repository picked**, the list is one search across GitHub (#2048), and
+"All" there would be everybody's issues, so the pair is
+
+> Involves me
+> Assigned to me
+
+"Involves me" leads and is the default: GitHub's `involves:@me`, the question the
+pull requests page asks. Picking a repository lands on "Assigned to me", and
+picking All repositories lands back on "Involves me": each view's own default.
+
 **Search field placeholder**
 
 > Search issues
@@ -238,7 +248,7 @@ track-and-thumb switch the trackers use, with words rather than glyphs
 **Repository control**, on the filter row, wearing GitHub's mark and the
 repository's name on its face — lit like a scope chip once set
 
-> Choose a repository
+> All repositories
 > dray
 
 The value *is* the answer to "what am I looking at", which is why this one wears
@@ -246,9 +256,10 @@ its name where the controls beside it are glyphs. Buried in the filter menu it
 was both invisible when set and unfindable when not. **The owner is dropped from
 the trigger**: it is the same word for most of the list and is only ever needed
 to tell two same-named repositories apart, which is a question asked where the
-pick is made, and the menu is one click away. The rows are `owner/repo`,
-one per attached project with a `github.com` remote, and there is no "all
-repositories" to clear to — a number is only addressable within one.
+pick is made, and the menu is one click away. The rows are `owner/repo`:
+"All repositories" first, then the attached projects' repositories, then every
+other one the GitHub account can see, newest push first (#2048). With all of
+them picked, each row names its repository beside its title.
 
 **What the page *is* stays left; what narrows it goes right.** The scope chips
 are a pick out of a fixed pair, where the controls on the right each carry a
@@ -315,21 +326,11 @@ workspace that is genuinely clear
 > Nothing you filed is open.
 > No open issues in this repository.
 > Nothing assigned to you.
+> Nothing open involves you.
+> Nothing closed involves you.
 
-**No repository picked yet**, the GitHub half's own resting state — not a
-failure and not a read that came back empty, so it sits where the reading line
-would and nothing is fetched behind it. **The repositories themselves are drawn
-under it, one clickable row each**: a line telling the reader to choose, with
-nothing on screen to choose from, is an instruction they then have to work out
-how to follow.
-
-> Choose a repository to see its issues.
-
-**And where there is none to choose**, because no attached project has a
-`github.com` remote — the cure is attaching one, which happens elsewhere, so
-this one stays a sentence and names what makes a project count
-
-> Attach a project with a GitHub remote to see its issues.
+The last two are GitHub's with no repository picked. There is no "choose a
+repository" state any more (#2048): no pick is every repository.
 
 **Failed read, above the list** (what was already read stays on screen)
 

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
 import { COLOURS, SHAPES, bodyColour, colourOf, seededAvatar, shapeOf, withColour } from "@/lib/botAvatar";
@@ -53,6 +55,19 @@ describe("seededAvatar", () => {
       const face = seededAvatar(`seed-${i}`);
       expect(SHAPES).toContain(face.shape);
       expect(colourOf(face)?.name).toBe(face.colour);
+    }
+  });
+});
+
+describe("the iOS copy", () => {
+  // iOS and the island draw from a copy of these numbers (apps/ios/Dray/BotFace.swift).
+  const swift = readFileSync(new URL("../../../ios/Dray/BotFace.swift", import.meta.url), "utf8");
+
+  it("holds every shape and eye as they are here", () => {
+    for (const shape of SHAPES) {
+      expect(swift).toContain(`"${shape}": "${SHAPE_PATHS[shape]}"`);
+      const { width, height, gap, centre } = EYES[shape];
+      expect(swift).toContain(`"${shape}": Eye(width: ${width}, height: ${height}, gap: ${gap}, centre: ${centre})`);
     }
   });
 });

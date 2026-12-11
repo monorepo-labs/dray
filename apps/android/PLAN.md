@@ -115,7 +115,10 @@ reads and drives it over the same WebSocket the desktop and iOS use
   once, from `page-pulls.json` and `page-issues.json` in the cache dir on a
   fresh launch, and reads behind it (`store/Pulls.kt`, `store/Issues.kt`).
   The PR list's search box narrows by title, number, author or branch on the
-  phone; the issues one asks the tracker. A PR's page reads it through
+  phone; the issues one asks the tracker. GitHub with no repository picked is
+  one search for what involves the reader across every repo (#2048); a server
+  from before it refuses that read, and the page falls back to picking a repo.
+  A PR's page reads it through
   `prs_for_branch` and its description, labels and reviewers through
   `pr_detail` (#1511), and reuses the PR sheet's readiness, checks and
   comments. A comment opens whole in place, replies and threads with it.
@@ -161,6 +164,14 @@ reads and drives it over the same WebSocket the desktop and iOS use
   picking a branch runs `checkout_branch` at once, so the task starts on it.
   Uncommitted files ask Bring changes or Stash changes first, counted afresh;
   git refusing is said under Where, naming the files.
+- **Subtasks** (#2060, the desktop's #2005, `model/Subtasks.kt`): a task
+  another listed task started carries the six-point asterisk in a bot's Tasks
+  sheet where its face sits (the orb while it works, the asterisk then moving
+  to the right); a tap on the asterisk opens its parent. A row spins the
+  asterisk on its right only while one of its subtasks works; the list does
+  the same for hidden subtasks alone. Above a task's composer, a Subtasks card
+  in Waiting on you's shape and cap lists its unsettled subtasks; never in a
+  bot's chat. Read off the index's `parentSessionId` and `adoptedBy`.
 
 Left for the tasks building on this: New task (Run with), bots and bot chat,
 Changes, the rest of Settings, the PR sheet, the runs sheet behind "N
