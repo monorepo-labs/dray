@@ -1422,7 +1422,14 @@ pub(crate) async fn search(filter: PrSearchFilter) -> Searched {
             let read = with_checks(host, query, |query| graphql_out(host, query, &[]));
             match tokio::time::timeout(SEARCH_WAIT, read).await {
                 Ok(out) => out.and_then(|out| read_search(host, &out, filter)),
-                Err(_) => Err(format!("Could not reach GitLab at {host}.")),
+                // Quiet, not a red row: the first read after a launch ran
+                // past this while the server was still starting, and the
+                // next poll listed it. The cost is a host that never answers
+                // going unnamed here, as it does in glab's sign-in reading.
+                Err(_) => {
+                    eprintln!("[pr_search] GitLab at {host} took over {}s; listed next poll", SEARCH_WAIT.as_secs());
+                    Ok(Vec::new())
+                }
             }
         }
     }))
