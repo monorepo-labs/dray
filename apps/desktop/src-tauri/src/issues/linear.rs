@@ -485,7 +485,7 @@ fn build_filter(query: &IssueQuery) -> Value {
     let mut filter = serde_json::Map::new();
 
     match query.scope {
-        IssueScope::Assigned => {
+        IssueScope::Assigned | IssueScope::Involved => {
             filter.insert("assignee".into(), json!({ "isMe": { "eq": true } }));
         }
         IssueScope::Created => {

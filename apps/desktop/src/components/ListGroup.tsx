@@ -145,9 +145,7 @@ export function RepoMenu({
           <DropdownMenuCheckboxItem
             key={option.id}
             checked={repo === option.id}
-            // No "all repositories" to clear to: a number is only addressable
-            // within one, so picking is the only move — which is why this is a
-            // radio group spelled with checkmarks and the current row stays
+            // A radio group spelled with checkmarks: the current row stays
             // pickable rather than going grey.
             onCheckedChange={() => onPick(option.id)}
           >
