@@ -1521,7 +1521,7 @@ export function NewTaskTabs({
         icon={<NewTaskIcon className="size-4 shrink-0 text-muted-foreground" />}
         label="New task"
         active={lit === null}
-        fixed
+        // The width a task's or bot's first tab takes, not its label's.
         strip
         onPick={() => {
           unlightTerminal(NEW_TASK_ROW);
