@@ -23,8 +23,9 @@
 //                                      Same keys and options
 //   /demo/product-shot.html?view=questions
 //                                      open questions: the bot asks two between
-//                                      task updates, each pins a ? row in
-//                                      Waiting on you, the reader answers the
+//                                      task updates, the chat moves on past
+//                                      them, and both wait as ? rows in
+//                                      Waiting on you; the reader answers the
 //                                      first from its row's Reply, the bot 👍s
 //                                      it, and the second stays. Same keys and
 //                                      options
@@ -82,7 +83,7 @@ const BOT: Bot = {
   name: "Developer",
   path: "/Users/me/.dray/bots/b0000101",
   created: ago(3 * 24 * 60),
-  avatar: { shape: "round", hue: 160 },
+  avatar: { shape: "round", hue: 250, colour: "blue" },
   // Off as the first story opens, so its merge card carries the switch.
   ...(AUTOMERGE ? { autoMerge: SECOND } : {}),
 };
@@ -92,14 +93,14 @@ const MARKETER: Bot = {
   name: "Marketer",
   path: "/Users/me/.dray/bots/b0000102",
   created: ago(3 * 24 * 60 - 5),
-  avatar: { shape: "triangle", hue: 30 },
+  avatar: { shape: "triangle", hue: 145, colour: "green" },
 };
 const CEO: Bot = {
   id: "b0000103",
   name: "CEO",
   path: "/Users/me/.dray/bots/b0000103",
   created: ago(3 * 24 * 60 - 9),
-  avatar: { shape: "brain", hue: 280 },
+  avatar: { shape: "brain", hue: 25, colour: "red" },
 };
 const BOTS = [BOT, MARKETER, CEO];
 
@@ -160,6 +161,7 @@ const PRICING = 16;
 const AUDIT = 17;
 const PORTAL = 18;
 const DOCS = 19;
+const PDF = 20;
 
 const TITLES: Record<number, string> = {
   [WEBHOOKS]: "Retry failed payments via Stripe webhooks",
@@ -171,6 +173,7 @@ const TITLES: Record<number, string> = {
   [AUDIT]: "Audit log for invoice edits",
   [PORTAL]: "Dark mode for the customer portal",
   [DOCS]: "Move the docs to docs.pennant.app",
+  [PDF]: "Fix the invoice PDF footer",
 };
 
 const PRICING_ASK = "Should the pricing toggle default to annual or monthly billing?";
@@ -184,6 +187,8 @@ const index: SessionIndexItem[] = QUESTIONS ? [
   botChat(CEO, CEO_CHAT, { modified: ago(26), status: "completed" }),
   task(PRICING, TITLES[PRICING], { created: ago(60), modified: ago(1), status: "in_progress" }),
   task(DOCS, TITLES[DOCS], { created: ago(60), modified: ago(1), status: "in_progress" }),
+  task(AUDIT, TITLES[AUDIT], { created: ago(60), modified: ago(1), status: "in_progress" }),
+  task(PORTAL, TITLES[PORTAL], { created: ago(60), modified: ago(1), status: "in_progress" }),
   task(DUE_DATES, TITLES[DUE_DATES], { created: ago(180), modified: ago(150) }),
 ] : SECOND ? [
   botChat(BOT, CHAT, { modified: ago(95) }),
@@ -438,11 +443,11 @@ function questionsHistory() {
   log(say("Due dates are fixed and merged. They were saved at local midnight and read back in UTC."), 150);
   log(done(), 150);
 
-  log(user("Next: annual plans on the pricing page, and move the docs to their own site."), 60);
+  log(user("Next: annual plans on the pricing page, an audit log on invoice edits, dark mode for the customer portal, and move the docs to their own site."), 60);
   subagent(60, "Plan", "Plan annual billing for the pricing page", { min: 55 });
-  for (const n of [PRICING, DOCS]) for (const p of startTask(n)) log(p, 60);
+  for (const n of [PRICING, AUDIT, PORTAL, DOCS]) for (const p of startTask(n)) log(p, 60);
   shell(60, "Bash", "vercel logs pennant-staging --follow", "Follow the staging logs");
-  log(say("Both running. I'll check in as each one lands."), 60);
+  log(say("All four running. I'll check in as each one lands."), 60);
   log(done(), 60);
   otherBots();
 }
@@ -1132,10 +1137,13 @@ function sendTo(n: number, text: string) {
 const pointer = document.createElement("div");
 pointer.innerHTML =
   '<svg width="22" height="30" viewBox="0 0 22 30"><path d="M2.5 2.5v20.2l5.1-4.9 3.3 7.8 3.4-1.4-3.3-7.7h7.1z" fill="#000" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+/// One glide's travel in ms: quicker in the questions story, cut to fit its
+/// 15–20s.
+const GLIDE = QUESTIONS ? 560 : 800;
 pointer.style.cssText =
   "position:fixed;z-index:9999;margin:-2.5px 0 0 -2.5px;pointer-events:none;transform-origin:2.5px 2.5px;opacity:0;" +
   "filter:drop-shadow(0 1px 2px rgba(0,0,0,.45));left:68%;top:104%;" +
-  "transition:left .8s cubic-bezier(.45,0,.2,1),top .8s cubic-bezier(.45,0,.2,1),transform .12s,opacity .3s";
+  `transition:left ${GLIDE}ms cubic-bezier(.45,0,.2,1),top ${GLIDE}ms cubic-bezier(.45,0,.2,1),transform .12s,opacity .3s`;
 
 /// Moves the pointer onto `el`, at `x` and `y` across it (0–1).
 async function glide(el: Element, x = 0.5, y = 0.5) {
@@ -1145,7 +1153,7 @@ async function glide(el: Element, x = 0.5, y = 0.5) {
   const r = el.getBoundingClientRect();
   pointer.style.left = `${r.left + r.width * x}px`;
   pointer.style.top = `${r.top + r.height * y}px`;
-  await beat(900);
+  await beat(GLIDE + 100);
 }
 
 async function press() {
@@ -1278,13 +1286,16 @@ const composer = () => until(() => document.querySelector<HTMLElement>('[content
 
 /// Types `text` into the real composer a key at a time and sends it with the
 /// pointer on Send; answers the message as the chat logged it.
-async function typeAndSend(field: HTMLElement, text: string, key = 110) {
+async function typeAndSend(field: HTMLElement, text: string, key = 110, hold = 500) {
   field.focus();
-  for (const ch of text) {
-    document.execCommand("insertText", false, ch);
-    await beat(key);
-  }
-  await beat(500);
+  // A `key` of 0 pastes it whole.
+  if (!key) document.execCommand("insertText", false, text);
+  else
+    for (const ch of text) {
+      document.execCommand("insertText", false, ch);
+      await beat(key);
+    }
+  await beat(hold);
   const send = await until(() => field.closest("form")?.querySelector<HTMLElement>('button[type="submit"]'));
   await glide(send);
   await press();
@@ -1367,61 +1378,117 @@ const secondSteps: (() => Promise<void>)[] = [
 const SHIP_ASK = "Ship the pricing page change today or after the launch?";
 const DOCS_ASK = "Keep the old /docs links redirecting, or drop them?";
 const SHIP_ANSWER = "Today, before the launch.";
+/// The reader's aside, pasted in whole: what moves the chat past the questions.
+const ASIDE =
+  "Also, a customer says page two of their invoice PDF drops the footer, so the bank details and the payment link are cut off. It only happens on invoices with more than 12 line items.";
+/// Asked in the story, pinned once the chat has moved past them.
+const asked: OpenQuestion[] = [];
 
 /// The Waiting on you card's row for `question`.
 const questionRow = (question: string) =>
   [...chat().querySelectorAll<HTMLElement>('[role="button"][aria-expanded]')].find((r) => r.textContent?.includes(question));
 
-/// A task reports in; the bot passes the news on and asks the reader one
-/// thing in a message of its own, which pins to Waiting on you.
-async function asks(n: number, reported: string, update: string, question: string) {
-  live(CHAT, report(n, reported));
-  await beat(400);
+/// A question the bot asks in a message of its own, kept for the card.
+const ask = (question: string) => ({ ask: question });
+
+/// One turn of the bot's, quicker than `botTurn`: the working dots, then each
+/// part a beat apart — a message, a question, or a tool row's events.
+async function quickTurn(...parts: (string | { ask: string } | object[])[]) {
   setStatus(CHAT, "in_progress");
   flash(CHAT, { type: "model_request_started" });
-  await beat(1100);
-  live(CHAT, say(update));
-  await beat(700);
-  const asked = live(CHAT, say(question));
-  await beat(250);
+  await beat(600);
+  for (const [i, part] of parts.entries()) {
+    if (i) await beat(350);
+    if (typeof part === "string") live(CHAT, say(part));
+    else if (Array.isArray(part)) part.forEach((p) => live(CHAT, p));
+    else {
+      const e = live(CHAT, say(part.ask));
+      asked.push({
+        id: `q-${asked.length}`,
+        sessionId: CHAT,
+        text: part.ask,
+        context: part.ask,
+        eventId: e.id,
+        requestId: null,
+        source: "filed",
+        askedAt: new Date().toISOString(),
+      });
+    }
+  }
+  await beat(150);
   live(CHAT, done());
   setStatus(CHAT, "completed");
-  await beat(400);
-  openQuestions.push({
-    id: `q-${n}`,
-    sessionId: CHAT,
-    text: question,
-    context: question,
-    eventId: asked.id,
-    requestId: null,
-    source: "filed",
-    askedAt: new Date().toISOString(),
-  });
-  questionsChanged();
-  await until(() => questionRow(question));
-  await beat(900);
+}
+
+/// A task reports done, and goes idle on the bot's Tasks panel.
+async function reports(n: number, text: string) {
+  setStatus(id(n), "completed");
+  live(CHAT, report(n, text));
+  await beat(200);
+}
+
+/// A task the bot starts mid-story, into the index and the Tasks panel.
+function newTask(n: number) {
+  const made = task(n, TITLES[n], { status: "in_progress" });
+  index.push(made);
+  void emit("session_changed", made);
+  return startTask(n);
 }
 
 const questionSteps: (() => Promise<void>)[] = [
-  // 2. The pricing task is done; the bot says so, then asks when to ship.
-  () =>
-    asks(
-      PRICING,
-      "Done. Annual plans are on staging: a monthly and annual toggle, two months free on annual, and checkout charges the right plan.",
+  // 2. The pricing task is done; the bot says so and asks when to ship.
+  async () => {
+    await reports(PRICING, "Done. Annual plans are on staging, and checkout charges the right plan.");
+    await quickTurn(
       "Annual plans are on staging. The toggle works, and checkout charges the annual price with two months free.",
-      SHIP_ASK,
-    ),
+      ask(SHIP_ASK),
+    );
+  },
 
-  // 3. The docs task is done; the bot says so, then asks about the old links.
-  () =>
-    asks(
-      DOCS,
-      "Done. All 86 pages build at docs.pennant.app, and search works.",
-      "The docs now live at docs.pennant.app. All 86 pages moved, and search works.",
-      DOCS_ASK,
-    ),
+  // 3. The docs task is done; the bot says so and asks about the old links.
+  async () => {
+    await reports(DOCS, "Done. All 86 pages build at docs.pennant.app, and search works.");
+    await quickTurn("The docs now live at docs.pennant.app. All 86 pages moved, and search works.", ask(DOCS_ASK));
+  },
 
-  // 4. Reply on the first question's row: its quote drops into the composer.
+  // 4. The chat moves on: another task reports, the reader pastes in a
+  //    customer's bug and the bot starts on it, a third task reports, and
+  //    both questions scroll out of sight.
+  async () => {
+    await reports(AUDIT, "Done. Every invoice edit is logged with who made it, when, and the old and new values.");
+    await quickTurn(
+      "The audit log is on staging:\n\n- every invoice edit records who changed it, and when\n- the old value sits beside the new one\n- CSV exports carry the history too\n- edits made through the API are logged as well",
+      sendTo(AUDIT, "Show the edit history on the invoice page too, under the totals."),
+    );
+    const field = await composer();
+    await glide(field, 0.3, 0.5);
+    await press();
+    // Pasted, not typed.
+    await typeAndSend(field, ASIDE, 0, 500);
+    await rest();
+    await quickTurn(
+      newTask(PDF),
+      "On it. Rows past the twelfth push the footer onto a page of its own, so the template needs to break before the totals. The task adds a test with 40 line items too.",
+    );
+    await beat(250);
+    await reports(PORTAL, "Done. Dark mode follows the customer's system setting on every portal page.");
+    await quickTurn(
+      "Dark mode for the customer portal is on staging. Invoices, receipts and the payment page all follow the customer's system setting.",
+      sendTo(PORTAL, "Open the PR once checks pass."),
+      "That leaves the PDF footer as the one task still running. I'll bring it to you with a screenshot once it's tested.",
+    );
+    await beat(300);
+  },
+
+  // 5. Neither question was lost: both wait in Waiting on you.
+  async () => {
+    openQuestions.push(...asked);
+    questionsChanged();
+    await until(() => questionRow(DOCS_ASK) && questionRow(SHIP_ASK));
+    await beat(900);
+  },
+
+  // 6. Reply on the pricing question's row: its quote drops into the composer.
   async () => {
     const row = await until(() => questionRow(SHIP_ASK));
     const reply = await until(() => row.querySelector<HTMLElement>('[aria-label="Reply"]'));
@@ -1431,7 +1498,7 @@ const questionSteps: (() => Promise<void>)[] = [
     // What hovering the row shows.
     row.style.background = "var(--fill-soft, color-mix(in oklab, var(--muted) 50%, transparent))";
     hover.style.opacity = "1";
-    await beat(250);
+    await beat(200);
     await glide(reply);
     await press();
     reply.click();
@@ -1440,20 +1507,20 @@ const questionSteps: (() => Promise<void>)[] = [
     hover.style.opacity = "";
     // The strip grows the composer and moves the card, so the pointer leaves.
     await rest();
-    await beat(700);
+    await beat(400);
   },
 
-  // 5. A short answer, typed and sent: the bubble carries the quote and the
-  //    row clears, the second question still pinned. The bot's 👍 on it
+  // 7. A short answer, typed and sent: the bubble carries the quote and the
+  //    row clears, the docs question still pinned. The bot's 👍 on it
   //    closes its turn.
   async () => {
     const field = await composer();
-    const sent = await typeAndSend(field, SHIP_ANSWER, 65);
+    const sent = await typeAndSend(field, SHIP_ANSWER, 35, 300);
     await until(() => !questionRow(SHIP_ASK));
     await rest();
     setStatus(CHAT, "in_progress");
     flash(CHAT, { type: "model_request_started" });
-    await beat(900);
+    await beat(700);
     live(CHAT, { type: "reaction", messageId: sent.id, emoji: "👍", byUser: false });
     await beat(250);
     live(CHAT, done());
@@ -1487,7 +1554,8 @@ if (STORY) {
         // A jump still lets each step's layout settle: a reply's picture
         // growing under rows that land at once leaves the chat short of the
         // bottom.
-        if (at < target) await (pace ? beat(900) : sleep(400));
+        // The questions story is cut to about 15s, so its steps sit closer.
+        if (at < target) await (pace ? beat(QUESTIONS ? 300 : 900) : sleep(400));
       }
     } catch (e) {
       console.info("[product-shot] story stopped:", String(e));
