@@ -99,9 +99,10 @@ fn stubs() -> &'static Path {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("dray-fake-stubs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for name in ["systemctl", "loginctl", "pkill", "killall", "dray", "dray-serve", "sudo"] {
+        // `pgrep` finds nothing: the host's own dray-serve is no machine's.
+        for (name, exit) in [("systemctl", 0), ("loginctl", 0), ("pkill", 0), ("killall", 0), ("dray", 0), ("dray-serve", 0), ("sudo", 0), ("pgrep", 1)] {
             let path = dir.join(name);
-            std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::write(&path, format!("#!/bin/sh\nexit {exit}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         dir

@@ -62,8 +62,16 @@ const CLOUD_IMAGE_SH: &str = include_str!("../../../scripts/cloud-image.sh");
 const CLONE_SH: &str = r#"n=${DRAY_REPO#*/}; mkdir -p "$HOME/dray" && cd "$HOME/dray" || exit 1
 [ -d "$n/.git" ] || gh repo clone "$DRAY_REPO" "$n" 2>/dev/null || git clone -q "https://github.com/$DRAY_REPO.git" "$n""#;
 /// Starts the machine's server again onto files just written: systemd's unit
-/// where the image has systemd, else the image's own start-up helper.
-const RESTART_SH: &str = "if [ -d /run/systemd/system ] && systemctl --user show-environment >/dev/null 2>&1; then systemctl --user restart dray; else dray server stop >/dev/null 2>&1 || pkill -x dray-serve; sleep 1; \"$HOME/.local/bin/dray-cloud\" boot 2>/dev/null || dray server start; fi";
+/// where the image has systemd, else the image's own start-up helper. With no
+/// serve-port `dray server stop` answers success and stops nothing, so the
+/// process is ended too: left up, it kept the old token and the new one,
+/// finding it, exited (E2B, measured 2026-12-11).
+const RESTART_SH: &str = r#"if [ -d /run/systemd/system ] && systemctl --user show-environment >/dev/null 2>&1; then systemctl --user restart dray
+else
+  dray server stop >/dev/null 2>&1; pkill -x dray-serve
+  for _ in $(seq 20); do pgrep -x dray-serve >/dev/null || break; sleep 0.5; done
+  "$HOME/.local/bin/dray-cloud" boot 2>/dev/null || dray server start
+fi"#;
 
 /// Starts a woken machine's server where nothing else will: no systemd, and
 /// no server answering.
@@ -233,7 +241,9 @@ async fn relay(c: &Conn, id: &str) -> Result<(), String> {
         return Ok(());
     }
     c.put_file(id, ".cache/dray-relay.py", RELAY_PY).await?;
-    exec_detached(c, id, "pgrep -f dray-relay.py >/dev/null || exec python3 \"$HOME/.cache/dray-relay.py\"", json!({})).await
+    // Anchored to python3: on Agent37 the shell running this carries the
+    // text, the relay's own path included, and a bare pattern found it.
+    exec_detached(c, id, "pgrep -f '^python3 .*/dray-relay[.]py' >/dev/null || exec python3 \"$HOME/.cache/dray-relay.py\"", json!({})).await
 }
 
 /// Waits for the sandbox to run, then publishes its serve port, and answers
@@ -1072,7 +1082,7 @@ pub async fn boat_sign_in_state(agent: String, provider: Option<String>) -> Resu
 /// own auto-stop catches one left running.
 async fn rest_home(c: &Conn, id: &str) {
     let p = c.provider;
-    let busy = exec(c, id, "pgrep -f dray-login/login.sh >/dev/null && echo busy || true", json!({}), 30).await;
+    let busy = exec(c, id, "pgrep -f 'dray-login/login[.]sh' >/dev/null && echo busy || true", json!({}), 30).await;
     if busy.is_ok_and(|r| r.stdout.trim() == "busy") {
         return;
     }
@@ -2910,6 +2920,33 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         say(&format!("snapshot delete {snap:?}, now {:?}", c.snapshot_state("dray-live-test-snap").await));
         run.unwrap();
         snap.unwrap();
+    }
+
+    /// A task machine's start against a real account, as far as its server
+    /// answering on its token: Dray's image (`dray-image`, made already),
+    /// seeded, the server reached at its public URL. Same variables as
+    /// [`live_provider_seam`]; deletes what it made.
+    #[tokio::test]
+    #[ignore]
+    async fn live_task_machine_answers() {
+        let p = Provider::parse(&std::env::var("DRAY_LIVE_PROVIDER").unwrap()).unwrap();
+        let c = Conn { provider: p, key: std::env::var("DRAY_LIVE_KEY").unwrap() };
+        let token = mint_token();
+        let size = c.allowed_sizes().await.first().copied().unwrap_or(p.default_size());
+        let id = create(&c, from_image(p, IMAGE_NAME), "dray-live-probe", &token, size, true).await.unwrap();
+        let run = async {
+            let url = up(&c, &id).await?;
+            seed(&c, &id, &token, true).await?;
+            let probe = "ps -eo pid,lstart,args | grep -E '[d]ray-serve|[d]ray-cloud' | cut -c1-160; \
+                         printf 'file token %s\\n' \"$(head -c 8 ~/.dray/serve-token)\"; \
+                         printf 'serve-port %s\\n' \"$(tr '\\n' ' ' < ~/.dray/serve-port)\"; tail -n 5 ~/.dray/server.log 2>/dev/null";
+            let seen = exec(&c, &id, probe, json!({}), 60).await?;
+            eprintln!("{url}\nwritten token {}\n{}", &token[..8], seen.stdout);
+            Ok::<_, String>(())
+        }
+        .await;
+        let _ = c.delete(&id).await;
+        run.unwrap();
     }
 
     #[test]

@@ -268,7 +268,12 @@ serve_start() {
   setsid "$HOME/.local/bin/dray-serve" >>"$STATE/server.log" 2>&1 </dev/null &
   for _ in $(seq 20); do [ -s "$STATE/serve-port" ] && return 0; sleep 0.5; done
 }
-serve_stop() { dray server stop 2>/dev/null || pkill -x dray-serve; true; }
+# `dray server stop` answers success with no serve-port, the server left up.
+serve_stop() {
+  dray server stop >/dev/null 2>&1; pkill -x dray-serve
+  for _ in $(seq 20); do pgrep -x dray-serve >/dev/null || break; sleep 0.5; done
+  true
+}
 
 boot() {
   if systemd; then

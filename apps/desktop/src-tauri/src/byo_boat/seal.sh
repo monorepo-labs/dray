@@ -5,8 +5,12 @@
 # alone goes, so each copy starts as itself: the server's token, sessions and
 # tunnel key, and what Boat made for this sandbox (its token, SSH keys, the
 # desktop stream's key). A create writes fresh ones of each.
-systemctl --user stop dray 2>/dev/null || dray server stop 2>/dev/null || pkill -x dray-serve
-pkill -f dray-login/login.sh 2>/dev/null
+# `dray server stop` answers success with no serve-port (E2B, measured
+# 2026-12-11) and leaves the server running into the saved image, so the
+# process is ended too and waited for.
+systemctl --user stop dray 2>/dev/null; dray server stop >/dev/null 2>&1; pkill -x dray-serve
+for _ in $(seq 20); do pgrep -x dray-serve >/dev/null || break; sleep 0.5; done
+pkill -f 'dray-login/login[.]sh' 2>/dev/null
 rm -rf "$HOME/.dray/sessions" "$HOME/.dray/serve-token" "$HOME/.dray/cloud.json" "$HOME/.dray/cloud-machine" "$HOME/.dray/task-machine.json" \
   "$HOME/.dray/serve-port" "$HOME/.dray/dray.sock" "$HOME/.dray/tunnel-url" "$HOME"/.dray/*.log \
   "$HOME/.dray/relay" "$HOME/.dray/share-links" "$HOME/.dray/bin" "$HOME/.dray/secrets" "$HOME/.dray/credentials.json" \

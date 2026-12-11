@@ -287,8 +287,12 @@ async fn start(key: &str, id: &str, args: Vec<String>, env: &Value, wait: u64) -
     frames(&body)
 }
 
+/// The script rides the environment, not the arguments: on a command line a
+/// `pkill -f` inside it found its own shell (seal killed itself, 2026-12-11).
 pub async fn exec(key: &str, id: &str, script: &str, env: &Value, wait: u64) -> Result<Ran, Refusal> {
-    start(key, id, vec!["-l".into(), "-c".into(), script.into()], env, wait).await
+    let mut env = env.as_object().cloned().unwrap_or_default();
+    env.insert("DRAY_SCRIPT".into(), json!(script));
+    start(key, id, vec!["-l".into(), "-c".into(), "eval \"$DRAY_SCRIPT\"".into()], &Value::Object(env), wait).await
 }
 
 pub async fn exec_detached(key: &str, id: &str, command: &str, env: &Value) -> Result<(), Refusal> {
