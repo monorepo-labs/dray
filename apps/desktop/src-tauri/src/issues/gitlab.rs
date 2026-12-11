@@ -42,12 +42,14 @@ pub fn split_identifier(identifier: &str) -> Option<(Option<String>, String, u64
 }
 
 /// The repo as an identifier names it: the path alone where it has three
-/// segments or more, the host in front where it has two.
+/// segments or more, the host in front where it has two. The host is
+/// lowercased, as [`split_identifier`] reads a typed one, or a tag naming
+/// `Git.Corp:8443` never matches the issue it names.
 pub fn repo_name(project: &Project) -> String {
     if project.path.split('/').count() >= 3 {
         project.path.clone()
     } else {
-        format!("{}/{}", project.host, project.path)
+        format!("{}/{}", project.host.to_lowercase(), project.path)
     }
 }
 
@@ -262,6 +264,8 @@ mod tests {
         let p = |host: &str, path: &str| Project { host: host.into(), path: path.into() };
         assert_eq!(repo_name(&p("gitlab.example.com", "acme/platform/app")), "acme/platform/app");
         assert_eq!(repo_name(&p("gitlab.example.com", "someone/app")), "gitlab.example.com/someone/app");
+        assert_eq!(repo_name(&p("Git.Corp:8443", "g/p")), "git.corp:8443/g/p");
+        assert_eq!(split_identifier("Git.Corp:8443/g/p#5").map(|(host, _, _)| host), Some(Some("git.corp:8443".into())));
     }
 
     #[test]

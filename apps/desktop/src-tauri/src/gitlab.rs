@@ -209,14 +209,13 @@ impl HostCache {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Hosts>,
     {
-        let arrived = self.generation();
         if let Some(hosts) = self.fresh() {
             return hosts;
         }
         let _one = self.refresh.lock().await;
         // A forget clears what is held, so a reading still here was kept in
         // this caller's generation or a later one.
-        if let Some(hosts) = self.fresh().filter(|_| self.generation() >= arrived) {
+        if let Some(hosts) = self.fresh() {
             return hosts;
         }
         let started = self.generation();
@@ -544,10 +543,12 @@ fn quiet(command: &mut Command) {
 /// Forgets the hosts and every checkout's forge, for `recheck_gh`: a reader
 /// pressing it has usually just installed glab or signed in.
 pub fn forget() {
+    // glab first, or a refresh starting between the two finds the old miss
+    // and holds "no glab" for another 30s.
+    binpath::forget_glab();
     HOSTS.forget();
     FORGES.lock().unwrap().clear();
     NO_MERGE_CHECKS.lock().unwrap().clear();
-    binpath::forget_glab();
 }
 
 /// Whether `host` is GitLab by its name alone: gitlab.com, or a host named
