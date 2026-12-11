@@ -139,6 +139,7 @@ pub mod network;
 pub mod presence;
 #[cfg(feature = "desktop")]
 pub mod servers;
+pub mod scratch;
 pub mod session;
 pub mod share;
 mod netwatch;

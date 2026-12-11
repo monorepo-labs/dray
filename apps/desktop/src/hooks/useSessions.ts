@@ -1,6 +1,7 @@
 import { CANCELLED, invoke, listen, LOCAL, noteSession, qualify, serverOfPath, serverOfSession, type ServerId } from "@/lib/transport";
 import { inheritSpaces, keyOfPath, projectKey } from "@/lib/projectGroups";
 import { botsOf, isBotPath, keepBots, keepPreviews, previewsOf, previewsSeen, refreshBots, subscribePreviews, useBots } from "@/lib/bots";
+import { isNoProjectPick, isProjectless, noProjectPick } from "@/lib/scratch";
 import { mergeFrom, remoteServers, serverConnected, serverName, subscribeServers } from "@/lib/servers";
 import { networkOffline, offlineFailure, subscribeNetwork } from "@/lib/network";
 import { indexRow, keptRow, loadServerCaches, saveServerCache, unreachable, withKept } from "@/lib/serverCache";
@@ -539,6 +540,7 @@ const warmBoatTarget = !selectedSessionId ? boatTarget(projects, projectPath) : 
 const prewarmPicks =
   !selectedSessionId &&
   projectPath &&
+  !isNoProjectPick(projectPath) &&
   !isBotPath(projectPath) &&
   (warmBoatTarget || (!useWorktree && !onCloud(projects, projectPath)))
     ? { harness, model: modelId, effort, permissionMode: stanceFor(harness, permissionMode), fast, cwd: projectPath, boat: warmBoatTarget }
@@ -752,6 +754,12 @@ const retagSpace = async (from: string, to: string | null) => {
 // reachable, since a stale pick still sends: the picker draws "Attach project"
 // while `send_msg` runs happily in the project the reader just walked away from.
 const handleSelectProject = (path: string | null) => {
+  // A scratch folder is one task's, so picking where one ran picks No project
+  // on its machine. Never stamped: launch reopens the last real project.
+  if (isProjectless(path)) {
+    setProjectPath(noProjectPick(serverOfPath(path as string)));
+    return;
+  }
   setProjectPath(path);
   if (path === null) return;
   // Held here too, since this stamp is what picks a project's machine next time
@@ -765,7 +773,7 @@ const handleSelectProject = (path: string | null) => {
 // Checks the branch out for real, so the picker is the only thing that moves the
 // working tree — by send time the repo is already where the session expects it.
 const runCheckout = async (target: string, stash: boolean) => {
-  if (!projectPath) return;
+  if (!projectPath || isNoProjectPick(projectPath)) return;
 
   try {
     const list = await invoke<BranchList>("checkout_branch", {
@@ -788,7 +796,7 @@ const runCheckout = async (target: string, stash: boolean) => {
 // made a remote-only branch local, or the reader fetched.
 const refreshBranches = () => {
   const asked = projectPath;
-  if (!asked) return;
+  if (!asked || isNoProjectPick(asked)) return;
   invoke<BranchList>("list_branches", { cwd: asked })
     .then((list) => {
       if (projectPathRef.current === asked) setBranches(list);
@@ -1052,9 +1060,22 @@ const handleSendMsg = async (
       setPlacing(null);
     }
   }
+  // No project: the picked machine makes the task a scratch folder of its own.
+  let scratch: string | null = null;
+  if (isNewSession && isNoProjectPick(cwd)) {
+    const server = serverOfPath(cwd);
+    try {
+      scratch = cwd = qualify(await invoke<string>("new_scratch_dir", { hint: message }, server), server);
+    } catch (e) {
+      setError(
+        String(e).includes("unknown command") ? "Update this server to start a task with no project." : String(e),
+      );
+      return false;
+    }
+  }
   // A bot's folder is no project, and its chat runs in the folder itself. A
   // cloud task always gets a worktree, whatever the saved toggle says.
-  const worktree = (useWorktree || placed !== null) && !isBotPath(cwd);
+  const worktree = (useWorktree || placed !== null) && !isBotPath(cwd) && scratch === null;
   const stance = (isNewSession ? stanceFor : taskStance)(harness, permissionMode);
   if (!sessionId) {
     sessionId = crypto.randomUUID();
@@ -1115,8 +1136,8 @@ const handleSendMsg = async (
       sessionId,
       harness,
       cwd,
-      projectPath: switching ? selected.projectPath : placed ?? projectPath ?? cwd,
-      branch: !worktree && !placed ? branch : null,
+      projectPath: switching ? selected.projectPath : scratch ?? placed ?? projectPath ?? cwd,
+      branch: !worktree && !placed && !scratch ? branch : null,
       worktreeName: null,
       worktreeRemoved: false,
       inPlace: false,
@@ -1235,7 +1256,7 @@ const handleSendMsg = async (
       // Recorded, not acted on — the picker already checked it out. Null for a
       // worktree session, whose branch the CLI names itself, and for a placed
       // one, whose checkout the picker never read.
-      branch: isNewSession && !worktree && !placed ? branch : null,
+      branch: isNewSession && !worktree && !placed && !scratch ? branch : null,
       useWorktree: isNewSession && worktree,
       worktreeName: null,
       // Placed sessions are a server's own picks, never this picker's.
@@ -1495,7 +1516,9 @@ const handleNewSession = () => {
   // project" rather than "a bot's", since a bot just deleted is no longer in
   // the list that says so. `handleNewBotSession` aims it back after this.
   setProjectPath((path) =>
-    path && !projects.some((p) => p.path === path) ? (lastSelected(projects)?.path ?? null) : path,
+    path && !isNoProjectPick(path) && !projects.some((p) => p.path === path)
+      ? (lastSelected(projects)?.path ?? null)
+      : path,
   );
   // The slot is one value for the whole app, so a failure left in it follows
   // the reader out of the session it happened in. It reports the reader's own
@@ -2552,7 +2575,7 @@ useEffect(() => {
 // The guard matters because switching projects quickly would otherwise let a
 // slower repo's response land on top of the faster one's.
 useEffect(() => {
-  if (!projectPath) {
+  if (!projectPath || isNoProjectPick(projectPath)) {
     setBranches(null);
     setBranch(null);
     return;

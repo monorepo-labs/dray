@@ -197,6 +197,7 @@ import { githubSlug, onCloud, setCloudFailure, useCloud, useCloudFailure, useClo
 import { onBoat, useBoatPicks, useSandboxAccounts } from "@/lib/byoBoat";
 import TranscriptSkeleton from "@/components/chat/TranscriptSkeleton";
 import { checkoutsOf, groupProjects, keyOfPath, lastUsedCheckout, nextCheckout } from "@/lib/projectGroups";
+import { isProjectless, isScratchPath, projectTitle } from "@/lib/scratch";
 import { cloudServer, serverConnected, serverName, shownOffline, useServers } from "@/lib/servers";
 import { isUnknownCommand, ServerTooOld } from "@/lib/serverUpdate";
 import { notePrMerged, prMergedNoted } from "@/lib/signInNudge";
@@ -218,7 +219,6 @@ import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, 
 import { baseFixPrompt, type BaseFix } from "@/lib/baseFix";
 import { readIssueTracker, setIssueRepo, setIssueTracker } from "@/lib/issueTracker";
 import { authFailedTurn } from "@/lib/auth";
-import { basename } from "@/lib/format";
 import { focusComposer } from "@/lib/composerFocus";
 import { askQuestions, cardQuestions, dismissQuestion, listenForQuestions, useQuestions } from "@/lib/questions";
 import { clearReply, readReply, setReply } from "@/lib/replyTarget";
@@ -496,6 +496,10 @@ function App() {
       filterSelection.current[projectFilter] = null;
       filterGen.current++;
       setProjectFilter(projectPath);
+    } else if (!selectedSessionId && projectFilter && isProjectless(projectPath)) {
+      filterSelection.current[projectFilter] = null;
+      filterGen.current++;
+      setProjectFilter(null);
     }
     const id = openDraftRef.current;
     if (!id || selectedSessionId) {
@@ -1035,14 +1039,15 @@ function App() {
   );
 
   // A bot's folder is a git repository only for its own history, which Dray
-  // commits — so no Commit button, no branch and no pull request lookup.
-  const inBotFolder = !!selectedSession && !!botAt(bots, selectedSession.cwd);
+  // commits, and a scratch folder is none at all — so no Commit button, no
+  // branch and no pull request lookup.
+  const noRepoWork = !!selectedSession && (!!botAt(bots, selectedSession.cwd) || isScratchPath(selectedSession.cwd));
 
   // What the composer's handoff row draws itself from, and — one line down —
   // which branch the pull requests are looked up by. Read on the same falling
   // edge as those, since a turn is what moves all of it.
   const { status: workStatus, refresh: refreshWorkStatus } = useWorkStatus(
-    inBotFolder ? "" : selectedSession?.cwd ?? "",
+    noRepoWork ? "" : selectedSession?.cwd ?? "",
     busy,
     selectedSession?.sessionId,
   );
@@ -1187,7 +1192,7 @@ function App() {
     const projects = new Set(paneColumns.flat().map((i) => i.projectPath));
     const named =
       projects.size > 1
-        ? withProject(selectedSession, basename(selectedSession.projectPath))
+        ? withProject(selectedSession, projectTitle(selectedSession.projectPath))
         : selectedSession.title;
     const server = serverOfPath(selectedSession.projectPath);
     return server === LOCAL ? named : `${named} · ${serverName(server)}`;
@@ -1684,7 +1689,7 @@ function App() {
   // `workStatus.branch` is git's own reading of HEAD and outranks the name the
   // index carries, which is only ever a guess made at creation — see
   // `sessionBranch`. It lands a frame late and the fallback covers that frame.
-  const prBranch = selectedSession && !inBotFolder
+  const prBranch = selectedSession && !noRepoWork
     ? sessionBranch(selectedSession, workStatus?.branch)
     : null;
   // The header's way back from a hidden session, which has no sidebar row. The
@@ -3306,10 +3311,12 @@ function App() {
   /// exist. The body is two array scans, which is what makes blocking paint on
   /// it affordable.
   useLayoutEffect(() => {
-    // A bot's folder is in no space and every space: it is no project.
+    // A bot's folder is in no space and every space: it is no project. So is
+    // the No project pick.
     if (
       projectPath &&
       !botAt(bots, projectPath) &&
+      !isProjectless(projectPath) &&
       !spaceProjects.some((p) => p.path === projectPath)
     ) {
       handleSelectProject(spaceProjects[0]?.path ?? null);
@@ -4560,7 +4567,7 @@ function App() {
                   ? groupName(mainGroup)
                   : projectFilter
                     ? rowSession.title
-                    : withProject(rowSession, botAt(bots, rowSession.projectPath)?.name ?? basename(rowSession.projectPath))
+                    : withProject(rowSession, botAt(bots, rowSession.projectPath)?.name ?? projectTitle(rowSession.projectPath))
               }
               // The lit task's, over a bot's row: a bot's task can run on
               // another machine than the bot.
@@ -5026,7 +5033,7 @@ function App() {
           }
           // None in a bot's chat: its folder holds notes, not work to hand off.
           handoff={
-            inBotFolder ? null : (
+            noRepoWork ? null : (
               <HandoffRow
                 actions={handoffActions(workStatus, sessionHasPr, !!selectedSessionId, handoffConfig)}
                 // Straight out as a prompt, exactly as if it had been typed. A

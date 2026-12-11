@@ -19,6 +19,7 @@ import ShortcutKeys from "@/components/ShortcutKeys";
 import { onBoat, useBoatPicks, useSandboxAccounts } from "@/lib/byoBoat";
 import { onCloud, useCloud } from "@/lib/cloud";
 import { lockedMidTurn } from "@/lib/liveControls";
+import { isNoProjectPick } from "@/lib/scratch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type {
   ApprovalPolicy,
@@ -206,12 +207,13 @@ export default function ComposerToolbar({
             value={projectPath}
             onSelect={onSelectProject}
             onAttached={onAttachProject}
+            noProject
           />
           <MachineSelector projects={projects} value={projectPath} onSelect={onSelectProject} />
 
           {/* Both describe a repo, so neither means anything until one is
               picked — and a worktree has nothing to fork from. */}
-          {projectPath && (
+          {projectPath && !isNoProjectPick(projectPath) && (
             <>
               {/* A cloud task always runs in a worktree, so there is nothing to toggle. */}
               {!cloud && <WorktreeToggle on={useWorktree} onToggle={onToggleWorktree} />}
