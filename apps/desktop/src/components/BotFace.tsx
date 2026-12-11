@@ -1,14 +1,14 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { SHAPES, seededAvatar } from "@/lib/botAvatar";
-import { EYE, EYE_CENTRE, SHAPE_BOUNDS, SHAPE_PATHS } from "@/lib/botShapes";
+import { EYE, EYE_CENTRE, SHAPE_PATHS } from "@/lib/botShapes";
 import { cn } from "@/lib/utils";
 import type { BotAvatar as Avatar } from "@/types/events";
 import "./BotFace.css";
 
 /// Every shape a face can take, in picker order: Blobatar's nine, then the
-/// clover it never had.
-export const FACE_SHAPES = [...SHAPES.map((s) => s.name), "clover"] as const;
+/// clover, ghost and brain it never had.
+export const FACE_SHAPES = [...SHAPES.map((s) => s.name), "clover", "ghost", "brain"] as const;
 
 const isShape = (name: string): name is keyof typeof SHAPE_PATHS => name in SHAPE_PATHS;
 
@@ -45,7 +45,7 @@ const EYE_INK = "#202020";
 
 /// How a face is painted: the palette's flat fill, or the glossy take after
 /// Yogesh's reference: lighter top left, deeper at the foot, a soft glow
-/// inside the edge and a coloured shadow under it.
+/// inside the edge.
 export type FaceFinish = "flat" | "gradient";
 
 /// Colours too pale for light eyes, which keep dark ones in the gradient finish.
@@ -57,7 +57,7 @@ const mix = (colour: string, other: string, amount: number) => `color-mix(in okl
 /// grey, so it reads as a soft ball rather than white on white.
 function glossStops(hue: number): [string, string, string] {
   const base = bodyColour(hue);
-  if (hue === WHITE) return ["#ffffff", "#ececee", "#c4c4c8"];
+  if (hue === WHITE) return ["#ffffff", "#e3e3e8", "#a3a3ad"];
   return [mix(base, "white", 45), base, mix(base, "black", 22)];
 }
 
@@ -75,22 +75,19 @@ export type FaceMotion = "full" | "subtle";
 /// A bot's face drawn from our own shapes: an upright body and two upright
 /// pill eyes, the same size on every shape. A bot with no pick takes one
 /// seeded from `seed`. With `motion` it breathes, glances and blinks, and its
-/// eyes follow the pointer while it is over the face. `shadow` sets it on a
-/// soft shadow of its own colour.
+/// eyes follow the pointer while it is over the face.
 export default function BotFace({
   seed,
   avatar,
   className,
   motion,
   finish = "flat",
-  shadow = false,
 }: {
   seed: string;
   avatar: Avatar | null | undefined;
   className?: string;
   motion?: FaceMotion;
   finish?: FaceFinish;
-  shadow?: boolean;
 }) {
   const face = avatar ?? seededAvatar(seed);
   const name = isShape(face.shape) ? face.shape : "round";
@@ -104,7 +101,6 @@ export default function BotFace({
   const id = `bf${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const gloss = finish === "gradient";
   const [light, mid, deep] = glossStops(face.hue);
-  const [left, right, , bottom] = SHAPE_BOUNDS[name];
   const lightEyes = gloss && !PALE.has(face.hue);
   return (
     <svg
@@ -117,25 +113,9 @@ export default function BotFace({
       onPointerEnter={motion ? follow.track : undefined}
       onPointerMove={motion ? follow.track : undefined}
       onPointerLeave={motion ? follow.home : undefined}
-      // The shadow and the gradient's glow reach past the box.
-      overflow={gloss || shadow ? "visible" : undefined}
+      // The breath grows a body that fills its box past the box's edge.
+      overflow="visible"
     >
-      {shadow && (
-        <>
-          <filter id={`${id}s`} x="-50%" y="-200%" width="200%" height="500%">
-            <feGaussianBlur stdDeviation="3.5" />
-          </filter>
-          <ellipse
-            cx="50"
-            cy={bottom + 4}
-            rx={(right - left) * 0.34}
-            ry="4.5"
-            style={{ fill: mid }}
-            opacity="0.45"
-            filter={`url(#${id}s)`}
-          />
-        </>
-      )}
       {gloss && (
         <>
           <defs>
@@ -169,7 +149,7 @@ export default function BotFace({
             d={SHAPE_PATHS[name]}
             fill="none"
             strokeWidth="9"
-            style={{ stroke: face.hue === WHITE ? "#ffffff" : mix(light, "white", 30) }}
+            style={{ stroke: face.hue === WHITE ? "#d8d8de" : mix(light, "white", 30) }}
             opacity="0.7"
             clipPath={`url(#${id}c)`}
             filter={`url(#${id}g)`}
@@ -257,9 +237,11 @@ function eyeTransform(centre: [number, number], gaze: Gaze): Affine {
   return compose(eyeFrame(centre, gaze), invert(eyeFrame(centre, HOME)));
 }
 
-/// The time constant, in ms, of the eyes' glide toward the pointer: they close
-/// most of the gap in 70ms and settle in about 0.2s, gliding, never jumping.
-const CATCH = 70;
+/// The stiffness of the eyes' spring toward the pointer, in rad/s. Critically
+/// damped, so they never overshoot: halfway in 35ms, 90% in 81ms, within 2% by
+/// 121ms. A spring keeps its speed through a new pointer move, where easing
+/// toward each new target restarted from a standstill and read as a stutter.
+const SPRING = 48;
 
 /// Drives the eyes while the pointer is over the face: they turn toward it,
 /// eased every frame, and glide home once it leaves. Writes transforms
@@ -269,7 +251,7 @@ function useFollow(
   eyes: React.RefObject<(SVGGElement | null)[]>,
   setRolling: (on: boolean) => void,
 ) {
-  const state = useRef<{ frame: number; gaze: Gaze; target: Gaze; last: number } | null>(null);
+  const state = useRef<{ frame: number; gaze: Gaze; speed: Gaze; target: Gaze; last: number } | null>(null);
   const centres = useMemo<[number, number][]>(
     () => [
       [50 - EYE.gap / 2 - EYE.width / 2, EYE_CENTRE[name]],
@@ -289,11 +271,23 @@ function useFollow(
   const tick = (now: number) => {
     const s = state.current;
     if (!s) return;
-    const k = 1 - Math.exp(-(now - s.last) / CATCH);
+    // A tab in the background hands back one long frame; cap it.
+    const dt = Math.min(now - s.last, 64) / 1000;
     s.last = now;
-    for (const key of ["yaw", "pitch", "roll"] as const) s.gaze[key] += (s.target[key] - s.gaze[key]) * k;
+    // The exact step of a critically damped spring, so no frame rate can
+    // make it ring or blow up.
+    const decay = Math.exp(-SPRING * dt);
+    let rest = 0;
+    for (const key of ["yaw", "pitch", "roll"] as const) {
+      const off = s.gaze[key] - s.target[key];
+      const v = s.speed[key];
+      const pull = v + SPRING * off;
+      s.gaze[key] = s.target[key] + (off + pull * dt) * decay;
+      s.speed[key] = (v - SPRING * pull * dt) * decay;
+      rest += Math.abs(s.gaze[key] - s.target[key]) + Math.abs(s.speed[key]) / SPRING;
+    }
     paint(s.gaze);
-    const settled = Math.abs(s.gaze.yaw) + Math.abs(s.gaze.pitch) + Math.abs(s.gaze.roll) < 0.05;
+    const settled = rest < 0.05;
     if (settled && s.target === HOME) {
       eyes.current?.forEach((el) => el?.removeAttribute("transform"));
       state.current = null;
@@ -314,7 +308,7 @@ function useFollow(
         state.current.target = target;
         return;
       }
-      state.current = { frame: 0, gaze: { ...HOME }, target, last: performance.now() };
+      state.current = { frame: 0, gaze: { ...HOME }, speed: { ...HOME }, target, last: performance.now() };
       setRolling(true);
       state.current.frame = requestAnimationFrame(tick);
     },

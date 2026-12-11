@@ -17,14 +17,11 @@ import "../App.css";
 /// `?finish=gradient` opens on the gradient one.
 const Finish = createContext<FaceFinish>("flat");
 
-/// The shadow switch, off unless `?shadow=1`.
-const Shadow = createContext(false);
-
-function Face(props: Omit<React.ComponentProps<typeof BotFace>, "finish" | "shadow">) {
-  return <BotFace {...props} finish={useContext(Finish)} shadow={useContext(Shadow)} />;
+function Face(props: Omit<React.ComponentProps<typeof BotFace>, "finish">) {
+  return <BotFace {...props} finish={useContext(Finish)} />;
 }
 
-/// The clover is ours alone, so its Blobatar cell stays empty.
+/// The clover, ghost and brain are ours alone, so their Blobatar cells stay empty.
 const blobatarHas = (shape: string) => SHAPES.some((s) => s.name === shape);
 
 const SIZES = [
@@ -139,7 +136,7 @@ const STATES = [
   {
     name: "Follow",
     how: "Move the pointer over a face.",
-    what: "The breath pauses and the eyes turn toward the pointer, gliding after it (most of the way in 70ms, settled in about 0.2s). They slide over the face like a ball turning and the face tilts a little as they look aside.",
+    what: "The breath pauses and the eyes turn toward the pointer, riding a critically damped spring: halfway in 35ms, 90% in 81ms, settled within 2% by 121ms, never overshooting. They slide over the face like a ball turning and the face tilts a little as they look aside.",
   },
   {
     name: "Home",
@@ -253,10 +250,8 @@ function Demo() {
   const [finish, setFinish] = useState<FaceFinish>(() =>
     new URLSearchParams(location.search).get("finish") === "gradient" ? "gradient" : "flat",
   );
-  const [shadow, setShadow] = useState(() => new URLSearchParams(location.search).get("shadow") === "1");
   return (
     <Finish.Provider value={finish}>
-    <Shadow.Provider value={shadow}>
     <TooltipProvider>
       <div className="flex min-h-screen flex-col gap-8 bg-background p-8 pb-48 text-foreground">
         <header className="flex flex-col gap-1">
@@ -270,10 +265,6 @@ function Demo() {
                 {f.label}
               </Chip>
             ))}
-            <span className="mx-1 h-4 w-px bg-border" />
-            <Chip on={shadow} onClick={() => setShadow((on) => !on)}>
-              Shadow {shadow ? "on" : "off"}
-            </Chip>
           </div>
         </header>
 
@@ -302,7 +293,6 @@ function Demo() {
       </div>
       <DemoThemeBar />
     </TooltipProvider>
-    </Shadow.Provider>
     </Finish.Provider>
   );
 }
@@ -315,7 +305,7 @@ function Solo({ shape }: { shape: string }) {
   const finish = params.get("finish") === "gradient" ? "gradient" : "flat";
   return (
     <div className="flex h-screen items-center justify-center" style={{ background: "#1e1e1e" }}>
-      <BotFace seed="solo" avatar={{ shape, hue: 361 }} motion="full" finish={finish} shadow={params.get("shadow") === "1"} className="block size-[272px]" />
+      <BotFace seed="solo" avatar={{ shape, hue: 361 }} motion="full" finish={finish} className="block size-[272px]" />
     </div>
   );
 }
