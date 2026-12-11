@@ -10,9 +10,8 @@ import "./BotFace.css";
 /// One dark ink for every flat face's eyes, so they read on white and yellow alike.
 const EYE_INK = "#202020";
 
-/// Colours too pale for light eyes, which keep dark ones in the gradient
-/// finish. White takes light eyes there too, ringed so they still read.
-const PALE = new Set(["yellow"]);
+/// Colours too pale for light eyes, which keep dark ones in the gradient finish.
+const PALE = new Set(["white", "yellow"]);
 
 const mix = (colour: string, other: string, amount: number) => `color-mix(in oklab, ${colour}, ${other} ${amount}%)`;
 
@@ -101,8 +100,6 @@ export default function BotFace({
   const colour = colourOf(face)?.name;
   const [light, mid, deep] = glossStops(face);
   const lightEyes = gloss && !PALE.has(colour ?? "");
-  // Light eyes on a pale body need an edge: a soft ring of its own shade.
-  const eyeRing = lightEyes && colour === "white" ? { stroke: "rgb(70 78 120 / 0.5)", strokeWidth: 2.4 } : {};
   const eyeFill = lightEyes ? `url(#${id}e)` : gloss ? "#1d2440" : EYE_INK;
   // Flat eyes go light in the light theme too, bar on yellow; white is drawn
   // black there, so its eyes go light as well (BotFace.css).
@@ -168,11 +165,11 @@ export default function BotFace({
             {[50 - EYE.gap / 2 - EYE.width, 50 + EYE.gap / 2].map((x, i) => (
               <g key={x} ref={(el) => void (eyes.current[i] = el)}>
                 <g className={i ? "bf-eye-r" : "bf-eye-l"}>
-                  <rect className={cn("bf-blink", ink)} x={x} y={top} width={EYE.width} height={EYE.height} rx={EYE.width / 2} fill={eyeFill} {...eyeRing} />
+                  <rect className={cn("bf-blink", ink)} x={x} y={top} width={EYE.width} height={EYE.height} rx={EYE.width / 2} fill={eyeFill} />
                 </g>
               </g>
             ))}
-            <EyeDots eye={EYE} fill={eyeFill} ink={ink} ring={eyeRing} />
+            <EyeDots eye={EYE} fill={eyeFill} ink={ink} />
           </g>
         </g>
       </g>
@@ -185,23 +182,13 @@ export default function BotFace({
 /// shows three. Always drawn, so BotFace.css can fade them in and out.
 /// Sized off the face's own eyes: a dot a little wider than an eye, the outer
 /// two a little past where the eyes were.
-function EyeDots({
-  eye,
-  fill,
-  ink,
-  ring,
-}: {
-  eye: (typeof EYES)[keyof typeof EYES];
-  fill: string;
-  ink?: string;
-  ring?: React.SVGProps<SVGCircleElement>;
-}) {
+function EyeDots({ eye, fill, ink }: { eye: (typeof EYES)[keyof typeof EYES]; fill: string; ink?: string }) {
   const r = eye.width * 0.54;
   const step = (eye.gap + eye.width) / 2 + 3 * (eye.width / 12);
   return (
     <g className="bf-eye-dots">
       {[-1, 0, 1].map((i) => (
-        <circle key={i} className={cn("bf-dot", ink)} cx={50 + i * step} cy={eye.centre} r={r} fill={fill} {...ring} />
+        <circle key={i} className={cn("bf-dot", ink)} cx={50 + i * step} cy={eye.centre} r={r} fill={fill} />
       ))}
     </g>
   );
