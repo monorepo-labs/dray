@@ -1428,7 +1428,7 @@ function GitLabWork() {
       {/* Straight on the white card, at the tile's top edge like every other take. */}
       <div className={cn("flex items-center gap-3", ink)}>
         <GitLabLogo className="size-6" />
-        <span className="text-[22px] leading-7" style={HEAD}>
+        <span className="text-[22px] leading-6" style={HEAD}>
           GitLab
         </span>
       </div>
