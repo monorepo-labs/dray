@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 
 import { type Colour, bodyColour, colourOf, seededAvatar, shapeOf } from "@/lib/botAvatar";
 import { EYES, SHAPE_PATHS } from "@/lib/botShapes";
-import { type FaceFinish, useFaceFinish } from "@/lib/faceFinish";
+import { type FaceFinish, useFaceFinish, useGlossEyes } from "@/lib/faceFinish";
 import { cn } from "@/lib/utils";
 import type { BotAvatar as Avatar } from "@/types/events";
 import "./BotFace.css";
@@ -70,6 +70,7 @@ export default function BotFace({
   const face = avatar ?? seededAvatar(seed);
   const name = shapeOf(face);
   const devFinish = useFaceFinish();
+  const glossEyes = useGlossEyes();
   const svg = useRef<SVGSVGElement>(null);
   const [small, setSmall] = useState(motion === "subtle");
   useLayoutEffect(() => {
@@ -94,7 +95,7 @@ export default function BotFace({
   const eyeFill = lightEyes ? `url(#${id}e)` : gloss ? "#1d2440" : EYE_INK;
   // Flat eyes go light in the light theme too, bar on yellow; white is drawn
   // black there, so its eyes go light as well (BotFace.css).
-  const ink = !gloss && colour !== "yellow" ? "bf-ink" : undefined;
+  const ink = !gloss && colour !== "yellow" ? "bf-ink" : lightEyes && glossEyes === "dark" ? "bf-gloss-dark" : undefined;
   return (
     <svg
       ref={svg}

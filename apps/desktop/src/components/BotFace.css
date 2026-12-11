@@ -99,6 +99,12 @@
   fill: rgb(255 255 255 / 0.92);
 }
 
+/* A dev build's switch: gradient faces with dark eyes in the dark theme,
+   to compare with the light ones they have as built. */
+[data-mode="dark"] .bot-face .bf-gloss-dark {
+  fill: #1d2440;
+}
+
 /* Flat white would vanish on the light theme's sheet, so it is drawn black
    there; the dark theme keeps it white. */
 [data-mode="light"] .bot-face .bf-white {

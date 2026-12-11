@@ -21,7 +21,7 @@ import { SubtaskSpinner } from "@/components/SubtaskIcons";
 import type { Kids } from "@/lib/crew";
 import Orb from "@/components/Orb";
 import BotAvatar, { faceOf } from "@/components/BotAvatar";
-import { setFaceFinish, useFaceFinish } from "@/lib/faceFinish";
+import { setFaceFinish, setGlossEyes, useFaceFinish, useGlossEyes } from "@/lib/faceFinish";
 import { TypingDots } from "@/components/chat/BotTranscript";
 import { botAt, greetingOf, moveBot, previewLine, type BotEntry } from "@/lib/bots";
 
@@ -1054,10 +1054,12 @@ function devBadgeLabel(branch: string | null): string {
 /// fact its loudest. One line — a long branch truncates rather than pushing the
 /// row, with `title` restoring it.
 ///
-/// Beside it, the bot faces' finish, flat or gradient: a dev build's switch so
-/// the gradient can be judged in the running app before anyone picks one.
+/// Beside it, two dev build switches for the bot faces, so a look can be
+/// judged in the running app before anyone picks one: the finish, flat or
+/// gradient, and the gradient's eyes in the dark theme, light or dark.
 function DevBadge() {
   const finish = useFaceFinish();
+  const eyes = useGlossEyes();
   return (
     <div data-rail-hide className="flex shrink-0 items-center gap-2 px-3.5 pb-2 font-mono text-[10px] leading-none text-muted-foreground/60">
       <span title={__DEV_BRANCH__ ?? undefined} className="min-w-0 truncate">
@@ -1069,6 +1071,13 @@ function DevBadge() {
         className="shrink-0 cursor-pointer underline-offset-2 hover:text-muted-foreground hover:underline"
       >
         Faces: {finish}
+      </button>
+      <button
+        type="button"
+        onClick={() => setGlossEyes(eyes === "light" ? "dark" : "light")}
+        className="shrink-0 cursor-pointer underline-offset-2 hover:text-muted-foreground hover:underline"
+      >
+        Eyes: {eyes}
       </button>
     </div>
   );
