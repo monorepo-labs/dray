@@ -11,7 +11,7 @@ pnpm seed reset              # take seeded state back out
 pnpm seed reset --all        # every session, bot, question and machine in the dev home
 ```
 
-It targets the dev home of the checkout it runs from: `~/.dray-worktrees/<name>` in a worktree, else `~/.dray-dev` (`store::dev_home`). `--home <dir>` names another; `~/.dray` is refused without `--force`. Start the dev app first (`pnpm tauri dev`).
+It targets the dev home of the checkout it runs from: `~/.dray-worktrees/<name>` in a worktree, else `~/.dray-dev` (`store::dev_home`). `--home <dir>` names another, which keeps its projects in its own `projects.json` as `store::config_dir` does for a `DRAY_HOME` that is no dev home; `~/.dray` is refused without `--force`. Start the dev app first (`pnpm tauri dev`).
 
 ## Scenarios
 
@@ -21,6 +21,7 @@ It targets the dev home of the checkout it runs from: `~/.dray-worktrees/<name>`
 | `bot` | **Seed Bot**, its chat and eight hidden tasks: working, idle, done and unread, waiting on you (a need line), asking (an open question), set aside, and two idle on subtasks of their own — one with a working subtask and an idle one, one with an idle subtask. The chat has Started-a-task rows, task reports with the bot's replies, a message of the reader's quoting the bot's with a 👍, and a second open question. |
 | `machines` | Three machine rows: unreachable, turned off, and a stopped Boat sandbox. |
 | `pr` | A merge card in Seed Bot's chat for the newest merged PR on `monorepo-labs/dray`, its task's checkout a stand-in repo whose origin is that repo. Needs `gh`. Adds `bot` first if missing. |
+| `gitlab` | A merge card in Seed Bot's chat for the newest merged merge request on the GitLab project `--gitlab <host>/<group>/<project>` names, its task's checkout a stand-in repo on the MR's branch. Needs `glab`. `--gitlab-mr <iid>[,<iid>…]` seeds open MRs instead, a task each, to see their pipelines and mergeability: only ones the signed-in glab user wrote, since a card's Merge merges for real, bar a GitLab on this machine (`localhost`), which is a throwaway one. Skipped without `--gitlab`. |
 
 ## How it works
 

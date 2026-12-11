@@ -85,8 +85,8 @@ data class PrComment(
 /** Why the server could not ask GitHub: `{"kind":…,"detail":…}`. */
 @Serializable
 data class PrUnavailable(val kind: String, val detail: String? = null) {
-    /** The two the reader can install or log their way out of, which keep the button. */
-    val keepsButton: Boolean get() = kind == "no_cli" || kind == "not_authenticated"
+    /** The ones the reader can install or log their way out of, which keep the button. */
+    val keepsButton: Boolean get() = kind in setOf("no_cli", "not_authenticated", "no_glab", "glab_not_authenticated")
 
     /** The desktop panel's words; `other` carries `gh`'s own sentence. */
     val sentence: String
@@ -94,6 +94,8 @@ data class PrUnavailable(val kind: String, val detail: String? = null) {
             "no_cli" -> "GitHub CLI (gh) is not installed on this server. Run `dray setup` there to install it."
             "not_authenticated" -> "GitHub CLI is not logged in on this server. Run `gh auth login` there to see pull requests here."
             "no_remote" -> "This directory has no GitHub remote."
+            "no_glab" -> "GitLab CLI (glab) is not installed on this server. Install it there to see merge requests here."
+            "glab_not_authenticated" -> "GitLab CLI is not logged in to ${detail ?: "GitLab"} on this server. Run `glab auth login` there to see merge requests here."
             else -> detail ?: kind
         }
 

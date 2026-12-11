@@ -37,6 +37,7 @@ import {
 } from "@/lib/prInbox";
 import { cn } from "@/lib/utils";
 import type { Bot, SessionIndexItem } from "@/types/events";
+import type { CliMissing } from "@/lib/pr";
 
 /// Which workspace's projects the page lists: the active space's, or every one.
 export type PullsScope = "space" | "all";
@@ -129,7 +130,7 @@ export default function PullsView({
   hasRepos: boolean;
   /// `gh` missing or logged out, which no row can be drawn without, and the
   /// repo to ask about it from.
-  missing: { kind: "no_cli" | "not_authenticated"; cwd: string } | null;
+  missing: { error: CliMissing; cwd: string } | null;
   /// Repos whose last read failed for a reason worth saying.
   errors: PullsError[];
   /// Machines that are down holding a project whose repo can't be named, so
@@ -203,7 +204,8 @@ export default function PullsView({
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <MissingCli
-          kind={missing.kind}
+          kind={missing.error.kind}
+          host={"detail" in missing.error ? missing.error.detail : undefined}
           cwd={missing.cwd}
           loading={loading}
           refresh={onRefresh}

@@ -110,6 +110,7 @@ import com.yogesh.dray.wire.SessionItem
 import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.parseDate
 import com.yogesh.dray.wire.shortAge
+import com.yogesh.dray.wire.slugKey
 import com.yogesh.dray.wire.str
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.automirrored.outlined.Undo
@@ -929,7 +930,7 @@ private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, reply: ((
                     when {
                         s.checking -> Text("Checking…", style = Dray.Font.footnote.copy(color = Dray.tertiary))
                         // Its machine is down or out of reach: the bot's server merges by repo.
-                        s.offline && repo != null -> MergeTaskButton(chat.server, s.task.id, "github:$repo", s.pr.number, s.pr.headRefName)
+                        s.offline && repo != null -> MergeTaskButton(chat.server, s.task.id, slugKey(repo), s.pr.number, s.pr.headRefName)
                         !s.offline -> MergeTaskButton(s.task.server, s.task.id, s.item.projectPath, s.pr.number, s.pr.headRefName)
                     }
                 }

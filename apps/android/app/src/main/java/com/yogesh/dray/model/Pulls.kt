@@ -13,22 +13,38 @@ import kotlinx.serialization.Serializable
  */
 data class PullRow(val server: String, val key: String, val repo: String, val mark: PrMark, val listing: PrListing) {
     val id: String get() = mark.url ?: "$repo#${mark.number}"
-    /** `owner/name`, for the row and the repository filter. */
-    val repoName: String get() = prRepoSlug(mark.url) ?: repo
+    /** `owner/name`, for the row and the repository filter; a GitLab project's whole path. */
+    val repoName: String get() = mergeRequestProject(mark.url)?.second ?: prRepoSlug(mark.url) ?: repo
     val owner: String get() = repoName.substringBefore('/')
 }
 
 private val prUrl = Regex("""^https?://[^/]+/[^/]+/[^/]+(?=/pull/\d+)""")
+private val mrUrl = Regex("""^https?://([^/]+)/(.+?)/-/merge_requests/\d+""")
 private val scheme = Regex("""^https?://""")
+private val trailingPort = Regex(""":\d+$""")
 
-/** `host/owner/name`, lowercased, off a PR's link: `marksRepo` in `pr.ts`. */
+/** A GitLab merge request's host and project path off its link: `mergeRequestProject` in `pr.ts`. */
+fun mergeRequestProject(url: String?): Pair<String, String>? {
+    val m = url?.let { mrUrl.find(it) } ?: return null
+    return m.groupValues[1].lowercase() to m.groupValues[2]
+}
+
+/**
+ * `host/owner/name`, lowercased, off a PR's link: `marksRepo` in `pr.ts`. A GitLab MR's is its host,
+ * without the port as git's remote key spells it, and its whole path.
+ */
 fun marksRepo(url: String?): String? {
+    mergeRequestProject(url)?.let { (host, path) -> return "${host.replace(trailingPort, "")}/$path".lowercase() }
     val m = url?.let { prUrl.find(it) } ?: return null
     return m.value.replace(scheme, "").lowercase()
 }
 
-/** `owner/name` off a PR's link, the host kept only where it is not github.com: `prRepoSlug`. */
+/**
+ * `owner/name` off a PR's link, the host kept only where it is not github.com: `prRepoSlug`. A GitLab
+ * MR's is its `gitlab:host/path` key, which the server clones and reads through glab.
+ */
 fun prRepoSlug(url: String?): String? {
+    mergeRequestProject(url)?.let { (host, path) -> return "gitlab:$host/$path" }
     val repo = marksRepo(url) ?: return null
     val parts = url!!.replace(scheme, "").split('/').take(3)
     if (parts.size != 3) return repo

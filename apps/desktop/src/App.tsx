@@ -56,7 +56,7 @@ import { repoChanged } from "@/lib/prSync";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useChanges } from "@/hooks/useChanges";
 import { setTranscriptPrefetch } from "@/hooks/useHoverPrefetch";
-import { keptPrMark, knownRepo, readPrMentionKey, subscribePrMentionKey, usePrMarks } from "@/hooks/usePrMarks";
+import { keptPrMark, knownRepo, knownSlug, readPrMentionKey, subscribePrMentionKey, usePrMarks } from "@/hooks/usePrMarks";
 import { usePrReady } from "@/hooks/usePrReady";
 import { useAutoMergeCards } from "@/hooks/useAutoMergeCards";
 import { useWorkStatus } from "@/hooks/useWorkStatus";
@@ -223,7 +223,7 @@ import { changeRange, lastToolResult, writingTurns } from "@/lib/changes";
 import { useOlderWrites } from "@/hooks/useOlderWrites";
 import { usePlan } from "@/lib/plan";
 import { currentTodos, startsNewList, type Todo } from "@/lib/todos";
-import { marksRepo, prBadgeCount, prRepoSlug, sessionBranch, slugKey, slugOf } from "@/lib/pr";
+import { cliMissing, marksRepo, prBadgeCount, prRepoSlug, sessionBranch, slugKey, slugOf } from "@/lib/pr";
 import { usePrSearch } from "@/hooks/usePrSearch";
 import { inboxRows, pullsReads, sessionsForPr, type InboxRow, type PrCheckout, type PrMachines, type PrPicks } from "@/lib/prInbox";
 import type { PullsScope } from "@/components/PullsView";
@@ -1581,7 +1581,7 @@ function App() {
       const remote = projects.find((p) => p.path === key)?.remote;
       const task = sessionIndexItems.find((i) => i.projectPath === key && offlineRepo(i));
       return (
-        knownRepo(key) ??
+        knownSlug(key) ??
         (remote?.startsWith("github.com/") ? remote : undefined) ??
         (task ? offlineRepo(task) : undefined)
       );
@@ -1877,12 +1877,11 @@ function App() {
   const pullsMissing = useMemo(() => {
     if (pullRows.length > 0) return null;
     const searchError = pullsSearch ? prSearch.error : null;
-    if (searchError?.kind === "no_cli" || searchError?.kind === "not_authenticated") {
-      return { kind: searchError.kind, cwd: "" };
-    }
+    const searchMissing = cliMissing(searchError);
+    if (searchMissing) return { error: searchMissing, cwd: "" };
     for (const key of pullsKeys) {
-      const error = prMarks.errorFor(key);
-      if (error?.kind === "no_cli" || error?.kind === "not_authenticated") return { kind: error.kind, cwd: key };
+      const missing = cliMissing(prMarks.errorFor(key));
+      if (missing) return { error: missing, cwd: key };
     }
     return null;
   }, [pullRows, pullsKeys, prMarks.errorFor, pullsSearch, prSearch.error]);
@@ -2921,7 +2920,7 @@ function App() {
       if (prRepoSlug(issue.url)) return openLink(issue.url);
       // A GitHub issue opened from the Linear list would sit beside a list
       // about something else: the page moves to the issue's own repo.
-      const repo = issue.tracker === "github" ? issue.identifier.split("#")[0] : null;
+      const repo = issueRepo(issue);
       if (repo && readIssueTracker() !== "github") {
         setIssueRepo(repo);
         setIssueTracker("github");

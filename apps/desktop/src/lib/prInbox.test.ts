@@ -8,6 +8,7 @@ import {
   matchesPullSearch,
   pickableKeys,
   pullsReads,
+  rowRepoName,
   plainComment,
   prPrompt,
   sessionsForPr,
@@ -345,12 +346,28 @@ describe("pullsReads", () => {
     expect(pullsReads(keys, down, slugFor2)).toEqual({ keys: ["github:cli/cli"], unnamed: [] });
   });
 
+  it("reads a stopped machine's GitLab project by its gitlab: key", () => {
+    const gitlab = "gitlab:gitlab.example.com/acme/platform/app";
+    const slugFor4 = (key: string) => (key.startsWith("dray://box/") ? gitlab : undefined);
+    expect(pullsReads(["dray://box/a", "dray://box/b"], down, slugFor4)).toEqual({ keys: [gitlab], unnamed: [] });
+    // A gitlab: key already read covers the stopped machine's checkout.
+    expect(pullsReads([gitlab, "dray://box/a"], down, slugFor4)).toEqual({ keys: [gitlab], unnamed: [] });
+  });
+
   it("keeps another host whole and hands back a key it cannot name", () => {
     const slugFor3 = (key: string) => (key === "dray://box/a" ? "ghe.example.com/o/r" : undefined);
     expect(pullsReads(["dray://box/a", "dray://box/b"], down, slugFor3)).toEqual({
       keys: ["github:ghe.example.com/o/r"],
       unnamed: ["dray://box/b"],
     });
+  });
+});
+
+describe("rowRepoName", () => {
+  it("names a GitLab project by its path, nested groups and all", () => {
+    const row = (url: string): InboxRow => ({ key: "k", repo: "r", mark: mark({ url }), listing: listing() });
+    expect(rowRepoName(row("https://gitlab.example.com/acme/platform/app/-/merge_requests/3"))).toBe("acme/platform/app");
+    expect(rowRepoName(row("https://github.com/o/r/pull/7"))).toBe("o/r");
   });
 });
 

@@ -64,6 +64,7 @@ pub mod files;
 pub mod git;
 pub mod idle;
 pub mod github;
+pub mod gitlab;
 #[path = "harness/harness.rs"]
 pub mod harness;
 #[cfg(target_os = "linux")]

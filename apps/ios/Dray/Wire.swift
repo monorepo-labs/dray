@@ -405,7 +405,8 @@ struct StallRow: Decodable, Hashable {
     let machine: String?
     /// Its machine did not answer: nothing to open, merged through GitHub by `repo`.
     let offline: Bool
-    /// `owner/name`, for merging through the bot's server a task the phone cannot reach.
+    /// `owner/name`, or a GitLab project's `gitlab:` key, for merging through the bot's
+    /// server a task the phone cannot reach.
     let repo: String?
 }
 
@@ -835,8 +836,14 @@ struct MergeCard: Decodable, Hashable {
     var repo: String? = nil
 
     /// Where `pr_marks` and `merge_pr` run on the chat's server: the checkout, or for a
-    /// task on another machine the GitHub slug, read through `gh` (`cardRepo`).
-    var prPath: String { repo.map { "github:\($0)" } ?? projectPath }
+    /// task on another machine its repo's key, read through `gh` or `glab` (`cardRepo`).
+    var prPath: String { repo.map(slugKey) ?? projectPath }
+}
+
+/// The key a server reads a repo's PRs through with no checkout: `github:owner/name`,
+/// or a GitLab project's `gitlab:host/group/project` as it already is (`slugKey` in `pr.ts`).
+func slugKey(_ slug: String) -> String {
+    slug.hasPrefix("gitlab:") ? slug : "github:\(slug)"
 }
 
 /// `dray session issue-card`'s card: one repo's issues, as GitHub had them when posted.

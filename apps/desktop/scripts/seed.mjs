@@ -27,6 +27,7 @@ const SCENARIOS = {
   bot: "a bot whose tasks are working, idle, done, waiting on you, asking a question, set aside and idle on subtasks, with replies",
   machines: "an unreachable machine, one turned off and a stopped Boat sandbox",
   pr: "a merge card in the bot's chat for the newest merged PR on monorepo-labs/dray (needs gh)",
+  gitlab: "a merge card in the bot's chat for the newest merged MR on --gitlab <host>/<group>/<project>, or your own open one with --gitlab-mr <iid> (needs glab)",
 };
 
 // ── arguments ────────────────────────────────────────────────────────────────
@@ -48,6 +49,8 @@ const option = (name) => {
 const home = path.resolve(option("--home") ?? defaultHome());
 const noRestart = flag("--no-restart");
 const wipeAll = flag("--all");
+const gitlabProject = option("--gitlab");
+const gitlabMr = option("--gitlab-mr");
 const command = argv[0];
 
 if (!command || command === "ls" || command === "help" || command === "--help") {
@@ -67,6 +70,10 @@ function defaultHome() {
   const root = gitTop(DESKTOP);
   const m = root.match(/[/\\]\.claude[/\\]worktrees[/\\]([^/\\]+)$/);
   return m ? path.join(HOME, ".dray-worktrees", m[1]) : path.join(HOME, ".dray-dev");
+}
+
+function sharesConfig(dir) {
+  return dir === path.join(HOME, ".dray-dev") || dir.startsWith(path.join(HOME, ".dray-worktrees") + path.sep);
 }
 
 function gitTop(dir) {
@@ -90,8 +97,9 @@ const P = {
   servers: path.join(home, "servers.json"),
   attachments: (id) => path.join(home, "attachments", id),
   seed: path.join(home, "seed"),
-  // Projects live in the shared dev config dir (`store::config_dir`).
-  projects: path.join(home === path.join(HOME, ".dray") ? home : path.join(HOME, ".dray-dev"), "projects.json"),
+  // Projects live in the shared dev config dir (`store::config_dir`), which
+  // only a dev build's own home shares; any other `--home` keeps its own.
+  projects: path.join(sharesConfig(home) ? path.join(HOME, ".dray-dev") : home, "projects.json"),
 };
 
 const readJson = (file, fallback) => {
@@ -562,21 +570,98 @@ function seedPr() {
     id: sid(4, 1), title: pr.title, cwd: repo, minutesAgo: 15, parentSessionId: CHAT_ID, hidden: true, branch: pr.headRefName,
     turns: [{ user: `Land ${pr.title}.` }, { say: `PR #${pr.number} is up.` }, { done: true }],
   });
+  const card = { type: "merge_card", taskId: task.item.sessionId, title: pr.title, projectPath: repo, branch: pr.headRefName, number: pr.number, url: pr.url };
+  postCard(task, card, `PR #${pr.number} is ready to land.`);
+  return `pr: merge card for #${pr.number} (${pr.title}) in Seed Bot's chat`;
+}
+
+/** Puts `card` for `task` in Seed Bot's chat, replacing one seeded for it before. */
+function postCard(task, card, said) {
   const chatLog = fs.readFileSync(P.log(CHAT_ID), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   const index = readJson(P.index, []);
   const chat = { item: index.find((x) => x.sessionId === CHAT_ID), events: chatLog };
-  const card = { type: "merge_card", taskId: task.item.sessionId, title: pr.title, projectPath: repo, branch: pr.headRefName, number: pr.number, url: pr.url };
-  chat.events = chat.events.filter((e) => !(e.payload.type === "merge_card" && isSeed(e.payload.taskId)) && !(e.payload.type === "task_started" && e.payload.taskId === task.item.sessionId));
-  chat.events.push(ev(chat, { type: "task_started", taskId: task.item.sessionId, title: pr.title }));
-  chat.events.push(ev(chat, { type: "assistant_text", block: null, text: `PR #${pr.number} is ready to land.` }));
+  const ours = (e) => ["merge_card", "task_started"].includes(e.payload.type) && e.payload.taskId === task.item.sessionId;
+  chat.events = chat.events.filter((e) => !ours(e));
+  chat.events.push(ev(chat, { type: "task_started", taskId: task.item.sessionId, title: card.title }));
+  chat.events.push(ev(chat, { type: "assistant_text", block: null, text: said }));
   chat.events.push(ev(chat, card));
   chat.item.modified = chat.events.at(-1).ts;
   writeSessions([chat, task]);
   markNudged([task.item]);
-  return `pr: merge card for #${pr.number} (${pr.title}) in Seed Bot's chat`;
 }
 
-const RUN = { projects: seedProjects, bot: seedBot, machines: seedMachines, pr: seedPr };
+/**
+ * A merge request's card, read live through `glab` like a PR's through `gh`.
+ * The newest merged one by default, like `pr`, so the card carries no live
+ * Merge button on a real project. `--gitlab-mr <iid>` seeds an open one to see
+ * its pipeline and mergeability, and only one the signed-in glab user wrote:
+ * its Merge merges for real, and never someone else's work.
+ */
+function seedGitlab() {
+  if (!gitlabProject) return "gitlab: skipped (name a project: --gitlab <host>/<group>/<project>)";
+  const [host, ...rest] = gitlabProject.split("/");
+  if (!host || rest.length < 2) fail("--gitlab takes <host>/<group>/<project>");
+  const fullPath = rest.join("/");
+  const asked = gitlabMr ? gitlabMr.split(",") : [];
+  if (asked.some((n) => !/^\d+$/.test(n))) fail("--gitlab-mr takes merge request numbers, comma-separated");
+  // A GitLab on this machine is a throwaway one, where any MR may be merged.
+  const local = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
+  if (!readJson(P.bots, []).some((b) => b.id === BOT_ID)) seedBot();
+  const read = (route) => {
+    const glab = spawnSync("glab", ["api", route], { encoding: "utf8", env: { ...process.env, GITLAB_HOST: host, GLAB_NO_PROMPT: "1" } });
+    if (glab.status !== 0) {
+      console.warn(`seed: gitlab skipped, glab could not read ${gitlabProject}: ${glab.stderr.trim()}`);
+      return null;
+    }
+    return JSON.parse(glab.stdout);
+  };
+  const project = encodeURIComponent(fullPath);
+  const mrs = [];
+  if (asked.length) {
+    const me = read("user");
+    for (const n of asked) {
+      const mr = me && read(`projects/${project}/merge_requests/${n}`);
+      if (!mr) return "gitlab: skipped (glab unavailable)";
+      if (mr.state !== "opened") return `gitlab: skipped (!${n} is ${mr.state}, not open)`;
+      if (!local && mr.author?.username !== me.username) return `gitlab: skipped (!${n} is ${mr.author?.username}'s; seed only your own open MR)`;
+      mrs.push(mr);
+    }
+    console.warn(`seed: each card's Merge button merges for real (${asked.map((n) => `!${n}`).join(", ")}).`);
+  } else {
+    const merged = read(`projects/${project}/merge_requests?state=merged&order_by=updated_at&per_page=1`);
+    if (!merged) return "gitlab: skipped (glab unavailable)";
+    if (!merged[0]) return `gitlab: skipped (${gitlabProject} has no merged merge request)`;
+    mrs.push(merged[0]);
+  }
+  const name = rest.at(-1);
+  // The origin GitLab itself names, so a plain-http local instance keeps http.
+  const origin = new URL(mrs[0].web_url).origin;
+  const repo = ensureRepo(`gitlab-${name}`, { "README.md": `# ${name}\n\nA stand-in checkout whose origin is ${gitlabProject}, for its merge requests.\n` }, `${origin}/${fullPath}.git`);
+  attachProjects([repo]);
+  const made = new Set();
+  mrs.forEach((mr, i) => {
+    // A worktree of the stand-in per MR, on its branch, so each task's own
+    // HEAD names its MR as the row does.
+    const cwd = i === 0 ? repo : `${repo}-mr-${mr.iid}`;
+    if (i === 0) git(repo, "checkout", "-q", "-B", mr.source_branch);
+    // Two MRs from one branch: `-B` refuses a branch another worktree has
+    // checked out, so the second takes the branch as it is, forced.
+    else if (!fs.existsSync(cwd)) {
+      if (made.has(mr.source_branch)) git(repo, "worktree", "add", "-q", "-f", cwd, mr.source_branch);
+      else git(repo, "worktree", "add", "-q", "-B", mr.source_branch, cwd);
+    }
+    made.add(mr.source_branch);
+    const task = session({
+      id: sid(5, i + 1), title: mr.title, cwd, project: repo, minutesAgo: 10 + i, parentSessionId: CHAT_ID, hidden: true, branch: mr.source_branch,
+      turns: [{ user: `Land ${mr.title}.` }, { say: `MR !${mr.iid} is up.` }, { done: true }],
+    });
+    const card = { type: "merge_card", taskId: task.item.sessionId, title: mr.title, projectPath: repo, branch: mr.source_branch, number: mr.iid, url: mr.web_url };
+    postCard(task, card, `MR !${mr.iid} is up for review.`);
+  });
+  return `gitlab: merge cards for ${mrs.map((mr) => `!${mr.iid}`).join(", ")} in Seed Bot's chat`;
+}
+
+const RUN = { projects: seedProjects, bot: seedBot, machines: seedMachines, pr: seedPr, gitlab: seedGitlab };
 
 // ── reset ────────────────────────────────────────────────────────────────────
 

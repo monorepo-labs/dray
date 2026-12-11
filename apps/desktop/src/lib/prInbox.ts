@@ -1,7 +1,7 @@
 /// The pull requests page's rules: which PRs it lists, how it files them, which
 /// session each belongs to, and what a message to that session says. Pure, so
 /// every one of them is tested; the page and `App` only draw and wire them.
-import { marksRepo, mergeVerdict, prRepoSlug, sessionBranch, stripBotMarkers } from "@/lib/pr";
+import { marksRepo, mergeRequestProject, mergeVerdict, prRepoSlug, sessionBranch, slugKey, slugOf, stripBotMarkers } from "@/lib/pr";
 import type { ServerId } from "@/lib/transport";
 import type { ApprovalPolicy, Effort, Harness, ModelId, Project, PrComment, PrListing, PrMark, PrUnavailable, PullRequest, SessionIndexItem } from "@/types/events";
 
@@ -50,11 +50,11 @@ export function pullsReads(
   down: (key: string) => boolean,
   slugFor: (key: string) => string | undefined,
 ): { keys: string[]; unnamed: string[] } {
-  const slugOfKey = (key: string) => {
-    const slug = key.startsWith("github:") ? key.slice("github:".length) : slugFor(key);
-    return slug && ghSlug(slug);
+  const readKeyOf = (key: string) => {
+    const slug = key.startsWith("github:") || key.startsWith("gitlab:") ? (slugOf(key) ?? undefined) : slugFor(key);
+    return slug && slugKey(slug.startsWith("gitlab:") ? slug.toLowerCase() : ghSlug(slug));
   };
-  const covered = new Set(keys.filter((key) => !down(key)).flatMap((key) => slugOfKey(key) ?? []));
+  const covered = new Set(keys.filter((key) => !down(key)).flatMap((key) => readKeyOf(key) ?? []));
   const reads: string[] = [];
   const unnamed: string[] = [];
   for (const key of keys) {
@@ -62,11 +62,11 @@ export function pullsReads(
       reads.push(key);
       continue;
     }
-    const slug = slugOfKey(key);
-    if (!slug) unnamed.push(key);
-    else if (!covered.has(slug)) {
-      covered.add(slug);
-      reads.push(`github:${slug}`);
+    const read = readKeyOf(key);
+    if (!read) unnamed.push(key);
+    else if (!covered.has(read)) {
+      covered.add(read);
+      reads.push(read);
     }
   }
   return { keys: reads, unnamed };
@@ -88,8 +88,10 @@ export function shownPullsErrors(errors: readonly PullsError[], picked: string |
   );
 }
 
-/// `owner/name` for a row's label and the repo filter.
-export const rowRepoName = (row: InboxRow): string => prRepoSlug(row.mark.url) ?? row.repo;
+/// `owner/name` for a row's label and the repo filter; a GitLab project's
+/// path, nested groups and all.
+export const rowRepoName = (row: InboxRow): string =>
+  mergeRequestProject(row.mark.url)?.path ?? prRepoSlug(row.mark.url) ?? row.repo;
 
 /// Whether a row answers the page's search: every word somewhere in its
 /// title, author or branch, case aside, or naming its number.
