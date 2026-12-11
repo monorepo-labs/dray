@@ -122,16 +122,23 @@ const TERMINAL_BACKLOG: usize = 256;
 /// parsed (`terminal_ack`). Past it the rest is skipped and the client fetches
 /// the screen again: unchecked, a `yes` flood queued faster than WebKit drew
 /// it, and the WebContent process grew 340MB and kept most of it after.
-const TERMINAL_WINDOW: u64 = 1024 * 1024;
+const TERMINAL_WINDOW: u64 = 512 * 1024;
 
 /// What a connection knows of a terminal it opened: how far its emulator has
-/// parsed, and whether output was skipped since, which its next ack is
-/// answered with a `terminal_gap` for — a flood can end in the skipped part,
-/// leaving no later chunk to show the client the hole.
+/// parsed, and whether it has been told output was skipped since it opened.
+/// The gap goes out with the first skipped chunk, never on a later ack: a
+/// client that has acked all it was sent acks nothing more, so a gap held for
+/// its ack froze the screen for good after a burst (#1988).
 #[derive(Default)]
 struct Watch {
     parsed: u64,
-    skipped: bool,
+    gapped: bool,
+}
+
+/// Tells the client its copy of these terminals has a hole: it fetches the
+/// screen again, which reopens its window.
+fn gap_frame(terminals: &[&str]) -> String {
+    json!({ "event": "terminal_gap", "payload": { "terminals": terminals } }).to_string()
 }
 
 /// One chunk of a terminal's output: its id, where it ends, its frame.
@@ -1983,15 +1990,25 @@ async fn connection(
                         let mut watched = watched.lock().unwrap_or_else(|e| e.into_inner());
                         match watched.get_mut(&chunk.id) {
                             Some(watch) if chunk.end <= watch.parsed + TERMINAL_WINDOW => chunk.frame.clone(),
-                            Some(watch) => {
-                                watch.skipped = true;
-                                continue;
+                            Some(watch) if !watch.gapped => {
+                                watch.gapped = true;
+                                gap_frame(&[&chunk.id])
                             }
-                            None => continue,
+                            _ => continue,
                         }
                     }
-                    // Not this connection's, or skipped: the client reads the gap off the offsets.
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    // Chunks of any terminal may be among those lost.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let mut watched = watched.lock().unwrap_or_else(|e| e.into_inner());
+                        let ids: Vec<String> = watched.keys().cloned().collect();
+                        if ids.is_empty() {
+                            continue;
+                        }
+                        for watch in watched.values_mut() {
+                            watch.gapped = true;
+                        }
+                        gap_frame(&ids.iter().map(String::as_str).collect::<Vec<_>>())
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             };
@@ -2063,15 +2080,11 @@ async fn connection(
                 // missed, and counted from where it stands: the snapshot
                 // carries everything before.
                 "terminal_open" => {
-                    watching.insert(id.clone(), Watch { parsed: crate::terminal::end_of(&id), skipped: false });
+                    watching.insert(id.clone(), Watch { parsed: crate::terminal::end_of(&id), gapped: false });
                 }
                 "terminal_ack" => {
                     if let (Some(watch), Some(end)) = (watching.get_mut(&id), call.args["end"].as_u64()) {
                         watch.parsed = watch.parsed.max(end);
-                        if std::mem::take(&mut watch.skipped) {
-                            let gap = json!({ "event": "terminal_gap", "payload": { "terminal": id } });
-                            let _ = replies.send(gap.to_string());
-                        }
                     }
                     let _ = replies.send(reply(&call.id, Ok(Json::from(Value::Null))));
                     continue;

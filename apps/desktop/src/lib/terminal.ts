@@ -198,7 +198,7 @@ export type Live = {
   /// Bytes drawn so far, in the server's count; output before it is a repeat.
   end: number;
   /// Output arriving while an attach is out, applied once it answers.
-  pending: { start: number; data: string }[] | null;
+  pending: { start: number; end: number; data: string }[] | null;
   exited: boolean;
   /// An attach went out: a pane mounting again joins what it drew.
   attached: boolean;
@@ -214,11 +214,18 @@ export type Live = {
   /// which sends no further than a window past it (`TERMINAL_WINDOW`).
   parsed: number;
   acked: number;
+  /// A gap was reported while an attach was out: fetch again once it lands,
+  /// since that attach may have read the screen before the hole.
+  regap: boolean;
+  /// A fresh shell's first output, which keys wait for: sent sooner, the tty
+  /// echoed them above the prompt and the shell drew them again after it.
+  prompt: Promise<void> | null;
+  prompted: (() => void) | null;
 };
 
-/// Parsed bytes between acks. A quarter of the server's 1MB window, so a
+/// Parsed bytes between acks. A quarter of the server's 512KB window, so a
 /// flood keeps flowing while the emulator keeps up.
-const ACK_EVERY = 256 * 1024;
+const ACK_EVERY = 128 * 1024;
 
 /// Tells the server how far the emulator has got: every `ACK_EVERY` bytes,
 /// and once it has caught up with all that arrived.
@@ -231,14 +238,13 @@ function parsedTo(live: Live, end: number) {
 }
 
 const lives = new Map<string, Live>();
-const encoder = new TextEncoder();
 
 export function liveFor(server: ServerId, row: string, home: boolean, theme: EngineTheme): Live {
   const key = liveKey(server, terminalId(row, home));
   const found = lives.get(key);
   if (found) return found;
   const engine = createEngine(theme);
-  const live: Live = { engine, server, row, home, end: 0, pending: [], exited: false, attached: false, opening: null, queue: "", sending: false, parsed: 0, acked: 0 };
+  const live: Live = { engine, server, row, home, end: 0, pending: [], exited: false, attached: false, opening: null, queue: "", sending: false, parsed: 0, acked: 0, regap: false, prompt: null, prompted: null };
   engine.onData((data) => {
     // A key after the shell exited starts a fresh one, as a terminal app's does.
     if (live.exited) return void attach(live);
@@ -259,6 +265,7 @@ async function flush(live: Live) {
   if (live.sending || !live.queue) return;
   live.sending = true;
   if (live.opening) await live.opening;
+  if (live.prompt) await live.prompt;
   const data = live.queue;
   live.queue = "";
   try {
@@ -275,10 +282,18 @@ async function flush(live: Live) {
 /// it drew so far.
 export function attach(live: Live): Promise<void> {
   live.attached = true;
+  live.regap = false;
   live.opening = open(live).finally(() => {
     live.opening = null;
+    if (live.regap) void attach(live);
   });
   return live.opening;
+}
+
+/// Fetches the screen again, after the attach in flight where there is one.
+function refetch(live: Live) {
+  if (live.opening) live.regap = true;
+  else void attach(live);
 }
 
 async function open(live: Live) {
@@ -295,21 +310,34 @@ async function open(live: Live) {
     live.parsed = live.acked = 0;
     live.engine.write(snap.data, () => parsedTo(live, snap.end));
     live.exited = snap.exited !== null;
+    // A shell that has drawn nothing yet is still starting: keys wait for its
+    // prompt, or 1.5s where it prints none.
+    if (snap.end === 0 && !live.exited) {
+      live.prompt = new Promise((resolve) => {
+        live.prompted = resolve;
+        setTimeout(resolve, 1500);
+      });
+    }
     const held = live.pending ?? [];
     live.pending = null;
-    for (const chunk of held) apply(live, chunk.start, chunk.data);
+    for (const chunk of held) apply(live, chunk.start, chunk.end, chunk.data);
   } catch (e) {
     live.pending = null;
     live.engine.write(`\r\n\x1b[2m${String(e)}\x1b[0m\r\n`);
   }
 }
 
-function apply(live: Live, start: number, data: string) {
+function apply(live: Live, start: number, end: number, data: string) {
   if (start < live.end) return;
   // Output skipped: the server let this client fall behind a flood rather
   // than drop it. The screen is fetched again whole.
-  if (start > live.end) return void attach(live);
-  const end = start + encoder.encode(data).length;
+  if (start > live.end) return refetch(live);
+  if (live.prompted) {
+    const done = live.prompted;
+    live.prompted = null;
+    // A prompt arrives in a few writes; the last lands within this.
+    setTimeout(done, 150);
+  }
   live.end = end;
   live.engine.write(data, () => parsedTo(live, end));
 }
@@ -325,11 +353,11 @@ let started = false;
 function startEvents() {
   if (started) return;
   started = true;
-  void listen<{ terminal: string; start: number; data: string }>("terminal_output", ({ payload, server }) => {
+  void listen<{ terminal: string; start: number; end: number; data: string }>("terminal_output", ({ payload, server }) => {
     const live = lives.get(liveKey(server, payload.terminal));
     if (!live) return;
-    if (live.pending) live.pending.push({ start: payload.start, data: payload.data });
-    else apply(live, payload.start, payload.data);
+    if (live.pending) live.pending.push(payload);
+    else apply(live, payload.start, payload.end, payload.data);
   });
   void listen<{ terminal: string; code: number }>("terminal_exit", ({ payload, server }) => {
     const live = lives.get(liveKey(server, payload.terminal));
@@ -338,9 +366,11 @@ function startEvents() {
     live.engine.write(`\r\n\x1b[2m[exited ${payload.code}]\x1b[0m\r\n`);
   });
   // The server skipped output this client was too far behind on.
-  void listen<{ terminal: string }>("terminal_gap", ({ payload, server }) => {
-    const live = lives.get(liveKey(server, payload.terminal));
-    if (live && !live.pending) void attach(live);
+  void listen<{ terminals: string[] }>("terminal_gap", ({ payload, server }) => {
+    for (const terminal of payload.terminals ?? []) {
+      const live = lives.get(liveKey(server, terminal));
+      if (live) refetch(live);
+    }
   });
   // An agent opening one puts its tab up, unlit, wherever its row is.
   void listen<{ terminal: string; sessionId: string; home: boolean }>("terminal_started", ({ payload, server }) => {

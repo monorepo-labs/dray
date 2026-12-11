@@ -32,6 +32,21 @@ const FONT = "'Geist Mono Variable', ui-monospace, monospace";
 /// Lines kept above the screen. Each is a row of cells in typed arrays; at
 /// 5000 a wide terminal held several MB, and the server keeps its own tail.
 const SCROLLBACK = 2000;
+/// How long a hidden terminal keeps its GPU renderer. A renderer made again on
+/// every show leaked ~22MB of WebKit graphics memory each time, so a quick
+/// look at the chat and back keeps the one it has.
+const HIDDEN_GRACE = 20_000;
+
+/// Gives a canvas's WebGL context back now: dropping the canvas leaves it to
+/// the collector, and WebKit held each one's graphics memory until then.
+function loseContexts(canvases: HTMLCanvasElement[]) {
+  for (const canvas of canvases) {
+    const gl = (canvas.getContext("webgl2") ?? canvas.getContext("webgl")) as WebGLRenderingContext | null;
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
 
 export function createEngine(theme: EngineTheme): Engine {
   const el = document.createElement("div");
@@ -50,13 +65,20 @@ export function createEngine(theme: EngineTheme): Engine {
   term.loadAddon(fit);
   let opened = false;
   let webgl: WebglAddon | null = null;
-  // A WebGL context and its glyph atlas cost tens of MB each, so a hidden
-  // terminal gives its up and draws nothing; xterm's DOM renderer stands in
-  // until it is on screen again.
+  let release: ReturnType<typeof setTimeout> | undefined;
+  // A WebGL context and its glyph atlas cost tens of MB each, so a terminal
+  // hidden a while gives its up; xterm's DOM renderer stands in until shown.
+  const drop = () => {
+    if (!webgl) return;
+    const canvases = [...el.querySelectorAll("canvas")];
+    webgl.dispose();
+    webgl = null;
+    loseContexts(canvases);
+  };
   const gpu = (on: boolean) => {
+    clearTimeout(release);
     if (!on) {
-      webgl?.dispose();
-      webgl = null;
+      release = setTimeout(drop, HIDDEN_GRACE);
       return;
     }
     if (webgl || !opened) return;
@@ -100,7 +122,8 @@ export function createEngine(theme: EngineTheme): Engine {
     onData: (fn) => void term.onData(fn),
     onResize: (fn) => void term.onResize(fn),
     dispose: () => {
-      gpu(false);
+      clearTimeout(release);
+      drop();
       term.dispose();
     },
   };

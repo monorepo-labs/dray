@@ -23,7 +23,7 @@ use crate::sink::Sink;
 
 /// The raw tail a client attaching late is given. Past this the oldest bytes
 /// go; a replay starting mid-sequence costs a stray glyph at the top, nothing more.
-const TAIL: usize = 512 * 1024;
+const TAIL: usize = 256 * 1024;
 /// Lines the agent's screen model keeps above the visible rows. Each line is a
 /// row of `vt100` cells: 5000 held ~20MB once a terminal had scrolled that far.
 const SCROLLBACK: usize = 1000;
@@ -77,6 +77,8 @@ static TERMS: LazyLock<Mutex<HashMap<String, Term>>> = LazyLock::new(Default::de
 struct Output<'a> {
     terminal: &'a str,
     start: u64,
+    /// Where it ends, so a client needs no copy of `data` to count its bytes.
+    end: u64,
     data: &'a str,
 }
 
@@ -206,7 +208,7 @@ fn spawn(id: &str, session_id: &str, cwd: &str, size: (u16, u16), sink: &Sink) -
             let start = s.end;
             s.end += text.len() as u64;
             // Under the lock, so a snapshot lands wholly before or after it.
-            let _ = sink.emit("terminal_output", Output { terminal: &id, start, data: &text });
+            let _ = sink.emit("terminal_output", Output { terminal: &id, start, end: s.end, data: &text });
         }
         let code = exit_code(&id);
         shared.lock().unwrap_or_else(|e| e.into_inner()).exited = Some(code);

@@ -43,10 +43,15 @@ it away, and could push a client past `EVENT_BACKLOG`, which drops it. A
 client that falls behind a flood skips ahead instead; the jump in `start`
 makes it fetch the screen again.
 
-**A connection runs at most 1MB ahead of its emulator** (`TERMINAL_WINDOW`).
-The client acks what xterm has parsed (`terminal_ack`, every 256KB and on
-catching up); past the window the server skips, and answers the next ack with
-`terminal_gap`, since a burst can end inside the skipped part. Unchecked, a
+**A connection runs at most 512KB ahead of its emulator** (`TERMINAL_WINDOW`).
+The client acks what xterm has parsed (`terminal_ack`, every 128KB and on
+catching up); past the window the server skips, and **sends `terminal_gap`
+with the first chunk it skips**, never waiting for an ack: a client that has
+acked all it was sent acks nothing more, so a gap held for its next ack froze
+the screen for good after a burst, two bursts in five on a Mac. The client
+refetches the screen on a gap, and one that lands while a refetch is out
+refetches again after it, since that one may have read the screen before the
+hole. Chunks that arrive during a refetch are held and applied after. Unchecked, a
 `yes` burst queued faster than WebKit drew it, and WebContent grew by 340MB
 on a Mac. WebKit keeps what a burst made it allocate and gives it back
 slowly, closed tab or not; the window keeps that a one-off high-water mark
@@ -101,8 +106,16 @@ landed in the chat and the terminal looked deaf. Held keys go to the
 terminal in order; the claim ends on the first key that reaches xterm itself,
 on any click, or after 1.5s.
 
-**A hidden terminal gives up its WebGL renderer** (`setVisible`): each
-context and glyph atlas cost ~30MB. A second terminal, hidden, now adds ~7MB.
+**A terminal hidden 20s gives up its WebGL renderer** (`setVisible`,
+`HIDDEN_GRACE`): each context and glyph atlas cost ~30MB. Not at once: made
+again on every show, the renderer leaked ~22MB of WebKit graphics memory per
+show on a Mac, so a glance at the chat and back keeps the one it has. Dropped,
+its context is lost explicitly (`WEBGL_lose_context`) rather than left to the
+collector. Each chunk carries its `end` offset, so the client counts bytes
+without copying the data.
+
+**Keys wait for a fresh shell's first output.** Sent sooner, the tty echoed
+them above the prompt and the shell drew them again after it.
 
 ## The agent's side
 
