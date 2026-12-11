@@ -54,10 +54,62 @@ static CLAUDE_PATH: Slot = Slot::new();
 /// Not a [`Slot`] like the agents', because this one caches an
 /// *absence* and that absence is what the reader is being asked to fix — see
 /// [`forget_gh`].
-static GH_PATH: RwLock<Option<Option<PathBuf>>> = RwLock::new(None);
-/// Bumped by every [`forget_gh`], so a probe already running when the reader
-/// installed `gh` cannot put its own miss back over the answer.
-static GH_GENERATION: AtomicU64 = AtomicU64::new(0);
+static GH_PATH: Optional = Optional::new();
+/// `glab`, GitLab's CLI, held the way `gh` is and for the same reason.
+static GLAB_PATH: Optional = Optional::new();
+
+/// An optional CLI's cached path, absence included, and a generation bumped by
+/// every forget, so a probe already running when the reader installed the CLI
+/// cannot put its own miss back over the answer.
+struct Optional {
+    path: RwLock<Option<Option<PathBuf>>>,
+    generation: AtomicU64,
+}
+
+impl Optional {
+    const fn new() -> Self {
+        Optional { path: RwLock::new(None), generation: AtomicU64::new(0) }
+    }
+
+    async fn get(&self, name: &str) -> Option<PathBuf> {
+        // Cloned out and the guard dropped before the probe: `resolve` awaits,
+        // and a std guard must not be held across one.
+        let cached = self.path.read().unwrap().clone();
+        if let Some(hit) = cached {
+            return hit;
+        }
+        // Read before the probe, compared after it — the same bargain the issue
+        // caches make with their own generation. A probe that started before a
+        // forget is answering a question about the machine as it was, and the
+        // reader has since installed the very binary it did not find: publish
+        // it and the recheck they just made is undone by a read older than it.
+        let generation = self.generation.load(Ordering::Acquire);
+        let found = resolve(name).await;
+        // Resolved outside the lock: `resolve` spawns a login shell, and holding
+        // a write guard across it would park every other caller behind it.
+        let mut slot = self.path.write().unwrap();
+        if self.generation.load(Ordering::Acquire) == generation {
+            *slot = Some(found.clone());
+        }
+        // Answered either way. The caller asked before the forget and this is
+        // the honest answer to *their* question; only the cache has to refuse it.
+        found
+    }
+
+    /// Bumping under the same lock the value is written through is what makes
+    /// the refusal in [`Optional::get`] stick: a probe cannot slip between the
+    /// clear and the bump and come back looking current.
+    fn forget(&self) {
+        let mut slot = self.path.write().unwrap();
+        *slot = None;
+        self.generation.fetch_add(1, Ordering::Release);
+        LOGIN_PATH_STALE.store(true, Ordering::Release);
+    }
+
+    fn held(&self) -> Option<PathBuf> {
+        self.path.read().unwrap().clone().flatten()
+    }
+}
 static CODEX_PATH: Slot = Slot::new();
 
 /// The `codex` shipped inside the ChatGPT desktop app.
@@ -139,30 +191,7 @@ async fn or_bare(name: &str) -> PathBuf {
 /// thrown away, since [`forget_gh`] is how a reader who has just installed `gh`
 /// gets an answer without restarting the app.
 pub async fn gh() -> Option<PathBuf> {
-    // Cloned out and the guard dropped before the probe: `resolve` awaits, and
-    // a std guard must not be held across one.
-    let cached = GH_PATH.read().unwrap().clone();
-    if let Some(hit) = cached {
-        return hit;
-    }
-
-    // Read before the probe, compared after it — the same bargain the issue
-    // caches make with their own generation. A probe that started before
-    // [`forget_gh`] is answering a question about the machine as it was, and
-    // the reader has since installed the very binary it did not find: publish
-    // it and the recheck they just made is undone by a read older than it.
-    let generation = GH_GENERATION.load(Ordering::Acquire);
-    let found = resolve("gh").await;
-
-    // Resolved outside the lock: `resolve` spawns a login shell, and holding a
-    // write guard across it would park every other caller behind it.
-    let mut slot = GH_PATH.write().unwrap();
-    if GH_GENERATION.load(Ordering::Acquire) == generation {
-        *slot = Some(found.clone());
-    }
-    // Answered either way. The caller asked before the forget and this is the
-    // honest answer to *their* question; only the cache has to refuse it.
-    found
+    GH_PATH.get("gh").await
 }
 
 /// Forgets where `gh` is, so the next [`gh`] call probes again.
@@ -170,22 +199,35 @@ pub async fn gh() -> Option<PathBuf> {
 /// The PR panel's recheck button is the only caller: without it, installing the
 /// CLI the panel just asked for changes nothing until the app is restarted, and
 /// nothing on screen would say so.
-///
-/// Bumping under the same lock the value is written through is what makes the
-/// refusal above stick: a probe cannot slip between the clear and the bump and
-/// come back looking current.
 pub fn forget_gh() {
-    let mut slot = GH_PATH.write().unwrap();
-    *slot = None;
-    GH_GENERATION.fetch_add(1, Ordering::Release);
-    LOGIN_PATH_STALE.store(true, Ordering::Release);
+    GH_PATH.forget();
+}
+
+/// The absolute path to `glab`, GitLab's CLI, or `None` where it isn't
+/// installed: [`gh`]'s rules, for merge requests and GitLab issues.
+pub async fn glab() -> Option<PathBuf> {
+    GLAB_PATH.get("glab").await
+}
+
+/// Forgets where `glab` is, as [`forget_gh`] does for `gh`.
+pub fn forget_glab() {
+    GLAB_PATH.forget();
 }
 
 /// The absolute path to `boat`, or `None` where it isn't here. Asked again each
 /// time rather than cached, and with no login shell: only a boat machine asks,
 /// and a reader installing it mid-session should not need a restart.
+///
+/// A dev build takes `<home>/seed/bin/boat` first where `scripts/seed.mjs` put
+/// one, so a seeded Boat row can be stopped with no real sandbox behind it.
 #[cfg(feature = "desktop")]
 pub fn boat() -> Option<PathBuf> {
+    if let Some(seeded) = crate::is_dev().then(crate::store::home_override).flatten() {
+        let seeded = seeded.join("seed/bin/boat");
+        if is_executable(&seeded) {
+            return Some(seeded);
+        }
+    }
     let installed = std::env::home_dir()?.join(".ascii/bin/boat");
     if is_executable(&installed) {
         return Some(installed);
@@ -670,11 +712,11 @@ fn known_dirs() -> Vec<PathBuf> {
 pub fn resolved_bin_dirs() -> Vec<PathBuf> {
     // Read, never probed: this runs on the spawn path, and `gh`'s slot is the
     // one here that can be empty because nothing has asked yet.
-    let gh = GH_PATH.read().unwrap().clone().flatten();
     [&CLAUDE_PATH, &CODEX_PATH, &PI_PATH, &FX_PATH, &GROK_PATH, &AGY_PATH]
         .into_iter()
         .filter_map(Slot::get)
-        .chain(gh)
+        .chain(GH_PATH.held())
+        .chain(GLAB_PATH.held())
         .filter(|path| path.is_absolute())
         .filter_map(|path| path.parent().map(Path::to_path_buf))
         .chain(node_dir().cloned())

@@ -113,6 +113,41 @@ pub fn frame_in(message: Message) -> Option<String> {
 /// would leave a transcript wrong with nothing to say so.
 const EVENT_BACKLOG: usize = 4096;
 
+/// How far one client may fall behind a terminal's output. Past it the client
+/// skips ahead rather than being dropped: each chunk carries its offset, and a
+/// gap makes the client fetch the screen again.
+const TERMINAL_BACKLOG: usize = 256;
+
+/// How far a terminal's output may run ahead of what a client's emulator has
+/// parsed (`terminal_ack`). Past it the rest is skipped and the client fetches
+/// the screen again: unchecked, a `yes` flood queued faster than WebKit drew
+/// it, and the WebContent process grew 340MB and kept most of it after.
+const TERMINAL_WINDOW: u64 = 512 * 1024;
+
+/// What a connection knows of a terminal it opened: how far its emulator has
+/// parsed, and whether it has been told output was skipped since it opened.
+/// The gap goes out with the first skipped chunk, never on a later ack: a
+/// client that has acked all it was sent acks nothing more, so a gap held for
+/// its ack froze the screen for good after a burst (#1988).
+#[derive(Default)]
+struct Watch {
+    parsed: u64,
+    gapped: bool,
+}
+
+/// Tells the client its copy of these terminals has a hole: it fetches the
+/// screen again, which reopens its window.
+fn gap_frame(terminals: &[&str]) -> String {
+    json!({ "event": "terminal_gap", "payload": { "terminals": terminals } }).to_string()
+}
+
+/// One chunk of a terminal's output: its id, where it ends, its frame.
+struct TerminalChunk {
+    id: String,
+    end: u64,
+    frame: String,
+}
+
 /// How long a connection may take to prove itself — the `/file` head, or the
 /// handshake plus hello — before it is dropped. Everything before the token is
 /// checked is somebody unknown spending this process's memory.
@@ -152,10 +187,12 @@ pub async fn run(port: u16) -> Result<()> {
     let sink = Sink::new(|event, payload| HUB.publish(event, &payload));
     let home = start_core(sink.clone()).await?;
     // A login shell, which a heavy profile makes slow, so not before the bind.
-    // The heartbeat is the only reader.
+    // The heartbeat reads it, and a cloud machine's welcome (`wake_route`).
     let beat_home = home.clone();
     tokio::spawn(async move {
-        if let Some(sandbox) = crate::cloud_machine::machine_id().await {
+        if let Some(sandbox) = crate::cloud_machine::this_machine().await {
+            #[cfg(not(feature = "desktop"))]
+            tokio::spawn(auto_update(beat_home.clone()));
             crate::cloud_machine::heartbeat(beat_home, sandbox).await;
         }
     });
@@ -172,7 +209,7 @@ pub async fn run(port: u16) -> Result<()> {
     // Remote access fronts this listener rather than binding one of its own.
     crate::remote_access::fronts(listener.local_addr()?.port());
     tokio::spawn(crate::remote_access::start(sink.clone()));
-    tokio::spawn(crate::tunnel::warm(crate::tunnel::SHARE));
+    tokio::spawn(crate::share::warm());
 
     eprintln!(
         "dray-serve listening on ws://{}, token in {}",
@@ -390,10 +427,21 @@ async fn restart_when_idle() {
 
 /// Runs `dray update` from beside this binary, then restarts once idle where
 /// it brought a new one. Answers `"restarting"`, or `"current"` where the
-/// channel had nothing newer. The `dray` there shipped in the same archive, so
-/// it always knows `--channel`.
+/// channel had nothing newer.
 #[cfg(not(feature = "desktop"))]
 async fn update_server(channel: String) -> Result<&'static str, String> {
+    if !install_update(&channel).await? {
+        return Ok("current");
+    }
+    restart_when_idle().await;
+    Ok("restarting")
+}
+
+/// Runs `dray update` from beside this binary, answering whether the binary on
+/// disk moved. The `dray` there shipped in the same archive, so it always
+/// knows `--channel`.
+#[cfg(not(feature = "desktop"))]
+async fn install_update(channel: &str) -> Result<bool, String> {
     // One at a time: two apps on different channels would otherwise run two
     // installers over one binary, and the slower could land the older one.
     // Queued, the second runs the `dray` the first installed, which reports
@@ -403,7 +451,7 @@ async fn update_server(channel: String) -> Result<&'static str, String> {
     let dray =STARTED_FROM.get().map(|(exe, _)| exe.with_file_name("dray")).ok_or("could not find this server's binary")?;
     use tokio::io::AsyncReadExt;
     let mut child = tokio::process::Command::new(&dray)
-        .args(["update", "--channel", &channel])
+        .args(["update", "--channel", channel])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -436,11 +484,124 @@ async fn update_server(channel: String) -> Result<&'static str, String> {
         let said = said.await.unwrap_or_default();
         return Err(said.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("dray update failed").trim().to_string());
     }
-    if !stale() {
-        return Ok("current");
+    Ok(stale())
+}
+
+/// How often a Cloud bots machine asks itself whether it may update.
+#[cfg(not(feature = "desktop"))]
+const AUTO_UPDATE_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+/// Quiet ticks in a row before it may: a minute this process saw idle, so a
+/// wake for a send or a sign-in is never raced. Ticks rather than idle time,
+/// which counts a paused day.
+#[cfg(not(feature = "desktop"))]
+const AUTO_UPDATE_QUIET: u32 = 3;
+/// Wall clock between reads of GitHub's releases. Unauthenticated, the API
+/// allows 60 an hour from one address, shared with the installer.
+#[cfg(not(feature = "desktop"))]
+const AUTO_UPDATE_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Client calls being answered now, which an auto-update never restarts under.
+static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts one client call for as long as it lives.
+struct InFlight;
+
+impl InFlight {
+    fn new() -> Self {
+        IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        InFlight
     }
-    restart_when_idle().await;
-    Ok("restarting")
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Nothing runs and no client waits on an answer.
+#[cfg(not(feature = "desktop"))]
+async fn quiet_now() -> bool {
+    IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) == 0 && crate::idle::report().await.idle
+}
+
+/// The newest CLI release a server on this channel would install, the one
+/// install.sh resolves. Beta takes stable ones too.
+#[cfg(not(feature = "desktop"))]
+async fn read_newest_release(beta: bool) -> Result<Option<semver::Version>, String> {
+    let (found, failed) = crate::releases::read().await;
+    match (found.newest(beta, false), failed) {
+        (None, Some(e)) => Err(e),
+        (newest, _) => Ok(newest.cloned()),
+    }
+}
+
+/// Keeps a Cloud bots machine on the newest release of its channel. Nothing
+/// else updates it: the machine is made once from the image and lives on, and
+/// the app only offers its Update chip. Runs on the machine because only it
+/// knows, in the moment, that no turn, task, sign-in or client call is under
+/// way, and the app may be closed for days while routines run. Checks at most
+/// hourly by wall clock, so the first quiet minute after a long sleep checks.
+/// A local build says no release and never updates.
+#[cfg(not(feature = "desktop"))]
+async fn auto_update(home: PathBuf) {
+    let Some(running) = option_env!("DRAY_CLI_VERSION").and_then(|v| semver::Version::parse(v).ok()) else {
+        return;
+    };
+    let beta = !running.pre.is_empty();
+    let channel = if beta { "beta" } else { "stable" };
+    let mut every = tokio::time::interval(AUTO_UPDATE_TICK);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut quiet = 0;
+    let mut checked: Option<std::time::SystemTime> = None;
+    loop {
+        every.tick().await;
+        if !crate::cloud_machine::is_bot_machine(&home).await {
+            continue;
+        }
+        quiet = if quiet_now().await { quiet + 1 } else { 0 };
+        if quiet < AUTO_UPDATE_QUIET {
+            continue;
+        }
+        if checked.is_some_and(|at| at.elapsed().is_ok_and(|d| d < AUTO_UPDATE_EVERY)) {
+            continue;
+        }
+        checked = Some(std::time::SystemTime::now());
+        let newest = match read_newest_release(beta).await {
+            Ok(Some(newest)) if newest > running => newest,
+            Ok(_) => continue,
+            Err(e) => {
+                eprintln!("[update] could not read releases: {e}");
+                continue;
+            }
+        };
+        // The read took a moment; a send may have landed in it.
+        if !quiet_now().await {
+            quiet = 0;
+            checked = None;
+            continue;
+        }
+        eprintln!("[update] {running} -> {newest} on {channel}, installing while idle");
+        crate::idle::set_updating(true);
+        let installed = install_update(channel).await;
+        crate::idle::set_updating(false);
+        match installed {
+            Err(e) => eprintln!("[update] failed: {e}"),
+            Ok(false) => eprintln!("[update] dray update left the binary as it was"),
+            Ok(true) => {
+                // The manual path waits on turns alone; this one waits on
+                // everything `quiet_now` reads, a dev server included.
+                loop {
+                    if quiet_now().await && crate::session::manager().close_if_idle().await {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+                eprintln!("[update] installed {newest}, restarting onto it");
+                shut_down(RESTART_CODE).await;
+            }
+        }
+    }
 }
 
 /// Restarts now, stopping every running turn. After a beat, so the reply
@@ -634,7 +795,7 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     tokio::spawn(crate::stalls::run(sink.clone()));
     tokio::spawn(crate::held_flags::run(sink.clone()));
     tokio::spawn(crate::routines::run(sink.clone()));
-    tokio::spawn(crate::byo_boat::watch());
+    tokio::spawn(crate::byo_boat::watch(sink.clone()));
     crate::org_link::keep_alive(sink.clone());
     tokio::spawn(crate::bots::compact::run(sink.clone()));
     tokio::spawn(crate::harness::opencode::service::run());
@@ -655,17 +816,40 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
 #[derive(Clone)]
 pub struct Hub {
     events: broadcast::Sender<Arc<str>>,
+    /// Terminal output, by terminal id, apart from `events`: a connection
+    /// forwards only the terminals it opened (#1988). Broadcast whole, a
+    /// `seq` flood in one terminal held every client's webview at full CPU
+    /// throwing it away, and could push a client past `EVENT_BACKLOG`.
+    terminals: broadcast::Sender<Arc<TerminalChunk>>,
     live: Arc<Mutex<Live>>,
 }
 
 impl Default for Hub {
     fn default() -> Self {
-        Self { events: broadcast::channel(EVENT_BACKLOG).0, live: Default::default() }
+        Self {
+            events: broadcast::channel(EVENT_BACKLOG).0,
+            terminals: broadcast::channel(TERMINAL_BACKLOG).0,
+            live: Default::default(),
+        }
     }
 }
 
 impl Hub {
     pub fn publish(&self, event: &str, payload: &Value) {
+        // Never noted or held for a later client: a terminal is joined by
+        // `terminal_open`, which answers its own replay.
+        if event == "terminal_output" {
+            if self.terminals.receiver_count() > 0 {
+                let start = payload["start"].as_u64().unwrap_or_default();
+                let len = payload["data"].as_str().map_or(0, str::len) as u64;
+                let _ = self.terminals.send(Arc::new(TerminalChunk {
+                    id: payload["terminal"].as_str().unwrap_or_default().to_string(),
+                    end: start + len,
+                    frame: event_frame(event, payload),
+                }));
+            }
+            return;
+        }
         // Noted and sent under one lock, which is what lets a connecting
         // client take a snapshot and subscribe with nothing falling between
         // the two or landing in both.
@@ -986,6 +1170,16 @@ struct Call {
     cmd: String,
     #[serde(default)]
     args: Value,
+}
+
+/// The terminal a `terminal_open`, `terminal_ack`, `terminal_unwatch` or
+/// `terminal_close` names, as terminal.rs keys it.
+fn terminal_watch(call: &Call) -> Option<String> {
+    if !matches!(call.cmd.as_str(), "terminal_open" | "terminal_close" | "terminal_ack" | "terminal_unwatch") {
+        return None;
+    }
+    let session = call.args["sessionId"].as_str()?;
+    Some(crate::terminal::key(session, call.args["home"].as_bool().unwrap_or(false)))
 }
 
 /// What lives in this process's memory and in no log, sent to every client as
@@ -1731,6 +1925,11 @@ async fn connection(
         let live = hub.live.lock().unwrap_or_else(|e| e.into_inner());
         (hub.events.subscribe(), live.snapshot())
     };
+    let mut terminal_out = hub.terminals.subscribe();
+    // The terminals this connection opened, which alone it is sent output of,
+    // each with how far its emulator has parsed.
+    let watching: Arc<Mutex<HashMap<String, Watch>>> = Default::default();
+    let watched = watching.clone();
     // `release` is the CLI release this binary shipped in, which is what the
     // app compares with the newest one out. Set by release-cli.yml alone, so a
     // local build says none and is never offered an update. `dictation` is
@@ -1739,6 +1938,10 @@ async fn connection(
     // at connect. `transcription` is whether the models can be managed here,
     // ready or not, and `app` what `dictation` alone used to say.
     let dictation = cfg!(feature = "desktop") || crate::transcription::dictation_ready().await;
+    let wake = match store::get_home_app_dir().await {
+        Ok(home) => crate::cloud_machine::wake_route(&home).await,
+        Err(_) => None,
+    };
     let welcome = json!({
         "v": PROTOCOL,
         "version": env!("CARGO_PKG_VERSION"),
@@ -1755,6 +1958,8 @@ async fn connection(
         "stalls": true,
         // Never `id`: every client reads a frame's `id` as a call's, and a phone's fails on a string.
         "identity": server_id(token),
+        // A Dray Cloud machine's way to be woken once paused, kept by a phone for then.
+        "wake": wake,
     });
     // The welcome stays text whatever was asked: a client reads it before it
     // knows whether this server understood `deflate` at all.
@@ -1777,6 +1982,32 @@ async fn connection(
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         eprintln!("[serve] client fell {n} events behind; dropping it");
                         break;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                chunk = terminal_out.recv() => match chunk {
+                    Ok(chunk) => {
+                        let mut watched = watched.lock().unwrap_or_else(|e| e.into_inner());
+                        match watched.get_mut(&chunk.id) {
+                            Some(watch) if chunk.end <= watch.parsed + TERMINAL_WINDOW => chunk.frame.clone(),
+                            Some(watch) if !watch.gapped => {
+                                watch.gapped = true;
+                                gap_frame(&[&chunk.id])
+                            }
+                            _ => continue,
+                        }
+                    }
+                    // Chunks of any terminal may be among those lost.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let mut watched = watched.lock().unwrap_or_else(|e| e.into_inner());
+                        let ids: Vec<String> = watched.keys().cloned().collect();
+                        if ids.is_empty() {
+                            continue;
+                        }
+                        for watch in watched.values_mut() {
+                            watch.gapped = true;
+                        }
+                        gap_frame(&ids.iter().map(String::as_str).collect::<Vec<_>>())
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
@@ -1842,6 +2073,34 @@ async fn connection(
         // Concurrently, as Tauri runs async commands: a send that spawns a
         // child must not hold a permission reply behind it.
         // Answered off the connection, which is whose word it is.
+        if let Some(id) = terminal_watch(&call) {
+            let mut watching = watching.lock().unwrap_or_else(|e| e.into_inner());
+            match call.cmd.as_str() {
+                // Before the open runs, so no chunk after its snapshot is
+                // missed, and counted from where it stands: the snapshot
+                // carries everything before.
+                "terminal_open" => {
+                    watching.insert(id.clone(), Watch { parsed: crate::terminal::end_of(&id), gapped: false });
+                }
+                "terminal_ack" => {
+                    if let (Some(watch), Some(end)) = (watching.get_mut(&id), call.args["end"].as_u64()) {
+                        watch.parsed = watch.parsed.max(end);
+                    }
+                    let _ = replies.send(reply(&call.id, Ok(Json::from(Value::Null))));
+                    continue;
+                }
+                // A tab hidden a while: its client stops drawing it, so this
+                // connection stops sending it, and the shell runs on.
+                "terminal_unwatch" => {
+                    watching.remove(&id);
+                    let _ = replies.send(reply(&call.id, Ok(Json::from(Value::Null))));
+                    continue;
+                }
+                _ => {
+                    watching.remove(&id);
+                }
+            }
+        }
         if call.cmd == "set_viewing" {
             let answer = viewing(connection, call.args);
             let _ = replies.send(reply(&call.id, answer));
@@ -1866,7 +2125,9 @@ async fn connection(
         // Held across the spawn, so the task's own untracking cannot run
         // before it is tracked and leave a handle behind.
         let mut tracking = key.is_some().then(|| running.lock().unwrap_or_else(|e| e.into_inner()));
+        let held = InFlight::new();
         let task = tokio::spawn(crate::analytics::CLIENT_COUNTS.scope(counts, async move {
+            let _held = held;
             let args = tag_dictation(&call.cmd, call.args, island);
             let answer = match call.cmd.as_str() {
                 "island_links" => island_links(island).await.into_reply(),
@@ -2195,6 +2456,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Cloud pauses an idle one by (#1800); clients say when their reader types.
         machine_idle() => ok(crate::idle::report().await);
         note_typing(session_id: String) => ok(crate::idle::note_typing(session_id));
+        note_woken(brief: Option<bool>) => ok(crate::idle::note_woken(brief.unwrap_or(false)));
         // Transcription, on whatever this server holds: a phone's or a
         // desktop's upload, and the models Settings manages here (#1731).
         transcribe_upload(path: String, via: Option<String>) => crate::transcription::transcribe_upload(path, via).await;
@@ -2219,12 +2481,17 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         ).await;
         // Open questions (#1937): every session's on this server, and the
         // reader putting one away for good.
+        // Terminals (#1988): the shell runs here, every client draws it.
+        terminal_open(session_id: String, home: bool, rows: u16, cols: u16) => crate::terminal::terminal_open(session_id, home, rows, cols, sink).await;
+        terminal_write(session_id: String, home: bool, data: String) => crate::terminal::terminal_write(session_id, home, data).await;
+        terminal_resize(session_id: String, home: bool, rows: u16, cols: u16) => crate::terminal::terminal_resize(session_id, home, rows, cols).await;
+        terminal_close(session_id: String, home: bool) => crate::terminal::terminal_close(session_id, home, sink).await;
         open_questions() => ok(crate::questions::all());
         dismiss_question(session_id: String, id: String) => crate::questions::dismiss_question(session_id, id, sink).await;
         prewarm_session(
             harness: Harness, model: ModelId, effort: Option<Effort>,
-            permission_mode: ApprovalPolicy, fast: bool, cwd: String,
-        ) => crate::prewarm_session(harness, model, effort, permission_mode, fast, cwd).await;
+            permission_mode: ApprovalPolicy, fast: bool, cwd: String, worktree: Option<bool>,
+        ) => crate::prewarm_session(harness, model, effort, permission_mode, fast, cwd, worktree).await;
         drop_prewarm(cwd: String) => ok(crate::drop_prewarm(cwd).await);
         start_pr_session(
             session_id: String, prompt: String, harness: Harness, model: ModelId,
@@ -2327,6 +2594,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // An asking server collecting its questions' answers here (#1463).
         bot_answers(asks: Vec<String>, ack: Vec<String>, undelivered: Vec<String>) =>
             crate::remote_asks::take(asks, ack, undelivered, &sink).await;
+        // A machine of this org reading its bots' memory, never writing (#1967).
+        bot_memory(org: String, query: String, bots: Vec<String>, file: Option<String>, exclude: Option<String>) =>
+            crate::bots::recall::answer_far(org, query, bots, file, exclude, &sink).await;
         bot_stalls() => ok(live_stalls());
         worktree_disposition(session_id: String) =>crate::worktree_disposition(&session_id).await;
         remove_session_worktree(session_id: String) => crate::remove_session_worktree(&session_id).await;
@@ -2407,7 +2677,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         list_local_servers(session_id: String) => crate::local_servers::list_local_servers(session_id).await;
         share_port(session_id: String, port: u16) => crate::share::share_port(session_id, port).await;
         stop_share(session_id: String, port: u16) => ok(crate::share::stop_share(session_id, port));
-        share_ready() => ok(crate::share::share_ready().await);
+        share_ready(session_id: Option<String>, port: Option<u16>) => ok(crate::share::share_ready(session_id, port).await);
         read_attachments(paths: Vec<String>) => ok(crate::attachments::read_attachments(paths).await);
         list_drafts() => crate::drafts::list_drafts().await;
         save_draft(draft: Value) => crate::drafts::save_draft(draft).await;
@@ -2467,6 +2737,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Settings › Cloud: the site's Dray Cloud API, and a project's setup read off its files.
         cloud_api(method: String, path: String, body: Option<serde_json::Value>) => crate::dray_account::cloud_api(method, path, body).await;
         detect_cloud_setup(path: String) => crate::cloud_setup::detect_cloud_setup(path).await;
+        detect_cloud_setup_github(repo: String) => crate::cloud_setup::detect_cloud_setup_github(repo).await;
         // An agent's own sign-in, run on this server: its credential stays in
         // the agent's store here and never reaches Dray.
         agent_login_start(agent: String) => crate::agent_login::start(agent).await;
@@ -2474,26 +2745,30 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         agent_login_wait() => crate::agent_login::wait().await;
         agent_login_cancel() => ok(crate::agent_login::cancel().await);
         // Bring your own Boat (#1861): the reader's key, their project bases, their task machines.
-        boat_account() => ok(crate::byo_boat::boat_account().await);
-        boat_connect(key: String) => crate::byo_boat::boat_connect(key).await;
-        boat_disconnect() => crate::byo_boat::boat_disconnect().await;
-        boat_sign_ins() => ok(crate::byo_boat::boat_sign_ins().await);
-        boat_sign_in(agent: String) => crate::byo_boat::boat_sign_in(agent).await;
-        boat_sign_in_code(code: String) => crate::byo_boat::boat_sign_in_code(code).await;
-        boat_sign_in_state(agent: String) => crate::byo_boat::boat_sign_in_state(agent).await;
-        boat_sign_in_cancel() => crate::byo_boat::boat_sign_in_cancel().await;
-        boat_sign_in_start(agent: String) => crate::byo_boat::boat_sign_in_start(agent).await;
-        boat_sign_in_progress() => crate::byo_boat::boat_sign_in_progress().await;
-        boat_github_repos() => crate::byo_boat::boat_github_repos().await;
-        boat_bases() => crate::byo_boat::boat_bases().await;
-        boat_base_save_setup(repo: String, setup: crate::byo_boat::SetupSave) => crate::byo_boat::boat_base_save_setup(repo, setup).await;
-        boat_base_reveal(repo: String) => ok(crate::byo_boat::boat_base_reveal(repo).await);
-        boat_base_build(repo: String, current: bool) => crate::byo_boat::boat_base_build(repo, current).await;
-        boat_base_cancel(repo: String) => crate::byo_boat::boat_base_cancel(repo).await;
-        boat_base_delete(repo: String) => crate::byo_boat::boat_base_delete(repo).await;
-        boat_start_machine(repo: String, size: Option<String>) => Box::pin(crate::byo_boat::boat_start_machine(repo, size)).await;
-        boat_sizes() => crate::byo_boat::boat_sizes().await;
-        boat_set_size(size: String) => crate::byo_boat::boat_set_size(size).await;
+        boat_account(provider: Option<String>) => ok(crate::byo_boat::boat_account(provider).await);
+        boat_connect(key: String, provider: Option<String>) => crate::byo_boat::boat_connect(key, provider).await;
+        boat_disconnect(provider: Option<String>) => crate::byo_boat::boat_disconnect(provider).await;
+        boat_sign_ins(provider: Option<String>) => crate::byo_boat::boat_sign_ins(provider).await;
+        boat_sign_in(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in(agent, provider).await;
+        boat_sign_in_code(code: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_code(code, provider).await;
+        boat_sign_in_state(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_state(agent, provider).await;
+        boat_sign_in_cancel(provider: Option<String>) => crate::byo_boat::boat_sign_in_cancel(provider).await;
+        boat_sign_in_start(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_start(agent, provider).await;
+        boat_sign_in_progress(provider: Option<String>) => crate::byo_boat::boat_sign_in_progress(provider).await;
+        boat_github_repos(provider: Option<String>) => crate::byo_boat::boat_github_repos(provider).await;
+        boat_bases(provider: Option<String>) => crate::byo_boat::boat_bases(provider).await;
+        boat_base_save_setup(repo: String, setup: crate::byo_boat::SetupSave, provider: Option<String>) => crate::byo_boat::boat_base_save_setup(repo, setup, provider).await;
+        boat_base_reveal(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_reveal(repo, provider).await;
+        boat_base_build(repo: String, current: bool, provider: Option<String>) => crate::byo_boat::boat_base_build(repo, current, provider).await;
+        boat_base_cancel(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_cancel(repo, provider).await;
+        boat_base_delete(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_delete(repo, provider).await;
+        boat_base_update_dray(repo: String, channel: String, at_least: Option<String>, provider: Option<String>) => crate::byo_boat::boat_base_update_dray(repo, channel, at_least, provider).await;
+        boat_base_set_auto(repo: String, auto: Option<crate::byo_boat::AutoRebuild>, provider: Option<String>) => crate::byo_boat::boat_base_set_auto(repo, auto, provider).await;
+        boat_home(provider: Option<String>) => crate::byo_boat::boat_home(provider).await;
+        boat_home_update_dray(channel: String, at_least: Option<String>, provider: Option<String>) => crate::byo_boat::boat_home_update_dray(channel, at_least, provider).await;
+        boat_start_machine(repo: String, size: Option<String>, provider: Option<String>) => Box::pin(crate::byo_boat::boat_start_machine(repo, size, provider)).await;
+        boat_sizes(provider: Option<String>) => crate::byo_boat::boat_sizes(provider).await;
+        boat_set_size(size: String, provider: Option<String>) => crate::byo_boat::boat_set_size(size, provider).await;
         boat_wake(id: String) => crate::byo_boat::boat_wake(id).await;
         boat_drop(id: String) => crate::byo_boat::boat_drop(id).await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
@@ -2520,6 +2795,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         reopen_pr(cwd: String, number: u64) => github::reopen_pr(cwd, number).await;
         mark_pr_ready(cwd: String, number: u64) => github::mark_pr_ready(cwd, number).await;
         recheck_gh() => ok(github::recheck_gh().await);
+        recheck_glab() => ok(github::recheck_glab().await);
         install_gh() => github::install_gh().await;
         merge_access(cwd: String) => ok(github::merge_access(cwd).await);
         get_integrations() => ok(issues::get_integrations().await);

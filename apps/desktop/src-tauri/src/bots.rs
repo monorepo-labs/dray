@@ -9,6 +9,7 @@ pub mod auto_merge;
 pub mod compact;
 pub mod learn;
 pub mod react;
+pub mod recall;
 pub mod talk;
 pub mod triage;
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -68,15 +69,19 @@ pub struct Bot {
     pub auto_merge: Option<bool>,
 }
 
-/// A Blobatar face: which silhouette and which hue. Strings and degrees rather
-/// than the library's 0–1 trait positions, so a later generation of the
-/// library moving its cut points cannot change a face somebody picked.
+/// A bot's face: which shape and which colour, by name. `hue` is the colour as
+/// degrees, the only thing a build from before colour names reads, so every
+/// pick writes the nearest one beside the name; a face saved with no name is
+/// read off its hue alone (#2034).
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "events.ts")]
 pub struct BotAvatar {
     pub shape: String,
     pub hue: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub colour: Option<String>,
 }
 
 /// The bot's job and standing rules. `AGENTS.md` because every harness Dray
@@ -313,9 +318,10 @@ async fn ensure_dray_bot() -> Result<()> {
     // A Dray Bot already in the list is one made before its marker could be
     // written — a stop between the two writes. Only it carries a welcome.
     if !read_list().await?.iter().any(|b| b.welcome.is_some()) {
-        // The nub in blue (#1076). What is stored as the welcome only marks
-        // the bot as one: `greeting` rebuilds the words on every read.
-        let avatar = BotAvatar { shape: "nub".into(), hue: 250.0 };
+        // The round face in blue, as onboarding draws it (#2034; the nub
+        // before). What is stored as the welcome only marks the bot as one:
+        // `greeting` rebuilds the words on every read.
+        let avatar = BotAvatar { shape: "round".into(), hue: 250.0, colour: Some("blue".into()) };
         make_bot(DRAY_BOT.into(), Some(avatar), Some(welcome_text(DRAY_BOT, None))).await?;
     }
     tokio::fs::create_dir_all(bots_dir().await?).await?;
@@ -660,7 +666,7 @@ pub async fn note_seen_merge(task: &SessionIndexItem, number: u64, url: &str, si
         return true;
     }
     let Some(slug) = crate::github::slug_from_pr_url(url) else { return true };
-    let repo = format!("{}{slug}", crate::github::SLUG_PREFIX);
+    let repo = crate::github::slug_key(&slug);
     let head = match crate::github::pr_head_read(&repo, number).await {
         Ok(Some(head)) => head,
         Ok(None) => return true,
@@ -1388,25 +1394,60 @@ pub const BOTS_CHANGED: &str = "bots_changed";
 /// quietly write that one back.
 pub const BOT_PERMISSION_CHANGED: &str = "bot_permission_changed";
 
-/// The shapes and hues a face can take, as the app's `SHAPES` and `HUES`
-/// name them, for a bot made with no pick.
-const SHAPES: [&str; 9] = ["round", "organic", "boxy", "capsule", "nub", "cloud", "hexagon", "sun", "triangle"];
-const HUES: [f64; 8] = [25.0, 50.0, 80.0, 145.0, 185.0, 250.0, 295.0, 340.0];
+/// The shapes and colours a face can take, as the app's `SHAPES` and `COLOURS`
+/// name them, for a bot made with no pick. Each colour carries the hue an
+/// older build draws it with: its own for the eight it knew, the nearest for
+/// the four it did not.
+const SHAPES: [&str; 10] = ["round", "boxy", "capsule", "nub", "cloud", "hexagon", "triangle", "clover", "ghost", "brain"];
+const COLOURS: [(&str, f64); 12] = [
+    ("white", 250.0),
+    ("brown", 50.0),
+    ("red", 25.0),
+    ("orange", 50.0),
+    ("amber", 80.0),
+    ("yellow", 80.0),
+    ("green", 145.0),
+    ("teal", 185.0),
+    ("blue", 250.0),
+    ("purple", 295.0),
+    ("pink", 340.0),
+    ("grey", 250.0),
+];
 
-/// A face from what `dray bot new` was given, the rest picked at random.
-pub fn face(shape: Option<&str>, hue: Option<f64>) -> Result<BotAvatar> {
+/// Shapes no longer drawn, and the one asking for them now gets.
+fn retired(shape: &str) -> Option<&'static str> {
+    match shape {
+        "organic" => Some("round"),
+        "sun" => Some("nub"),
+        _ => None,
+    }
+}
+
+/// A face from what `dray bot new` was given, the rest picked at random. A
+/// colour name wins over a hue; a hue alone names no colour.
+pub fn face(shape: Option<&str>, hue: Option<f64>, colour: Option<&str>) -> Result<BotAvatar> {
     let roll = uuid::Uuid::new_v4().as_u128();
     let shape = match shape.map(|s| s.trim().to_lowercase()) {
         Some(s) if SHAPES.contains(&s.as_str()) => s,
+        Some(s) if retired(&s).is_some() => retired(&s).unwrap_or_default().to_string(),
         Some(s) => anyhow::bail!("no shape {s:?} — try {}", SHAPES.join(", ")),
         None => SHAPES[(roll % SHAPES.len() as u128) as usize].to_string(),
     };
-    let hue = match hue {
-        Some(h) if (0.0..=360.0).contains(&h) => h,
+    if let Some(name) = colour.map(|c| c.trim().to_lowercase()) {
+        let Some((name, hue)) = COLOURS.iter().find(|(n, _)| *n == name) else {
+            let names: Vec<_> = COLOURS.iter().map(|(n, _)| *n).collect();
+            anyhow::bail!("no colour {name:?} — try {}", names.join(", "));
+        };
+        return Ok(BotAvatar { shape, hue: *hue, colour: Some(name.to_string()) });
+    }
+    match hue {
+        Some(h) if (0.0..=360.0).contains(&h) => Ok(BotAvatar { shape, hue: h, colour: None }),
         Some(h) => anyhow::bail!("hue {h} is out of range — give degrees, 0 to 360"),
-        None => HUES[((roll >> 8) % HUES.len() as u128) as usize],
-    };
-    Ok(BotAvatar { shape, hue })
+        None => {
+            let (name, hue) = COLOURS[((roll >> 8) % COLOURS.len() as u128) as usize];
+            Ok(BotAvatar { shape, hue, colour: Some(name.to_string()) })
+        }
+    }
 }
 
 /// Bots are messaged by name, so two may not share one.
@@ -1603,6 +1644,7 @@ pub async fn summary(bot: Bot) -> dray_proto::BotSummary {
         session_id,
         shape: bot.avatar.as_ref().map(|a| a.shape.clone()),
         hue: bot.avatar.as_ref().map(|a| a.hue),
+        colour: bot.avatar.as_ref().and_then(|a| a.colour.clone()),
         id: bot.id,
         name: bot.name,
         path: bot.path,
@@ -2800,12 +2842,34 @@ mod tests {
 
     #[test]
     fn a_face_takes_what_it_is_given_and_picks_the_rest() {
-        let face1 = face(Some("Sun"), Some(145.0)).unwrap();
-        assert_eq!((face1.shape.as_str(), face1.hue), ("sun", 145.0));
-        let picked = face(None, None).unwrap();
-        assert!(SHAPES.contains(&picked.shape.as_str()) && HUES.contains(&picked.hue));
-        assert!(face(Some("droplet"), None).is_err(), "the droplet is left out, as in the app");
-        assert!(face(None, Some(400.0)).is_err());
+        let face1 = face(Some("Ghost"), Some(145.0), None).unwrap();
+        assert_eq!((face1.shape.as_str(), face1.hue, face1.colour), ("ghost", 145.0, None));
+        let picked = face(None, None, None).unwrap();
+        assert!(SHAPES.contains(&picked.shape.as_str()));
+        assert!(COLOURS.iter().any(|(n, h)| Some(*n) == picked.colour.as_deref() && *h == picked.hue));
+        assert!(face(Some("droplet"), None, None).is_err(), "the droplet is left out, as in the app");
+        assert!(face(None, Some(400.0), None).is_err());
+    }
+
+    #[test]
+    fn a_colour_name_writes_the_hue_an_older_build_draws() {
+        let yellow = face(Some("round"), Some(10.0), Some("Yellow")).unwrap();
+        assert_eq!((yellow.colour.as_deref(), yellow.hue), (Some("yellow"), 80.0));
+        assert!(face(None, None, Some("mauve")).unwrap_err().to_string().contains("teal"));
+    }
+
+    #[test]
+    fn a_retired_shape_is_drawn_as_its_heir() {
+        assert_eq!(face(Some("organic"), Some(25.0), None).unwrap().shape, "round");
+        assert_eq!(face(Some("sun"), Some(25.0), None).unwrap().shape, "nub");
+    }
+
+    #[test]
+    fn a_face_saved_before_colour_names_still_reads() {
+        let old: BotAvatar = serde_json::from_str(r#"{"shape":"cloud","hue":250}"#).unwrap();
+        assert_eq!((old.shape.as_str(), old.hue, old.colour.as_deref()), ("cloud", 250.0, None));
+        let written = serde_json::to_string(&old).unwrap();
+        assert!(!written.contains("colour"), "no name is written where none was picked");
     }
 
     fn event(payload: serde_json::Value, subagent: bool) -> crate::events::AgentEvent {

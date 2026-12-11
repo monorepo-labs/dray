@@ -94,6 +94,8 @@ fun ReplyDock(key: SessionKey) {
     var modelsOf by remember { mutableStateOf("" to emptyList<Model>()) }
     var agents by remember { mutableStateOf(emptyList<com.yogesh.dray.model.AgentAvailability>()) }
     val connected = store.serverState[key.server] == ConnState.Connected
+    // A paused Cloud machine takes a send too: it is woken first (`Store.wake`).
+    val sendable = connected || store.canWake(key.server)
     val away = key.server in store.lost
     val draft = store.drafts[key].orEmpty()
     // What a Reply put here, sent with the next message.
@@ -124,7 +126,7 @@ fun ReplyDock(key: SessionKey) {
     fun send() {
         val text = draft.trim()
         // Spoken words still on their way would land after this send, as a reply of their own.
-        if (text.isEmpty() || sending || !connected || Dictations.state(key) != Dictation.Idle) return
+        if (text.isEmpty() || sending || !sendable || Dictations.state(key) != Dictation.Idle) return
         sending = true
         failed = null
         scope.launch {
@@ -154,7 +156,7 @@ fun ReplyDock(key: SessionKey) {
 
     VoiceDock(
         sending = sending,
-        ready = draft.isNotBlank() && connected && !sending,
+        ready = draft.isNotBlank() && sendable && !sending,
         failure = failed?.let { "Couldn't send. ${sentence(it)}" },
         clearFailure = { failed = null },
         start = ::send,

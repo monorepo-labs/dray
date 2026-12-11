@@ -111,7 +111,28 @@ export async function setAutoMerge(bot: Bot, on: boolean): Promise<void> {
   await refreshBots(server);
 }
 
-/// Each chat's inbox row, asked of the server that chat runs on.
+/// Each remote's inbox rows as last read, so a stopped machine's bots keep
+/// their last line, this run and, through the server cache, the next.
+const keptPreviews = new Map<ServerId, Record<string, BotPreview>>();
+const previewListeners = new Set<() => void>();
+let previewsVersion = 0;
+
+export const previewsOf = (server: ServerId): Record<string, BotPreview> | undefined => keptPreviews.get(server);
+
+/// Ticks whenever a remote's kept rows move, for the cache that writes them.
+export const subscribePreviews = (l: () => void): (() => void) => {
+  previewListeners.add(l);
+  return () => previewListeners.delete(l);
+};
+export const previewsSeen = (): number => previewsVersion;
+
+/// A remote's rows as kept on disk, standing in until it answers.
+export function keepPreviews(server: ServerId, previews: Record<string, BotPreview>): void {
+  if (!keptPreviews.has(server)) keptPreviews.set(server, previews);
+}
+
+/// Each chat's inbox row, asked of the server that chat runs on. A remote that
+/// can't answer gives its last answer instead.
 export async function readPreviews(sessionIds: string[]): Promise<Record<string, BotPreview>> {
   const by = new Map<ServerId, string[]>();
   for (const id of sessionIds) {
@@ -120,7 +141,20 @@ export async function readPreviews(sessionIds: string[]): Promise<Record<string,
   }
   const answers = await Promise.all(
     [...by].map(([server, ids]) =>
-      invoke<Record<string, BotPreview>>("bot_previews", { sessionIds: ids }, server).catch(() => ({})),
+      invoke<Record<string, BotPreview>>("bot_previews", { sessionIds: ids }, server).then(
+        (read) => {
+          if (server !== LOCAL) {
+            keptPreviews.set(server, { ...keptPreviews.get(server), ...read });
+            previewsVersion++;
+            previewListeners.forEach((l) => l());
+          }
+          return read;
+        },
+        () => {
+          const kept = keptPreviews.get(server) ?? {};
+          return Object.fromEntries(ids.flatMap((id) => (kept[id] ? [[id, kept[id]]] : [])));
+        },
+      ),
     ),
   );
   return Object.assign({}, ...answers);

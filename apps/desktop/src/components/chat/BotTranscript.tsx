@@ -585,25 +585,3 @@ function BotLine({
     </div>
   );
 }
-
-/// Three dots taking turns, the way a messenger says the other side is typing.
-export function TypingDots({ small = false }: { small?: boolean }) {
-  return (
-    <span
-      role="img"
-      aria-label="Working"
-      className={cn("flex items-center", small ? "gap-0.5" : "h-[1lh] gap-1 text-ui")}
-    >
-      {[0, 160, 320].map((delay) => (
-        <span
-          key={delay}
-          className={cn(
-            "rounded-full bg-muted-foreground/70 motion-safe:animate-[typing-dot_1.2s_ease-in-out_infinite]",
-            small ? "size-1" : "size-1.5",
-          )}
-          style={{ animationDelay: `${delay}ms` }}
-        />
-      ))}
-    </span>
-  );
-}

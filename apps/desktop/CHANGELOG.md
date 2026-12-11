@@ -34,6 +34,152 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.46.0 · 2026-12-11 · notify
+
+### New
+
+- **Your bots got plastic surgery.** Pick from ten shapes and twelve
+  colours, and see at a glance when a bot is working.
+  ![Three bots, Developer, Designer and CTO, each a different shape and colour, Developer working](changelog/bot-faces.png)
+  <!-- highlight: desktop -->
+- **A terminal in every task.** Open one beside the chat, and your agent
+  can use it too.
+  ![A Terminal tab picked beside Chat, a dev server running in it](changelog/terminal-tab.png)
+  <!-- highlight: desktop -->
+- **Use your own Instabox, Agent37 or E2B.** Connect your account, and
+  tasks run in its sandboxes, as they do on Boat.
+  ![Boat, Instabox, Agent37 and E2B listed, Instabox picked](changelog/sandbox-accounts.png)
+  <!-- highlight: desktop · action: Open Sandboxes settings → settings/sandboxes -->
+- **Sandbox bases set themselves up.** Dray finds what your project needs,
+  builds the base, and fixes what fails.
+  ![A project's base, its build steps done, Auto fix among them](changelog/base-build.png)
+  <!-- highlight: desktop · action: Open Sandboxes settings → settings/sandboxes -->
+- **Dray works with GitLab.** Your GitLab issues and merge requests, with
+  merge requests on the Pull requests page.
+  ![GitLab, with its merge requests and issues side by side](changelog/gitlab-requests.png)
+  <!-- highlight: desktop -->
+
+### Improved
+
+- A task that starts subtasks shows them: an asterisk marks each one in a
+  bot's Tasks tab, and a Subtasks card above the composer opens them.
+- The `&` task picker in a bot's chat shows each task's face.
+- A pull request with conflicts shows as a red dot on its mark in the Tasks
+  tab.
+- pi and OpenCode write titles and run background checks on a cheap model
+  from the provider you are signed in to.
+- Replying to a message hands the agent its id instead of a long quote.
+- Dray's window refuses scripts that do not come from the app itself.
+
+### Fixed
+
+- A message that does not answer an open question no longer takes it off
+  Waiting on you.
+- A stopped Boat or Cloud task machine no longer shows a red error on the
+  Pull requests page.
+
+## 0.45.0 · 2026-12-10 · notify
+
+### Improved
+
+- **Share links run through Dray's own relay.** A link carries its own key,
+  so only someone you send it to can open it, and sharing again keeps the
+  same address. A link shared before this update ends; share again for a
+  new one.
+- The sidebar's icon rail has Settle, and Unsettle on a settled session, in
+  a session's right-click menu.
+- Waiting on you skips a task while its own tester is still working, and
+  shows a row only once it says what it needs.
+- Dray's connections now offer post-quantum key exchange.
+
+### Fixed
+
+- Browser tabs on Linux close again, with Ctrl+W, ×, or when idle.
+- A Boat task started through another server keeps its chat after a
+  restart, while its sandbox sleeps.
+- Right-clicking a bot no longer selects sidebar text.
+
+## 0.44.0 · 2026-12-09 · notify
+
+### Improved
+
+- **Boat tasks start in about 2 seconds.** With Boat picked in New task,
+  the machine, the clone and the agent start while you type, so a sent
+  task answers in about 2s instead of 15 to 20.
+- A sleeping Cloud bot's chats show from cache, even after a restart, and
+  sending wakes the machine and delivers your message.
+- Sidebar and panel edges are easier to grab, and the resize cursor stays
+  put while you drag.
+
+### Fixed
+
+- Open questions no longer pin to Waiting on you while the question is
+  still on screen, or after you've replied or the bot asked it again.
+- Long dictations keep every word, and a recording is kept with
+  Transcribe again until its text is sent or discarded.
+- Update checks no longer fail on GitHub's rate limit.
+
+## 0.43.0 · 2026-12-09 · notify
+
+### New
+
+- **Rebuild and update project bases.** In Settings → Sandboxes each ready
+  base has Rebuild, and Update Dray when its Dray is behind, with Update
+  all once two or more are. Auto rebuild in a base's ⋯ menu rebuilds it
+  daily or weekly.
+- **Bots read other bots' memory.** When a bot's own memory has nothing,
+  it looks through the other bots' memory on its machine, and on your
+  other machines linked to the same org. It asks you about what it finds
+  before acting on it or saving it.
+
+### Improved
+
+- The Cloud bots machine updates itself to the newest Dray when idle,
+  never mid-turn or mid-task.
+- Settings → Agents with Cloud picked wakes a sleeping Cloud machine and
+  shows its accounts.
+
+### Fixed
+
+- Boat shows in the composer's machine picker when the Boat key is kept
+  on another server, and the task starts there.
+- A project whose GitHub remote is an SSH host alias, or isn't named
+  `origin`, counts as GitHub.
+- Onboarding's agent cards wrap long names like Claude Code instead of
+  cutting them off, now that Antigravity is listed there too.
+
+## 0.42.0 · 2026-12-09 · notify
+
+### New
+
+- **Reply to a message.** Reply sits beside React on a bot's messages and
+  a task's. The quote rides above what you send, and a click on it jumps
+  back to the original. A two-finger swipe right on a message replies too.
+- **Open questions in Waiting on you.** A question an agent asked and you
+  haven't answered shows there, in bot chats and tasks. Reply to it or
+  dismiss it.
+- **Pick a Boat task's machine size**, in the composer's Boat row and in
+  Settings → Sandboxes, as for Cloud.
+
+### Improved
+
+- A task on a Boat task machine branches in the machine's checkout instead
+  of a new worktree, so it keeps the base's install and build and gets
+  going sooner.
+
+### Fixed
+
+- Boat tasks no longer fail with a 401: Claude's sign-in saved a broken
+  token.
+- Signing in on a sleeping Cloud machine wakes it first, instead of saying
+  Cloud is not connected. Moving a bot onto or off it wakes it too.
+- A bot's task machine that is down when Dray starts still lists its
+  tasks.
+- A task set aside while its machine is down stays set aside, and Waiting
+  on you no longer lists it.
+- A bot no longer repeats a secret or sign-in card's link and steps in
+  chat.
+
 ## 0.41.0 · 2026-12-09 · notify
 
 ### New

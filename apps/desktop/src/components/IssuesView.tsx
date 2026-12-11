@@ -100,6 +100,8 @@ const SCOPES: Record<IssueTracker, { value: IssueScope; label: string }[]> = {
     { value: "assigned", label: "Assigned to me" },
     { value: "all", label: "All" },
   ],
+  // Never listed: GitLab issues open from a tag or a card alone.
+  gitlab: [],
 };
 
 /// GitHub's two states, as a switch rather than as two headings.

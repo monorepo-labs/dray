@@ -126,7 +126,7 @@ export default function MergeCard({ event }: { event: AgentEvent }) {
   const compact = merged || found === null || (chat.after.get(event.id) ?? 0) >= FULL_FOR;
   const merge = host && ((method: MergeMethod) => host.merge(card, method, chat.bot));
   const open = (e: React.MouseEvent) => host?.open(card.taskId, isModClick(e));
-  const face = <BotAvatar seed={card.taskId} avatar={seededAvatar(card.taskId)} className="block size-full scale-[1.18]" />;
+  const face = <BotAvatar seed={card.taskId} avatar={seededAvatar(card.taskId)} className="block size-full" />;
 
   if (compact) {
     return (
@@ -150,7 +150,7 @@ export default function MergeCard({ event }: { event: AgentEvent }) {
           <span className="truncate">{title}</span>
         </button>
         <RunningWork tasks={tasks} />
-        {mergeable && merge && <MergeControl onMerge={merge} keep={event.id} />}
+        {mergeable && merge && <MergeControl onMerge={merge} pr={pr} keep={event.id} />}
         {conflicted && host && <FixConflicts onFix={() => host.fixConflicts(card)} />}
       </div>
     );
@@ -199,7 +199,7 @@ export default function MergeCard({ event }: { event: AgentEvent }) {
               <RunningWork tasks={tasks} />
             </p>
           </div>
-          {mergeable && merge && <MergeControl onMerge={merge} keep={event.id} named />}
+          {mergeable && merge && <MergeControl onMerge={merge} pr={pr} keep={event.id} named />}
           {conflicted && host && <FixConflicts onFix={() => host.fixConflicts(card)} />}
         </div>
       </div>

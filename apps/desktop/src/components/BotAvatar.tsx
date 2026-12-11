@@ -1,62 +1,42 @@
-import { Blobatar } from "@blobatar/react";
-import { useGaze } from "@blobatar/react/gaze";
-import { idle } from "blobatar/expression";
-import "blobatar/motion.css";
-import "blobatar/gaze.css";
-
-import { avatarProps, seededAvatar } from "@/lib/botAvatar";
-import { cn } from "@/lib/utils";
+import BotFace, { type FaceState } from "@/components/BotFace";
 import type { BotAvatar as Avatar } from "@/types/events";
 
 /// A bot's face. The avatar is what says a row is a bot — the sidebar names no
 /// "Bots" section — so every surface draws it the same way.
-export default function BotAvatar(props: FaceProps & {
-  /// Eyes follow the cursor, for a row the reader is pointing at.
-  follow?: boolean;
-  /// Never follows, so no gaze runs at all. Gaze measures its face on every
-  /// scroll anywhere on the page, even at rest, which a bot chat drawing a
-  /// face on every task line paid hundreds of layouts per scroll for.
-  still?: boolean;
-}) {
-  const { follow = false, still = false, ...face } = props;
-  return still ? <Face {...face} /> : <GazingFace {...face} follow={follow} />;
-}
-
-type FaceProps = {
+export default function BotAvatar({
+  seed,
+  avatar,
+  className,
+  still = false,
+  state,
+  pace,
+}: {
   /// The bot's id: what the face is seeded from where nothing was picked.
   seed: string;
   avatar: Avatar | null | undefined;
   className?: string;
-  animate?: "hover" | "always";
-};
-
-function GazingFace({ follow, ...face }: FaceProps & { follow: boolean }) {
-  // Travel is in the face's own 100-unit box; at 40px the library's suggested
-  // 3 is about a pixel and reads as no movement.
-  const { ref } = useGaze({ travel: 6, lookAt: follow ? "pointer" : "rest" });
-  return <Face {...face} follow={follow} faceRef={ref} />;
+  /// Never moves and never follows the pointer: for faces drawn by the dozen,
+  /// such as every task line in a bot's chat.
+  still?: boolean;
+  /// What the bot is doing; see [`faceOf`] for reading it off a row.
+  state?: FaceState;
+  /// How lively `alive` is, 0 (chill) to 1 (urgent).
+  pace?: number;
+}) {
+  return (
+    <BotFace seed={seed} avatar={avatar} motion={still ? undefined : "auto"} state={state} pace={pace} className={className} />
+  );
 }
 
-function Face({
-  seed,
-  avatar,
-  className,
-  animate = "hover",
-  follow = false,
-  faceRef,
-}: FaceProps & { follow?: boolean; faceRef?: React.Ref<SVGSVGElement> }) {
-  return (
-    <Blobatar
-      ref={faceRef}
-      name={seed}
-      aria-hidden
-      expression={idle}
-      // A row being pointed at plays the face's motion, not only the face itself.
-      animate={follow ? "always" : animate}
-      // Never the library's own seeding, which can land on a shape SHAPES
-      // leaves out: a face with no pick takes one seeded from SHAPES instead.
-      {...avatarProps(avatar ?? seededAvatar(seed))}
-      className={cn("shrink-0", className)}
-    />
-  );
+/// What a bot's face shows for its chat's state: typing while it works, alive
+/// at a normal pace while a question or permission card waits on the reader,
+/// alive at its chillest while a reply sits unread, else still.
+export function faceOf({ busy, asking, unread }: { busy?: boolean; asking?: boolean; unread?: boolean }): {
+  state: FaceState;
+  pace?: number;
+} {
+  if (busy) return { state: "working" };
+  if (asking) return { state: "alive", pace: 0.5 };
+  if (unread) return { state: "alive", pace: 0 };
+  return { state: "idle" };
 }

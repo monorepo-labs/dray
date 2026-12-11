@@ -92,6 +92,7 @@ final class BotSheetTests: XCTestCase {
         // Typed in, not a second link: opening one relaunched the app, which drops the first server.
         app.buttons["Settings"].tap()
         app.staticTexts["Add server"].tap()
+        app.skipScanner()
         for (field, text) in [("Address", url2), ("Token", token2), ("Name", "Second Box")] {
             app.textFields[field].tap()
             app.textFields[field].typeText(text)

@@ -11,6 +11,8 @@ import com.yogesh.dray.model.mergeVerdict
 import com.yogesh.dray.model.sessionBranch
 import com.yogesh.dray.model.unifiedDiff
 import com.yogesh.dray.wire.DrayError
+import com.yogesh.dray.wire.MergeCard
+import com.yogesh.dray.wire.slugKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -118,5 +120,22 @@ class ChangesTest {
         assertEquals("not_authenticated", u.kind)
         assertTrue(u.keepsButton)
         assertEquals("Not connected", PrUnavailable.from(DrayError("Not connected")).sentence)
+    }
+
+    @Test fun aMissingGlabKeepsItsButtonAndSaysWhichHost() {
+        val missing = PrUnavailable.from(DrayError("""{"kind":"no_glab"}"""))
+        assertTrue(missing.keepsButton)
+        assertTrue(missing.sentence.startsWith("GitLab CLI (glab) is not installed"))
+        val out = PrUnavailable.from(DrayError("""{"kind":"glab_not_authenticated","detail":"gitlab.example.com"}"""))
+        assertTrue(out.keepsButton)
+        assertTrue(out.sentence.contains("gitlab.example.com"))
+    }
+
+    @Test fun aGitLabCardIsReadThroughItsOwnKey() {
+        assertEquals("gitlab:gitlab.example.com/acme/app", slugKey("gitlab:gitlab.example.com/acme/app"))
+        assertEquals("github:o/r", slugKey("o/r"))
+        val card = MergeCard(taskId = "t", number = 7, projectPath = "/srv/app", repo = "gitlab:gitlab.example.com/acme/app")
+        assertEquals("gitlab:gitlab.example.com/acme/app", card.prPath)
+        assertEquals("/srv/app", card.copy(repo = null).prPath)
     }
 }

@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
 import BotAvatar from "@/components/BotAvatar";
+import { DEFAULT_AVATAR } from "@/lib/botAvatar";
 import GitHubIcon from "@/components/GitHubIcon";
 import WindowControls from "@/components/layout/WindowControls";
 import { GateCards } from "@/components/SignInGate";
@@ -167,7 +168,7 @@ function SetupCard({
   const Tag = actionable ? "button" : "div";
   const text = (
     <span className="flex min-w-0 flex-col gap-0.5">
-      <span className="truncate text-[17px] leading-6 tracking-[-0.01em] text-white/80">{label}</span>
+      <span className="text-[17px] leading-6 tracking-[-0.01em] break-words text-white/80">{label}</span>
       <span className={cn("text-[13px] leading-[18px]", actionable ? "text-white/70" : "text-white/40")}>{DETAIL[state]}</span>
     </span>
   );
@@ -238,7 +239,13 @@ function MeetBot({ bot, onStart }: { bot: Bot | undefined; onStart: () => void }
       <div className="m-auto flex w-full max-w-[960px] flex-col">
         <div className="flex items-start justify-between gap-10">
           <div className="ob-in flex shrink-0 items-center gap-4">
-            <BotAvatar seed={bot?.id ?? "dray"} avatar={bot?.avatar} follow className="size-12" />
+            <BotAvatar
+              seed={bot?.id ?? "dray"}
+              avatar={{ ...(bot?.avatar ?? DEFAULT_AVATAR), shape: "round" }}
+              state="alive"
+              pace={0}
+              className="size-12"
+            />
             <h1 className="text-[36px] leading-10 font-light tracking-[-0.03em]">Meet Dray Bot.</h1>
           </div>
           <div className="ob-in relative flex max-w-[440px] flex-col gap-2 pt-1" style={{ animationDelay: "60ms" }}>

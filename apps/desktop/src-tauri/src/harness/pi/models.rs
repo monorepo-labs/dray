@@ -56,6 +56,12 @@ pub async fn find(id: &ModelId) -> Option<Model> {
     list().await.into_iter().find(|m| &m.id == id)
 }
 
+/// What pi last reported, if that answer is still fresh, never spawning to
+/// find out.
+pub fn cached() -> Option<Vec<Model>> {
+    CACHE.peek("")
+}
+
 /// Drops the cached answer, so the next read asks pi again.
 ///
 /// For the refresh a reader asks for by hand — they have just logged a provider

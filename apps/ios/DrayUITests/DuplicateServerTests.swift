@@ -29,7 +29,7 @@ final class DuplicateServerTests: XCTestCase {
         // Pasted as another spelling of the address.
         app.buttons["Settings"].tap()
         app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Add server'")).firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Add server"].waitForExistence(timeout: 5))
+        app.skipScanner()
         app.staticTexts["Address"].tap()
         app.typeText("\(url.replacingOccurrences(of: "ws://", with: "http://"))/ \(token)")
         XCTAssertTrue(app.staticTexts["This server is already added as Studio Mac."].waitForExistence(timeout: 5), "a pasted copy reads as new")
@@ -38,7 +38,7 @@ final class DuplicateServerTests: XCTestCase {
 
         // The address alone names it: another token still reads as this server.
         app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Add server'")).firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Add server"].waitForExistence(timeout: 5))
+        app.skipScanner()
         app.staticTexts["Address"].tap()
         app.typeText("\(url)/ \(String(repeating: "ab", count: 32))")
         XCTAssertTrue(app.staticTexts["This server is already added as Studio Mac."].waitForExistence(timeout: 5), "the same address with another token reads as new")

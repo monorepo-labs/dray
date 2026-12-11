@@ -645,6 +645,7 @@ fn session_named(request: &Request) -> Option<&str> {
         Request::SetAside(r) => Some(&r.session_id),
         Request::Share(r) => Some(&r.session_id),
         Request::Browser(r) => Some(&r.session_id),
+        Request::Terminal(r) => Some(&r.session_id),
         Request::MergeCard(r) => Some(&r.session_id),
         Request::IssueCard(r) => Some(&r.session_id),
         Request::RequestSecret(r) => Some(&r.session_id),
@@ -652,6 +653,7 @@ fn session_named(request: &Request) -> Option<&str> {
         Request::SetNeed(r) => Some(&r.session_id),
         Request::AskQuestion(r) => Some(&r.session_id),
         Request::CloseQuestion(r) | Request::ListQuestions(r) => Some(&r.session_id),
+        Request::ReadMessage(r) => Some(&r.session_id),
         Request::React(r) => Some(&r.session_id),
         Request::SetModel(r) => Some(&r.session_id),
         // Never `AddVideo` or `AddImage`: its path is this machine's, and forwarded it would
@@ -684,6 +686,8 @@ fn this_machine_only(request: &Request) -> bool {
             | Request::ListSecrets
             | Request::GithubToken
             | Request::GithubRepoToken(_)
+            // Reaches the org's other machines itself, through this one's links.
+            | Request::BotMemory(_)
     )
 }
 
@@ -739,8 +743,9 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     if machine == elsewhere::CLOUD && !creates && bot_named.is_none() {
         bail!("only `dray session new` and `dray bot new` take --machine cloud — a cloud task's own machine is named on its row");
     }
-    if machine == elsewhere::BOAT && !creates {
-        bail!("only `dray session new` takes --machine boat — a Boat task's own machine is named on its row");
+    let on_boat = elsewhere::sandbox(machine);
+    if let Some(p) = on_boat.filter(|_| !creates) {
+        bail!("only `dray session new` takes --machine {} — a {} task's own machine is named on its row", p.id(), p.label());
     }
     // Cloud for tasks is paused (#1862): Cloud runs bots alone.
     if machine == elsewhere::CLOUD && bot_named.is_none() {
@@ -759,10 +764,11 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     let placed = match (machine == elsewhere::CLOUD, &bot_named) {
         (true, Some(name)) => Some(elsewhere::start_cloud_bot(name).await?),
         (true, None) => Some(elsewhere::start_cloud(forward.origin.as_deref(), size.as_deref()).await?),
-        (false, _) if machine == elsewhere::BOAT => Some(elsewhere::start_boat(forward.origin.as_deref()).await?),
-        (false, _) => None,
+        (false, _) => match on_boat {
+            Some(p) => Some(elsewhere::start_boat(p, forward.origin.as_deref()).await?),
+            None => None,
+        },
     };
-    let on_boat = machine == elsewhere::BOAT;
     let machine = placed.as_deref().unwrap_or(machine);
     let response = elsewhere::forward(machine, &forward).await;
     // Its machine is the task's alone, so one that never got the task goes.
@@ -776,7 +782,7 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
             Err(_) => elsewhere::holds_nothing(id).await,
         };
         if unused {
-            if on_boat {
+            if on_boat.is_some() {
                 let _ = crate::byo_boat::boat_drop(id.clone()).await;
             } else {
                 elsewhere::drop_cloud(id).await;
@@ -1005,26 +1011,30 @@ pub(crate) mod elsewhere {
         Ok(id)
     }
 
-    /// `--machine boat`, the reader's own Boat account (#1861).
-    pub const BOAT: &str = "boat";
+    /// `--machine boat`, `instabox`, `agent37` or `e2b`: the reader's own
+    /// account on that sandbox provider (#1861).
+    pub fn sandbox(machine: &str) -> Option<crate::byo_boat::sandbox::Provider> {
+        crate::byo_boat::sandbox::Provider::parse(machine)
+    }
 
-    /// A fresh sandbox for one task, made by this server with the key it
-    /// holds — no app needed — from the project's base, the project cloned there.
-    pub async fn start_boat(origin: Option<&str>) -> Result<String> {
+    /// A fresh sandbox on `p` for one task, made by this server with the key
+    /// it holds — no app needed — from the project's base, the project cloned there.
+    pub async fn start_boat(p: crate::byo_boat::sandbox::Provider, origin: Option<&str>) -> Result<String> {
+        let label = p.label();
         let slug = origin
             .and_then(|o| o.strip_prefix("github.com/"))
             .filter(|slug| slug.split('/').count() == 2)
-            .ok_or_else(|| anyhow!("Boat runs projects with a GitHub remote — pass --project <repo path> for one"))?;
-        let id = Box::pin(crate::byo_boat::boat_start_machine(slug.to_string(), None))
+            .ok_or_else(|| anyhow!("{label} runs projects with a GitHub remote — pass --project <repo path> for one"))?;
+        let id = Box::pin(crate::byo_boat::boat_start_machine(slug.to_string(), None, Some(p.id().into())))
             .await
-            .map_err(|e| anyhow!("couldn't start a Boat machine: {e}"))?;
+            .map_err(|e| anyhow!("couldn't start a {label} machine: {e}"))?;
         let cloned = async {
             let saved = machines::on(&id).await?;
             machines::call(&saved, "clone_github_repo", json!({ "slug": slug })).await
         };
         if let Err(e) = cloned.await {
             let _ = crate::byo_boat::boat_drop(id).await;
-            bail!("couldn't clone {slug} onto its Boat machine: {e}");
+            bail!("couldn't clone {slug} onto its {label} machine: {e}");
         }
         Ok(id)
     }
@@ -1406,6 +1416,7 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
         Request::RequestSecret(ask) => crate::secrets::request(ask, app).await,
         Request::SecretPath(secret) => crate::secrets::path_of(&secret.name).await,
         Request::ListSecrets => crate::secrets::list().await,
+        Request::Sandbox(sandbox) => Ok(crate::byo_boat::sandbox_cli::answer(sandbox).await),
         Request::GithubToken => crate::cloud_machine::github_token(None)
             .await
             .map(|(token, expires_at)| Response::GithubToken { token, expires_at }),
@@ -1465,6 +1476,19 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
                 questions: crate::questions::for_session(&close.session_id).iter().map(crate::questions::summary).collect(),
             })
         }
+        Request::ReadMessage(read) => {
+            let id = read.id.trim();
+            let text = match crate::store::find_message(&read.session_id, id).await? {
+                Some(text) => text,
+                // A question still open that no reply has named yet.
+                None => crate::questions::for_session(&read.session_id)
+                    .into_iter()
+                    .find(|q| q.id == id)
+                    .map(|q| q.text)
+                    .with_context(|| format!("no message {id} in session {}", read.session_id))?,
+            };
+            Ok(Response::Message { text })
+        }
         Request::ListQuestions(list) => Ok(Response::Questions {
             questions: crate::questions::for_session(&list.session_id).iter().map(crate::questions::summary).collect(),
         }),
@@ -1486,7 +1510,7 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             Attached::There(session) => Ok(Response::Session { session }),
         },
         Request::CreateBot(create) => {
-            let avatar = bots::face(create.shape.as_deref(), create.hue)?;
+            let avatar = bots::face(create.shape.as_deref(), create.hue, create.colour.as_deref())?;
             let bot = bots::create_bot(create.name, Some(avatar)).await?;
             crate::analytics::bot_created(None, "cli");
             app.emit(bots::BOTS_CHANGED, ()).ok();
@@ -1513,6 +1537,7 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             Ok(Response::Bot { bot: summary })
         }
         Request::SendToBot(send) => send_to_bot(send, None, None, app).await,
+        Request::BotMemory(ask) => bots::recall::answer(ask, app).await,
         Request::AddRoutine(add) => {
             let bot = crate::routines::bot_for(add.bot.as_deref(), add.from_session_id.as_deref())
                 .await?
@@ -1641,6 +1666,8 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             crate::set_session_flags(&aside.session_id, None, None, None, Some(aside.aside), app.clone()).await?;
             answer_session(&aside.session_id).await
         }
+        // The shell runs on this server whether or not a window is open.
+        Request::Terminal(step) => crate::terminal::answer_cli(step, app).await,
         mut on_screen => {
             // Resolved here, where the index lives, before the step goes to
             // the app's CEF or a headless Chromium.
@@ -3603,6 +3630,11 @@ pub async fn nudge_bot(
     if task.status == store::SessionStatus::InProgress || judged.is_some_and(|m| m != task.modified) {
         return Ok(false);
     }
+    // Waiting on its own tester or sub-task, not on anyone: the child's
+    // report wakes it. An app judging stalls itself cannot see that here.
+    if crate::stalls::waits_on_child(&task).await {
+        return Ok(false);
+    }
     let chat = bots::bot_chat_of(&task).await;
     let owed = chat.is_none() && crate::remote_reports::owed(&session_id).await;
     let bot = chat.as_ref().map(|c| (c.session_id.clone(), c.harness));
@@ -3612,6 +3644,13 @@ pub async fn nudge_bot(
         Some(chat) if chat.session_id != task.session_id => store::live_ancestor(&task).await?.or(Some(chat.clone())),
         _ => chat,
     };
+    // A sub-task idle with nothing to mend or merge waits on the task above
+    // it, which already holds its report: an app judging stalls itself would
+    // otherwise wake that task to be told so.
+    let to_task = to.as_ref().zip(bot.as_ref()).is_some_and(|(to, (chat, _))| &to.session_id != chat);
+    if to_task && problem.is_none() && ready.is_none() {
+        return Ok(false);
+    }
     let Some(route) = nudge_route(&task, to.as_ref(), owed) else { return Ok(false) };
     // The server judges stalls itself now (#1259), and an older app still
     // nudges beside it: whichever asks second is told it went.

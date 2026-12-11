@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { AntigravityGlyph } from "@/components/AntigravityGlyph";
 import { ClaudeGlyph } from "@/components/ClaudeGlyph";
 import { FxGlyph } from "@/components/FxGlyph";
 import { GrokGlyph } from "@/components/GrokGlyph";
@@ -14,6 +15,7 @@ export const AGENTS: [string, ReactNode][] = [
   ["fx", <FxGlyph key="fx" className="size-10 opacity-80" />],
   ["Grok", <GrokGlyph key="grok" className="size-10 opacity-80" />],
   ["OpenCode", <OpenCodeGlyph key="opencode" className="size-10 opacity-80" />],
+  ["Antigravity", <AntigravityGlyph key="antigravity" className="size-10" />],
 ];
 
 /// The agents a reader already pays for: a title, one row of logo cards, and
@@ -23,7 +25,7 @@ export function Subscriptions() {
     <Section id="subscriptions" className="py-20">
       <PixelField viewBox="0 0 480 300" className="pointer-events-none absolute top-0 left-[720px] h-[300px] w-[480px] max-lg:hidden" />
       <Title lead="Bring your own agent subscription." />
-      <div className={`relative grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 ${GRID}`}>
+      <div className={`relative grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 ${GRID}`}>
         {AGENTS.map(([name, glyph]) => (
           <div
             key={name}

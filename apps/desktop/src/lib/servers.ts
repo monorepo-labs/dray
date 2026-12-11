@@ -4,7 +4,7 @@ import { channel } from "@/lib/channel";
 import { networkOffline, subscribeNetwork } from "@/lib/network";
 import { MACHINE } from "@/lib/platform";
 import { invoke, listen, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
-import type { ServerInfo } from "@/types/events";
+import type { Provider, ServerInfo } from "@/types/events";
 
 /// The remote servers this app holds a connection to, as Rust last said. A
 /// module store: the sidebar, the picker, the header and Settings all read it,
@@ -84,12 +84,16 @@ export function useLocalServer(): ServerInfo | null {
 /// What the reader calls a server: its name, "This Mac" ("This machine" off a
 /// Mac) — the machine the app runs on — or "Cloud" for every Dray Cloud
 /// machine, which the reader never picks one by one.
+/// A sandbox provider's name, kept here rather than taken from `byoBoat`,
+/// which reads this file.
+const PROVIDER_NAMES: Record<Provider, string> = { boat: "Boat", instabox: "Instabox", agent37: "Agent37", e2b: "E2B" };
+
 export function serverName(id: ServerId): string {
   if (id === LOCAL) return `This ${MACHINE}`;
   const server = servers.find((s) => s.id === id);
   // A task's machine is one of many and reads as Cloud; a bot's is its own,
   // named for its bot.
-  if (server?.cloud && !server.cloudBot) return server.kind === "boat" ? "Boat" : "Cloud";
+  if (server?.cloud && !server.cloudBot) return server.provider ? PROVIDER_NAMES[server.provider] : server.kind === "boat" ? "Boat" : "Cloud";
   return server?.name ?? id;
 }
 

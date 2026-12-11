@@ -19,6 +19,14 @@ export const PLAN: Plan = { image: process.env.DRAY_CLOUD_IMAGE || "dray-cloud",
 
 /// Idle time before a machine is archived and paused, off the idle report.
 export const pauseAfter = () => Number(process.env.DRAY_CLOUD_PAUSE_AFTER) || 600;
+
+/// The idle a heartbeat's machine is paused after: its own `pauseAfter`
+/// where shorter, which a machine woken only to be looked at asks for (five
+/// minutes, from Settings › Agents). Never longer than ours.
+export function pauseLimit(idle: unknown): number {
+  const asked = Number((idle as { pauseAfter?: unknown } | undefined)?.pauseAfter);
+  return asked > 0 ? Math.min(asked, pauseAfter()) : pauseAfter();
+}
 /// Idle time before a paused task's machine is snapshotted and deleted.
 export const deleteAfter = () => Number(process.env.DRAY_CLOUD_DELETE_AFTER) || 86_400;
 
@@ -32,7 +40,7 @@ export const serveToken = (c: Cloud, id: string) => derive(c.secret, `serve-toke
 export const machineSecret = (c: Cloud, id: string) => derive(c.secret, `machine:${id}`);
 export const grantKey = (c: Cloud) => derive(c.secret, "github-grant");
 
-function same(a: string, b: string) {
+export function same(a: string, b: string) {
   const hash = (s: string) => createHash("sha256").update(s).digest();
   return timingSafeEqual(hash(a), hash(b));
 }
@@ -210,7 +218,7 @@ export async function heartbeat(cloud: Cloud, row: Row, body: Record<string, unk
   }
   await growDisk(cloud, row, m, body.disk);
   const routineSoon = !!wakeAt && wakeAt.getTime() - Date.now() < WAKE_LEAD * 1000;
-  if (body.busy || idleSeconds < pauseAfter() || routineSoon) {
+  if (body.busy || idleSeconds < pauseLimit(body.idle) || routineSoon) {
     if (m.state === "running" || m.state === "starting") await cloud.provider.keepAwake(m);
     return new Response(null, { status: 204 });
   }

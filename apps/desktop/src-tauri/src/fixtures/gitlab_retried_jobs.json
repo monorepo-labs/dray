@@ -1,0 +1,321 @@
+{
+ "data": {
+  "project": {
+   "pipeline": {
+    "status": "SUCCESS",
+    "all": {
+     "nodes": [
+      {
+       "name": "gitlab-advanced-sast",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844354914",
+       "stage": {
+        "name": "application-security-testing"
+       }
+      },
+      {
+       "name": "docs hugo_build",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844353686",
+       "stage": {
+        "name": "documentation"
+       }
+      },
+      {
+       "name": "review-docs-cleanup",
+       "status": "MANUAL",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074824",
+       "stage": {
+        "name": "review"
+       }
+      },
+      {
+       "name": "review-docs-deploy",
+       "status": "MANUAL",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074823",
+       "stage": {
+        "name": "review"
+       }
+      },
+      {
+       "name": "tests:coverage",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074822",
+       "stage": {
+        "name": "test"
+       }
+      },
+      {
+       "name": "tests:integration",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074821",
+       "stage": {
+        "name": "test"
+       }
+      },
+      {
+       "name": "tests:unit",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074820",
+       "stage": {
+        "name": "test"
+       }
+      },
+      {
+       "name": "lint",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074819",
+       "stage": {
+        "name": "test"
+       }
+      },
+      {
+       "name": "lint:comments",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074818",
+       "stage": {
+        "name": "test"
+       }
+      },
+      {
+       "name": "docs hugo_build",
+       "status": "FAILED",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074817",
+       "stage": {
+        "name": "documentation"
+       }
+      },
+      {
+       "name": "check_docs_markdown",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074816",
+       "stage": {
+        "name": "documentation"
+       }
+      },
+      {
+       "name": "check_docs_update",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074815",
+       "stage": {
+        "name": "documentation"
+       }
+      },
+      {
+       "name": "check_args",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074814",
+       "stage": {
+        "name": "checks"
+       }
+      },
+      {
+       "name": "check_embed",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074813",
+       "stage": {
+        "name": "checks"
+       }
+      },
+      {
+       "name": "lint_commit",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074812",
+       "stage": {
+        "name": "checks"
+       }
+      },
+      {
+       "name": "check_go_generated_code",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074811",
+       "stage": {
+        "name": "checks"
+       }
+      },
+      {
+       "name": "dependency-scanning-profile-0",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074810",
+       "stage": {
+        "name": "application-security-testing"
+       }
+      },
+      {
+       "name": "govulncheck",
+       "status": "MANUAL",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074809",
+       "stage": {
+        "name": "application-security-testing"
+       }
+      },
+      {
+       "name": "secret_detection",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074808",
+       "stage": {
+        "name": "application-security-testing"
+       }
+      },
+      {
+       "name": "gitlab-advanced-sast",
+       "status": "FAILED",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074807",
+       "stage": {
+        "name": "application-security-testing"
+       }
+      }
+     ]
+    },
+    "latest": {
+     "nodes": [
+      {
+       "name": "gitlab-advanced-sast",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844354914",
+       "stage": {
+        "name": "application-security-testing"
+       }
+      },
+      {
+       "name": "docs hugo_build",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844353686",
+       "stage": {
+        "name": "documentation"
+       }
+      },
+      {
+       "name": "review-docs-cleanup",
+       "status": "MANUAL",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074824",
+       "stage": {
+        "name": "review"
+       }
+      },
+      {
+       "name": "review-docs-deploy",
+       "status": "MANUAL",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074823",
+       "stage": {
+        "name": "review"
+       }
+      },
+      {
+       "name": "tests:coverage",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074822",
+       "stage": {
+        "name": "test"
+       }
+      },
+      {
+       "name": "tests:integration",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074821",
+       "stage": {
+        "name": "test"
+       }
+      },
+      {
+       "name": "tests:unit",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074820",
+       "stage": {
+        "name": "test"
+       }
+      },
+      {
+       "name": "lint",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074819",
+       "stage": {
+        "name": "test"
+       }
+      },
+      {
+       "name": "lint:comments",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074818",
+       "stage": {
+        "name": "test"
+       }
+      },
+      {
+       "name": "check_docs_markdown",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074816",
+       "stage": {
+        "name": "documentation"
+       }
+      },
+      {
+       "name": "check_docs_update",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074815",
+       "stage": {
+        "name": "documentation"
+       }
+      },
+      {
+       "name": "check_args",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074814",
+       "stage": {
+        "name": "checks"
+       }
+      },
+      {
+       "name": "check_embed",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074813",
+       "stage": {
+        "name": "checks"
+       }
+      },
+      {
+       "name": "lint_commit",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074812",
+       "stage": {
+        "name": "checks"
+       }
+      },
+      {
+       "name": "check_go_generated_code",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074811",
+       "stage": {
+        "name": "checks"
+       }
+      },
+      {
+       "name": "dependency-scanning-profile-0",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074810",
+       "stage": {
+        "name": "application-security-testing"
+       }
+      },
+      {
+       "name": "govulncheck",
+       "status": "MANUAL",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074809",
+       "stage": {
+        "name": "application-security-testing"
+       }
+      },
+      {
+       "name": "secret_detection",
+       "status": "SUCCESS",
+       "webPath": "/gitlab-org/cli/-/jobs/18844074808",
+       "stage": {
+        "name": "application-security-testing"
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

@@ -1186,4 +1186,22 @@ mod prompt_tests {
             assert!(prompt.contains("https://github.com/monorepo-labs/dray/issues/new?title="));
         }
     }
+
+    /// A harness missing the line is an agent that never knows the user's
+    /// terminal tab is there to read.
+    #[test]
+    fn every_prompt_and_the_skill_name_the_terminal() {
+        for prompt in [
+            include_str!("claude_code/system_prompt.md"),
+            include_str!("codex/developer_instructions.md"),
+            include_str!("fx/system_prompt.md"),
+            include_str!("grok/system_prompt.md"),
+            include_str!("pi/system_prompt.md"),
+            include_str!("opencode/system_prompt.md"),
+            include_str!("antigravity/system_prompt.md"),
+            include_str!("../../../../cli/skill/SKILL.md"),
+        ] {
+            assert!(prompt.contains("dray terminal run"));
+        }
+    }
 }

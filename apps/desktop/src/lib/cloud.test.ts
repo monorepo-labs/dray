@@ -63,6 +63,17 @@ describe("placeTask", () => {
     expect(machines.dropped).toEqual(["c1"]);
   });
 
+  it("takes a machine already started for the task, and starts one where it failed", async () => {
+    const machines = io();
+    const warm = { server: "w1", path: "dray://w1/root/dray/app", cloned: [] };
+    expect(await placeTask(REMOTE, machines, () => {}, "Boat machine", Promise.resolve(warm))).toBe(warm);
+    expect(machines.started).toBe(0);
+
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const placed = await placeTask(REMOTE, machines, () => {}, "Boat machine", Promise.reject(new Error("gone")));
+    expect(placed.server).toBe("c1");
+  });
+
   it("refuses a project with no GitHub remote before starting anything", async () => {
     const machines = io();
     await expect(placeTask("gitlab.com/a/b", machines)).rejects.toThrow("GitHub remote");
@@ -75,6 +86,12 @@ describe("githubSlug", () => {
     expect(githubSlug("github.com/octocat/app")).toBe("octocat/app");
     expect(githubSlug("gitlab.com/octocat/app")).toBeNull();
     expect(githubSlug(null)).toBeNull();
+  });
+
+  it("takes GitHub's other hosts as an older server keys them", () => {
+    expect(githubSlug("ssh.github.com/octocat/app")).toBe("octocat/app");
+    expect(githubSlug("www.github.com/octocat/app")).toBe("octocat/app");
+    expect(githubSlug("notgithub.com/octocat/app")).toBeNull();
   });
 });
 

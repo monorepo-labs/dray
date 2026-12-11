@@ -2,12 +2,13 @@ import { createContext, useContext, useState, type MouseEvent } from "react";
 import { Check, Play } from "lucide-react";
 
 import GitHubIcon from "@/components/GitHubIcon";
+import GitLabIcon from "@/components/GitLabIcon";
 import IssueLabelChip from "@/components/IssueLabelChip";
 import { Button } from "@/components/ui/button";
 import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useTheme } from "@/hooks/useTheme";
-import { openIssue } from "@/lib/issue";
+import { openIssue, trackerOf } from "@/lib/issue";
 import { rowRef, type IssueStarts } from "@/lib/issueCard";
 import { invoke } from "@/lib/transport";
 import { cn } from "@/lib/utils";
@@ -44,7 +45,7 @@ export default function IssueCard({ event }: { event: AgentEvent }) {
   return (
     <div className={cn("w-full max-w-lg self-start rounded-xl p-1", SURFACE)}>
       <div className="flex items-center gap-1.5 px-2.5 pt-1.5 pb-1 text-xs text-muted-foreground">
-        <GitHubIcon className="size-3" />
+        {trackerOf(`${repo}#1`) === "gitlab" ? <GitLabIcon className="size-3" /> : <GitHubIcon className="size-3" />}
         <span className="truncate">{repo}</span>
       </div>
       <ul className="flex flex-col gap-0.5">

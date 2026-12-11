@@ -1,7 +1,7 @@
 # Dray
 
 A desktop home for your coding agents. Dray wraps coding-agent CLIs (Claude
-Code, Codex, pi, fx, Grok) in a native chat UI. Run many sessions at once. Each gets
+Code, Codex, pi, fx, Grok, OpenCode, Antigravity) in a native chat UI. Run many sessions at once. Each gets
 its own worktree, diff view, PR panel, issue panel and embedded browser.
 
 ## Sponsors
