@@ -274,35 +274,37 @@ for (const [name, { pts, eyeY, step }] of Object.entries(traced)) {
   eyes.ghost = 47;
 }
 {
-  // Our own brain: a wide body ringed with small round bumps, bigger over
-  // the dome than along the flatter underside, and a short rounded stem
-  // hanging just right of centre. Traced like the references.
-  const body = { x: 50, y: 45, rx: 35, top: 26, under: 21 };
-  const bumps = Array.from({ length: 14 }, (_, i) => {
-    const t = (i / 14 + 0.25) * TAU;
-    const below = Math.sin(t) > 0;
+  // Our own brain, in the proportions of Yogesh's reference: about 1.4 times
+  // as wide as tall, ten big round lumps spaced so the dips between them read
+  // (spacing about 1.6 lumps' radius), smaller along the flatter underside,
+  // and a short thick drip just right of centre.
+  const body = { x: 50, y: 49, rx: 33, top: 22, under: 19 };
+  const bumps = Array.from({ length: 10 }, (_, i) => {
+    const t = (i / 10 + 0.25) * TAU;
+    const below = Math.sin(t) > 0.3;
     const x = body.x + body.rx * Math.cos(t);
-    const y = body.y + (below ? body.under : body.top) * Math.sin(t);
-    return [x, y, below ? 9 : 11];
+    const y = body.y + (Math.sin(t) > 0 ? body.under : body.top) * Math.sin(t);
+    return [x, y, below ? 11 : 12.5];
   });
-  const stem = { x: 56, top: 68, bottom: 85, r: 5.5 };
+  const stem = { x: 57, top: 68, bottom: 81.5, r: 4.5 };
+  // The core stays inside the lumps' centres, so it never fills a dip.
   const inBody = (x, y) => {
-    const ry = y > body.y ? body.under : body.top;
-    return ((x - body.x) / body.rx) ** 2 + ((y - body.y) / ry) ** 2 <= 1;
+    const ry = (y > body.y ? body.under : body.top) * 0.9;
+    return ((x - body.x) / (body.rx * 0.9)) ** 2 + ((y - body.y) / ry) ** 2 <= 1;
   };
   const filled = (x, y) =>
     inBody(x, y) ||
     bumps.some(([cx, cy, r]) => (x - cx) ** 2 + (y - cy) ** 2 <= r * r) ||
     (Math.abs(x - stem.x) <= stem.r && y >= stem.top && y <= stem.bottom) ||
-    (x - stem.x) ** 2 + (y - stem.bottom) ** 2 <= (stem.r + 0.8) ** 2;
-  const centre = [50, 48];
+    (x - stem.x) ** 2 + (y - stem.bottom) ** 2 <= (stem.r + 0.5) ** 2;
+  const centre = [50, 50];
   const radii = smooth(polar({ filled }, centre), 5);
   const pts = radii.map((r, i) => {
     const t = (i / SAMPLES) * TAU;
     return [centre[0] + r * Math.cos(t), centre[1] + r * Math.sin(t)];
   });
   shapes.brain = toPath(pts.filter((_, i) => i % 6 === 0));
-  eyes.brain = 43;
+  eyes.brain = 47;
 }
 
 const mean = (i) => ratios.reduce((s, r) => s + r[i], 0) / ratios.length;
