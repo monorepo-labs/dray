@@ -140,7 +140,6 @@ pub mod presence;
 pub mod servers;
 pub mod session;
 pub mod share;
-pub mod tunnel;
 mod netwatch;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod ssh;
@@ -229,18 +228,23 @@ impl serde::Serialize for Fail {
     }
 }
 
+/// Makes aws-lc-rs the process's rustls provider, for X25519MLKEM768 on
+/// every connection that takes the default: reqwest, the updater, `wss://`.
+/// Called first thing in `main`, since the first install wins.
+pub fn install_tls() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// The app's one HTTP client, shared because a `Client` owns the connection
 /// pool. No timeout here: each caller sets its own on the request. Every
 /// request goes through it, never `reqwest::Client::new()` or `reqwest::get`:
 /// `reqwest` is built with `rustls-no-provider` and panics building a client
-/// before a provider is installed, and this is the one place that installs it.
+/// before a provider is installed.
 pub fn http() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
 
     CLIENT.get_or_init(|| {
-        // Ring, not reqwest's own aws-lc-rs: opentunnel and the updater already
-        // use ring. Err means one of them installed it first.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_tls();
         reqwest::Client::builder()
             .user_agent(concat!("Dray/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -1440,5 +1444,13 @@ mod tests {
         let detached = with_push_line(prompt, "fix", "upstream", true);
         assert!(detached.contains("`git push upstream HEAD:fix`"), "{detached}");
         assert!(!detached.contains("This tree is on fix"));
+    }
+
+    /// Cloudflare's trace names the key exchange the client got.
+    #[tokio::test]
+    #[ignore = "reaches pq.cloudflareresearch.com"]
+    async fn the_app_client_offers_post_quantum_tls() {
+        let trace = super::http().get("https://pq.cloudflareresearch.com/cdn-cgi/trace").send().await.unwrap().text().await.unwrap();
+        assert!(trace.lines().any(|l| l == "kex=X25519MLKEM768"), "{trace}");
     }
 }

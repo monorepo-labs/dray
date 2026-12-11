@@ -174,7 +174,7 @@ pub async fn run(port: u16) -> Result<()> {
     // Remote access fronts this listener rather than binding one of its own.
     crate::remote_access::fronts(listener.local_addr()?.port());
     tokio::spawn(crate::remote_access::start(sink.clone()));
-    tokio::spawn(crate::tunnel::warm(crate::tunnel::SHARE));
+    tokio::spawn(crate::share::warm());
 
     eprintln!(
         "dray-serve listening on ws://{}, token in {}",
@@ -2545,7 +2545,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         list_local_servers(session_id: String) => crate::local_servers::list_local_servers(session_id).await;
         share_port(session_id: String, port: u16) => crate::share::share_port(session_id, port).await;
         stop_share(session_id: String, port: u16) => ok(crate::share::stop_share(session_id, port));
-        share_ready() => ok(crate::share::share_ready().await);
+        share_ready(session_id: Option<String>, port: Option<u16>) => ok(crate::share::share_ready(session_id, port).await);
         read_attachments(paths: Vec<String>) => ok(crate::attachments::read_attachments(paths).await);
         list_drafts() => crate::drafts::list_drafts().await;
         save_draft(draft: Value) => crate::drafts::save_draft(draft).await;

@@ -691,14 +691,15 @@ first, then open it. `--json` on any verb answers as JSON for scripting.
 ## Sharing a dev server
 
 ```bash
-dray share start 5173    # prints a public https://….opentunnel.xyz link
+dray share start 5173    # prints a public https://….relay.drayhq.com/?dray=… link
 dray share ls            # this project's live links; --all, --json
 dray share stop 5173
 ```
 
 A public link to one of this session's own dev servers — the ones
 the user's Browser tab lists for it, nothing else on the machine. **Anyone with
-the link can open it**, so share when the user asked for a link they can open
+the link can open it**, and only with all of it: hand it on as printed, its
+`?dray=` key included. Share when the user asked for a link they can open
 elsewhere or send on, and not to check your own work: `dray browser` does that
 without publishing anything. The link shows on that server's row in the app,
 where the user can stop it, and it goes when the session is settled or deleted.
@@ -709,7 +710,7 @@ Sharing the same port from the same session again gives the same link.
 ```bash
 dray machine add vps root@203.0.113.7                   # or ssh -p 2222 …, or an ~/.ssh/config alias
 dray machine add --token-file t vps ws://127.0.0.1:7317  # a token from stdin works too
-dray machine add --token-file t mac wss://….opentunnel.xyz   # a Mac, by its Remote access address
+dray machine add --token-file t mac wss://….relay.drayhq.com # a Mac, by its Remote access address
 dray machine ls                                          # name, address, connected or not, OS, sandbox; --json
 dray machine rename vps box                              # '' puts back the host
 dray machine disconnect vps                              # stays listed; requests to it are refused
