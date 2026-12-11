@@ -1,7 +1,7 @@
 import XCTest
 
-/// Claude Code's guess at the next prompt (#1894) sits over the resting orb, and a tap makes it the
-/// draft; in the keyboard's sheet it is the placeholder, and the ↖ key fills it in. Against a server
+/// Claude Code's guess at the next prompt (#1894) sits over the resting orb, led by a sparkle, and a
+/// swipe left to right or a tap makes it the draft; in the keyboard's sheet it is the placeholder, and the ↖ key fills it in. Against a server
 /// holding a Claude Code chat whose last turn left a suggestion, named by `DRAY_CHAT`, with the
 /// microphone granted so the orb stays:
 ///   xcrun simctl privacy <udid> grant microphone com.yogesh.dray.ios
@@ -34,13 +34,22 @@ final class SuggestionTests: XCTestCase {
         sleep(1)
         snap(app, "1-ghost-over-orb")
 
-        ghost.tap()
         let send = app.buttons.matching(NSPredicate(format: "label == 'Send' AND isEnabled == true")).firstMatch
+        let from = ghost.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 160, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "the swipe made no draft to send")
+        sleep(1)
+        snap(app, "2-swipe-accepts")
+        app.buttons["Cancel"].tap()
+        app.buttons["Discard"].tap()
+        XCTAssertTrue(ghost.waitForExistence(timeout: 5), "discarding the draft didn't bring the ghost back")
+
+        ghost.tap()
         XCTAssertTrue(send.waitForExistence(timeout: 5), "the tap made no draft to send")
         XCTAssertTrue(app.descendants(matching: .any)[words].exists, "the bubble doesn't hold the suggestion")
         XCTAssertFalse(ghost.exists, "the ghost stayed over a draft")
         sleep(1)
-        snap(app, "2-tap-accepts")
+        snap(app, "2b-tap-accepts")
 
         app.buttons["Cancel"].tap()
         app.buttons["Discard"].tap()

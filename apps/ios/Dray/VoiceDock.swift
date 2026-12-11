@@ -424,25 +424,38 @@ struct ChatInput: View {
     }
 }
 
-/// The agent's suggested next message over the resting orb, the desktop composer's ghost text.
-/// A tap anywhere on it takes it in, as Tab does there.
+/// The agent's suggested next message over the resting orb, the desktop composer's ghost text,
+/// led by a sparkle. A swipe left to right, or a tap, takes it in, as Tab does there.
 struct GhostLine: View {
     let text: String
     let accept: () -> Void
+    /// How far a finger has carried the line right; past `reach` on release, it is taken.
+    @State private var drag: CGFloat = 0
+    private let reach: CGFloat = 64
 
     var body: some View {
-        Button(action: accept) {
-            HStack(spacing: Theme.Space.s) {
-                Text(text).font(Theme.Font.subhead).foregroundStyle(Theme.tertiary)
-                    .lineLimit(2).multilineTextAlignment(.leading)
-                AcceptKey.glyph
-            }
-            .padding(Theme.Space.xs)
-            .contentShape(.rect)
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+            Image(systemName: "sparkle").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.secondary)
+            Text(text).font(Theme.Font.subhead).foregroundStyle(Theme.tertiary)
+                .lineLimit(2).multilineTextAlignment(.leading)
         }
-        .buttonStyle(.plain)
+        .padding(Theme.Space.xs)
+        .contentShape(.rect)
+        .offset(x: drag)
+        .opacity(1 - min(drag / reach, 1) * 0.5)
+        .onTapGesture(perform: accept)
+        .gesture(DragGesture(minimumDistance: 12).onChanged { g in
+            guard abs(g.translation.width) > abs(g.translation.height) else { return }
+            drag = max(0, g.translation.width)
+        }.onEnded { g in
+            if g.translation.width > reach, g.translation.width > abs(g.translation.height) { accept() }
+            withAnimation(Theme.motion) { drag = 0 }
+        })
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(text)
         .accessibilityHint("Use suggestion")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { accept() }
         .accessibilityIdentifier("suggestion")
     }
 }
@@ -451,14 +464,12 @@ struct GhostLine: View {
 struct AcceptKey: View {
     let accept: () -> Void
 
-    static var glyph: some View {
-        Image(systemName: "arrow.up.left").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.secondary)
-            .frame(width: 28, height: 28)
-            .background(Theme.raised, in: .rect(cornerRadius: Theme.Radius.sm, style: .continuous))
-    }
-
     var body: some View {
-        Button(action: accept) { Self.glyph }
+        Button(action: accept) {
+            Image(systemName: "arrow.up.left").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.secondary)
+                .frame(width: 28, height: 28)
+                .background(Theme.raised, in: .rect(cornerRadius: Theme.Radius.sm, style: .continuous))
+        }
             .buttonStyle(.plain)
             .accessibilityLabel("Use suggestion")
             .accessibilityIdentifier("useSuggestion")
