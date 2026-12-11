@@ -1,8 +1,8 @@
-import React, { useState } from "react";
+import React, { createContext, useContext, useState } from "react";
 import ReactDOM from "react-dom/client";
 
 import BotAvatar from "@/components/BotAvatar";
-import BotFace, { FACE_SHAPES, bodyColour } from "@/components/BotFace";
+import BotFace, { type EyeStyle, FACE_SHAPES, bodyColour } from "@/components/BotFace";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
 import { HUES, SHAPES } from "@/lib/botAvatar";
@@ -12,6 +12,14 @@ import "../App.css";
 /// Our own bot faces beside the Blobatar ones they replace: every shape in
 /// every hue, at each size the app draws a face, and in the new-bot picker.
 /// Nothing in the app uses the new faces yet.
+
+/// Which eyes every face on the page draws, from the switch at the top;
+/// `?eyes=big` opens on the big ones.
+const Eyes = createContext<EyeStyle>("current");
+
+function Face(props: Omit<React.ComponentProps<typeof BotFace>, "eyes">) {
+  return <BotFace {...props} eyes={useContext(Eyes)} />;
+}
 
 /// The clover is ours alone, so its Blobatar cell stays empty.
 const blobatarHas = (shape: string) => SHAPES.some((s) => s.name === shape);
@@ -32,7 +40,7 @@ function Pair({ shape, hue, px }: { shape: string; hue: number; px: number }) {
         {blobatarHas(shape) ? <BotAvatar still seed={shape} avatar={avatar} className="block size-full scale-[1.18]" /> : "—"}
       </div>
       <div style={{ width: px, height: px }}>
-        <BotFace seed={shape} avatar={avatar} className="block size-full" />
+        <Face seed={shape} avatar={avatar} className="block size-full" />
       </div>
     </div>
   );
@@ -101,7 +109,7 @@ function EveryHue() {
               <td className="pr-2 text-xs text-muted-foreground">{name}</td>
               {HUES.map((h) => (
                 <td key={h.hue}>
-                  <BotFace seed={name} avatar={{ shape: name, hue: h.hue }} className="block size-10" />
+                  <Face seed={name} avatar={{ shape: name, hue: h.hue }} className="block size-10" />
                 </td>
               ))}
             </tr>
@@ -118,7 +126,7 @@ function Picker() {
   const [hue, setHue] = useState<number>(250);
   return (
     <div className="flex w-96 flex-col gap-5 rounded-2xl border border-border bg-popover p-6 shadow-card">
-      <BotFace seed="new-bot" avatar={{ shape, hue }} className="mx-auto size-24" />
+      <Face seed="new-bot" avatar={{ shape, hue }} className="mx-auto size-24" />
       <div role="radiogroup" aria-label="Shape" className="grid grid-cols-5 justify-items-center gap-2">
         {FACE_SHAPES.map((name) => (
           <button
@@ -133,7 +141,7 @@ function Picker() {
               shape === name && "bg-[var(--fill-soft,var(--muted))] hover:bg-[var(--fill-soft,var(--muted))]",
             )}
           >
-            <BotFace seed="new-bot" avatar={{ shape: name, hue }} className="size-9" />
+            <Face seed="new-bot" avatar={{ shape: name, hue }} className="size-9" />
           </button>
         ))}
       </div>
@@ -158,9 +166,33 @@ function Picker() {
   );
 }
 
+const EYE_STYLES: { value: EyeStyle; label: string }[] = [
+  { value: "current", label: "Current eyes" },
+  { value: "big", label: "Big eyes" },
+];
+
+function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "rounded-full border border-border px-2.5 py-1 text-xs",
+        on ? "bg-foreground text-background" : "text-muted-foreground hover:bg-muted/60",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
 function Demo() {
   const [hue, setHue] = useState<number>(185);
+  const [eyes, setEyes] = useState<EyeStyle>(() =>
+    new URLSearchParams(location.search).get("eyes") === "big" ? "big" : "current",
+  );
   return (
+    <Eyes.Provider value={eyes}>
     <TooltipProvider>
       <div className="flex min-h-screen flex-col gap-8 bg-background p-8 pb-48 text-foreground">
         <header className="flex flex-col gap-1">
@@ -168,22 +200,21 @@ function Demo() {
           <p className="text-ui text-muted-foreground">
             Our own upright faces, after Grok Bot's set. Same shape names and hues, so every saved bot keeps its pick.
           </p>
+          <div className="mt-2 flex items-center gap-2">
+            {EYE_STYLES.map((e) => (
+              <Chip key={e.value} on={eyes === e.value} onClick={() => setEyes(e.value)}>
+                {e.label}
+              </Chip>
+            ))}
+          </div>
         </header>
 
         <Section title="Blobatar today, ours beside it" note="Each pair: Blobatar on the left, at the 1.18 scale the app draws it, ours on the right.">
           <div className="flex flex-wrap items-center gap-2">
             {HUES.map((h) => (
-              <button
-                key={h.hue}
-                type="button"
-                onClick={() => setHue(h.hue)}
-                className={cn(
-                  "rounded-full border border-border px-2.5 py-1 text-xs",
-                  hue === h.hue ? "bg-foreground text-background" : "text-muted-foreground hover:bg-muted/60",
-                )}
-              >
+              <Chip key={h.hue} on={hue === h.hue} onClick={() => setHue(h.hue)}>
                 {h.name}
-              </button>
+              </Chip>
             ))}
           </div>
           <Sizes hue={hue} />
@@ -199,6 +230,7 @@ function Demo() {
       </div>
       <DemoThemeBar />
     </TooltipProvider>
+    </Eyes.Provider>
   );
 }
 
