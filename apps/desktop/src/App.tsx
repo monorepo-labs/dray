@@ -99,6 +99,7 @@ import Crew, { CREW_BESIDE, CREW_STACK_WITH_PANEL_W, CREW_W } from "@/components
 import TasksPanel, { taskCounts } from "@/components/TasksPanel";
 import BotRuns from "@/components/BotRuns";
 import StalledTasks from "@/components/chat/StalledTasks";
+import Subtasks from "@/components/chat/Subtasks";
 import { MergeCardHostContext, type MergeCardHost } from "@/components/chat/MergeCard";
 import { cardRepos } from "@/lib/mergeCard";
 import BotWelcome from "@/components/chat/BotWelcome";
@@ -244,7 +245,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { crewRows, crewSeen, inSidebar, withHiddenAsks, type CrewRow } from "@/lib/crew";
+import { crewRows, crewSeen, inSidebar, kidsByParent, withHiddenAsks, type CrewRow } from "@/lib/crew";
 import type { Stall } from "@/lib/stalled";
 import { useStalledTasks } from "@/hooks/useStalledTasks";
 import { useLibrary } from "@/hooks/useLibrary";
@@ -1265,6 +1266,18 @@ function App() {
     [sessionIndexItems, selectedSessionId, statusBySession, askingSessions, tasksBySession, servingBySession, earlierIds],
   );
   const crewAsks = useMemo(() => crew.filter((r) => r.asking), [crew]);
+  // A task's own subtasks, carded above its composer. Not in a bot's chat,
+  // whose Tasks tab lists them already, nor beside a split.
+  const subtaskRows = useMemo(
+    () => (selectedBot || activeGroup || pageOpen || viewTab !== "chat" ? [] : crew.filter((r) => !r.nested)),
+    [crew, selectedBot, activeGroup, pageOpen, viewTab],
+  );
+  // The sidebar's subtask spinner: hidden subtasks alone, since it draws the
+  // rest nested under their parent.
+  const subtasks = useMemo(
+    () => kidsByParent(sessionIndexItems, { statusBySession, askingSessions }, (i) => !!i.hidden),
+    [sessionIndexItems, statusBySession, askingSessions],
+  );
   // A split has no crew column: it is already several conversations side by
   // side, with nowhere for one to go. Its children's cards raise notices.
   const crewAvailable = crew.length > 0 && !activeGroup && !pageOpen && viewTab === "chat";
@@ -1521,7 +1534,9 @@ function App() {
   const offlineRepo = useCallback(
     (item: SessionIndexItem) => {
       void allServers; // re-made on every server change, so callers re-read
-      if (!shownOffline(serverOfPath(item.cwd))) return undefined;
+      // A stopped Boat or Cloud machine is down here too, though never drawn
+      // offline: it answers nothing until a send wakes it.
+      if (serverConnected(serverOfPath(item.cwd))) return undefined;
       return prRepoSlug(keptPrMark(item.projectPath, sessionBranch(item))?.url) ?? keptRepo(item);
     },
     [allServers],
@@ -1559,9 +1574,9 @@ function App() {
   const pullsPlan = pullsReads(
     pullsWanted.filter((key) => {
       const remote = projects.find((p) => p.path === key)?.remote;
-      return !remote || remote.startsWith("github.com/") || !shownOffline(serverOfPath(key)) || !!knownRepo(key);
+      return !remote || remote.startsWith("github.com/") || serverConnected(serverOfPath(key)) || !!knownRepo(key);
     }),
-    (key) => shownOffline(serverOfPath(key)),
+    (key) => !serverConnected(serverOfPath(key)),
     (key) => {
       const remote = projects.find((p) => p.path === key)?.remote;
       const task = sessionIndexItems.find((i) => i.projectPath === key && offlineRepo(i));
@@ -1575,7 +1590,10 @@ function App() {
   const pullsKeyList = pullsPlan.keys.join("\n");
   const pullsKeys = useMemo(() => (pullsKeyList ? pullsKeyList.split("\n") : []), [pullsKeyList]);
   // Machines holding a project whose repo nothing here can name, said once.
-  const pullsOffline = [...new Set(pullsPlan.unnamed.map((key) => serverName(serverOfPath(key))))];
+  // A stopped task machine is expected, not offline, so it goes unnamed.
+  const pullsOffline = [
+    ...new Set(pullsPlan.unnamed.map(serverOfPath).filter(shownOffline).map(serverName)),
+  ];
   // The repo the composer's `#` menu is listing pull requests from, while it is.
   const prMentionKey = useSyncExternalStore(subscribePrMentionKey, readPrMentionKey);
   const listedKeys = useMemo(
@@ -1870,9 +1888,15 @@ function App() {
   const pullsErrors = pullsSearch
     ? prSearch.error?.kind === "other" ? [{ name: "GitHub search", error: prSearch.error }] : []
     : pullsKeys.flatMap((key) => {
+        // A machine that dropped since its read failed is the offline line's
+        // business, never a red row.
+        if (!serverConnected(serverOfPath(key))) return [];
         const error = prMarks.errorFor(key);
-        const name = projects.find((p) => p.path === key)?.name ?? slugOf(key) ?? key.split("/").pop() ?? key;
-        return error?.kind === "other" ? [{ name, error }] : [];
+        const project = projects.find((p) => p.path === key);
+        const name = project?.name ?? slugOf(key) ?? key.split("/").pop() ?? key;
+        const remote = project?.remote?.startsWith("github.com/") ? project.remote : undefined;
+        const repo = (slugOf(key) ?? knownRepo(key) ?? remote)?.replace(/^github\.com\//i, "");
+        return error?.kind === "other" ? [{ name, repo, error }] : [];
       });
   const pullsLoaded =
     pullsSearch
@@ -3928,6 +3952,20 @@ function App() {
     pickTaskTab(bot.id, id);
   };
 
+  /// A subtask picked from the card above a task's composer. Inside a bot's
+  /// task it opens as a tab in the bot's row beside its parent; elsewhere, or
+  /// ⌘-clicked, alone.
+  const openSubtask = (id: string, alone: boolean) => {
+    const title = sessionIndexItems.find((i) => i.sessionId === id)?.title;
+    if (!alone && strip && title !== undefined) {
+      setTaskTabs((prev) => openTaskTab(prev, strip.bot, { sessionId: id, title }));
+      pickTaskTab(strip.bot, id);
+      return;
+    }
+    setTaskTabVia(null);
+    void handleSelectSessionIndexItem(id);
+  };
+
 
   /// Closes the picks on `target` — every kind, or only `kind` — and frees
   /// the file stores they and any other pick held for it.
@@ -4273,14 +4311,19 @@ function App() {
       // pane of it would be a third arrangement of the same column.
       crewStacked={!crewBeside}
       crew={
-        crewDrawn ? (
-          <Crew
-            stacked={!crewBeside}
-            rows={crewAsks}
-            paneState={paneState}
-            onOpen={(id) => void handleSelectSessionIndexItem(id)}
-            chat={paneChat}
-          />
+        crewDrawn || subtaskRows.length > 0 ? (
+          <>
+            {crewDrawn && (
+              <Crew
+                stacked={!crewBeside}
+                rows={crewAsks}
+                paneState={paneState}
+                onOpen={(id) => void handleSelectSessionIndexItem(id)}
+                chat={paneChat}
+              />
+            )}
+            {!crewBeside && <Subtasks rows={subtaskRows} onOpen={openSubtask} />}
+          </>
         ) : undefined
       }
       sidebar={
@@ -4318,6 +4361,7 @@ function App() {
           statusBySession={statusBySession}
           unreadWorking={unreadWorking}
           askingSessions={sidebarAsking}
+          subtasks={subtasks}
           prFor={prMarks.prFor}
           // Cleared while the page is up. The column is showing issues, so a
           // lit row would name a session that is nowhere on screen — and the

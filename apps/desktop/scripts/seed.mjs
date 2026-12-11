@@ -24,7 +24,7 @@ const HOME = os.homedir();
 
 const SCENARIOS = {
   projects: "three projects, sessions with history: tool calls, an image, a failed turn, pinned and settled",
-  bot: "a bot whose tasks are working, idle, done, waiting on you, asking a question and set aside, with replies",
+  bot: "a bot whose tasks are working, idle, done, waiting on you, asking a question, set aside and idle on subtasks, with replies",
   machines: "an unreachable machine, one turned off and a stopped Boat sandbox",
   pr: "a merge card in the bot's chat for the newest merged PR on monorepo-labs/dray (needs gh)",
   gitlab: "a merge card in the bot's chat for the newest merged MR on --gitlab <host>/<group>/<project>, or your own open one with --gitlab-mr <iid> (needs glab)",
@@ -367,8 +367,24 @@ function seedProjects() {
       id: sid(1, 4), title: "Tidy the todo list", cwd: notes, minutesAgo: 600, archived: true,
       turns: [{ user: "Tick off what's done in todo.md." }, { say: "Done, one item ticked." }, { done: true }],
     }),
+    // Idle on a hidden tester it started, which has no row of its own.
+    session({
+      id: sid(1, 5), title: "Fix the login redirect", cwd: web, minutesAgo: 3,
+      turns: [
+        { user: "Logging in drops the ?next= page. Fix it and have it tested." },
+        { say: "Fixed in `login.tsx`. A tester is checking it now." },
+        { done: true },
+      ],
+    }),
+    session({
+      id: sid(1, 6), title: "Test the login redirect", cwd: web, minutesAgo: 1, parentSessionId: sid(1, 5), hidden: true, seedWorking: true,
+      turns: [
+        { user: "Log in from /orders?page=2 and check you land back there." },
+        { tool: ["Bash", "shell", { command: "pnpm e2e login", description: "Run the login tests" }] },
+      ],
+    }),
   ]);
-  return "projects acme-web, acme-api, notes; 4 sessions (one unread, one failed turn, one pinned, one settled)";
+  return "projects acme-web, acme-api, notes; 5 sessions (one unread, one failed turn, one pinned, one settled, one idle on a hidden working tester)";
 }
 
 function seedBot() {
@@ -425,7 +441,34 @@ function seedBot() {
     { say: "Switched to Inter on a branch." },
     { done: true },
   ], { aside: true });
-  const tasks = [working, idle, unread, waiting, asking, aside];
+  // Tasks idle on helpers of their own, which hang under the task, not the bot.
+  const reviewing = task(7, "Review the checkout flow", 8, [
+    { user: "Review the checkout flow and get it tested." },
+    { say: "Started two testers on it. I'll review once they report." },
+    { done: true },
+  ]);
+  const migrating = task(8, "Migrate the orders API", 40, [
+    { user: "Move the orders API to v2." },
+    { say: "Migrated. A checker is looking over the result." },
+    { done: true },
+  ]);
+  const helper = (n, parent, title, minutesAgo, turns, extra = {}) =>
+    session({ id: sid(2, 0x100 + n), title, cwd: web, minutesAgo, parentSessionId: parent.item.sessionId, hidden: true, branch: null, turns, ...extra });
+  const testing = helper(9, reviewing, "Test the checkout flow", 1, [
+    { user: "Click through checkout with a test card and report what breaks." },
+    { tool: ["Bash", "shell", { command: "pnpm e2e checkout", description: "Run the checkout tests" }] },
+  ], { seedWorking: true });
+  const mobile = helper(10, reviewing, "Check checkout on mobile", 6, [
+    { user: "Check the checkout flow at a phone's width." },
+    { say: "Checkout works at 390px. The coupon field wraps under the button." },
+    { done: true },
+  ]);
+  const checking = helper(11, migrating, "Check the v2 migration", 35, [
+    { user: "Look over the orders API v2 migration." },
+    { say: "Every v1 route has a v2 twin and the tests pass." },
+    { done: true },
+  ]);
+  const tasks = [working, idle, unread, waiting, asking, aside, reviewing, migrating, testing, mobile, checking];
 
   const said = (text) => ({ say: text });
   const started = (t) => ({ payload: { type: "task_started", taskId: t.item.sessionId, title: t.item.title } });
@@ -439,7 +482,7 @@ function seedBot() {
     { done: true },
     ask,
     kicked,
-    started(idle), started(unread), started(working), started(waiting), started(asking), started(aside),
+    started(idle), started(unread), started(working), started(waiting), started(asking), started(aside), started(reviewing), started(migrating),
     { done: true },
     report(idle, "Bumped 14 packages, tests pass."),
     said("Dependencies are bumped, 14 packages, and the tests pass."),
@@ -472,7 +515,7 @@ function seedBot() {
   );
   writeJson(P.questions, questions);
 
-  return "bot Seed Bot: 6 tasks (working, idle, done unread, waiting on you, open question, set aside), replies and a reaction";
+  return "bot Seed Bot: 8 tasks (working, idle, done unread, waiting on you, open question, set aside, two idle on subtasks: one working, one idle), replies and a reaction";
 }
 
 /** Appends one event after a scripted log, numbered on from it. */

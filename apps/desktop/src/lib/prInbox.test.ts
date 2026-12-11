@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  shownPullsErrors,
   commentKey,
   inboxRows,
   inboxSection,
@@ -367,5 +368,19 @@ describe("rowRepoName", () => {
     const row = (url: string): InboxRow => ({ key: "k", repo: "r", mark: mark({ url }), listing: listing() });
     expect(rowRepoName(row("https://gitlab.example.com/acme/platform/app/-/merge_requests/3"))).toBe("acme/platform/app");
     expect(rowRepoName(row("https://github.com/o/r/pull/7"))).toBe("o/r");
+  });
+});
+
+describe("shownPullsErrors", () => {
+  const missing = { name: "stale", repo: "Acme/Gone", error: { kind: "other" as const, detail: "GraphQL: Could not resolve to a Repository with the name 'Acme/Gone'. (repository)" } };
+  const limit = { name: "web", repo: "acme/web", error: { kind: "other" as const, detail: "API rate limit exceeded" } };
+
+  it("hides a repo that does not exist across every repo", () => {
+    expect(shownPullsErrors([missing, limit], null)).toEqual([limit]);
+  });
+
+  it("says it once that repo is the one picked, case aside", () => {
+    expect(shownPullsErrors([missing, limit], "acme/gone")).toEqual([missing, limit]);
+    expect(shownPullsErrors([missing], "acme/web")).toEqual([]);
   });
 });

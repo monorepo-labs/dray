@@ -2130,6 +2130,47 @@ pub async fn log_holds(session_id: &str, needle: &[u8], hit: impl Fn(&AgentEvent
     holds(&mut file, 256 * 1024, needle, hit).await
 }
 
+/// The text of the message `id` names in `session_id`'s chat, for an agent
+/// told only that id when the reader replied to it (#2020). A reply naming it
+/// wins, since its text is what the reader saw quoted — a folded turn's whole
+/// closing text, or a question with no message of its own — and the message
+/// itself answers an id nobody replied to.
+pub async fn find_message(session_id: &str, id: &str) -> Result<Option<String>> {
+    let Some((mut file, _)) = open_log(session_id).await? else { return Ok(None) };
+    message_in(&mut file, 256 * 1024, id).await
+}
+
+async fn message_in(
+    file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
+    chunk: usize,
+    id: &str,
+) -> Result<Option<String>> {
+    let finder = memchr::memmem::Finder::new(id.as_bytes());
+    let (mut quoted, mut own) = (None, None);
+    scan_forward(file, 0, chunk, |line| {
+        if finder.find(line).is_none() {
+            return true;
+        }
+        let Some(event) = parse_line::<AgentEvent>(line) else { return true };
+        match event.payload {
+            AgentEventPayload::UserMessage { reply_to: Some(reply), .. }
+                if reply.event_id.as_deref() == Some(id) || reply.question_id.as_deref() == Some(id) =>
+            {
+                quoted = Some(reply.text);
+            }
+            AgentEventPayload::AssistantText { text, .. } | AgentEventPayload::UserMessage { text, .. }
+                if event.id == id =>
+            {
+                own = Some(text);
+            }
+            _ => {}
+        }
+        quoted.is_none()
+    })
+    .await?;
+    Ok(quoted.or(own))
+}
+
 async fn holds(
     file: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin),
     chunk: usize,
@@ -4943,6 +4984,32 @@ mod page_tests {
         assert!(holds_seq(9, r#""type":"assistant_text""#).await);
         assert!(!holds_seq(8, r#""type":"assistant_text""#).await, "seq 8 is a prompt");
         assert!(!holds_seq(9, "nowhere in the log").await);
+    }
+
+    /// A message is read back by its own id, or as the reply naming it quoted
+    /// it, that quote winning; a question with no message is found by its id.
+    #[tokio::test]
+    async fn reads_a_message_back_by_id() {
+        let reply = |seq: u64, reply_to: Value| {
+            line(seq, false, serde_json::json!({
+                "type": "user_message", "text": "yes", "images": [], "issues": [], "replyTo": reply_to,
+            }))
+        };
+        let log = [
+            line(1, false, serde_json::json!({ "type": "assistant_text", "text": "Done. Ship it?" })),
+            line(11, false, serde_json::json!({ "type": "assistant_text", "text": "eleven" })),
+            reply(12, serde_json::json!({ "eventId": "e11", "text": "Whole turn\n\neleven" })),
+            reply(13, serde_json::json!({ "eventId": null, "text": "Ship it?", "questionId": "q1" })),
+        ]
+        .concat();
+        let find = |id: &'static str| {
+            let mut file = std::io::Cursor::new(log.clone().into_bytes());
+            async move { message_in(&mut file, 9, id).await.unwrap() }
+        };
+        assert_eq!(find("e1").await.as_deref(), Some("Done. Ship it?"));
+        assert_eq!(find("e11").await.as_deref(), Some("Whole turn\n\neleven"));
+        assert_eq!(find("q1").await.as_deref(), Some("Ship it?"));
+        assert_eq!(find("e9").await, None);
     }
 
     /// A kept copy gets back what follows the newest event it holds, whatever

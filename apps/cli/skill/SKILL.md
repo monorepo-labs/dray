@@ -332,6 +332,24 @@ A prompt can name a session as `&Title (id)`, picked from the composer's `&`
 menu. The id in the parentheses is the address — use it as written rather than
 looking the session up again.
 
+### A reply names its message by id
+
+When the user replies to one of your messages, or answers a question, their
+words arrive after a marker carrying the id alone, not the text:
+
+```
+[Replying to message <id>; `dray session message <id>` prints it]
+[Answering your question <id>; `dray session message <id>` prints it]
+```
+
+You wrote that message and usually still have it. When you can't tell which
+one they mean, read it back:
+
+```bash
+dray session message <id>                      # from this chat
+dray session message <id> --session <chat-id>  # from another chat
+```
+
 ## Managing a session
 
 ```bash
@@ -421,7 +439,7 @@ message and pin it with `dray ask`, one question each, written so it reads on
 its own. It stays in the "Waiting on you" card above the user's composer until
 they reply to it, answer it in a message, or dismiss it, so it is not lost when
 the chat scrolls on. Never say you pinned or filed it: the card already shows
-it. Their reply reaches you quoting the question. A task
+it. Their reply reaches you naming the question by id. A task
 started by another session asks in its final message instead, for that session
 to put to the user.
 
@@ -865,7 +883,8 @@ the cure is safe.
   session running it and nothing else; downloads, file pickers and native
   dialogs are out of reach.
 - **No reading transcripts.** You can create, list and message. You cannot read
-  what another session said — ask it to send you a summary instead.
+  what another session said — ask it to send you a summary instead. The one
+  exception is a single message by id: `dray session message`.
 - **Another machine answers only where it can reach this one.** A session
   there can be started, messaged and listed from here; it can message you back
   only if its machine added this one — see *Working on another machine*.

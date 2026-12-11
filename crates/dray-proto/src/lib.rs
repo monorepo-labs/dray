@@ -68,8 +68,9 @@ pub mod login;
 /// like success. v37 added `github_repo_token`, a bot's Cloud machine's token
 /// for one repo, which an older server reads as a broken CLI. v38 added
 /// `dray ask`, the questions an agent files for the reader (#1937). v39
-/// added `dray bot memory`, for v30's reason.
-pub const PROTOCOL_VERSION: u32 = 39;
+/// added `dray bot memory`, for v30's reason. v40 added `dray session
+/// message`, the text of a message a reply names by id (#2020).
+pub const PROTOCOL_VERSION: u32 = 40;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -183,6 +184,7 @@ impl Request {
             Request::GithubRepoToken(_) => 37,
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
             Request::BotMemory(_) => 39,
+            Request::ReadMessage(_) => 40,
         }
     }
 }
@@ -277,6 +279,17 @@ pub enum Request {
     /// other machines (#1967). Never writes. This machine only, since it
     /// reaches the others through this machine's own links.
     BotMemory(BotMemory),
+    /// `dray session message <id>`: one message's text, for an agent told
+    /// only the id of the message the reader replied to (#2020).
+    ReadMessage(MessageRef),
+}
+
+/// A message in a session's chat, by the id a reply names.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageRef {
+    pub session_id: String,
+    pub id: String,
 }
 
 /// What `dray bot memory` asks for. Bots on this machine are always looked
@@ -1518,6 +1531,8 @@ pub enum Response {
     /// What `dray bot memory` found. `skipped` names each machine not looked
     /// on and why: another org, unlinked, or no answer.
     BotMemory { bots: Vec<BotMemoryBot>, skipped: Vec<String> },
+    /// What `dray session message` read.
+    Message { text: String },
     Error { message: String },
 }
 
@@ -2024,6 +2039,8 @@ mod tests {
         ];
         let memory = Request::BotMemory(Default::default());
         assert_eq!(Envelope::new(memory.clone()).v, 39);
+        let message = Request::ReadMessage(Default::default());
+        assert_eq!(Envelope::new(message.clone()).v, 40);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2044,7 +2061,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory])
+            .chain([&memory, &message])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

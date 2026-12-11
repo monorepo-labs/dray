@@ -368,7 +368,7 @@ Several things are deliberately unfinished — don't mistake them for bugs.
 - **The repo view reads — no fetch, no pull, no discard.** The ahead count is against the *last known* upstream, so a branch someone else pushed to reads as level until the push itself fails.
 - **Sidebar PR marks say open, draft or merged; checks say running or failing.** No number, no per-check detail, no merge readiness, nothing at all for passing.
 - **Spawned sessions inherit permission mode, so most block immediately.** The default stance is `auto`, so a fanned-out session stops at its first `Write` waiting for a card nobody is next to. `--permission-mode` on `dray session new` and `draft new` (v29) names one, capped at the caller's own stance (Plan < Ask every time < Auto < Bypass), or a bot's Auto where looser, and the CLI says when it lowered one: only a Bypass session starts a Bypass task. A bot's tasks and routine runs start on Auto instead of inheriting the chat's stance ([bots.md](apps/desktop/docs/bots.md)).
-- **No reading a transcript back.** Create, list, send, rename, stop and settle exist; reading what another session said does not, and a parent cannot learn a child finished except by polling `dray session ls`.
+- **No reading a transcript back.** Create, list, send, rename, stop and settle exist; reading what another session said does not — bar one message by id, `dray session message`, which a reply names instead of quoting (#2020) — and a parent cannot learn a child finished except by polling `dray session ls`.
 - **TS event types are generated, not written.** `ts-rs` derives them into `src/types/events.ts`, checked in so the frontend build needs no Rust toolchain. `cargo test` regenerates; never edit the output. Two settings live in `src-tauri/.cargo/config.toml`: the export path, and `TS_RS_LARGE_INT = "number"`, because `u64` otherwise becomes `bigint`, which `JSON.parse` never produces.
 
 ## Subsystem notes
@@ -404,6 +404,7 @@ Detail per subsystem lives in [apps/desktop/docs/](apps/desktop/docs/). **Read t
 - [cloud.md](apps/desktop/docs/cloud.md) — Dray Cloud: one machine per task as a hidden connection, the Settings row, the Cloud pick, delete on settle, kept transcripts, archiving a task and restoring it on a fresh machine.
 - [byo-boat.md](apps/desktop/docs/byo-boat.md) — Bring your own Boat: the key on the device, one sandbox per task from a base, its machine size, sign-ins on the base, the idle stop.
 - [test-setups.md](apps/desktop/docs/test-setups.md) — `pnpm seed`: scenarios, how seeding reaches every client, reset, adding one.
+- [csp.md](apps/desktop/docs/csp.md) — The webview's CSP: why each source is there, styles' `unsafe-inline`, dev's `<meta>` copy, adding a host.
 
 ## Known issues
 
