@@ -2226,7 +2226,9 @@ fn names_error(line: &str) -> bool {
     let word = |w: &str| {
         lower.match_indices(w).any(|(at, _)| at == 0 || !lower.as_bytes()[at - 1].is_ascii_alphabetic())
     };
-    (word("error") && !lower.contains("0 errors"))
+    // "Found 0 errors" says none; "10 errors" says ten.
+    let none = lower.match_indices("0 errors").any(|(at, _)| at == 0 || !lower.as_bytes()[at - 1].is_ascii_digit());
+    (word("error") && !none)
         || word("err_")
         || lower.contains("err!")
         || lower.starts_with("e: ")
@@ -3182,6 +3184,7 @@ BUILD FAILED in 41s\n\
         let quiet = (1..=12).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
         assert_eq!(error_lines(&quiet).lines().collect::<Vec<_>>(), (5..=12).map(|n| format!("line {n}")).collect::<Vec<_>>());
         assert_eq!(error_lines("Found 0 errors.\nmake: *** [all] Error 2"), "make: *** [all] Error 2");
+        assert_eq!(error_lines("Found 10 errors in 3 files.\nok"), "Found 10 errors in 3 files.");
         assert_eq!(error_lines(""), "");
         assert!(valid_log_key("build-0") && !valid_log_key("../x") && !valid_log_key(""));
     }

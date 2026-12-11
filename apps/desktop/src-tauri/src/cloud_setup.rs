@@ -548,20 +548,28 @@ fn gradle_at(tree: &dyn Tree, dir: &str) -> Option<Project> {
 }
 
 /// Every Rust, Go, Python and Gradle project down to [`DEPTH`], root first. A crate
-/// inside a Cargo workspace is the workspace's, so only the workspace counts.
+/// inside a Cargo workspace is the workspace's, so only the workspace counts;
+/// likewise a Gradle build inside another, such as an included `build-logic/`,
+/// which its outer build's wrapper builds and which has no wrapper of its own.
 fn projects(tree: &dyn Tree) -> Vec<Project> {
     let mut out: Vec<Project> = Vec::new();
     let mut workspaces: Vec<String> = Vec::new();
+    let mut gradle_builds: Vec<String> = Vec::new();
+    let under = |roots: &[String], dir: &str| roots.iter().any(|w| w.is_empty() || dir.starts_with(&format!("{w}/")));
     let mut level = vec![String::new()];
     for depth in 0..=DEPTH {
         let mut next = Vec::new();
         for dir in level {
             if let Some(found) = project_at(tree, &dir) {
-                let member = found.runtime[0].starts_with("Rust")
-                    && workspaces.iter().any(|w| w.is_empty() || dir.starts_with(&format!("{w}/")));
+                let gradle = found.runtime[0].starts_with("JDK");
+                let member = (found.runtime[0].starts_with("Rust") && under(&workspaces, &dir))
+                    || (gradle && under(&gradle_builds, &dir));
                 if !member {
                     if found.cargo_workspace {
                         workspaces.push(dir.clone());
+                    }
+                    if gradle {
+                        gradle_builds.push(dir.clone());
                     }
                     out.push(found);
                 }
@@ -1281,6 +1289,8 @@ mod tests {
         write(root, "apps/android/build.gradle.kts", "plugins { id(\"com.android.application\") version \"9.5.2\" apply false }\n");
         write(root, "apps/android/gradlew", "#!/bin/sh\n");
         write(root, "apps/android/app/build.gradle.kts", "compileOptions { sourceCompatibility = JavaVersion.VERSION_17 }\n");
+        // An included build is the outer build's, not an app of its own.
+        write(root, "apps/android/build-logic/settings.gradle.kts", "rootProject.name = \"build-logic\"\n");
         let found = detect(root);
         assert_eq!(found.runtime.as_deref(), Some("JDK 17 · Android SDK"));
         let install = found.install.unwrap();
