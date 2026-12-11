@@ -1486,7 +1486,21 @@ pub struct PrSearch {
     pub viewer: String,
     /// The organizations the reader belongs to, as GitHub lists them.
     pub orgs: Vec<String>,
+    /// GitHub's pull requests, then the GitLab merge requests of every host
+    /// glab is signed in to, newest activity first.
     pub prs: Vec<SearchedPr>,
+    /// The GitLab hosts whose read failed, each with glab's sentence, and
+    /// `github.com` where GitHub failed and merge requests still list. Where
+    /// they do not, GitHub's failure is the command's error, as before.
+    pub failed: Vec<SearchFailed>,
+}
+
+/// One forge the search could not read: a GitLab host, or `github.com`.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+pub struct SearchFailed {
+    pub host: String,
+    pub detail: String,
 }
 
 /// One pull request the search found, with the repo it lives in.
@@ -1494,7 +1508,8 @@ pub struct PrSearch {
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct SearchedPr {
-    /// `owner/name`, the slug `github:` keys and `gh --repo` take.
+    /// `owner/name`, the slug `github:` keys and `gh --repo` take; a GitLab
+    /// merge request's whole `gitlab:host/path` key, as `prRepoSlug` spells it.
     pub repo: String,
     /// The repo's owner is an organization, not a person: what the Owner menu
     /// searches it by (`org:` or `user:`), membership or not.
@@ -1549,7 +1564,53 @@ pub async fn pr_search(
     org: Option<bool>,
     filter: Option<PrSearchFilter>,
 ) -> Result<PrSearch, PrUnavailable> {
-    pr_search_inner(owner.as_deref(), org, filter.unwrap_or_default()).await.map_err(unavailable)
+    let filter = filter.unwrap_or_default();
+    let owner = owner.filter(|o| !o.is_empty());
+    let (github, gitlab) = tokio::join!(pr_search_inner(owner.as_deref(), org, filter), crate::gitlab::search(filter));
+    merge_searches(github.map_err(unavailable), gitlab, owner.as_deref())
+}
+
+/// GitHub's answer with GitLab's merge requests added, narrowed to `owner` by
+/// their top-level group, newest activity first.
+///
+/// GitHub failing stays the command's error wherever GitLab lists nothing, so
+/// a reader on GitHub alone sees exactly what they saw before. Where merge
+/// requests do list, they are drawn: no `gh` or a logged-out one is quiet, as
+/// a GitLab host not signed in is, and anything else is a red row. A picked
+/// owner GitHub has never heard of, a GitLab group, is no error there: GitHub
+/// answers it with nothing.
+fn merge_searches(
+    github: Result<PrSearch, PrUnavailable>,
+    gitlab: crate::gitlab::Searched,
+    owner: Option<&str>,
+) -> Result<PrSearch, PrUnavailable> {
+    let owned = |found: &SearchedPr| {
+        owner.is_none_or(|o| {
+            crate::gitlab::project_from_mr_url(&found.mark.url)
+                .is_some_and(|p| p.path.split('/').next().is_some_and(|top| top.eq_ignore_ascii_case(o)))
+        })
+    };
+    let mut failed: Vec<SearchFailed> =
+        gitlab.failed.into_iter().map(|(host, detail)| SearchFailed { host, detail }).collect();
+    let mut answer = match github {
+        Ok(found) => found,
+        Err(e) if gitlab.prs.iter().any(owned) => {
+            if let PrUnavailable::Other(detail) = e {
+                failed.insert(0, SearchFailed { host: "github.com".into(), detail });
+            }
+            PrSearch { viewer: String::new(), orgs: Vec::new(), prs: Vec::new(), failed: Vec::new() }
+        }
+        Err(e) => return Err(e),
+    };
+    answer.prs.extend(gitlab.prs.into_iter().filter(owned));
+    answer.failed = failed;
+    // Two forges interleaved by when each PR last moved. Stable, and every
+    // GitHub time reads, so GitHub's own `sort:updated-desc` order stands.
+    let at = |pr: &SearchedPr| {
+        pr.mark.listing.as_ref().and_then(|l| chrono::DateTime::parse_from_rfc3339(&l.updated_at).ok()).map(|t| t.timestamp_millis())
+    };
+    answer.prs.sort_by_key(|pr| std::cmp::Reverse(at(pr)));
+    Ok(answer)
 }
 
 /// Which of the reader's pull requests a search asks for.
@@ -1622,6 +1683,7 @@ fn read_pr_search(out: &str) -> Result<PrSearch, String> {
         viewer: viewer.login,
         orgs: Nodes::take(viewer.organizations).into_iter().map(|o| o.login).filter(|l| !l.is_empty()).collect(),
         prs,
+        failed: Vec::new(),
     })
 }
 
@@ -2655,5 +2717,63 @@ mod tests {
         assert_eq!(slug_key(&github), "github:acme/app");
         assert_eq!(key_slug(&slug_key(&github)).as_deref(), Some("acme/app"));
         assert_eq!(key_slug("/Users/me/app"), None);
+    }
+
+    fn searched(repo: &str, url: &str, updated_at: &str) -> SearchedPr {
+        let mark = serde_json::from_value(serde_json::json!({
+            "number": 1, "url": url, "headRefName": "b", "isDraft": false, "state": "OPEN",
+            "checksState": "CLEAR", "mergeable": null, "mergeStateStatus": null, "reviewDecision": null,
+            "listing": {"title": "t", "author": "a", "authorAvatar": null, "updatedAt": updated_at,
+                        "additions": 0, "deletions": 0, "commentCount": 0, "isCrossRepository": false,
+                        "viewerDidAuthor": true, "reviewRequested": false}
+        }))
+        .unwrap();
+        SearchedPr { repo: repo.into(), owner_is_org: false, mark }
+    }
+
+    fn gitlab_found(groups: &[&str]) -> crate::gitlab::Searched {
+        crate::gitlab::Searched {
+            prs: groups
+                .iter()
+                .map(|g| searched(&format!("gitlab:gitlab.com/{g}/p"), &format!("https://gitlab.com/{g}/p/-/merge_requests/1"), "2026-12-11T10:00:00Z"))
+                .collect(),
+            failed: vec![("gitlab.example.com".into(), "500 Internal Server Error".into())],
+        }
+    }
+
+    #[test]
+    fn merge_requests_list_beside_pull_requests_newest_first() {
+        let github = PrSearch {
+            viewer: "me".into(),
+            orgs: vec![],
+            prs: vec![
+                searched("acme/new", "https://github.com/acme/new/pull/1", "2026-12-11T11:00:00Z"),
+                searched("acme/old", "https://github.com/acme/old/pull/1", "2026-12-10T09:00:00Z"),
+            ],
+            failed: vec![],
+        };
+        let found = merge_searches(Ok(github), gitlab_found(&["Group"]), None).unwrap();
+        let repos: Vec<_> = found.prs.iter().map(|p| p.repo.as_str()).collect();
+        assert_eq!(repos, ["acme/new", "gitlab:gitlab.com/Group/p", "acme/old"]);
+        assert_eq!(found.failed[0].host, "gitlab.example.com");
+
+        // An owner narrows GitLab by its top-level group, case aside; GitHub
+        // narrowed its own half already.
+        let none = PrSearch { viewer: "me".into(), orgs: vec![], prs: vec![], failed: vec![] };
+        let found = merge_searches(Ok(none), gitlab_found(&["group", "other"]), Some("GROUP")).unwrap();
+        assert_eq!(found.prs.len(), 1);
+    }
+
+    #[test]
+    fn github_failing_is_the_error_only_where_gitlab_lists_nothing() {
+        let empty = crate::gitlab::Searched::default();
+        assert!(matches!(merge_searches(Err(PrUnavailable::NoCli), empty, None), Err(PrUnavailable::NoCli)));
+
+        // No gh, or a logged-out one, is quiet once merge requests list.
+        let found = merge_searches(Err(PrUnavailable::NotAuthenticated), gitlab_found(&["g"]), None).unwrap();
+        assert_eq!((found.prs.len(), found.failed.len()), (1, 1));
+
+        let found = merge_searches(Err(PrUnavailable::Other("rate limited".into())), gitlab_found(&["g"]), None).unwrap();
+        assert_eq!((found.failed[0].host.as_str(), found.failed[0].detail.as_str()), ("github.com", "rate limited"));
     }
 }

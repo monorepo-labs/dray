@@ -2174,7 +2174,18 @@ viewer: string,
 /**
  * The organizations the reader belongs to, as GitHub lists them.
  */
-orgs: Array<string>, prs: Array<SearchedPr>, };
+orgs: Array<string>, 
+/**
+ * GitHub's pull requests, then the GitLab merge requests of every host
+ * glab is signed in to, newest activity first.
+ */
+prs: Array<SearchedPr>, 
+/**
+ * The GitLab hosts whose read failed, each with glab's sentence, and
+ * `github.com` where GitHub failed and merge requests still list. Where
+ * they do not, GitHub's failure is the command's error, as before.
+ */
+failed: Array<SearchFailed>, };
 
 /**
  * Why there is nothing to show, when the reason is not "this branch has no PR".
@@ -2488,11 +2499,17 @@ export type SaveOutcome = "saved" | "stale";
 export type Schedule = { everyMinutes?: number, at?: string, days: Array<number>, };
 
 /**
+ * One forge the search could not read: a GitLab host, or `github.com`.
+ */
+export type SearchFailed = { host: string, detail: string, };
+
+/**
  * One pull request the search found, with the repo it lives in.
  */
 export type SearchedPr = { 
 /**
- * `owner/name`, the slug `github:` keys and `gh --repo` take.
+ * `owner/name`, the slug `github:` keys and `gh --repo` take; a GitLab
+ * merge request's whole `gitlab:host/path` key, as `prRepoSlug` spells it.
  */
 repo: string, 
 /**

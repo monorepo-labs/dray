@@ -302,7 +302,7 @@ export default function PullsView({
       <div className="@container min-h-0 flex-1 overflow-y-auto pb-2">
         {!hasRepos ? (
           <p className="px-3 py-4 text-ui text-muted-foreground">
-            Attach a project with a GitHub remote to see its pull requests.
+            Attach a project with a GitHub or GitLab remote to see its pull requests.
           </p>
         ) : !loaded ? (
           <p className="px-3 py-2 text-ui text-muted-foreground">Reading…</p>

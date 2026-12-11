@@ -153,18 +153,31 @@ func pullMatches(_ row: PullRow, _ text: String) -> Bool {
 
 // MARK: Wire
 
-/// `pr_search`'s answer: the reader's open PRs across GitHub and the owners to narrow by.
+/// `pr_search`'s answer: the reader's open PRs across GitHub, then the merge requests of every
+/// GitLab host the server's glab is signed in to, and the owners to narrow by.
 struct PrSearch: Codable {
     let viewer: String
     let orgs: [String]
     let prs: [SearchedPr]
+    /// Forges whose read failed; absent from a server older than GitLab in the search.
+    let failed: [SearchFailed]?
+}
+
+struct SearchFailed: Codable {
+    let host: String
+    let detail: String
 }
 
 struct SearchedPr: Codable {
-    /// `owner/name`.
+    /// `owner/name`; a GitLab merge request's whole `gitlab:host/path` key.
     let repo: String
     let ownerIsOrg: Bool
     let mark: PrMark
+
+    /// Who the owner menu narrows it by: a GitLab project's top-level group.
+    var owner: String {
+        String((mergeRequestProject(mark.url)?.path ?? repo).split(separator: "/").first ?? "")
+    }
 }
 
 extension Store {
@@ -306,7 +319,7 @@ final class PullsModel {
             readAt[key] = Date()
             searchError = nil
             home = server
-            let seen = [found.viewer] + found.prs.map { String($0.repo.split(separator: "/").first ?? "") } + found.orgs
+            let seen = [found.viewer] + found.prs.map(\.owner) + found.orgs
             for o in seen where !o.isEmpty && !owners.contains(o) { owners.append(o) }
             await findCheckouts(store, Set(found.prs.compactMap { marksRepo($0.mark.url) }))
             keep()
@@ -359,6 +372,12 @@ final class PullsModel {
 
     func searched(_ server: UUID?, _ filter: String, _ owner: String?) -> Bool {
         server.map { searches[searchKey($0, filter, owner)] != nil } ?? false
+    }
+
+    /// The forges the search could not read, each as a line under the filters.
+    func searchFailures(_ server: UUID?, _ filter: String, _ owner: String?) -> [String] {
+        guard let server, let failed = searches[searchKey(server, filter, owner)]?.failed else { return [] }
+        return failed.map { "\($0.host == "github.com" ? "GitHub search" : $0.host): \($0.detail)" }
     }
 }
 
@@ -565,8 +584,9 @@ struct PullsView: View {
 
     /// Reads that failed for a reason worth saying, under the filters.
     private var errors: [String] {
-        if people.search != nil {
-            return model.searchError.flatMap { $0.kind == "other" ? ["GitHub search: \($0.sentence)"] : nil } ?? []
+        if let filter = people.search {
+            return (model.searchError.flatMap { $0.kind == "other" ? ["GitHub search: \($0.sentence)"] : nil } ?? [])
+                + model.searchFailures(home, filter, owner)
         }
         return keys.compactMap { k in
             model.markErrors[k].flatMap { $0.kind == "other" ? "\((k.path as NSString).lastPathComponent): \($0.sentence)" : nil }
