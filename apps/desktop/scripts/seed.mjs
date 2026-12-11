@@ -26,7 +26,7 @@ const SCENARIOS = {
   projects: "three projects, sessions with history: tool calls, an image, a failed turn, pinned and settled",
   bot: "a bot whose tasks are working, idle, done, waiting on you, asking a question, set aside and idle on subtasks, with replies",
   machines: "an unreachable machine, one turned off and a stopped Boat sandbox",
-  pr: "a merge card in the bot's chat for the newest merged PR on monorepo-labs/dray (needs gh)",
+  pr: "a merge card in the bot's chat for the newest merged PR on monorepo-labs/dray, or the one --pr <number> names (needs gh)",
   gitlab: "a merge card in the bot's chat for the newest merged MR on --gitlab <host>/<group>/<project>, or your own open one with --gitlab-mr <iid> (needs glab)",
 };
 
@@ -51,6 +51,7 @@ const noRestart = flag("--no-restart");
 const wipeAll = flag("--all");
 const gitlabProject = option("--gitlab");
 const gitlabMr = option("--gitlab-mr");
+const prNumber = option("--pr");
 const command = argv[0];
 
 if (!command || command === "ls" || command === "help" || command === "--help") {
@@ -296,12 +297,20 @@ function writeClaudeTranscript(item, events) {
   fs.writeFileSync(path.join(dir, `${item.sessionId}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
 }
 
-/** Marks each task's stall as already nudged, so the bot is never woken by one. */
-function markNudged(items) {
+/**
+ * Marks each task's stall as already nudged, so the bot is never woken by one.
+ * `pr` adds the fix nudges for that PR (stalls.rs `fixable`): an open one that
+ * conflicts or fails had the bot's agent push to it, a real branch.
+ */
+function markNudged(items, pr) {
   const kept = readJson(P.stalls, { nudged: [], fixes: [] });
   kept.nudged ??= [];
+  const fixes = pr
+    ? ["has merge conflicts.", "has failing checks.", "is behind its base branch."].map((s) => `fix:PR #${pr} ${s}`)
+    : [];
+  if (pr) fixes.push(`fix:A review on PR #${pr} asked for changes.`);
   for (const it of items) {
-    for (const said of ["waiting", "ready:1"]) {
+    for (const said of ["waiting", "ready:1", ...fixes]) {
       const mark = `${it.sessionId}:${it.modified}:${said}`;
       if (!kept.nudged.includes(mark)) kept.nudged.push(mark);
     }
@@ -557,12 +566,16 @@ const STOPPED_BOAT = "bx_seedstpd";
 
 function seedPr() {
   if (!readJson(P.bots, []).some((b) => b.id === BOT_ID)) seedBot();
-  const gh = spawnSync("gh", ["pr", "list", "--repo", "monorepo-labs/dray", "--state", "merged", "--limit", "1", "--json", "number,headRefName,title,url"], { encoding: "utf8" });
+  if (prNumber && !/^\d+$/.test(prNumber)) fail("--pr takes a pull request number");
+  const fields = "number,headRefName,title,url";
+  const gh = prNumber
+    ? spawnSync("gh", ["pr", "view", prNumber, "--repo", "monorepo-labs/dray", "--json", fields], { encoding: "utf8" })
+    : spawnSync("gh", ["pr", "list", "--repo", "monorepo-labs/dray", "--state", "merged", "--limit", "1", "--json", fields], { encoding: "utf8" });
   if (gh.status !== 0) {
     console.warn(`seed: pr skipped, gh could not read monorepo-labs/dray: ${gh.stderr.trim()}`);
     return "pr: skipped (gh unavailable)";
   }
-  const [pr] = JSON.parse(gh.stdout);
+  const pr = prNumber ? JSON.parse(gh.stdout) : JSON.parse(gh.stdout)[0];
   const repo = ensureRepo("dray", { "README.md": "# dray\n\nA stand-in checkout whose origin is monorepo-labs/dray, for its PRs.\n" }, "https://github.com/monorepo-labs/dray.git");
   attachProjects([repo]);
 
@@ -587,7 +600,7 @@ function postCard(task, card, said) {
   chat.events.push(ev(chat, card));
   chat.item.modified = chat.events.at(-1).ts;
   writeSessions([chat, task]);
-  markNudged([task.item]);
+  markNudged([task.item], card.number);
 }
 
 /**

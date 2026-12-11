@@ -172,7 +172,7 @@ class PullsModel(private val store: Store, private val cache: Cache) {
             readAt[key] = System.currentTimeMillis()
             home = server
             searchError = null
-            for (o in listOf(found.viewer) + found.prs.map { it.repo.substringBefore('/') } + found.orgs) {
+            for (o in listOf(found.viewer) + found.prs.map { it.owner } + found.orgs) {
                 if (o.isNotEmpty() && o !in owners) owners += o
             }
             findCheckouts(found.prs.mapNotNull { marksRepo(it.mark.url) }.toSet())
@@ -230,6 +230,11 @@ class PullsModel(private val store: Store, private val cache: Cache) {
         }
 
     fun searched(server: String?, filter: String, owner: String?) = server != null && searches[searchKey(server, filter, owner)] != null
+
+    /** The forges the search could not read, each as a line under the filters. */
+    fun searchFailures(server: String?, filter: String, owner: String?): List<String> =
+        server?.let { searches[searchKey(it, filter, owner)] }?.failed.orEmpty()
+            .map { "${if (it.host == "github.com") "GitHub search" else it.host}: ${it.detail}" }
 
     /** A repo's checkout, where its server is still switched on: rows never point at one that is off. */
     private fun checkout(repo: String): ProjectKey? = checkouts[repo]?.takeIf { at -> store.live.any { it.id == at.server } }

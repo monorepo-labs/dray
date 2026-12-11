@@ -151,12 +151,28 @@ fun prInitial(row: PullRow, all: List<PrCheckout>): PrCheckout =
         ?: all.firstOrNull()
         ?: PrCheckout(PrCheckout.Kind.Clone, row.server, "")
 
-/** `pr_search`'s answer: the reader's open PRs across GitHub and the owners to narrow by. */
+/**
+ * `pr_search`'s answer: the reader's open PRs across GitHub, then the merge requests of every GitLab
+ * host the server's glab is signed in to, and the owners to narrow by. `failed` names the forges
+ * whose read failed.
+ */
 @Serializable
-data class PrSearch(val viewer: String = "", val orgs: List<String> = emptyList(), val prs: List<SearchedPr> = emptyList())
+data class PrSearch(
+    val viewer: String = "",
+    val orgs: List<String> = emptyList(),
+    val prs: List<SearchedPr> = emptyList(),
+    val failed: List<SearchFailed> = emptyList(),
+)
 
 @Serializable
-data class SearchedPr(val repo: String = "", val ownerIsOrg: Boolean = false, val mark: PrMark)
+data class SearchFailed(val host: String = "", val detail: String = "")
+
+/** `repo` is `owner/name`, or a GitLab merge request's whole `gitlab:host/path` key. */
+@Serializable
+data class SearchedPr(val repo: String = "", val ownerIsOrg: Boolean = false, val mark: PrMark) {
+    /** Who the owner menu narrows it by: a GitLab project's top-level group. */
+    val owner: String get() = (mergeRequestProject(mark.url)?.second ?: repo).substringBefore('/')
+}
 
 @Serializable
 data class PrLabel(val name: String = "", val color: String = "")

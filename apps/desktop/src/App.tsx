@@ -228,7 +228,7 @@ import { usePlan } from "@/lib/plan";
 import { currentTodos, startsNewList, type Todo } from "@/lib/todos";
 import { cliMissing, marksRepo, prBadgeCount, prRepoSlug, sessionBranch, slugKey, slugOf } from "@/lib/pr";
 import { usePrSearch } from "@/hooks/usePrSearch";
-import { failedReadRepo, inboxRows, pullsReads, sessionsForPr, type InboxRow, type PrCheckout, type PrMachines, type PrPicks } from "@/lib/prInbox";
+import { failedReadRepo, inboxRows, pullsReads, searchedOwner, searchErrors, sessionsForPr, slugRepo, type InboxRow, type PrCheckout, type PrMachines, type PrPicks } from "@/lib/prInbox";
 import type { PullsScope } from "@/components/PullsView";
 import type { PeopleFilter } from "@/lib/prInbox";
 import { botServerOf, holdSettle } from "@/lib/heldFlags";
@@ -1773,7 +1773,7 @@ function App() {
   useEffect(() => {
     const found = prSearch.answer;
     if (!found) return;
-    const seen = [found.viewer, ...found.prs.map((p) => p.repo.split("/")[0]), ...found.orgs].filter(Boolean);
+    const seen = [found.viewer, ...found.prs.map(searchedOwner), ...found.orgs].filter(Boolean);
     setPullsOwners((prev) => {
       const next = [...new Set([...prev, ...seen])];
       return next.length === prev.length ? prev : next;
@@ -1788,10 +1788,9 @@ function App() {
         ...spaceCheckouts,
         // Another machine's checkout is known by its recorded remote alone.
         ...spaceProjects.map((p) => p.remote),
-        ...(botRepoKey ? botRepoKey.split("\n") : []).map((key) => {
-          const slug = slugOf(key);
-          return slug ? `github.com/${slug}` : (projects.find((p) => p.path === key)?.remote ?? prMarks.repoOf(key));
-        }),
+        ...(botRepoKey ? botRepoKey.split("\n") : []).map(
+          (key) => slugRepo(key) ?? projects.find((p) => p.path === key)?.remote ?? prMarks.repoOf(key),
+        ),
       ].filter((r): r is string => !!r),
     ),
   ].join("\n");
@@ -1889,7 +1888,7 @@ function App() {
     return null;
   }, [pullRows, pullsKeys, prMarks.errorFor, pullsSearch, prSearch.error]);
   const pullsErrors = pullsSearch
-    ? prSearch.error?.kind === "other" ? [{ name: "GitHub search", error: prSearch.error }] : []
+    ? searchErrors(prSearch.error, prSearch.answer)
     : pullsKeys.flatMap((key) => {
         // A machine that dropped since its read failed is the offline line's
         // business, never a red row.
