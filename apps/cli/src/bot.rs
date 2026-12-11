@@ -52,7 +52,7 @@ pub struct NewBot {
     #[arg(long)]
     shape: Option<String>,
     /// Its colour: white, brown, red, orange, amber, yellow, green, teal, blue,
-    /// purple, pink, grey, or a hue in degrees. Picked at random without it.
+    /// purple, pink, grey, or a hue in degrees. White without it.
     #[arg(long, alias = "color")]
     colour: Option<String>,
 }
@@ -102,10 +102,10 @@ pub fn machine_refusal(command: &BotCommand) -> Option<String> {
 pub fn run(command: BotCommand) -> Result<(), String> {
     match command {
         BotCommand::New(args) => {
-            let (colour, hue) = match args.colour.as_deref().map(colour).transpose()? {
-                Some((name, hue)) => (name, Some(hue)),
-                None => (None, None),
-            };
+            // White asked for by name, not left to the server: an older one
+            // picks a colour at random.
+            let (colour, hue) = colour(args.colour.as_deref().unwrap_or("white"))?;
+            let hue = Some(hue);
             let request = Request::CreateBot(CreateBot { name: args.name, shape: args.shape, hue, colour });
             let bot = answered(send(request)?)?;
             println!("{}", bot.id);

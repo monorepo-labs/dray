@@ -318,10 +318,10 @@ async fn ensure_dray_bot() -> Result<()> {
     // A Dray Bot already in the list is one made before its marker could be
     // written — a stop between the two writes. Only it carries a welcome.
     if !read_list().await?.iter().any(|b| b.welcome.is_some()) {
-        // The round face in blue, as onboarding draws it (#2034; the nub
-        // before). What is stored as the welcome only marks the bot as one:
-        // `greeting` rebuilds the words on every read.
-        let avatar = BotAvatar { shape: "round".into(), hue: 250.0, colour: Some("blue".into()) };
+        // The round face in white, as onboarding draws it (blue before, the
+        // nub before that). What is stored as the welcome only marks the bot
+        // as one: `greeting` rebuilds the words on every read.
+        let avatar = BotAvatar { shape: "round".into(), hue: 250.0, colour: Some("white".into()) };
         make_bot(DRAY_BOT.into(), Some(avatar), Some(welcome_text(DRAY_BOT, None))).await?;
     }
     tokio::fs::create_dir_all(bots_dir().await?).await?;
@@ -1423,8 +1423,9 @@ fn retired(shape: &str) -> Option<&'static str> {
     }
 }
 
-/// A face from what `dray bot new` was given, the rest picked at random. A
-/// colour name wins over a hue; a hue alone names no colour.
+/// A face from what `dray bot new` was given: the shape picked at random, the
+/// colour white, where not. A colour name wins over a hue; a hue alone names
+/// no colour.
 pub fn face(shape: Option<&str>, hue: Option<f64>, colour: Option<&str>) -> Result<BotAvatar> {
     let roll = uuid::Uuid::new_v4().as_u128();
     let shape = match shape.map(|s| s.trim().to_lowercase()) {
@@ -1443,10 +1444,7 @@ pub fn face(shape: Option<&str>, hue: Option<f64>, colour: Option<&str>) -> Resu
     match hue {
         Some(h) if (0.0..=360.0).contains(&h) => Ok(BotAvatar { shape, hue: h, colour: None }),
         Some(h) => anyhow::bail!("hue {h} is out of range — give degrees, 0 to 360"),
-        None => {
-            let (name, hue) = COLOURS[((roll >> 8) % COLOURS.len() as u128) as usize];
-            Ok(BotAvatar { shape, hue, colour: Some(name.to_string()) })
-        }
+        None => Ok(BotAvatar { shape, hue: 250.0, colour: Some("white".into()) }),
     }
 }
 
@@ -2846,7 +2844,7 @@ mod tests {
         assert_eq!((face1.shape.as_str(), face1.hue, face1.colour), ("ghost", 145.0, None));
         let picked = face(None, None, None).unwrap();
         assert!(SHAPES.contains(&picked.shape.as_str()));
-        assert!(COLOURS.iter().any(|(n, h)| Some(*n) == picked.colour.as_deref() && *h == picked.hue));
+        assert_eq!((picked.colour.as_deref(), picked.hue), (Some("white"), 250.0));
         assert!(face(Some("droplet"), None, None).is_err(), "the droplet is left out, as in the app");
         assert!(face(None, Some(400.0), None).is_err());
     }
