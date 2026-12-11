@@ -905,12 +905,11 @@ final class Store {
             .map(\.key)
     }
 
-    /// A bot's tasks at any depth under any of its chat's sessions, newest
-    /// created first at each level; settled ones drop, held settles included, and a sub-task of one
-    /// hangs under the session that adopted it (`crewRows`).
-    /// Every live server's, since `--machine` puts a task on another one, which
-    /// still names the bot's session as its parent; ids are UUIDs, so they join across servers.
-    func botTasks(_ chat: [SessionKey]) -> [SessionKey] {
+    /// Every unsettled task a session started, one copy per id, keyed by the id of the session
+    /// it hangs under: its parent while that is live, else the one that adopted it (`treeParent`).
+    /// Newest created first. Every live server's, since `--machine` puts a task on another one,
+    /// which still names its parent; ids are UUIDs, so they join across servers.
+    func taskTree() -> [String: [(key: SessionKey, item: SessionItem)]] {
         // One copy per id: a machine paired directly and shared too lists a task twice,
         // and the one to open is the one whose connection is up.
         var copies: [String: (key: SessionKey, item: SessionItem)] = [:]
@@ -924,11 +923,16 @@ final class Store {
         let live = Set(shown.filter { $0.value.archived != true }.map(\.key.id))
         var kids: [String: [(key: SessionKey, item: SessionItem)]] = [:]
         for copy in copies.values {
-            let parent = copy.item.parentSessionId
-            if let p = parent.flatMap({ live.contains($0) ? $0 : nil }) ?? copy.item.adoptedBy ?? parent {
+            if let p = copy.item.parentSessionId.flatMap({ live.contains($0) ? $0 : nil }) ?? copy.item.adoptedBy {
                 kids[p, default: []].append(copy)
             }
         }
+        return kids.mapValues { $0.sorted { ($0.item.created ?? $0.item.modified) > ($1.item.created ?? $1.item.modified) } }
+    }
+
+    /// A bot's tasks at any depth under any of its chat's sessions (`crewRows`).
+    func botTasks(_ chat: [SessionKey]) -> [SessionKey] {
+        let kids = taskTree()
         var out: [SessionKey] = []
         var seen = Set(chat.map(\.id))
         func walk(_ ids: [String]) {
@@ -940,6 +944,15 @@ final class Store {
         }
         walk(chat.reversed().map(\.id))
         return out
+    }
+
+    /// Whether a subtask of `id` is mid-turn and not stopped on a card (`kidsByParent`'s
+    /// `working`). `hiddenOnly` for the list, which nests the rest under their parent itself.
+    func subtaskWorking(_ id: String, hiddenOnly: Bool = false) -> Bool {
+        items.contains { key, item in
+            item.busy && (item.parentSessionId == id || item.adoptedBy == id) && item.parentSessionId != item.sessionId
+                && item.routineRun == nil && (!hiddenOnly || item.hidden == true) && overlaid(item).archived != true && !isAsking(key)
+        }
     }
 
     /// The first card each hidden one of `tasks` is stopped on. A hidden task has no

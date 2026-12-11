@@ -100,7 +100,8 @@ struct RootView: View {
                     NavigationStack(path: $opened) {
                         TranscriptView(key: selection)
                             .id(selection)
-                            .navigationDestination(for: SessionKey.self) { TranscriptView(key: $0).id($0) }
+                            // Given again here: what the stack is given never reaches a pushed task, so its own cards opened nothing.
+                            .navigationDestination(for: SessionKey.self) { TranscriptView(key: $0).id($0).environment(\.openTask) { opened.append($0) } }
                     }
                     .environment(\.openTask) { opened.append($0) }
                     .environment(\.enterSwitcher) { key in

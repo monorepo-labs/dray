@@ -1466,7 +1466,14 @@ struct BotTasksSheet: View {
     }
 
     @ViewBuilder private func draw(_ key: SessionKey) -> some View {
-        if let item = store.task(key) { row(key, item) }
+        if let item = store.task(key) { row(key, item, up: up(item)) }
+    }
+
+    /// The listed task that started this one, which its subtask mark opens; none for a task the chat started.
+    private func up(_ item: SessionItem) -> (key: SessionKey, title: String)? {
+        guard let id = item.adoptedBy ?? item.parentSessionId, let key = tasks.first(where: { $0.id == id }),
+              let parent = store.task(key) else { return nil }
+        return (key, parent.title)
     }
 
     /// The state a task files under, the desktop's `rowState`: asking, ready to merge,
@@ -1497,9 +1504,14 @@ struct BotTasksSheet: View {
         return groups.filter { !$0.rows.isEmpty }
     }
 
-    private func row(_ key: SessionKey, _ item: SessionItem) -> some View {
+    private func row(_ key: SessionKey, _ item: SessionItem, up: (key: SessionKey, title: String)?) -> some View {
         let asking = store.isAsking(key)
         let pr = store.prMark(key, item)
+        let working = (item.busy || store.inBackground(key)) && !asking
+        let mark = up.map { up in SubtaskMark(parentTitle: up.title) {
+            dismiss()
+            open(up.key)
+        } }
         return Button {
             dismiss()
             open(key)
@@ -1508,6 +1520,8 @@ struct BotTasksSheet: View {
                 Group {
                     if item.busy && !asking { Orb(.working) }
                     else if store.inBackground(key) && !asking { Orb(.background) }
+                    // A subtask has no face of its own: the mark takes the face's place.
+                    else if let mark { mark }
                     else { BotFace(seed: key.id, size: 22) }
                 }
                 .frame(width: 22, height: 22)
@@ -1516,6 +1530,9 @@ struct BotTasksSheet: View {
                     .foregroundStyle(asking ? Theme.accent : Theme.text)
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                // The orb holds the face's place while it runs, so the mark moves here and still reads as a subtask.
+                if working, let mark { mark }
+                if store.subtaskWorking(key.id) { SubtaskSpinner() }
                 // Asked of the bot's server, not `key`: a machine paired directly and shared too
                 // can hand `botTasks` the shared copy of a task that runs right here.
                 if store.items[SessionKey(server: server, id: key.id)] == nil {
