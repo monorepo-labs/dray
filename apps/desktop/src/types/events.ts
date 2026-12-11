@@ -495,6 +495,15 @@ export type AnalyticsSetting = { enabled: boolean,
 locked: boolean, };
 
 /**
+ * An app whose build failed, by its path in the setup.
+ */
+export type AppFailure = { path: string, 
+/**
+ * The command and the last lines it printed.
+ */
+error: string, };
+
+/**
  * What is on disk.
  */
 export type AppSettings = { 
@@ -558,6 +567,11 @@ cloudBotSize: string | null,
  * `None` is `default`. Kept by the server holding the Boat key.
  */
 boatSize: string | null, 
+/**
+ * The same pick on every other sandbox provider, by its id (`instabox`,
+ * `agent37`, `e2b`): each names its sizes its own way.
+ */
+sandboxSizes: { [key in string]: string }, 
 /**
  * Whether Claude Code is asked for its guess at the next prompt after
  * each turn (#1894). Here because the server spawns the child, turns no
@@ -717,11 +731,11 @@ export type BlockRef = { messageId: string, index: number, };
 export type BlockType = { "type": "text" } | { "type": "thinking" } | { "type": "tool_use", id: string, name: string, };
 
 /**
- * What Settings shows of this server's Boat connection. Never the key.
+ * What Settings shows of this server's connection to a provider. Never the key.
  */
 export type BoatAccount = { connected: boolean, 
 /**
- * Who Boat says the key belongs to.
+ * Who the provider says the key belongs to, where it says.
  */
 login: string | null, 
 /**
@@ -781,7 +795,12 @@ auto: AutoRebuild | null,
  * When an auto rebuild last started, or the schedule was set: only a
  * slot after it is due, so setting one never rebuilds at once.
  */
-autoFrom: string | null, };
+autoFrom: string | null, 
+/**
+ * Apps whose build failed in the last build. One app failing leaves the
+ * rest of the base worth saving, so it is marked here, not the build.
+ */
+failedApps: Array<AppFailure>, };
 
 /**
  * The sign-ins sandbox's Dray, for Settings to offer an update: every new
@@ -808,7 +827,7 @@ export type BoatPhase = "running" | "stopped" | "resuming";
 export type BoatSize = { id: string, name: string, vcpu: number, memoryGb: number, };
 
 /**
- * The sizes the reader's Boat plan starts, and the one new tasks get.
+ * The sizes the reader's plan starts, and the one new tasks get.
  */
 export type BoatSizes = { sizes: Array<BoatSize>, picked: string, };
 
@@ -876,11 +895,12 @@ order?: number | null,
 autoMerge?: boolean, };
 
 /**
- * A Blobatar face: which silhouette and which hue. Strings and degrees rather
- * than the library's 0–1 trait positions, so a later generation of the
- * library moving its cut points cannot change a face somebody picked.
+ * A bot's face: which shape and which colour, by name. `hue` is the colour as
+ * degrees, the only thing a build from before colour names reads, so every
+ * pick writes the nearest one beside the name; a face saved with no name is
+ * read off its hue alone (#2034).
  */
-export type BotAvatar = { shape: string, hue: number, };
+export type BotAvatar = { shape: string, hue: number, colour?: string, };
 
 /**
  * A packed bot, waiting on the server that packed it to be carried away.
@@ -1575,6 +1595,12 @@ settled: boolean, };
  * retitled issue keeps the old words here until the panel reads it back — and
  * that is the right way round, since the alternative is a row that cannot be
  * drawn while the workspace is unreachable.
+ *
+ * **A GitLab ref is written with `"tracker":"github"`**, and read back by its
+ * identifier's shape. It lands in `index.json` and every log's prompts, and a
+ * build from before GitLab fails a variant it cannot spell — the session, or
+ * the whole index, with it. Written as GitHub, an older build draws the tag
+ * and fails only on opening it.
  */
 export type IssueRef = { tracker: IssueTracker, 
 /**
@@ -1625,7 +1651,7 @@ export type IssueStateKind = "triage" | "backlog" | "unstarted" | "started" | "c
  * Who tracks the issue. On the wire and on disk, which is what kept a session
  * linked to a Linear issue readable when the second variant landed.
  */
-export type IssueTracker = "linear" | "github";
+export type IssueTracker = "linear" | "github" | "gitlab";
 
 /**
  * Why there is nothing to show.
@@ -2133,7 +2159,12 @@ reviewDecision: string | null,
  * What the pull requests page draws on the row, on the open half alone.
  * Absent from a server older than the page.
  */
-listing?: PrListing, };
+listing?: PrListing, 
+/**
+ * A GitLab MR's own squash setting, which its merge menu starts on.
+ * Absent for GitHub, which has no such setting per PR.
+ */
+squashOnMerge?: boolean, };
 
 /**
  * Which of the two connections a mark came from.
@@ -2163,7 +2194,18 @@ viewer: string,
 /**
  * The organizations the reader belongs to, as GitHub lists them.
  */
-orgs: Array<string>, prs: Array<SearchedPr>, };
+orgs: Array<string>, 
+/**
+ * GitHub's pull requests, then the GitLab merge requests of every host
+ * glab is signed in to, newest activity first.
+ */
+prs: Array<SearchedPr>, 
+/**
+ * The GitLab hosts whose read failed, each with glab's sentence, and
+ * `github.com` where GitHub failed and merge requests still list. Where
+ * they do not, GitHub's failure is the command's error, as before.
+ */
+failed: Array<SearchFailed>, };
 
 /**
  * Why there is nothing to show, when the reason is not "this branch has no PR".
@@ -2173,7 +2215,7 @@ orgs: Array<string>, prs: Array<SearchedPr>, };
  * logged out keeps it and names the command that cures it — the reader is in
  * a GitHub repo, and the tab is the only place the app can say so.
  */
-export type PrUnavailable = { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_remote" } | { "kind": "other", "detail": string };
+export type PrUnavailable = { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_remote" } | { "kind": "no_glab" } | { "kind": "glab_not_authenticated", "detail": string } | { "kind": "other", "detail": string };
 
 /**
  * A directory the user attached, and the root a session runs in. Distinct from
@@ -2228,6 +2270,8 @@ lastSelected: string, };
  */
 export type PromptSuggestionEvent = { sessionId: string, text: string, };
 
+export type Provider = "boat" | "instabox" | "agent37" | "e2b";
+
 /**
  * A provider to offer in the Add-account flow.
  */
@@ -2280,7 +2324,12 @@ comments: Array<PrComment>,
  * The same figures the changes panel shows for a turn, for the same
  * reason: a row naming a PR says nothing about how much of one it is.
  */
-additions: number, deletions: number, changedFiles: number, updatedAt: string, };
+additions: number, deletions: number, changedFiles: number, updatedAt: string, 
+/**
+ * A GitLab MR's own squash setting, which its merge menu starts on.
+ * Absent for GitHub, which has no such setting per PR.
+ */
+squashOnMerge?: boolean, };
 
 /**
  * One question from a [`QuestionsAsked`](AgentEventPayload::QuestionsAsked).
@@ -2472,11 +2521,17 @@ export type SaveOutcome = "saved" | "stale";
 export type Schedule = { everyMinutes?: number, at?: string, days: Array<number>, };
 
 /**
+ * One forge the search could not read: a GitLab host, or `github.com`.
+ */
+export type SearchFailed = { host: string, detail: string, };
+
+/**
  * One pull request the search found, with the repo it lives in.
  */
 export type SearchedPr = { 
 /**
- * `owner/name`, the slug `github:` keys and `gh --repo` take.
+ * `owner/name`, the slug `github:` keys and `gh --repo` take; a GitLab
+ * merge request's whole `gitlab:host/path` key, as `prRepoSlug` spells it.
  */
 repo: string, 
 /**
@@ -2619,7 +2674,12 @@ viaMachine: string | null,
  * What machine it is, for Settings' icon: the live welcome's word, else
  * the last one saved, else `Server`.
  */
-kind: ServerKind, };
+kind: ServerKind, 
+/**
+ * The provider a task's sandbox is on, where it is one the reader
+ * brought their own account for: named by it wherever a machine is.
+ */
+provider?: Provider, };
 
 export type ServerKind = "mac" | "linux" | "windows" | "boat" | "cloud" | "server";
 

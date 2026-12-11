@@ -3,7 +3,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { channel } from "@/lib/channel";
 import { type CloudSize, githubSlug, setCloudAllowed } from "@/lib/cloud";
 import { invokeNewer } from "@/lib/serverUpdate";
-import { invoke, listen, LOCAL } from "@/lib/transport";
+import { invoke, listen, LOCAL, serverOfPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
 /// Dray Cloud as the reader's account sees it (Settings › Cloud): each org's
@@ -106,12 +106,15 @@ export type CloudBuild = {
   endedAt: string | null;
 };
 
-/// What `detect_cloud_setup` reads off a checkout.
+/// What `detect_cloud_setup` reads off a checkout. `env` is absent from a
+/// server older than it.
 export type DetectedSetup = {
   runtime: string | null;
   install: string | null;
   workspace: string | null;
   apps: { name: string; path: string; build: string | null; test: string | null }[];
+  /// Names out of the repo's `.env.example` and its kin.
+  env?: string[];
 };
 
 /// One env var on the setup page: `value` null keeps what is saved.
@@ -142,7 +145,13 @@ export const cloudApi = {
   build: (org: string, slug: string) => call<CloudProjectConfig>("POST", `${projectPath(org, slug)}/build`),
   cancel: (org: string, slug: string) => call<CloudProjectConfig>("DELETE", `${projectPath(org, slug)}/build`),
   detect: (path: string, server = LOCAL) => invokeNewer<DetectedSetup>("detect_cloud_setup", { path }, server),
+  /// The same read off GitHub, for a repo with no checkout: This Mac's `gh` asks.
+  detectRepo: (repo: string) => invokeNewer<DetectedSetup>("detect_cloud_setup_github", { repo }, LOCAL),
 };
+
+/// A project's setup read off its checkout where there is one, off GitHub otherwise.
+export const detectSetup = (repo: string, checkout: { path: string } | null): Promise<DetectedSetup> =>
+  checkout ? cloudApi.detect(checkout.path, serverOfPath(checkout.path)) : cloudApi.detectRepo(repo);
 
 /// Which org a repo's Cloud task runs under. The repo's owner names it: an
 /// org linking that GitHub owner, or already holding the project. Only a
@@ -302,6 +311,15 @@ export function withDetected(
       apps.push({ name: app.name, path: app.path, enabled: !!(app.build || app.test), build: app.build ?? "", test: app.test ?? "" });
     }
   }
+  const env: EnvEdit[] = (saved?.env ?? []).map((name) => ({
+    name,
+    value: null,
+    ...(saved?.sensitive?.includes(name) && { sensitive: true }),
+  }));
+  // A name the repo's env example lists and nothing saved yet, its value left to fill.
+  for (const name of found?.env ?? []) {
+    if (!env.some((e) => e.name === name)) env.push({ name, value: "" });
+  }
   return {
     setup: {
       branch: saved?.branch ?? "",
@@ -309,7 +327,7 @@ export function withDetected(
       install: pick("install", saved?.install, found?.install),
       workspace: saved?.workspace ?? found?.workspace ?? null,
       apps,
-      env: (saved?.env ?? []).map((name) => ({ name, value: null, ...(saved?.sensitive?.includes(name) && { sensitive: true }) })),
+      env,
     },
     detected,
   };

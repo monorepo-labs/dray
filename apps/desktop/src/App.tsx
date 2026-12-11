@@ -27,6 +27,7 @@ import PlanPanel from "@/components/PlanPanel";
 const ChangesPanel = lazy(() => import("@/components/ChangesPanel"));
 const ChangesView = lazy(() => import("@/components/changes/ChangesView"));
 const FilesView = lazy(() => import("@/components/files/FilesView"));
+const TerminalView = lazy(() => import("@/components/TerminalPane"));
 const DocsPanel = lazy(() => import("@/components/DocsPanel"));
 const SettingsPage = lazy(() => import("@/components/SettingsPage"));
 const IssuePanel = lazy(() => import("@/components/IssuePanel"));
@@ -56,7 +57,7 @@ import { repoChanged } from "@/lib/prSync";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useChanges } from "@/hooks/useChanges";
 import { setTranscriptPrefetch } from "@/hooks/useHoverPrefetch";
-import { keptPrMark, knownRepo, readPrMentionKey, subscribePrMentionKey, usePrMarks } from "@/hooks/usePrMarks";
+import { keptPrMark, knownRepo, knownSlug, readPrMentionKey, subscribePrMentionKey, usePrMarks } from "@/hooks/usePrMarks";
 import { usePrReady } from "@/hooks/usePrReady";
 import { useAutoMergeCards } from "@/hooks/useAutoMergeCards";
 import { useWorkStatus } from "@/hooks/useWorkStatus";
@@ -99,6 +100,7 @@ import Crew, { CREW_BESIDE, CREW_STACK_WITH_PANEL_W, CREW_W } from "@/components
 import TasksPanel, { taskCounts } from "@/components/TasksPanel";
 import BotRuns from "@/components/BotRuns";
 import StalledTasks from "@/components/chat/StalledTasks";
+import Subtasks from "@/components/chat/Subtasks";
 import { MergeCardHostContext, type MergeCardHost } from "@/components/chat/MergeCard";
 import { cardRepos } from "@/lib/mergeCard";
 import BotWelcome from "@/components/chat/BotWelcome";
@@ -130,7 +132,8 @@ import { lockedMidTurn } from "@/lib/liveControls";
 import { nextEffort } from "@/components/composer/ModelSelector";
 import { AGENT_LABELS, HARNESS_ORDER, nextHarness } from "@/lib/model";
 import { cycledModels } from "@/lib/starredModels";
-import ViewTabs, { closeActiveTab, ItemTab, type ViewTab } from "@/components/layout/ViewTabs";
+import ViewTabs, { closeActiveTab, ItemTab, NewTaskTabs, type ViewTab } from "@/components/layout/ViewTabs";
+import { NEW_TASK_ROW, closeTerminal, unlightTerminal, useTerminalTabs } from "@/lib/terminal";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { attachmentKey, clearAttachments, pickAttachments, readAttachments, restoreAttachments } from "@/hooks/useAttachments";
@@ -145,7 +148,7 @@ import {
   useOpenFiles,
   type FilesScope,
 } from "@/hooks/useOpenFiles";
-import BotAvatar from "@/components/BotAvatar";
+import BotAvatar, { faceOf } from "@/components/BotAvatar";
 import Orb from "@/components/Orb";
 import PickTarget, { type PickOption } from "@/components/PickTarget";
 import { seededAvatar } from "@/lib/botAvatar";
@@ -191,7 +194,7 @@ import { needsSetup, openCloudProject, useCloudAccount } from "@/lib/cloudAccoun
 import BoatWarnings from "@/components/BoatWarnings";
 import { boatAsleep, restoreHeld } from "@/lib/boat";
 import { githubSlug, onCloud, setCloudFailure, useCloud, useCloudFailure, useCloudPicks, usePlacing } from "@/lib/cloud";
-import { onBoat, useBoatAccount, useBoatPicks } from "@/lib/byoBoat";
+import { onBoat, useBoatPicks, useSandboxAccounts } from "@/lib/byoBoat";
 import TranscriptSkeleton from "@/components/chat/TranscriptSkeleton";
 import { checkoutsOf, groupProjects, keyOfPath, lastUsedCheckout, nextCheckout } from "@/lib/projectGroups";
 import { cloudServer, serverConnected, serverName, shownOffline, useServers } from "@/lib/servers";
@@ -212,6 +215,7 @@ import { appendToDraft, onDraftWrite, readDraft, replaceInDraft, writeDraft } fr
 import { draftKey, useDrafts } from "@/hooks/useDrafts";
 import { setIssueOpener } from "@/lib/issue";
 import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
+import { baseFixPrompt, type BaseFix } from "@/lib/baseFix";
 import { readIssueTracker, setIssueRepo, setIssueTracker } from "@/lib/issueTracker";
 import { authFailedTurn } from "@/lib/auth";
 import { basename } from "@/lib/format";
@@ -222,9 +226,9 @@ import { changeRange, lastToolResult, writingTurns } from "@/lib/changes";
 import { useOlderWrites } from "@/hooks/useOlderWrites";
 import { usePlan } from "@/lib/plan";
 import { currentTodos, startsNewList, type Todo } from "@/lib/todos";
-import { marksRepo, prBadgeCount, prRepoSlug, sessionBranch, slugKey, slugOf } from "@/lib/pr";
+import { cliMissing, marksRepo, prBadgeCount, prRepoSlug, sessionBranch, slugKey, slugOf } from "@/lib/pr";
 import { usePrSearch } from "@/hooks/usePrSearch";
-import { inboxRows, pullsReads, sessionsForPr, type InboxRow, type PrCheckout, type PrMachines, type PrPicks } from "@/lib/prInbox";
+import { failedReadRepo, inboxRows, pullsReads, searchedOwner, searchErrors, sessionsForPr, slugRepo, type InboxRow, type PrCheckout, type PrMachines, type PrPicks } from "@/lib/prInbox";
 import type { PullsScope } from "@/components/PullsView";
 import type { PeopleFilter } from "@/lib/prInbox";
 import { botServerOf, holdSettle } from "@/lib/heldFlags";
@@ -244,7 +248,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { crewRows, crewSeen, inSidebar, withHiddenAsks, type CrewRow } from "@/lib/crew";
+import { crewRows, crewSeen, inSidebar, kidsByParent, withHiddenAsks, type CrewRow } from "@/lib/crew";
 import type { Stall } from "@/lib/stalled";
 import { useStalledTasks } from "@/hooks/useStalledTasks";
 import { useLibrary } from "@/hooks/useLibrary";
@@ -609,7 +613,7 @@ function App() {
   // A new task bound for Cloud runs wherever placement puts it, so an agent
   // missing from the picked checkout's machine says nothing about it.
   const cloudTask = !selectedSessionId && onCloud(projects, projectPath);
-  useBoatAccount();
+  useSandboxAccounts();
   useBoatPicks();
   // The same for a task bound for the reader's own Boat account.
   const boatTask = !selectedSessionId && onBoat(projects, projectPath);
@@ -1265,6 +1269,18 @@ function App() {
     [sessionIndexItems, selectedSessionId, statusBySession, askingSessions, tasksBySession, servingBySession, earlierIds],
   );
   const crewAsks = useMemo(() => crew.filter((r) => r.asking), [crew]);
+  // A task's own subtasks, carded above its composer. Not in a bot's chat,
+  // whose Tasks tab lists them already, nor beside a split.
+  const subtaskRows = useMemo(
+    () => (selectedBot || activeGroup || pageOpen || viewTab !== "chat" ? [] : crew.filter((r) => !r.nested)),
+    [crew, selectedBot, activeGroup, pageOpen, viewTab],
+  );
+  // The sidebar's subtask spinner: hidden subtasks alone, since it draws the
+  // rest nested under their parent.
+  const subtasks = useMemo(
+    () => kidsByParent(sessionIndexItems, { statusBySession, askingSessions }, (i) => !!i.hidden),
+    [sessionIndexItems, statusBySession, askingSessions],
+  );
   // A split has no crew column: it is already several conversations side by
   // side, with nowhere for one to go. Its children's cards raise notices.
   const crewAvailable = crew.length > 0 && !activeGroup && !pageOpen && viewTab === "chat";
@@ -1521,7 +1537,9 @@ function App() {
   const offlineRepo = useCallback(
     (item: SessionIndexItem) => {
       void allServers; // re-made on every server change, so callers re-read
-      if (!shownOffline(serverOfPath(item.cwd))) return undefined;
+      // A stopped Boat or Cloud machine is down here too, though never drawn
+      // offline: it answers nothing until a send wakes it.
+      if (serverConnected(serverOfPath(item.cwd))) return undefined;
       return prRepoSlug(keptPrMark(item.projectPath, sessionBranch(item))?.url) ?? keptRepo(item);
     },
     [allServers],
@@ -1559,14 +1577,14 @@ function App() {
   const pullsPlan = pullsReads(
     pullsWanted.filter((key) => {
       const remote = projects.find((p) => p.path === key)?.remote;
-      return !remote || remote.startsWith("github.com/") || !shownOffline(serverOfPath(key)) || !!knownRepo(key);
+      return !remote || remote.startsWith("github.com/") || serverConnected(serverOfPath(key)) || !!knownRepo(key);
     }),
-    (key) => shownOffline(serverOfPath(key)),
+    (key) => !serverConnected(serverOfPath(key)),
     (key) => {
       const remote = projects.find((p) => p.path === key)?.remote;
       const task = sessionIndexItems.find((i) => i.projectPath === key && offlineRepo(i));
       return (
-        knownRepo(key) ??
+        knownSlug(key) ??
         (remote?.startsWith("github.com/") ? remote : undefined) ??
         (task ? offlineRepo(task) : undefined)
       );
@@ -1575,7 +1593,10 @@ function App() {
   const pullsKeyList = pullsPlan.keys.join("\n");
   const pullsKeys = useMemo(() => (pullsKeyList ? pullsKeyList.split("\n") : []), [pullsKeyList]);
   // Machines holding a project whose repo nothing here can name, said once.
-  const pullsOffline = [...new Set(pullsPlan.unnamed.map((key) => serverName(serverOfPath(key))))];
+  // A stopped task machine is expected, not offline, so it goes unnamed.
+  const pullsOffline = [
+    ...new Set(pullsPlan.unnamed.map(serverOfPath).filter(shownOffline).map(serverName)),
+  ];
   // The repo the composer's `#` menu is listing pull requests from, while it is.
   const prMentionKey = useSyncExternalStore(subscribePrMentionKey, readPrMentionKey);
   const listedKeys = useMemo(
@@ -1752,7 +1773,7 @@ function App() {
   useEffect(() => {
     const found = prSearch.answer;
     if (!found) return;
-    const seen = [found.viewer, ...found.prs.map((p) => p.repo.split("/")[0]), ...found.orgs].filter(Boolean);
+    const seen = [found.viewer, ...found.prs.map(searchedOwner), ...found.orgs].filter(Boolean);
     setPullsOwners((prev) => {
       const next = [...new Set([...prev, ...seen])];
       return next.length === prev.length ? prev : next;
@@ -1767,10 +1788,9 @@ function App() {
         ...spaceCheckouts,
         // Another machine's checkout is known by its recorded remote alone.
         ...spaceProjects.map((p) => p.remote),
-        ...(botRepoKey ? botRepoKey.split("\n") : []).map((key) => {
-          const slug = slugOf(key);
-          return slug ? `github.com/${slug}` : (projects.find((p) => p.path === key)?.remote ?? prMarks.repoOf(key));
-        }),
+        ...(botRepoKey ? botRepoKey.split("\n") : []).map(
+          (key) => slugRepo(key) ?? projects.find((p) => p.path === key)?.remote ?? prMarks.repoOf(key),
+        ),
       ].filter((r): r is string => !!r),
     ),
   ].join("\n");
@@ -1859,21 +1879,26 @@ function App() {
   const pullsMissing = useMemo(() => {
     if (pullRows.length > 0) return null;
     const searchError = pullsSearch ? prSearch.error : null;
-    if (searchError?.kind === "no_cli" || searchError?.kind === "not_authenticated") {
-      return { kind: searchError.kind, cwd: "" };
-    }
+    const searchMissing = cliMissing(searchError);
+    if (searchMissing) return { error: searchMissing, cwd: "" };
     for (const key of pullsKeys) {
-      const error = prMarks.errorFor(key);
-      if (error?.kind === "no_cli" || error?.kind === "not_authenticated") return { kind: error.kind, cwd: key };
+      const missing = cliMissing(prMarks.errorFor(key));
+      if (missing) return { error: missing, cwd: key };
     }
     return null;
   }, [pullRows, pullsKeys, prMarks.errorFor, pullsSearch, prSearch.error]);
   const pullsErrors = pullsSearch
-    ? prSearch.error?.kind === "other" ? [{ name: "GitHub search", error: prSearch.error }] : []
+    ? searchErrors(prSearch.error, prSearch.answer)
     : pullsKeys.flatMap((key) => {
+        // A machine that dropped since its read failed is the offline line's
+        // business, never a red row.
+        if (!serverConnected(serverOfPath(key))) return [];
         const error = prMarks.errorFor(key);
-        const name = projects.find((p) => p.path === key)?.name ?? slugOf(key) ?? key.split("/").pop() ?? key;
-        return error?.kind === "other" ? [{ name, error }] : [];
+        const project = projects.find((p) => p.path === key);
+        const name = project?.name ?? slugOf(key) ?? key.split("/").pop() ?? key;
+        const remote = project?.remote?.startsWith("github.com/") ? project.remote : undefined;
+        const repo = failedReadRepo(slugOf(key) ?? knownSlug(key) ?? remote);
+        return error?.kind === "other" ? [{ name, repo, error }] : [];
       });
   const pullsLoaded =
     pullsSearch
@@ -2319,11 +2344,19 @@ function App() {
     target === strip?.bot ? (stripBot?.name ?? "Bot") : (pickItem(target)?.title ?? "Task gone");
   const pickFace = (target: string) =>
     target === strip?.bot ? (
-      <BotAvatar seed={stripBot?.id ?? target} avatar={stripBot?.avatar} className="block size-4 shrink-0" />
+      <BotAvatar
+        seed={stripBot?.id ?? target}
+        avatar={stripBot?.avatar}
+        {...faceOf({
+          busy: !!strip && statusBySession[strip.owner] === "in_progress",
+          asking: !!strip && askingSessions.has(strip.owner),
+        })}
+        className="block size-4 shrink-0"
+      />
     ) : statusBySession[target] === "in_progress" ? (
       <Orb state="working" label="Working" size={16} />
     ) : (
-      <BotAvatar seed={target} avatar={seededAvatar(target)} className="block size-4 shrink-0 scale-[1.18]" />
+      <BotAvatar seed={target} avatar={seededAvatar(target)} className="block size-4 shrink-0" />
     );
   /// Puts a pick on screen in its bot's row, stepping out of a lit task tab.
   const showPick = (bot: string, owner: string, id: string) => {
@@ -2897,7 +2930,7 @@ function App() {
       if (prRepoSlug(issue.url)) return openLink(issue.url);
       // A GitHub issue opened from the Linear list would sit beside a list
       // about something else: the page moves to the issue's own repo.
-      const repo = issue.tracker === "github" ? issue.identifier.split("#")[0] : null;
+      const repo = issueRepo(issue);
       if (repo && readIssueTracker() !== "github") {
         setIssueRepo(repo);
         setIssueTracker("github");
@@ -3367,6 +3400,32 @@ function App() {
       sentAt: localNow(),
     });
   };
+  /// Fix on a base's failed app (#2015): a task on This Mac in the repo's
+  /// checkout, cloned into `~/dray` where there is none, told the app, its
+  /// build and the error, and how to mend the base with `dray sandbox`. Opens it.
+  const startBaseFix = async (fix: BaseFix) => {
+    const remote = `github.com/${fix.repo}`.toLowerCase();
+    const here = projects.find((p) => serverOfPath(p.path) === LOCAL && p.remote?.toLowerCase() === remote);
+    const made = here ? { path: here.path } : await makeCheckout({ kind: "clone", slug: fix.repo, server: LOCAL }, remote, () => {});
+    if ("error" in made) throw new Error(made.error);
+    const { useWorktree: worktree, ...rest } = await usablePicks(LOCAL, lastTaskPicks());
+    const sessionId = crypto.randomUUID();
+    await invoke("send_msg", {
+      sessionId,
+      prompt: baseFixPrompt(fix),
+      attachmentPaths: [],
+      ...rest,
+      cwd: made.path,
+      branch: null,
+      useWorktree: worktree,
+      worktreeName: null,
+      baseRef: null,
+      isNewSession: true,
+      device: DEVICE,
+      sentAt: localNow(),
+    });
+    goToSession(() => void handleSelectSessionIndexItem(sessionId));
+  };
   /// Sends `issue` to `bot`, which is told in a hidden prompt, with the
   /// reader's note, and starts it once free, as an issue card's hand-off does.
   const sendIssueToBot = async (issue: IssueRef, bot: Bot, note = "") => {
@@ -3586,26 +3645,9 @@ function App() {
       viewTab === "changes" ||
       viewTab === "pick" ||
       viewTab === "subagent" ||
+      viewTab === "terminal" ||
       fullBrowserOpen ||
       !!strip?.lit);
-  const closeTabOrPane = () => {
-    if (!selectedSessionId) return;
-    // The row's own close, so the chord lands where the cross would — and
-    // reaches the Files and Diff tabs themselves once nothing is open in them.
-    if (rowTabOnScreen && closeActiveTab()) return;
-    if (fileShown && activeFile) return closeFile(selectedSessionId, activeFile);
-    if (fullBrowserOpen) return closeBrowserTab();
-    if (gridShown) closeSessionPane(selectedSessionId);
-  };
-  // Bound only where it has something to close: `useHotkey` claims every chord
-  // it matches, and a ⌘W that eats the key and does nothing is worse than one
-  // the app never had.
-  const hasCloseTarget =
-    rowTabOnScreen ||
-    fileShown ||
-    (fullBrowserOpen && (pendingBrowserTab || !!hasBrowserTabs)) ||
-    gridShown;
-  useHotkey("tab.close", closeTabOrPane, { enabled: hasCloseTarget });
   // ⌘E for the right pane against ⌘B for the left.
   //
   // Bound to the bare toggle, deliberately: the titlebar's PR face picks its
@@ -3845,6 +3887,33 @@ function App() {
   // A bot whose empty chat opens on a welcome (Dray Bot) draws as a chat
   // already under way: the welcome in the transcript, the composer below it.
   const welcomeBot = newBot && greetingOf(newBot).length > 0 ? newBot : undefined;
+  // The New task page carries a row of its own: the page, then terminals at
+  // a machine's home folder (#1988). One lit puts the composer away.
+  const newTaskPage = !pageOpen && !shownSession && !welcomeBot;
+  const newTaskTerminals = useTerminalTabs(NEW_TASK_ROW);
+  const newTaskTermLit = newTaskPage && newTaskTerminals.lit !== null;
+  const closeTabOrPane = () => {
+    // The New task page's terminal tabs live in its own row, which the
+    // session row's close never sees.
+    if (newTaskTermLit && newTaskTerminals.lit) return closeTerminal(NEW_TASK_ROW, newTaskTerminals.lit);
+    if (!selectedSessionId) return;
+    // The row's own close, so the chord lands where the cross would — and
+    // reaches the Files and Diff tabs themselves once nothing is open in them.
+    if (rowTabOnScreen && closeActiveTab()) return;
+    if (fileShown && activeFile) return closeFile(selectedSessionId, activeFile);
+    if (fullBrowserOpen) return closeBrowserTab();
+    if (gridShown) closeSessionPane(selectedSessionId);
+  };
+  // Bound only where it has something to close: `useHotkey` claims every chord
+  // it matches, and a ⌘W that eats the key and does nothing is worse than one
+  // the app never had.
+  const hasCloseTarget =
+    newTaskTermLit ||
+    rowTabOnScreen ||
+    fileShown ||
+    (fullBrowserOpen && (pendingBrowserTab || !!hasBrowserTabs)) ||
+    gridShown;
+  useHotkey("tab.close", closeTabOrPane, { enabled: hasCloseTarget });
   // Onboarding (#1421) introduces Dray Bot and ends in its chat.
   const drayBot = bots.find((b) => b.welcome) ?? bots[0];
   const onDrayBot =
@@ -3927,6 +3996,20 @@ function App() {
     }
     setTaskTabs((prev) => openTaskTab(prev, bot.id, { sessionId: id, title: task.title }));
     pickTaskTab(bot.id, id);
+  };
+
+  /// A subtask picked from the card above a task's composer. Inside a bot's
+  /// task it opens as a tab in the bot's row beside its parent; elsewhere, or
+  /// ⌘-clicked, alone.
+  const openSubtask = (id: string, alone: boolean) => {
+    const title = sessionIndexItems.find((i) => i.sessionId === id)?.title;
+    if (!alone && strip && title !== undefined) {
+      setTaskTabs((prev) => openTaskTab(prev, strip.bot, { sessionId: id, title }));
+      pickTaskTab(strip.bot, id);
+      return;
+    }
+    setTaskTabVia(null);
+    void handleSelectSessionIndexItem(id);
   };
 
 
@@ -4213,7 +4296,7 @@ function App() {
   };
 
   // Pages with no tabs for the strip: the sheet reaches up behind the header.
-  const tallSheet = pageOpen || !shownSession;
+  const tallSheet = pageOpen || (!shownSession && !newTaskPage);
 
   /// What a highlight's action target does here; the vocabulary is written
   /// down in CHANGELOG.md's own header. Null draws no button.
@@ -4255,7 +4338,7 @@ function App() {
       lead={`${tabsLead}px`}
       // The issues page fills the column, so the centred empty-composer state
       // is wrong there even with no session selected.
-      centered={!shownSession && !pageOpen && !welcomeBot}
+      centered={newTaskPage && !newTaskTermLit}
       panelLeft={panelSide === "left"}
       panelOpen={issuesOpen ? !!pickedIssue : pullsOpen ? !!pickedRow : !!shownSession && panelShown}
       overlay={singleDrop && <DropZone region={singleDrop.region} label={singleDrop.label} />}
@@ -4274,14 +4357,19 @@ function App() {
       // pane of it would be a third arrangement of the same column.
       crewStacked={!crewBeside}
       crew={
-        crewDrawn ? (
-          <Crew
-            stacked={!crewBeside}
-            rows={crewAsks}
-            paneState={paneState}
-            onOpen={(id) => void handleSelectSessionIndexItem(id)}
-            chat={paneChat}
-          />
+        crewDrawn || subtaskRows.length > 0 ? (
+          <>
+            {crewDrawn && (
+              <Crew
+                stacked={!crewBeside}
+                rows={crewAsks}
+                paneState={paneState}
+                onOpen={(id) => void handleSelectSessionIndexItem(id)}
+                chat={paneChat}
+              />
+            )}
+            {!crewBeside && <Subtasks rows={subtaskRows} onOpen={openSubtask} />}
+          </>
         ) : undefined
       }
       sidebar={
@@ -4319,6 +4407,7 @@ function App() {
           statusBySession={statusBySession}
           unreadWorking={unreadWorking}
           askingSessions={sidebarAsking}
+          subtasks={subtasks}
           prFor={prMarks.prFor}
           // Cleared while the page is up. The column is showing issues, so a
           // lit row would name a session that is nowhere on screen — and the
@@ -4453,6 +4542,9 @@ function App() {
             >
               {crumb.title} /
             </button>
+          )}
+          {newTaskPage && (
+            <NewTaskTabs alignX={sidebarDrawn < tabsLead ? 0 : sidebarDrawn} afterToggle={sidebarDrawn < tabsLead} />
           )}
           {!pageOpen && shownSession && rowSession && (
             <ViewTabs
@@ -4870,7 +4962,7 @@ function App() {
         // `shownSession`, like the rest of the layout: gated on the snapshot,
         // the composer came up under Files or Diff for as long as a transcript
         // took to load.
-        pageOpen || (shownSession && viewTab !== "chat") ? null : (
+        pageOpen || newTaskTermLit || (shownSession && viewTab !== "chat") ? null : (
         <ChatInput
           onSend={(message, attachments) => void sendFromComposer(message, attachments)}
           commands={slashCommands}
@@ -5133,7 +5225,14 @@ function App() {
       {/* Hidden rather than unmounted, the same bargain the right panel's tabs
           make: the transcript keeps its scroll position and its highlighted
           diffs, and the repo view keeps its selection and its reads. */}
-      <TabBody active={!pageOpen && viewTab === "chat"}>
+      {newTaskTermLit && (
+        <TabBody active>
+          <MountOnce when>
+            <TerminalView row={NEW_TASK_ROW} active onEmpty={() => unlightTerminal(NEW_TASK_ROW)} />
+          </MountOnce>
+        </TabBody>
+      )}
+      <TabBody active={!pageOpen && !newTaskTermLit && viewTab === "chat"}>
       {mainGroup ? (
         <SplitView
           columns={paneColumns}
@@ -5245,6 +5344,18 @@ function App() {
           </MountOnce>
         </TabBody>
       )}
+      {rowSession && (
+        // The row's terminals, on the machine each runs on (#1988).
+        <TabBody active={!pageOpen && viewTab === "terminal"}>
+          <MountOnce when={!pageOpen && viewTab === "terminal"}>
+            <TerminalView
+              row={rowSession.sessionId}
+              active={!pageOpen && viewTab === "terminal"}
+              onEmpty={() => setViewTab("chat")}
+            />
+          </MountOnce>
+        </TabBody>
+      )}
       {litSubagent && selectedSession && (
         <TabBody active={!pageOpen && viewTab === "subagent"}>
           {(() => {
@@ -5352,6 +5463,7 @@ function App() {
       // agents cannot use.
       cwd={composerCwd && serverOfPath(composerCwd) === LOCAL ? composerCwd : ""}
       onOpenChat={(chat) => goToSession(() => void handleSelectSessionIndexItem(chat.sessionId, chat))}
+      onFixBaseApp={startBaseFix}
     />
     <SettingsReady onReady={setSettingsReady} />
     </MountOnce>

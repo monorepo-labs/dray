@@ -164,7 +164,7 @@ A public link lets anyone open one of your session's dev servers in their browse
 
 **Where:** the Browser tab's start page, the page you see with no website open. Under **Running locally** (or **Running on** a server's name) it lists the dev servers your session can reach. A bot's browser lists its tasks' dev servers too, each under the task's name. Click one to open it in Dray's browser, which needs no public link, on a server added by SSH or by address alike. See [The browser in the app](/cli/browser#the-browser-in-the-app).
 
-1. Press **Get shareable link** beside a server. The first link on a machine sets up its tunnel first ("Setting up tunnel…"), then "Creating link…".
+1. Press **Get shareable link** beside a server. A new link gets its own certificate first ("Getting a certificate…"), about half a minute, then "Creating link…". Once a machine has shared, Dray keeps one more ready, so the next new link skips that wait.
 2. The link appears under that server. Click it to open it in Dray's browser, or `⌘`-click to open it in your default browser. **Copy link** copies it.
 3. **Stop sharing** takes it down.
 
@@ -172,10 +172,11 @@ Agents can do the same from the command line: `dray share start <port>`, `dray s
 
 What to know:
 
-- Anyone with the link can open it. There is no password.
+- Anyone with the whole link can open it. There is no password. The link goes through Dray's relay, which can't read it, at an address of its own under `relay.drayhq.com`.
+- The part after `?dray=` is the link's key. The address alone shows a "link incomplete" page and never reaches your dev server, so send the whole link.
 - Only the session's own dev servers can be shared: one its agent started, or one running in its checkout. Not a database, and not another project's server.
 - Sharing the same port again gives the same link.
-- A link lasts until you stop it, or until the session is settled or deleted. Restarting the server takes every link down.
+- A link lasts until you stop it, or until the session is settled or deleted. Restarting the server takes every link down. Once its session is settled or deleted, a link is gone for good: its address may serve a later link, under a new key, so the old link still opens nothing.
 
 ## Update remote servers
 

@@ -1,5 +1,5 @@
 import { readComposerPrefs } from "@/hooks/useComposerPrefs";
-import { issueTag } from "@/lib/issue";
+import { issueTag, trackerOf } from "@/lib/issue";
 import { rememberedModel, usableEffort, usableModel } from "@/lib/model";
 import { stanceFor } from "@/lib/permission";
 import type { PrPicks } from "@/lib/prInbox";
@@ -36,7 +36,9 @@ export async function usablePicks(server: ServerId, picks: IssuePicks): Promise<
 /// A GitHub issue's repository as `owner/repo`, off its `owner/repo#12`
 /// identifier. A Linear issue names none.
 export function issueRepo(issue: Pick<IssueRef, "tracker" | "identifier">): string | null {
-  if (issue.tracker !== "github") return null;
+  // Off the identifier, not `tracker`: a stored GitLab ref says "github" so
+  // older builds can read it (`IssueRef` in issues.rs).
+  if (issue.tracker === "linear" || trackerOf(issue.identifier) !== "github") return null;
   const at = issue.identifier.lastIndexOf("#");
   return at > 0 ? issue.identifier.slice(0, at) : null;
 }

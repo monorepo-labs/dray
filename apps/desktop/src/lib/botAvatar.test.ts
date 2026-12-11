@@ -1,51 +1,58 @@
 import { describe, expect, it } from "vitest";
 
-import { avatarProps, seededAvatar, SHAPES } from "@/lib/botAvatar";
-
-// The library's bands, copied from blobatar's `styles/blob.ts` (gen2).
-const BANDS: Record<string, [number, number]> = {
-  round: [0, 0.22],
-  organic: [0.22, 0.48],
-  boxy: [0.48, 0.6],
-  capsule: [0.6, 0.7],
-  nub: [0.7, 0.79],
-  cloud: [0.79, 0.86],
-  droplet: [0.86, 0.915],
-  hexagon: [0.915, 0.95],
-  sun: [0.95, 0.98],
-  triangle: [0.98, 1],
-};
+import { COLOURS, SHAPES, bodyColour, colourOf, seededAvatar, shapeOf, withColour } from "@/lib/botAvatar";
+import { EYES, SHAPE_PATHS } from "@/lib/botShapes";
 
 describe("SHAPES", () => {
-  it("puts each shape inside its own band", () => {
+  it("draws every shape it offers", () => {
     for (const shape of SHAPES) {
-      const [low, high] = BANDS[shape.name];
-      expect(shape.position).toBeGreaterThan(low);
-      expect(shape.position).toBeLessThan(high);
+      expect(SHAPE_PATHS[shape]).toBeTruthy();
+      expect(EYES[shape].height).toBeGreaterThan(0);
     }
   });
 
-  it("gives ids differing only at the end different colours", () => {
-    const hues = new Set(Array.from({ length: 9 }, (_, i) => seededAvatar(`01a1d000-0000-7000-8000-00000000000${i}`).hue));
-    expect(hues.size).toBeGreaterThan(3);
-  });
-
-  it("never offers the droplet, picked or seeded", () => {
-    expect(SHAPES.map((s) => s.name)).not.toContain("droplet");
-    for (let i = 0; i < 200; i++) expect(seededAvatar(`seed-${i}`).shape).not.toBe("droplet");
+  it("draws a retired shape as its heir, and an unknown one as round", () => {
+    expect(shapeOf({ shape: "organic", hue: 25 })).toBe("round");
+    expect(shapeOf({ shape: "sun", hue: 25 })).toBe("nub");
+    expect(shapeOf({ shape: "droplet", hue: 25 })).toBe("round");
+    expect(shapeOf({ shape: "ghost", hue: 25 })).toBe("ghost");
   });
 });
 
-describe("avatarProps", () => {
-  it("pins the shape and hue a bot picked", () => {
-    expect(avatarProps({ shape: "sun", hue: 145 })).toMatchObject({ traits: { shape: 0.965 }, hue: 145 });
+describe("colourOf", () => {
+  it("reads a face saved before colour names off its hue", () => {
+    expect(colourOf({ shape: "round", hue: 185 })?.name).toBe("teal");
+    expect(colourOf({ shape: "round", hue: 50 })?.name).toBe("orange");
+    expect(colourOf({ shape: "round", hue: 250 })?.name).toBe("blue");
   });
 
-  it("leaves a bot with no pick to its seeded face", () => {
-    expect(avatarProps(null)).toBeUndefined();
+  it("takes a colour's name over its hue", () => {
+    expect(colourOf({ shape: "round", hue: 80, colour: "yellow" })?.name).toBe("yellow");
+    expect(colourOf({ shape: "round", hue: 250, colour: "grey" })?.name).toBe("grey");
   });
 
-  it("falls back to round for a shape this build cannot name", () => {
-    expect(avatarProps({ shape: "star", hue: 0 })?.traits.shape).toBe(SHAPES[0].position);
+  it("names no colour for a bare hue, and paints it near the palette's lightness", () => {
+    expect(colourOf({ shape: "round", hue: 200 })).toBeUndefined();
+    expect(bodyColour({ shape: "round", hue: 200 })).toBe("oklch(0.68 0.15 200)");
+  });
+
+  it("writes the hue an older build draws beside a picked name", () => {
+    const yellow = COLOURS.find((c) => c.name === "yellow")!;
+    expect(withColour({ shape: "round", hue: 25 }, yellow)).toEqual({ shape: "round", hue: 80, colour: "yellow" });
+  });
+});
+
+describe("seededAvatar", () => {
+  it("gives ids differing only at the end different colours", () => {
+    const colours = new Set(Array.from({ length: 9 }, (_, i) => seededAvatar(`01a1d000-0000-7000-8000-00000000000${i}`).colour));
+    expect(colours.size).toBeGreaterThan(3);
+  });
+
+  it("only ever picks a shape and colour it draws", () => {
+    for (let i = 0; i < 200; i++) {
+      const face = seededAvatar(`seed-${i}`);
+      expect(SHAPES).toContain(face.shape);
+      expect(colourOf(face)?.name).toBe(face.colour);
+    }
   });
 });

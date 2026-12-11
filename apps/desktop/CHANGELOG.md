@@ -34,6 +34,71 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.46.0 · 2026-12-11 · notify
+
+### New
+
+- **Your bots got plastic surgery.** Pick from ten shapes and twelve
+  colours, and see at a glance when a bot is working.
+  ![Three bots, Developer, Designer and CTO, each a different shape and colour, Developer working](changelog/bot-faces.png)
+  <!-- highlight: desktop -->
+- **A terminal in every task.** Open one beside the chat, and your agent
+  can use it too.
+  ![A Terminal tab picked beside Chat, a dev server running in it](changelog/terminal-tab.png)
+  <!-- highlight: desktop -->
+- **Use your own Instabox, Agent37 or E2B.** Connect your account, and
+  tasks run in its sandboxes, as they do on Boat.
+  ![Boat, Instabox, Agent37 and E2B listed, Instabox picked](changelog/sandbox-accounts.png)
+  <!-- highlight: desktop · action: Open Sandboxes settings → settings/sandboxes -->
+- **Sandbox bases set themselves up.** Dray finds what your project needs,
+  builds the base, and fixes what fails.
+  ![A project's base, its build steps done, Auto fix among them](changelog/base-build.png)
+  <!-- highlight: desktop · action: Open Sandboxes settings → settings/sandboxes -->
+- **Dray works with GitLab.** Your GitLab issues and merge requests, with
+  merge requests on the Pull requests page.
+  ![GitLab, with its merge requests and issues side by side](changelog/gitlab-requests.png)
+  <!-- highlight: desktop -->
+
+### Improved
+
+- A task that starts subtasks shows them: an asterisk marks each one in a
+  bot's Tasks tab, and a Subtasks card above the composer opens them.
+- The `&` task picker in a bot's chat shows each task's face.
+- A pull request with conflicts shows as a red dot on its mark in the Tasks
+  tab.
+- pi and OpenCode write titles and run background checks on a cheap model
+  from the provider you are signed in to.
+- Replying to a message hands the agent its id instead of a long quote.
+- Dray's window refuses scripts that do not come from the app itself.
+
+### Fixed
+
+- A message that does not answer an open question no longer takes it off
+  Waiting on you.
+- A stopped Boat or Cloud task machine no longer shows a red error on the
+  Pull requests page.
+
+## 0.45.0 · 2026-12-10 · notify
+
+### Improved
+
+- **Share links run through Dray's own relay.** A link carries its own key,
+  so only someone you send it to can open it, and sharing again keeps the
+  same address. A link shared before this update ends; share again for a
+  new one.
+- The sidebar's icon rail has Settle, and Unsettle on a settled session, in
+  a session's right-click menu.
+- Waiting on you skips a task while its own tester is still working, and
+  shows a row only once it says what it needs.
+- Dray's connections now offer post-quantum key exchange.
+
+### Fixed
+
+- Browser tabs on Linux close again, with Ctrl+W, ×, or when idle.
+- A Boat task started through another server keeps its chat after a
+  restart, while its sandbox sleeps.
+- Right-clicking a bot no longer selects sidebar text.
+
 ## 0.44.0 · 2026-12-09 · notify
 
 ### Improved

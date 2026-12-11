@@ -1,3 +1,4 @@
+import { trackerOf } from "@/lib/issue";
 import type { AgentEvent, IssueCardRow, IssueRef } from "@/types/events";
 
 export type IssueCardPayload = Extract<AgentEvent["payload"], { type: "issue_card" }>;
@@ -22,7 +23,9 @@ export function startsKey(starts: IssueStarts): string {
   return [...starts].map(([card, rows]) => `${card}:${[...rows].join(",")}`).join(";");
 }
 
-/// What `openIssue` takes for a row: GitHub's `owner/repo#n` identifier.
+/// What `openIssue` takes for a row: GitHub's `owner/repo#n` identifier, or
+/// GitLab's `group/project#n`.
 export function rowRef(repo: string, row: IssueCardRow): IssueRef {
-  return { tracker: "github", id: "", identifier: `${repo}#${row.number}`, title: row.title, url: row.url };
+  const identifier = `${repo}#${row.number}`;
+  return { tracker: trackerOf(identifier), id: "", identifier, title: row.title, url: row.url };
 }

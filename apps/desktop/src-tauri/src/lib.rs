@@ -64,6 +64,7 @@ pub mod files;
 pub mod git;
 pub mod idle;
 pub mod github;
+pub mod gitlab;
 #[path = "harness/harness.rs"]
 pub mod harness;
 #[cfg(target_os = "linux")]
@@ -76,6 +77,7 @@ pub mod models;
 pub mod notifications;
 pub mod orchestration;
 pub mod bots;
+pub mod cheap_model;
 pub mod drafts;
 pub mod projects;
 pub mod questions;
@@ -139,7 +141,6 @@ pub mod presence;
 pub mod servers;
 pub mod session;
 pub mod share;
-pub mod tunnel;
 mod netwatch;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod ssh;
@@ -149,6 +150,7 @@ pub mod sink;
 pub mod star;
 pub mod store;
 pub mod task_pr;
+pub mod terminal;
 pub mod thin;
 pub mod title;
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -228,18 +230,23 @@ impl serde::Serialize for Fail {
     }
 }
 
+/// Makes aws-lc-rs the process's rustls provider, for X25519MLKEM768 on
+/// every connection that takes the default: reqwest, the updater, `wss://`.
+/// Called first thing in `main`, since the first install wins.
+pub fn install_tls() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// The app's one HTTP client, shared because a `Client` owns the connection
 /// pool. No timeout here: each caller sets its own on the request. Every
 /// request goes through it, never `reqwest::Client::new()` or `reqwest::get`:
 /// `reqwest` is built with `rustls-no-provider` and panics building a client
-/// before a provider is installed, and this is the one place that installs it.
+/// before a provider is installed.
 pub fn http() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
 
     CLIENT.get_or_init(|| {
-        // Ring, not reqwest's own aws-lc-rs: opentunnel and the updater already
-        // use ring. Err means one of them installed it first.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_tls();
         reqwest::Client::builder()
             .user_agent(concat!("Dray/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -881,6 +888,8 @@ async fn set_session_flags(
     orchestration::announce_change(&[settling.as_slice(), adopted.as_slice()].concat(), &sink).await;
     if archived == Some(true) {
         for id in &settling {
+            // Its shells go with it, and the dev servers they were running.
+            terminal::close_session(id, &sink).await;
             if let Err(e) = manager().settle(id).await {
                 eprintln!("could not stop settled session {id}: {e}");
             }
@@ -919,6 +928,7 @@ async fn delete_session(
         },
         false => Vec::new(),
     };
+    terminal::close_session(session_id, &sink).await;
     let deleted = manager().delete(session_id, !keeps, &sink).await;
     // A delete that failed before the entry went leaves the parent live, and
     // its children back under it. One that failed after keeps the adoption.
@@ -1290,6 +1300,7 @@ pub fn run() {
             servers::reconnect_servers,
             servers::server_invoke,
             servers::server_cancel,
+            servers::terminal_events,
             servers::update_server,
             servers::restart_server_now,
             servers::servers_behind,
@@ -1439,5 +1450,13 @@ mod tests {
         let detached = with_push_line(prompt, "fix", "upstream", true);
         assert!(detached.contains("`git push upstream HEAD:fix`"), "{detached}");
         assert!(!detached.contains("This tree is on fix"));
+    }
+
+    /// Cloudflare's trace names the key exchange the client got.
+    #[tokio::test]
+    #[ignore = "reaches pq.cloudflareresearch.com"]
+    async fn the_app_client_offers_post_quantum_tls() {
+        let trace = super::http().get("https://pq.cloudflareresearch.com/cdn-cgi/trace").send().await.unwrap().text().await.unwrap();
+        assert!(trace.lines().any(|l| l == "kex=X25519MLKEM768"), "{trace}");
     }
 }

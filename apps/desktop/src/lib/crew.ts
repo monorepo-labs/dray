@@ -22,7 +22,17 @@ export type CrewRow = {
   serving: readonly number[];
   /// Started by one of the listed tasks, not by the selected session itself.
   nested?: boolean;
+  /// The listed task that started it, where `nested`.
+  parent?: string;
+  /// Its own unsettled children, for the row's child badge.
+  kids?: Kids;
 };
+
+/// A session's unsettled children: how many, and whether one is mid-turn.
+/// Direct children alone, so each level answers for its own.
+export type Kids = { count: number; working: boolean };
+
+export const NO_KIDS: Kids = { count: 0, working: false };
 
 /// The live maps a row is read off.
 type Live = {
@@ -66,6 +76,7 @@ export function crewRows(
     siblings.push(i);
     byParent.set(parent, siblings);
   }
+  const kidsOf = kidsByParent(items, state);
   const out: CrewRow[] = [];
   const roots = [parentId, ...also];
   // A cycle in the index costs a short list rather than a hung render.
@@ -77,11 +88,34 @@ export function crewRows(
     for (const kid of kids) {
       if (seen.has(kid.sessionId)) continue;
       seen.add(kid.sessionId);
-      out.push(nested ? { ...rowState(kid, state), nested } : rowState(kid, state));
+      const row = { ...rowState(kid, state), kids: kidsOf.get(kid.sessionId) };
+      out.push(nested ? { ...row, nested, parent: treeParent(kid, live) ?? undefined } : row);
       walk([kid.sessionId], true);
     }
   };
   walk(roots, false);
+  return out;
+}
+
+/// Each session's unsettled children, keyed by the session they hang under.
+/// `only` narrows which children count: the sidebar counts hidden ones alone,
+/// since it draws the rest nested under their parent already. A child asking
+/// is not working: it stands still on the reader, and the crew says so.
+export function kidsByParent(
+  items: readonly SessionIndexItem[],
+  live: Pick<Live, "statusBySession" | "askingSessions">,
+  only: (item: SessionIndexItem) => boolean = () => true,
+): Map<string, Kids> {
+  const held = new Map(items.filter((i) => !i.archived).map((i) => [i.sessionId, i]));
+  const out = new Map<string, Kids>();
+  for (const i of held.values()) {
+    const parent = treeParent(i, held);
+    if (!parent || parent === i.sessionId || i.routineRun || !only(i)) continue;
+    const status = live.statusBySession[i.sessionId] ?? i.status;
+    const working = status === "in_progress" && !live.askingSessions.has(i.sessionId);
+    const at = out.get(parent) ?? NO_KIDS;
+    out.set(parent, { count: at.count + 1, working: at.working || working });
+  }
   return out;
 }
 

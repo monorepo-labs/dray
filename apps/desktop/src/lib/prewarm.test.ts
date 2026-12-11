@@ -97,7 +97,7 @@ describe("prewarm", () => {
   });
 
   describe("on Boat", () => {
-    const boat = { cwd: "/p", remote: "github.com/o/r", size: "large", key: "local" };
+    const boat = { cwd: "/p", remote: "github.com/o/r", size: "large", key: "local", provider: "boat" as const };
     const onBoat = { ...picks, boat };
 
     it("warms a machine, never an agent here, and drops it two minutes after the last keystroke", () => {

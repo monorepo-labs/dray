@@ -2,13 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.fn(async (..._args: unknown[]) => null);
 vi.mock("@/lib/transport", () => ({ invoke: (...args: unknown[]) => invoke(...args), LOCAL: "local" }));
-vi.mock("@/lib/byoBoat", () => ({ boatIo: {} }));
+vi.mock("@/lib/byoBoat", () => ({ sandboxIo: () => ({}), providerLabel: (p: string) => p }));
 vi.mock("@/lib/serverUpdate", () => ({ SINCE: { boatWarm: "0.28.0" }, serverOlderThan: () => false }));
 
 const { boatWarmHeld, dropBoatWarm, resetBoatWarm, takeBoatWarm, warmBoat } = await import("@/lib/boatWarm");
 import type { PlaceIo } from "@/lib/cloud";
 
-const target = { cwd: "/p", remote: "github.com/o/app", size: "large", key: "local" };
+const target = { cwd: "/p", remote: "github.com/o/app", size: "large", key: "local", provider: "boat" as const };
 const agent = { harness: "claude_code" as const, model: "haiku", effort: "low" as const, permissionMode: "auto" as const, fast: false };
 
 function machines() {
@@ -66,6 +66,11 @@ describe("boatWarm", () => {
   it("hands nothing to a send for another size", () => {
     warmBoat(target, agent);
     expect(takeBoatWarm({ ...target, size: "xlarge" }, () => {})).toBeNull();
+  });
+
+  it("hands nothing to a send for another provider", () => {
+    warmBoat(target, agent);
+    expect(takeBoatWarm({ ...target, provider: "instabox" }, () => {})).toBeNull();
   });
 
   it("deletes a machine dropped while it starts, once it is up", async () => {
