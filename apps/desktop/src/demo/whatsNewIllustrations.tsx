@@ -1404,22 +1404,22 @@ function GitLabWork() {
   );
 }
 
-/// Bot faces: four bots on the real `BotFace`, each a different shape and
-/// colour, Developer at work with its typing-dot eyes.
+/// Bot faces: three bots on the real `BotFace` straight on the white card,
+/// each a different shape and colour, Developer at work with its typing-dot
+/// eyes.
 function BotFaces() {
-  const { card, ink } = INK;
+  const { ink } = INK;
   const bots: [string, BotAvatarPick, boolean][] = [
-    ["Developer", { shape: "round", hue: 145, colour: "green" }, true],
+    ["Developer", { shape: "round", hue: 250, colour: "blue" }, true],
     ["Designer", { shape: "cloud", hue: 340, colour: "pink" }, false],
-    ["CTO", { shape: "hexagon", hue: 50, colour: "orange" }, false],
-    ["Marketer", { shape: "ghost", hue: 295, colour: "purple" }, false],
+    ["CTO", { shape: "brain", hue: 50, colour: "orange" }, false],
   ];
   return (
-    <div aria-hidden className="grid w-[352px] grid-cols-4 gap-[2px]">
+    <div aria-hidden className="grid w-[352px] grid-cols-3 gap-4">
       {bots.map(([name, avatar, working]) => (
-        <div key={name} className={cn("flex h-36 flex-col items-center justify-center gap-4", card)}>
-          <BotFace seed={name} avatar={avatar} state={working ? "working" : "idle"} motion={working ? "full" : undefined} className="size-14" />
-          <span className={cn("text-[16px] leading-5", ink)} style={HEAD}>
+        <div key={name} className="flex flex-col items-center gap-4">
+          <BotFace seed={name} avatar={avatar} state={working ? "working" : "idle"} motion={working ? "full" : undefined} className="size-20" />
+          <span className={cn("text-[18px] leading-6", ink)} style={HEAD}>
             {name}
           </span>
         </div>
@@ -1429,7 +1429,7 @@ function BotFaces() {
 }
 
 const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean }> }[] = [
-  { title: "Bot faces", takes: { "bot-faces": { name: "Four bots, four shapes and colours, Developer working", Art: BotFaces } } },
+  { title: "Bot faces", takes: { "bot-faces": { name: "Developer, Designer and CTO on white, Developer working", Art: BotFaces } } },
   { title: "Terminal tabs", takes: { "terminal-tab": { name: "Terminal picked in the tab row, a dev server in it", Art: TerminalTab } } },
   { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Boat, Instabox, Agent37, E2B; Instabox picked", Art: SandboxPick } } },
   { title: "Bases that set themselves up", takes: { "base-build": { name: "A base's steps: done, Auto fix at work, Save base to come", Art: BaseSetup } } },

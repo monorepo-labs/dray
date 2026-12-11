@@ -19,10 +19,10 @@ const SANDBOXES = { label: "Open Sandboxes settings", target: "settings/sandboxe
 export const NEXT_RELEASE: Highlight[] = [
   // Bot faces (#2035).
   card(
-    "Your bots have new faces",
+    "Your bots got plastic surgery",
     "Pick from ten shapes and twelve colours, and see at a glance when a bot is working.",
     "bot-faces",
-    "Four bots, Developer, Designer, CTO and Marketer, each a different shape and colour, Developer working",
+    "Three bots, Developer, Designer and CTO, each a different shape and colour, Developer working",
   ),
   // Terminal tabs (#1989).
   card(
