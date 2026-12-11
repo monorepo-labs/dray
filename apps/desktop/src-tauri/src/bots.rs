@@ -318,9 +318,10 @@ async fn ensure_dray_bot() -> Result<()> {
     // A Dray Bot already in the list is one made before its marker could be
     // written — a stop between the two writes. Only it carries a welcome.
     if !read_list().await?.iter().any(|b| b.welcome.is_some()) {
-        // The nub in blue (#1076). What is stored as the welcome only marks
-        // the bot as one: `greeting` rebuilds the words on every read.
-        let avatar = BotAvatar { shape: "nub".into(), hue: 250.0, colour: None };
+        // The round face in blue, as onboarding draws it (#2034; the nub
+        // before). What is stored as the welcome only marks the bot as one:
+        // `greeting` rebuilds the words on every read.
+        let avatar = BotAvatar { shape: "round".into(), hue: 250.0, colour: Some("blue".into()) };
         make_bot(DRAY_BOT.into(), Some(avatar), Some(welcome_text(DRAY_BOT, None))).await?;
     }
     tokio::fs::create_dir_all(bots_dir().await?).await?;
