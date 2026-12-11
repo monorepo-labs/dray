@@ -652,6 +652,7 @@ fn session_named(request: &Request) -> Option<&str> {
         Request::SetNeed(r) => Some(&r.session_id),
         Request::AskQuestion(r) => Some(&r.session_id),
         Request::CloseQuestion(r) | Request::ListQuestions(r) => Some(&r.session_id),
+        Request::ReadMessage(r) => Some(&r.session_id),
         Request::React(r) => Some(&r.session_id),
         Request::SetModel(r) => Some(&r.session_id),
         // Never `AddVideo` or `AddImage`: its path is this machine's, and forwarded it would
@@ -1466,6 +1467,19 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             Ok(Response::Questions {
                 questions: crate::questions::for_session(&close.session_id).iter().map(crate::questions::summary).collect(),
             })
+        }
+        Request::ReadMessage(read) => {
+            let id = read.id.trim();
+            let text = match crate::store::find_message(&read.session_id, id).await? {
+                Some(text) => text,
+                // A question still open that no reply has named yet.
+                None => crate::questions::for_session(&read.session_id)
+                    .into_iter()
+                    .find(|q| q.id == id)
+                    .map(|q| q.text)
+                    .with_context(|| format!("no message {id} in session {}", read.session_id))?,
+            };
+            Ok(Response::Message { text })
         }
         Request::ListQuestions(list) => Ok(Response::Questions {
             questions: crate::questions::for_session(&list.session_id).iter().map(crate::questions::summary).collect(),

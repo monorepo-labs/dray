@@ -26,14 +26,17 @@ import { useLocalStorage } from "@/hooks/useLocalStorage";
 import { relativeTime } from "@/lib/format";
 import {
   SECTIONS,
+  ghSlug,
   inboxSection,
   matchesPullSearch,
   rowRepoName,
+  shownPullsErrors,
   type InboxRow,
+  type PullsError,
   type PeopleFilter,
 } from "@/lib/prInbox";
 import { cn } from "@/lib/utils";
-import type { Bot, PrUnavailable, SessionIndexItem } from "@/types/events";
+import type { Bot, SessionIndexItem } from "@/types/events";
 import type { CliMissing } from "@/lib/pr";
 
 /// Which workspace's projects the page lists: the active space's, or every one.
@@ -129,7 +132,7 @@ export default function PullsView({
   /// repo to ask about it from.
   missing: { error: CliMissing; cwd: string } | null;
   /// Repos whose last read failed for a reason worth saying.
-  errors: { name: string; error: PrUnavailable }[];
+  errors: PullsError[];
   /// Machines that are down holding a project whose repo can't be named, so
   /// its pull requests can't be listed until they are back.
   offline: string[];
@@ -155,7 +158,16 @@ export default function PullsView({
 }) {
   const [repo, setRepo] = useLocalStorage<string | null>("ade.pullsRepo", null);
 
-  const repos = useMemo(() => [...new Set(rows.map(rowRepoName))].sort(), [rows]);
+  // A repo whose read failed is listed too, so picking it can say why it is empty.
+  const repos = useMemo(
+    () => {
+      const named = new Set(rows.map(rowRepoName));
+      const lower = new Set([...named].map(ghSlug));
+      for (const { repo } of errors) if (repo && !lower.has(ghSlug(repo))) named.add(repo);
+      return [...named].sort();
+    },
+    [rows, errors],
+  );
   // A repo picked under another scope may have no rows here; the filter then
   // reads as off rather than hiding the whole list behind a name not listed.
   const repoShown = repo && repos.includes(repo) ? repo : null;
@@ -281,7 +293,7 @@ export default function PullsView({
         </p>
       )}
 
-      {errors.map(({ name, error }) => (
+      {shownPullsErrors(errors, repoShown).map(({ name, error }) => (
         <p key={name} className="border-b border-border px-3 py-2 text-ui text-destructive">
           {name}: {error.kind === "other" ? error.detail : "could not be read."}
         </p>

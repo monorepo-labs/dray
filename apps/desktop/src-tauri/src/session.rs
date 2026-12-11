@@ -2879,7 +2879,7 @@ impl SessionManager {
         }
         #[cfg(any(feature = "serve", feature = "desktop"))]
         crate::headless::close_session(session_id);
-        crate::share::close_session(session_id);
+        crate::share::close_session(session_id).await;
         // Settled is done with, so the profile goes too: an unsettled session's
         // browser starts signed out. Both, whichever browser made one.
         #[cfg(feature = "cef")]
@@ -4401,7 +4401,7 @@ async fn deliver_prompt(
     // What the reader replies to goes ahead of their words and, like the tag
     // below, is never logged: the bubble draws it from `reply_to` instead.
     let reply = origin.as_ref().and_then(|o| o.reply.clone()).filter(|_| from.is_none() && !slash);
-    let quote = reply.as_ref().map(crate::questions::quote_for_agent);
+    let quote = reply.as_ref().and_then(crate::questions::quote_for_agent);
     let given = match &quote {
         Some(quote) => format!("{quote}\n\n{given}"),
         None => given,
