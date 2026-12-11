@@ -1299,6 +1299,7 @@ pub fn run() {
             servers::reconnect_servers,
             servers::server_invoke,
             servers::server_cancel,
+            servers::terminal_events,
             servers::update_server,
             servers::restart_server_now,
             servers::servers_behind,

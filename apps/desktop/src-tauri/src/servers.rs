@@ -353,6 +353,11 @@ impl Conn {
 /// In `servers.json` order.
 static CONNS: LazyLock<Mutex<Vec<Conn>>> = LazyLock::new(Default::default);
 static SINK: OnceLock<Sink> = OnceLock::new();
+/// Where terminal events go instead of `server_event`. An event reaches the
+/// page as a script WebKit evaluates, payload inside it, and a flood's 32KB
+/// chunks run through as scripts grew it ~100MB a burst; a channel hands a
+/// large one over the IPC protocol.
+static TERMINAL_EVENTS: Mutex<Option<tauri::ipc::Channel<Value>>> = Mutex::new(None);
 static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
 
 fn conns() -> std::sync::MutexGuard<'static, Vec<Conn>> {
@@ -2082,7 +2087,12 @@ async fn serve(id: &str, ws: Socket) {
             if follows && event == "machines_shared" {
                 follow(id, &payload);
             }
-            let _ = sink.emit("server_event", json!({ "server": id, "event": event, "payload": payload }));
+            let frame = json!({ "server": id, "event": event, "payload": payload });
+            let channel = event.starts_with("terminal_").then(|| TERMINAL_EVENTS.lock().unwrap().clone()).flatten();
+            match channel {
+                Some(channel) => drop(channel.send(frame)),
+                None => drop(sink.emit("server_event", frame)),
+            }
         }
     }
     writer.abort();
@@ -2660,6 +2670,13 @@ impl Drop for Ticket {
     fn drop(&mut self) {
         TICKETS.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
     }
+}
+
+/// Takes every server's terminal events from here on, in place of the page's
+/// last channel.
+#[tauri::command]
+pub fn terminal_events(channel: tauri::ipc::Channel<Value>) {
+    *TERMINAL_EVENTS.lock().unwrap() = Some(channel);
 }
 
 /// Drops a `server_invoke` still out: its caller is answered `cancelled` now,

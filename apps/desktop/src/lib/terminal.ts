@@ -95,7 +95,7 @@ function claimKeys(row: string) {
       return;
     }
     releaseKeys(row, live);
-    live.engine.focus();
+    live.engine?.focus();
   }, 400);
   claim = { row, typed: "", live: null, until: performance.now() + 1500, timer };
   if (claimListening) return;
@@ -133,7 +133,7 @@ function claimKeys(row: string) {
       }
       claim.live.queue += data;
       void flush(claim.live);
-      claim.live.engine.focus();
+      claim.live.engine?.focus();
     },
     true,
   );
@@ -157,7 +157,7 @@ export function releaseKeys(row: string, live: Live) {
 /// terminal's own focus on mount lands nowhere.
 export function focusTerminal(row: string) {
   const tab = litTerminal(row);
-  if (tab) lives.get(liveKey(tab.server, terminalId(row, tab.home)))?.engine.focus();
+  if (tab) lives.get(liveKey(tab.server, terminalId(row, tab.home)))?.engine?.focus();
 }
 
 /// Puts the row back on its own view: the New task page's composer.
@@ -191,7 +191,10 @@ const terminalId = (row: string, home: boolean) => (home ? `${row}:home` : row);
 const liveKey = (server: ServerId, terminal: string) => `${server}|${terminal}`;
 
 export type Live = {
-  engine: Engine;
+  /// The emulator, while the tab is on screen or was lately; null asleep.
+  engine: Engine | null;
+  /// Puts it to sleep once the tab has been off screen `SLEEP_AFTER`.
+  sleepTimer?: ReturnType<typeof setTimeout>;
   server: ServerId;
   row: string;
   home: boolean;
@@ -237,14 +240,28 @@ function parsedTo(live: Live, end: number) {
   void invoke("terminal_ack", { sessionId: live.row, home: live.home, end: live.parsed }, live.server).catch(() => {});
 }
 
+/// How long a terminal off screen keeps its emulator. Past it the emulator
+/// goes — its screen, scrollback and GPU renderer, 60–80MB with a flood behind
+/// it — and the server stops sending; showing it again draws the server's copy.
+const SLEEP_AFTER = 20_000;
+
 const lives = new Map<string, Live>();
 
-export function liveFor(server: ServerId, row: string, home: boolean, theme: EngineTheme): Live {
+export function liveFor(server: ServerId, row: string, home: boolean): Live {
   const key = liveKey(server, terminalId(row, home));
   const found = lives.get(key);
   if (found) return found;
+  const live: Live = { engine: null, server, row, home, end: 0, pending: [], exited: false, attached: false, opening: null, queue: "", sending: false, parsed: 0, acked: 0, regap: false, prompt: null, prompted: null };
+  lives.set(key, live);
+  return live;
+}
+
+/// The terminal's emulator, made again where it slept.
+export function wake(live: Live, theme: EngineTheme): Engine {
+  clearTimeout(live.sleepTimer);
+  if (live.engine) return live.engine;
   const engine = createEngine(theme);
-  const live: Live = { engine, server, row, home, end: 0, pending: [], exited: false, attached: false, opening: null, queue: "", sending: false, parsed: 0, acked: 0, regap: false, prompt: null, prompted: null };
+  live.engine = engine;
   engine.onData((data) => {
     // A key after the shell exited starts a fresh one, as a terminal app's does.
     if (live.exited) return void attach(live);
@@ -254,11 +271,24 @@ export function liveFor(server: ServerId, row: string, home: boolean, theme: Eng
   engine.onResize(({ rows, cols }) => {
     clearTimeout(live.resizeTimer);
     live.resizeTimer = setTimeout(() => {
-      void invoke("terminal_resize", { sessionId: row, home, rows, cols }, server).catch(() => {});
+      void invoke("terminal_resize", { sessionId: live.row, home: live.home, rows, cols }, live.server).catch(() => {});
     }, 80);
   });
-  lives.set(key, live);
-  return live;
+  return engine;
+}
+
+/// The tab went off screen: its emulator sleeps unless it comes back first.
+export function rest(live: Live) {
+  clearTimeout(live.sleepTimer);
+  live.sleepTimer = setTimeout(() => sleep(live), SLEEP_AFTER);
+}
+
+function sleep(live: Live) {
+  if (live.opening) return rest(live);
+  const key = liveKey(live.server, terminalId(live.row, live.home));
+  if (lives.get(key) !== live) return;
+  endLive(key);
+  void invoke("terminal_unwatch", { sessionId: live.row, home: live.home }, live.server).catch(() => {});
 }
 
 async function flush(live: Live) {
@@ -298,17 +328,19 @@ function refetch(live: Live) {
 
 async function open(live: Live) {
   live.pending = [];
-  const { rows, cols } = live.engine.size();
+  const engine = live.engine;
+  if (!engine) return;
+  const { rows, cols } = engine.size();
   try {
     const snap = await invoke<{ data: string; end: number; exited: number | null }>(
       "terminal_open",
       { sessionId: live.row, home: live.home, rows, cols },
       live.server,
     );
-    live.engine.reset();
+    engine.reset();
     live.end = snap.end;
     live.parsed = live.acked = 0;
-    live.engine.write(snap.data, () => parsedTo(live, snap.end));
+    engine.write(snap.data, () => parsedTo(live, snap.end));
     live.exited = snap.exited !== null;
     // A shell that has drawn nothing yet is still starting: keys wait for its
     // prompt, or 1.5s where it prints none.
@@ -323,12 +355,12 @@ async function open(live: Live) {
     for (const chunk of held) apply(live, chunk.start, chunk.end, chunk.data);
   } catch (e) {
     live.pending = null;
-    live.engine.write(`\r\n\x1b[2m${String(e)}\x1b[0m\r\n`);
+    engine.write(`\r\n\x1b[2m${String(e)}\x1b[0m\r\n`);
   }
 }
 
 function apply(live: Live, start: number, end: number, data: string) {
-  if (start < live.end) return;
+  if (!live.engine || start < live.end) return;
   // Output skipped: the server let this client fall behind a flood rather
   // than drop it. The screen is fetched again whole.
   if (start > live.end) return refetch(live);
@@ -346,7 +378,14 @@ function endLive(key: string) {
   const live = lives.get(key);
   if (!live) return;
   lives.delete(key);
-  live.engine.dispose();
+  clearTimeout(live.sleepTimer);
+  clearTimeout(live.resizeTimer);
+  if (claim?.live === live) {
+    clearTimeout(claim.timer);
+    claim = null;
+  }
+  live.engine?.dispose();
+  live.engine = null;
 }
 
 let started = false;
@@ -355,7 +394,7 @@ function startEvents() {
   started = true;
   void listen<{ terminal: string; start: number; end: number; data: string }>("terminal_output", ({ payload, server }) => {
     const live = lives.get(liveKey(server, payload.terminal));
-    if (!live) return;
+    if (!live?.engine) return;
     if (live.pending) live.pending.push(payload);
     else apply(live, payload.start, payload.end, payload.data);
   });
@@ -363,13 +402,13 @@ function startEvents() {
     const live = lives.get(liveKey(server, payload.terminal));
     if (!live) return;
     live.exited = true;
-    live.engine.write(`\r\n\x1b[2m[exited ${payload.code}]\x1b[0m\r\n`);
+    live.engine?.write(`\r\n\x1b[2m[exited ${payload.code}]\x1b[0m\r\n`);
   });
   // The server skipped output this client was too far behind on.
   void listen<{ terminals: string[] }>("terminal_gap", ({ payload, server }) => {
     for (const terminal of payload.terminals ?? []) {
       const live = lives.get(liveKey(server, terminal));
-      if (live) refetch(live);
+      if (live?.engine) refetch(live);
     }
   });
   // An agent opening one puts its tab up, unlit, wherever its row is.
@@ -390,7 +429,7 @@ function startEvents() {
   // A new socket heard nothing while it was down, and a restarted server
   // holds a fresh shell.
   onServerConnected((server) => {
-    for (const live of lives.values()) if (live.server === server) void attach(live);
+    for (const live of lives.values()) if (live.server === server && live.engine) void attach(live);
   });
 }
 

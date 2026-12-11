@@ -21,8 +21,6 @@ export type Engine = {
   fit: () => boolean;
   size: () => { rows: number; cols: number };
   setTheme: (theme: EngineTheme) => void;
-  /// The GPU renderer, held only while the terminal is on screen.
-  setVisible: (visible: boolean) => void;
   onData: (fn: (data: string) => void) => void;
   onResize: (fn: (size: { rows: number; cols: number }) => void) => void;
   dispose: () => void;
@@ -32,10 +30,6 @@ const FONT = "'Geist Mono Variable', ui-monospace, monospace";
 /// Lines kept above the screen. Each is a row of cells in typed arrays; at
 /// 5000 a wide terminal held several MB, and the server keeps its own tail.
 const SCROLLBACK = 2000;
-/// How long a hidden terminal keeps its GPU renderer. A renderer made again on
-/// every show leaked ~22MB of WebKit graphics memory each time, so a quick
-/// look at the chat and back keeps the one it has.
-const HIDDEN_GRACE = 20_000;
 
 /// Gives a canvas's WebGL context back now: dropping the canvas leaves it to
 /// the collector, and WebKit held each one's graphics memory until then.
@@ -65,23 +59,7 @@ export function createEngine(theme: EngineTheme): Engine {
   term.loadAddon(fit);
   let opened = false;
   let webgl: WebglAddon | null = null;
-  let release: ReturnType<typeof setTimeout> | undefined;
-  // A WebGL context and its glyph atlas cost tens of MB each, so a terminal
-  // hidden a while gives its up; xterm's DOM renderer stands in until shown.
-  const drop = () => {
-    if (!webgl) return;
-    const canvases = [...el.querySelectorAll("canvas")];
-    webgl.dispose();
-    webgl = null;
-    loseContexts(canvases);
-  };
-  const gpu = (on: boolean) => {
-    clearTimeout(release);
-    if (!on) {
-      release = setTimeout(drop, HIDDEN_GRACE);
-      return;
-    }
-    if (webgl || !opened) return;
+  const gpu = () => {
     try {
       const addon = new WebglAddon();
       // A lost context falls back to the DOM renderer rather than a blank grid.
@@ -101,7 +79,7 @@ export function createEngine(theme: EngineTheme): Engine {
     if (opened || !el.isConnected) return opened;
     term.open(el);
     opened = true;
-    gpu(true);
+    gpu();
     return true;
   };
   return {
@@ -118,13 +96,18 @@ export function createEngine(theme: EngineTheme): Engine {
     setTheme: (next) => {
       term.options.theme = next;
     },
-    setVisible: gpu,
     onData: (fn) => void term.onData(fn),
     onResize: (fn) => void term.onResize(fn),
     dispose: () => {
-      clearTimeout(release);
-      drop();
+      // Disposed focused, xterm kept a render callback scheduled that held the
+      // whole terminal for good; removing a focused element fires no blur.
+      term.textarea?.dispatchEvent(new FocusEvent("blur"));
+      const canvases = [...el.querySelectorAll("canvas")];
+      webgl?.dispose();
+      webgl = null;
+      loseContexts(canvases);
       term.dispose();
+      el.remove();
     },
   };
 }

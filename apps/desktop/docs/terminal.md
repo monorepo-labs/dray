@@ -51,11 +51,19 @@ acked all it was sent acks nothing more, so a gap held for its next ack froze
 the screen for good after a burst, two bursts in five on a Mac. The client
 refetches the screen on a gap, and one that lands while a refetch is out
 refetches again after it, since that one may have read the screen before the
-hole. Chunks that arrive during a refetch are held and applied after. Unchecked, a
+hole. Chunks that arrive during a refetch are held and applied after. Each
+chunk carries its `end` offset, so the client counts bytes without copying the
+data. Unchecked, a
 `yes` burst queued faster than WebKit drew it, and WebContent grew by 340MB
 on a Mac. WebKit keeps what a burst made it allocate and gives it back
 slowly, closed tab or not; the window keeps that a one-off high-water mark
 rather than something every burst adds to.
+
+**Terminal events reach the page on a channel of their own** (servers.rs's
+`TERMINAL_EVENTS`, `terminal_events`), never `server_event`. Tauri delivers
+an event as a script the webview evaluates with the payload inside it, so a
+flood's 32KB chunks ran through WebKit as hundreds of scripts; a `Channel`
+hands one over 8KB over the IPC protocol as a response body.
 
 **Output goes out at most every 5ms per terminal** (`COALESCE`). An idle
 terminal's echo goes at once; under a flood reads gather, 122 events for
@@ -73,9 +81,12 @@ Measured on the Linux box, release `dray-serve`, a debug app:
 - Server: ~0.3MB per terminal plus the shell (~6MB for bash). A terminal that
   has scrolled through 17MB holds ~7MB more: the 512KB tail and 1000 lines of
   `vt100` cells for the agent (`SCROLLBACK`).
-- Webview: the first terminal ~128MB on a fresh page (xterm and a WebGL
-  context, drawn in software on a box with no GPU), ~30MB later on; a further
-  one ~7MB while hidden. The emulator keeps 2000 lines of scrollback.
+- Webview: the first terminal ~90MB on a fresh page (xterm and a WebGL
+  context, drawn in software on a box with no GPU), 10–40MB later on, and
+  nothing once asleep. A 16MB flood through a visible one leaves next to
+  nothing behind; on the event path it left ~100MB. Five opened, flooded and
+  closed three times over, WebKit settled 15–20MB higher each time, every
+  emulator collected. The emulator keeps 2000 lines of scrollback.
 - Keystroke echo: 0.26ms median through the server; 3ms to reach the page and
   8ms to the next drawn frame in the app (p95 7ms and 18ms).
 - Output: 24–27MB/s through the server. A 17MB `seq` floods the webview at
@@ -87,7 +98,7 @@ xterm.js with the WebGL and fit add-ons, named in
 [terminalEngine.ts](../src/lib/terminalEngine.ts) alone, so ghostty-web
 (xterm.js's API over Ghostty) swaps in there. One emulator per terminal lives
 in a module map and is moved into the pane on mount, so switching tabs keeps
-its scrollback and selection without a replay. A page reload loses the tabs,
+its scrollback and selection without a replay, until it sleeps (below). A page reload loses the tabs,
 as it does every titlebar tab; reopening one joins the running shell.
 
 **Its background is the sheet's colour, computed, never transparent**: WebGL
@@ -95,6 +106,10 @@ draws a transparent grid black on WebKitGTK. `themeFor` lays
 `--background`, `--surface-frame` and `--surface-sheet` on a canvas the way
 the page lays them, and the pane wears the same colour so its padding draws
 no seam. Under real vibrancy on a Mac this can differ by a shade.
+
+**Cmd+W closes the terminal tab on screen**, the New task page's included.
+On Linux and Windows Ctrl+W inside the terminal is the shell's delete-word,
+as in any terminal app, so the chord closes the tab only from outside it.
 
 **Opening one from the + menu keeps focus in it** (`onCloseAutoFocus`). Handed
 back to +, the reader's first space reopened the menu and Enter picked Diff.
@@ -106,13 +121,23 @@ landed in the chat and the terminal looked deaf. Held keys go to the
 terminal in order; the claim ends on the first key that reaches xterm itself,
 on any click, or after 1.5s.
 
-**A terminal hidden 20s gives up its WebGL renderer** (`setVisible`,
-`HIDDEN_GRACE`): each context and glyph atlas cost ~30MB. Not at once: made
-again on every show, the renderer leaked ~22MB of WebKit graphics memory per
-show on a Mac, so a glance at the chat and back keeps the one it has. Dropped,
-its context is lost explicitly (`WEBGL_lose_context`) rather than left to the
-collector. Each chunk carries its `end` offset, so the client counts bytes
-without copying the data.
+**A terminal off screen 20s sleeps** (`SLEEP_AFTER`, `rest`/`wake`): its
+emulator is disposed whole — screen, scrollback, WebGL renderer — and
+`terminal_unwatch` stops the server sending it; the shell runs on. Showing it
+again builds a fresh emulator from the server's snapshot. A live emulator cost
+60–80MB a terminal on a Mac and a flood through it more, and WebKit gave
+little of that back while the emulator lived. Not at once: a glance at the chat
+and back keeps the one it has, as a renderer made again on every show cost
+~22MB of graphics memory each time. Disposed, its WebGL context is lost
+explicitly (`WEBGL_lose_context`) rather than left to the collector.
+
+**An emulator is blurred before it is disposed.** Disposed with focus in its
+textarea — Cmd+W from inside it, or a tab hidden and put to sleep — xterm
+kept a render callback scheduled that held the whole terminal, buffers
+included, for the life of the page: removing a focused element fires no
+`blur`, so xterm never learned it had lost focus. Found with a heap snapshot
+over WebKit's remote inspector (`WEBKIT_INSPECTOR_HTTP_SERVER`): the path ran
+from a GC root through `RenderDebouncer` to the `Terminal`.
 
 **Keys wait for a fresh shell's first output.** Sent sooner, the tty echoed
 them above the prompt and the shell drew them again after it.

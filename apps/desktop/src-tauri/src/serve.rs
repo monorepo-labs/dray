@@ -1172,10 +1172,10 @@ struct Call {
     args: Value,
 }
 
-/// The terminal a `terminal_open`, `terminal_ack` or `terminal_close` names,
-/// as terminal.rs keys it.
+/// The terminal a `terminal_open`, `terminal_ack`, `terminal_unwatch` or
+/// `terminal_close` names, as terminal.rs keys it.
 fn terminal_watch(call: &Call) -> Option<String> {
-    if !matches!(call.cmd.as_str(), "terminal_open" | "terminal_close" | "terminal_ack") {
+    if !matches!(call.cmd.as_str(), "terminal_open" | "terminal_close" | "terminal_ack" | "terminal_unwatch") {
         return None;
     }
     let session = call.args["sessionId"].as_str()?;
@@ -2086,6 +2086,13 @@ async fn connection(
                     if let (Some(watch), Some(end)) = (watching.get_mut(&id), call.args["end"].as_u64()) {
                         watch.parsed = watch.parsed.max(end);
                     }
+                    let _ = replies.send(reply(&call.id, Ok(Json::from(Value::Null))));
+                    continue;
+                }
+                // A tab hidden a while: its client stops drawing it, so this
+                // connection stops sending it, and the shell runs on.
+                "terminal_unwatch" => {
+                    watching.remove(&id);
                     let _ = replies.send(reply(&call.id, Ok(Json::from(Value::Null))));
                     continue;
                 }

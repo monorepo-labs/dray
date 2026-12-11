@@ -1,11 +1,22 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 
-import { attach, liveFor, releaseKeys, themeFor, useTerminalTabs } from "@/lib/terminal";
+import { attach, liveFor, releaseKeys, rest, themeFor, useTerminalTabs, wake, type Live } from "@/lib/terminal";
 import type { ServerId } from "@/lib/transport";
+
+/// Puts the terminal's emulator in `box`, waking it where it slept, and
+/// draws the server's screen into a fresh one.
+function show(live: Live, box: HTMLDivElement) {
+  const engine = wake(live, themeFor(box));
+  if (engine.el.parentElement !== box) box.replaceChildren(engine.el);
+  // Sized before the attach, so a new shell starts at the box's size.
+  engine.fit();
+  if (!live.attached) void attach(live);
+  return engine;
+}
 
 /// One terminal, drawn into this box. The emulator outlives the pane: it is
 /// moved in on mount and out on unmount, so switching tabs or sessions keeps
-/// its screen, scrollback and selection.
+/// its screen, scrollback and selection, until it has been off screen a while.
 function TerminalPane({
   server,
   row,
@@ -23,20 +34,17 @@ function TerminalPane({
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    const live = liveFor(server, row, home, themeFor(el));
+    // Looked up each time: a terminal that slept comes back as a new one.
+    const live = () => liveFor(server, row, home);
     // The box wears the grid's colour, so its padding and the part-cell left
     // over at the edges draw no seam against it.
     const paint = () => {
       const theme = themeFor(el);
-      live.engine.setTheme(theme);
+      live().engine?.setTheme(theme);
       el.style.background = theme.background ?? "";
     };
     paint();
-    el.appendChild(live.engine.el);
-    // Sized before the attach, so a new shell starts at the box's size.
-    live.engine.fit();
-    if (!live.attached) void attach(live);
-    const observer = new ResizeObserver(() => live.engine.fit());
+    const observer = new ResizeObserver(() => live().engine?.fit());
     observer.observe(el);
     // The app's palette and mode move under it.
     const retheme = new MutationObserver(paint);
@@ -44,24 +52,26 @@ function TerminalPane({
     return () => {
       observer.disconnect();
       retheme.disconnect();
-      live.engine.el.remove();
+      const gone = live();
+      gone.engine?.el.remove();
+      rest(gone);
     };
   }, [server, row, home]);
 
-  useEffect(() => {
-    if (!box.current) return;
-    const live = liveFor(server, row, home, themeFor(box.current));
-    live.engine.setVisible(active);
-    if (!active) return;
-    live.engine.fit();
-    live.engine.focus();
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const live = liveFor(server, row, home);
+    if (!active) return rest(live);
+    const engine = show(live, el);
+    engine.focus();
     releaseKeys(row, live);
     // Again once the view is drawn, should anything take it during the switch:
     // keys then went nowhere until the reader clicked in.
-    const frame = requestAnimationFrame(() => live.engine.focus());
+    const frame = requestAnimationFrame(() => live.engine?.focus());
     return () => {
       cancelAnimationFrame(frame);
-      live.engine.setVisible(false);
+      rest(live);
     };
   }, [active, server, row, home]);
 
@@ -69,7 +79,7 @@ function TerminalPane({
 }
 
 /// The row's lit terminal. Only it is mounted: the others' emulators wait
-/// outside the page, still taking output.
+/// outside the page, still taking output, and sleep after a while.
 export default function TerminalView({ row, active, onEmpty }: { row: string; active: boolean; onEmpty: () => void }) {
   const { tabs, lit } = useTerminalTabs(row);
   const tab = tabs.find((t) => t.key === lit) ?? null;

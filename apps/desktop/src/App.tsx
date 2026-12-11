@@ -133,7 +133,7 @@ import { nextEffort } from "@/components/composer/ModelSelector";
 import { AGENT_LABELS, HARNESS_ORDER, nextHarness } from "@/lib/model";
 import { cycledModels } from "@/lib/starredModels";
 import ViewTabs, { closeActiveTab, ItemTab, NewTaskTabs, type ViewTab } from "@/components/layout/ViewTabs";
-import { NEW_TASK_ROW, unlightTerminal, useTerminalTabs } from "@/lib/terminal";
+import { NEW_TASK_ROW, closeTerminal, unlightTerminal, useTerminalTabs } from "@/lib/terminal";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { attachmentKey, clearAttachments, pickAttachments, readAttachments, restoreAttachments } from "@/hooks/useAttachments";
@@ -3641,24 +3641,6 @@ function App() {
       viewTab === "terminal" ||
       fullBrowserOpen ||
       !!strip?.lit);
-  const closeTabOrPane = () => {
-    if (!selectedSessionId) return;
-    // The row's own close, so the chord lands where the cross would — and
-    // reaches the Files and Diff tabs themselves once nothing is open in them.
-    if (rowTabOnScreen && closeActiveTab()) return;
-    if (fileShown && activeFile) return closeFile(selectedSessionId, activeFile);
-    if (fullBrowserOpen) return closeBrowserTab();
-    if (gridShown) closeSessionPane(selectedSessionId);
-  };
-  // Bound only where it has something to close: `useHotkey` claims every chord
-  // it matches, and a ⌘W that eats the key and does nothing is worse than one
-  // the app never had.
-  const hasCloseTarget =
-    rowTabOnScreen ||
-    fileShown ||
-    (fullBrowserOpen && (pendingBrowserTab || !!hasBrowserTabs)) ||
-    gridShown;
-  useHotkey("tab.close", closeTabOrPane, { enabled: hasCloseTarget });
   // ⌘E for the right pane against ⌘B for the left.
   //
   // Bound to the bare toggle, deliberately: the titlebar's PR face picks its
@@ -3903,6 +3885,28 @@ function App() {
   const newTaskPage = !pageOpen && !shownSession && !welcomeBot;
   const newTaskTerminals = useTerminalTabs(NEW_TASK_ROW);
   const newTaskTermLit = newTaskPage && newTaskTerminals.lit !== null;
+  const closeTabOrPane = () => {
+    // The New task page's terminal tabs live in its own row, which the
+    // session row's close never sees.
+    if (newTaskTermLit && newTaskTerminals.lit) return closeTerminal(NEW_TASK_ROW, newTaskTerminals.lit);
+    if (!selectedSessionId) return;
+    // The row's own close, so the chord lands where the cross would — and
+    // reaches the Files and Diff tabs themselves once nothing is open in them.
+    if (rowTabOnScreen && closeActiveTab()) return;
+    if (fileShown && activeFile) return closeFile(selectedSessionId, activeFile);
+    if (fullBrowserOpen) return closeBrowserTab();
+    if (gridShown) closeSessionPane(selectedSessionId);
+  };
+  // Bound only where it has something to close: `useHotkey` claims every chord
+  // it matches, and a ⌘W that eats the key and does nothing is worse than one
+  // the app never had.
+  const hasCloseTarget =
+    newTaskTermLit ||
+    rowTabOnScreen ||
+    fileShown ||
+    (fullBrowserOpen && (pendingBrowserTab || !!hasBrowserTabs)) ||
+    gridShown;
+  useHotkey("tab.close", closeTabOrPane, { enabled: hasCloseTarget });
   // Onboarding (#1421) introduces Dray Bot and ends in its chat.
   const drayBot = bots.find((b) => b.welcome) ?? bots[0];
   const onDrayBot =
