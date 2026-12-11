@@ -756,7 +756,7 @@ fn parse_github_identifier(text: &str) -> Option<String> {
         return None;
     }
 
-    Some(format!("{repo}#{digits}"))
+    Some(format!("{}#{digits}", gitlab::lower_host(repo)))
 }
 
 /// What a prompt's tags came to.
@@ -1298,6 +1298,14 @@ mod tests {
         assert!(out.linked.is_empty());
     }
 
+    /// `--issue Git.Corp:8443/g/p#5` beside `#git.corp:8443/g/p#5` in the text
+    /// is one issue: a GitLab host is lowercased on both.
+    #[test]
+    fn a_gitlab_host_named_in_two_cases_is_one_tag() {
+        let wanted = wanted_tags("see #git.corp:8443/g/p#5", &["Git.Corp:8443/g/p#5".into()]);
+        assert_eq!(wanted, vec![WantedTag { id: "git.corp:8443/g/p#5".to_string(), in_text: true, named: true }]);
+    }
+
     #[test]
     fn a_named_issue_the_text_already_names_is_not_appended_twice() {
         let prompt = "look at #DRA-53 please";
@@ -1433,6 +1441,11 @@ mod tests {
         assert_eq!(IssueTracker::of("localhost:8929/group/project#12"), IssueTracker::Gitlab);
         assert_eq!(parse_identifier("localhost:/group/project#12"), None);
         assert_eq!(parse_identifier("localhost:89a/group/project#12"), None);
+        // A GitLab host is lowercased as the issue names it, the frontend's
+        // `parseIdentifier` alike; a path and a GitHub slug keep their case.
+        assert_eq!(parse_identifier("Git.Corp:8443/g/p#5").as_deref(), Some("git.corp:8443/g/p#5"));
+        assert_eq!(parse_identifier("My.Group/Sub/App#1").as_deref(), Some("my.group/Sub/App#1"));
+        assert_eq!(parse_identifier("My.Org/Repo#1").as_deref(), Some("My.Org/Repo#1"));
         // A bare link records the identifier in both fields, so this is the
         // path that decides which tracker an unresolved tag is filed under.
         assert_eq!(bare_ref("a/b#1".into()).tracker, IssueTracker::Github);
