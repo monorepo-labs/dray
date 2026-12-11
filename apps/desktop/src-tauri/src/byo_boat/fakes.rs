@@ -88,11 +88,36 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// Programs a machine's scripts call that act on the whole host, each a
+/// no-op here, first on `PATH`. The test host is a real Dray server's: a
+/// seed's `systemctl --user restart dray` reached its user manager and
+/// restarted the server under every session on it, and `pkill -x dray-serve`
+/// killed it.
+fn stubs() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dray-fake-stubs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["systemctl", "loginctl", "pkill", "killall", "dray", "dray-serve", "sudo"] {
+            let path = dir.join(name);
+            std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        dir
+    })
+}
+
 /// Runs `command` through `program` with the sandbox's folder as its home.
 async fn run(home: &Path, program: &str, args: &[String], stdin: &str, env: &Value, detached: bool) -> (i64, String) {
     use tokio::io::AsyncWriteExt;
     let mut command = tokio::process::Command::new(program);
-    command.args(args).env_clear().env("HOME", home).env("PATH", std::env::var("PATH").unwrap_or_default()).current_dir(home);
+    let path = format!("{}:{}", stubs().display(), std::env::var("PATH").unwrap_or_default());
+    // DRAY_RELAY_OFF: relay.py exits at once rather than listen on this machine.
+    // A runtime dir with no manager in it: a real systemctl reached here anyway
+    // still finds no user manager to act on.
+    command.args(args).env_clear().env("DRAY_RELAY_OFF", "1").env("XDG_RUNTIME_DIR", stubs().join("no-runtime"));
+    command.env("HOME", home).env("PATH", path).current_dir(home);
     if let Some(vars) = env.as_object() {
         for (k, v) in vars {
             command.env(k, v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
@@ -355,14 +380,14 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
                         "starting" => "provisioning",
                         _ => "running",
                     };
-                    json!({ "id": id, "status": s, "public_ports": [{ "port": 7317, "url": format!("https://slug{id}.agent37.test") }] })
+                    json!({ "id": id, "status": s, "public_ports": [{ "port": 7318, "url": format!("https://slug{id}.agent37.test") }] })
                 })
             };
             match (method.as_str(), rest) {
                 ("GET", ["billing"]) => answer(200, json!({ "balance_usd": 5, "tier": "free" })),
                 ("GET", ["instances"]) => answer(200, json!({ "data": [] })),
                 ("POST", ["instances"]) => {
-                    if body["public_ports"][0]["port"] != json!(7317) || body["resources"]["cpu"].is_null() {
+                    if body["public_ports"][0]["port"] != json!(7318) || body["resources"]["cpu"].is_null() {
                         return answer(400, json!({ "error": { "code": "invalid_request", "message": "ports and resources" } }));
                     }
                     let mut w = world.lock().unwrap();

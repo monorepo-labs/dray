@@ -136,6 +136,12 @@ impl Provider {
         self == Provider::Boat
     }
 
+    /// Whether its proxy can't reach dray-serve on loopback, so the machine
+    /// runs [relay.py] in front of it: Agent37's VM.
+    pub fn relays(self) -> bool {
+        self == Provider::Agent37
+    }
+
     /// Whether a create takes the server's files with it. Where it doesn't,
     /// they are written once the sandbox runs and its server restarted.
     pub fn files_at_create(self) -> bool {

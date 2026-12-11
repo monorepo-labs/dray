@@ -10,7 +10,7 @@
 //! encoded ([`sandbox::piped`]). Agent37 keeps no command history it
 //! documents; the values are in the request body alone.
 
-use super::sandbox::{self, Ran, Refusal, Sandbox, Snap, Source, State, PORT, QUICK};
+use super::sandbox::{self, Ran, Refusal, Sandbox, Snap, Source, State, QUICK};
 use crate::analytics::ConnectFailure;
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -25,6 +25,11 @@ pub const STOCK: &str = "agent37-ubuntu";
 /// alone billed, woken by the next request. [`super::watch`] stops one
 /// sooner; this is the backstop while the server is down.
 const IDLE_SLEEP: u64 = 1800;
+
+/// The public port: dray-serve listens on 127.0.0.1 alone and Agent37's
+/// proxy reaches a VM from outside it (measured 2026-12-11: 502 on 7317), so
+/// [relay.py] carries this port to 7317 on the machine.
+pub const RELAY_PORT: u16 = 7318;
 
 /// A VM's shapes, smallest first. Bigger asks get the capped shape, so only
 /// these are offered.
@@ -82,7 +87,7 @@ pub async fn create(key: &str, from: Source<'_>, name: &str, size: &str, _files:
         "metadata": { "dray": "byo" },
         "auto_sleep": true,
         "idle_timeout_seconds": IDLE_SLEEP,
-        "public_ports": [{ "port": PORT, "label": "dray-serve" }],
+        "public_ports": [{ "port": RELAY_PORT, "label": "dray-serve" }],
     });
     match from {
         Source::Image(template) => {
@@ -119,13 +124,13 @@ pub async fn host(key: &str, id: &str) -> Result<String, Refusal> {
     let listed = instance
         .get("public_ports")
         .and_then(Value::as_array)
-        .and_then(|ports| ports.iter().find(|p| p.get("port").and_then(Value::as_u64) == Some(u64::from(PORT))))
+        .and_then(|ports| ports.iter().find(|p| p.get("port").and_then(Value::as_u64) == Some(u64::from(RELAY_PORT))))
         .and_then(|p| p.get("url").and_then(Value::as_str))
         .map(str::to_string);
     let url = match listed {
         Some(url) => url,
         None => {
-            let body = json!({ "port": PORT, "label": "dray-serve" });
+            let body = json!({ "port": RELAY_PORT, "label": "dray-serve" });
             let port = call(key, Method::POST, &format!("/instances/{id}/public-ports"), Some(body), QUICK).await?;
             port.get("url").and_then(Value::as_str).unwrap_or_default().to_string()
         }

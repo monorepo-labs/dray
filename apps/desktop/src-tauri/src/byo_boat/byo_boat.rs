@@ -50,6 +50,7 @@ const LOGIN_SH: &str = include_str!("login.sh");
 const RUN_SH: &str = include_str!("run.sh");
 const SEAL_SH: &str = include_str!("seal.sh");
 const PREPARE_SH: &str = include_str!("prepare.sh");
+const RELAY_PY: &str = include_str!("relay.py");
 /// Dray's machine image, made on a provider that shares none of its own.
 const CLOUD_IMAGE_SH: &str = include_str!("../../../scripts/cloud-image.sh");
 /// Clones `DRAY_REPO` to `~/dray/<name>`, where `clone_github_repo` attaches it.
@@ -57,11 +58,11 @@ const CLONE_SH: &str = r#"n=${DRAY_REPO#*/}; mkdir -p "$HOME/dray" && cd "$HOME/
 [ -d "$n/.git" ] || gh repo clone "$DRAY_REPO" "$n" 2>/dev/null || git clone -q "https://github.com/$DRAY_REPO.git" "$n""#;
 /// Starts the machine's server again onto files just written: systemd's unit
 /// where the image has systemd, else the image's own start-up helper.
-const RESTART_SH: &str = "if [ -d /run/systemd/system ]; then systemctl --user restart dray; else dray server stop >/dev/null 2>&1; \"$HOME/.local/bin/dray-cloud\" boot 2>/dev/null || dray server start; fi";
+const RESTART_SH: &str = "if [ -d /run/systemd/system ] && systemctl --user show-environment >/dev/null 2>&1; then systemctl --user restart dray; else dray server stop >/dev/null 2>&1 || pkill -x dray-serve; sleep 1; \"$HOME/.local/bin/dray-cloud\" boot 2>/dev/null || dray server start; fi";
 
 /// Starts a woken machine's server where nothing else will: no systemd, and
 /// no server answering.
-const ENSURE_SH: &str = "[ -d /run/systemd/system ] || dray server status >/dev/null 2>&1 || \"$HOME/.local/bin/dray-cloud\" boot >/dev/null 2>&1 </dev/null; true";
+const ENSURE_SH: &str = "dray server status >/dev/null 2>&1 || \"$HOME/.local/bin/dray-cloud\" boot >/dev/null 2>&1 </dev/null; true";
 
 /// The snapshot Dray's image is saved under in the reader's account, on a
 /// provider Dray shares no image on.
@@ -216,7 +217,18 @@ async fn seed(c: &Conn, id: &str, token: &str, task: bool) -> Result<(), String>
         c.put_file(id, path, &text).await?;
     }
     c.put_file(id, ".dray/cloud-machine", id).await?;
-    exec(c, id, RESTART_SH, json!({}), 120).await.map(drop)
+    exec(c, id, RESTART_SH, json!({}), 120).await?;
+    relay(c, id).await
+}
+
+/// Starts [relay.py] where the provider's proxy needs it and it isn't
+/// running: after a create, and after a stop that dropped memory.
+async fn relay(c: &Conn, id: &str) -> Result<(), String> {
+    if !c.provider.relays() {
+        return Ok(());
+    }
+    c.put_file(id, ".cache/dray-relay.py", RELAY_PY).await?;
+    exec_detached(c, id, "pgrep -f dray-relay.py >/dev/null || exec python3 \"$HOME/.cache/dray-relay.py\"", json!({})).await
 }
 
 /// Waits for the sandbox to run, then publishes its serve port, and answers
@@ -2264,6 +2276,7 @@ pub async fn resume(mark: &str) -> Result<(), String> {
     // that dropped memory, so it is started here where it isn't running.
     if p != Provider::Boat {
         exec(&c, sandbox, ENSURE_SH, json!({}), 120).await?;
+        relay(&c, sandbox).await?;
     }
     Ok(())
 }
