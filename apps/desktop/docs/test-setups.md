@@ -17,8 +17,8 @@ It targets the dev home of the checkout it runs from: `~/.dray-worktrees/<name>`
 
 | Name | What it writes |
 |---|---|
-| `projects` | Three git repos (`acme-web`, `acme-api`, `notes`) attached as projects, and four sessions with history: one unread with an image, Read/Edit/Bash rows and a list; one whose last turn failed; one pinned; one settled. |
-| `bot` | **Seed Bot**, its chat and six hidden tasks: working, idle, done and unread, waiting on you (a need line), asking (an open question), set aside. The chat has Started-a-task rows, task reports with the bot's replies, a message of the reader's quoting the bot's with a 👍, and a second open question. |
+| `projects` | Three git repos (`acme-web`, `acme-api`, `notes`) attached as projects, and five sessions with history: one unread with an image, Read/Edit/Bash rows and a list; one whose last turn failed; one pinned; one settled; one idle on a hidden tester that is working. |
+| `bot` | **Seed Bot**, its chat and eight hidden tasks: working, idle, done and unread, waiting on you (a need line), asking (an open question), set aside, and two idle on subtasks of their own — one with a working subtask and an idle one, one with an idle subtask. The chat has Started-a-task rows, task reports with the bot's replies, a message of the reader's quoting the bot's with a 👍, and a second open question. |
 | `machines` | Three machine rows: unreachable, turned off, and a stopped Boat sandbox. |
 | `pr` | A merge card in Seed Bot's chat for the newest merged PR on `monorepo-labs/dray`, its task's checkout a stand-in repo whose origin is that repo. Needs `gh`. Adds `bot` first if missing. |
 
