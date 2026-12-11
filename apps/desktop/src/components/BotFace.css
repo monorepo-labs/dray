@@ -105,13 +105,14 @@
   fill: #1d2440;
 }
 
-/* Gradient white on a dark sheet: next to near-black its greys read as white,
-   and a light edge glow lit the edges where the shade is deepest, so it
-   looked flat. Here the greys go deeper and the glow goes grey. */
+/* Gradient white on a dark sheet: next to near-black its pale tints read as
+   plain white, and a light edge glow lit the edges where the shade is
+   deepest, so it looked flat. Here the blues go deeper and the pink glow
+   darker. */
 [data-mode="dark"] .bot-face {
-  --bf-white-mid: #d2d2d8;
-  --bf-white-deep: #82828c;
-  --bf-white-rim: #9a9aa4;
+  --bf-white-mid: #d6dcf6;
+  --bf-white-deep: #8890c4;
+  --bf-white-rim: #c98fc0;
 }
 
 /* Flat white would vanish on the light theme's sheet, so it is drawn black

@@ -21,7 +21,7 @@ import { SubtaskSpinner } from "@/components/SubtaskIcons";
 import type { Kids } from "@/lib/crew";
 import Orb from "@/components/Orb";
 import BotAvatar, { faceOf } from "@/components/BotAvatar";
-import { setFaceFinish, setGlossEyes, stepGlossGlow, useFaceFinish, useGlossEyes, useGlossGlow } from "@/lib/faceFinish";
+import { setFaceFinish, setGlossEyes, useFaceFinish, useGlossEyes } from "@/lib/faceFinish";
 import { TypingDots } from "@/components/chat/BotTranscript";
 import { botAt, greetingOf, moveBot, previewLine, type BotEntry } from "@/lib/bots";
 
@@ -1056,12 +1056,10 @@ function devBadgeLabel(branch: string | null): string {
 ///
 /// Beside it, two dev build switches for the bot faces, so a look can be
 /// judged in the running app before anyone picks one: the finish, flat or
-/// gradient, the gradient's eyes in the dark theme, light or dark, and its
-/// glow strength.
+/// gradient, and the gradient's eyes in the dark theme, light or dark.
 function DevBadge() {
   const finish = useFaceFinish();
   const eyes = useGlossEyes();
-  const glow = useGlossGlow();
   return (
     <div data-rail-hide className="flex shrink-0 items-center gap-2 px-3.5 pb-2 font-mono text-[10px] leading-none text-muted-foreground/60">
       <span title={__DEV_BRANCH__ ?? undefined} className="min-w-0 truncate">
@@ -1081,13 +1079,7 @@ function DevBadge() {
       >
         Eyes: {eyes}
       </button>
-      <button
-        type="button"
-        onClick={stepGlossGlow}
-        className="shrink-0 cursor-pointer underline-offset-2 hover:text-muted-foreground hover:underline"
-      >
-        Glow: {glow}
-      </button>
+
 
     </div>
   );
