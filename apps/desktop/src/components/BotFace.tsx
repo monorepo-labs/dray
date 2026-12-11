@@ -74,7 +74,8 @@ export function swatchBackground(hue: number, finish: FaceFinish = "flat"): stri
 export type FaceMotion = "full" | "subtle";
 
 /// What the bot is doing, as its face shows it: `idle` holds still,
-/// `working` types, `attention` breathes, glances and blinks.
+/// `attention` breathes, glances and blinks, and `working` does the same at
+/// half the reach beside a three-dot typing bubble.
 export type FaceState = "idle" | "working" | "attention";
 
 /// A bot's face drawn from our own shapes: an upright body and two upright
@@ -120,7 +121,7 @@ export default function BotFace({
       data-motion={motion}
       data-state={state}
       data-rolling={rolling || undefined}
-      style={{ "--bf-delay": delay, ...paceVars(motion, pace) } as React.CSSProperties}
+      style={{ "--bf-delay": delay, ...paceVars(motion, state === "working" ? null : pace) } as React.CSSProperties}
       onPointerEnter={motion ? follow.track : undefined}
       onPointerMove={motion ? follow.track : undefined}
       onPointerLeave={motion ? follow.home : undefined}
@@ -174,18 +175,38 @@ export default function BotFace({
           ))}
         </g>
       </g>
+      {state === "working" && <TypingBubble small={motion === "subtle"} />}
     </svg>
+  );
+}
+
+/// Three dots in a bubble at the face's bottom right, over its edge, the way
+/// a chat shows someone typing. Larger against the face at row sizes, so its
+/// dots still read at 16px. White with a hairline, so it holds on light and
+/// dark alike.
+function TypingBubble({ small }: { small: boolean }) {
+  const k = small ? 1.35 : 1;
+  const [w, h] = [34 * k, 19 * k];
+  const [x, y] = [104 - w, 100 - h];
+  return (
+    <g>
+      <rect x={x} y={y} width={w} height={h} rx={h / 2} fill="#ffffff" stroke="rgb(0 0 0 / 0.18)" strokeWidth={1.5} />
+      {[-1, 0, 1].map((i) => (
+        <circle key={i} className="bf-dot" cx={x + w / 2 + i * 9 * k} cy={y + h / 2} r={3.2 * k} fill="#5f5f66" />
+      ))}
+    </g>
   );
 }
 
 /// The CSS variables that size and time a face's motion. Pace runs the
 /// needs-attention cycle from half speed (10s breath, 4s blink: barely
 /// moving) through Grok Bot's own (5s, 2s) to double (2.5s, 1s), and its reach
-/// from 0.6 to 1.4 of Grok Bot's. Row sizes move at 0.4 of the reach.
-function paceVars(motion: FaceMotion | undefined, pace: number) {
+/// from 0.6 to 1.4 of Grok Bot's. No pace, as when working, is Grok Bot's
+/// speed at half its reach. Row sizes move at 0.4 of the reach.
+function paceVars(motion: FaceMotion | undefined, pace: number | null) {
   const size = motion === "subtle" ? 0.4 : 1;
-  const speed = 2 ** (2 * (pace - 0.5));
-  const reach = (0.6 + 0.8 * pace) * size;
+  const speed = pace === null ? 1 : 2 ** (2 * (pace - 0.5));
+  const reach = (pace === null ? 0.5 : 0.6 + 0.8 * pace) * size;
   return {
     "--bf-amp": size,
     "--bf-cycle": `${(5 / speed).toFixed(2)}s`,

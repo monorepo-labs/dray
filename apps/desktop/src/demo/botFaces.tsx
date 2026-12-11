@@ -153,7 +153,7 @@ const STATES = [
   {
     name: "Working",
     how: "State: Working.",
-    what: "Typing: the eyes rest low and drift along the line in 5s, the face taps down 1.2px in a burst of four taps then a burst of two (0.15s a tap) every 2.4s, and every 7s the eyes come up for a look and a blink, then go back down.",
+    what: "Needs attention's motion at its middle pace and half its reach, beside a three-dot typing bubble at the bottom right whose dots rise and brighten one after another, 1.2s a round. The bubble is larger against the face at row sizes so it reads at 16px.",
   },
   {
     name: "Follow",

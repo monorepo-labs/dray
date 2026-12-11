@@ -1,8 +1,8 @@
 /* A bot face's life by state (#2034). Idle is still. Needs attention is
    Grok Bot's own motion: a breath with a glance left then right at its peak,
    and a blink, at a pace BotFace sets through --bf-cycle and --bf-blink.
-   Working types: eyes down on the keys, small bobs in bursts like
-   keystrokes, and now and then a glance up and a blink.
+   Working runs the same motion at half its reach, beside a three-dot
+   typing bubble.
    The pointer's follow runs over any of them. Amplitudes come in as
    variables BotFace sets for the face's size and pace. */
 
@@ -24,37 +24,42 @@
   transform-origin: center;
 }
 
-.bot-face[data-motion][data-state="attention"] .bf-breathe {
+.bot-face[data-motion][data-state="attention"] .bf-breathe,
+.bot-face[data-motion][data-state="working"] .bf-breathe {
   animation-name: bf-breathe;
   animation-duration: var(--bf-cycle, 5s);
 }
 
-.bot-face[data-motion][data-state="attention"] .bf-glance {
+.bot-face[data-motion][data-state="attention"] .bf-glance,
+.bot-face[data-motion][data-state="working"] .bf-glance {
   animation-name: bf-glance;
   animation-duration: var(--bf-cycle, 5s);
 }
 
-.bot-face[data-motion][data-state="attention"] .bf-blink {
+.bot-face[data-motion][data-state="attention"] .bf-blink,
+.bot-face[data-motion][data-state="working"] .bf-blink {
   animation-name: bf-blink;
   animation-duration: var(--bf-blink, 2s);
 }
 
-/* Typing, calm enough to run for minutes: the eyes rest low and drift along
-   the line being typed, the face taps down a pixel or so in bursts of four,
-   and every 7s the eyes come up for a look and a blink, then go back down. */
-.bot-face[data-motion][data-state="working"] .bf-breathe {
-  animation-name: bf-type-tap;
-  animation-duration: 2.4s;
+/* The typing bubble's dots rise and brighten one after another, a chat
+   app's "typing…": 1.2s a round, each dot 0.15s behind the last. */
+.bot-face .bf-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0.45;
 }
 
-.bot-face[data-motion][data-state="working"] .bf-glance {
-  animation-name: bf-type-look;
-  animation-duration: 7s;
+.bot-face[data-motion] .bf-dot {
+  animation: bf-dot 1.2s ease-in-out infinite;
 }
 
-.bot-face[data-motion][data-state="working"] .bf-blink {
-  animation-name: bf-type-blink;
-  animation-duration: 7s;
+.bot-face[data-motion] .bf-dot:nth-child(3) {
+  animation-delay: 0.15s;
+}
+
+.bot-face[data-motion] .bf-dot:nth-child(4) {
+  animation-delay: 0.3s;
 }
 
 /* Following the pointer: the eyes are BotFace's, and the body's motion holds
@@ -98,62 +103,16 @@
   }
 }
 
-/* Two bursts of taps a cycle, each tap down and back in 0.15s, the second
-   burst shorter, with rests between. */
-@keyframes bf-type-tap {
+@keyframes bf-dot {
   0%,
-  6%,
-  12%,
-  18%,
-  24%,
-  55%,
-  61%,
-  67%,
+  60%,
   100% {
     transform: translateY(0);
+    opacity: 0.45;
   }
-  3%,
-  9%,
-  15%,
-  21%,
-  58%,
-  64% {
-    transform: translateY(calc(var(--bf-amp) * 1.2px));
-  }
-}
-
-@keyframes bf-type-look {
-  0% {
-    transform: translate(calc(var(--bf-amp) * -3px), calc(var(--bf-amp) * 4px));
-  }
-  70% {
-    transform: translate(calc(var(--bf-amp) * 3px), calc(var(--bf-amp) * 4px));
-  }
-  76%,
-  84% {
-    transform: translate(0, calc(var(--bf-amp) * -2px));
-  }
-  92%,
-  100% {
-    transform: translate(calc(var(--bf-amp) * -3px), calc(var(--bf-amp) * 4px));
-  }
-}
-
-/* The blink lands while the eyes are up, about 250ms of the 7s. */
-@keyframes bf-type-blink {
-  0%,
-  78% {
-    transform: scaleY(1);
-    animation-timing-function: cubic-bezier(0.55, 0, 0.9, 0.45);
-  }
-  79.5%,
-  80% {
-    transform: scaleY(0.12);
-    animation-timing-function: cubic-bezier(0.1, 0.55, 0.45, 1);
-  }
-  82%,
-  100% {
-    transform: scaleY(1);
+  30% {
+    transform: translateY(-2.5px);
+    opacity: 1;
   }
 }
 
@@ -181,7 +140,8 @@
 @media (prefers-reduced-motion: reduce) {
   .bot-face .bf-breathe,
   .bot-face .bf-glance,
-  .bot-face .bf-blink {
+  .bot-face .bf-blink,
+  .bot-face .bf-dot {
     animation: none;
   }
 }
