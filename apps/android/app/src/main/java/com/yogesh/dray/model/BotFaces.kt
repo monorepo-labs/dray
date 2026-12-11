@@ -55,7 +55,8 @@ object BotFaces {
     /** What picking `colour` writes: its name, and its hue for older builds. */
     fun withColour(avatar: BotAvatar, colour: Colour) = avatar.copy(hue = colour.hue, colour = colour.name)
 
-    val defaultAvatar = BotAvatar("round", 250.0, "blue")
+    /** A new bot's face until it picks one: a white circle, carrying white's old hue for older builds. */
+    val defaultAvatar = BotAvatar("round", 250.0, "white")
 
     /** A face for something with no pick of its own, such as a task a bot started: shape and colour from the seed. */
     fun seededAvatar(seed: String): BotAvatar {

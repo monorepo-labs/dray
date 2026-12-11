@@ -299,7 +299,7 @@ class BotTest {
     fun writesTheHueAnOlderBuildDrawsBesideAPickedName() {
         val yellow = BotFaces.colours.first { it.name == "yellow" }
         assertEquals(BotAvatar("round", 80.0, "yellow"), BotFaces.withColour(BotAvatar("round", 25.0), yellow))
-        assertEquals(BotAvatar("round", 250.0, "blue"), BotFaces.defaultAvatar)
+        assertEquals(BotAvatar("round", 250.0, "white"), BotFaces.defaultAvatar)
         // Sent with the colour beside the hue, read back with it.
         assertEquals(BotAvatar("nub", 80.0, "yellow"), wireJson.decodeFromString<BotAvatar>("""{"shape":"nub","hue":80,"colour":"yellow"}"""))
         assertEquals(BotAvatar("nub", 80.0), wireJson.decodeFromString<BotAvatar>("""{"shape":"nub","hue":80}"""))
