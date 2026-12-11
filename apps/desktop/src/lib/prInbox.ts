@@ -3,7 +3,7 @@
 /// every one of them is tested; the page and `App` only draw and wire them.
 import { marksRepo, mergeVerdict, prRepoSlug, sessionBranch, stripBotMarkers } from "@/lib/pr";
 import type { ServerId } from "@/lib/transport";
-import type { ApprovalPolicy, Effort, Harness, ModelId, Project, PrComment, PrListing, PrMark, PullRequest, SessionIndexItem } from "@/types/events";
+import type { ApprovalPolicy, Effort, Harness, ModelId, Project, PrComment, PrListing, PrMark, PrUnavailable, PullRequest, SessionIndexItem } from "@/types/events";
 
 /// One open pull request on the page. `key` is the marks key it was read
 /// through — a checkout's path, or `github:owner/name` — which is also where the
@@ -70,6 +70,22 @@ export function pullsReads(
     }
   }
   return { keys: reads, unnamed };
+}
+
+/// A repo's read that failed, for the page's red rows. `repo` is `owner/name`
+/// where the key names one.
+export type PullsError = { name: string; repo?: string; error: PrUnavailable };
+
+/// The failed reads worth a red row under the repo filter. A repo GitHub says
+/// does not exist is said only while that repo is the one picked: across every
+/// repo it is noise, a project pointing somewhere stale (Yogesh: "if they had
+/// the repo selected that would make sense").
+export function shownPullsErrors(errors: readonly PullsError[], picked: string | null): PullsError[] {
+  return errors.filter(
+    ({ repo, error }) =>
+      !(error.kind === "other" && /could not resolve to a repository/i.test(error.detail)) ||
+      (!!picked && !!repo && ghSlug(repo) === ghSlug(picked)),
+  );
 }
 
 /// `owner/name` for a row's label and the repo filter.
