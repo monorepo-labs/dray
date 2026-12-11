@@ -1033,12 +1033,15 @@ export function AppRow({
   app,
   open,
   detected,
+  failed = null,
   onToggleOpen,
   onChange,
 }: {
   app: CloudApp;
   open: boolean;
   detected: Set<string>;
+  /// Its build's error from the last base build, where it failed.
+  failed?: string | null;
   onToggleOpen: () => void;
   onChange: (change: Partial<CloudApp>, undetect?: string) => void;
 }) {
@@ -1063,7 +1066,11 @@ export function AppRow({
           </>
         )}
         <span className="flex-1" />
-        {!open && app.enabled && summary && <span className="text-ui text-muted-foreground">{summary}</span>}
+        {failed ? (
+          <span className="text-ui text-destructive">Failed</span>
+        ) : (
+          !open && app.enabled && summary && <span className="text-ui text-muted-foreground">{summary}</span>
+        )}
         <button
           type="button"
           aria-label={open ? "Collapse" : "Expand"}
@@ -1088,6 +1095,7 @@ export function AppRow({
             detected={detected.has(`${app.path}:test`)}
             onChange={(test) => onChange({ test }, `${app.path}:test`)}
           />
+          {failed && <p className="px-3 pt-1 pb-2 font-mono text-xs break-words whitespace-pre-wrap text-destructive">{failed}</p>}
         </>
       )}
     </div>

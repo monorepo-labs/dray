@@ -503,6 +503,7 @@ function BaseRow({
   // before the new one lands, so `ready` blinks off mid-save.
   const built = ready || (building && !!base?.builtAt);
   const auto = base?.auto ? autoToLocal(base.auto) : null;
+  const failedApps = base?.failedApps?.length ?? 0;
   const detail = building ? (
     base?.job === "updateDray" ? "Updating" : "Building"
   ) : base?.status === "failed" ? (
@@ -512,6 +513,12 @@ function BaseRow({
   ) : ready && base?.builtAt ? (
     <span className="flex items-center gap-1">
       Ready · {shortDate(base.builtAt)}
+      {failedApps > 0 && (
+        <>
+          <span>·</span>
+          <span className="text-destructive">{failedApps === 1 ? "1 app failed" : `${failedApps} apps failed`}</span>
+        </>
+      )}
       {auto && (
         <>
           <span>·</span>
@@ -1120,8 +1127,8 @@ function BuildDialog({
           </DialogTitle>
         </DialogHeader>
         <SettingsCard className="bg-(--veil-raised)">
-          {base.steps.map((step) => (
-            <div key={step.name} className="flex h-10 items-center gap-3 px-3">
+          {base.steps.map((step, i) => (
+            <div key={i} className="flex h-10 items-center gap-3 px-3">
               <StepMark state={step.state} />
               <span className={cn("flex-1 text-ui font-medium", step.state === "waiting" && "text-muted-foreground")}>{step.name}</span>
               {step.detail && (
@@ -1444,6 +1451,7 @@ function BasePage({
                 app={app}
                 open={openApps.has(app.path)}
                 detected={detected}
+                failed={base?.failedApps?.find((f) => f.path === app.path)?.error ?? null}
                 onToggleOpen={() =>
                   setOpenApps((o) => {
                     const next = new Set(o);

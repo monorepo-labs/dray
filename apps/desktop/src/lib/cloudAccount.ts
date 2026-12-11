@@ -106,13 +106,13 @@ export type CloudBuild = {
   endedAt: string | null;
 };
 
-/// What `detect_cloud_setup` reads off a checkout. `env` and `enabled` are
-/// absent from a server older than them.
+/// What `detect_cloud_setup` reads off a checkout. `env` is absent from a
+/// server older than it.
 export type DetectedSetup = {
   runtime: string | null;
   install: string | null;
   workspace: string | null;
-  apps: { name: string; path: string; build: string | null; test: string | null; enabled?: boolean }[];
+  apps: { name: string; path: string; build: string | null; test: string | null }[];
   /// Names out of the repo's `.env.example` and its kin.
   env?: string[];
 };
@@ -308,8 +308,7 @@ export function withDetected(
     } else {
       if (app.build) detected.add(`${app.path}:build`);
       if (app.test) detected.add(`${app.path}:test`);
-      const enabled = (app.enabled ?? true) && !!(app.build || app.test);
-      apps.push({ name: app.name, path: app.path, enabled, build: app.build ?? "", test: app.test ?? "" });
+      apps.push({ name: app.name, path: app.path, enabled: !!(app.build || app.test), build: app.build ?? "", test: app.test ?? "" });
     }
   }
   const env: EnvEdit[] = (saved?.env ?? []).map((name) => ({

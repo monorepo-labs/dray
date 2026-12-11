@@ -1403,6 +1403,20 @@ pub struct BoatBase {
     /// slot after it is due, so setting one never rebuilds at once.
     #[serde(default)]
     pub auto_from: Option<String>,
+    /// Apps whose build failed in the last build. One app failing leaves the
+    /// rest of the base worth saving, so it is marked here, not the build.
+    #[serde(default)]
+    pub failed_apps: Vec<AppFailure>,
+}
+
+/// An app whose build failed, by its path in the setup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct AppFailure {
+    pub path: String,
+    /// The command and the last lines it printed.
+    pub error: String,
 }
 
 /// What a base's sandbox is doing: a build, or Dray alone updated on it.
@@ -1522,6 +1536,7 @@ async fn edit_base(repo: &str, change: impl FnOnce(&mut BoatBase)) -> Result<Boa
                     job: None,
                     auto: None,
                     auto_from: None,
+                    failed_apps: Vec::new(),
                 });
                 bases.sort_by(|a, b| a.repo.cmp(&b.repo));
                 bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)).unwrap_or_default()
@@ -1636,17 +1651,29 @@ pub async fn boat_base_reveal(repo: String) -> std::collections::BTreeMap<String
     read_env(&repo).await
 }
 
-/// The steps a build shows, in order.
-fn plan(repo: &str, install: &str) -> Vec<BuildStep> {
+/// Steps before the apps' builds: Sandbox, Clone, Sign-ins, Install.
+const FIRST_APP_STEP: usize = 4;
+
+/// The apps a build builds: switched on and naming a build.
+fn buildable(setup: &BaseSetup) -> Vec<&BaseApp> {
+    setup.apps.iter().filter(|a| a.enabled && !a.build.trim().is_empty()).collect()
+}
+
+/// The steps a build shows, in order: one per app built, its path beside it.
+fn plan(repo: &str, setup: &BaseSetup) -> Vec<BuildStep> {
     let name = repo.rsplit('/').next().unwrap_or(repo);
     let step = |name: String, detail: Option<String>| BuildStep { name, detail, state: StepState::Waiting };
-    vec![
+    let mut steps = vec![
         step("Sandbox".into(), None),
         step(format!("Clone {name}"), None),
         step("Sign-ins".into(), None),
-        step("Install".into(), Some(install.to_string()).filter(|s| !s.is_empty())),
-        step("Save base".into(), None),
-    ]
+        step("Install".into(), Some(setup.install.clone()).filter(|s| !s.is_empty())),
+    ];
+    for app in buildable(setup) {
+        steps.push(step(format!("Build {}", app.name), Some(app.path.clone()).filter(|p| p != ".")));
+    }
+    steps.push(step("Save base".into(), None));
+    steps
 }
 
 /// Starts building `repo`'s base from its saved setup and answers at once;
@@ -1713,16 +1740,20 @@ async fn start(key: String, repo: String, job: BaseJob, work: Work) -> Result<Bo
     let base = base_of(&read_bases().await, &repo).cloned().ok_or("Save the setup first.")?;
     let setup = base.setup.clone().ok_or("Save the setup first.")?;
     let steps = match &work {
-        Work::Build { .. } => plan(&repo, &setup.install),
+        Work::Build { .. } => plan(&repo, &setup),
         Work::Dray { .. } if base.ready() => dray_plan(),
         Work::Dray { .. } => return Err("Build the base first.".into()),
     };
+    let fresh = matches!(work, Work::Build { .. });
     let started = edit_base(&repo, |b| {
         b.status = BaseStatus::Building;
         b.job = Some(job);
         b.steps = steps;
         b.sandbox = None;
         b.error = None;
+        if fresh {
+            b.failed_apps.clear();
+        }
     })
     .await?;
     let task = tokio::spawn({
@@ -1822,7 +1853,28 @@ async fn build(key: &str, repo: &str, setup: &BaseSetup, current: bool) -> Resul
     }
     step_to(repo, 3, StepState::Done, None).await?;
 
-    step_to(repo, 4, StepState::Running, None).await?;
+    // An app that fails to build is marked and passed over: the install and
+    // every other app still make a base worth starting tasks from.
+    let apps = buildable(setup);
+    for (i, app) in apps.iter().enumerate() {
+        let at = FIRST_APP_STEP + i;
+        step_to(repo, at, StepState::Running, None).await?;
+        match run_step(key, &id, repo, &format!("build-{i}"), &app.build).await {
+            Ok(()) => step_to(repo, at, StepState::Done, None).await?,
+            Err(error) => {
+                let path = app.path.clone();
+                edit_base(repo, |b| {
+                    if let Some(step) = b.steps.get_mut(at) {
+                        step.state = StepState::Failed;
+                    }
+                    b.failed_apps.push(AppFailure { path, error });
+                })
+                .await?;
+            }
+        }
+    }
+
+    step_to(repo, FIRST_APP_STEP + apps.len(), StepState::Running, None).await?;
     save(key, repo, &base, &id).await
 }
 
@@ -1953,7 +2005,8 @@ async fn save(key: &str, repo: &str, base: &BoatBase, id: &str) -> Result<(), St
         if dray.is_some() {
             b.dray = dray.clone();
         }
-        for step in &mut b.steps {
+        // An app's failed build stays failed on a saved base.
+        for step in b.steps.iter_mut().filter(|s| s.state != StepState::Failed) {
             step.state = StepState::Done;
         }
     })
@@ -2522,6 +2575,34 @@ pub async fn watch() {
 mod tests {
     use super::*;
 
+    /// Each switched-on app with a build gets its own step between Install
+    /// and Save, which is where `build` counts its steps from.
+    #[test]
+    fn a_build_plans_one_step_per_app_it_builds() {
+        let app = |name: &str, path: &str, enabled: bool, build: &str| BaseApp {
+            name: name.into(),
+            path: path.into(),
+            enabled,
+            build: build.into(),
+            test: String::new(),
+        };
+        let setup = BaseSetup {
+            install: "pnpm install".into(),
+            apps: vec![
+                app("web", "apps/web", true, "pnpm --filter web build"),
+                app("off", "apps/off", false, "cargo build"),
+                app("nobuild", "apps/x", true, " "),
+                app("dray", "apps/desktop/src-tauri", true, "cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml"),
+            ],
+            ..Default::default()
+        };
+        let steps = plan("o/r", &setup);
+        let names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Sandbox", "Clone r", "Sign-ins", "Install", "Build web", "Build dray", "Save base"]);
+        assert_eq!(steps[FIRST_APP_STEP].name, "Build web");
+        assert_eq!(steps[FIRST_APP_STEP + 1].detail.as_deref(), Some("apps/desktop/src-tauri"));
+    }
+
     /// The app reads a remote connect's failure off its sentence alone, so
     /// each of `boat_connect`'s own refusals must read back as its kind.
     #[test]
@@ -2724,6 +2805,7 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             job: None,
             auto: None,
             auto_from: None,
+            failed_apps: Vec::new(),
         };
         assert!(!auto_due(&base, at("2026-12-09T12:00:00Z")), "off is never due");
         base.auto = Some(AutoRebuild { every: Every::Daily, day: 0, minute: 3 * 60 });

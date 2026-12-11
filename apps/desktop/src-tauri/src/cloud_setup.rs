@@ -33,10 +33,6 @@ pub struct DetectedApp {
     pub path: String,
     pub build: Option<String>,
     pub test: Option<String>,
-    /// Off for a project found below the root in another language: a repo
-    /// carrying seven crates should not compile all seven in every base build
-    /// unasked, and one needing system libraries would fail it.
-    pub enabled: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -281,7 +277,6 @@ fn detect_node(tree: &dyn Tree, manifest: Option<&Value>) -> Option<DetectedSetu
             path: ".".into(),
             build: has_script(&m, "build").then(|| pm.root("build")),
             test: has_script(&m, "test").then(|| pm.root("test")),
-            enabled: true,
         });
     } else {
         let excluded: Vec<String> = globs.iter().filter_map(|g| g.strip_prefix('!')).flat_map(|g| expand(tree, g)).collect();
@@ -298,7 +293,7 @@ fn detect_node(tree: &dyn Tree, manifest: Option<&Value>) -> Option<DetectedSetu
             let name = m["name"].as_str().map(str::to_string).unwrap_or(folder);
             let build = has_script(&m, "build").then(|| pm.filtered(&name, &path, "build"));
             let test = has_script(&m, "test").then(|| pm.filtered(&name, &path, "test"));
-            apps.push(DetectedApp { name, path, build, test, enabled: true });
+            apps.push(DetectedApp { name, path, build, test });
         }
     }
     Some(DetectedSetup { runtime: Some(runtime), install: Some(install_for(pm, tree)), workspace, apps, env: vec![] })
@@ -497,12 +492,7 @@ fn detect_in(tree: &dyn Tree) -> DetectedSetup {
         if found.apps.iter().any(|a| a.path == p.path) {
             continue;
         }
-        let enabled = p.path == ".";
-        found.apps.push(DetectedApp { name: p.name, path: p.path, build: Some(p.build), test: Some(p.test), enabled });
-    }
-    // A repo whose one project sits in a subfolder still builds it.
-    if let [only] = found.apps.as_mut_slice() {
-        only.enabled = true;
+        found.apps.push(DetectedApp { name: p.name, path: p.path, build: Some(p.build), test: Some(p.test) });
     }
     found.runtime = (!runtime.is_empty()).then(|| runtime.join(" · "));
     found.install = (!install.is_empty()).then(|| install.join(" && "));
@@ -676,13 +666,12 @@ mod tests {
         assert_eq!(
             found.apps,
             vec![
-                DetectedApp { name: "@p/api".into(), path: "apps/api".into(), build: Some("pnpm --filter @p/api build".into()), test: None, enabled: true },
+                DetectedApp { name: "@p/api".into(), path: "apps/api".into(), build: Some("pnpm --filter @p/api build".into()), test: None },
                 DetectedApp {
                     name: "web".into(),
                     path: "apps/web".into(),
                     build: Some("pnpm --filter web build".into()),
                     test: Some("pnpm --filter web test".into()),
-                    enabled: true,
                 },
             ]
         );
@@ -769,8 +758,8 @@ mod tests {
         assert_eq!(
             found.apps,
             vec![
-                DetectedApp { name: "api".into(), path: "apps/api".into(), build: None, test: Some("pnpm --filter api test".into()), enabled: true },
-                DetectedApp { name: "@x/web".into(), path: "apps/web".into(), build: Some("pnpm --filter @x/web build".into()), test: None, enabled: true },
+                DetectedApp { name: "api".into(), path: "apps/api".into(), build: None, test: Some("pnpm --filter api test".into()) },
+                DetectedApp { name: "@x/web".into(), path: "apps/web".into(), build: Some("pnpm --filter @x/web build".into()), test: None },
             ]
         );
     }
@@ -803,15 +792,15 @@ mod tests {
                  && cargo fetch --manifest-path apps/desktop/src-tauri/Cargo.toml"
             )
         );
-        let apps: Vec<(&str, &str, bool)> = found.apps.iter().map(|a| (a.name.as_str(), a.path.as_str(), a.enabled)).collect();
+        let apps: Vec<(&str, &str)> = found.apps.iter().map(|a| (a.name.as_str(), a.path.as_str())).collect();
         assert_eq!(
             apps,
             [
-                ("web", "apps/web", true),
-                ("gpui-app", "apps/gpui", false),
-                ("ws", "crates/ws", false),
-                ("api", "services/api", false),
-                ("dray", "apps/desktop/src-tauri", false),
+                ("web", "apps/web"),
+                ("gpui-app", "apps/gpui"),
+                ("ws", "crates/ws"),
+                ("api", "services/api"),
+                ("dray", "apps/desktop/src-tauri"),
             ]
         );
         assert_eq!(found.apps[4].test.as_deref(), Some("cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"));
@@ -819,14 +808,14 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_project_in_a_subfolder_is_on() {
+    fn reads_a_python_project_in_a_subfolder() {
         let dir = Scratch::new();
         write(dir.path(), "server/uv.lock", "");
         write(dir.path(), ".python-version", "3.12.4\n");
         let found = detect(dir.path());
         assert_eq!(found.runtime.as_deref(), Some("Python 3.12 · uv"));
         assert_eq!(found.install.as_deref(), Some("uv --directory server sync"));
-        assert!(found.apps[0].enabled);
+        assert_eq!(found.apps[0].test.as_deref(), Some("uv --directory server run pytest"));
     }
 
     #[test]

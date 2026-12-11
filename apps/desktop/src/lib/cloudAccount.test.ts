@@ -180,15 +180,14 @@ describe("withDetected", () => {
     expect([...detected].sort()).toEqual(["apps/api:build", "apps/web:test", "install"]);
   });
 
-  it("adds the env example's names nothing saved, empty, and keeps an app detection turned off", () => {
+  it("adds the env example's names nothing saved, empty", () => {
     const { setup } = withDetected(null, {
       runtime: "Node · pnpm 11.9 · Rust",
       install: null,
       workspace: null,
-      apps: [{ name: "dray", path: "apps/desktop/src-tauri", build: "cargo build", test: "cargo test", enabled: false }],
+      apps: [],
       env: ["DATABASE_URL", "API_KEY"],
     });
-    expect(setup.apps[0].enabled).toBe(false);
     expect(setup.env).toEqual([
       { name: "DATABASE_URL", value: "" },
       { name: "API_KEY", value: "" },
