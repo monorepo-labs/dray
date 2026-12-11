@@ -444,6 +444,8 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
             };
             match (method.as_str(), rest) {
                 ("GET", ["v2", "sandboxes"]) => answer(200, json!([])),
+                // Dray's own template, as if already built.
+                ("GET", ["templates", _, "builds"]) => answer(200, json!([{ "buildID": "b1", "status": "ready" }])),
                 ("POST", ["v2", "sandboxes"]) => {
                     if body["network"]["allowPublicTraffic"] != json!(true) || body["autoPause"] != json!(true) {
                         return answer(400, json!({ "code": 400, "message": "public and paused" }));

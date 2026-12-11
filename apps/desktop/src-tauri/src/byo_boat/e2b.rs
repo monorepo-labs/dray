@@ -24,10 +24,15 @@ const API: &str = "https://api.e2b.app";
 const ENVD: &str = "https://sandbox.e2b.app";
 const ENVD_PORT: &str = "49983";
 const WHO: &str = "E2B";
-/// E2B's default template, Debian, where Dray's image is made the first time.
-pub const STOCK: &str = "base";
+/// Where Dray's image is made the first time: E2B's `base` (Debian) at 4
+/// vCPU and 8 GB, built once in the reader's team ([`stock_template`]), since
+/// `base` itself has 512 MB and a team without resizable templates (a
+/// private beta, measured 2026-12-11) can't size a sandbox at create.
+pub const STOCK: &str = "dray-base-4c8g";
 
-pub const SIZES: &[sandbox::Size] = &[("2cpu-4gb", 2, 4), ("4cpu-8gb", 4, 8), ("8cpu-16gb", 8, 16)];
+/// One size: the template's own. A team with resizable templates still
+/// gets it, so every machine is what the image was built and tested on.
+pub const SIZES: &[sandbox::Size] = &[("4cpu-8gb", 4, 8)];
 
 /// Each sandbox's envd token, as its create, connect or read last gave it.
 static TOKENS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
@@ -87,7 +92,7 @@ pub async fn create(key: &str, from: Source<'_>, _name: &str, size: &str, _files
     let template = match from {
         Source::Image(t) | Source::Snapshot(t) => t,
     };
-    let body = json!({
+    let mut body = json!({
         "templateID": template,
         "timeout": AWAKE_TTL,
         "autoPause": true,
@@ -96,10 +101,57 @@ pub async fn create(key: &str, from: Source<'_>, _name: &str, size: &str, _files
         "memoryMB": memory,
         "network": { "allowPublicTraffic": true },
     });
-    let answer = call(key, Method::POST, "/v2/sandboxes", Some(body), Duration::from_secs(150)).await?;
+    if template == STOCK {
+        stock_template(key).await?;
+    }
+    let answer = match call(key, Method::POST, "/v2/sandboxes", Some(body.clone()), Duration::from_secs(150)).await {
+        // A team without resizable templates takes the template's own size
+        // alone (measured 2026-12-11: "Resizable templates are not enabled").
+        Err(e) if e.said.contains("Resizable templates") => {
+            let fields = body.as_object_mut().expect("an object");
+            fields.remove("cpuCount");
+            fields.remove("memoryMB");
+            call(key, Method::POST, "/v2/sandboxes", Some(body), Duration::from_secs(150)).await?
+        }
+        answer => answer?,
+    };
     let id = answer.get("sandboxID").and_then(Value::as_str).ok_or_else(|| Refusal::new(WHO, "answered without the sandbox."))?;
     remember(id, &answer);
     Ok(id.to_string())
+}
+
+/// Builds [`STOCK`] in the reader's team where it has none: a template from
+/// `base` at a fixed 4 vCPU and 8 GB, with no steps. A few minutes, once.
+async fn stock_template(key: &str) -> Result<(), Refusal> {
+    let (cpu, memory) = spec("4cpu-8gb")?;
+    let made = call(key, Method::GET, &format!("/templates/{STOCK}/builds?statuses=ready&limit=1"), None, QUICK).await;
+    let ready = made.as_ref().ok().and_then(|b| b.get("builds").or(Some(b)).and_then(Value::as_array).map(|a| !a.is_empty()));
+    if ready == Some(true) {
+        return Ok(());
+    }
+    let body = json!({ "name": STOCK, "cpuCount": cpu, "memoryMB": memory });
+    let template = call(key, Method::POST, "/v3/templates", Some(body), Duration::from_secs(60)).await?;
+    let field = |name: &str| template.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
+    let (id, build) = (field("templateID"), field("buildID"));
+    if id.is_empty() || build.is_empty() {
+        return Err(Refusal::new(WHO, "answered the template without its build."));
+    }
+    let start = json!({ "fromTemplate": "base" });
+    call(key, Method::POST, &format!("/v2/templates/{id}/builds/{build}"), Some(start), Duration::from_secs(60)).await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20 * 60);
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let status = call(key, Method::GET, &format!("/templates/{id}/builds/{build}/status?limit=1"), None, QUICK).await?;
+        match status.get("status").and_then(Value::as_str) {
+            Some("ready" | "uploaded") => return Ok(()),
+            Some("error") => {
+                let why = status.pointer("/reason/message").and_then(Value::as_str).unwrap_or("couldn't build Dray's template.");
+                return Err(Refusal::new(WHO, why));
+            }
+            _ if tokio::time::Instant::now() > deadline => return Err(Refusal::new(WHO, "took too long to build Dray's template.")),
+            _ => {}
+        }
+    }
 }
 
 pub fn state_of(id: &str, answer: &Value) -> Sandbox {

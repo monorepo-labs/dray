@@ -59,6 +59,10 @@ const CLONE_SH: &str = r#"n=${DRAY_REPO#*/}; mkdir -p "$HOME/dray" && cd "$HOME/
 /// where the image has systemd, else the image's own start-up helper.
 const RESTART_SH: &str = "if [ -d /run/systemd/system ]; then systemctl --user restart dray; else dray server stop >/dev/null 2>&1; \"$HOME/.local/bin/dray-cloud\" boot 2>/dev/null || dray server start; fi";
 
+/// Starts a woken machine's server where nothing else will: no systemd, and
+/// no server answering.
+const ENSURE_SH: &str = "[ -d /run/systemd/system ] || dray server status >/dev/null 2>&1 || \"$HOME/.local/bin/dray-cloud\" boot >/dev/null 2>&1 </dev/null; true";
+
 /// The snapshot Dray's image is saved under in the reader's account, on a
 /// provider Dray shares no image on.
 const IMAGE_NAME: &str = "dray-image";
@@ -2255,7 +2259,13 @@ pub async fn resume(mark: &str) -> Result<(), String> {
     if !c.get(sandbox).await?.running() {
         c.resume(sandbox).await?;
     }
-    up(&c, sandbox).await.map(drop)
+    up(&c, sandbox).await?;
+    // With no systemd (Agent37's VM) nothing starts the server after a stop
+    // that dropped memory, so it is started here where it isn't running.
+    if p != Provider::Boat {
+        exec(&c, sandbox, ENSURE_SH, json!({}), 120).await?;
+    }
+    Ok(())
 }
 
 /// Deletes a task machine's sandbox by its `byo` mark, for the app dropping
@@ -2613,6 +2623,87 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
                 assert!(c.get(gone).await.map_or_else(|e| e.not_found(), |s| s.failed()), "{who}: gone");
             }
         }
+    }
+
+    /// The seam against a real account: `DRAY_LIVE_PROVIDER` names it and
+    /// `DRAY_LIVE_KEY` holds the key. Makes, snapshots, forks and deletes real
+    /// sandboxes at the smallest size, so it runs only when asked:
+    /// `cargo test --lib live_provider_seam -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn live_provider_seam() {
+        let p = Provider::parse(&std::env::var("DRAY_LIVE_PROVIDER").unwrap()).unwrap();
+        let c = Conn { provider: p, key: std::env::var("DRAY_LIVE_KEY").unwrap() };
+        let t0 = std::time::Instant::now();
+        let say = |what: &str| eprintln!("[{:>6.1}s] {} {what}", t0.elapsed().as_secs_f32(), p.id());
+        let who = c.verify().await.unwrap_or_else(|e| panic!("verify: {}", e.1));
+        say(&format!("verified, login {who:?}"));
+        let sizes = c.allowed_sizes().await;
+        say(&format!("sizes {sizes:?}"));
+        let size = sizes.first().copied().unwrap_or(p.default_size());
+        let mut made = Vec::new();
+        let run = async {
+            let id = c.create(Source::Image(stock(p)), "dray-live-test", size, &[]).await?;
+            made.push(id.clone());
+            say(&format!("created {id}"));
+            c.wait_running(&id, START).await?;
+            say("running");
+            let url = c.host(&id).await?;
+            say(&format!("serve url {url}"));
+            c.put_file(&id, ".dray-live/x.txt", "it's \"live\"").await?;
+            let read = exec(&c, &id, "cat \"$HOME/.dray-live/x.txt\"; whoami; uname -m; nproc; free -m | sed -n 2p; df -h $HOME | tail -1; (command -v systemctl && [ -d /run/systemd/system ] && echo systemd) || echo no-systemd; sudo -n true 2>/dev/null && echo sudo || echo no-sudo", json!({}), 60).await?;
+            say(&format!("exec {} -> {:?}", read.exit, read.stdout));
+            let env = exec(&c, &id, "printf %s \"$A\"; exit 3", json!({ "A": "a 'b' $c" }), 30).await?;
+            assert_eq!((env.exit, env.stdout.as_str()), (3, "a 'b' $c"));
+            say("env and exit code ok");
+            exec_detached(&c, &id, "sleep 1; printf done > \"$HOME/.dray-live/d\"", json!({})).await?;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let d = exec(&c, &id, "cat \"$HOME/.dray-live/d\" 2>/dev/null || echo missing", json!({}), 30).await?;
+            say(&format!("detached -> {:?}", d.stdout.trim()));
+            c.keep_awake(&id).await?;
+            say("kept awake");
+            c.stop(&id).await?;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+            while !c.get(&id).await?.stopped() {
+                if tokio::time::Instant::now() > deadline {
+                    return Err("never stopped".to_string());
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            say("stopped");
+            c.resume(&id).await?;
+            c.wait_running(&id, START).await?;
+            say("resumed");
+            let still = exec(&c, &id, "cat \"$HOME/.dray-live/x.txt\"", json!({}), 30).await?;
+            assert_eq!(still.stdout, "it's \"live\"", "the disk survives a stop");
+            let name = "dray-live-test-snap";
+            let saved = c.save_snapshot(&id, name).await?;
+            say(&format!("snapshot asked: {saved}"));
+            saved_snapshot(&c, name).await?;
+            say("snapshot ready");
+            let copy = c.create(Source::Snapshot(name), "dray-live-copy", size, &[]).await?;
+            made.push(copy.clone());
+            c.wait_running(&copy, START).await?;
+            let carried = exec(&c, &copy, "cat \"$HOME/.dray-live/x.txt\"", json!({}), 60).await?;
+            say(&format!("from snapshot -> {:?}", carried.stdout));
+            let forked = c.fork(&copy, size).await?;
+            made.push(forked.clone());
+            c.wait_running(&forked, START).await?;
+            let carried = exec(&c, &forked, "cat \"$HOME/.dray-live/x.txt\"", json!({}), 60).await?;
+            say(&format!("fork -> {:?}", carried.stdout));
+            Ok::<_, String>(())
+        }
+        .await;
+        // Sandboxes before the snapshot: E2B refuses to delete a template
+        // sandboxes made from it still run on.
+        for id in &made {
+            let gone = c.delete(id).await;
+            say(&format!("delete {id}: {gone:?}"));
+        }
+        let snap = c.delete_snapshot("dray-live-test-snap").await;
+        say(&format!("snapshot delete {snap:?}, now {:?}", c.snapshot_state("dray-live-test-snap").await));
+        run.unwrap();
+        snap.unwrap();
     }
 
     #[test]

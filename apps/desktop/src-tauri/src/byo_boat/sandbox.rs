@@ -117,7 +117,8 @@ impl Provider {
         match self {
             Provider::Boat => &["small", "default"],
             Provider::Instabox => &["4cpu-8gb"],
-            Provider::Agent37 | Provider::E2b => &["2cpu-4gb", "4cpu-8gb"],
+            Provider::Agent37 => &["2cpu-4gb", "4cpu-8gb"],
+            Provider::E2b => &["4cpu-8gb"],
         }
     }
 
