@@ -1,186 +1,289 @@
 #!/usr/bin/env node
-// Writes src/lib/botShapes.ts: the SVG path of every bot face's body, in a
-// 100-unit box. Run `node scripts/bot-shapes.mjs` from apps/desktop after a
-// change here. The output is plain path strings so iOS, Android and the island
-// can copy them as they are.
+// Writes src/lib/botShapes.ts: every bot face's body as an SVG path in a
+// 100-unit box, and where its eyes sit. Run `node scripts/bot-shapes.mjs` from
+// apps/desktop after a change here; it needs ffmpeg and the network.
 //
-// Lobed shapes are a union of circles traced as a polar outline from the
-// centre, its notches softened by a moving average, then fitted with
-// Catmull-Rom curves. Convex shapes are a rounded hull of circles, traced the
-// same way along the outward normal.
+// Most outlines are traced from Yogesh's front-view references (#2034): the
+// body is the red, the two holes in it are the eyes. Every reference is scaled
+// by its eyes, which the set draws the same size on every shape, so the bodies
+// keep the sizes they were drawn at against each other. A trace is a polar
+// outline from the body's centre, folded into its symmetry, then fitted with
+// Catmull-Rom curves. The output is plain strings so iOS, Android and the
+// island can copy it as it is.
 
+import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const TAU = Math.PI * 2;
+const REF = "https://img.drayhq.com/";
+
+/// `fold`: "mirror" for left-right symmetry, or a number for that many equal
+/// lobes, each mirrored too; `first` is the first lobe's angle, in degrees
+/// from straight right, so a tilted drawing comes out upright.
+const TRACED = {
+  organic: { ref: "6094e981fa3c7cbde8e550eba6fc01d7", fold: "mirror", points: 64 },
+  cloud: { ref: "d8e708a374e5a37c21bbb5ddeacfdaa3", fold: "mirror", points: 72 },
+  nub: { ref: "8a55db15b77836adc481bafef9c8418a", fold: 4, first: -90, points: 72 },
+  hexagon: { ref: "f5b4e06d8a6bb7113991e169b1b71ec6", fold: 6, first: -90, points: 72 },
+  triangle: { ref: "ef1a0bdd6339c0a92e253a3cebb6ba99", fold: "mirror", points: 60 },
+  sun: { ref: "ca7822586400c5f7a16f95ddd6a1d423", fold: 6, first: -90, points: 72 },
+  clover: { ref: "e8a595d5f5c01089f41c3e636ef7246d", fold: 4, first: -45, points: 72 },
+};
+/// Measured, then drawn exactly: the round and capsule references are a
+/// circle and a stadium.
+const MEASURED = {
+  round: "b379208738920fe0cdc7a81beff24e52",
+  capsule: "e0ffb7c6a89cf7510ae9887453221e1f",
+};
+
 const SAMPLES = 720;
+const TAU = Math.PI * 2;
+/// The largest body's longest side, in the box. Every shape scales with it.
+const FIT = 96;
 
-/// Far edge of a ray from (cx, cy) at angle t through a circle, or 0 if it misses.
-function rayHit(cx, cy, t, { x, y, r }) {
-  const dx = Math.cos(t);
-  const dy = Math.sin(t);
-  const ox = cx - x;
-  const oy = cy - y;
-  const b = ox * dx + oy * dy;
-  const c = ox * ox + oy * oy - r * r;
-  const disc = b * b - c;
-  return disc < 0 ? 0 : -b + Math.sqrt(disc);
-}
-
-/// Outline of a union of circles, as radii from (cx, cy) at even angles.
-function union(circles, cx, cy, soften) {
-  const radii = [];
-  for (let i = 0; i < SAMPLES; i++) {
-    const t = (i / SAMPLES) * TAU;
-    radii.push(Math.max(...circles.map((c) => rayHit(cx, cy, t, c))));
-  }
-  const smooth = movingAverage(radii, soften);
-  return smooth.map((r, i) => {
-    const t = (i / SAMPLES) * TAU;
-    return [cx + r * Math.cos(t), cy + r * Math.sin(t)];
+async function load(id) {
+  const png = Buffer.from(await (await fetch(`${REF}${id}.png`)).arrayBuffer());
+  const w = png.readUInt32BE(16);
+  const h = png.readUInt32BE(20);
+  const raw = execFileSync("ffmpeg", ["-loglevel", "error", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], {
+    input: png,
+    maxBuffer: 1 << 26,
   });
+  return { w, h, raw };
 }
 
-/// Rounded convex hull of circles, traced along the outward normal.
-function hull(circles) {
-  const points = [];
-  for (let i = 0; i < SAMPLES; i++) {
-    const t = (i / SAMPLES) * TAU;
-    const nx = Math.cos(t);
-    const ny = Math.sin(t);
-    let best = circles[0];
-    let bestDot = -Infinity;
-    for (const c of circles) {
-      const d = c.x * nx + c.y * ny + c.r;
-      if (d > bestDot) {
-        bestDot = d;
-        best = c;
+function neighbours(p, w, h) {
+  const x = p % w;
+  const out = [];
+  if (x > 0) out.push(p - 1);
+  if (x < w - 1) out.push(p + 1);
+  if (p >= w) out.push(p - w);
+  if (p < w * (h - 1)) out.push(p + w);
+  return out;
+}
+
+/// The body (largest red patch) with its holes filled, and the two eyes.
+function measure({ w, h, raw }) {
+  const red = (p) => raw[p * 3] > 140 && raw[p * 3 + 1] < 120 && raw[p * 3 + 2] < 120;
+  const seen = new Uint8Array(w * h);
+  let body = [];
+  for (let s = 0; s < w * h; s++) {
+    if (seen[s] || !red(s)) continue;
+    const patch = [];
+    const stack = [s];
+    seen[s] = 1;
+    while (stack.length) {
+      const p = stack.pop();
+      patch.push(p);
+      for (const q of neighbours(p, w, h)) {
+        if (!seen[q] && red(q)) {
+          seen[q] = 1;
+          stack.push(q);
+        }
       }
     }
-    points.push([best.x + best.r * nx, best.y + best.r * ny]);
+    if (patch.length > body.length) body = patch;
   }
-  return points;
+  const inBody = new Uint8Array(w * h);
+  for (const p of body) inBody[p] = 1;
+  const outside = new Uint8Array(w * h);
+  const stack = [];
+  for (let x = 0; x < w; x++) stack.push(x, (h - 1) * w + x);
+  for (let y = 0; y < h; y++) stack.push(y * w, y * w + w - 1);
+  while (stack.length) {
+    const p = stack.pop();
+    if (outside[p] || inBody[p]) continue;
+    outside[p] = 1;
+    stack.push(...neighbours(p, w, h));
+  }
+  const filled = (x, y) => x >= 0 && y >= 0 && x < w && y < h && !outside[Math.floor(y) * w + Math.floor(x)];
+  let [x0, x1, y0, y1, sx, sy, n] = [w, 0, h, 0, 0, 0, 0];
+  const holes = [];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (outside[y * w + x]) continue;
+      [x0, x1, y0, y1] = [Math.min(x0, x), Math.max(x1, x + 1), Math.min(y0, y), Math.max(y1, y + 1)];
+      sx += x + 0.5;
+      sy += y + 0.5;
+      n++;
+      if (!inBody[y * w + x]) holes.push([x, y]);
+    }
+  }
+  const mid = (x0 + x1) / 2;
+  const eyes = [holes.filter(([x]) => x < mid), holes.filter(([x]) => x >= mid)].map((pts) => ({
+    x0: Math.min(...pts.map((p) => p[0])),
+    x1: Math.max(...pts.map((p) => p[0])) + 1,
+    y0: Math.min(...pts.map((p) => p[1])),
+    y1: Math.max(...pts.map((p) => p[1])) + 1,
+  }));
+  return { filled, box: { x0, x1, y0, y1 }, centre: [sx / n, sy / n], eyes };
 }
 
-function movingAverage(values, window) {
-  if (window <= 1) return values;
-  const half = Math.floor(window / 2);
-  return values.map((_, i) => {
+/// Outermost edge of the body along each of SAMPLES rays from `c`, angle 0 pointing right.
+function polar({ filled }, [cx, cy]) {
+  return Array.from({ length: SAMPLES }, (_, i) => {
+    const t = (i / SAMPLES) * TAU;
+    let edge = 0;
+    for (let r = 0; r < 2000; r += 0.25) {
+      if (filled(cx + r * Math.cos(t), cy + r * Math.sin(t))) edge = r;
+      else if (r > edge + 40) break;
+    }
+    return edge;
+  });
+}
+
+const at = (radii, i) => radii[((Math.round(i) % SAMPLES) + SAMPLES) % SAMPLES];
+
+/// Equal lobes, each mirrored about its own axis, the first centred on
+/// `first` (a sample index). Every lobe is lined up on its own peak before
+/// they are averaged: a hand-drawn star's arms are not evenly spaced, and
+/// averaging them at even angles blurred them thin.
+function foldLobes(radii, lobes, first) {
+  const period = SAMPLES / lobes;
+  const broad = smooth(radii, 31);
+  const peaks = [];
+  const candidates = broad
+    .map((r, i) => [r, i])
+    .filter(([r, i]) => r >= at(broad, i - 1) && r >= at(broad, i + 1))
+    .sort((a, b) => b[0] - a[0]);
+  for (const [, i] of candidates) {
+    const apart = (p) => Math.min(Math.abs(p - i), SAMPLES - Math.abs(p - i)) > period * 0.6;
+    if (peaks.every(apart)) peaks.push(i);
+    if (peaks.length === lobes) break;
+  }
+  const half = period / 2;
+  const lobe = Array.from({ length: period }, (_, j) => {
+    const off = j - half;
     let sum = 0;
-    for (let k = -half; k <= half; k++) sum += values[(i + k + values.length) % values.length];
-    return sum / (2 * half + 1);
+    for (const p of peaks) sum += at(radii, p + off) + at(radii, p - off);
+    return sum / (2 * peaks.length);
+  });
+  return Array.from({ length: SAMPLES }, (_, i) => lobe[(((i - first + half) % period) + period) % period]);
+}
+
+/// Left-right symmetry about the vertical through the centre.
+const mirror = (radii) => radii.map((r, i) => (r + at(radii, SAMPLES / 2 - i)) / 2);
+
+/// A light smooth to take the pixel steps out of the trace.
+function smooth(radii, window = 5) {
+  const half = Math.floor(window / 2);
+  return radii.map((_, i) => {
+    let sum = 0;
+    for (let k = -half; k <= half; k++) sum += at(radii, i + k);
+    return sum / window;
   });
 }
 
-/// Polar outline r(t) = inner + (outer - inner) * lobe(t), `points` lobes, the first straight up.
-function star(points, inner, outer, sharpness, soften) {
-  const radii = [];
-  for (let i = 0; i < SAMPLES; i++) {
-    const t = (i / SAMPLES) * TAU;
-    const c = (1 + Math.cos(points * (t + Math.PI / 2))) / 2;
-    radii.push(inner + (outer - inner) * Math.pow(c, sharpness));
-  }
-  return movingAverage(radii, soften).map((r, i) => {
-    const t = (i / SAMPLES) * TAU;
-    return [50 + r * Math.cos(t), 50 + r * Math.sin(t)];
-  });
-}
+const r1 = (v) => Math.round(v * 10) / 10;
 
-/// Fits a closed Catmull-Rom curve through every `step`th point, as cubic Béziers.
-function toPath(points, step) {
-  const pts = points.filter((_, i) => i % step === 0);
+/// A closed Catmull-Rom curve through `pts`, as cubic Béziers.
+function toPath(pts) {
   const n = pts.length;
-  const f = (v) => (Math.round(v * 10) / 10).toString();
-  let d = `M${f(pts[0][0])} ${f(pts[0][1])}`;
+  let d = `M${r1(pts[0][0])} ${r1(pts[0][1])}`;
   for (let i = 0; i < n; i++) {
-    const p0 = pts[(i - 1 + n) % n];
-    const p1 = pts[i];
-    const p2 = pts[(i + 1) % n];
-    const p3 = pts[(i + 2) % n];
-    const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
-    const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
-    d += `C${f(c1[0])} ${f(c1[1])} ${f(c2[0])} ${f(c2[1])} ${f(p2[0])} ${f(p2[1])}`;
+    const [p0, p1, p2, p3] = [-1, 0, 1, 2].map((k) => pts[(i + k + n) % n]);
+    d +=
+      `C${r1(p1[0] + (p2[0] - p0[0]) / 6)} ${r1(p1[1] + (p2[1] - p0[1]) / 6)}` +
+      ` ${r1(p2[0] - (p3[0] - p1[0]) / 6)} ${r1(p2[1] - (p3[1] - p1[1]) / 6)} ${r1(p2[0])} ${r1(p2[1])}`;
   }
   return `${d}Z`;
 }
 
-const around = (n, dist, r, cx = 50, cy = 50, start = -90) =>
-  Array.from({ length: n }, (_, i) => {
-    const t = ((start + (360 / n) * i) * Math.PI) / 180;
-    return { x: cx + dist * Math.cos(t), y: cy + dist * Math.sin(t), r };
+const eyeHeight = (m) => (m.eyes[0].y1 - m.eyes[0].y0 + m.eyes[1].y1 - m.eyes[1].y0) / 2;
+const eyeWidth = (m) => (m.eyes[0].x1 - m.eyes[0].x0 + m.eyes[1].x1 - m.eyes[1].x0) / 2;
+const eyeGap = (m) => m.eyes[1].x0 - m.eyes[0].x1;
+const eyeMid = (m) => (m.eyes[0].y0 + m.eyes[0].y1 + m.eyes[1].y0 + m.eyes[1].y1) / 4;
+
+const traced = {};
+const ratios = [];
+for (const [name, spec] of Object.entries(TRACED)) {
+  const m = measure(await load(spec.ref));
+  const unit = 1 / eyeHeight(m);
+  ratios.push([eyeWidth(m) * unit, eyeGap(m) * unit]);
+  // A mirror folds about the face's own axis, the line between the eyes.
+  const centre = spec.fold === "mirror" ? [(m.eyes[0].x0 + m.eyes[1].x1) / 2, m.centre[1]] : m.centre;
+  let radii = smooth(polar(m, centre));
+  radii = spec.fold === "mirror" ? mirror(radii) : foldLobes(radii, spec.fold, (((spec.first + 360) % 360) / 360) * SAMPLES);
+  const pts = radii.map((r, i) => {
+    const t = (i / SAMPLES) * TAU;
+    return [r * Math.cos(t) * unit, r * Math.sin(t) * unit];
   });
+  traced[name] = { pts, eyeY: (eyeMid(m) - centre[1]) * unit, step: SAMPLES / spec.points };
+}
 
-const shapes = {
-  // The circle and the boxes are exact, so written out by hand.
-  round: "M50 6A44 44 0 1 1 50 94A44 44 0 1 1 50 6Z",
-  boxy: "M28 9H72A19 19 0 0 1 91 28V72A19 19 0 0 1 72 91H28A19 19 0 0 1 9 72V28A19 19 0 0 1 28 9Z",
-  capsule: "M36 20H64A30 30 0 0 1 64 80H36A30 30 0 0 1 36 20Z",
-  // A heart: two round lobes over a softened point, drawn by hand.
-  organic:
-    "M50 24C53 16 60 10 69 10C82 10 93 21 92 37C91 61 63 79 54 87C51.7 89 48.3 89 46 87C37 79 9 61 8 37C7 21 18 10 31 10C40 10 47 16 50 24Z",
-  // Four fat points with curved-in sides.
-  nub: toPath(star(4, 29, 46, 1.3, 31), 15),
-  // Puffs over a flat-ish base.
-  cloud: toPath(
-    union(
-      [
-        { x: 24, y: 60, r: 19 },
-        { x: 38, y: 38, r: 22 },
-        { x: 64, y: 36, r: 21 },
-        { x: 78, y: 58, r: 18 },
-        { x: 40, y: 70, r: 19 },
-        { x: 62, y: 70, r: 19 },
-        { x: 50, y: 56, r: 24 },
-      ],
-      50,
-      54,
-      25,
-    ),
-    12,
-  ),
-  // Six round petals: the hexagon.
-  hexagon: toPath(union([...around(6, 29, 17), { x: 50, y: 50, r: 26 }], 50, 50, 21), 12),
-  // Six rounded rays: the sun.
-  sun: toPath(star(6, 31, 46, 0.75, 25), 10),
-  // Point up, every corner well rounded.
-  triangle: toPath(
-    hull([
-      { x: 50, y: 24, r: 17 },
-      { x: 24, y: 72, r: 17 },
-      { x: 76, y: 72, r: 17 },
-    ]),
-    12,
-  ),
-  // Four round lobes in a square: the clover. A shape Blobatar never had.
-  clover: toPath(
-    union(
-      [
-        { x: 31, y: 31, r: 22 },
-        { x: 69, y: 31, r: 22 },
-        { x: 31, y: 69, r: 22 },
-        { x: 69, y: 69, r: 22 },
-        { x: 50, y: 50, r: 18 },
-      ],
-      50,
-      50,
-      17,
-    ),
-    12,
-  ),
-};
+const measured = {};
+for (const [name, id] of Object.entries(MEASURED)) {
+  const m = measure(await load(id));
+  const unit = 1 / eyeHeight(m);
+  ratios.push([eyeWidth(m) * unit, eyeGap(m) * unit]);
+  measured[name] = {
+    w: (m.box.x1 - m.box.x0) * unit,
+    h: (m.box.y1 - m.box.y0) * unit,
+    eyeY: (eyeMid(m) - (m.box.y0 + m.box.y1) / 2) * unit,
+  };
+}
 
-const body = Object.entries(shapes)
-  .map(([name, d]) => `  ${name}:\n    "${d}",`)
-  .join("\n");
+// One scale for every shape, in box units per eye height.
+let largest = Math.max(...Object.values(measured).flatMap((s) => [s.w, s.h]));
+for (const { pts } of Object.values(traced)) {
+  const xs = pts.map((p) => p[0]);
+  const ys = pts.map((p) => p[1]);
+  largest = Math.max(largest, Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+}
+const scale = FIT / largest;
 
+const shapes = {};
+const eyes = {};
+for (const [name, { pts, eyeY, step }] of Object.entries(traced)) {
+  // Centred in the box on its bounding box, the eyes riding along.
+  const ys = pts.map((p) => p[1]);
+  const dy = 50 - ((Math.max(...ys) + Math.min(...ys)) / 2) * scale;
+  const kept = pts.filter((_, i) => i % Math.round(step) === 0).map(([x, y]) => [50 + x * scale, dy + y * scale]);
+  shapes[name] = toPath(kept);
+  eyes[name] = r1(dy + eyeY * scale);
+}
+{
+  const { w, eyeY } = measured.round;
+  const r = r1((w * scale) / 2);
+  shapes.round = `M50 ${r1(50 - r)}A${r} ${r} 0 1 1 50 ${r1(50 + r)}A${r} ${r} 0 1 1 50 ${r1(50 - r)}Z`;
+  eyes.round = r1(50 + eyeY * scale);
+}
+{
+  const { w, h, eyeY } = measured.capsule;
+  const [hw, hh] = [(w * scale) / 2, r1((h * scale) / 2)];
+  const [left, right, top, bottom] = [r1(50 - hw + hh), r1(50 + hw - hh), r1(50 - hh), r1(50 + hh)];
+  shapes.capsule = `M${left} ${top}H${right}A${hh} ${hh} 0 0 1 ${right} ${bottom}H${left}A${hh} ${hh} 0 0 1 ${left} ${top}Z`;
+  eyes.capsule = r1(50 + eyeY * scale);
+}
+{
+  // No reference: a rounded square the round face's size, with its eyes.
+  const half = (measured.round.w * scale) / 2;
+  const [lo, hi, k] = [r1(50 - half), r1(50 + half), r1(half * 0.42)];
+  shapes.boxy =
+    `M${r1(lo + k)} ${lo}H${r1(hi - k)}A${k} ${k} 0 0 1 ${hi} ${r1(lo + k)}V${r1(hi - k)}` +
+    `A${k} ${k} 0 0 1 ${r1(hi - k)} ${hi}H${r1(lo + k)}A${k} ${k} 0 0 1 ${lo} ${r1(hi - k)}V${r1(lo + k)}` +
+    `A${k} ${k} 0 0 1 ${r1(lo + k)} ${lo}Z`;
+  eyes.boxy = eyes.round;
+}
+
+const mean = (i) => ratios.reduce((s, r) => s + r[i], 0) / ratios.length;
+const ORDER = ["round", "organic", "boxy", "capsule", "nub", "cloud", "hexagon", "sun", "triangle", "clover"];
 const out = `// Generated by scripts/bot-shapes.mjs. Edit that, then rerun it.
 
 /// Every bot face's body as an SVG path in a 100-unit box, keyed by the shape
 /// name a bot stores.
 export const SHAPE_PATHS = {
-${body}
+${ORDER.map((n) => `  ${n}:\n    "${shapes[n]}",`).join("\n")}
 } as const;
+
+/// How far down the box each face's eyes are centred.
+export const EYE_CENTRE: Record<keyof typeof SHAPE_PATHS, number> = {
+${ORDER.map((n) => `  ${n}: ${eyes[n]},`).join("\n")}
+};
+
+/// The eyes, the same size on every face: tall pills, close together.
+export const EYE = { width: ${r1(scale * mean(0))}, height: ${r1(scale)}, gap: ${r1(scale * mean(1))} } as const;
 `;
 
 writeFileSync(fileURLToPath(new URL("../src/lib/botShapes.ts", import.meta.url)), out);
-console.log(Object.fromEntries(Object.entries(shapes).map(([k, v]) => [k, v.length])));
+console.log({ scale: r1(scale), width: r1(scale * mean(0)), gap: r1(scale * mean(1)), eyes });
