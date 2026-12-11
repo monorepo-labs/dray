@@ -78,7 +78,7 @@ function Section({ title, note, children }: { title: string; note?: string; chil
 
 function Sizes({ hue }: { hue: number }) {
   return (
-    <div className="overflow-x-auto rounded-xl border border-border bg-card p-4">
+    <div className="overflow-x-auto">
       <table className="border-separate border-spacing-x-5 border-spacing-y-3">
         <thead>
           <tr>
@@ -109,7 +109,7 @@ function Sizes({ hue }: { hue: number }) {
 
 function EveryHue() {
   return (
-    <div className="overflow-x-auto rounded-xl border border-border bg-card p-4">
+    <div className="overflow-x-auto">
       <table className="border-separate border-spacing-3">
         <thead>
           <tr>
@@ -169,7 +169,7 @@ const STATES = [
 
 function Motion({ hue }: { hue: number }) {
   return (
-    <div className="flex flex-col gap-5 rounded-xl border border-border bg-card p-5">
+    <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end gap-6">
         {FACE_SHAPES.map((name) => (
           <div key={name} className="flex flex-col items-center gap-2">
