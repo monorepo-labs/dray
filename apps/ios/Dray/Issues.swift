@@ -41,7 +41,7 @@ struct Issue: Codable, Hashable, Identifiable {
     let pullRequests: [Int]
     let issueType: IssueLabel?
 
-    /// `#12` where every row is one repository's; Linear's is already short.
+    /// `#12`, the repository named beside it where rows span several; Linear's is already short.
     var short: String { identifier.lastIndex(of: "#").map { String(identifier[$0...]) } ?? identifier }
 }
 
@@ -230,7 +230,7 @@ struct IssuesView: View {
     @AppStorage("issues.tracker") private var tracker = "linear"
     @AppStorage("issues.repo") private var repo = ""
     @AppStorage("issues.linearScope") private var linearScope = "assigned"
-    @AppStorage("issues.githubScope") private var githubScope = "assigned"
+    @AppStorage("issues.githubScope") private var githubScope = "involved"
     @State private var closed = false
     @State private var team: String?
     @State private var project: String?
@@ -251,9 +251,25 @@ struct IssuesView: View {
     /// The repository whose filters this page has read; a kept copy draws until then.
     @State private var filtersFor: String?
     @State private var picked: Issue?
+    /// Servers from before GitHub issues could be read across every repository (#2048).
+    @State private var oldServers: Set<UUID> = []
 
     private var github: Bool { tracker == "github" }
-    private var scope: String { github ? githubScope : linearScope }
+    /// Linear's two questions are what is mine and what I filed. GitHub's, in one
+    /// repository, mine and everything there; across all of them, what involves me
+    /// and what is mine, since "everything" would be everybody's.
+    private var scopeOptions: [(String, String)] {
+        if !github { return [("assigned", "Assigned to me"), ("created", "Created")] }
+        return allRepos ? [("involved", "Involves me"), ("assigned", "Assigned to me")] : [("assigned", "Assigned to me"), ("all", "All")]
+    }
+    /// The stored pick where the chips offer it, else their first.
+    private var scope: String {
+        let pick = github ? githubScope : linearScope
+        return scopeOptions.contains { $0.0 == pick } ? pick : scopeOptions[0].0
+    }
+    private var oldServer: Bool { server.map(oldServers.contains) ?? false }
+    /// GitHub with no repository picked: one search across every repository.
+    private var allRepos: Bool { github && shownRepo.isEmpty && !oldServer }
     /// The tracker server, else the last one, so kept answers draw before it is up.
     private var server: UUID? {
         store.trackerServer ?? model.home.flatMap { h in store.live.contains { $0.id == h } ? h : nil }
@@ -325,11 +341,9 @@ struct IssuesView: View {
             .padding(.vertical, Theme.Space.m).plainRow()
     }
 
-    /// Linear's two questions are what is mine and what I filed; GitHub's, mine and everything there.
     private var scopes: some View {
         ChipRow {
-            let options = github ? [("assigned", "Assigned to me"), ("all", "All")] : [("assigned", "Assigned to me"), ("created", "Created")]
-            ForEach(options, id: \.0) { value, title in
+            ForEach(scopeOptions, id: \.0) { value, title in
                 PickChip(label: title, selected: scope == value) {
                     if github { githubScope = value } else { linearScope = value }
                 }
@@ -347,8 +361,8 @@ struct IssuesView: View {
         if let unavailable {
             Text(.init(unavailable.sentence(tracker))).font(Theme.Font.footnote).foregroundStyle(Theme.destructive).plainRow()
         }
-        if github && shownRepo.isEmpty {
-            // Nothing is read until a repository is picked: the repositories are the empty state.
+        if github && shownRepo.isEmpty && oldServer {
+            // An older server reads nothing until a repository is picked: the repositories are the empty state.
             if let filters {
                 if filters.teams.isEmpty {
                     note("Attach a project with a GitHub remote to see its issues.")
@@ -429,8 +443,15 @@ struct IssuesView: View {
     }
 
     private var emptyLine: String {
-        if closed { return scope == "all" ? "No closed issues in this repository." : "Nothing closed is assigned to you." }
+        if closed {
+            switch scope {
+            case "all": return "No closed issues in this repository."
+            case "involved": return "Nothing closed involves you."
+            default: return "Nothing closed is assigned to you."
+            }
+        }
         switch scope {
+        case "involved": return "Nothing open involves you."
         case "created": return "Nothing you filed is open."
         case "all": return "No open issues in this repository."
         default: return "Nothing assigned to you."
@@ -449,7 +470,7 @@ struct IssuesView: View {
     }
 
     private func row(_ issue: Issue) -> some View {
-        Button { picked = issue } label: { IssueRowView(issue: issue, showAssignee: scope != "assigned") }
+        Button { picked = issue } label: { IssueRowView(issue: issue, showAssignee: scope != "assigned", showRepo: allRepos) }
             .buttonStyle(RowButtonStyle())
             .accessibilityIdentifier("issue.row")
             .sessionRow(selected: false)
@@ -467,7 +488,11 @@ struct IssuesView: View {
             if connected == true, let filters {
                 if github {
                     if !filters.teams.isEmpty {
-                        Picker("Repository", selection: Binding(get: { shownRepo }, set: { repo = $0; label = nil; issueType = nil })) {
+                        Picker("Repository", selection: Binding(get: { shownRepo }, set: {
+                            repo = $0; label = nil; issueType = nil
+                            githubScope = $0.isEmpty ? "involved" : "assigned"
+                        })) {
+                            if !oldServer { Text("All repositories").tag("") }
                             ForEach(filters.teams, id: \.id) { Text($0.name).tag($0.id) }
                         }
                         .pickerStyle(.menu)
@@ -545,7 +570,9 @@ struct IssuesView: View {
     }
 
     private func list(force: Bool) async {
-        guard let server, online, connected == true, !(github && shownRepo.isEmpty) else { return }
+        // A picked repository waits on the filters that say this server lists it,
+        // or its first read would be a search across all of them.
+        guard let server, online, connected == true, !(github && shownRepo.isEmpty && (oldServer || (!repo.isEmpty && filters == nil))) else { return }
         let key = queryKey
         if !force && model.fresh(key) { return }
         loading = true
@@ -562,7 +589,13 @@ struct IssuesView: View {
         } catch {
             // What was on screen stays; the line above it says it is stale.
             guard key == queryKey else { return }
-            unavailable = IssueUnavailable.from(error)
+            let why = IssueUnavailable.from(error)
+            // An older server refuses `involved` and wants a repository: its old flow, no error.
+            if allRepos, let detail = why.detail, detail.contains("Pick a repository") || detail.contains("unknown variant `involved`") {
+                oldServers.insert(server)
+                return
+            }
+            unavailable = why
             failedFor = key
         }
     }
@@ -599,6 +632,7 @@ struct IssuesView: View {
 private struct IssueRowView: View {
     let issue: Issue
     let showAssignee: Bool
+    let showRepo: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -607,6 +641,7 @@ private struct IssueRowView: View {
                 Text(issue.title).font(Theme.Font.body).foregroundStyle(Theme.text.opacity(0.88)).lineLimit(2)
                 HStack(spacing: 6) {
                     Text(issue.short).monospacedDigit()
+                    if showRepo, let repo = issue.team?.split(separator: "/").last { Text(repo) }
                     if issue.tracker == "linear" && issue.priority != "none" { PriorityGlyph(priority: issue.priority) }
                     if let type = issue.issueType { LabelDot(label: type) }
                     ForEach(issue.labels.prefix(2), id: \.name) { LabelDot(label: $0) }
