@@ -1,5 +1,5 @@
 import { basename } from "@/lib/format";
-import type { PrCheck, PrChecksState, PrMark, PrUnavailable, PullRequest, ServerKind } from "@/types/events";
+import type { MergeMethod, PrCheck, PrChecksState, PrMark, PrUnavailable, PullRequest, ServerKind } from "@/types/events";
 
 /// The branch a session's work lands on, for the PR lookup and the header.
 ///
@@ -217,6 +217,12 @@ export function cliMissing(error: PrUnavailable | null | undefined): CliMissing 
     default:
       return null;
   }
+}
+
+/// The merge menu's first pick: a GitLab MR's own squash setting, else
+/// squash, as GitHub's has always started.
+export function defaultMergeMethod(pr: { squashOnMerge?: boolean } | null | undefined): MergeMethod {
+  return pr?.squashOnMerge === false ? "merge" : "squash";
 }
 
 /// The OS a missing CLI is installed on, for [cliFixCommand].

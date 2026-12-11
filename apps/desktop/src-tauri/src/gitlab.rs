@@ -517,7 +517,7 @@ query($path:ID!,$branch:String!){
  }}
 fragment mr on MergeRequest{
  iid title webUrl state draft targetBranch sourceBranch sourceBranchExists projectId sourceProjectId
- conflicts detailedMergeStatus $CHECKS approved updatedAt
+ conflicts detailedMergeStatus $CHECKS approved updatedAt squashOnMerge
  diffStatsSummary{additions deletions fileCount}
  author{username avatarUrl}
  reviewers{nodes{mergeRequestInteraction{reviewState}}}
@@ -533,7 +533,7 @@ query($path:ID!){
  currentUser{username}
  project(fullPath:$path){
   open: mergeRequests(state:opened,first:100,sort:UPDATED_DESC){nodes{
-   iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus $CHECKS conflicts approved author{username}
+   iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus $CHECKS conflicts approved squashOnMerge author{username}
    reviewers{nodes{username mergeRequestInteraction{reviewState}}} headPipeline{status jobs(retried:false){count}} $LISTING
   }}
   merged: mergeRequests(state:merged,first:100,sort:UPDATED_DESC){nodes{iid webUrl sourceBranch draft}}
@@ -718,6 +718,9 @@ struct RawMr {
     head_pipeline: Option<RawPipeline>,
     notes: Option<Nodes<RawNote>>,
     user_notes_count: Option<u32>,
+    /// Whether it squashes when merged, the project's always or never
+    /// included: what its merge menu starts on.
+    squash_on_merge: Option<bool>,
 }
 
 impl RawMr {
@@ -927,6 +930,7 @@ fn pull_request(project: &Project, mr: RawMr) -> PullRequest {
         deletions: stats.deletions,
         changed_files: stats.file_count,
         updated_at: mr.updated_at,
+        squash_on_merge: mr.squash_on_merge,
     }
 }
 
@@ -1000,6 +1004,7 @@ fn read_marks(project: &Project, out: &str) -> Result<Vec<PrMark>, String> {
             merge_state_status: Some(merge_state_status),
             review_decision,
             listing,
+            squash_on_merge: mr.squash_on_merge,
         }
     });
     let merged = take(found.merged).into_iter().map(|mr| PrMark {
@@ -1015,6 +1020,7 @@ fn read_marks(project: &Project, out: &str) -> Result<Vec<PrMark>, String> {
         merge_state_status: None,
         review_decision: None,
         listing: None,
+        squash_on_merge: None,
     });
     Ok(open.chain(merged).collect())
 }
@@ -1705,6 +1711,20 @@ mod tests {
         assert_eq!(p.absolute("https://cdn.test/1.png"), "https://cdn.test/1.png");
         *HOSTS.lock().unwrap() = before;
         assert_eq!(encode("acme/my app+x"), "acme%2Fmy%20app%2Bx");
+    }
+
+    /// The merge menu starts on the MR's own squash setting, so it travels on
+    /// both the panel's read and the marks'.
+    #[test]
+    fn an_mrs_squash_setting_reaches_its_merge_menu() {
+        assert!(QUERY.contains("squashOnMerge") && QUERY_MARKS.contains("squashOnMerge"));
+        let mr = |json: &str| serde_json::from_str::<RawMr>(json).unwrap();
+        let off = pull_request(&project(), mr(r#"{"iid":"2","squashOnMerge":false}"#));
+        assert_eq!(off.squash_on_merge, Some(false));
+        let on = pull_request(&project(), mr(r#"{"iid":"1","squashOnMerge":true}"#));
+        assert_eq!(on.squash_on_merge, Some(true));
+        let marks = read_marks(&project(), include_str!("fixtures/gitlab_marks.json")).unwrap();
+        assert_eq!(marks[0].squash_on_merge, None, "a reply without the field reads as unknown");
     }
 
     #[test]

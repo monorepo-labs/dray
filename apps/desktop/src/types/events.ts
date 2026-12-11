@@ -2139,7 +2139,12 @@ reviewDecision: string | null,
  * What the pull requests page draws on the row, on the open half alone.
  * Absent from a server older than the page.
  */
-listing?: PrListing, };
+listing?: PrListing, 
+/**
+ * A GitLab MR's own squash setting, which its merge menu starts on.
+ * Absent for GitHub, which has no such setting per PR.
+ */
+squashOnMerge?: boolean, };
 
 /**
  * Which of the two connections a mark came from.
@@ -2286,7 +2291,12 @@ comments: Array<PrComment>,
  * The same figures the changes panel shows for a turn, for the same
  * reason: a row naming a PR says nothing about how much of one it is.
  */
-additions: number, deletions: number, changedFiles: number, updatedAt: string, };
+additions: number, deletions: number, changedFiles: number, updatedAt: string, 
+/**
+ * A GitLab MR's own squash setting, which its merge menu starts on.
+ * Absent for GitHub, which has no such setting per PR.
+ */
+squashOnMerge?: boolean, };
 
 /**
  * One question from a [`QuestionsAsked`](AgentEventPayload::QuestionsAsked).

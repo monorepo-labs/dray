@@ -41,6 +41,7 @@ import {
   cliFixCommand,
   cliMissing,
   cliOsOf,
+  defaultMergeMethod,
   firstLine,
   mergeReadiness,
   stripBotMarkers,
@@ -692,7 +693,7 @@ function Readiness({
   /// Off where [PrBody] already names base and head.
   showBase: boolean;
 }) {
-  const [method, setMethod] = useState<MergeMethod>("squash");
+  const [method, setMethod] = useState<MergeMethod>(() => defaultMergeMethod(pr));
   const [confirming, setConfirming] = useState(false);
 
   const readiness = mergeReadiness(pr);

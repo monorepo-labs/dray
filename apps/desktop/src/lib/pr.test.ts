@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   cliFixCommand,
   cliOsOf,
+  defaultMergeMethod,
   firstLine,
   isSettling,
   markDisagrees,
@@ -738,6 +739,15 @@ describe("marksGaveUp", () => {
     expect(marksGaveUp({ kind: "other", detail: "API rate limit exceeded" })).toBe(false);
     expect(marksGaveUp(new Error("not connected"))).toBe(false);
     expect(marksGaveUp(null)).toBe(false);
+  });
+});
+
+describe("defaultMergeMethod", () => {
+  it("starts on the MR's own squash setting, and on squash for GitHub", () => {
+    expect(defaultMergeMethod({ squashOnMerge: false })).toBe("merge");
+    expect(defaultMergeMethod({ squashOnMerge: true })).toBe("squash");
+    expect(defaultMergeMethod({})).toBe("squash");
+    expect(defaultMergeMethod(undefined)).toBe("squash");
   });
 });
 

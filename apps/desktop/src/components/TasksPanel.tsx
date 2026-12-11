@@ -22,7 +22,7 @@ import { burstConfetti } from "@/lib/confetti";
 import type { CrewRow } from "@/lib/crew";
 import { openLink } from "@/lib/openLink";
 import { isModClick } from "@/lib/platform";
-import { prStatus, readyToMerge, type PrStatusKey } from "@/lib/pr";
+import { defaultMergeMethod, prStatus, readyToMerge, type PrStatusKey } from "@/lib/pr";
 import { serverName, useServers } from "@/lib/servers";
 import { LOCAL, serverOfPath } from "@/lib/transport";
 import { fixLine, type FixAsk } from "@/lib/stalled";
@@ -396,7 +396,7 @@ function TaskRow({
             <SignalSlashIcon className="size-3.5 text-muted-foreground" aria-label={blocked} />
           </span>
         ) : (
-          <MergeControl onMerge={(method) => onMerge(row, pr, method)} />
+          <MergeControl onMerge={(method) => onMerge(row, pr, method)} pr={pr} />
         ))}
         {/* Off while the bot fixes conflicts itself, on its nudge. */}
         {/* {status?.key === "conflict" && pr && <FixConflicts onFix={() => onFixConflicts(row, pr)} />} */}
@@ -428,19 +428,22 @@ function setRun(key: string, run: MergeRun) {
 /// The PR panel's merge, cut to a row: a split button naming the method, and
 /// a confirm step, since a merge is the one thing here that cannot be undone.
 /// `keep` names the merge across remounts; `named` spells the method out on
-/// the button, as the PR panel's does, where there is room for it.
+/// the button, as the PR panel's does, where there is room for it. `pr` sets
+/// the first pick: a GitLab MR's own squash setting ([defaultMergeMethod]).
 export function MergeControl({
   onMerge,
+  pr,
   keep,
   named = false,
 }: {
   onMerge: (method: MergeMethod) => Promise<void>;
+  pr?: Pick<PrMark, "squashOnMerge"> | null;
   keep?: string;
   named?: boolean;
 }) {
   const own = useId();
   const key = keep ?? own;
-  const [method, setMethod] = useState<MergeMethod>("squash");
+  const [method, setMethod] = useState<MergeMethod>(() => defaultMergeMethod(pr));
   const [confirming, setConfirming] = useState(false);
   const { merging, error } = useSyncExternalStore(subscribe, () => runs.get(key) ?? IDLE);
 
