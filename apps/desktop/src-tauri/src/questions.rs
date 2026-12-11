@@ -306,24 +306,22 @@ fn checks(session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     CHECKS.lock().unwrap_or_else(|e| e.into_inner()).entry(session_id.to_string()).or_default().clone()
 }
 
-/// What the agent is told ahead of the reader's words when they reply. One
-/// quoted block, capped, since a long message is the agent's own and it
-/// already has it.
-pub fn quote_for_agent(reply: &ReplyRef) -> String {
-    const MAX: usize = 600;
-    let text = reply.text.trim();
-    let cut: String = text.chars().take(MAX).collect();
-    let cut = if cut.len() < text.len() { format!("{cut}…") } else { cut };
-    let quoted = cut.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
+/// What the agent is told ahead of the reader's words when they reply: the
+/// message's id, never its text (#2020). The agent wrote it and usually still
+/// has it; where unsure, `dray session message` reads it back by that id.
+pub fn quote_for_agent(reply: &ReplyRef) -> Option<String> {
     if let Some(task) = &reply.task_id {
         let need = reply.need.as_deref().map(|n| format!(", which needs: {n}")).unwrap_or_default();
-        return format!("[The user is replying about your task \"{text}\" (session {task}){need}]");
+        return Some(format!("[The user is replying about your task \"{}\" (session {task}){need}]", reply.text.trim()));
     }
-    let lead = match reply.question_id {
-        Some(_) => "[The user is answering your question:]",
-        None => "[The user is replying to this message:]",
+    // A question's own id where it has one: its text is the question alone,
+    // where the message's would be everything around it too.
+    let (lead, id) = match (&reply.question_id, &reply.event_id) {
+        (Some(q), _) => ("Answering your question", q.as_str()),
+        (None, Some(e)) => ("Replying to message", e.as_str()),
+        (None, None) => return None,
     };
-    format!("{lead}\n{quoted}")
+    Some(format!("[{lead} {id}; `dray session message {id}` prints it]"))
 }
 
 /// Watches a session's events for the harness's own question tool: each
@@ -759,10 +757,17 @@ mod tests {
     }
 
     #[test]
-    fn quotes_a_reply_for_the_agent() {
-        let reply = ReplyRef { text: "Keep it?\nOr drop it?".into(), question_id: Some("q".into()), ..Default::default() };
-        assert_eq!(quote_for_agent(&reply), "[The user is answering your question:]\n> Keep it?\n> Or drop it?");
+    fn a_reply_names_its_message_by_id() {
+        let question = ReplyRef {
+            event_id: Some("e1".into()),
+            text: "Keep it?\nOr drop it?".into(),
+            question_id: Some("q1".into()),
+            ..Default::default()
+        };
+        assert_eq!(quote_for_agent(&question).unwrap(), "[Answering your question q1; `dray session message q1` prints it]");
+        let message = ReplyRef { event_id: Some("e1".into()), text: "x".repeat(2000), ..Default::default() };
+        assert_eq!(quote_for_agent(&message).unwrap(), "[Replying to message e1; `dray session message e1` prints it]");
         let task = ReplyRef { text: "Dark mode".into(), task_id: Some("t1".into()), need: Some("Pick a default".into()), ..Default::default() };
-        assert_eq!(quote_for_agent(&task), "[The user is replying about your task \"Dark mode\" (session t1), which needs: Pick a default]");
+        assert_eq!(quote_for_agent(&task).unwrap(), "[The user is replying about your task \"Dark mode\" (session t1), which needs: Pick a default]");
     }
 }
