@@ -31,21 +31,21 @@ async fn run(request: SandboxRequest) -> Result<Value, String> {
         SandboxRequest::Status => status().await,
         SandboxRequest::Connect { provider, key } => {
             provider_of(&provider)?;
-            Ok(data(&super::boat_connect(key).await?))
+            Ok(data(&super::boat_connect(key, None).await?))
         }
         SandboxRequest::Disconnect { provider } => {
             provider_of(&provider)?;
-            super::boat_disconnect().await?;
+            super::boat_disconnect(None).await?;
             Ok(json!({ "connected": false }))
         }
-        SandboxRequest::SignInStart { agent } => Ok(data(&super::boat_sign_in_start(agent).await?)),
-        SandboxRequest::SignInProgress => Ok(data(&super::boat_sign_in_progress().await?)),
+        SandboxRequest::SignInStart { agent } => Ok(data(&super::boat_sign_in_start(agent, None).await?)),
+        SandboxRequest::SignInProgress => Ok(data(&super::boat_sign_in_progress(None).await?)),
         SandboxRequest::SignInCode { code } => {
-            super::boat_sign_in_code(code).await?;
+            super::boat_sign_in_code(code, None).await?;
             Ok(Value::Null)
         }
         SandboxRequest::SignInCancel => {
-            super::boat_sign_in_cancel().await?;
+            super::boat_sign_in_cancel(None).await?;
             Ok(Value::Null)
         }
         SandboxRequest::Show { repo } => Ok(data(&base(&repo).await?)),
@@ -57,11 +57,11 @@ async fn run(request: SandboxRequest) -> Result<Value, String> {
             if base(&repo).await?.setup.is_none() {
                 return Err(format!("{repo} has no setup yet. `dray sandbox base detect {repo} --save` saves one."));
             }
-            Ok(data(&super::boat_base_build(repo, !fresh).await?))
+            Ok(data(&super::boat_base_build(repo, !fresh, None).await?))
         }
-        SandboxRequest::Cancel { repo } => Ok(data(&super::boat_base_cancel(repo).await?)),
+        SandboxRequest::Cancel { repo } => Ok(data(&super::boat_base_cancel(repo, None).await?)),
         SandboxRequest::Remove { repo } => {
-            super::boat_base_delete(repo).await?;
+            super::boat_base_delete(repo, None).await?;
             Ok(Value::Null)
         }
     }
@@ -76,9 +76,9 @@ fn provider_of(name: &str) -> Result<&'static str, String> {
 }
 
 async fn status() -> Result<Value, String> {
-    let account = super::boat_account().await;
+    let account = super::boat_account(None).await;
     let (sign_ins, bases) = if account.connected {
-        (Some(super::boat_sign_ins().await), super::boat_bases().await?)
+        (super::boat_sign_ins(None).await.ok(), super::boat_bases(None).await?)
     } else {
         (None, Vec::new())
     };
@@ -104,7 +104,7 @@ async fn status() -> Result<Value, String> {
 /// `repo`'s base, or a fresh one with nothing saved: every repo has a base
 /// to set up, as every project on the page has a row.
 async fn base(repo: &str) -> Result<BoatBase, String> {
-    let bases = super::boat_bases().await?;
+    let bases = super::boat_bases(None).await?;
     Ok(bases.into_iter().find(|b| b.repo.eq_ignore_ascii_case(repo)).unwrap_or_else(|| BoatBase {
         repo: repo.to_string(),
         status: super::BaseStatus::Setup,
@@ -191,7 +191,7 @@ async fn detect(repo: &str, save: bool) -> Result<Value, String> {
     if save {
         let next = merged(saved, &found);
         let env = kept_env(&next);
-        answer["base"] = data(&super::boat_base_save_setup(repo.to_string(), save_of(next, env)).await?);
+        answer["base"] = data(&super::boat_base_save_setup(repo.to_string(), save_of(next, env), None).await?);
     }
     Ok(answer)
 }
@@ -208,7 +208,7 @@ async fn set(repo: &str, change: SandboxSetupChange) -> Result<Value, String> {
     };
     let mut env = kept_env(&setup);
     apply(&mut setup, &mut env, change)?;
-    let saved = super::boat_base_save_setup(repo.to_string(), save_of(setup, env)).await?;
+    let saved = super::boat_base_save_setup(repo.to_string(), save_of(setup, env), None).await?;
     Ok(data(&saved))
 }
 

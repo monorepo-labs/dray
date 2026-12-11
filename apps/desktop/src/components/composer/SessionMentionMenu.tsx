@@ -1,4 +1,6 @@
+import BotAvatar from "@/components/BotAvatar";
 import PickerMenu from "@/components/composer/PickerMenu";
+import { seededAvatar } from "@/lib/botAvatar";
 import { ambiguousTitles } from "@/lib/sessionTag";
 import type { SessionIndexItem } from "@/types/events";
 
@@ -17,6 +19,9 @@ import type { SessionIndexItem } from "@/types/events";
 /// working or unread session and nothing else, so it is absent from most rows,
 /// and what the reader is doing here is naming a session rather than checking
 /// on one. The sidebar is where that question is asked and answered.
+///
+/// A bot's chat is the exception: there each task wears a face, the one its
+/// Tasks tab row and chat lines draw, so the face is how the reader knows it.
 export default function SessionMentionMenu({
   sessions,
   activeIndex,
@@ -24,6 +29,7 @@ export default function SessionMentionMenu({
   onHover,
   emptyNote,
   bare = false,
+  faces = false,
 }: {
   sessions: SessionIndexItem[];
   /// Drawn where this project holds no other task. A query matching nothing
@@ -34,6 +40,8 @@ export default function SessionMentionMenu({
   onPick: (session: SessionIndexItem) => void;
   onHover: (index: number) => void;
   bare?: boolean;
+  /// Leads each row with the task's face, for a bot's chat.
+  faces?: boolean;
 }) {
   const ambiguous = ambiguousTitles(sessions);
 
@@ -51,6 +59,15 @@ export default function SessionMentionMenu({
       emptyNote={emptyNote}
       renderItem={(session) => (
         <>
+          {/* Still: gaze measures its face on every scroll anywhere. */}
+          {faces && (
+            <BotAvatar
+              still
+              seed={session.sessionId}
+              avatar={seededAvatar(session.sessionId)}
+              className="block size-4 shrink-0 scale-[1.18]"
+            />
+          )}
           <span className="min-w-0 truncate">{session.title}</span>
 
           {/* Only where the title is carried by more than one row, and trailing
