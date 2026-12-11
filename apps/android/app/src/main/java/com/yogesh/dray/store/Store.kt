@@ -198,6 +198,8 @@ class Store(private val context: Context) {
     /** The pull requests and issues pages' last reads, drawn at once when either opens. */
     val pulls by lazy { PullsModel(this, cache) }
     val issues by lazy { IssuesModel(this, cache) }
+    /** The reader's sandbox accounts, on whichever paired server holds each key. */
+    val sandboxes by lazy { Sandboxes(this) }
 
     /** A server came up: push hands it this phone's handle, and presence says again what is on screen. */
     val onConnected = mutableListOf<(String) -> Unit>()
@@ -528,6 +530,31 @@ class Store(private val context: Context) {
         if (wasUp && serverState[twin] == ConnState.Connected) onConnected.forEach { it(twin) }
     }
 
+    /** The CLI release a server's welcome named, where it named one; the Mac app's server names its app version instead. */
+    fun release(server: String): String? = connections[server]?.welcome?.takeIf { !it.isApp }?.release
+
+    /**
+     * Machine `machine` of paired server `parent`, once it is shared here and connected: a sandbox
+     * that server just made for a task. Its `machines_shared` usually lands first; the share list
+     * is read again every few seconds in case that was missed.
+     */
+    suspend fun awaitShared(parent: String, machine: String, timeoutMs: Long = 90_000): String {
+        val id = relayedId(parent, machine)
+        val end = System.currentTimeMillis() + timeoutMs
+        var asked = 0L
+        while (System.currentTimeMillis() < end) {
+            if (serverState[id] == ConnState.Connected) return id
+            // A copy held back for a direct pairing of the same machine is reached through that one.
+            standIns[id]?.let { twin -> if (serverState[twin] == ConnState.Connected) return twin }
+            if (System.currentTimeMillis() - asked > 5_000) {
+                asked = System.currentTimeMillis()
+                loadShared(parent)
+            }
+            delay(300)
+        }
+        throw DrayError("its machine never answered here")
+    }
+
     private suspend fun loadShared(server: String) {
         if (servers.firstOrNull { it.id == server }?.via != null) return
         // A server from before sharing answers `unknown command`, and shares nothing.
@@ -779,6 +806,8 @@ class Store(private val context: Context) {
     var draftsRevision by mutableIntStateOf(0)
     /** Per server, moves on each `secrets_changed`. */
     val secretsRevision = mutableStateMapOf<String, Int>()
+    /** Per server, moves on each `boat_bases_changed`: a build started or moved on, from any client or an auto rebuild. */
+    val basesRevision = mutableStateMapOf<String, Int>()
 
     var settledError by mutableStateOf<String?>(null)
         private set
@@ -1195,6 +1224,7 @@ class Store(private val context: Context) {
             "drafts_changed" -> draftsRevision++
             // Saved secrets moved on that server, from any client or a card: Settings › Secrets reads again.
             "secrets_changed" -> secretsRevision[server] = (secretsRevision[server] ?: 0) + 1
+            "boat_bases_changed" -> basesRevision[server] = (basesRevision[server] ?: 0) + 1
             "clone_progress" -> decodeOrNull<com.yogesh.dray.model.CloneProgress>(payload)?.let { p ->
                 cloneProgress[server] = cloneProgress[server].orEmpty() + (p.slug to p.line)
             }

@@ -282,7 +282,7 @@ private fun SecretSheet(server: String, secret: SecretSummary?, saved: List<Secr
 
 /** A labelled line in the sheet's group: the label in a 72dp lane, the field beside it. */
 @Composable
-private fun SheetField(label: String, field: @Composable () -> Unit) {
+internal fun SheetField(label: String, field: @Composable () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,

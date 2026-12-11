@@ -9,6 +9,7 @@ import com.yogesh.dray.model.AgentAvailability
 import com.yogesh.dray.model.Model
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
+import com.yogesh.dray.model.githubSlug
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.Project
@@ -64,6 +65,11 @@ class NewTask(private val store: Store, context: Context) {
     var fast by mutableStateOf(prefs.getBoolean("fast", false))
         private set
     var worktree by mutableStateOf(prefs.getBoolean("worktree", false))
+        private set
+    /** The sandbox provider each project's new tasks go to, by project name; none is the machine picked. */
+    private var sandboxPicks by mutableStateOf(readMap("sandboxes"))
+    /** Where a sandbox placement is while Start waits on it. */
+    var placing by mutableStateOf<Sandboxes.Step?>(null)
         private set
     private var modelPicks by mutableStateOf(readMap("models"))
     private var effortPicks by mutableStateOf(readMap("efforts"))
@@ -129,6 +135,21 @@ class NewTask(private val store: Store, context: Context) {
             val paths = held.filter { it.name == name }.map { it.path }
             if (paths.size > 1) paths.map { ProjectChoice(name, it) } else listOf(ProjectChoice(name, null))
         }
+
+    /** The picked project's GitHub repo: a sandbox clones it, so a project with none gets no sandbox. */
+    val slug: String? get() = if (bot != null || draftFolder != null) null else githubSlug(held.firstOrNull { it.path == cwd }?.remote)
+
+    /** Providers a task here could start on: a GitHub project, and a key on some paired server. */
+    val sandboxChoices: List<String> get() = if (slug == null) emptyList() else store.sandboxes.connected
+
+    /** The provider this project's next task starts on, or null for the picked machine. */
+    val sandbox: String? get() = project?.let { sandboxPicks[it] }?.takeIf { it in sandboxChoices }
+
+    fun pickSandbox(provider: String?) {
+        val name = project ?: return
+        sandboxPicks = if (provider == null) sandboxPicks - name else sandboxPicks + (name to provider)
+        writeMap("sandboxes", sandboxPicks)
+    }
 
     val projectChoice: ProjectChoice?
         get() = projectChoices.firstOrNull { it.name == project && it.path == cwd } ?: projectChoices.firstOrNull { it.name == project && it.path == null }
@@ -266,19 +287,34 @@ class NewTask(private val store: Store, context: Context) {
         }
         // At once on the list landing: the old agent's model must never go out under the new agent's name.
         if (key == modelsKey) modelId = Picks.usableModel(list, modelPicks[harness] ?: Picks.defaultModel[harness].orEmpty(), harness)
+        store.sandboxes.readUnread()
     }
 
     /** The argument set `useSessions.ts` sends for a new session, stance and fast narrowed to what this agent and model honour. */
     suspend fun start(): SessionKey? {
-        val server = server ?: return null
-        val cwd = cwd ?: return null
+        var server = server ?: return null
+        var cwd = cwd ?: return null
         if (!ready) return null
         sending = true
         failure = null
         val id = UUID.randomUUID().toString().lowercase()
         val sent = text
         val opened = draftId
+        val sandbox = sandbox
+        val slug = slug
         return try {
+            // A sandbox task runs on a machine of its own, made and cloned first: the desktop's `placeTask`.
+            if (sandbox != null && slug != null) {
+                try {
+                    val (machine, path) = store.sandboxes.place(sandbox, slug) { placing = it }
+                    server = machine
+                    cwd = path
+                } finally {
+                    placing = null
+                }
+            }
+            // A sandbox task always gets a worktree, as on the desktop.
+            val worktree = (worktree || sandbox != null) && bot == null
             val reply = store.call(server, "send_msg", jsonOf(
                 "sessionId" to id,
                 "prompt" to sent,
@@ -290,10 +326,10 @@ class NewTask(private val store: Store, context: Context) {
                 "fast" to (fast && Picks.offersFast(harness, model)),
                 "cwd" to cwd,
                 "branch" to null,
-                "useWorktree" to (worktree && bot == null),
+                "useWorktree" to worktree,
                 "worktreeName" to null,
                 // A draft's `--base`, resolved by the server as `dray session new --base` does.
-                "baseRef" to (if (worktree && bot == null) draftBase else null),
+                "baseRef" to (if (worktree && sandbox == null) draftBase else null),
                 "isNewSession" to true,
                 *sentFrom(),
             ))

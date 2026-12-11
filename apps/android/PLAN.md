@@ -161,6 +161,21 @@ reads and drives it over the same WebSocket the desktop and iOS use
   picking a branch runs `checkout_branch` at once, so the task starts on it.
   Uncommitted files ask Bring changes or Stash changes first, counted afresh;
   git refusing is said under Where, naming the files.
+- **Sandboxes** (#2065, the desktop's #1861): Settings › Sandboxes
+  (`SandboxesSettings.kt`) has each provider's switch, on while a paired
+  server holds its key (`boat_account`, asked of every paired server), the
+  key going to the server picked in Connect; and each connected provider's
+  bases with their state and Rebuild (`boat_base_build`, `current: true`),
+  read again on `boat_bases_changed` and every 3s while one builds. Setting a
+  base up, sign-ins, auto rebuild and Update Dray stay on the desktop. Run
+  with's Sandbox row (a GitHub project only) and Size (`boat_set_size`, kept
+  by the key's server) pick where the task runs, per project on this phone.
+  Start is `placeTask`: `boat_start_machine` on the key's server, which
+  shares the new machine like any other (`machines_shared`), then
+  `clone_github_repo` on it and `send_msg` there with a worktree
+  (`store/Sandboxes.kt`). Boat's calls name no `provider`; the others are
+  hidden on a server before cli 0.30.0, which would read them as Boat. No
+  warm start: the phone sends no keystrokes to warm on.
 
 Left for the tasks building on this: New task (Run with), bots and bot chat,
 Changes, the rest of Settings, the PR sheet, the runs sheet behind "N
