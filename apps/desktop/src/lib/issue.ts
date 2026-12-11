@@ -215,10 +215,11 @@ export function parseIdentifier(text: string): string | null {
   return `${match[1].toUpperCase()}-${match[2]}`;
 }
 
-/// A GitLab repo's leading host lowercased, its path as typed: Rust's
-/// `split_identifier` reads a host so and names an issue by it, so a tag typed
-/// `Git.Corp:8443/g/p#5` must say the same to find its title. A segment with a
-/// dot or port leads three or more is a host; a GitHub owner never holds one.
+/// A GitLab repo's leading host lowercased, its path as typed, as Rust's
+/// `lower_host` does: the issue is named that way, so a tag typed
+/// `Git.Corp:8443/g/p#5` must say the same to find its title. A first segment
+/// holding a dot or a port is a host when the repo has three segments or more.
+/// A GitHub owner never holds a dot.
 function gitlabHostLowered(repo: string): string {
   const slash = repo.indexOf("/");
   const first = repo.slice(0, slash);

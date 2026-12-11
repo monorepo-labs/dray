@@ -543,12 +543,16 @@ fn quiet(command: &mut Command) {
 /// Forgets the hosts and every checkout's forge, for `recheck_gh`: a reader
 /// pressing it has usually just installed glab or signed in.
 pub fn forget() {
-    // glab first, or a refresh starting between the two finds the old miss
-    // and holds "no glab" for another 30s.
-    binpath::forget_glab();
-    HOSTS.forget();
+    forget_glab_then(binpath::forget_glab, &HOSTS);
     FORGES.lock().unwrap().clear();
     NO_MERGE_CHECKS.lock().unwrap().clear();
+}
+
+/// glab's path first, then the hosts: a refresh starting between the two
+/// otherwise finds the old miss and holds "no glab" for another 30s.
+fn forget_glab_then(forget_glab: impl FnOnce(), hosts: &HostCache) {
+    forget_glab();
+    hosts.forget();
 }
 
 /// Whether `host` is GitLab by its name alone: gitlab.com, or a host named
@@ -1979,6 +1983,18 @@ mod tests {
         cache.set(None);
         cache.get(read).await;
         assert_eq!(reads.load(Ordering::SeqCst), 2, "a forgotten reading is read again");
+    }
+
+    /// Recheck forgets glab's path while the hosts still stand, so no refresh
+    /// can start between the two on the old "no glab".
+    #[test]
+    fn recheck_forgets_glab_before_the_hosts() {
+        let cache = HostCache::new();
+        cache.set(Some(Hosts { read: true, ..Hosts::default() }));
+        let mut hosts_then = None;
+        forget_glab_then(|| hosts_then = Some(cache.fresh().is_some()), &cache);
+        assert_eq!(hosts_then, Some(true), "glab is forgotten first");
+        assert!(cache.fresh().is_none(), "then the hosts");
     }
 
     /// A host that was silent is asked again at most every thirty seconds, and

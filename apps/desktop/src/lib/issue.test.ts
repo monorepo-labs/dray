@@ -125,6 +125,8 @@ describe("parseIdentifier", () => {
     expect(parseIdentifier("Git.Corp:8443/g/p#5")).toBe("git.corp:8443/g/p#5");
     expect(parseIdentifier("GitLab.com/Acme/App#3")).toBe("gitlab.com/Acme/App#3");
     expect(parseIdentifier("Acme/Platform/App#2")).toBe("Acme/Platform/App#2");
+    expect(parseIdentifier("My.Group/Sub/App#1")).toBe("my.group/Sub/App#1");
+    expect(parseIdentifier("My.Org/Repo#1")).toBe("My.Org/Repo#1");
   });
 
   /// **A bare `#123` is refused on purpose.** A number alone is meaningful only

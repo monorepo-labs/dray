@@ -26,6 +26,19 @@ pub fn is_gitlab_repo(repo: &str) -> bool {
     repo.split('/').count() >= 3
 }
 
+/// `repo` with a leading GitLab host lowercased and its path as written: a
+/// first segment holding a dot or a port, three segments or more. An
+/// identifier names its host so on every side — the tag parsers here and in
+/// the frontend, and the issue a read answers with — or a tag on
+/// `Git.Corp:8443` never matches the issue it names. A GitHub owner never
+/// holds a dot, and two segments are GitHub's.
+pub fn lower_host(repo: &str) -> String {
+    match repo.split_once('/') {
+        Some((first, rest)) if is_gitlab_repo(repo) && first.contains(['.', ':']) => format!("{}/{rest}", first.to_lowercase()),
+        _ => repo.to_string(),
+    }
+}
+
 /// `group/sub/project#12` → the project's path, the host where one leads it,
 /// and the number.
 pub fn split_identifier(identifier: &str) -> Option<(Option<String>, String, u64)> {
@@ -50,6 +63,17 @@ pub fn repo_name(project: &Project) -> String {
         project.path.clone()
     } else {
         format!("{}/{}", project.host.to_lowercase(), project.path)
+    }
+}
+
+/// The repo an issue read by `host` and `path` answers to: as it was asked
+/// for, host lowercased. [`repo_name`] drops the host off a three-segment
+/// path, so `git.corp/a/b/c#5` opened by a tag came back as `a/b/c#5` and the
+/// tag never matched it.
+fn asked_repo(host: Option<&str>, path: &str) -> String {
+    match host {
+        Some(host) => format!("{host}/{path}"),
+        None => path.to_string(),
     }
 }
 
@@ -133,8 +157,9 @@ fn not_signed_in(host: Option<&str>, have_glab: bool) -> String {
 pub async fn get_issue(identifier: &str) -> Result<IssueDetail, IssueUnavailable> {
     let (host, path, number) = split_identifier(identifier)
         .ok_or_else(|| IssueUnavailable::Other(format!("{identifier} is not a GitLab issue")))?;
+    let repo = asked_repo(host.as_deref(), &path);
     let (project, node) = read(host, &path, number).await?;
-    let issue = map_issue(&project, &node).ok_or_else(|| IssueUnavailable::Other(format!("Could not read {identifier}")))?;
+    let issue = map_issue(&project, &repo, &node).ok_or_else(|| IssueUnavailable::Other(format!("Could not read {identifier}")))?;
     let route = format!("projects/{}/issues/{number}/notes?sort=asc&order_by=created_at&per_page=50", project_id(&project));
     // Best effort: an issue whose notes cannot be read still opens.
     let comments = match gitlab::api(&project.host, &[&route]).await {
@@ -155,8 +180,9 @@ fn project_id(project: &Project) -> String {
 pub async fn get_row(repo: &str, number: u64) -> Result<(Issue, Option<String>), IssueUnavailable> {
     let (host, path, _) = split_identifier(&format!("{repo}#{number}"))
         .ok_or_else(|| IssueUnavailable::Other(format!("{repo} is not a GitLab project")))?;
+    let asked = asked_repo(host.as_deref(), &path);
     let (project, node) = read(host, &path, number).await?;
-    let issue = map_issue(&project, &node).ok_or_else(|| IssueUnavailable::Other(format!("Could not read {repo}#{number}")))?;
+    let issue = map_issue(&project, &asked, &node).ok_or_else(|| IssueUnavailable::Other(format!("Could not read {repo}#{number}")))?;
     Ok((issue, optional(&node, "description")))
 }
 
@@ -176,9 +202,8 @@ fn map_person(project: &Project, node: &Value) -> Option<IssuePerson> {
     Some(IssuePerson { name, avatar })
 }
 
-fn map_issue(project: &Project, node: &Value) -> Option<Issue> {
+fn map_issue(project: &Project, repo: &str, node: &Value) -> Option<Issue> {
     let number = node.get("iid").and_then(Value::as_u64)?;
-    let repo = repo_name(project);
     Some(Issue {
         tracker: IssueTracker::Gitlab,
         id: node.get("id").map(|id| id.to_string()).unwrap_or_default(),
@@ -202,7 +227,7 @@ fn map_issue(project: &Project, node: &Value) -> Option<Issue> {
                 other => Some(IssueLabel { name: optional(other, "name")?, color: optional(other, "color").unwrap_or_else(|| "#737278".into()) }),
             })
             .collect(),
-        team: Some(repo),
+        team: Some(repo.to_string()),
         project: None,
         updated_at: text(node, "updated_at"),
         created_at: text(node, "created_at"),
@@ -268,11 +293,35 @@ mod tests {
         assert_eq!(split_identifier("Git.Corp:8443/g/p#5").map(|(host, _, _)| host), Some(Some("git.corp:8443".into())));
     }
 
+    /// The name an issue answers with is the tag's, lowercased host and all,
+    /// from the identifier typed to the issue read back.
+    #[test]
+    fn an_issue_answers_to_the_name_it_was_asked_by() {
+        let node: Value = serde_json::from_str(include_str!("../fixtures/gitlab_issue.json")).unwrap();
+        let named = |identifier: &str| {
+            let (host, path, _) = split_identifier(identifier).unwrap();
+            let project = Project { host: host.clone().unwrap_or_else(|| "gitlab.com".into()), path: path.clone() };
+            map_issue(&project, &asked_repo(host.as_deref(), &path), &node).unwrap().identifier
+        };
+        assert_eq!(named("Git.Corp:8443/g/p#307"), "git.corp:8443/g/p#307");
+        assert_eq!(named("Git.Corp/a/b/c#307"), "git.corp/a/b/c#307", "a host before a long path is kept");
+        assert_eq!(named("My.Group/Sub/App#307"), "my.group/Sub/App#307");
+        assert_eq!(named("acme/platform/app#307"), "acme/platform/app#307");
+    }
+
+    #[test]
+    fn only_a_leading_gitlab_host_is_lowercased() {
+        assert_eq!(lower_host("Git.Corp:8443/g/P"), "git.corp:8443/g/P");
+        assert_eq!(lower_host("My.Group/Sub/App"), "my.group/Sub/App");
+        assert_eq!(lower_host("My.Org/Repo"), "My.Org/Repo", "two segments are GitHub's");
+        assert_eq!(lower_host("Acme/Platform/App"), "Acme/Platform/App");
+    }
+
     #[test]
     fn reads_an_issue_and_its_notes() {
         let project = Project { host: "gitlab.example.com".into(), path: "acme/platform/app".into() };
         let node: Value = serde_json::from_str(include_str!("../fixtures/gitlab_issue.json")).unwrap();
-        let issue = map_issue(&project, &node).unwrap();
+        let issue = map_issue(&project, "acme/platform/app", &node).unwrap();
         assert_eq!(issue.tracker, IssueTracker::Gitlab);
         assert_eq!(issue.identifier, "acme/platform/app#307");
         assert_eq!(issue.url, "https://gitlab.example.com/acme/platform/app/-/work_items/307");
