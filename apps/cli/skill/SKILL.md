@@ -816,6 +816,7 @@ dray sandbox base set acme/app --app apps/api --build "cargo build" --on
 dray sandbox base set acme/app --env-file "$file" # env vars from a dotenv file, `-` for stdin
 dray sandbox base build acme/app --no-wait        # start a build; `wait` follows it
 dray sandbox base wait acme/app --max-minutes 1   # follow it, a line per step, then how each app did
+dray sandbox base log acme/app --app apps/api    # the whole output of a failed step; no --app for Install's
 dray sandbox base rm acme/app                     # delete the base and its snapshot
 ```
 
@@ -839,8 +840,10 @@ and where it says the page hands back a code, ask for that code the same way.
 **A build takes from minutes to most of an hour**, longer than a shell call may
 run. Start it with `--no-wait` and follow it with `base wait --max-minutes 1`,
 again until it ends, or run the waiting form in the background. A build ends
-ready even when some apps fail: each failed app is printed with its error, and
-the rest of the base is saved. **Fixing one** is reading that error, changing
+ready even when some apps fail: each failed app is printed with the lines of
+its output that name the error, and the rest of the base is saved. Those lines
+are a pick; where they don't say enough, `base log` prints the step's whole
+output. A base build runs no app's tests. **Fixing one** is reading that error, changing
 the setup — a missing system package goes in `--install`, before the project's
 own install; a wrong command in that app's `--build` — and building again,
 which starts from the base there is (`--fresh` starts from the sign-ins). Turn

@@ -1036,6 +1036,7 @@ export function AppRow({
   failed = null,
   fixing = false,
   onFix,
+  onLog,
   onToggleOpen,
   onChange,
 }: {
@@ -1048,6 +1049,8 @@ export function AppRow({
   fixing?: boolean;
   /// Starts a task that mends the base for this app, where one can.
   onFix?: () => void;
+  /// Opens the full output its failed build left, where it was kept.
+  onLog?: () => void;
   onToggleOpen: () => void;
   onChange: (change: Partial<CloudApp>, undetect?: string) => void;
 }) {
@@ -1075,6 +1078,11 @@ export function AppRow({
         {failed ? (
           <>
             <span className="text-ui text-destructive">Failed</span>
+            {onLog && (
+              <Button variant="outline" size="sm" onClick={onLog}>
+                Log
+              </Button>
+            )}
             {onFix && (
               <Button variant="outline" size="sm" disabled={fixing} onClick={onFix}>
                 {fixing && <Spinner />}

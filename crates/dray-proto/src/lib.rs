@@ -70,8 +70,9 @@ pub mod login;
 /// `dray ask`, the questions an agent files for the reader (#1937). v39
 /// added `dray bot memory`, for v30's reason. v40 added `dray session
 /// message`, the text of a message a reply names by id (#2020). v41 added
-/// `dray sandbox`, for v30's reason, and v42 `dray terminal`.
-pub const PROTOCOL_VERSION: u32 = 42;
+/// `dray sandbox`, for v30's reason, and v42 `dray terminal`. v43 added
+/// `dray sandbox base log`, which a v41 server reads as a broken CLI.
+pub const PROTOCOL_VERSION: u32 = 43;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -186,6 +187,7 @@ impl Request {
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
             Request::BotMemory(_) => 39,
             Request::ReadMessage(_) => 40,
+            Request::Sandbox(SandboxRequest::Log { .. }) => 43,
             Request::Sandbox(_) => 41,
             Request::Terminal(_) => 42,
         }
@@ -370,6 +372,13 @@ pub enum SandboxRequest {
     Build { repo: String, fresh: bool },
     Cancel { repo: String },
     Remove { repo: String },
+    /// The full output a step of the last build failed with: `app` names a
+    /// failed app by its path, none the first failed step.
+    Log {
+        repo: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
+    },
 }
 
 /// What `dray sandbox base set` changes; anything `None` stays.
@@ -2183,6 +2192,8 @@ mod tests {
             action: TerminalAction::Read { lines: None },
         });
         assert_eq!(Envelope::new(terminal.clone()).v, 42);
+        let log = Request::Sandbox(SandboxRequest::Log { repo: "o/r".into(), app: None });
+        assert_eq!(Envelope::new(log.clone()).v, 43);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2203,7 +2214,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox, &terminal])
+            .chain([&memory, &message, &sandbox, &terminal, &log])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

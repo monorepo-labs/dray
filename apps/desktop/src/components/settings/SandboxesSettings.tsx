@@ -512,6 +512,7 @@ function Overview({
       )}
       {watched && (watched.status === "building" || watched.status === "failed") && (
         <BuildDialog
+          server={server}
           base={watched}
           name={projectName(projects, watched.repo)}
           onCancel={() => void act(api.cancel(server, watched.repo)).then(() => onWatch(null))}
@@ -591,6 +592,8 @@ function BaseRow({
   const built = ready || (building && !!base?.builtAt);
   const auto = base?.auto ? autoToLocal(base.auto) : null;
   const failedApps = base?.failedApps?.length ?? 0;
+  // A cancel puts the base back as it was, so the row says it happened.
+  const cancelled = !building && base?.status !== "failed" && !!base?.cancelledAt;
   const detail = building ? (
     base?.job === "updateDray" ? "Updating" : "Building"
   ) : base?.status === "failed" ? (
@@ -600,6 +603,12 @@ function BaseRow({
   ) : ready && base?.builtAt ? (
     <span className="flex items-center gap-1">
       Ready · {shortDate(base.builtAt)}
+      {cancelled && (
+        <>
+          <span>·</span>
+          <span>Build cancelled</span>
+        </>
+      )}
       {failedApps > 0 && (
         <>
           <span>·</span>
@@ -614,6 +623,8 @@ function BaseRow({
         </>
       )}
     </span>
+  ) : cancelled ? (
+    "Build cancelled"
   ) : null;
   return (
     <CardRow icon={<IconTile><FolderIcon /></IconTile>} title={name} detail={detail}>
@@ -1174,13 +1185,77 @@ function StepMark({ state }: { state: BuildStep["state"] }) {
   );
 }
 
+/// The error a failed step carries in its detail. A server before steps
+/// carried theirs left the install command or the app's path there, which is
+/// no error, so it counts only where the build's or an app's error matches.
+function stepError(base: BoatBase, step: BuildStep): string | null {
+  if (step.state !== "failed" || !step.detail) return null;
+  const said = step.log || step.detail === base.error || base.failedApps?.some((f) => f.error === step.detail);
+  return said ? step.detail : null;
+}
+
+/// A failed step's whole output, as the server kept it, scrolled to its end,
+/// where build tools say why they stopped.
+function LogDialog({ server, repo, step, title, onClose }: { server: ServerId; repo: string; step: string; title: string; onClose: () => void }) {
+  const { api } = useSandbox();
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [copied, copy] = useCopied();
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let live = true;
+    api.log(server, repo, step).then(
+      (log) => live && setText(log),
+      (e) => live && setError(e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, server, repo, step]);
+  useEffect(() => {
+    if (text !== null && box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [text]);
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent showClose className="sm:max-w-180">
+        <DialogHeader>
+          <DialogTitle className="pr-8">{title}</DialogTitle>
+        </DialogHeader>
+        {text === null && !error && <StepLine state="running" label="Reading log" dim />}
+        <FailureLine error={error} />
+        {text !== null && (
+          <div
+            ref={box}
+            className="max-h-[60vh] min-h-24 overflow-auto rounded-lg bg-(--veil-raised) px-3 py-2 text-xs break-words whitespace-pre-wrap select-text"
+          >
+            {text || "Empty"}
+          </div>
+        )}
+        <div className="flex justify-end gap-2">
+          {text && (
+            <Button variant="outline" size="sm" onClick={() => void copy(text)}>
+              {copied ? <Check /> : <Copy />}
+              {copied ? "Copied" : "Copy"}
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /// A base building, step by step, over the Sandboxes page.
 function BuildDialog({
+  server,
   base,
   name,
   onCancel,
   onClose,
 }: {
+  server: ServerId;
   base: BoatBase;
   name: string;
   onCancel: () => void;
@@ -1188,6 +1263,8 @@ function BuildDialog({
 }) {
   const { provider, label } = useSandbox();
   const failed = base.status === "failed";
+  const [reading, setReading] = useState<BuildStep | null>(null);
+  const stepErrors = base.steps.map((step) => stepError(base, step));
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-120" showClose={failed}>
@@ -1203,22 +1280,34 @@ function BuildDialog({
         </DialogHeader>
         <SettingsCard className="min-w-0 bg-(--veil-raised)">
           {base.steps.map((step, i) => (
-            <div key={i} className="flex h-10 items-center gap-3 px-3">
-              <StepMark state={step.state} />
-              <span className={cn("flex-1 text-ui font-medium whitespace-nowrap", step.state === "waiting" && "text-muted-foreground")}>
-                {step.name}
-              </span>
-              {/* Install's detail is the whole command, a line of cargo fetches long on a repo with many crates. */}
-              {step.detail && (
-                <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground [&>svg]:size-3 [&>svg]:shrink-0">
-                  {step.detail === `From ${label}` && <SandboxIcon provider={provider} />}
-                  <span className="truncate">{step.detail}</span>
+            <div key={i}>
+              <div className="flex h-10 items-center gap-3 px-3">
+                <StepMark state={step.state} />
+                <span className={cn("flex-1 text-ui font-medium whitespace-nowrap", step.state === "waiting" && "text-muted-foreground")}>
+                  {step.name}
                 </span>
+                {/* Install's detail is the whole command, a line of cargo fetches long on a repo with many crates. */}
+                {step.detail && !stepErrors[i] && (
+                  <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground [&>svg]:size-3 [&>svg]:shrink-0">
+                    {step.detail === `From ${label}` && <SandboxIcon provider={provider} />}
+                    <span className="truncate">{step.detail}</span>
+                  </span>
+                )}
+                {step.log && (
+                  <Button variant="outline" size="sm" onClick={() => setReading(step)}>
+                    Log
+                  </Button>
+                )}
+              </div>
+              {stepErrors[i] && (
+                <p className="-mt-1 max-h-40 overflow-auto pr-3 pb-2.5 pl-10 text-xs break-words whitespace-pre-wrap text-destructive select-text">
+                  {stepErrors[i]}
+                </p>
               )}
             </div>
           ))}
         </SettingsCard>
-        {failed && base.error && <p className="text-ui break-words text-destructive">{base.error}</p>}
+        {failed && base.error && !stepErrors.includes(base.error) && <p className="text-ui break-words text-destructive">{base.error}</p>}
         <div className="flex justify-end gap-2">
           {failed ? (
             <Button variant="outline" size="sm" onClick={onClose}>
@@ -1237,6 +1326,9 @@ function BuildDialog({
           )}
         </div>
       </DialogContent>
+      {reading?.log && (
+        <LogDialog server={server} repo={base.repo} step={reading.log} title={`${reading.name} log`} onClose={() => setReading(null)} />
+      )}
     </Dialog>
   );
 }
@@ -1274,6 +1366,7 @@ function BasePage({
   useOwnSettingsTitle(true);
   const machineName = useServers().find((s) => s.id === server)?.name ?? null;
   const [fixing, setFixing] = useState<string | null>(null);
+  const [reading, setReading] = useState<{ step: string; title: string } | null>(null);
   // The base alone, never the setup being edited: a build's failed apps and
   // status move under the page.
   useBasesChanged(server, () => {
@@ -1385,11 +1478,11 @@ function BasePage({
 
   const hasBase = !!base && (!!base.snapshot || !!base.kept);
   // The task runs on This Mac and reaches the base's server by name.
-  const fix = (app: CloudApp, error: string) => {
+  const fix = (app: CloudApp, error: string, log: boolean) => {
     if (!onFix) return;
     setFixing(app.path);
     setError(null);
-    onFix({ repo, app: { name: app.name, path: app.path, build: app.build }, error, machine: server === LOCAL ? null : machineName })
+    onFix({ repo, app: { name: app.name, path: app.path, build: app.build }, error, log, machine: server === LOCAL ? null : machineName })
       .catch(setError)
       .finally(() => setFixing(null));
   };
@@ -1561,12 +1654,16 @@ function BasePage({
                 open={openApps.has(app.path)}
                 detected={detected}
                 failed={base?.failedApps?.find((f) => f.path === app.path)?.error ?? null}
+                onLog={(() => {
+                  const log = base?.failedApps?.find((f) => f.path === app.path)?.log;
+                  return log ? () => setReading({ step: log, title: `Build ${app.name} log` }) : undefined;
+                })()}
                 fixing={fixing === app.path}
                 onFix={
                   onFix &&
                   (() => {
                     const failed = base?.failedApps?.find((f) => f.path === app.path);
-                    if (failed) fix(app, failed.error);
+                    if (failed) fix(app, failed.error, !!failed.log);
                   })
                 }
                 onToggleOpen={() =>
@@ -1586,6 +1683,7 @@ function BasePage({
         </SettingsCard>
       </section>
 
+      {reading && <LogDialog server={server} repo={repo} step={reading.step} title={reading.title} onClose={() => setReading(null)} />}
       <PasteEnv
         open={pasting}
         onClose={() => setPasting(false)}
