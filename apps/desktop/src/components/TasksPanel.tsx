@@ -222,7 +222,7 @@ function GroupLabel({ label, count }: { label: string; count: number }) {
 }
 
 /// States a row says without words: the PR glyph carries merged, closed, draft,
-/// red checks and conflicts (an amber dot on it), the spinner running ones,
+/// red checks and conflicts (a red dot on it), the spinner running ones,
 /// Merge the rest. `unknown` is a few seconds' recompute, not worth a flicker.
 const DRAWN = new Set<PrStatusKey>([
   "merged",
@@ -420,8 +420,8 @@ function TaskRow({
   );
 }
 
-/// The row's PR mark. Conflicts draw as an amber dot on the glyph, not red:
-/// red reads as a merge that failed, where this is work still to do.
+/// The row's PR mark. Conflicts draw as a red dot on the glyph, in the red the
+/// word took, with the word in the tooltip: the word cost the row its width.
 function PrButton({ pr, status }: { pr: PrMark; status: ReturnType<typeof prStatus> }) {
   const conflict = status.key === "conflict";
   const button = (
@@ -440,7 +440,7 @@ function PrButton({ pr, status }: { pr: PrMark; status: ReturnType<typeof prStat
         {conflict && (
           <span
             aria-hidden
-            className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-accent-command ring-1 ring-sidebar"
+            className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-destructive ring-1 ring-sidebar"
           />
         )}
       </span>
