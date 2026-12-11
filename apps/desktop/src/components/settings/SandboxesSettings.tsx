@@ -50,7 +50,7 @@ import type { BaseFix } from "@/lib/baseFix";
 import { detectSetup, withDetected, type CloudApp, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
-import { LOCAL, type ServerId } from "@/lib/transport";
+import { listen, LOCAL, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type {
   AutoRebuild,
@@ -182,6 +182,12 @@ function Overview({
       live = false;
     };
   }, [channel]);
+
+  // A build this page did not start (the CLI, an agent, an auto rebuild)
+  // is news from the server; the rest of the page stays as it was read.
+  useBasesChanged(server, () => {
+    if (account?.connected) void boatApi.bases(server).then(setBases, () => {});
+  });
 
   // A build moves on at Boat; its row and dialog follow it.
   const building = bases.some((b) => b.status === "building") || !!home?.updating;
@@ -1177,6 +1183,18 @@ function BuildDialog({
   );
 }
 
+/// Runs `onChange` whenever `server` writes its bases file.
+function useBasesChanged(server: ServerId, onChange: () => void) {
+  const latest = useRef(onChange);
+  latest.current = onChange;
+  useEffect(() => {
+    const unlisten = listen("boat_bases_changed", ({ server: from }) => {
+      if (from === server) latest.current();
+    });
+    return () => void unlisten.then((stop) => stop());
+  }, [server]);
+}
+
 /// A project's base setup, as Cloud's project page has it: env vars, how the
 /// base starts, runtime and install, and each app's build and test.
 function BasePage({
@@ -1197,6 +1215,11 @@ function BasePage({
   useOwnSettingsTitle(true);
   const machineName = useServers().find((s) => s.id === server)?.name ?? null;
   const [fixing, setFixing] = useState<string | null>(null);
+  // The base alone, never the setup being edited: a build's failed apps and
+  // status move under the page.
+  useBasesChanged(server, () => {
+    void boatApi.bases(server).then((all) => setBase(all.find((b) => sameRepo(b.repo, repo)) ?? null), () => {});
+  });
   const [base, setBase] = useState<BoatBase | null | undefined>(undefined);
   const [setup, setSetup] = useState<ProjectSave>(() => withDetected(null, null).setup);
   const [detected, setDetected] = useState<Set<string>>(new Set());

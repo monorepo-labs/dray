@@ -1517,8 +1517,18 @@ async fn edit_bases<T>(change: impl FnOnce(&mut Vec<BoatBase>) -> T) -> Result<T
     let out = change(&mut bases);
     let body = serde_json::to_string_pretty(&bases).map_err(|e| e.to_string())?;
     store::write_atomic(&bases_path().await?, body).await.map_err(|e| format!("{e:#}"))?;
+    if let Some(sink) = SINK.get() {
+        let _ = sink.emit(BASES_CHANGED, ());
+    }
     Ok(out)
 }
+
+/// Said on every write of the bases file, so a Sandboxes page follows a build
+/// it did not start: one from the CLI, an agent's, an auto rebuild. The page
+/// polled only a build it had already seen running.
+pub const BASES_CHANGED: &str = "boat_bases_changed";
+/// Where [`BASES_CHANGED`] goes: this server's clients, set by [`watch`].
+static SINK: std::sync::OnceLock<crate::sink::Sink> = std::sync::OnceLock::new();
 
 /// Edits `repo`'s base in place, making one where there is none.
 async fn edit_base(repo: &str, change: impl FnOnce(&mut BoatBase)) -> Result<BoatBase, String> {
@@ -2658,7 +2668,8 @@ async fn tend(key: &str) {
 }
 
 /// Tends this server's Boat task machines every minute, while a key is here.
-pub async fn watch() {
+pub async fn watch(sink: crate::sink::Sink) {
+    let _ = SINK.set(sink);
     let mut every = tokio::time::interval(WATCH_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
