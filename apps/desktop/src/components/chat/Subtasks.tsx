@@ -58,13 +58,13 @@ function SubtaskRow({ row, onOpen }: { row: CrewRow; onOpen: (sessionId: string,
       onPointerDown={prefetch.onPointerDown}
       className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-[var(--fill-soft,color-mix(in_oklab,var(--muted)_50%,transparent))] focus-visible:ring-2 focus-visible:ring-ring"
     >
-      <span className="flex size-8 shrink-0 items-center justify-center text-muted-foreground">
+      <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground">
         {row.busy && !row.asking ? (
-          <Orb state="working" size={32} label="Working" />
+          <Orb state="working" size={24} label="Working" />
         ) : row.background ? (
-          <Orb state="background" variant="spiral" size={32} label="Background tasks running" />
+          <Orb state="background" variant="spiral" size={24} label="Background tasks running" />
         ) : (
-          <SubtaskIcon className="size-5" />
+          <SubtaskIcon className="size-6" />
         )}
       </span>
       <span className="min-w-0 flex-1 truncate text-ui text-foreground">{row.item.title}</span>
