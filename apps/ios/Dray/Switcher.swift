@@ -41,7 +41,8 @@ struct SwitcherView: View {
     @Environment(Store.self) private var store
     let from: SessionKey
     let keys: [SessionKey]
-    let shots: [SessionKey: UIImage]
+    /// The open chat as it looked; only its card shows a picture, the rest their face and name.
+    let shot: UIImage?
     /// The picked chat, or nil to stay on `from`.
     let done: (SessionKey?) -> Void
     @State private var shrunk = false
@@ -62,7 +63,7 @@ struct SwitcherView: View {
                     .scrollTargetLayout()
                 }
                 .scrollIndicators(.hidden)
-                .scrollTargetBehavior(.viewAligned)
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .never))
                 .scrollPosition(id: $focus, anchor: .center)
                 .contentMargins(.horizontal, (wide - size.width) / 2, for: .scrollContent)
                 .scrollClipDisabled()
@@ -85,34 +86,19 @@ struct SwitcherView: View {
 
     private func card(_ k: SessionKey, _ size: CGSize) -> some View {
         Group {
-            if let shot = shots[k] {
+            if k == from, let shot {
                 Image(uiImage: shot).resizable()
             } else {
                 placeholder(k)
             }
         }
         .frame(width: size.width, height: size.height)
-        // A snapshot's name at its top, but the centred one's, whose header already shows it.
-        .overlay(alignment: .top) {
-            Text(title(k))
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .padding(.horizontal, 28)
-                .padding(.top, 28)
-                .padding(.bottom, 48)
-                .frame(maxWidth: .infinity)
-                .background(LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom))
-                .opacity(shrunk && focus != k && shots[k] != nil ? 1 : 0)
-        }
         .clipShape(.rect(cornerRadius: shrunk ? 26 / Self.scale : 0))
-        .animation(.easeOut(duration: 0.2), value: focus)
         .contentShape(.rect)
         .onTapGesture { pick(k) }
     }
 
-    /// A chat not seen since launch, as an app with no snapshot shows its launch screen: its face
-    /// over its name, in the middle. A bot's face is its own; a task's is made from its id, and dimmed.
+    /// Every card but the open chat's: its face over its name, in the middle. A bot's face is its own; a task's is made from its id, and dimmed.
     private func placeholder(_ k: SessionKey) -> some View {
         VStack(spacing: 14) {
             if let bot = store.bot(k) {

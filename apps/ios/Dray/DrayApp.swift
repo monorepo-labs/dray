@@ -77,7 +77,7 @@ struct RootView: View {
     /// The chat the switcher was entered from, while it is up.
     @State private var switching: SessionKey?
     /// Each chat as it last looked on entering the switcher, its card there.
-    @State private var shots: [SessionKey: UIImage] = [:]
+    @State private var shot: UIImage?
 
     init(launch: SessionKey?) {
         _selection = State(initialValue: launch)
@@ -104,7 +104,7 @@ struct RootView: View {
                     }
                     .environment(\.openTask) { opened.append($0) }
                     .environment(\.enterSwitcher) { key in
-                        shots[key] = Switcher.snapshot()
+                        shot = Switcher.snapshot()
                         switching = key
                     }
                     .environment(\.openSession) { self.selection = $0 }
@@ -165,7 +165,7 @@ struct RootView: View {
         }
         .overlay {
             if let from = switching {
-                SwitcherView(from: from, keys: store.switcherKeys(from: from), shots: shots) { picked in
+                SwitcherView(from: from, keys: store.switcherKeys(from: from), shot: shot) { picked in
                     // The bot under a task opened over it pops back to; anything else is a new selection.
                     if let picked { if picked == selection { opened = [] } else { selection = picked } }
                     switching = nil

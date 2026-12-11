@@ -31,15 +31,23 @@ final class SwitcherTests: XCTestCase {
         sleep(2)
         XCTAssertFalse(app.navigationBars["Tasks"].exists, "the swipe opened the Tasks sheet")
         shot(app, "2-switcher")
-        // Sideways through the cards, in the list's order: Writer, Scout, then the tasks. A drag can land
-        // mid-snap and move nothing, so it drags until a task's title is centred under its card.
-        // The list's row behind the switcher carries the same text, off centre.
-        let centred = { app.staticTexts.matching(identifier: "Bump dependencies").allElementsBoundByIndex
+        // Sideways through the cards, in the list's order: Writer, Scout, then the tasks. A title counts
+        // when it sits centred under its card, since the list's row behind the switcher carries the same text.
+        let centred = { (title: String) in app.staticTexts.matching(identifier: title).allElementsBoundByIndex
             .contains { abs($0.frame.midX - app.frame.midX) < 20 } }
-        for _ in 0..<6 where !centred() {
-            at(0.75).press(forDuration: 0.02, thenDragTo: at(0.25))
+        // A slow drag moves one card, a fling several.
+        at(0.75).press(forDuration: 0.05, thenDragTo: at(0.25), withVelocity: .slow, thenHoldForDuration: 0)
+        sleep(2)
+        XCTAssertTrue(centred("Writer"), "a slow drag did not move one card")
+        at(0.7).press(forDuration: 0.01, thenDragTo: at(0.3), withVelocity: 4000, thenHoldForDuration: 0)
+        sleep(2)
+        shot(app, "3-flung")
+        XCTAssertFalse(centred("Writer") || centred("Scout"), "a fling moved one card or none")
+        for i in 0..<6 where !centred("Bump dependencies") {
+            i < 3 ? at(0.75).press(forDuration: 0.02, thenDragTo: at(0.25)) : at(0.25).press(forDuration: 0.02, thenDragTo: at(0.75))
             sleep(1)
         }
+        XCTAssertTrue(centred("Bump dependencies"), "never reached Bump dependencies")
         shot(app, "3-scrolled")
         // The centred card opens full screen.
         at(0.5).tap()
