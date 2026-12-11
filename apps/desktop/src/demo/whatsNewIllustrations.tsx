@@ -1,11 +1,18 @@
 import React, { type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
+import { CommandLineIcon } from "@heroicons/react/16/solid";
+import { CircleDot, GitPullRequest, Plus } from "lucide-react";
 
 import AgentIcon from "@/components/AgentIcon";
-import { BoatIcon, ChatIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
+import SandboxIcon from "@/components/SandboxIcon";
+import Spinner from "@/components/ui/spinner";
+import { PROVIDERS, providerLabel } from "@/lib/byoBoat";
+import { TERMINAL_FONT } from "@/lib/terminalEngine";
+import { BoatIcon, ChatIcon, CheckIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import type { Harness } from "@/types/events";
 import BotAvatar from "@/components/BotAvatar";
+import BotFacesArt from "@/components/BotFacesArt";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import DemoThemeBar from "@/demo/ThemeBar";
@@ -33,10 +40,39 @@ const CLAUDE = "#D97757";
 /// captures carry a `-white` suffix.
 const WHITE = new URLSearchParams(location.search).get("tile") === "white";
 
+/// `?art=` is a capture, so a take that moves holds still for it; the listing
+/// draws it live, as the app's What's New does.
+const CAPTURE = new URLSearchParams(location.search).has("art");
+
 /// The tile, #1C1C1C or white: the What's New card's own fill, so a picture
 /// and the title under it read as one surface. `zoom` 6.4 is the 2560×1440
 /// capture; the listing draws smaller so takes sit side by side.
-function Frame({ zoom = 6.4, ground, children }: { zoom?: number; ground?: boolean; children: ReactNode }) {
+function Frame({
+  zoom = 6.4,
+  ground,
+  card,
+  bleed,
+  children,
+}: {
+  zoom?: number;
+  ground?: boolean;
+  /// Drawn at a What's New card's own width, 552px, so its edges are card
+  /// pixels: 24px left, right and bottom, none on top, where the card's own
+  /// 24px under the title is that side. The take inside is laid out at 352px
+  /// and zoomed to the 504px between.
+  card?: boolean;
+  /// As `card`, the take drawing its own edges.
+  bleed?: boolean;
+  children: ReactNode;
+}) {
+  if (card || bleed)
+    return (
+      <div style={{ width: 400 * zoom, height: 225 * zoom }} className="shrink-0 overflow-hidden bg-white">
+        <div style={{ zoom: (400 * zoom) / 552 }} className={cn("h-[310.5px] w-[552px] bg-white antialiased", card && "px-6 pb-6")}>
+          {bleed ? children : <div style={{ zoom: 504 / 352 }}>{children}</div>}
+        </div>
+      </div>
+    );
   return (
     <div style={{ width: 400 * zoom, height: 225 * zoom }} className="shrink-0 overflow-hidden bg-black">
       <div
@@ -1226,7 +1262,193 @@ function AgyLogo() {
   return <AgentIcon harness="antigravity" brand className="size-[88px]" />;
 }
 
-const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean }> }[] = [
+/// The 0.46 takes, in `brandInk`'s look on white whatever the theme: flat
+/// square blocks 2px apart, Inter Light for the key word, Dray blue on the one
+/// thing that matters where it suits, brand or app colours elsewhere. The
+/// terminal's lines alone are mono.
+const INK = { card: "bg-[#F4F4F5]", well: "bg-white", ink: "text-[#0A0A0A]", dim: "text-[#71717A]" };
+const BLUE_FILL = { background: DRAY_BLUE };
+/// What a `card` frame leaves inside its edges, in the 352px a take is laid
+/// out at, which every 0.46 take fills whole.
+const BOX = "h-[200px] w-[352px]";
+
+/// Terminal tabs: the task's tabs, Terminal picked in blue and + beside it, over the
+/// terminal itself, a dev server up in its own mono type.
+function TerminalTab() {
+  const { card, well, ink, dim } = INK;
+  const tab = (icon: ReactNode, name: string, on?: boolean) => (
+    <span
+      className={cn("flex h-12 items-center gap-2 px-3", on ? "text-white" : cn(card, dim))}
+      style={on ? BLUE_FILL : undefined}
+    >
+      {icon}
+      <span className="text-[18px] leading-6" style={HEAD}>
+        {name}
+      </span>
+    </span>
+  );
+  const line = "whitespace-pre text-[11px] leading-4";
+  return (
+    <div aria-hidden className={cn("flex flex-col gap-[2px]", BOX)}>
+      {/* Each tab as wide as its label, and + for a new one, so the row reads as tabs. */}
+      <div className="flex gap-[2px]">
+        {tab(<ChatIcon className="size-4 shrink-0" />, "Chat")}
+        {tab(<CommandLineIcon className="size-4 shrink-0" />, "Terminal", true)}
+        <span className={cn("flex size-12 items-center justify-center", card, dim)}>
+          <Plus className="size-4" strokeWidth={2} />
+        </span>
+      </div>
+      <div className={cn("flex flex-1 flex-col p-3", card)}>
+        <div className={cn("flex flex-1 flex-col px-3 py-2", well, ink)} style={{ fontFamily: TERMINAL_FONT }}>
+          <span className={line}>
+            <span className={dim}>pennant $</span> pnpm dev
+          </span>
+          <span className={line}> </span>
+          <span className={line}>{"  Ready in 412 ms"}</span>
+          <span className={line}>
+            {"  Local  "}
+            <span style={{ color: DRAY_BLUE }}>http://localhost:3000</span>
+          </span>
+          <span className={line}> </span>
+          <span className={line}>
+            <span className={dim}>pennant $</span>{" "}
+            <span className="inline-block h-4 w-[7px] bg-[#0A0A0A] align-top" />
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/// Your own sandbox account: the providers to run tasks on, Boat among them,
+/// Instabox picked in blue. Each mark's inner strokes take its row's fill.
+function SandboxPick() {
+  const { card, well, ink, dim } = INK;
+  return (
+    <div aria-hidden className={cn("flex flex-col gap-[2px] p-3", BOX, card)}>
+      {PROVIDERS.map((p) => {
+        const on = p === "instabox";
+        return (
+          <span
+            key={p}
+            className={cn("flex flex-1 items-center gap-3 px-3", on ? "text-white" : cn(well, ink))}
+            style={{ ...(on ? BLUE_FILL : null), ["--card" as string]: on ? DRAY_BLUE : "#FFFFFF" }}
+          >
+            <SandboxIcon provider={p} className={cn("size-4 shrink-0", !on && dim)} />
+            <span className="text-[18px] leading-6" style={HEAD}>
+              {providerLabel(p)}
+            </span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+/// Bases that set themselves up: a base's build as its steps, the done ones
+/// checked in the app's green, Auto fix at work under the app's spinner and
+/// Save base still to come.
+function BaseSetup() {
+  const { card, ink, dim } = INK;
+  const steps: [string, "done" | "running" | "waiting"][] = [
+    ["Clone", "done"],
+    ["Install", "done"],
+    ["Build web", "done"],
+    ["Auto fix", "running"],
+    ["Save base", "waiting"],
+  ];
+  return (
+    <div aria-hidden className={cn("flex flex-col gap-[2px]", BOX)}>
+      {steps.map(([step, state]) => (
+        <span key={step} className={cn("flex flex-1 items-center gap-3 px-3", card, state === "waiting" ? dim : ink)}>
+          {state === "done" ? (
+            // The app's light --accent-add, fixed: a capture frame has no theme to read it from.
+            <CheckIcon className="size-4 shrink-0" style={{ color: "oklch(0.585 0.174 163)" }} />
+          ) : state === "running" ? (
+            <Spinner className="size-4 shrink-0" />
+          ) : (
+            <svg viewBox="0 0 24 24" aria-hidden className="size-4 shrink-0 text-[#D4D4D8]">
+              <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" strokeWidth="2" />
+            </svg>
+          )}
+          <span className="text-[18px] leading-6" style={HEAD}>
+            {step}
+          </span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/// GitLab's tanuki in its own three oranges, as its press kit draws it.
+function GitLabLogo({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 25 24" aria-hidden className={className}>
+      <path
+        d="m24.507 9.5-.034-.09L21.082.562a.896.896 0 0 0-1.694.091l-2.29 7.01H7.825L5.535.653a.898.898 0 0 0-1.694-.09L.451 9.411.416 9.5a6.297 6.297 0 0 0 2.09 7.278l.012.01.03.022 5.16 3.867 2.56 1.935 1.554 1.176a1.051 1.051 0 0 0 1.268 0l1.555-1.176 2.56-1.935 5.197-3.89.014-.01A6.297 6.297 0 0 0 24.507 9.5Z"
+        fill="#E24329"
+      />
+      <path
+        d="m24.507 9.5-.034-.09a11.44 11.44 0 0 0-4.56 2.051l-7.447 5.632 4.742 3.584 5.197-3.89.014-.01A6.297 6.297 0 0 0 24.507 9.5Z"
+        fill="#FC6D26"
+      />
+      <path
+        d="m7.707 20.677 2.56 1.935 1.555 1.176a1.051 1.051 0 0 0 1.268 0l1.555-1.176 2.56-1.935-4.743-3.584-4.755 3.584Z"
+        fill="#FCA326"
+      />
+      <path
+        d="M5.01 11.461a11.43 11.43 0 0 0-4.56-2.05L.416 9.5a6.297 6.297 0 0 0 2.09 7.278l.012.01.03.022 5.16 3.867 4.745-3.584-7.444-5.632Z"
+        fill="#FC6D26"
+      />
+    </svg>
+  );
+}
+
+/// GitLab: its tanuki in its own colours and its name across the top, its
+/// merge requests and issues side by side under it.
+function GitLabWork() {
+  const { card, well, ink, dim } = INK;
+  const column = (title: string, icon: ReactNode, rows: string[]) => (
+    <div className={cn("flex flex-col gap-2 p-3", card)}>
+      <span className={cn("text-[16px] leading-5", ink)} style={HEAD}>
+        {title}
+      </span>
+      <div className="flex flex-1 flex-col gap-[2px]">
+        {rows.map((row) => (
+          <span key={row} className={cn(UI, "flex flex-1 items-center gap-2 px-2 text-[11px] leading-4", well, ink)}>
+            <span className={cn("flex", dim)}>{icon}</span>
+            <span className="truncate">{row}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+  return (
+    <div aria-hidden className={cn("flex flex-col gap-3", BOX)}>
+      {/* Straight on the white card, at the tile's top edge like every other take. */}
+      <div className={cn("flex items-center gap-3", ink)}>
+        <GitLabLogo className="size-6" />
+        <span className="text-[22px] leading-6" style={HEAD}>
+          GitLab
+        </span>
+      </div>
+      <div className="grid flex-1 grid-cols-2 gap-[2px]">
+        {column("Merge requests", <GitPullRequest className="size-3" strokeWidth={2} />, ["Fix login loop", "Add dark mode"])}
+        {column("Issues", <CircleDot className="size-3" strokeWidth={2} />, ["Login loops on Safari", "Export to CSV"])}
+      </div>
+    </div>
+  );
+}
+
+const ROWS: {
+  title: string;
+  takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean }>;
+}[] = [
+  { title: "Bot faces", takes: { "bot-faces": { name: "Developer, Designer and CTO on white, Developer working", Art: () => <BotFacesArt still={CAPTURE} />, bleed: true } } },
+  { title: "Terminal tabs", takes: { "terminal-tab": { name: "Chat and Terminal tabs, + for another, a dev server in it", Art: TerminalTab, card: true } } },
+  { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Boat, Instabox, Agent37, E2B; Instabox picked", Art: SandboxPick, card: true } } },
+  { title: "Bases that set themselves up", takes: { "base-build": { name: "A base's steps: done, Auto fix at work, Save base to come", Art: BaseSetup, card: true } } },
+  { title: "GitLab", takes: { "gitlab-requests": { name: "GitLab, its merge requests and issues", Art: GitLabWork, card: true } } },
   {
     title: "Google Antigravity",
     takes: {
@@ -1305,9 +1527,9 @@ function Demo() {
   const one = new URLSearchParams(location.search).get("art");
   const art = ROWS.flatMap((r) => Object.entries(r.takes)).find(([id]) => id === one);
   if (art) {
-    const { Art, ground } = art[1];
+    const { Art, ground, card, bleed } = art[1];
     return (
-      <Frame ground={ground}>
+      <Frame ground={ground} card={card} bleed={bleed}>
         <Art />
       </Frame>
     );
@@ -1318,9 +1540,9 @@ function Demo() {
         <section key={title} className="flex flex-col gap-4">
           <h2 className="text-lg text-white">{title}</h2>
           <div className="flex flex-wrap gap-6">
-            {Object.entries(takes).map(([id, { name, Art, ground }]) => (
+            {Object.entries(takes).map(([id, { name, Art, ground, card, bleed }]) => (
               <figure key={id} className="flex flex-col gap-2">
-                <Frame zoom={1.4} ground={ground}>
+                <Frame zoom={1.4} ground={ground} card={card} bleed={bleed}>
                   <Art />
                 </Frame>
                 <figcaption className="text-ui text-white/60">

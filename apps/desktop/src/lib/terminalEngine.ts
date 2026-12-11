@@ -26,7 +26,8 @@ export type Engine = {
   dispose: () => void;
 };
 
-const FONT = "'Geist Mono Variable', ui-monospace, monospace";
+/// The terminal's typeface, which the What's New picture draws its lines in too.
+export const TERMINAL_FONT = "'Geist Mono Variable', ui-monospace, monospace";
 /// Lines kept above the screen. Each is a row of cells in typed arrays; at
 /// 5000 a wide terminal held several MB, and the server keeps its own tail.
 const SCROLLBACK = 2000;
@@ -47,7 +48,7 @@ export function createEngine(theme: EngineTheme): Engine {
   el.style.width = "100%";
   el.style.height = "100%";
   const term = new Terminal({
-    fontFamily: FONT,
+    fontFamily: TERMINAL_FONT,
     fontSize: 12,
     lineHeight: 1.2,
     cursorBlink: true,

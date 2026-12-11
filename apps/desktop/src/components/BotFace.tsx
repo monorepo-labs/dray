@@ -169,7 +169,10 @@ export default function BotFace({
                 </g>
               </g>
             ))}
-            <EyeDots eye={EYE} fill={eyeFill} ink={ink} />
+            {/* Third in the follow's list, so the typing dots turn with the pointer as the eyes do. */}
+            <g ref={(el) => void (eyes.current[2] = el)}>
+              <EyeDots eye={EYE} fill={eyeFill} ink={ink} />
+            </g>
           </g>
         </g>
       </g>
@@ -311,6 +314,7 @@ function useFollow(
     () => [
       [50 - EYES[name].gap / 2 - EYES[name].width / 2, EYES[name].centre],
       [50 + EYES[name].gap / 2 + EYES[name].width / 2, EYES[name].centre],
+      [50, EYES[name].centre],
     ],
     [name],
   );
