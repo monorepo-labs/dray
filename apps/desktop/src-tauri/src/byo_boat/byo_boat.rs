@@ -2035,15 +2035,12 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str) -> Result<(), Str
     }
     let mut snapshot = None;
     if c.keeps_snapshots().await {
-        let name = p.snapshot_name(repo);
-        // A name is the account's once on Boat and Instabox, so the last
-        // build's goes first; Agent37 and E2B save a new revision of it.
-        if base.snapshot.is_some() && matches!(p, Provider::Boat | Provider::Instabox) {
-            c.delete_snapshot(&name).await?;
-            edit_base(p, repo, |b| b.snapshot = None).await?;
-        }
+        let name = p.snapshot_name(repo, &snapshot_tag());
         if c.save_snapshot(id, &name).await? {
-            saved_snapshot(c, &name).await?;
+            if let Err(e) = saved_snapshot(c, &name).await {
+                let _ = c.delete_snapshot(&name).await;
+                return Err(e);
+            }
             snapshot = Some(name);
         }
     }
@@ -2056,7 +2053,9 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str) -> Result<(), Str
         let _ = c.delete(&old).await;
     }
     let now = now_rfc3339();
+    let mut old = None;
     edit_base(p, repo, |b| {
+        old = b.snapshot.take();
         b.status = BaseStatus::Ready;
         b.sandbox = None;
         b.kept = snapshot.is_none().then(|| id.to_string());
@@ -2072,8 +2071,32 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str) -> Result<(), Str
             step.state = StepState::Done;
         }
     })
-    .await
-    .map(drop)
+    .await?;
+    // The last save goes only once the new one is recorded, so a failed save
+    // leaves the base as it was. Failing to delete it costs storage, not the base.
+    if let Some(name) = old.filter(|name| snapshot.as_ref() != Some(name)) {
+        if let Err(e) = drop_snapshot(c, repo, &name).await {
+            eprintln!("[byo {}] couldn't delete {repo}'s last base {name}: {e}", c.provider.id());
+        }
+    }
+    Ok(())
+}
+
+/// A fresh tag for a snapshot name, so no other server can name it.
+fn snapshot_tag() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
+}
+
+/// Deletes snapshot `name`, which this server recorded for `repo`'s base.
+/// A tagged name is this server's alone. An untagged one, from before tags,
+/// may be another server's base too, with nothing to tell which, so it is
+/// left: a snapshot kept costs storage, one deleted costs a base.
+async fn drop_snapshot(c: &Conn, repo: &str, name: &str) -> Result<(), String> {
+    if name == c.provider.untagged_name(repo) {
+        eprintln!("[byo {}] left {name}: another server's base may start from it", c.provider.id());
+        return Ok(());
+    }
+    c.delete_snapshot(name).await.map_err(String::from)
 }
 
 /// Waits for the provider to finish saving snapshot `name`, up to 20 minutes.
@@ -2352,7 +2375,7 @@ pub async fn boat_base_delete(repo: String, provider: Option<String>) -> Result<
         c.delete(id).await?;
     }
     if let Some(name) = &base.snapshot {
-        c.delete_snapshot(name).await?;
+        drop_snapshot(&c, &repo, name).await?;
     }
     crate::issues::set_credential(&env_key(p, &repo), None).await?;
     clear_logs(p, &repo).await;
@@ -3016,7 +3039,7 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             c.resume(&id).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             c.wait_running(&id, START).await.unwrap_or_else(|e| panic!("{who}: {e}"));
 
-            let name = p.snapshot_name("o/r");
+            let name = p.snapshot_name("o/r", &snapshot_tag());
             assert!(c.keeps_snapshots().await, "{who}");
             assert!(c.save_snapshot(&id, &name).await.unwrap_or_else(|e| panic!("{who}: {e}")), "{who}");
             saved_snapshot(&c, &name).await.unwrap_or_else(|e| panic!("{who}: {e}"));
@@ -3028,9 +3051,28 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             let forked = c.fork(&copy, size).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             assert_eq!(std::fs::read_to_string(fake.home(&forked).join("notes/x.txt")).unwrap(), text, "{who}: a fork carries the disk");
 
-            c.delete_snapshot(&name).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            // A second server's base for the same repo on the same account
+            // (#2078): its save takes a name of its own, and each delete
+            // leaves the other's snapshot standing.
+            let theirs = p.snapshot_name("o/r", &snapshot_tag());
+            assert_ne!(theirs, name, "{who}");
+            assert!(c.save_snapshot(&forked, &theirs).await.unwrap(), "{who}");
+            saved_snapshot(&c, &theirs).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            drop_snapshot(&c, "o/r", &name).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             assert_eq!(c.snapshot_state(&name).await.unwrap(), Snap::Missing, "{who}");
-            c.delete_snapshot(&name).await.unwrap_or_else(|e| panic!("{who}: a second delete is no error: {e}"));
+            assert_eq!(c.snapshot_state(&theirs).await.unwrap(), Snap::Ready, "{who}: the other server's base stays");
+            drop_snapshot(&c, "o/r", &name).await.unwrap_or_else(|e| panic!("{who}: a second delete is no error: {e}"));
+
+            // A base from before tags names the repo's one shared name, which
+            // another server's base may start from too, so it is left.
+            let untagged = p.untagged_name("o/r");
+            assert!(c.save_snapshot(&forked, &untagged).await.unwrap(), "{who}");
+            saved_snapshot(&c, &untagged).await.unwrap();
+            drop_snapshot(&c, "o/r", &untagged).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            assert_eq!(c.snapshot_state(&untagged).await.unwrap(), Snap::Ready, "{who}: a shared name is left");
+            for leftover in [&theirs, &untagged] {
+                c.delete_snapshot(leftover).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            }
             for gone in [&id, &copy, &forked] {
                 c.delete(gone).await.unwrap_or_else(|e| panic!("{who}: {e}"));
                 c.delete(gone).await.unwrap_or_else(|e| panic!("{who}: a second delete is no error: {e}"));
@@ -3238,6 +3280,13 @@ BUILD FAILED in 41s\n\
 
     fn at(s: &str) -> chrono::DateTime<chrono::Utc> {
         chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc)
+    }
+
+    #[test]
+    fn snapshot_tags_differ() {
+        let (a, b) = (snapshot_tag(), snapshot_tag());
+        assert_ne!(a, b);
+        assert!(a.len() == 8 && a.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{a}");
     }
 
     #[test]
