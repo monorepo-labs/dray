@@ -20,9 +20,19 @@ extension Store {
         if !out.contains(from) { out.insert(from, at: 0) }
         return out
     }
+
+    /// Whether a right-edge swipe in this chat enters the switcher: never in a bot's task, which the list hides.
+    func switches(_ key: SessionKey) -> Bool { items[key]?.hidden != true || bot(key) != nil }
 }
 
 enum Switcher {
+    /// Set once the peek has played or the switcher was entered, after which the peek never plays.
+    static let learnedKey = "switcher.learned"
+    /// How far the peek slides the chat, the gap before the next card and both cards' corners.
+    static let peekDistance: CGFloat = 48
+    static let peekGap: CGFloat = 12
+    static let peekRadius: CGFloat = 32
+
     /// The window as it is now: the open chat's card, drawn at full size so shrinking it is seamless.
     static func snapshot() -> UIImage? {
         let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -132,5 +142,36 @@ struct SwitcherView: View {
         }
         if focus == k { return grow() }
         withAnimation(.easeOut(duration: 0.22)) { focus = k } completion: { grow() }
+    }
+}
+
+/// The open chat, as `shot` shows it, slid left onto black to show the next card's edge, then back; `done` once home.
+/// A picture rather than the chat itself, so the bar and its buttons go with it, as they do into the switcher.
+struct SwitcherPeek: View {
+    let shot: UIImage
+    let done: () -> Void
+    @State private var offset: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Image(uiImage: shot).resizable()
+                    .frame(width: g.size.width, height: g.size.height)
+                    .clipShape(.rect(cornerRadius: offset == 0 ? 0 : Switcher.peekRadius, style: .continuous))
+                    .offset(x: offset)
+                RoundedRectangle(cornerRadius: Switcher.peekRadius, style: .continuous)
+                    .fill(Theme.card)
+                    .frame(width: g.size.width)
+                    .offset(x: g.size.width + Switcher.peekGap + offset)
+            }
+        }
+        .background(.black)
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+        .onAppear {
+            withAnimation(.spring(duration: 0.4, bounce: 0)) { offset = -Switcher.peekDistance } completion: {
+                withAnimation(.spring(duration: 0.5, bounce: 0).delay(0.15)) { offset = 0 } completion: { done() }
+            }
+        }
     }
 }

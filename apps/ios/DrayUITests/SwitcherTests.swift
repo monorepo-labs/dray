@@ -82,6 +82,76 @@ final class SwitcherTests: XCTestCase {
         shot(app, "6-bot-task")
     }
 
+    /// The first chat opened with others to switch to slides left to show the next card's edge, once ever:
+    /// not on the next chat, not after a relaunch, and never for a reader who entered the switcher first.
+    func testPeek() throws {
+        guard env["DRAY_URL"] != nil else { throw XCTSkip("set TEST_RUNNER_DRAY_URL and TEST_RUNNER_DRAY_TOKEN") }
+        let fresh = ["-switcher.learned", "NO"]
+        var app = try paired(fresh)
+        open(app, "Ops")
+        XCTAssertTrue(peeked(within: 4), "the first chat opened did not peek")
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        open(app, "Writer")
+        XCTAssertFalse(peeked(within: 3), "a second chat peeked")
+
+        app = try paired([])
+        open(app, "Ops")
+        XCTAssertFalse(peeked(within: 3), "the peek played again after a relaunch")
+
+        // Entering the switcher before the peek begins counts as having learned it; the wait is stretched for XCUITest.
+        app = try paired(fresh + ["-switcher.peekAfter", "8"])
+        open(app, "Ops")
+        let at = { (x: CGFloat) in app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)) }
+        at(0.995).press(forDuration: 0.02, thenDragTo: at(0.55))
+        XCTAssertTrue(app.staticTexts["Writer"].waitForExistence(timeout: 3), "the swipe opened no switcher")
+        sleep(1)
+        at(0.5).tap()
+        XCTAssertFalse(peeked(within: 10), "the peek played for a reader who swiped")
+        shot(app, "peek-2-swiped")
+    }
+
+    /// The app launched with these arguments and paired to the test server.
+    private func paired(_ args: [String]) throws -> XCUIApplication {
+        var link = URLComponents(string: "dray://connect")!
+        link.queryItems = [.init(name: "url", value: env["DRAY_URL"]), .init(name: "token", value: env["DRAY_TOKEN"]),
+                           .init(name: "name", value: "Test Mac")]
+        let app = XCUIApplication()
+        app.launchArguments = ["-servers", ""] + args
+        app.launch()
+        app.open(link.url!)
+        XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 10), "the link opened no add sheet")
+        app.buttons["Add"].tap()
+        XCTAssertTrue(app.staticTexts["Ops"].firstMatch.waitForExistence(timeout: 15), "no bot row after pairing")
+        return app
+    }
+
+    private func open(_ app: XCUIApplication, _ bot: String) {
+        app.staticTexts[bot].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Tasks"].waitForExistence(timeout: 10), "\(bot) did not open")
+    }
+
+    /// Whether the peek's black gap or next card showed at the screen's right edge, read off screenshots: a query
+    /// waits for the app to stop animating, by when the peek has gone. The chat's page is #0A0A0A there.
+    private func peeked(within seconds: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            let shot = XCUIScreen.main.screenshot()
+            guard let image = shot.image.cgImage, let data = image.dataProvider?.data,
+                  let bytes = CFDataGetBytePtr(data) else { continue }
+            let at = (image.height / 2) * image.bytesPerRow + (image.width - image.width / 100) * (image.bitsPerPixel / 8)
+            let r = Int(bytes[at]), g = Int(bytes[at + 1])
+            if r < 4 && g < 4 || (0x14...0x20).contains(r) && (0x14...0x20).contains(g) {
+                let a = XCTAttachment(screenshot: shot)
+                a.name = "peek"
+                a.lifetime = .keepAlways
+                add(a)
+                return true
+            }
+        }
+        return false
+    }
+
     private func shot(_ app: XCUIApplication, _ name: String) {
         let a = XCTAttachment(screenshot: app.screenshot())
         a.name = name

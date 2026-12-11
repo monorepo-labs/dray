@@ -78,6 +78,11 @@ struct RootView: View {
     @State private var switching: SessionKey?
     /// Each chat as it last looked on entering the switcher, its card there.
     @State private var shot: UIImage?
+    /// The peek has played or the switcher was used: read once, since a test's launch argument would pin the stored value.
+    @State private var learned = UserDefaults.standard.bool(forKey: Switcher.learnedKey)
+    /// The chat as it looked when the peek began, while it plays.
+    @State private var peekShot: UIImage?
+    @Environment(\.accessibilityReduceMotion) private var still
 
     init(launch: SessionKey?) {
         _selection = State(initialValue: launch)
@@ -104,6 +109,8 @@ struct RootView: View {
                     }
                     .environment(\.openTask) { opened.append($0) }
                     .environment(\.enterSwitcher) { key in
+                        learn()
+                        peekShot = nil
                         shot = Switcher.snapshot()
                         switching = key
                     }
@@ -143,6 +150,7 @@ struct RootView: View {
             }
         }
         .onChange(of: selection) { opened = [] }
+        .task(id: opened.last ?? selection) { await peekSwitcher(opened.last ?? selection) }
         .onChange(of: opened.last ?? selection, initial: true) { _, now in Push.shared.viewing = now }
         .onChange(of: phase, initial: true) { _, now in Push.shared.active = now == .active }
         .onChange(of: Push.shared.opening, initial: true) { _, key in
@@ -172,6 +180,8 @@ struct RootView: View {
                 }
             }
         }
+        // Lets touches through, so a swipe in from the edge mid-peek still enters the switcher.
+        .overlay { if let peekShot { SwitcherPeek(shot: peekShot) { self.peekShot = nil }.allowsHitTesting(false) } }
         .overlay(alignment: .top) { ErrorToast() }
         // Keyboard mode's field: dragging the list or a chat down takes the keyboard with it.
         .scrollDismissesKeyboard(.interactively)
@@ -183,6 +193,27 @@ struct RootView: View {
                 try? await Task.sleep(for: .seconds(30))
             }
         }
+    }
+
+    /// Once ever, a chat that has others to switch to slides left to show the next card's edge, then springs back.
+    /// It waits for the chat to settle first, and plays for nobody who has used the switcher.
+    private func peekSwitcher(_ key: SessionKey?) async {
+        guard let key, !learned, !still else { return }
+        var wait = 1.0
+        #if DEBUG
+        // A UI test's time to enter the switcher before the peek: XCUITest is slower to swipe than a second.
+        if UserDefaults.standard.double(forKey: "switcher.peekAfter") > 0 { wait = UserDefaults.standard.double(forKey: "switcher.peekAfter") }
+        #endif
+        try? await Task.sleep(for: .seconds(wait))
+        guard !Task.isCancelled, !learned, phase == .active, switching == nil, sheet == nil,
+              store.switches(key), store.switcherKeys(from: key).count > 1, let shot = Switcher.snapshot() else { return }
+        learn()
+        peekShot = shot
+    }
+
+    private func learn() {
+        learned = true
+        UserDefaults.standard.set(true, forKey: Switcher.learnedKey)
     }
 }
 
