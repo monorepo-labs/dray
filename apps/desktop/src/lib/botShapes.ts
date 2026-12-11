@@ -39,5 +39,19 @@ export const EYE_CENTRE: Record<keyof typeof SHAPE_PATHS, number> = {
   clover: 49.2,
 };
 
+/// Each body's extent in the box: left, right, top, bottom.
+export const SHAPE_BOUNDS: Record<keyof typeof SHAPE_PATHS, readonly [number, number, number, number]> = {
+  round: [14.9, 85.1, 14.9, 85.1],
+  organic: [2, 98, 10.7, 89.3],
+  boxy: [14.9, 85.1, 14.9, 85.1],
+  capsule: [6.8, 93.2, 22.2, 77.8],
+  nub: [2.1, 97.9, 2.1, 97.9],
+  cloud: [7.5, 92.5, 16.8, 83.2],
+  hexagon: [10.9, 89.1, 7.2, 92.8],
+  sun: [7.9, 92.1, 2.7, 97.3],
+  triangle: [7.1, 92.9, 12.9, 87.1],
+  clover: [11.3, 88.7, 11.3, 88.7],
+};
+
 /// The eyes, the same size on every face: tall pills, close together.
 export const EYE = { width: 9.2, height: 19.9, gap: 11.9 } as const;

@@ -1,8 +1,8 @@
-import React, { useState } from "react";
+import React, { createContext, useContext, useState } from "react";
 import ReactDOM from "react-dom/client";
 
 import BotAvatar from "@/components/BotAvatar";
-import BotFace, { COLOURS, FACE_SHAPES, bodyColour } from "@/components/BotFace";
+import BotFace, { COLOURS, FACE_SHAPES, type FaceFinish, swatchBackground } from "@/components/BotFace";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
 import { SHAPES } from "@/lib/botAvatar";
@@ -12,6 +12,14 @@ import "../App.css";
 /// Our own bot faces beside the Blobatar ones they replace: every shape in
 /// every hue, at each size the app draws a face, and in the new-bot picker.
 /// Nothing in the app uses the new faces yet.
+
+/// Flat or gradient, from the switch at the top, for every face on the page;
+/// `?finish=gradient` opens on the gradient one.
+const Finish = createContext<FaceFinish>("flat");
+
+function Face(props: Omit<React.ComponentProps<typeof BotFace>, "finish">) {
+  return <BotFace {...props} finish={useContext(Finish)} />;
+}
 
 /// The clover is ours alone, so its Blobatar cell stays empty.
 const blobatarHas = (shape: string) => SHAPES.some((s) => s.name === shape);
@@ -32,7 +40,7 @@ function Pair({ shape, hue, px }: { shape: string; hue: number; px: number }) {
         {blobatarHas(shape) ? <BotAvatar still seed={shape} avatar={avatar} className="block size-full scale-[1.18]" /> : "—"}
       </div>
       <div style={{ width: px, height: px }}>
-        <BotFace seed={shape} avatar={avatar} motion={px <= 20 ? "subtle" : "full"} className="block size-full" />
+        <Face seed={shape} avatar={avatar} motion={px <= 20 ? "subtle" : "full"} className="block size-full" />
       </div>
     </div>
   );
@@ -101,7 +109,7 @@ function EveryHue() {
               <td className="pr-2 text-xs text-muted-foreground">{name}</td>
               {COLOURS.map((h) => (
                 <td key={h.hue}>
-                  <BotFace seed={`${name}-${h.hue}`} avatar={{ shape: name, hue: h.hue }} motion="full" className="block size-10" />
+                  <Face seed={`${name}-${h.hue}`} avatar={{ shape: name, hue: h.hue }} motion="full" className="block size-10" />
                 </td>
               ))}
             </tr>
@@ -148,10 +156,10 @@ function Motion({ hue }: { hue: number }) {
       <div className="flex flex-wrap items-end gap-6">
         {FACE_SHAPES.map((name) => (
           <div key={name} className="flex flex-col items-center gap-2">
-            <BotFace seed={`motion-${name}`} avatar={{ shape: name, hue }} motion="full" className="block size-24" />
+            <Face seed={`motion-${name}`} avatar={{ shape: name, hue }} motion="full" className="block size-24" />
             <div className="flex items-center gap-2">
-              <BotFace seed={`motion-m-${name}`} avatar={{ shape: name, hue }} motion="full" className="block size-[38px]" />
-              <BotFace seed={`motion-s-${name}`} avatar={{ shape: name, hue }} motion="subtle" className="block size-4" />
+              <Face seed={`motion-m-${name}`} avatar={{ shape: name, hue }} motion="full" className="block size-[38px]" />
+              <Face seed={`motion-s-${name}`} avatar={{ shape: name, hue }} motion="subtle" className="block size-4" />
             </div>
           </div>
         ))}
@@ -172,11 +180,12 @@ function Motion({ hue }: { hue: number }) {
 
 /// The new-bot dialog's preview and shape grid, drawn with the new faces.
 function Picker() {
+  const finish = useContext(Finish);
   const [shape, setShape] = useState<string>("cloud");
   const [hue, setHue] = useState<number>(250);
   return (
     <div className="flex w-96 flex-col gap-5 rounded-2xl border border-border bg-popover p-6 shadow-card">
-      <BotFace seed="new-bot" avatar={{ shape, hue }} motion="full" className="mx-auto size-24" />
+      <Face seed="new-bot" avatar={{ shape, hue }} motion="full" className="mx-auto size-24" />
       <div role="radiogroup" aria-label="Shape" className="grid grid-cols-5 justify-items-center gap-2">
         {FACE_SHAPES.map((name) => (
           <button
@@ -191,7 +200,7 @@ function Picker() {
               shape === name && "bg-[var(--fill-soft,var(--muted))] hover:bg-[var(--fill-soft,var(--muted))]",
             )}
           >
-            <BotFace seed={`pick-${name}`} avatar={{ shape: name, hue }} motion="full" className="size-9" />
+            <Face seed={`pick-${name}`} avatar={{ shape: name, hue }} motion="full" className="size-9" />
           </button>
         ))}
       </div>
@@ -204,7 +213,7 @@ function Picker() {
             aria-checked={hue === h.hue}
             aria-label={h.name}
             onClick={() => setHue(h.hue)}
-            style={{ background: bodyColour(h.hue) }}
+            style={{ background: swatchBackground(h.hue, finish) }}
             className={cn(
               "size-7 cursor-pointer rounded-full ring-offset-2 ring-offset-popover",
               hue === h.hue && "ring-2 ring-ring/70",
@@ -231,9 +240,18 @@ function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; chi
   );
 }
 
+const FINISHES: { value: FaceFinish; label: string }[] = [
+  { value: "flat", label: "Flat" },
+  { value: "gradient", label: "Gradient" },
+];
+
 function Demo() {
   const [hue, setHue] = useState<number>(185);
+  const [finish, setFinish] = useState<FaceFinish>(() =>
+    new URLSearchParams(location.search).get("finish") === "gradient" ? "gradient" : "flat",
+  );
   return (
+    <Finish.Provider value={finish}>
     <TooltipProvider>
       <div className="flex min-h-screen flex-col gap-8 bg-background p-8 pb-48 text-foreground">
         <header className="flex flex-col gap-1">
@@ -241,6 +259,13 @@ function Demo() {
           <p className="text-ui text-muted-foreground">
             Our own upright faces, traced from Yogesh's front views. Same shape names and hues, so every saved bot keeps its pick.
           </p>
+          <div className="mt-2 flex items-center gap-2">
+            {FINISHES.map((f) => (
+              <Chip key={f.value} on={finish === f.value} onClick={() => setFinish(f.value)}>
+                {f.label}
+              </Chip>
+            ))}
+          </div>
         </header>
 
         <Section title="Motion" note="Every face on this page moves. Point at one to see it look around.">
@@ -268,6 +293,7 @@ function Demo() {
       </div>
       <DemoThemeBar />
     </TooltipProvider>
+    </Finish.Provider>
   );
 }
 

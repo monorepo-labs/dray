@@ -234,6 +234,7 @@ const scale = FIT / largest;
 
 const shapes = {};
 const eyes = {};
+const bounds = {};
 for (const [name, { pts, eyeY, step }] of Object.entries(traced)) {
   // Centred in the box on its bounding box, the eyes riding along.
   const ys = pts.map((p) => p[1]);
@@ -241,12 +242,15 @@ for (const [name, { pts, eyeY, step }] of Object.entries(traced)) {
   const kept = pts.filter((_, i) => i % Math.round(step) === 0).map(([x, y]) => [50 + x * scale, dy + y * scale]);
   shapes[name] = toPath(kept);
   eyes[name] = r1(dy + eyeY * scale);
+  const [kx, ky] = [kept.map((p) => p[0]), kept.map((p) => p[1])];
+  bounds[name] = [Math.min(...kx), Math.max(...kx), Math.min(...ky), Math.max(...ky)].map(r1);
 }
 {
   const { w, eyeY } = measured.round;
   const r = r1((w * scale) / 2);
   shapes.round = `M50 ${r1(50 - r)}A${r} ${r} 0 1 1 50 ${r1(50 + r)}A${r} ${r} 0 1 1 50 ${r1(50 - r)}Z`;
   eyes.round = r1(50 + eyeY * scale);
+  bounds.round = [r1(50 - r), r1(50 + r), r1(50 - r), r1(50 + r)];
 }
 {
   const { w, h, eyeY } = measured.capsule;
@@ -254,6 +258,7 @@ for (const [name, { pts, eyeY, step }] of Object.entries(traced)) {
   const [left, right, top, bottom] = [r1(50 - hw + hh), r1(50 + hw - hh), r1(50 - hh), r1(50 + hh)];
   shapes.capsule = `M${left} ${top}H${right}A${hh} ${hh} 0 0 1 ${right} ${bottom}H${left}A${hh} ${hh} 0 0 1 ${left} ${top}Z`;
   eyes.capsule = r1(50 + eyeY * scale);
+  bounds.capsule = [r1(left - hh), r1(right + hh), top, bottom];
 }
 {
   // No reference: a rounded square the round face's size, with its eyes.
@@ -264,6 +269,7 @@ for (const [name, { pts, eyeY, step }] of Object.entries(traced)) {
     `A${k} ${k} 0 0 1 ${r1(hi - k)} ${hi}H${r1(lo + k)}A${k} ${k} 0 0 1 ${lo} ${r1(hi - k)}V${r1(lo + k)}` +
     `A${k} ${k} 0 0 1 ${r1(lo + k)} ${lo}Z`;
   eyes.boxy = eyes.round;
+  bounds.boxy = [lo, hi, lo, hi];
 }
 
 const mean = (i) => ratios.reduce((s, r) => s + r[i], 0) / ratios.length;
@@ -279,6 +285,11 @@ ${ORDER.map((n) => `  ${n}:\n    "${shapes[n]}",`).join("\n")}
 /// How far down the box each face's eyes are centred.
 export const EYE_CENTRE: Record<keyof typeof SHAPE_PATHS, number> = {
 ${ORDER.map((n) => `  ${n}: ${eyes[n]},`).join("\n")}
+};
+
+/// Each body's extent in the box: left, right, top, bottom.
+export const SHAPE_BOUNDS: Record<keyof typeof SHAPE_PATHS, readonly [number, number, number, number]> = {
+${ORDER.map((n) => `  ${n}: [${bounds[n].join(", ")}],`).join("\n")}
 };
 
 /// The eyes, the same size on every face: tall pills, close together.

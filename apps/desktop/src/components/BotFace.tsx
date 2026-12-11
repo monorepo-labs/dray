@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { SHAPES, seededAvatar } from "@/lib/botAvatar";
-import { EYE, EYE_CENTRE, SHAPE_PATHS } from "@/lib/botShapes";
+import { EYE, EYE_CENTRE, SHAPE_BOUNDS, SHAPE_PATHS } from "@/lib/botShapes";
 import { cn } from "@/lib/utils";
 import type { BotAvatar as Avatar } from "@/types/events";
 import "./BotFace.css";
@@ -40,8 +40,33 @@ export function bodyColour(hue: number): string {
   return COLOURS.find((c) => c.hue === hue)?.fill ?? `oklch(0.68 0.15 ${hue})`;
 }
 
-/// One dark ink for every face's eyes, so they read on white and yellow alike.
+/// One dark ink for every flat face's eyes, so they read on white and yellow alike.
 const EYE_INK = "#202020";
+
+/// How a face is painted: the palette's flat fill, or the glossy take after
+/// Yogesh's reference: lighter top left, deeper at the foot, a soft glow
+/// inside the edge and a coloured shadow under it.
+export type FaceFinish = "flat" | "gradient";
+
+/// Colours too pale for light eyes, which keep dark ones in the gradient finish.
+const PALE = new Set([360, 362]);
+
+const mix = (colour: string, other: string, amount: number) => `color-mix(in oklab, ${colour}, ${other} ${amount}%)`;
+
+/// The stops of a glossy body, top left first. White is pearly rather than
+/// grey: its foot leans lilac, the way the reference's pale face does.
+function glossStops(hue: number): [string, string, string] {
+  const base = bodyColour(hue);
+  if (hue === WHITE) return ["#ffffff", "#f6f3ff", "#d9d6f5"];
+  return [mix(base, "white", 45), base, mix(base, "black", 22)];
+}
+
+/// A picker swatch in the same finish as the faces.
+export function swatchBackground(hue: number, finish: FaceFinish = "flat"): string {
+  if (finish === "flat") return bodyColour(hue);
+  const [light, mid, deep] = glossStops(hue);
+  return `radial-gradient(circle at 32% 24%, ${light}, ${mid} 55%, ${deep})`;
+}
 
 /// How a face moves: `full` at chat-header and dialog sizes, `subtle` at row
 /// sizes, where the same motion reads as twitching. Without one it is still.
@@ -56,11 +81,13 @@ export default function BotFace({
   avatar,
   className,
   motion,
+  finish = "flat",
 }: {
   seed: string;
   avatar: Avatar | null | undefined;
   className?: string;
   motion?: FaceMotion;
+  finish?: FaceFinish;
 }) {
   const face = avatar ?? seededAvatar(seed);
   const name = isShape(face.shape) ? face.shape : "round";
@@ -70,6 +97,12 @@ export default function BotFace({
   const roll = useRoll(name, eyes, setRolling);
   // Faces side by side must not breathe and blink in step.
   const delay = useMemo(() => `${-(hashSeed(seed) % 5000) / 1000}s`, [seed]);
+  // useId hands out characters a url(#…) reference trips on.
+  const id = `bf${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
+  const gloss = finish === "gradient";
+  const [light, mid, deep] = glossStops(face.hue);
+  const [left, right, , bottom] = SHAPE_BOUNDS[name];
+  const lightEyes = gloss && !PALE.has(face.hue);
   return (
     <svg
       viewBox="0 0 100 100"
@@ -80,18 +113,64 @@ export default function BotFace({
       style={{ "--bf-delay": delay } as React.CSSProperties}
       onPointerEnter={motion ? roll.start : undefined}
       onPointerLeave={motion ? roll.stop : undefined}
+      // The gradient finish's shadow and glow reach past the box.
+      overflow={gloss ? "visible" : undefined}
     >
+      {gloss && (
+        <>
+          <defs>
+            <radialGradient id={`${id}b`} cx="0.32" cy="0.22" r="0.95">
+              <stop offset="0" style={{ stopColor: light }} />
+              <stop offset="0.55" style={{ stopColor: mid }} />
+              <stop offset="1" style={{ stopColor: deep }} />
+            </radialGradient>
+            <linearGradient id={`${id}e`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="white" stopOpacity="0.95" />
+              <stop offset="1" stopColor="white" stopOpacity="0.72" />
+            </linearGradient>
+            <clipPath id={`${id}c`}>
+              <path d={SHAPE_PATHS[name]} />
+            </clipPath>
+            <filter id={`${id}g`} x="-20%" y="-20%" width="140%" height="140%">
+              <feGaussianBlur stdDeviation="3" />
+            </filter>
+            <filter id={`${id}s`} x="-50%" y="-200%" width="200%" height="500%">
+              <feGaussianBlur stdDeviation="3.5" />
+            </filter>
+          </defs>
+          <ellipse
+            cx="50"
+            cy={bottom + 4}
+            rx={(right - left) * 0.34}
+            ry="4.5"
+            style={{ fill: mid }}
+            opacity="0.45"
+            filter={`url(#${id}s)`}
+          />
+        </>
+      )}
       <g className="bf-breathe">
-        {/* White alone gets a hairline, or it melts into a light background. */}
+        {/* White alone gets a hairline flat, or it melts into a light background. */}
         <path
           d={SHAPE_PATHS[name]}
-          fill={bodyColour(face.hue)}
-          {...(face.hue === WHITE && { stroke: "rgb(0 0 0 / 0.14)", strokeWidth: 2, paintOrder: "stroke" })}
+          fill={gloss ? `url(#${id}b)` : bodyColour(face.hue)}
+          {...(face.hue === WHITE && !gloss && { stroke: "rgb(0 0 0 / 0.14)", strokeWidth: 2, paintOrder: "stroke" })}
         />
+        {gloss && (
+          <path
+            d={SHAPE_PATHS[name]}
+            fill="none"
+            strokeWidth="9"
+            style={{ stroke: face.hue === WHITE ? "#e7c9f3" : mix(light, "white", 30) }}
+            opacity="0.7"
+            clipPath={`url(#${id}c)`}
+            filter={`url(#${id}g)`}
+          />
+        )}
         <g className="bf-glance">
           {[50 - EYE.gap / 2 - EYE.width, 50 + EYE.gap / 2].map((x, i) => (
             <g key={x} ref={(el) => void (eyes.current[i] = el)}>
-              <rect className="bf-blink" x={x} y={top} width={EYE.width} height={EYE.height} rx={EYE.width / 2} fill={EYE_INK} />
+              <rect className="bf-blink" x={x} y={top} width={EYE.width} height={EYE.height} rx={EYE.width / 2} fill={lightEyes ? `url(#${id}e)` : gloss ? "#1d2440" : EYE_INK} />
             </g>
           ))}
         </g>
