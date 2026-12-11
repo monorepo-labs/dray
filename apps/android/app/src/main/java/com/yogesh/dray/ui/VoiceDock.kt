@@ -8,6 +8,16 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -31,7 +41,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.NorthWest
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -365,11 +375,14 @@ private fun ChatField(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.xl)).background(Dray.card),
             verticalAlignment = Alignment.Bottom,
         ) {
-            Box(Modifier.weight(1f).heightIn(min = 44.dp).padding(start = 16.dp, top = 11.dp, bottom = 11.dp)) {
-                if (text.isEmpty()) Text(ghost ?: placeholder, style = Dray.Font.body.copy(color = Dray.tertiary), maxLines = 5, overflow = TextOverflow.Ellipsis)
+            val take = if (text.isEmpty() && ghost != null) accept else null
+            val (swipe, follow) = rememberDraftSwipe(take)
+            Box(Modifier.weight(1f).heightIn(min = 44.dp).then(swipe).padding(start = 16.dp, top = 11.dp, bottom = 11.dp)) {
+                if (take != null) GhostText(ghost!!, follow, maxLines = 5)
+                else if (text.isEmpty()) Text(placeholder, style = Dray.Font.body.copy(color = Dray.tertiary))
                 BasicTextField(value, edit, Modifier.fillMaxWidth().heightIn(max = 120.dp), textStyle = Dray.Font.body, cursorBrush = SolidColor(Dray.text))
+                if (take != null) SparkleHit(follow, take)
             }
-            if (ghost != null) AcceptKey(Modifier.padding(start = 8.dp, top = 8.dp, bottom = 8.dp), accept)
             Box(
                 Modifier.padding(6.dp).size(32.dp).clip(RoundedCornerShape(16.dp)).background(Dray.text).alpha(if (sendable) 1f else 0.3f)
                     .clickable(enabled = sendable, onClickLabel = "Send", onClick = send),
@@ -396,11 +409,13 @@ internal fun TextSheet(title: String, text: String, change: (String) -> Unit, me
                 Text("Done", Modifier.clickable(onClick = dismiss).padding(8.dp), style = Dray.Font.pill)
             }
             ComposerMenu(menu, value, Dray.raised, pick = edit)
-            Box(Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 360.dp)) {
-                if (text.isEmpty()) Text(ghost ?: "What should it do?", Modifier.padding(end = if (ghost != null) 40.dp else 0.dp), style = Dray.Font.body.copy(color = Dray.tertiary))
+            val take = ghost?.takeIf { text.isEmpty() }?.let { g -> { change(g) } }
+            val (swipe, follow) = rememberDraftSwipe(take)
+            Box(Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 360.dp).then(swipe)) {
+                if (take != null) GhostText(ghost!!, follow)
+                else if (text.isEmpty()) Text("What should it do?", style = Dray.Font.body.copy(color = Dray.tertiary))
                 BasicTextField(value, edit, Modifier.fillMaxWidth().focusRequester(focus), textStyle = Dray.Font.body, cursorBrush = SolidColor(Dray.text))
-                // Over the field, so its tap reaches the key; the words under it still take a tap to type.
-                if (text.isEmpty() && ghost != null) AcceptKey(Modifier.align(Alignment.TopEnd)) { change(ghost) }
+                if (take != null) SparkleHit(follow, take)
             }
         }
     }
@@ -408,29 +423,81 @@ internal fun TextSheet(title: String, text: String, change: (String) -> Unit, me
 }
 
 /**
- * The agent's suggested next message over the resting orb, the desktop composer's ghost text. A tap
- * anywhere on it takes it in, as Tab does there.
+ * The agent's suggested next message over the resting orb, the desktop composer's ghost text, led
+ * by a sparkle. A tap or a swipe right takes it in, as Tab does there.
  */
 @Composable
 private fun GhostLine(text: String, modifier: Modifier = Modifier, accept: () -> Unit) {
+    val (swipe, follow) = rememberDraftSwipe(accept)
     Row(
-        modifier.clip(RoundedCornerShape(Dray.Radius.sm)).clickable(onClickLabel = "Use suggestion", onClick = accept).padding(4.dp),
+        modifier.then(swipe).then(follow).clip(RoundedCornerShape(Dray.Radius.sm))
+            .clickable(onClickLabel = "Use suggestion", onClick = accept).padding(4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        Sparkle()
         Text(text, Modifier.weight(1f, fill = false), style = Dray.Font.subhead.copy(color = Dray.tertiary), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        AcceptKey()
     }
 }
 
-/** The ghost's key, the desktop's Tab keycap: the up-left arrow a phone's search fills its box with. */
+/** The ghost as a field's placeholder: the sparkle on its first line, then the words, following a swipe. */
 @Composable
-private fun AcceptKey(modifier: Modifier = Modifier, accept: (() -> Unit)? = null) {
-    Box(
-        modifier.size(28.dp).clip(RoundedCornerShape(Dray.Radius.sm)).background(Dray.raised)
-            .then(if (accept != null) Modifier.clickable(onClickLabel = "Use suggestion", onClick = accept) else Modifier),
-        contentAlignment = Alignment.Center,
-    ) { Icon(Icons.Filled.NorthWest, "Use suggestion", Modifier.size(16.dp), tint = Dray.secondary) }
+private fun GhostText(text: String, follow: Modifier, maxLines: Int = Int.MAX_VALUE) {
+    Row(follow, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val line = with(LocalDensity.current) { Dray.Font.body.lineHeight.toDp() }
+        Box(Modifier.height(line), contentAlignment = Alignment.Center) { Sparkle() }
+        Text(text, style = Dray.Font.body.copy(color = Dray.tertiary), maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** A tap on the sparkle takes the ghost, as the line over the orb does; one on the words still starts typing. Over the field, so the tap reaches it. */
+@Composable
+private fun SparkleHit(follow: Modifier, accept: () -> Unit) {
+    Box(follow.size(SPARKLE_HIT).clip(RoundedCornerShape(Dray.Radius.sm)).clickable(onClickLabel = "Use suggestion", onClick = accept))
+}
+
+/** What marks a line as the agent's suggestion, not the reader's words. */
+@Composable
+private fun Sparkle() = Icon(Icons.Filled.AutoAwesome, null, Modifier.size(16.dp), tint = Dray.secondary)
+
+/** The sparkle's tap target in a field. */
+private val SPARKLE_HIT = 24.dp
+
+/**
+ * A left-to-right swipe takes the ghost in, Replies.kt's swipe to reply: the words follow the
+ * finger, a light tick marks [SWIPE_REPLY], and letting go past it drafts them. Only a horizontal
+ * drag is taken. Hands back the modifier that listens and the one that moves the words; both are
+ * plain where `accept` is null.
+ */
+@Composable
+private fun rememberDraftSwipe(accept: (() -> Unit)?): Pair<Modifier, Modifier> {
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val shift = remember { Animatable(0f) }
+    val take by rememberUpdatedState(accept)
+    val reach = with(LocalDensity.current) { SWIPE_REPLY.toPx() }
+    var armed by remember { mutableStateOf(false) }
+    if (accept == null) return Modifier to Modifier
+    fun settle() = scope.launch { shift.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+    val listen = Modifier.pointerInput(Unit) {
+        detectHorizontalDragGestures(
+            onDragEnd = {
+                if (armed) take?.invoke()
+                armed = false
+                settle()
+            },
+            onDragCancel = { armed = false; settle() },
+        ) { change, dx ->
+            change.consume()
+            val next = (shift.value + dx).coerceIn(0f, reach)
+            scope.launch { shift.snapTo(next) }
+            val past = next >= reach
+            if (past && !armed) haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+            armed = past
+        }
+    }
+    // Fading a little as it goes, as iOS's does, so the threshold reads as letting the words go.
+    return listen to Modifier.offset { IntOffset(shift.value.roundToInt(), 0) }.graphicsLayer { alpha = 1f - 0.4f * (shift.value / reach) }
 }
 
 /** A swipe up over the resting dock opens the keyboard, as on iOS. */
