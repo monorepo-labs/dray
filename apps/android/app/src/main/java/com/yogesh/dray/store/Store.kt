@@ -150,6 +150,8 @@ class Store(private val context: Context) {
     val replies = mutableStateMapOf<SessionKey, ReplyRef>()
     /** Each session's open questions (#1937), as its server last said: Questions.kt. */
     val questions = mutableStateMapOf<SessionKey, List<OpenQuestion>>()
+    /** Each session's suggested next prompt, the reply dock's ghost: Suggestions.kt. */
+    val suggestions = mutableStateMapOf<SessionKey, String>()
     private var shownError by mutableStateOf<String?>(null)
     /** An action's failure, for the toast. One being offline explains is left out: the offline line says it already. */
     var lastError: String?
@@ -1150,6 +1152,7 @@ class Store(private val context: Context) {
         val payload = frame["payload"]
         botFrame(server, name, payload)
         questionFrame(server, name, payload)
+        suggestionFrame(server, name, payload)
         when (name) {
             "agent_event" -> AgentEvent.decode(payload)?.let { apply(SessionKey(server, it.sessionId), it) }
             "live_state" -> {

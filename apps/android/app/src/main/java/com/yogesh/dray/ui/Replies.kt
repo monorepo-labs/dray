@@ -283,7 +283,7 @@ fun Modifier.bleed(x: Dp, y: Dp): Modifier = layout { measurable, constraints ->
 }
 
 /** How far the finger travels before letting go replies. */
-private val SWIPE_REPLY = 64.dp
+internal val SWIPE_REPLY = 64.dp
 
 /** The reply icon's circle, and the room it leaves between itself and the row it is revealed beside. */
 private val REPLY_ICON = 32.dp

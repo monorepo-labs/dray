@@ -65,6 +65,12 @@ reads and drives it over the same WebSocket the desktop and iOS use
   has Cancel (`cancel_queued`), its text back in the draft. A session waiting
   out a usage limit shows when it continues, with Cancel and the way back on
   (`continueAt`, `set_auto_continue`), the desktop's `AutoContinueNotice`.
+  Claude Code's guess at the next prompt (`prompt_suggestion`, `live_state`'s
+  `suggestions`, #1894) sits in an empty dock as ghost text led by a filled
+  sparkle. A swipe right on it takes it in, the reply swipe's feel; so does a
+  tap, on the line over the orb or on the sparkle in the field and the type
+  sheet: the desktop's Tab. The session going `in_progress` retires it, as on
+  the server (`store/Suggestions.kt`).
 - **Permission and question cards**, answered in place, in the transcript and
   under the row in the list.
 - **Replies and open questions** (#1937, the desktop's #1944): swiping the

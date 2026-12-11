@@ -206,6 +206,10 @@ data class Sharing(val on: Boolean = false, val machines: List<Machine> = emptyL
 @Serializable
 data class StatusEvent(val sessionId: String, val status: String, val modified: String? = null)
 
+/** `prompt_suggestion`: Claude Code's guess at the reader's next prompt (#1894), never logged. */
+@Serializable
+data class PromptSuggestion(val sessionId: String, val text: String)
+
 @Serializable
 data class TitleEvent(val sessionId: String, val title: String)
 
