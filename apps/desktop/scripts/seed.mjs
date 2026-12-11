@@ -24,7 +24,7 @@ const HOME = os.homedir();
 
 const SCENARIOS = {
   projects: "three projects, sessions with history: tool calls, an image, a failed turn, pinned and settled",
-  bot: "a bot whose tasks are working, idle, done, waiting on you, asking a question, set aside and idle on child tasks, with replies",
+  bot: "a bot whose tasks are working, idle, done, waiting on you, asking a question, set aside and idle on subtasks, with replies",
   machines: "an unreachable machine, one turned off and a stopped Boat sandbox",
   pr: "a merge card in the bot's chat for the newest merged PR on monorepo-labs/dray (needs gh)",
 };
@@ -507,7 +507,7 @@ function seedBot() {
   );
   writeJson(P.questions, questions);
 
-  return "bot Seed Bot: 8 tasks (working, idle, done unread, waiting on you, open question, set aside, two idle on child tasks: one working, one idle), replies and a reaction";
+  return "bot Seed Bot: 8 tasks (working, idle, done unread, waiting on you, open question, set aside, two idle on subtasks: one working, one idle), replies and a reaction";
 }
 
 /** Appends one event after a scripted log, numbered on from it. */

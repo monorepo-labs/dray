@@ -99,7 +99,7 @@ import Crew, { CREW_BESIDE, CREW_STACK_WITH_PANEL_W, CREW_W } from "@/components
 import TasksPanel, { taskCounts } from "@/components/TasksPanel";
 import BotRuns from "@/components/BotRuns";
 import StalledTasks from "@/components/chat/StalledTasks";
-import ChildTasks from "@/components/chat/ChildTasks";
+import Subtasks from "@/components/chat/Subtasks";
 import { MergeCardHostContext, type MergeCardHost } from "@/components/chat/MergeCard";
 import { cardRepos } from "@/lib/mergeCard";
 import BotWelcome from "@/components/chat/BotWelcome";
@@ -1266,15 +1266,15 @@ function App() {
     [sessionIndexItems, selectedSessionId, statusBySession, askingSessions, tasksBySession, servingBySession, earlierIds],
   );
   const crewAsks = useMemo(() => crew.filter((r) => r.asking), [crew]);
-  // A task's own children, faced above its composer. Not in a bot's chat,
+  // A task's own subtasks, carded above its composer. Not in a bot's chat,
   // whose Tasks tab lists them already, nor beside a split.
-  const childRows = useMemo(
+  const subtaskRows = useMemo(
     () => (selectedBot || activeGroup || pageOpen || viewTab !== "chat" ? [] : crew.filter((r) => !r.nested)),
     [crew, selectedBot, activeGroup, pageOpen, viewTab],
   );
-  // The sidebar's child badge: hidden children alone, since it draws the rest
-  // nested under their parent.
-  const childTasks = useMemo(
+  // The sidebar's subtask spinner: hidden subtasks alone, since it draws the
+  // rest nested under their parent.
+  const subtasks = useMemo(
     () => kidsByParent(sessionIndexItems, { statusBySession, askingSessions }, (i) => !!i.hidden),
     [sessionIndexItems, statusBySession, askingSessions],
   );
@@ -3942,9 +3942,10 @@ function App() {
     pickTaskTab(bot.id, id);
   };
 
-  /// A child faced above a task's composer. Inside a bot's task it opens as a
-  /// tab in the bot's row beside its parent; elsewhere, or ⌘-clicked, alone.
-  const openChild = (id: string, alone: boolean) => {
+  /// A subtask picked from the card above a task's composer. Inside a bot's
+  /// task it opens as a tab in the bot's row beside its parent; elsewhere, or
+  /// ⌘-clicked, alone.
+  const openSubtask = (id: string, alone: boolean) => {
     const title = sessionIndexItems.find((i) => i.sessionId === id)?.title;
     if (!alone && strip && title !== undefined) {
       setTaskTabs((prev) => openTaskTab(prev, strip.bot, { sessionId: id, title }));
@@ -4300,7 +4301,7 @@ function App() {
       // pane of it would be a third arrangement of the same column.
       crewStacked={!crewBeside}
       crew={
-        crewDrawn || childRows.length > 0 ? (
+        crewDrawn || subtaskRows.length > 0 ? (
           <>
             {crewDrawn && (
               <Crew
@@ -4311,7 +4312,7 @@ function App() {
                 chat={paneChat}
               />
             )}
-            {!crewBeside && <ChildTasks rows={childRows} onOpen={openChild} />}
+            {!crewBeside && <Subtasks rows={subtaskRows} onOpen={openSubtask} />}
           </>
         ) : undefined
       }
@@ -4350,7 +4351,7 @@ function App() {
           statusBySession={statusBySession}
           unreadWorking={unreadWorking}
           askingSessions={sidebarAsking}
-          childTasks={childTasks}
+          subtasks={subtasks}
           prFor={prMarks.prFor}
           // Cleared while the page is up. The column is showing issues, so a
           // lit row would name a session that is nowhere on screen — and the

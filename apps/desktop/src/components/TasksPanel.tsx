@@ -3,7 +3,7 @@ import { Check, ChevronDown, Ellipsis } from "lucide-react";
 import { useId, useState, useSyncExternalStore } from "react";
 
 import BotAvatar from "@/components/BotAvatar";
-import { ChildBadge, ParentTaskIcon } from "@/components/LineageIcons";
+import { SubtaskMark, SubtaskSpinner } from "@/components/SubtaskIcons";
 import MachineMark from "@/components/MachineMark";
 import Orb from "@/components/Orb";
 import { MERGE_FILL, METHOD_DETAIL, METHOD_LABEL, TONE_TEXT } from "@/components/PrPanel";
@@ -251,7 +251,7 @@ function TaskRow({
   mergeBlock: (row: CrewRow, pr: PrMark) => string | null;
   onFixConflicts: (row: CrewRow, pr: PrMark) => Promise<void>;
   fixAsk: FixAsk | undefined;
-  /// The listed task that started this one, which its parent mark opens.
+  /// The listed task that started this one, which its subtask mark names and opens.
   parentTitle: string | undefined;
   now: number;
 }) {
@@ -278,6 +278,7 @@ function TaskRow({
   // Words only where the glyph, the spinner or a button cannot say it.
   const words = status && !DRAWN.has(status.key) ? status : null;
   const fixing = fixLine(fixAsk, pr, now);
+  const up = row.parent && parentTitle !== undefined ? { parentId: row.parent, parentTitle } : null;
 
   return (
     <RowMenu
@@ -321,6 +322,9 @@ function TaskRow({
             <Orb state="working" label="Working" />
           ) : row.background ? (
             <Orb state="background" variant="spiral" label="Background tasks running" />
+          ) : up ? (
+            // A subtask has no face of its own: the mark takes the face's place.
+            <SubtaskMark {...up} onOpen={onOpen} />
           ) : (
             <BotAvatar seed={id} avatar={seededAvatar(id)} follow={hovered} className="block size-5 scale-[1.18]" />
           )}
@@ -365,23 +369,11 @@ function TaskRow({
           </span>
         </span>
 
-        {/* Children stay rows of their own, flat; the mark is the way up. */}
-        {row.parent && parentTitle !== undefined && (
-          <button
-            type="button"
-            aria-label={`Open ${parentTitle}`}
-            title={parentTitle}
-            className="flex shrink-0 cursor-pointer items-center rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpen(row.parent!, isModClick(e));
-            }}
-          >
-            <ParentTaskIcon />
-          </button>
-        )}
+        {/* The orb holds the face's place while a subtask runs, so the mark
+            moves here, before the server's, and still reads as a subtask. */}
+        {up && (working || row.background) && <SubtaskMark {...up} onOpen={onOpen} />}
 
-        {row.kids && <ChildBadge count={row.kids.count} working={row.kids.working} />}
+        {row.kids?.working && <SubtaskSpinner />}
 
         <MachineMark machine={machine} />
 
