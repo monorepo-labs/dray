@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { SHAPES, seededAvatar } from "@/lib/botAvatar";
-import { EYE, EYE_CENTRE, SHAPE_PATHS } from "@/lib/botShapes";
+import { EYES, SHAPE_PATHS } from "@/lib/botShapes";
 import { cn } from "@/lib/utils";
 import type { BotAvatar as Avatar } from "@/types/events";
 import "./BotFace.css";
@@ -105,7 +105,8 @@ export default function BotFace({
 }) {
   const face = avatar ?? seededAvatar(seed);
   const name = isShape(face.shape) ? face.shape : (RETIRED[face.shape] ?? "round");
-  const top = EYE_CENTRE[name] - EYE.height / 2;
+  const EYE = EYES[name];
+  const top = EYE.centre - EYE.height / 2;
   const eyes = useRef<(SVGGElement | null)[]>([]);
   const [rolling, setRolling] = useState(false);
   const grown = useRef<SVGGElement>(null);
@@ -181,7 +182,7 @@ export default function BotFace({
                 </g>
               </g>
             ))}
-            <EyeDots y={EYE_CENTRE[name]} fill={eyeFill} />
+            <EyeDots eye={EYE} fill={eyeFill} />
           </g>
         </g>
       </g>
@@ -192,13 +193,15 @@ export default function BotFace({
 /// The eyes as a typing indicator: three dots in the eyes' place, the outer
 /// two where the eyes squash down to, spread a little so a 16px face still
 /// shows three. Always drawn, so BotFace.css can fade them in and out.
-const DOT = { r: 6.5, step: 17 };
-
-function EyeDots({ y, fill }: { y: number; fill: string }) {
+/// Sized off the face's own eyes: a dot a little wider than an eye, the outer
+/// two a little past where the eyes were.
+function EyeDots({ eye, fill }: { eye: (typeof EYES)[keyof typeof EYES]; fill: string }) {
+  const r = eye.width * 0.54;
+  const step = (eye.gap + eye.width) / 2 + 3 * (eye.width / 12);
   return (
     <g className="bf-eye-dots">
       {[-1, 0, 1].map((i) => (
-        <circle key={i} className="bf-dot" cx={50 + i * DOT.step} cy={y} r={DOT.r} fill={fill} />
+        <circle key={i} className="bf-dot" cx={50 + i * step} cy={eye.centre} r={r} fill={fill} />
       ))}
     </g>
   );
@@ -319,8 +322,8 @@ function useFollow(
   const state = useRef<{ frame: number; pose: Pose; speed: Pose; target: Pose; last: number } | null>(null);
   const centres = useMemo<[number, number][]>(
     () => [
-      [50 - EYE.gap / 2 - EYE.width / 2, EYE_CENTRE[name]],
-      [50 + EYE.gap / 2 + EYE.width / 2, EYE_CENTRE[name]],
+      [50 - EYES[name].gap / 2 - EYES[name].width / 2, EYES[name].centre],
+      [50 + EYES[name].gap / 2 + EYES[name].width / 2, EYES[name].centre],
     ],
     [name],
   );
