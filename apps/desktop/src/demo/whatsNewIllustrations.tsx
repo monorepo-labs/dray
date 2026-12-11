@@ -1422,10 +1422,10 @@ function BotFaces() {
     ["CTO", { shape: "brain", hue: 50, colour: "orange" }, false],
   ];
   return (
-    <div aria-hidden className={cn("grid grid-cols-3 gap-4", BOX)}>
+    <div aria-hidden className={cn("grid grid-cols-3 gap-2", BOX)}>
       {bots.map(([name, avatar, working]) => (
         <div key={name} className="flex flex-col items-center justify-between">
-          <BotFace seed={name} avatar={avatar} state={working ? "working" : "idle"} motion={working ? "full" : undefined} className="size-32" />
+          <BotFace seed={name} avatar={avatar} state={working ? "working" : "idle"} motion={working ? "full" : undefined} className="size-28" />
           <span className={cn("text-[18px] leading-6", ink)} style={HEAD}>
             {name}
           </span>
