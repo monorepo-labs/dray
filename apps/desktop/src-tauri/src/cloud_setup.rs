@@ -322,8 +322,17 @@ const SKIP: [&str; 9] = ["target", "vendor", "dist", "build", "fixtures", "testd
 
 /// Files that name a project's language or its version, read wherever the
 /// walk finds them.
-const MARKERS: [&str; 7] =
-    ["Cargo.toml", "go.mod", "rust-toolchain", "rust-toolchain.toml", ".python-version", "requirements.txt", "pyproject.toml"];
+const MARKERS: [&str; 9] = [
+    "Cargo.toml",
+    "go.mod",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    ".python-version",
+    "requirements.txt",
+    "pyproject.toml",
+    "build.rs",
+    "CMakeLists.txt",
+];
 
 /// Where a repo says which env vars it needs, values left out.
 const ENV_FILES: [&str; 5] = [".env.example", ".env.sample", ".env.template", ".env.dist", ".env.local.example"];
@@ -516,6 +525,11 @@ enum Uses {
     Python(&'static str),
     /// A module path in `go.mod`.
     Go(&'static str),
+    /// Text anywhere in a `Cargo.toml`: a feature turned on, `"vulkan"` or
+    /// `"whisper-rs/vulkan"`, reads the same in every way a manifest spells it.
+    CargoText(&'static str),
+    /// Text in a file of the project's folder, such as a build script.
+    FileText(&'static str, &'static str),
     /// A file in the project's folder.
     File(&'static str),
 }
@@ -535,6 +549,19 @@ const FRAMEWORK_PACKAGES: &[(&[Uses], &[&str])] = &[
     (
         &[Uses::Npm("electron")],
         &["libgtk-3-dev", "libnss3-dev", "libxss-dev", "libxtst-dev", "libgbm-dev", "libasound2-dev", "xvfb"],
+    ),
+    // The repo's own, never the image's: most projects never touch Vulkan.
+    (
+        &[
+            Uses::Crate("ash"),
+            Uses::Crate("vulkano"),
+            Uses::Crate("wgpu"),
+            Uses::CargoText("\"vulkan\""),
+            Uses::CargoText("/vulkan\""),
+            Uses::FileText("build.rs", "glslc"),
+            Uses::FileText("CMakeLists.txt", "glslc"),
+        ],
+        &["glslc", "libvulkan-dev"],
     ),
     (&[Uses::Python("tkinter")], &["python3-tk"]),
     (
@@ -578,12 +605,14 @@ fn framework_packages(tree: &dyn Tree, apps: &[DetectedApp]) -> Vec<String> {
     let mut dirs = vec![""];
     dirs.extend(apps.iter().map(|a| a.path.as_str()).filter(|p| *p != "."));
     let mut crates = Vec::new();
+    let mut cargo_text = String::new();
     let mut npm = Vec::new();
     let mut python = String::new();
     let mut gomod = String::new();
     for dir in &dirs {
         if let Some(toml) = read_text(tree, &join(dir, "Cargo.toml")) {
             crates.extend(cargo_deps(&toml));
+            cargo_text.push_str(&toml);
         }
         if let Some(manifest) = read_json(tree, &join(dir, "package.json")) {
             for table in ["dependencies", "devDependencies", "optionalDependencies"] {
@@ -602,6 +631,8 @@ fn framework_packages(tree: &dyn Tree, apps: &[DetectedApp]) -> Vec<String> {
         Uses::Npm(name) => npm.iter().any(|n| if name.ends_with('/') { n.starts_with(name) } else { n == name }),
         Uses::Python(text) => python.contains(text),
         Uses::Go(module) => gomod.contains(module),
+        Uses::CargoText(text) => cargo_text.contains(text),
+        Uses::FileText(file, text) => dirs.iter().any(|d| read_text(tree, &join(d, file)).is_some_and(|t| t.contains(text))),
         Uses::File(file) => dirs.iter().any(|d| tree.exists(&join(d, file))),
     };
     let mut out: Vec<String> = Vec::new();
@@ -1113,6 +1144,34 @@ mod tests {
         }
         assert_eq!(names.iter().filter(|n| **n == "libgtk-3-dev").count(), 1);
         assert!(!names.contains(&"libpq-dev"));
+        assert!(!names.contains(&"glslc"), "nothing here uses Vulkan");
+    }
+
+    /// Vulkan comes in only where the repo asks for it: a feature turned on
+    /// over several lines, a crate, or a build script calling `glslc`.
+    #[test]
+    fn installs_vulkan_only_where_the_repo_uses_it() {
+        let vulkan = |found: &DetectedSetup| found.install.as_deref().is_some_and(|i| i.contains("glslc libvulkan-dev"));
+        let cases = [
+            (
+                "[target.'cfg(target_os = \"linux\")'.dependencies]\ntranscribe-cpp = { version = \"0.4\", features = [\n  \"vulkan\",\n], optional = true }\n",
+                None,
+            ),
+            ("[features]\ngpu = [\"whisper-rs/vulkan\"]\n[dependencies]\nwhisper-rs = \"0.13\"\n", None),
+            ("[dependencies]\nash = \"0.38\"\n", None),
+            ("[package]\nname = \"x\"\n", Some(("build.rs", "fn main() { std::process::Command::new(\"glslc\"); }"))),
+        ];
+        for (toml, file) in cases {
+            let dir = Scratch::new();
+            write(dir.path(), "Cargo.toml", toml);
+            if let Some((name, text)) = file {
+                write(dir.path(), name, text);
+            }
+            assert!(vulkan(&detect(dir.path())), "{toml}");
+        }
+        let plain = Scratch::new();
+        write(plain.path(), "Cargo.toml", "[package]\nname = \"x\"\n[features]\nvulkan = []\n");
+        assert!(!vulkan(&detect(plain.path())), "a crate's own feature named vulkan turns nothing on");
     }
 
     #[test]
