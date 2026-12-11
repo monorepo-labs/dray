@@ -1248,11 +1248,12 @@ function AgyLogo() {
 /// The 0.46 takes: the app's own components as they draw on screen, in the
 /// theme the page starts in, with only their inputs faked. Labels alone, no
 /// mono, every gap on the 4px grid.
-function Real({ children }: { children: ReactNode }) {
+/// `scale` shrinks a tall one so it keeps the tile's 24px margin.
+function Real({ scale, children }: { scale?: number; children: ReactNode }) {
   useTheme();
   return (
     <TooltipProvider>
-      <div aria-hidden className="pointer-events-none flex text-foreground subpixel-antialiased">
+      <div aria-hidden style={{ zoom: scale }} className="pointer-events-none flex text-foreground subpixel-antialiased">
         {children}
       </div>
     </TooltipProvider>
@@ -1319,8 +1320,8 @@ function SandboxAccounts() {
     </IconTile>
   );
   return (
-    <Real>
-      <Sheet className="w-[320px] p-3">
+    <Real scale={0.8}>
+      <Sheet className="w-[400px] p-3">
         <SettingsCard>
           {PROVIDERS.map((p) =>
             p === "instabox" ? (
@@ -1355,8 +1356,8 @@ function BaseBuild() {
     ["running", "Save base"],
   ];
   return (
-    <Real>
-      <Sheet className="w-[320px] gap-3 p-4">
+    <Real scale={0.8}>
+      <Sheet className="w-[400px] gap-3 p-4">
         <span className="flex items-center gap-2 text-ui font-medium [&>svg]:size-4">
           <FolderIcon />
           <span className="flex-1">pennant base</span>
@@ -1416,8 +1417,8 @@ function GitLabRequests() {
     <PullRow key={r.key} row={r} sessions={[]} botOf={() => undefined} onOpenSession={noop} showRepo={false} picked={false} onPick={noop} />
   );
   return (
-    <Real>
-      <Sheet className="w-[352px] py-2 @container">
+    <Real scale={0.9}>
+      <Sheet className="w-[392px] py-2 @container">
         <div className="flex items-center px-3 pb-2">
           <RepoMenu gitlab repo="pennant/pennant" repos={[{ id: "pennant/pennant", name: "pennant/pennant" }]} onPick={noop} placeholder="" />
         </div>
