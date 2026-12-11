@@ -1,0 +1,113 @@
+/* A bot face's idle life, taken off Grok Bot's face (#2034): a slow breath
+   with a glance left then right at its peak, and a quick blink every two
+   seconds. Hover swaps the breath and glance for BotFace's own roll. */
+
+.bot-face {
+  --bf-breathe: 1.075;
+  --bf-left: -6px;
+  --bf-right: 4px;
+}
+
+/* At row sizes the same motion reads as twitching. */
+.bot-face[data-motion="subtle"] {
+  --bf-breathe: 1.03;
+  --bf-left: -3px;
+  --bf-right: 2px;
+}
+
+.bot-face .bf-breathe,
+.bot-face .bf-glance,
+.bot-face .bf-blink {
+  animation-delay: var(--bf-delay, 0s);
+  animation-iteration-count: infinite;
+  animation-timing-function: ease-in-out;
+}
+
+.bot-face .bf-breathe {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+}
+
+.bot-face .bf-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.bot-face[data-motion] .bf-breathe {
+  animation-name: bf-breathe;
+  animation-duration: 5s;
+}
+
+.bot-face[data-motion] .bf-glance {
+  animation-name: bf-glance;
+  animation-duration: 5s;
+}
+
+.bot-face[data-motion] .bf-blink {
+  animation-name: bf-blink;
+  animation-duration: 2s;
+}
+
+/* Rolling: the eyes are BotFace's to move, and the body holds still. */
+.bot-face[data-rolling] .bf-breathe,
+.bot-face[data-rolling] .bf-glance {
+  animation: none;
+}
+
+@keyframes bf-breathe {
+  0%,
+  15% {
+    transform: scale(1);
+  }
+  42%,
+  50% {
+    transform: scale(var(--bf-breathe));
+  }
+  77%,
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes bf-glance {
+  0%,
+  30% {
+    transform: translateX(0);
+  }
+  38%,
+  55% {
+    transform: translateX(var(--bf-left));
+  }
+  62%,
+  72% {
+    transform: translateX(var(--bf-right));
+  }
+  82%,
+  100% {
+    transform: translateX(0);
+  }
+}
+
+/* Shut in 60ms, held 40ms, open in 100ms: a pill, a dot, a dash, and back. */
+@keyframes bf-blink {
+  0%,
+  40% {
+    transform: scaleY(1);
+  }
+  43%,
+  45% {
+    transform: scaleY(0.15);
+  }
+  50%,
+  100% {
+    transform: scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-face .bf-breathe,
+  .bot-face .bf-glance,
+  .bot-face .bf-blink {
+    animation: none;
+  }
+}

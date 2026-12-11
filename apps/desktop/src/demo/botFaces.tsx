@@ -32,7 +32,7 @@ function Pair({ shape, hue, px }: { shape: string; hue: number; px: number }) {
         {blobatarHas(shape) ? <BotAvatar still seed={shape} avatar={avatar} className="block size-full scale-[1.18]" /> : "—"}
       </div>
       <div style={{ width: px, height: px }}>
-        <BotFace seed={shape} avatar={avatar} className="block size-full" />
+        <BotFace seed={shape} avatar={avatar} motion={px <= 20 ? "subtle" : "full"} className="block size-full" />
       </div>
     </div>
   );
@@ -101,7 +101,7 @@ function EveryHue() {
               <td className="pr-2 text-xs text-muted-foreground">{name}</td>
               {COLOURS.map((h) => (
                 <td key={h.hue}>
-                  <BotFace seed={name} avatar={{ shape: name, hue: h.hue }} className="block size-10" />
+                  <BotFace seed={`${name}-${h.hue}`} avatar={{ shape: name, hue: h.hue }} motion="full" className="block size-10" />
                 </td>
               ))}
             </tr>
@@ -112,13 +112,71 @@ function EveryHue() {
   );
 }
 
+/// Every state the faces move through, as Grok Bot's face does in Yogesh's
+/// video, with how to bring each one on.
+const STATES = [
+  {
+    name: "Idle",
+    how: "Always, on its own.",
+    what: "A slow breath every 5s: up 7.5% over 1.3s, held, back over 1.3s. At the top of it the eyes glance left, then right, then home.",
+  },
+  {
+    name: "Blink",
+    how: "Every 2s, idle or hovered.",
+    what: "Shut in 60ms, held 40ms, open in 100ms: the pill squashes to a dot, then a dash, then back.",
+  },
+  {
+    name: "Look around",
+    how: "Point at a face.",
+    what: "The breath stops and the eyes roll over the face like a ball turning: a quick look in 150ms, then a wander between looks, each held 0.6 to 1.4s and reached in 0.3 to 0.8s, tilting and narrowing toward the edge. They wander, mostly up and right, rather than follow the pointer.",
+  },
+  {
+    name: "Home",
+    how: "Move the pointer off.",
+    what: "The eyes ease back to the middle in 200ms and the breath comes back.",
+  },
+  {
+    name: "Small sizes",
+    how: "Rows, chips, the @ menu: 20px and under.",
+    what: "The same motion at less than half the breath and glance, which at full size reads as twitching there.",
+  },
+];
+
+function Motion({ hue }: { hue: number }) {
+  return (
+    <div className="flex flex-col gap-5 rounded-xl border border-border bg-card p-5">
+      <div className="flex flex-wrap items-end gap-6">
+        {FACE_SHAPES.map((name) => (
+          <div key={name} className="flex flex-col items-center gap-2">
+            <BotFace seed={`motion-${name}`} avatar={{ shape: name, hue }} motion="full" className="block size-24" />
+            <div className="flex items-center gap-2">
+              <BotFace seed={`motion-m-${name}`} avatar={{ shape: name, hue }} motion="full" className="block size-[38px]" />
+              <BotFace seed={`motion-s-${name}`} avatar={{ shape: name, hue }} motion="subtle" className="block size-4" />
+            </div>
+          </div>
+        ))}
+      </div>
+      <dl className="grid max-w-3xl grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-xs">
+        {STATES.map((s) => (
+          <React.Fragment key={s.name}>
+            <dt className="font-medium text-foreground">{s.name}</dt>
+            <dd className="text-muted-foreground">
+              <span className="text-foreground">{s.how}</span> {s.what}
+            </dd>
+          </React.Fragment>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
 /// The new-bot dialog's preview and shape grid, drawn with the new faces.
 function Picker() {
   const [shape, setShape] = useState<string>("cloud");
   const [hue, setHue] = useState<number>(250);
   return (
     <div className="flex w-96 flex-col gap-5 rounded-2xl border border-border bg-popover p-6 shadow-card">
-      <BotFace seed="new-bot" avatar={{ shape, hue }} className="mx-auto size-24" />
+      <BotFace seed="new-bot" avatar={{ shape, hue }} motion="full" className="mx-auto size-24" />
       <div role="radiogroup" aria-label="Shape" className="grid grid-cols-5 justify-items-center gap-2">
         {FACE_SHAPES.map((name) => (
           <button
@@ -133,7 +191,7 @@ function Picker() {
               shape === name && "bg-[var(--fill-soft,var(--muted))] hover:bg-[var(--fill-soft,var(--muted))]",
             )}
           >
-            <BotFace seed="new-bot" avatar={{ shape: name, hue }} className="size-9" />
+            <BotFace seed={`pick-${name}`} avatar={{ shape: name, hue }} motion="full" className="size-9" />
           </button>
         ))}
       </div>
@@ -184,6 +242,10 @@ function Demo() {
             Our own upright faces, traced from Yogesh's front views. Same shape names and hues, so every saved bot keeps its pick.
           </p>
         </header>
+
+        <Section title="Motion" note="Every face on this page moves. Point at one to see it look around.">
+          <Motion hue={hue} />
+        </Section>
 
         <Section title="Blobatar today, ours beside it" note="Each pair: Blobatar on the left, at the 1.18 scale the app draws it, ours on the right.">
           <div className="flex flex-wrap items-center gap-2">
