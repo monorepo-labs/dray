@@ -45,7 +45,7 @@ function Tile({ title, children }: { title: string; children: ReactNode }) {
 }
 
 function Face({ seed, className }: { seed: string; className: string }) {
-  return <BotAvatar still seed={seed} avatar={null} className={`block shrink-0 scale-[1.18] ${className}`} />;
+  return <BotAvatar still seed={seed} avatar={null} className={`block shrink-0 ${className}`} />;
 }
 
 const CARD =

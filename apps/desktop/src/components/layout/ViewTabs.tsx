@@ -503,7 +503,7 @@ export default function ViewTabs({
       icon: task.working ? (
         <Orb state="working" label="Working" size={16} />
       ) : (
-        <BotAvatar seed={task.sessionId} avatar={seededAvatar(task.sessionId)} className="block size-4 shrink-0 scale-[1.18]" />
+        <BotAvatar seed={task.sessionId} avatar={seededAvatar(task.sessionId)} className="block size-4 shrink-0" />
       ),
       label: task.title,
       active: tasks?.lit === task.sessionId,

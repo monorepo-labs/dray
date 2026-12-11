@@ -1,4 +1,4 @@
-/* A bot face's life by state (#2034). Idle is still. Needs attention is
+/* A bot face's life by state (#2034). Idle is still. Alive is
    Grok Bot's own motion: a breath with a glance left then right at its peak,
    and a blink, at a pace BotFace sets through --bf-cycle and --bf-blink.
    Working runs the same motion at half its reach, its eyes turned into
@@ -24,19 +24,19 @@
   transform-origin: center;
 }
 
-.bot-face[data-motion][data-state="attention"] .bf-breathe,
+.bot-face[data-motion][data-state="alive"] .bf-breathe,
 .bot-face[data-motion][data-state="working"] .bf-breathe {
   animation-name: bf-breathe;
   animation-duration: var(--bf-cycle, 5s);
 }
 
-.bot-face[data-motion][data-state="attention"] .bf-glance,
+.bot-face[data-motion][data-state="alive"] .bf-glance,
 .bot-face[data-motion][data-state="working"] .bf-glance {
   animation-name: bf-glance;
   animation-duration: var(--bf-cycle, 5s);
 }
 
-.bot-face[data-motion][data-state="attention"] .bf-blink,
+.bot-face[data-motion][data-state="alive"] .bf-blink,
 .bot-face[data-motion][data-state="working"] .bf-blink {
   animation-name: bf-blink;
   animation-duration: var(--bf-blink, 2s);

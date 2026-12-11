@@ -1,97 +1,61 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { SHAPES, seededAvatar } from "@/lib/botAvatar";
+import { type Colour, bodyColour, colourOf, seededAvatar, shapeOf } from "@/lib/botAvatar";
 import { EYES, SHAPE_PATHS } from "@/lib/botShapes";
+import { type FaceFinish, useFaceFinish } from "@/lib/faceFinish";
 import { cn } from "@/lib/utils";
 import type { BotAvatar as Avatar } from "@/types/events";
 import "./BotFace.css";
 
-/// Every shape a face can take, in picker order: Blobatar's nine bar the heart
-/// and the sun, then the clover, ghost and brain it never had.
-export const FACE_SHAPES = [...SHAPES.map((s) => s.name).filter((n) => n in SHAPE_PATHS), "clover", "ghost", "brain"];
-
-/// Shapes no longer drawn, and the one a bot saved with them now takes.
-const RETIRED: Record<string, keyof typeof SHAPE_PATHS> = { organic: "round", sun: "nub" };
-
-const isShape = (name: string): name is keyof typeof SHAPE_PATHS => name in SHAPE_PATHS;
-
-/// The picker's colours, flat fills in the order Yogesh's palette draws them.
-/// A bot stores `hue`, so the eight Blobatar offered keep theirs and a saved
-/// pick keeps its colour; white, brown, yellow and grey have no hue of their
-/// own and take values past 360 no hue picker ever gives.
-export const COLOURS = [
-  { name: "White", hue: 360, fill: "#ffffff" },
-  { name: "Brown", hue: 361, fill: "#996e42" },
-  { name: "Red", hue: 25, fill: "#e84447" },
-  { name: "Orange", hue: 50, fill: "#e87031" },
-  { name: "Amber", hue: 80, fill: "#e9993a" },
-  { name: "Yellow", hue: 362, fill: "#f8d648" },
-  { name: "Green", hue: 145, fill: "#5ac078" },
-  { name: "Teal", hue: 185, fill: "#55b5a4" },
-  { name: "Blue", hue: 250, fill: "#3e82f4" },
-  { name: "Purple", hue: 295, fill: "#895df3" },
-  { name: "Pink", hue: 340, fill: "#e74897" },
-  { name: "Grey", hue: 363, fill: "#777777" },
-] as const;
-
-const WHITE = 360;
-
-/// The body's fill: the palette's own where `hue` is one of its colours, and
-/// near its lightness for any other hue, such as one given in degrees to
-/// `dray bot new --colour`.
-export function bodyColour(hue: number): string {
-  return COLOURS.find((c) => c.hue === hue)?.fill ?? `oklch(0.68 0.15 ${hue})`;
-}
-
 /// One dark ink for every flat face's eyes, so they read on white and yellow alike.
 const EYE_INK = "#202020";
 
-/// How a face is painted: the palette's flat fill, or the glossy take after
-/// Yogesh's reference: lighter top left, deeper at the foot, a soft glow
-/// inside the edge.
-export type FaceFinish = "flat" | "gradient";
-
 /// Colours too pale for light eyes, which keep dark ones in the gradient finish.
-const PALE = new Set([360, 362]);
+const PALE = new Set(["white", "yellow"]);
 
 const mix = (colour: string, other: string, amount: number) => `color-mix(in oklab, ${colour}, ${other} ${amount}%)`;
 
 /// The stops of a glossy body, top left first. White shades white to a light
 /// grey, so it reads as a soft ball rather than white on white.
-function glossStops(hue: number): [string, string, string] {
-  const base = bodyColour(hue);
-  if (hue === WHITE) return ["#ffffff", "#e3e3e8", "#a3a3ad"];
+function glossStops(avatar: Avatar): [string, string, string] {
+  if (colourOf(avatar)?.name === "white") return ["#ffffff", "#e3e3e8", "#a3a3ad"];
+  const base = bodyColour(avatar);
   return [mix(base, "white", 45), base, mix(base, "black", 22)];
 }
 
 /// A picker swatch in the same finish as the faces.
-export function swatchBackground(hue: number, finish: FaceFinish = "flat"): string {
-  if (finish === "flat") return bodyColour(hue);
-  const [light, mid, deep] = glossStops(hue);
+export function swatchBackground(colour: Colour, finish: FaceFinish = "flat"): string {
+  const avatar = { shape: "round", hue: colour.hue, colour: colour.name };
+  if (finish === "flat") return colour.fill;
+  const [light, mid, deep] = glossStops(avatar);
   return `radial-gradient(circle at 32% 24%, ${light}, ${mid} 55%, ${deep})`;
 }
 
 /// How a face moves: `full` at chat-header and dialog sizes, `subtle` at row
-/// sizes, where the same motion reads as twitching. Without one it is still
-/// whatever its state, and its eyes do not follow the pointer.
-export type FaceMotion = "full" | "subtle";
+/// sizes, where the same motion reads as twitching, and `auto` either by the
+/// size it is drawn at. Without one it is still whatever its state, and its
+/// eyes do not follow the pointer.
+export type FaceMotion = "full" | "subtle" | "auto";
+
+/// The widest a face moves `subtle` at under `auto`.
+const ROW_SIZE = 20;
 
 /// What the bot is doing, as its face shows it: `idle` holds still,
-/// `attention` breathes, glances and blinks, and `working` does the same at
+/// `alive` breathes, glances and blinks, and `working` does the same at
 /// half the reach, its eyes turned into three pulsing typing dots.
-export type FaceState = "idle" | "working" | "attention";
+export type FaceState = "idle" | "working" | "alive";
 
 /// A bot's face drawn from our own shapes: an upright body and two upright
 /// pill eyes, the same size on every shape. A bot with no pick takes one
 /// seeded from `seed`. With `motion` it moves as its `state` says, and its
 /// eyes follow the pointer while it is over the face. `pace`, 0 to 1, takes
-/// needs-attention from chill to urgent.
+/// alive from chill to urgent.
 export default function BotFace({
   seed,
   avatar,
   className,
   motion,
-  finish = "flat",
+  finish,
   state = "idle",
   pace = 0.5,
 }: {
@@ -104,7 +68,15 @@ export default function BotFace({
   pace?: number;
 }) {
   const face = avatar ?? seededAvatar(seed);
-  const name = isShape(face.shape) ? face.shape : (RETIRED[face.shape] ?? "round");
+  const name = shapeOf(face);
+  const devFinish = useFaceFinish();
+  const svg = useRef<SVGSVGElement>(null);
+  const [small, setSmall] = useState(motion === "subtle");
+  useLayoutEffect(() => {
+    if (motion === "auto") setSmall((svg.current?.getBoundingClientRect().width ?? 0) <= ROW_SIZE);
+    else setSmall(motion === "subtle");
+  }, [motion]);
+  const moves = motion ? (small ? "subtle" : "full") : undefined;
   const EYE = EYES[name];
   const top = EYE.centre - EYE.height / 2;
   const eyes = useRef<(SVGGElement | null)[]>([]);
@@ -115,22 +87,24 @@ export default function BotFace({
   const delay = useMemo(() => `${-(hashSeed(seed) % 5000) / 1000}s`, [seed]);
   // useId hands out characters a url(#…) reference trips on.
   const id = `bf${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
-  const gloss = finish === "gradient";
-  const [light, mid, deep] = glossStops(face.hue);
-  const lightEyes = gloss && !PALE.has(face.hue);
+  const gloss = (finish ?? devFinish) === "gradient";
+  const colour = colourOf(face)?.name;
+  const [light, mid, deep] = glossStops(face);
+  const lightEyes = gloss && !PALE.has(colour ?? "");
   const eyeFill = lightEyes ? `url(#${id}e)` : gloss ? "#1d2440" : EYE_INK;
   return (
     <svg
+      ref={svg}
       viewBox="0 0 100 100"
       aria-hidden
       className={cn("bot-face shrink-0", className)}
-      data-motion={motion}
+      data-motion={moves}
       data-state={state}
       data-rolling={rolling || undefined}
-      style={{ "--bf-delay": delay, ...paceVars(motion, state === "working" ? null : pace) } as React.CSSProperties}
-      onPointerEnter={motion ? follow.track : undefined}
-      onPointerMove={motion ? follow.track : undefined}
-      onPointerLeave={motion ? follow.home : undefined}
+      style={{ "--bf-delay": delay, ...paceVars(moves, state === "working" ? null : pace) } as React.CSSProperties}
+      onPointerEnter={moves ? follow.track : undefined}
+      onPointerMove={moves ? follow.track : undefined}
+      onPointerLeave={moves ? follow.home : undefined}
       // The breath grows a body that fills its box past the box's edge.
       overflow="visible"
     >
@@ -160,15 +134,15 @@ export default function BotFace({
           {/* White alone gets a hairline flat, or it melts into a light background. */}
           <path
             d={SHAPE_PATHS[name]}
-            fill={gloss ? `url(#${id}b)` : bodyColour(face.hue)}
-            {...(face.hue === WHITE && !gloss && { stroke: "rgb(0 0 0 / 0.14)", strokeWidth: 2, paintOrder: "stroke" })}
+            fill={gloss ? `url(#${id}b)` : bodyColour(face)}
+            {...(colour === "white" && !gloss && { stroke: "rgb(0 0 0 / 0.14)", strokeWidth: 2, paintOrder: "stroke" })}
           />
           {gloss && (
             <path
               d={SHAPE_PATHS[name]}
               fill="none"
               strokeWidth="9"
-              style={{ stroke: face.hue === WHITE ? "#d8d8de" : mix(light, "white", 30) }}
+              style={{ stroke: colour === "white" ? "#d8d8de" : mix(light, "white", 30) }}
               opacity="0.7"
               clipPath={`url(#${id}c)`}
               filter={`url(#${id}g)`}
@@ -208,7 +182,7 @@ function EyeDots({ eye, fill }: { eye: (typeof EYES)[keyof typeof EYES]; fill: s
 }
 
 /// The CSS variables that size and time a face's motion. Pace runs the
-/// needs-attention cycle from half speed (10s breath, 4s blink: barely
+/// alive cycle from half speed (10s breath, 4s blink: barely
 /// moving) through Grok Bot's own (5s, 2s) to double (2.5s, 1s), and its reach
 /// from 0.6 to 1.4 of Grok Bot's. No pace, as when working, is Grok Bot's
 /// speed at half its reach. Row sizes move at 0.4 of the reach.

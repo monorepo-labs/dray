@@ -2,16 +2,15 @@ import AppKit
 import JavaScriptCore
 import SwiftUI
 
-/// A bot's face, drawn by the app's own code: `botface.js` is Blobatar and
-/// `botAvatar.ts` bundled (Faces/bundle.sh), run once in JavaScriptCore.
+/// A bot's face, drawn by the app's own code: `botface.js` is the app's
+/// `botFaceSvg.ts` bundled (Faces/bundle.sh), run once in JavaScriptCore.
 struct BotFace: View {
     let bot: Bot
     var size: CGFloat = 20
 
     var body: some View {
         if let image = Self.image(bot) {
-            // The sidebar's scale: the shape sits inside its box with room to spare.
-            Image(nsImage: image).resizable().frame(width: size, height: size).scaleEffect(1.18)
+            Image(nsImage: image).resizable().frame(width: size, height: size)
         } else {
             Color.clear.frame(width: size, height: size)
         }

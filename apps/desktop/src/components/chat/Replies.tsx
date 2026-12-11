@@ -72,7 +72,7 @@ function Mark({ reply, className }: { reply: ReplyRef; className?: string }) {
   if (reply.questionId) return <QuestionGlyph className={cn("shrink-0 scale-[1.18]", className)} />;
   if (reply.taskId) {
     return (
-      <BotAvatar seed={reply.taskId} avatar={seededAvatar(reply.taskId)} still className={cn("block shrink-0 scale-[1.18]", className)} />
+      <BotAvatar seed={reply.taskId} avatar={seededAvatar(reply.taskId)} still className={cn("block shrink-0", className)} />
     );
   }
   return null;

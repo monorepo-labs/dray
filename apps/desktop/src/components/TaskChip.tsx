@@ -15,7 +15,7 @@ import type { Bot, SessionIndexItem } from "@/types/events";
 /// session's tab wears.
 export function TaskMark({ bot }: { bot: Bot | undefined }): ReactNode {
   return bot ? (
-    <BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-3.5 scale-[1.18]" />
+    <BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-3.5" />
   ) : (
     <ChatBubbleOvalLeftIcon className="size-3 shrink-0" />
   );

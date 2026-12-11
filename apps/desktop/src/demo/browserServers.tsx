@@ -58,7 +58,7 @@ const MARK = "size-4 shrink-0 text-muted-foreground";
 const TOOL_BTN = "hover:bg-foreground/10 aria-expanded:bg-foreground/10";
 
 const face = (t: Task, className = "size-4") => (
-  <BotAvatar seed={`task-${t.id}`} avatar={seededAvatar(`task-${t.id}`)} className={cn("block shrink-0 scale-[1.18]", className)} />
+  <BotAvatar seed={`task-${t.id}`} avatar={seededAvatar(`task-${t.id}`)} className={cn("block shrink-0", className)} />
 );
 
 function Live({ className, off }: { className?: string; off?: boolean }) {

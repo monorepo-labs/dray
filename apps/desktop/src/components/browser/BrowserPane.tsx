@@ -1259,7 +1259,7 @@ function StoppedPage({
                 <BotAvatar
                   seed={task.sessionId}
                   avatar={seededAvatar(task.sessionId)}
-                  className="block size-3.5 shrink-0 scale-[1.18]"
+                  className="block size-3.5 shrink-0"
                 />
                 <span className="truncate">{task.title}</span>
               </span>
@@ -1319,7 +1319,7 @@ function ServersHeading({ owner }: { owner: Owner }) {
   }
   return (
     <h3 className="flex min-w-0 items-center gap-1.5 px-2 pb-1 text-muted-foreground">
-      <BotAvatar seed={task.sessionId} avatar={seededAvatar(task.sessionId)} className="block size-4 shrink-0 scale-[1.18]" />
+      <BotAvatar seed={task.sessionId} avatar={seededAvatar(task.sessionId)} className="block size-4 shrink-0" />
       <span className="truncate text-foreground">{task.title}</span>
       {machine && (
         <span className="ml-auto flex shrink-0 items-center gap-1 pl-2">

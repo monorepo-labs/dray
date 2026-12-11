@@ -1,26 +1,19 @@
 import React, { createContext, useContext, useState } from "react";
 import ReactDOM from "react-dom/client";
 
-import BotAvatar from "@/components/BotAvatar";
-import BotFace, {
-  COLOURS,
-  FACE_SHAPES,
-  type FaceFinish,
-  type FaceState,
-  swatchBackground,
-} from "@/components/BotFace";
+import BotFace, { type FaceState, swatchBackground } from "@/components/BotFace";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
-import { SHAPES } from "@/lib/botAvatar";
+import { COLOURS, type Colour, SHAPES } from "@/lib/botAvatar";
+import type { FaceFinish } from "@/lib/faceFinish";
 import { cn } from "@/lib/utils";
 import "../App.css";
 
-/// Our own bot faces beside the Blobatar ones they replace: every shape in
-/// every hue, at each size the app draws a face, and in the new-bot picker.
-/// Nothing in the app uses the new faces yet.
+/// The bot faces: every shape in every colour, at each size the app draws a
+/// face, in each state, and in the new-bot picker.
 
 /// What every face on the page shows, from the switches at the top. The
-/// query opens on any of it: `?finish=gradient&state=attention&pace=0.8`.
+/// query opens on any of it: `?finish=gradient&state=alive&pace=0.8`.
 type Look = { finish: FaceFinish; state: FaceState; pace: number };
 
 function lookFromQuery(): Look {
@@ -28,7 +21,7 @@ function lookFromQuery(): Look {
   const state = q.get("state");
   return {
     finish: q.get("finish") === "gradient" ? "gradient" : "flat",
-    state: state === "working" || state === "attention" ? state : "idle",
+    state: state === "working" || state === "alive" ? state : "idle",
     pace: Math.min(1, Math.max(0, Number(q.get("pace") ?? 0.5))),
   };
 }
@@ -39,30 +32,15 @@ function Face(props: Omit<React.ComponentProps<typeof BotFace>, keyof Look>) {
   return <BotFace {...props} {...useContext(LookContext)} />;
 }
 
-/// The clover, ghost and brain are ours alone, so their Blobatar cells stay empty.
-const blobatarHas = (shape: string) => SHAPES.some((s) => s.name === shape);
-
 const SIZES = [
   { label: "Rows, chat strip, @ menu", px: 16 },
   { label: "Party chip", px: 20 },
   { label: "Picker", px: 36 },
-  { label: "Sidebar (32 × 1.18)", px: 38 },
+  { label: "Sidebar", px: 32 },
   { label: "New bot preview", px: 96 },
 ];
 
-function Pair({ shape, hue, px }: { shape: string; hue: number; px: number }) {
-  const avatar = { shape, hue };
-  return (
-    <div className="flex items-center gap-2">
-      <div style={{ width: px, height: px }} className="flex items-center justify-center text-xs text-muted-foreground">
-        {blobatarHas(shape) ? <BotAvatar still seed={shape} avatar={avatar} className="block size-full scale-[1.18]" /> : "—"}
-      </div>
-      <div style={{ width: px, height: px }}>
-        <Face seed={shape} avatar={avatar} motion={px <= 20 ? "subtle" : "full"} className="block size-full" />
-      </div>
-    </div>
-  );
-}
+const avatarOf = (shape: string, colour: Colour) => ({ shape, hue: colour.hue, colour: colour.name });
 
 function Section({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
   return (
@@ -76,7 +54,7 @@ function Section({ title, note, children }: { title: string; note?: string; chil
   );
 }
 
-function Sizes({ hue }: { hue: number }) {
+function Sizes({ colour }: { colour: Colour }) {
   return (
     <div className="overflow-x-auto">
       <table className="border-separate border-spacing-x-5 border-spacing-y-3">
@@ -91,12 +69,14 @@ function Sizes({ hue }: { hue: number }) {
           </tr>
         </thead>
         <tbody>
-          {FACE_SHAPES.map((name) => (
+          {SHAPES.map((name) => (
             <tr key={name}>
               <td className="pr-2 text-xs text-muted-foreground">{name}</td>
               {SIZES.map((size) => (
                 <td key={size.px}>
-                  <Pair shape={name} hue={hue} px={size.px} />
+                  <div style={{ width: size.px, height: size.px }}>
+                    <Face seed={name} avatar={avatarOf(name, colour)} motion="auto" className="block size-full" />
+                  </div>
                 </td>
               ))}
             </tr>
@@ -115,19 +95,19 @@ function EveryHue() {
           <tr>
             <th />
             {COLOURS.map((h) => (
-              <th key={h.hue} className="text-xs font-normal text-muted-foreground">
-                {h.name}
+              <th key={h.name} className="text-xs font-normal text-muted-foreground">
+                {h.label}
               </th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {FACE_SHAPES.map((name) => (
+          {SHAPES.map((name) => (
             <tr key={name}>
               <td className="pr-2 text-xs text-muted-foreground">{name}</td>
               {COLOURS.map((h) => (
-                <td key={h.hue}>
-                  <Face seed={`${name}-${h.hue}`} avatar={{ shape: name, hue: h.hue }} motion="full" className="block size-10" />
+                <td key={h.name}>
+                  <Face seed={`${name}-${h.name}`} avatar={avatarOf(name, h)} motion="full" className="block size-10" />
                 </td>
               ))}
             </tr>
@@ -146,14 +126,14 @@ const STATES = [
     what: "Still: no breath, no glance, no blink.",
   },
   {
-    name: "Needs attention",
-    how: "State: Needs attention.",
+    name: "Alive",
+    how: "State: Alive.",
     what: "Grok Bot's motion: a breath (up 7.5%, held, back) with a glance left then right at its peak, and a blink that squashes the pill to a dot, a dash and back. The pace slider runs it from Chill (10s breath, 4s blink, 0.6 of the reach: barely moving) through the middle (5s, 2s, Grok Bot's own) to Urgent (2.5s, 1s, 1.4 of the reach).",
   },
   {
     name: "Working",
     how: "State: Working.",
-    what: "Needs attention's motion at its middle pace and half its reach, the eyes turned into three typing dots for as long as it works: they squash round and fade into the dots in 0.3s, and the dots rise one after another, 1.2s a round, each 0.15s behind the last. Leaving Working turns them back the same way.",
+    what: "Alive's motion at its middle pace and half its reach, the eyes turned into three typing dots for as long as it works: they squash round and fade into the dots in 0.3s, and the dots rise one after another, 1.2s a round, each 0.15s behind the last. Leaving Working turns them back the same way.",
   },
   {
     name: "Follow",
@@ -167,16 +147,16 @@ const STATES = [
   },
 ];
 
-function Motion({ hue }: { hue: number }) {
+function Motion({ colour }: { colour: Colour }) {
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end gap-6">
-        {FACE_SHAPES.map((name) => (
+        {SHAPES.map((name) => (
           <div key={name} className="flex flex-col items-center gap-2">
-            <Face seed={`motion-${name}`} avatar={{ shape: name, hue }} motion="full" className="block size-24" />
+            <Face seed={`motion-${name}`} avatar={avatarOf(name, colour)} motion="full" className="block size-24" />
             <div className="flex items-center gap-2">
-              <Face seed={`motion-m-${name}`} avatar={{ shape: name, hue }} motion="full" className="block size-[38px]" />
-              <Face seed={`motion-s-${name}`} avatar={{ shape: name, hue }} motion="subtle" className="block size-4" />
+              <Face seed={`motion-m-${name}`} avatar={avatarOf(name, colour)} motion="full" className="block size-8" />
+              <Face seed={`motion-s-${name}`} avatar={avatarOf(name, colour)} motion="subtle" className="block size-4" />
             </div>
           </div>
         ))}
@@ -199,12 +179,12 @@ function Motion({ hue }: { hue: number }) {
 function Picker() {
   const { finish } = useContext(LookContext);
   const [shape, setShape] = useState<string>("cloud");
-  const [hue, setHue] = useState<number>(250);
+  const [colour, setColour] = useState<Colour>(COLOURS[8]);
   return (
     <div className="flex w-96 flex-col gap-5 rounded-2xl border border-border bg-popover p-6 shadow-card">
-      <Face seed="new-bot" avatar={{ shape, hue }} motion="full" className="mx-auto size-24" />
+      <Face seed="new-bot" avatar={avatarOf(shape, colour)} motion="full" className="mx-auto size-24" />
       <div role="radiogroup" aria-label="Shape" className="grid grid-cols-5 justify-items-center gap-2">
-        {FACE_SHAPES.map((name) => (
+        {SHAPES.map((name) => (
           <button
             key={name}
             type="button"
@@ -217,23 +197,23 @@ function Picker() {
               shape === name && "bg-[var(--fill-soft,var(--muted))] hover:bg-[var(--fill-soft,var(--muted))]",
             )}
           >
-            <Face seed={`pick-${name}`} avatar={{ shape: name, hue }} motion="full" className="size-9" />
+            <Face seed={`pick-${name}`} avatar={avatarOf(name, colour)} motion="full" className="size-9" />
           </button>
         ))}
       </div>
       <div role="radiogroup" aria-label="Colour" className="grid grid-cols-6 justify-items-center gap-2.5">
         {COLOURS.map((h) => (
           <button
-            key={h.hue}
+            key={h.name}
             type="button"
             role="radio"
-            aria-checked={hue === h.hue}
-            aria-label={h.name}
-            onClick={() => setHue(h.hue)}
-            style={{ background: swatchBackground(h.hue, finish) }}
+            aria-checked={colour === h}
+            aria-label={h.label}
+            onClick={() => setColour(h)}
+            style={{ background: swatchBackground(h, finish) }}
             className={cn(
               "size-7 cursor-pointer rounded-full ring-offset-2 ring-offset-popover",
-              hue === h.hue && "ring-2 ring-ring/70",
+              colour === h && "ring-2 ring-ring/70",
             )}
           />
         ))}
@@ -265,7 +245,7 @@ const FINISHES: { value: FaceFinish; label: string }[] = [
 const FACE_STATES: { value: FaceState; label: string }[] = [
   { value: "idle", label: "Idle" },
   { value: "working", label: "Working" },
-  { value: "attention", label: "Needs attention" },
+  { value: "alive", label: "Alive" },
 ];
 
 function Controls({ look, set }: { look: Look; set: (change: Partial<Look>) => void }) {
@@ -282,7 +262,7 @@ function Controls({ look, set }: { look: Look; set: (change: Partial<Look>) => v
           {f.label}
         </Chip>
       ))}
-      {look.state === "attention" && (
+      {look.state === "alive" && (
         <label className="ml-2 flex items-center gap-2 text-xs text-muted-foreground">
           Chill
           <input
@@ -303,7 +283,7 @@ function Controls({ look, set }: { look: Look; set: (change: Partial<Look>) => v
 }
 
 function Demo() {
-  const [hue, setHue] = useState<number>(185);
+  const [colour, setColour] = useState<Colour>(COLOURS[7]);
   const [look, setLook] = useState<Look>(lookFromQuery);
   return (
     <LookContext.Provider value={look}>
@@ -312,27 +292,27 @@ function Demo() {
         <header className="flex flex-col gap-1">
           <h1 className="text-lg font-semibold">Bot faces</h1>
           <p className="text-ui text-muted-foreground">
-            Our own upright faces, traced from Yogesh's front views. Same shape names and hues, so every saved bot keeps its pick.
+            Our own upright faces, traced from Yogesh's front views, as the app draws them.
           </p>
           <Controls look={look} set={(change) => setLook((l) => ({ ...l, ...change }))} />
         </header>
 
         <Section title="Motion" note="Every face on this page shows the state picked at the top. Move the pointer over one and its eyes follow.">
-          <Motion hue={hue} />
+          <Motion colour={colour} />
         </Section>
 
-        <Section title="Blobatar today, ours beside it" note="Each pair: Blobatar on the left, at the 1.18 scale the app draws it, ours on the right.">
+        <Section title="Every size the app draws" note="Pick a colour for this section and Motion above.">
           <div className="flex flex-wrap items-center gap-2">
             {COLOURS.map((h) => (
-              <Chip key={h.hue} on={hue === h.hue} onClick={() => setHue(h.hue)}>
-                {h.name}
+              <Chip key={h.name} on={colour === h} onClick={() => setColour(h)}>
+                {h.label}
               </Chip>
             ))}
           </div>
-          <Sizes hue={hue} />
+          <Sizes colour={colour} />
         </Section>
 
-        <Section title="Every shape in every hue" note="40px.">
+        <Section title="Every shape in every colour" note="40px.">
           <EveryHue />
         </Section>
 
@@ -352,7 +332,7 @@ function Demo() {
 function Solo({ shape }: { shape: string }) {
   return (
     <div className="flex h-screen items-center justify-center" style={{ background: "#1e1e1e" }}>
-      <BotFace seed="solo" avatar={{ shape, hue: 361 }} motion="full" {...lookFromQuery()} className="block size-[272px]" />
+      <BotFace seed="solo" avatar={{ shape, hue: 50, colour: "brown" }} motion="full" {...lookFromQuery()} className="block size-[272px]" />
     </div>
   );
 }

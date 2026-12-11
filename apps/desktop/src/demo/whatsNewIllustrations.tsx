@@ -1,13 +1,11 @@
 import React, { type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
-import { Blobatar } from "@blobatar/react";
-import { idle } from "blobatar/expression";
 
 import AgentIcon from "@/components/AgentIcon";
 import { BoatIcon, ChatIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
 import type { Harness } from "@/types/events";
-import { avatarProps } from "@/lib/botAvatar";
+import BotAvatar from "@/components/BotAvatar";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { cn } from "@/lib/utils";
 import DemoThemeBar from "@/demo/ThemeBar";
@@ -828,11 +826,11 @@ function CloudPath() {
         </div>
         {/* Real bot faces, on the app's own Green and Orange picks. */}
         {[
-          { name: "Developer", face: avatarProps({ shape: "round", hue: 145 }) },
-          { name: "CTO", face: avatarProps({ shape: "boxy", hue: 50 }) },
+          { name: "Developer", face: { shape: "round", hue: 145, colour: "green" } },
+          { name: "CTO", face: { shape: "boxy", hue: 50, colour: "orange" } },
         ].map(({ name, face }) => (
           <div key={name} className={cn("flex h-9 items-center gap-2 px-2.5", card)}>
-            <Blobatar name={name} aria-hidden expression={idle} animate="hover" {...face} className="size-6 shrink-0" />
+            <BotAvatar seed={name} avatar={face} className="size-6 shrink-0" />
             <span className={cn(MONO, "text-[10px] leading-3", ink)}>{name}</span>
           </div>
         ))}
@@ -1194,7 +1192,7 @@ function AgyMark() {
   const places: [ReactNode, string][] = [
     [<ChatIcon className={cn("size-4", dim)} />, "Tasks"],
     [
-      <Blobatar name="Developer" aria-hidden expression={idle} {...avatarProps({ shape: "round", hue: 145 })} className="size-5" />,
+      <BotAvatar seed="Developer" avatar={{ shape: "round", hue: 145, colour: "green" }} still className="size-5" />,
       "Bots",
     ],
     [<BoatIcon className={cn("size-4", dim)} />, "Boat"],

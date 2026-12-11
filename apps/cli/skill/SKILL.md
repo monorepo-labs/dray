@@ -579,10 +579,11 @@ message repeated within one exchange, or 20 messages between two bots in 5
 minutes. The refused send fails with the reason; tell the user what is still
 open rather than trying another way.
 
-Shapes: round, organic, boxy, capsule, nub, cloud, hexagon, sun, triangle.
-Colours: red, orange, amber, green, teal, blue, purple, pink, or a hue in
-degrees. Make, rename or delete a bot only when the user asks: the list is
-theirs, and `rm` deletes the bot's instructions and memory with it.
+Shapes: round, boxy, capsule, nub, cloud, hexagon, triangle, clover, ghost,
+brain. Colours: white, brown, red, orange, amber, yellow, green, teal, blue,
+purple, pink, grey, or a hue in degrees. Make, rename or delete a bot only
+when the user asks: the list is theirs, and `rm` deletes the bot's
+instructions and memory with it.
 
 ### Routines
 

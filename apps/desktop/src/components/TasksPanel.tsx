@@ -2,7 +2,7 @@ import { SignalSlashIcon } from "@heroicons/react/16/solid";
 import { Check, ChevronDown, Ellipsis } from "lucide-react";
 import { useId, useState, useSyncExternalStore } from "react";
 
-import BotAvatar from "@/components/BotAvatar";
+import BotAvatar, { faceOf } from "@/components/BotAvatar";
 import { SubtaskMark, SubtaskSpinner } from "@/components/SubtaskIcons";
 import MachineMark from "@/components/MachineMark";
 import Orb from "@/components/Orb";
@@ -255,7 +255,6 @@ function TaskRow({
   parentTitle: string | undefined;
   now: number;
 }) {
-  const [hovered, setHovered] = useState(false);
   // Read for the re-render alone: a server renamed moves the name in the row's tooltip.
   useServers();
   const { item } = row;
@@ -302,14 +301,8 @@ function TaskRow({
         tabIndex={0}
         onClick={(e) => onOpen(id, isModClick(e))}
         onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && onOpen(id, isModClick(e))}
-        onPointerEnter={(e) => {
-          setHovered(true);
-          prefetch.onPointerEnter(e);
-        }}
-        onPointerLeave={() => {
-          setHovered(false);
-          prefetch.onPointerLeave();
-        }}
+        onPointerEnter={prefetch.onPointerEnter}
+        onPointerLeave={prefetch.onPointerLeave}
         onPointerDown={prefetch.onPointerDown}
         className={cn(
           "group flex w-full cursor-pointer flex-col rounded-md px-2 text-left text-ui text-muted-foreground outline-none hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted/50",
@@ -326,7 +319,12 @@ function TaskRow({
             // A subtask has no face of its own: the mark takes the face's place.
             <SubtaskMark {...up} onOpen={onOpen} />
           ) : (
-            <BotAvatar seed={id} avatar={seededAvatar(id)} follow={hovered} className="block size-5 scale-[1.18]" />
+            <BotAvatar
+              seed={id}
+              avatar={seededAvatar(id)}
+              {...faceOf({ asking: row.asking, unread: row.unread })}
+              className="block size-5"
+            />
           )}
         </span>
         {/* ⋯ and Settle float over the title's tail, which fades out under

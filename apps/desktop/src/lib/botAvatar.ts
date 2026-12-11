@@ -1,64 +1,66 @@
 import type { BotAvatar } from "@/types/events";
 
-/// Blobatar's ten silhouettes, each pinned by a `traits.shape` position.
-///
-/// The library picks a shape from cumulative cut points over [0, 1) (round
-/// < 0.22, organic < 0.48, boxy < 0.6, capsule < 0.7, nub < 0.79, cloud < 0.86,
-/// droplet < 0.915, hexagon < 0.95, sun < 0.98, triangle < 1); each position
-/// here is the middle of its band, so a nudge to a cut point in a later minor
-/// still lands on the same shape. The bot stores the name, never the number.
-///
-/// The droplet is left out on purpose, so no face ever takes it: a bot saved
-/// with it before draws the first shape instead.
-export const SHAPES = [
-  { name: "round", position: 0.11 },
-  { name: "organic", position: 0.35 },
-  { name: "boxy", position: 0.54 },
-  { name: "capsule", position: 0.65 },
-  { name: "nub", position: 0.745 },
-  { name: "cloud", position: 0.825 },
-  { name: "hexagon", position: 0.9325 },
-  { name: "sun", position: 0.965 },
-  { name: "triangle", position: 0.99 },
-] as const;
+/// Every shape a face can take, in picker order (#2034).
+export const SHAPES = ["round", "boxy", "capsule", "nub", "cloud", "hexagon", "triangle", "clover", "ghost", "brain"] as const;
 
-/// The colours offered, as hue degrees. Hue alone keeps the library's own
-/// eye-contrast guarantee, which a palette override would bypass.
-export const HUES = [
-  { name: "Red", hue: 25 },
-  { name: "Orange", hue: 50 },
-  { name: "Amber", hue: 80 },
-  { name: "Green", hue: 145 },
-  { name: "Teal", hue: 185 },
-  { name: "Blue", hue: 250 },
-  { name: "Purple", hue: 295 },
-  { name: "Pink", hue: 340 },
-] as const;
+export type ShapeName = (typeof SHAPES)[number];
 
-export const DEFAULT_AVATAR: BotAvatar = { shape: "cloud", hue: 250 };
+/// Shapes no longer drawn, and the one a bot saved with them now takes.
+const RETIRED: Record<string, ShapeName> = { organic: "round", sun: "nub" };
 
-/// The Blobatar props that draw `avatar`. Undefined for a bot with no pick;
-/// `BotAvatar` seeds one through `seededAvatar` rather than reach that.
-export function avatarProps(
-  avatar: BotAvatar | null | undefined,
-): { traits: { shape: number }; hue: number; tone: number } | undefined {
-  if (!avatar) return undefined;
-  const shape = SHAPES.find((s) => s.name === avatar.shape);
-  return { traits: { shape: shape?.position ?? SHAPES[0].position }, hue: avatar.hue, tone: TONE };
+/// The shape a face is drawn as: its own, its heir's if retired, or round for
+/// a name this build cannot draw.
+export function shapeOf(avatar: BotAvatar): ShapeName {
+  const shape = avatar.shape;
+  return (SHAPES as readonly string[]).includes(shape) ? (shape as ShapeName) : (RETIRED[shape] ?? "round");
 }
 
-/// The swatch every picked face takes, pale (0) to ink (1). Left to the seed,
-/// most names land on a pale one and the colour picked barely shows.
-const TONE = 0.55;
+/// The picker's colours, flat fills in Yogesh's palette order. `hue` is what a
+/// build from before colour names draws each with, and what a pick writes
+/// beside the name: the colour's own for the eight Blobatar offered, the
+/// nearest of those for white, brown, yellow and grey.
+export const COLOURS = [
+  { name: "white", label: "White", hue: 250, fill: "#ffffff" },
+  { name: "brown", label: "Brown", hue: 50, fill: "#996e42" },
+  { name: "red", label: "Red", hue: 25, fill: "#e84447" },
+  { name: "orange", label: "Orange", hue: 50, fill: "#e87031" },
+  { name: "amber", label: "Amber", hue: 80, fill: "#e9993a" },
+  { name: "yellow", label: "Yellow", hue: 80, fill: "#f8d648" },
+  { name: "green", label: "Green", hue: 145, fill: "#5ac078" },
+  { name: "teal", label: "Teal", hue: 185, fill: "#55b5a4" },
+  { name: "blue", label: "Blue", hue: 250, fill: "#3e82f4" },
+  { name: "purple", label: "Purple", hue: 295, fill: "#895df3" },
+  { name: "pink", label: "Pink", hue: 340, fill: "#e74897" },
+  { name: "grey", label: "Grey", hue: 250, fill: "#777777" },
+] as const;
 
-/// A swatch's own colour, near what Blobatar paints at a mid tone.
-export function swatch(hue: number): string {
-  return `oklch(0.68 0.16 ${hue})`;
+export type Colour = (typeof COLOURS)[number];
+
+/// The colours a hue alone stands for: the eight a face could be before
+/// colour names, which saved only the hue.
+const BY_HUE = new Set(["red", "orange", "amber", "green", "teal", "blue", "purple", "pink"]);
+
+/// A face's colour: its name where it has one, else the colour its hue was
+/// picked as, else none, for a hue given in degrees to `dray bot new`.
+export function colourOf(avatar: BotAvatar): Colour | undefined {
+  const named = avatar.colour && COLOURS.find((c) => c.name === avatar.colour);
+  return named || COLOURS.find((c) => BY_HUE.has(c.name) && c.hue === avatar.hue);
 }
+
+/// The body's fill: the palette's own, or near its lightness for a bare hue.
+export function bodyColour(avatar: BotAvatar): string {
+  return colourOf(avatar)?.fill ?? `oklch(0.68 0.15 ${avatar.hue})`;
+}
+
+/// What picking `colour` writes: its name, and its hue for older builds.
+export function withColour(avatar: BotAvatar, colour: Colour): BotAvatar {
+  return { ...avatar, hue: colour.hue, colour: colour.name };
+}
+
+export const DEFAULT_AVATAR: BotAvatar = { shape: "cloud", hue: 250, colour: "blue" };
 
 /// A face for something with no pick of its own, such as a task a bot started:
-/// a shape and colour from the seed, drawn at the picked faces' tone, since
-/// the library's own seeding lands on a pale swatch that vanishes on a chip.
+/// a shape and colour from the seed.
 export function seededAvatar(seed: string): BotAvatar {
   let hash = 0;
   for (const ch of seed) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
@@ -66,5 +68,6 @@ export function seededAvatar(seed: string): BotAvatar {
   // alone, and unmixed every one of them drew the same colour.
   hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b) >>> 0;
   hash = (hash ^ (hash >>> 16)) >>> 0;
-  return { shape: SHAPES[hash % SHAPES.length].name, hue: HUES[(hash >>> 8) % HUES.length].hue };
+  const colour = COLOURS[(hash >>> 8) % COLOURS.length];
+  return { shape: SHAPES[hash % SHAPES.length], hue: colour.hue, colour: colour.name };
 }
