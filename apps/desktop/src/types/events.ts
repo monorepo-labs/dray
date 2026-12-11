@@ -568,6 +568,11 @@ cloudBotSize: string | null,
  */
 boatSize: string | null, 
 /**
+ * The same pick on every other sandbox provider, by its id (`instabox`,
+ * `agent37`, `e2b`): each names its sizes its own way.
+ */
+sandboxSizes: { [key in string]: string }, 
+/**
  * Whether Claude Code is asked for its guess at the next prompt after
  * each turn (#1894). Here because the server spawns the child, turns no
  * client sent included.
@@ -726,11 +731,11 @@ export type BlockRef = { messageId: string, index: number, };
 export type BlockType = { "type": "text" } | { "type": "thinking" } | { "type": "tool_use", id: string, name: string, };
 
 /**
- * What Settings shows of this server's Boat connection. Never the key.
+ * What Settings shows of this server's connection to a provider. Never the key.
  */
 export type BoatAccount = { connected: boolean, 
 /**
- * Who Boat says the key belongs to.
+ * Who the provider says the key belongs to, where it says.
  */
 login: string | null, 
 /**
@@ -822,7 +827,7 @@ export type BoatPhase = "running" | "stopped" | "resuming";
 export type BoatSize = { id: string, name: string, vcpu: number, memoryGb: number, };
 
 /**
- * The sizes the reader's Boat plan starts, and the one new tasks get.
+ * The sizes the reader's plan starts, and the one new tasks get.
  */
 export type BoatSizes = { sizes: Array<BoatSize>, picked: string, };
 
@@ -2264,6 +2269,8 @@ lastSelected: string, };
  */
 export type PromptSuggestionEvent = { sessionId: string, text: string, };
 
+export type Provider = "boat" | "instabox" | "agent37" | "e2b";
+
 /**
  * A provider to offer in the Add-account flow.
  */
@@ -2666,7 +2673,12 @@ viaMachine: string | null,
  * What machine it is, for Settings' icon: the live welcome's word, else
  * the last one saved, else `Server`.
  */
-kind: ServerKind, };
+kind: ServerKind, 
+/**
+ * The provider a task's sandbox is on, where it is one the reader
+ * brought their own account for: named by it wherever a machine is.
+ */
+provider?: Provider, };
 
 export type ServerKind = "mac" | "linux" | "windows" | "boat" | "cloud" | "server";
 

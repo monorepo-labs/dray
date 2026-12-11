@@ -742,8 +742,9 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     if machine == elsewhere::CLOUD && !creates && bot_named.is_none() {
         bail!("only `dray session new` and `dray bot new` take --machine cloud — a cloud task's own machine is named on its row");
     }
-    if machine == elsewhere::BOAT && !creates {
-        bail!("only `dray session new` takes --machine boat — a Boat task's own machine is named on its row");
+    let on_boat = elsewhere::sandbox(machine);
+    if let Some(p) = on_boat.filter(|_| !creates) {
+        bail!("only `dray session new` takes --machine {} — a {} task's own machine is named on its row", p.id(), p.label());
     }
     // Cloud for tasks is paused (#1862): Cloud runs bots alone.
     if machine == elsewhere::CLOUD && bot_named.is_none() {
@@ -762,10 +763,11 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     let placed = match (machine == elsewhere::CLOUD, &bot_named) {
         (true, Some(name)) => Some(elsewhere::start_cloud_bot(name).await?),
         (true, None) => Some(elsewhere::start_cloud(forward.origin.as_deref(), size.as_deref()).await?),
-        (false, _) if machine == elsewhere::BOAT => Some(elsewhere::start_boat(forward.origin.as_deref()).await?),
-        (false, _) => None,
+        (false, _) => match on_boat {
+            Some(p) => Some(elsewhere::start_boat(p, forward.origin.as_deref()).await?),
+            None => None,
+        },
     };
-    let on_boat = machine == elsewhere::BOAT;
     let machine = placed.as_deref().unwrap_or(machine);
     let response = elsewhere::forward(machine, &forward).await;
     // Its machine is the task's alone, so one that never got the task goes.
@@ -779,7 +781,7 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
             Err(_) => elsewhere::holds_nothing(id).await,
         };
         if unused {
-            if on_boat {
+            if on_boat.is_some() {
                 let _ = crate::byo_boat::boat_drop(id.clone()).await;
             } else {
                 elsewhere::drop_cloud(id).await;
@@ -1008,26 +1010,30 @@ pub(crate) mod elsewhere {
         Ok(id)
     }
 
-    /// `--machine boat`, the reader's own Boat account (#1861).
-    pub const BOAT: &str = "boat";
+    /// `--machine boat`, `instabox`, `agent37` or `e2b`: the reader's own
+    /// account on that sandbox provider (#1861).
+    pub fn sandbox(machine: &str) -> Option<crate::byo_boat::sandbox::Provider> {
+        crate::byo_boat::sandbox::Provider::parse(machine)
+    }
 
-    /// A fresh sandbox for one task, made by this server with the key it
-    /// holds — no app needed — from the project's base, the project cloned there.
-    pub async fn start_boat(origin: Option<&str>) -> Result<String> {
+    /// A fresh sandbox on `p` for one task, made by this server with the key
+    /// it holds — no app needed — from the project's base, the project cloned there.
+    pub async fn start_boat(p: crate::byo_boat::sandbox::Provider, origin: Option<&str>) -> Result<String> {
+        let label = p.label();
         let slug = origin
             .and_then(|o| o.strip_prefix("github.com/"))
             .filter(|slug| slug.split('/').count() == 2)
-            .ok_or_else(|| anyhow!("Boat runs projects with a GitHub remote — pass --project <repo path> for one"))?;
-        let id = Box::pin(crate::byo_boat::boat_start_machine(slug.to_string(), None))
+            .ok_or_else(|| anyhow!("{label} runs projects with a GitHub remote — pass --project <repo path> for one"))?;
+        let id = Box::pin(crate::byo_boat::boat_start_machine(slug.to_string(), None, Some(p.id().into())))
             .await
-            .map_err(|e| anyhow!("couldn't start a Boat machine: {e}"))?;
+            .map_err(|e| anyhow!("couldn't start a {label} machine: {e}"))?;
         let cloned = async {
             let saved = machines::on(&id).await?;
             machines::call(&saved, "clone_github_repo", json!({ "slug": slug })).await
         };
         if let Err(e) = cloned.await {
             let _ = crate::byo_boat::boat_drop(id).await;
-            bail!("couldn't clone {slug} onto its Boat machine: {e}");
+            bail!("couldn't clone {slug} onto its {label} machine: {e}");
         }
         Ok(id)
     }

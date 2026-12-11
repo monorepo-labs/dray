@@ -1,10 +1,10 @@
-import { boatIo } from "@/lib/byoBoat";
+import { providerLabel, sandboxIo, type SandboxProvider } from "@/lib/byoBoat";
 import { placeTask, type Placed, type PlaceIo, type PlaceStep } from "@/lib/cloud";
 import { serverOlderThan, SINCE } from "@/lib/serverUpdate";
 import { invoke, type ServerId } from "@/lib/transport";
 import type { ApprovalPolicy, Effort, Harness, ModelId } from "@/types/events";
 
-/// A Boat machine started for a task the reader is still writing, so the send
+/// A sandbox machine started for a task the reader is still writing, so the send
 /// finds it up and cloned with an agent waiting on it. One at a time: the
 /// composer starts it on a keystroke or dictation (`prewarm.ts`), the send
 /// takes it (`takeBoatWarm`), and anything else drops it.
@@ -17,6 +17,8 @@ export type BoatTarget = {
   size: string | null;
   /// The server holding the key, which makes the machine.
   key: ServerId;
+  /// The provider the machine is on.
+  provider: SandboxProvider;
 };
 
 /// What the agent on it starts on, as `prewarm_session` takes it.
@@ -46,10 +48,12 @@ type Held = {
 };
 
 let held: Held | null = null;
-let io: PlaceIo = boatIo;
+/// Placement's calls, where a test swapped them in; else the target's provider's.
+let override: PlaceIo | null = null;
+const ioFor = (target: BoatTarget): PlaceIo => override ?? sandboxIo(target.provider);
 
 export const sameTarget = (a: BoatTarget | null | undefined, b: BoatTarget | null | undefined) =>
-  !!a && !!b && a.cwd === b.cwd && a.remote === b.remote && a.size === b.size && a.key === b.key;
+  !!a && !!b && a.cwd === b.cwd && a.remote === b.remote && a.size === b.size && a.key === b.key && a.provider === b.provider;
 
 /// Asks the machine for a warm agent on the reader's picks. Not a server from
 /// before in-place spares, which would park one no task there can take.
@@ -79,17 +83,17 @@ export function warmBoat(target: BoatTarget, agent: BoatAgent) {
     };
     h.placed = placeTask(
       target.remote,
-      io,
+      ioFor(target),
       (step) => {
         h.step = step;
         h.onStep(step);
       },
-      "Boat machine",
+      `${providerLabel(target.provider)} machine`,
     );
     h.placed.then(
       (placed) => {
         h.done = placed;
-        if (h.dropped) return void io.drop(placed.server).catch(() => {});
+        if (h.dropped) return void ioFor(h.target).drop(placed.server).catch(() => {});
         if (held !== h) return;
         askAgent(h, true);
         h.beat = setInterval(() => askAgent(h, true), AGENT_REFRESH_MS);
@@ -116,7 +120,7 @@ export function dropBoatWarm() {
   held = null;
   release(h);
   h.dropped = true;
-  if (h.done) void io.drop(h.done.server).catch(() => {});
+  if (h.done) void ioFor(h.target).drop(h.done.server).catch(() => {});
 }
 
 /// The held machine's placement for a send to `target`, its steps from here
@@ -136,8 +140,8 @@ export const boatWarmHeld = () => held?.target ?? null;
 
 /// Forgets the held machine without dropping it and swaps placement's calls,
 /// for tests.
-export function resetBoatWarm(next: PlaceIo = boatIo) {
+export function resetBoatWarm(next: PlaceIo | null = null) {
   if (held) release(held);
   held = null;
-  io = next;
+  override = next;
 }
