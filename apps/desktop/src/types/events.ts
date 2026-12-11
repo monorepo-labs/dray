@@ -1575,6 +1575,12 @@ settled: boolean, };
  * retitled issue keeps the old words here until the panel reads it back — and
  * that is the right way round, since the alternative is a row that cannot be
  * drawn while the workspace is unreachable.
+ *
+ * **A GitLab ref is written with `"tracker":"github"`**, and read back by its
+ * identifier's shape. It lands in `index.json` and every log's prompts, and a
+ * build from before GitLab fails a variant it cannot spell — the session, or
+ * the whole index, with it. Written as GitHub, an older build draws the tag
+ * and fails only on opening it.
  */
 export type IssueRef = { tracker: IssueTracker, 
 /**
@@ -2133,7 +2139,12 @@ reviewDecision: string | null,
  * What the pull requests page draws on the row, on the open half alone.
  * Absent from a server older than the page.
  */
-listing?: PrListing, };
+listing?: PrListing, 
+/**
+ * A GitLab MR's own squash setting, which its merge menu starts on.
+ * Absent for GitHub, which has no such setting per PR.
+ */
+squashOnMerge?: boolean, };
 
 /**
  * Which of the two connections a mark came from.
@@ -2280,7 +2291,12 @@ comments: Array<PrComment>,
  * The same figures the changes panel shows for a turn, for the same
  * reason: a row naming a PR says nothing about how much of one it is.
  */
-additions: number, deletions: number, changedFiles: number, updatedAt: string, };
+additions: number, deletions: number, changedFiles: number, updatedAt: string, 
+/**
+ * A GitLab MR's own squash setting, which its merge menu starts on.
+ * Absent for GitHub, which has no such setting per PR.
+ */
+squashOnMerge?: boolean, };
 
 /**
  * One question from a [`QuestionsAsked`](AgentEventPayload::QuestionsAsked).

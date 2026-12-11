@@ -88,9 +88,10 @@ fn order_places(host: Option<String>, path: &str, signed_in: Vec<String>, found_
 
 /// Reads issue `number` of `path`, trying hosts as [`places`] orders them.
 async fn read(host: Option<String>, path: &str, number: u64) -> Result<(Project, Value), IssueUnavailable> {
-    let places = places(host, path).await;
+    let places = places(host.clone(), path).await;
     if places.is_empty() {
-        return Err(IssueUnavailable::NotConnected);
+        let have_glab = crate::binpath::glab().await.is_some();
+        return Err(IssueUnavailable::Other(not_signed_in(host.as_deref(), have_glab)));
     }
     let mut last = IssueUnavailable::Other(format!("GitLab has no {path}#{number}"));
     for project in places {
@@ -102,15 +103,26 @@ async fn read(host: Option<String>, path: &str, number: u64) -> Result<(Project,
                 FOUND_ON.lock().unwrap().insert(project.path.clone(), host);
                 return Ok((project, node));
             }
-            Err(e) if e.starts_with(gitlab::NO_CLI) || e.starts_with(gitlab::LOGGED_OUT) => last = IssueUnavailable::NotConnected,
+            Err(e) if e.starts_with(gitlab::NO_CLI) => last = IssueUnavailable::Other(not_signed_in(Some(&host), false)),
+            Err(e) if e.starts_with(gitlab::LOGGED_OUT) => last = IssueUnavailable::Other(not_signed_in(Some(&host), true)),
             Err(e) => last = IssueUnavailable::Other(e),
         }
     }
     Err(last)
 }
 
-fn encode(path: &str) -> String {
-    path.replace('/', "%2F")
+/// What to say when no host glab is signed in to could be asked. Never
+/// `NotConnected`, whose sentence sends the reader to Linear and `gh`: GitLab
+/// is read through glab alone, so the cure is glab's own login, on the
+/// issue's host where it names one and gitlab.com otherwise.
+fn not_signed_in(host: Option<&str>, have_glab: bool) -> String {
+    let host = host.unwrap_or("gitlab.com");
+    let login = format!("`glab auth login -h {host}`");
+    if have_glab {
+        format!("GitLab's CLI, glab, is not logged in to {host}. Run {login} to read GitLab issues.")
+    } else {
+        format!("GitLab issues are read through GitLab's CLI, glab, which is not installed here. Install it, then run {login}.")
+    }
 }
 
 /// One issue, opened: description and comments, no states.
@@ -132,7 +144,7 @@ pub async fn get_issue(identifier: &str) -> Result<IssueDetail, IssueUnavailable
 }
 
 fn project_id(project: &Project) -> String {
-    encode(&project.path)
+    gitlab::encode(&project.path)
 }
 
 /// One issue as an issue card's row reads it, with its description.
@@ -156,7 +168,7 @@ fn map_state(node: &Value) -> IssueState {
 
 fn map_person(project: &Project, node: &Value) -> Option<IssuePerson> {
     let name = optional(node, "username")?;
-    let avatar = optional(node, "avatar_url").map(|a| if a.starts_with('/') { format!("https://{}{a}", project.host) } else { a });
+    let avatar = optional(node, "avatar_url").map(|a| project.absolute(&a));
     Some(IssuePerson { name, avatar })
 }
 
@@ -218,6 +230,17 @@ fn map_comments(project: &Project, issue_url: &str, notes: &Value) -> Vec<IssueC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Seen in the app as "Connect Linear… or sign in to GitHub" over a
+    /// GitLab issue: the cure has to name glab and the host.
+    #[test]
+    fn a_gitlab_read_with_no_login_names_glab_and_its_host() {
+        let logged_out = not_signed_in(Some("gitlab.example.com"), true);
+        assert!(logged_out.contains("`glab auth login -h gitlab.example.com`"), "{logged_out}");
+        assert!(!logged_out.contains("Linear") && !logged_out.contains("gh auth"));
+        let missing = not_signed_in(None, false);
+        assert!(missing.contains("not installed") && missing.contains("`glab auth login -h gitlab.com`"), "{missing}");
+    }
 
     #[test]
     fn an_identifier_names_its_path_and_maybe_its_host() {

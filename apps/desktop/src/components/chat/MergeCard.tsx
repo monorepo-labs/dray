@@ -150,7 +150,7 @@ export default function MergeCard({ event }: { event: AgentEvent }) {
           <span className="truncate">{title}</span>
         </button>
         <RunningWork tasks={tasks} />
-        {mergeable && merge && <MergeControl onMerge={merge} keep={event.id} />}
+        {mergeable && merge && <MergeControl onMerge={merge} pr={pr} keep={event.id} />}
         {conflicted && host && <FixConflicts onFix={() => host.fixConflicts(card)} />}
       </div>
     );
@@ -199,7 +199,7 @@ export default function MergeCard({ event }: { event: AgentEvent }) {
               <RunningWork tasks={tasks} />
             </p>
           </div>
-          {mergeable && merge && <MergeControl onMerge={merge} keep={event.id} named />}
+          {mergeable && merge && <MergeControl onMerge={merge} pr={pr} keep={event.id} named />}
           {conflicted && host && <FixConflicts onFix={() => host.fixConflicts(card)} />}
         </div>
       </div>

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   cliFixCommand,
+  cliOsOf,
+  defaultMergeMethod,
   firstLine,
   isSettling,
   markDisagrees,
@@ -740,12 +742,35 @@ describe("marksGaveUp", () => {
   });
 });
 
+describe("defaultMergeMethod", () => {
+  it("starts on the MR's own squash setting, and on squash for GitHub", () => {
+    expect(defaultMergeMethod({ squashOnMerge: false })).toBe("merge");
+    expect(defaultMergeMethod({ squashOnMerge: true })).toBe("squash");
+    expect(defaultMergeMethod({})).toBe("squash");
+    expect(defaultMergeMethod(undefined)).toBe("squash");
+  });
+});
+
+describe("cliOsOf", () => {
+  it("reads a server's OS off its kind, Linux for sandboxes and the unsaid", () => {
+    expect(cliOsOf("mac")).toBe("mac");
+    expect(cliOsOf("windows")).toBe("windows");
+    expect(cliOsOf("boat")).toBe("linux");
+    expect(cliOsOf("cloud")).toBe("linux");
+    expect(cliOsOf("server")).toBe("linux");
+    expect(cliOsOf(undefined)).toBe("linux");
+  });
+});
+
 describe("cliFixCommand", () => {
   it("names the cure for each missing CLI, glab's login with its host", () => {
     expect(cliFixCommand("no_cli", true)).toBe("brew install gh");
     expect(cliFixCommand("no_cli", false)).toBe("dray setup");
     expect(cliFixCommand("not_authenticated", true)).toBe("gh auth login");
     expect(cliFixCommand("no_glab", false)).toBe("brew install glab");
+    expect(cliFixCommand("no_glab", false, undefined, "linux")).toBe("sudo snap install glab");
+    expect(cliFixCommand("no_glab", true, undefined, "windows")).toBe("winget install glab.glab");
+    expect(cliFixCommand("no_glab", true, undefined, "mac")).toBe("brew install glab");
     expect(cliFixCommand("glab_not_authenticated", true, "gitlab.example.com")).toBe("glab auth login -h gitlab.example.com");
     expect(cliFixCommand("glab_not_authenticated", true)).toBe("glab auth login");
   });

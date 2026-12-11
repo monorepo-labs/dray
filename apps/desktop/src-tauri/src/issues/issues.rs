@@ -85,10 +85,17 @@ impl IssueTracker {
 /// retitled issue keeps the old words here until the panel reads it back — and
 /// that is the right way round, since the alternative is a row that cannot be
 /// drawn while the workspace is unreachable.
+///
+/// **A GitLab ref is written with `"tracker":"github"`**, and read back by its
+/// identifier's shape. It lands in `index.json` and every log's prompts, and a
+/// build from before GitLab fails a variant it cannot spell — the session, or
+/// the whole index, with it. Written as GitHub, an older build draws the tag
+/// and fails only on opening it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "StoredIssueRef")]
 pub struct IssueRef {
+    #[serde(serialize_with = "tracker_older_builds_read")]
     pub tracker: IssueTracker,
     /// The tracker's own stable id, which survives a move between teams where
     /// `identifier` does not.
@@ -97,6 +104,34 @@ pub struct IssueRef {
     pub identifier: String,
     pub title: String,
     pub url: String,
+}
+
+fn tracker_older_builds_read<S: serde::Serializer>(tracker: &IssueTracker, out: S) -> Result<S::Ok, S::Error> {
+    match tracker {
+        IssueTracker::Gitlab => IssueTracker::Github.serialize(out),
+        other => other.serialize(out),
+    }
+}
+
+/// [`IssueRef`] as written, its tracker put right on the way in.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredIssueRef {
+    tracker: IssueTracker,
+    id: String,
+    identifier: String,
+    title: String,
+    url: String,
+}
+
+impl From<StoredIssueRef> for IssueRef {
+    fn from(r: StoredIssueRef) -> Self {
+        let tracker = match r.tracker {
+            IssueTracker::Github if IssueTracker::of(&r.identifier) == IssueTracker::Gitlab => IssueTracker::Gitlab,
+            other => other,
+        };
+        IssueRef { tracker, id: r.id, identifier: r.identifier, title: r.title, url: r.url }
+    }
 }
 
 /// Where an issue has got to, folded from the tracker's own vocabulary.
@@ -702,9 +737,13 @@ fn parse_github_identifier(text: &str) -> Option<String> {
         return None;
     }
     // GitLab's nested groups put more slashes in `name`, each segment named
-    // like an owner — `group/sub/project#12`.
+    // like an owner — `group/sub/project#12` — and a GitLab host in front may
+    // carry its port, `localhost:8929/group/project#12`, as the composer's
+    // `parseIdentifier` allows.
     let segment = |s: &str| !s.is_empty() && s.chars().all(is_slug_char);
-    if !owner.chars().all(is_slug_char) || !name.split('/').all(segment) {
+    let (owner_name, port) = owner.split_once(':').unwrap_or((owner, ""));
+    let port_fits = !owner.contains(':') || (!port.is_empty() && port.chars().all(|c| c.is_ascii_digit()));
+    if !owner_name.chars().all(is_slug_char) || !port_fits || !name.split('/').all(segment) {
         return None;
     }
 
@@ -1386,10 +1425,35 @@ mod tests {
         assert_eq!(IssueTracker::of("gitlab.example.com/group/project#12"), IssueTracker::Gitlab);
         assert_eq!(parse_identifier("group/sub/project#12).").as_deref(), Some("group/sub/project#12"));
         assert_eq!(parse_identifier("group//project#12"), None);
+        assert_eq!(parse_identifier("localhost:8929/group/project#12,").as_deref(), Some("localhost:8929/group/project#12"));
+        assert_eq!(IssueTracker::of("localhost:8929/group/project#12"), IssueTracker::Gitlab);
+        assert_eq!(parse_identifier("localhost:/group/project#12"), None);
+        assert_eq!(parse_identifier("localhost:89a/group/project#12"), None);
         // A bare link records the identifier in both fields, so this is the
         // path that decides which tracker an unresolved tag is filed under.
         assert_eq!(bare_ref("a/b#1".into()).tracker, IssueTracker::Github);
         assert_eq!(bare_ref("DRA-53".into()).tracker, IssueTracker::Linear);
+    }
+
+    /// A build from before GitLab fails a tracker it cannot spell, and these
+    /// refs sit in `index.json`, so a GitLab one is written as GitHub and read
+    /// back by its shape.
+    #[test]
+    fn a_gitlab_ref_is_written_so_older_builds_read_it() {
+        let gitlab = bare_ref("group/sub/project#12".into());
+        assert_eq!(gitlab.tracker, IssueTracker::Gitlab);
+        let written = serde_json::to_value(&gitlab).unwrap();
+        assert_eq!(written["tracker"], "github");
+        let back: IssueRef = serde_json::from_value(written).unwrap();
+        assert_eq!(back, gitlab);
+        for other in ["owner/repo#3", "DRA-53"] {
+            let r = bare_ref(other.into());
+            let back: IssueRef = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+            assert_eq!(back, r, "{other}");
+        }
+        // One a build of this branch already wrote as `gitlab` still reads.
+        let raw = r#"{"tracker":"gitlab","id":"","identifier":"a/b/c#1","title":"t","url":""}"#;
+        assert_eq!(serde_json::from_str::<IssueRef>(raw).unwrap().tracker, IssueTracker::Gitlab);
     }
 
     /// A tag is an address and a title, and that is the whole of what the model

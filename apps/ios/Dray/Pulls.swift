@@ -15,18 +15,33 @@ struct PullRow: Identifiable, Hashable {
 
     var id: String { mark.url ?? "\(repo)#\(mark.number)" }
     /// `owner/name`, for the row and the repository filter.
-    var repoName: String { prRepoSlug(mark.url) ?? repo }
+    var repoName: String { mergeRequestProject(mark.url)?.path ?? prRepoSlug(mark.url) ?? repo }
     var owner: String { String(repoName.split(separator: "/").first ?? "") }
 }
 
-/// `host/owner/name`, lowercased, off a PR's link: `marksRepo` in `pr.ts`.
+/// A GitLab merge request's host and project path off its link: `mergeRequestProject` in `pr.ts`.
+func mergeRequestProject(_ url: String?) -> (host: String, path: String)? {
+    guard let url, let m = url.range(of: #"^https?://[^/]+/.+?(?=/-/merge_requests/\d+)"#, options: .regularExpression) else { return nil }
+    let bare = String(url[m]).replacingOccurrences(of: #"^https?://"#, with: "", options: .regularExpression)
+    guard let slash = bare.firstIndex(of: "/") else { return nil }
+    return (bare[..<slash].lowercased(), String(bare[bare.index(after: slash)...]))
+}
+
+/// `host/owner/name`, lowercased, off a PR's link: `marksRepo` in `pr.ts`. A GitLab MR's is its
+/// host, without the port as git's remote key spells it, and its whole path.
 func marksRepo(_ url: String?) -> String? {
+    if let mr = mergeRequestProject(url) {
+        let host = mr.host.replacingOccurrences(of: #":\d+$"#, with: "", options: .regularExpression)
+        return "\(host)/\(mr.path)".lowercased()
+    }
     guard let url, let m = url.range(of: #"^https?://[^/]+/[^/]+/[^/]+(?=/pull/\d+)"#, options: .regularExpression) else { return nil }
     return String(url[m]).replacingOccurrences(of: #"^https?://"#, with: "", options: .regularExpression).lowercased()
 }
 
 /// `owner/name` off a PR's link, the host kept only where it is not github.com: `prRepoSlug`.
+/// A GitLab MR's is its `gitlab:host/path` key, which the server clones and reads through glab.
 func prRepoSlug(_ url: String?) -> String? {
+    if let mr = mergeRequestProject(url) { return "gitlab:\(mr.host)/\(mr.path)" }
     guard let repo = url.flatMap(marksRepo), let original = url else { return nil }
     let parts = original.replacingOccurrences(of: #"^https?://"#, with: "", options: .regularExpression)
         .split(separator: "/").prefix(3).map(String.init)

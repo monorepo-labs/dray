@@ -67,7 +67,7 @@ impl Project {
 
     /// A path GitLab answered with, relative to the host, made absolute. Avatars
     /// and job links come back as `/uploads/…` and `/group/p/-/jobs/1`.
-    fn absolute(&self, path: &str) -> String {
+    pub(crate) fn absolute(&self, path: &str) -> String {
         if path.starts_with("http://") || path.starts_with("https://") {
             path.to_string()
         } else {
@@ -78,7 +78,7 @@ impl Project {
 
 /// Percent-encodes everything but GitLab's own path characters, so
 /// `group/sub/project` is one `projects/:id` segment and a branch is one ref.
-fn encode(text: &str) -> String {
+pub(crate) fn encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         match byte {
@@ -465,9 +465,40 @@ fn named_gitlab(host: &str) -> bool {
     host == "gitlab.com" || host.starts_with("gitlab.")
 }
 
-/// Each checkout's answer from [`project_of`], for the process: a remote does
-/// not move while the app runs, `repo_slug`'s own bargain.
-static FORGES: LazyLock<Mutex<HashMap<String, Option<Project>>>> = LazyLock::new(Default::default);
+/// Each checkout's answer from [`project_of`]: a remote does not move while
+/// the app runs, `repo_slug`'s own bargain. A miss on a host glab might yet
+/// be signed in to is the exception, held only as long as [`keep`] says.
+static FORGES: LazyLock<Mutex<HashMap<String, Forge>>> = LazyLock::new(Default::default);
+
+#[derive(Debug, Clone)]
+struct Forge {
+    project: Option<Project>,
+    until: Option<Instant>,
+}
+
+impl Forge {
+    fn current(&self) -> bool {
+        self.until.is_none_or(|until| Instant::now() < until)
+    }
+}
+
+/// Whether [`project_of`]'s answer is kept, and how long: `Some(None)` for the
+/// process, `Some(Some(_))` for a while, `None` not at all.
+fn keep(found: bool, hosts_read: bool, have_glab: bool) -> Option<Option<Duration>> {
+    match (found, hosts_read, have_glab) {
+        // Without glab the remote's name is all there is. Its miss is held by
+        // `binpath` until a recheck, which clears this map too, so every poll
+        // need not run `git remote` again to learn the same thing.
+        (_, _, false) => Some(None),
+        (true, true, true) => Some(None),
+        // A host glab is not signed in to yet: `glab auth login` makes it
+        // GitLab, so the miss stands only as long as the host list it was
+        // judged against.
+        (false, true, true) => Some(Some(HOSTS_FOR)),
+        // A failed read knows no host and no port.
+        (_, false, true) => None,
+    }
+}
 
 /// The GitLab project `cwd` names — a `gitlab:` key, or a checkout whose
 /// remote is on a GitLab host — or `None`, which is GitHub as it always was.
@@ -483,8 +514,8 @@ pub(crate) async fn project_of(cwd: &str) -> Option<Project> {
     if crate::github::slug_of(cwd).is_some() {
         return None;
     }
-    if let Some(known) = FORGES.lock().unwrap().get(cwd) {
-        return known.clone();
+    if let Some(known) = FORGES.lock().unwrap().get(cwd).filter(|f| f.current()) {
+        return known.project.clone();
     }
     let keys = crate::git::remote_keys(cwd).await;
     if keys.is_empty() {
@@ -493,17 +524,17 @@ pub(crate) async fn project_of(cwd: &str) -> Option<Project> {
         return None;
     }
     if keys.iter().any(|k| crate::git::on_github(k)) {
-        FORGES.lock().unwrap().insert(cwd.to_string(), None);
+        FORGES.lock().unwrap().insert(cwd.to_string(), Forge { project: None, until: None });
         return None;
     }
     // Read even for a `gitlab.*` host, whose name settles the forge but not
     // its port: glab names `gitlab.corp:8443` with it, and the key has none.
     let hosts = hosts().await;
     let found = pick_project(&keys, &hosts);
-    // A failed read knows no host and no port, so it is not kept — bar no
-    // glab at all, where the name is all there is.
-    if hosts.read || (found.is_some() && binpath::glab().await.is_none()) {
-        FORGES.lock().unwrap().insert(cwd.to_string(), found.clone());
+    let have_glab = binpath::glab().await.is_some();
+    if let Some(for_) = keep(found.is_some(), hosts.read, have_glab) {
+        let until = for_.map(|d| Instant::now() + d);
+        FORGES.lock().unwrap().insert(cwd.to_string(), Forge { project: found.clone(), until });
     }
     found
 }
@@ -653,7 +684,7 @@ query($path:ID!,$branch:String!){
  }}
 fragment mr on MergeRequest{
  iid title webUrl state draft targetBranch sourceBranch sourceBranchExists projectId sourceProjectId
- conflicts detailedMergeStatus $CHECKS approved updatedAt
+ conflicts detailedMergeStatus $CHECKS approved updatedAt squashOnMerge
  diffStatsSummary{additions deletions fileCount}
  author{username avatarUrl}
  reviewers{nodes{mergeRequestInteraction{reviewState}}}
@@ -669,7 +700,7 @@ query($path:ID!){
  currentUser{username}
  project(fullPath:$path){
   open: mergeRequests(state:opened,first:100,sort:UPDATED_DESC){nodes{
-   iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus $CHECKS conflicts approved author{username}
+   iid webUrl sourceBranch diffHeadSha draft detailedMergeStatus $CHECKS conflicts approved squashOnMerge author{username}
    reviewers{nodes{username mergeRequestInteraction{reviewState}}} headPipeline{status jobs(retried:false){count}} $LISTING
   }}
   merged: mergeRequests(state:merged,first:100,sort:UPDATED_DESC){nodes{iid webUrl sourceBranch draft}}
@@ -854,6 +885,9 @@ struct RawMr {
     head_pipeline: Option<RawPipeline>,
     notes: Option<Nodes<RawNote>>,
     user_notes_count: Option<u32>,
+    /// Whether it squashes when merged, the project's always or never
+    /// included: what its merge menu starts on.
+    squash_on_merge: Option<bool>,
 }
 
 impl RawMr {
@@ -876,7 +910,7 @@ impl RawMr {
     }
 
     fn pipeline_failed(&self) -> bool {
-        self.head_pipeline.as_ref().and_then(|p| p.status.as_deref()) == Some("FAILED")
+        pipeline_stopped(self.head_pipeline.as_ref().and_then(|p| p.status.as_deref()))
     }
 
     /// Whether approval rules still want an approval. Read off the merge
@@ -941,13 +975,19 @@ fn merge_fields(status: Option<&str>, conflicts: bool, pipeline_failed: bool) ->
     (mergeable.to_string(), state.to_string())
 }
 
+/// Whether a pipeline ended without passing. A cancelled one counts: its jobs
+/// never ran to green, so an MR on it must not read as ready to merge.
+fn pipeline_stopped(status: Option<&str>) -> bool {
+    matches!(status, Some("FAILED" | "CANCELED" | "CANCELING"))
+}
+
 /// A pipeline's state, cut to the three a row draws.
 fn checks_state(status: Option<&str>) -> PrChecksState {
     match status {
         Some("CREATED" | "WAITING_FOR_RESOURCE" | "PREPARING" | "PENDING" | "RUNNING" | "WAITING_FOR_CALLBACK" | "SCHEDULED") => {
             PrChecksState::Running
         }
-        Some("FAILED") => PrChecksState::Failing,
+        _ if pipeline_stopped(status) => PrChecksState::Failing,
         _ => PrChecksState::Clear,
     }
 }
@@ -1057,6 +1097,7 @@ fn pull_request(project: &Project, mr: RawMr) -> PullRequest {
         deletions: stats.deletions,
         changed_files: stats.file_count,
         updated_at: mr.updated_at,
+        squash_on_merge: mr.squash_on_merge,
     }
 }
 
@@ -1130,6 +1171,7 @@ fn read_marks(project: &Project, out: &str) -> Result<Vec<PrMark>, String> {
             merge_state_status: Some(merge_state_status),
             review_decision,
             listing,
+            squash_on_merge: mr.squash_on_merge,
         }
     });
     let merged = take(found.merged).into_iter().map(|mr| PrMark {
@@ -1145,6 +1187,7 @@ fn read_marks(project: &Project, out: &str) -> Result<Vec<PrMark>, String> {
         merge_state_status: None,
         review_decision: None,
         listing: None,
+        squash_on_merge: None,
     });
     Ok(open.chain(merged).collect())
 }
@@ -1370,9 +1413,31 @@ pub(crate) async fn merge(project: &Project, number: u64, method: MergeMethod) -
         if rest_mr(project, number).await.map(|mr| mr.state == "merged").unwrap_or(false) {
             return Ok(());
         }
+        // The MR stays open, so the squash it was set to before is put back.
+        // Best effort: the merge's own failure is what the reader needs.
+        for call in undo_calls(first) {
+            let call: Vec<&str> = call.iter().map(String::as_str).collect();
+            if let Err(undo) = api(&project.host, &call).await {
+                eprintln!("[gitlab merge !{number}] could not put squash back: {undo}");
+            }
+        }
         return Err(e);
     }
     Ok(())
+}
+
+/// What reverses the calls a merge makes before merging, should the merge
+/// fail: the only one is turning the MR's squash off, so it is turned on again.
+fn undo_calls(before: &[Vec<String>]) -> Vec<Vec<String>> {
+    before
+        .iter()
+        .filter(|call| call.last().is_some_and(|a| a == "squash=false"))
+        .map(|call| {
+            let mut undo = call.clone();
+            *undo.last_mut().unwrap() = "squash=true".into();
+            undo
+        })
+        .collect()
 }
 
 /// The calls a merge by `method` makes, in order, against the project's own
@@ -1894,6 +1959,48 @@ mod tests {
         assert_eq!(trusted("gitlab.com", &[]), None);
     }
 
+    /// Avatars and job links come back host-relative, and a GitLab glab
+    /// reaches over plain http is linked over http too, issue rows included.
+    #[test]
+    fn a_relative_link_takes_the_hosts_own_scheme() {
+        let p = Project { host: "gitlab.plain-http.test".into(), path: "a/b".into() };
+        assert_eq!(p.absolute("/uploads/1.png"), "https://gitlab.plain-http.test/uploads/1.png");
+        let before = HOSTS.held.lock().unwrap().replace((
+            Instant::now(),
+            Hosts { read: true, http: vec!["gitlab.plain-http.test".into()], ..Default::default() },
+        ));
+        assert_eq!(p.absolute("/uploads/1.png"), "http://gitlab.plain-http.test/uploads/1.png");
+        assert_eq!(p.absolute("https://cdn.test/1.png"), "https://cdn.test/1.png");
+        *HOSTS.held.lock().unwrap() = before;
+        assert_eq!(encode("acme/my app+x"), "acme%2Fmy%20app%2Bx");
+    }
+
+    /// The merge menu starts on the MR's own squash setting, so it travels on
+    /// both the panel's read and the marks'.
+    #[test]
+    fn an_mrs_squash_setting_reaches_its_merge_menu() {
+        assert!(QUERY.contains("squashOnMerge") && QUERY_MARKS.contains("squashOnMerge"));
+        let mr = |json: &str| serde_json::from_str::<RawMr>(json).unwrap();
+        let off = pull_request(&project(), mr(r#"{"iid":"2","squashOnMerge":false}"#));
+        assert_eq!(off.squash_on_merge, Some(false));
+        let on = pull_request(&project(), mr(r#"{"iid":"1","squashOnMerge":true}"#));
+        assert_eq!(on.squash_on_merge, Some(true));
+        let marks = read_marks(&project(), include_str!("fixtures/gitlab_marks.json")).unwrap();
+        assert_eq!(marks[0].squash_on_merge, None, "a reply without the field reads as unknown");
+    }
+
+    #[test]
+    fn a_cancelled_pipeline_is_no_green_light() {
+        for stopped in ["FAILED", "CANCELED", "CANCELING"] {
+            assert_eq!(checks_state(Some(stopped)), PrChecksState::Failing, "{stopped}");
+            let (_, state) = merge_fields(Some("MERGEABLE"), false, pipeline_stopped(Some(stopped)));
+            assert_eq!(state, "UNSTABLE", "{stopped} must not read as ready to merge");
+        }
+        assert_eq!(checks_state(Some("SUCCESS")), PrChecksState::Clear);
+        assert_eq!(checks_state(Some("RUNNING")), PrChecksState::Running);
+        assert!(!pipeline_stopped(Some("SUCCESS")) && !pipeline_stopped(None));
+    }
+
     #[test]
     fn writes_ask_for_what_they_mean() {
         let p = project();
@@ -1911,6 +2018,11 @@ mod tests {
             calls(MergeMethod::Merge, merge_commit, true).unwrap(),
             ["-X PUT projects/acme%2Fplatform%2Fapp/merge_requests/7 -F squash=false", merge]
         );
+        // A merge that fails after that puts the MR's squash back on.
+        let before = merge_calls(&p, 7, MergeMethod::Merge, merge_commit, true).unwrap();
+        let undo: Vec<String> = undo_calls(&before[..1]).into_iter().map(strs).collect();
+        assert_eq!(undo, ["-X PUT projects/acme%2Fplatform%2Fapp/merge_requests/7 -F squash=true"]);
+        assert!(undo_calls(&[]).is_empty(), "nothing turned off, nothing to put back");
         assert!(calls(MergeMethod::Merge, always, true).unwrap_err().contains("always squashes"));
         assert!(calls(MergeMethod::Rebase, merge_commit, false).unwrap_err().contains("cannot rebase"));
         assert_eq!(calls(MergeMethod::Rebase, linear, false).unwrap(), [merge]);
@@ -1954,7 +2066,7 @@ mod tests {
         assert!(!FORGES.lock().unwrap().contains_key(&at), "no remote is no answer");
         git(&["remote", "add", "origin", "https://gitlab.example.com/acme/platform/app.git"]);
         assert_eq!(project_of(&at).await, Some(project()));
-        assert_eq!(FORGES.lock().unwrap().get(&at), Some(&Some(project())));
+        assert_eq!(FORGES.lock().unwrap().get(&at).map(|f| f.project.clone()), Some(Some(project())));
         // A github.com remote beside it settles GitHub, and is held as such.
         let other = format!("{at}-gh");
         std::fs::create_dir_all(&other).unwrap();
@@ -1963,9 +2075,24 @@ mod tests {
         git2(&["remote", "add", "origin", "https://gitlab.example.com/acme/app.git"]);
         git2(&["remote", "add", "gh", "https://github.com/acme/app.git"]);
         assert_eq!(project_of(&other).await, None);
-        assert_eq!(FORGES.lock().unwrap().get(&other), Some(&None));
+        assert_eq!(FORGES.lock().unwrap().get(&other).map(|f| (f.project.clone(), f.until)), Some((None, None)));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// A miss on a host glab is not signed in to must not outlive the host
+    /// list, or `glab auth login` changes nothing until a restart; and with no
+    /// glab at all a miss is kept, or every poll runs `git remote` again.
+    #[test]
+    fn a_forge_miss_is_held_as_long_as_what_judged_it() {
+        assert_eq!(keep(false, true, true), Some(Some(HOSTS_FOR)));
+        assert_eq!(keep(true, true, true), Some(None));
+        assert_eq!(keep(false, false, false), Some(None));
+        assert_eq!(keep(true, false, false), Some(None));
+        assert_eq!(keep(false, false, true), None, "a failed read is not kept");
+        let stale = Forge { project: None, until: Some(Instant::now() - Duration::from_secs(1)) };
+        assert!(!stale.current());
+        assert!(Forge { project: None, until: None }.current());
     }
 
     /// No `approvalsLeft`: GitLab CE has no such field, and asking for it fails

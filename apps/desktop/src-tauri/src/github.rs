@@ -135,6 +135,11 @@ pub struct PullRequest {
     pub deletions: u32,
     pub changed_files: u32,
     pub updated_at: String,
+    /// A GitLab MR's own squash setting, which its merge menu starts on.
+    /// Absent for GitHub, which has no such setting per PR.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub squash_on_merge: Option<bool>,
 }
 
 /// How to land it. The three GitHub offers; the flag each maps to is `gh`'s.
@@ -742,6 +747,7 @@ impl RawPr {
             deletions: self.deletions,
             changed_files: self.changed_files,
             updated_at: self.updated_at,
+            squash_on_merge: None,
         }
     }
 }
@@ -1229,6 +1235,11 @@ pub struct PrMark {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub listing: Option<PrListing>,
+    /// A GitLab MR's own squash setting, which its merge menu starts on.
+    /// Absent for GitHub, which has no such setting per PR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub squash_on_merge: Option<bool>,
 }
 
 /// A pull request as the pull requests page lists it, beside its [`PrMark`].
@@ -1441,6 +1452,7 @@ fn mark_of(state: PrMarkState, mut pr: RawPrMark) -> PrMark {
         merge_state_status: pr.merge_state_status,
         review_decision: pr.review_decision.filter(|d| !d.is_empty()),
         listing,
+        squash_on_merge: None,
     }
 }
 

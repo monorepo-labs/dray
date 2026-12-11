@@ -99,6 +99,7 @@ import Crew, { CREW_BESIDE, CREW_STACK_WITH_PANEL_W, CREW_W } from "@/components
 import TasksPanel, { taskCounts } from "@/components/TasksPanel";
 import BotRuns from "@/components/BotRuns";
 import StalledTasks from "@/components/chat/StalledTasks";
+import Subtasks from "@/components/chat/Subtasks";
 import { MergeCardHostContext, type MergeCardHost } from "@/components/chat/MergeCard";
 import { cardRepos } from "@/lib/mergeCard";
 import BotWelcome from "@/components/chat/BotWelcome";
@@ -244,7 +245,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { crewRows, crewSeen, inSidebar, withHiddenAsks, type CrewRow } from "@/lib/crew";
+import { crewRows, crewSeen, inSidebar, kidsByParent, withHiddenAsks, type CrewRow } from "@/lib/crew";
 import type { Stall } from "@/lib/stalled";
 import { useStalledTasks } from "@/hooks/useStalledTasks";
 import { useLibrary } from "@/hooks/useLibrary";
@@ -1265,6 +1266,18 @@ function App() {
     [sessionIndexItems, selectedSessionId, statusBySession, askingSessions, tasksBySession, servingBySession, earlierIds],
   );
   const crewAsks = useMemo(() => crew.filter((r) => r.asking), [crew]);
+  // A task's own subtasks, carded above its composer. Not in a bot's chat,
+  // whose Tasks tab lists them already, nor beside a split.
+  const subtaskRows = useMemo(
+    () => (selectedBot || activeGroup || pageOpen || viewTab !== "chat" ? [] : crew.filter((r) => !r.nested)),
+    [crew, selectedBot, activeGroup, pageOpen, viewTab],
+  );
+  // The sidebar's subtask spinner: hidden subtasks alone, since it draws the
+  // rest nested under their parent.
+  const subtasks = useMemo(
+    () => kidsByParent(sessionIndexItems, { statusBySession, askingSessions }, (i) => !!i.hidden),
+    [sessionIndexItems, statusBySession, askingSessions],
+  );
   // A split has no crew column: it is already several conversations side by
   // side, with nowhere for one to go. Its children's cards raise notices.
   const crewAvailable = crew.length > 0 && !activeGroup && !pageOpen && viewTab === "chat";
@@ -2907,7 +2920,7 @@ function App() {
       if (prRepoSlug(issue.url)) return openLink(issue.url);
       // A GitHub issue opened from the Linear list would sit beside a list
       // about something else: the page moves to the issue's own repo.
-      const repo = issue.tracker === "github" ? issue.identifier.split("#")[0] : null;
+      const repo = issueRepo(issue);
       if (repo && readIssueTracker() !== "github") {
         setIssueRepo(repo);
         setIssueTracker("github");
@@ -3939,6 +3952,20 @@ function App() {
     pickTaskTab(bot.id, id);
   };
 
+  /// A subtask picked from the card above a task's composer. Inside a bot's
+  /// task it opens as a tab in the bot's row beside its parent; elsewhere, or
+  /// ⌘-clicked, alone.
+  const openSubtask = (id: string, alone: boolean) => {
+    const title = sessionIndexItems.find((i) => i.sessionId === id)?.title;
+    if (!alone && strip && title !== undefined) {
+      setTaskTabs((prev) => openTaskTab(prev, strip.bot, { sessionId: id, title }));
+      pickTaskTab(strip.bot, id);
+      return;
+    }
+    setTaskTabVia(null);
+    void handleSelectSessionIndexItem(id);
+  };
+
 
   /// Closes the picks on `target` — every kind, or only `kind` — and frees
   /// the file stores they and any other pick held for it.
@@ -4284,14 +4311,19 @@ function App() {
       // pane of it would be a third arrangement of the same column.
       crewStacked={!crewBeside}
       crew={
-        crewDrawn ? (
-          <Crew
-            stacked={!crewBeside}
-            rows={crewAsks}
-            paneState={paneState}
-            onOpen={(id) => void handleSelectSessionIndexItem(id)}
-            chat={paneChat}
-          />
+        crewDrawn || subtaskRows.length > 0 ? (
+          <>
+            {crewDrawn && (
+              <Crew
+                stacked={!crewBeside}
+                rows={crewAsks}
+                paneState={paneState}
+                onOpen={(id) => void handleSelectSessionIndexItem(id)}
+                chat={paneChat}
+              />
+            )}
+            {!crewBeside && <Subtasks rows={subtaskRows} onOpen={openSubtask} />}
+          </>
         ) : undefined
       }
       sidebar={
@@ -4329,6 +4361,7 @@ function App() {
           statusBySession={statusBySession}
           unreadWorking={unreadWorking}
           askingSessions={sidebarAsking}
+          subtasks={subtasks}
           prFor={prMarks.prFor}
           // Cleared while the page is up. The column is showing issues, so a
           // lit row would name a session that is nowhere on screen — and the

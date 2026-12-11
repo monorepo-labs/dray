@@ -556,9 +556,10 @@ fn fits(segment: &str) -> bool {
 }
 
 /// A GitLab project's directory name, its last path segment, where the host
-/// and every segment are spelled as [`repo_name`] requires.
+/// and every segment are spelled as [`repo_name`] requires. The host's port,
+/// as glab names `localhost:8929`, is no part of that spelling.
 fn gitlab_repo_name(project: &crate::gitlab::Project) -> Option<&str> {
-    let all_fit = fits(&project.host) && project.path.split('/').all(fits);
+    let all_fit = fits(git::without_port(&project.host)) && project.path.split('/').all(fits);
     all_fit.then(|| project.path.rsplit('/').next()).flatten()
 }
 
@@ -757,6 +758,9 @@ mod tests {
         assert_eq!(name("gitlab:gitlab.example.com/acme/../app"), None);
         assert_eq!(name("gitlab:gitlab.example.com/acme/-rf"), None);
         assert_eq!(name("gitlab:-x/acme/app"), None);
+        // glab names a self-hosted GitLab on a port by its port.
+        assert_eq!(name("gitlab:localhost:8929/acme/app").as_deref(), Some("app"));
+        assert_eq!(name("gitlab:localhost:x/acme/app"), None);
     }
 
     #[test]

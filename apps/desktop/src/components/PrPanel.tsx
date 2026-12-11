@@ -35,9 +35,13 @@ import type { PrDetailRead } from "@/hooks/usePrDetail";
 import type { usePullRequest, PrActing, PrAction } from "@/hooks/usePullRequest";
 import { relativeTime } from "@/lib/format";
 import { TERMINAL_OPENER } from "@/lib/openWith";
+import { IS_LINUX, IS_WINDOWS } from "@/lib/platform";
+import { remoteServers } from "@/lib/servers";
 import {
   cliFixCommand,
   cliMissing,
+  cliOsOf,
+  defaultMergeMethod,
   firstLine,
   mergeReadiness,
   stripBotMarkers,
@@ -229,7 +233,15 @@ export function MissingCli({
   const server = serverOfPath(cwd);
   const gitlab = kind === "no_glab" || kind === "glab_not_authenticated";
   const cli = gitlab ? "glab" : "gh";
-  const command = cliFixCommand(kind, server === LOCAL, host);
+  const os =
+    server === LOCAL
+      ? IS_WINDOWS
+        ? "windows"
+        : IS_LINUX
+          ? "linux"
+          : "mac"
+      : cliOsOf(remoteServers().find((s) => s.id === server)?.kind);
+  const command = cliFixCommand(kind, server === LOCAL, host, os);
 
   const recheck = async () => {
     // Logging in changes nothing about where the CLI is, so that half only
@@ -681,7 +693,7 @@ function Readiness({
   /// Off where [PrBody] already names base and head.
   showBase: boolean;
 }) {
-  const [method, setMethod] = useState<MergeMethod>("squash");
+  const [method, setMethod] = useState<MergeMethod>(() => defaultMergeMethod(pr));
   const [confirming, setConfirming] = useState(false);
 
   const readiness = mergeReadiness(pr);
