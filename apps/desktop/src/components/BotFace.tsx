@@ -20,7 +20,7 @@ const mix = (colour: string, other: string, amount: number) => `color-mix(in okl
 function glossStops(avatar: Avatar): [string, string, string] {
   if (colourOf(avatar)?.name === "white") return ["#ffffff", "#e3e3e8", "#a3a3ad"];
   const base = bodyColour(avatar);
-  return [mix(base, "white", 45), base, mix(base, "black", 22)];
+  return [mix(base, "white", 30), base, mix(base, "black", 22)];
 }
 
 /// A picker swatch in the same finish as the faces.
@@ -147,7 +147,7 @@ export default function BotFace({
               fill="none"
               strokeWidth="9"
               style={{ stroke: colour === "white" ? "#d8d8de" : mix(light, "white", 30) }}
-              opacity="0.7"
+              opacity="0.47"
               clipPath={`url(#${id}c)`}
               filter={`url(#${id}g)`}
             />
