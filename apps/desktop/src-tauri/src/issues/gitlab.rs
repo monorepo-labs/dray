@@ -70,17 +70,19 @@ async fn places(host: Option<String>, path: &str) -> Vec<Project> {
 /// one, and goes back on the path.
 fn order_places(host: Option<String>, path: &str, signed_in: Vec<String>, found_on: &HashMap<String, String>) -> Vec<Project> {
     if let Some(host) = host {
-        if signed_in.contains(&host) {
-            return vec![Project { host, path: path.to_string() }];
+        // The tag's host is lowercased; glab's keeps its case, and is the
+        // spelling glab is handed.
+        if let Some(name) = signed_in.iter().find(|h| h.eq_ignore_ascii_case(&host)) {
+            return vec![Project { host: name.clone(), path: path.to_string() }];
         }
         return order_places(None, &format!("{host}/{path}"), signed_in, found_on);
     }
     let mut hosts = signed_in;
-    hosts.sort_by_key(|h| h == "gitlab.com");
+    hosts.sort_by_key(|h| h.eq_ignore_ascii_case("gitlab.com"));
     if let Some(found) = found_on.get(path) {
-        if hosts.contains(found) {
-            hosts.retain(|h| h != found);
-            hosts.insert(0, found.clone());
+        if let Some(at) = hosts.iter().position(|h| h.eq_ignore_ascii_case(found)) {
+            let host = hosts.remove(at);
+            hosts.insert(0, host);
         }
     }
     hosts.into_iter().map(|host| Project { host, path: path.to_string() }).collect()
@@ -295,5 +297,12 @@ mod tests {
         let found = HashMap::from([("a/b/c".to_string(), "gitlab.com".to_string())]);
         assert_eq!(hosts(order_places(None, "a/b/c", signed_in(), &found)), ["gitlab.com|a/b/c", "code.corp.dev|a/b/c"]);
         assert!(order_places(Some("gitlab.com".into()), "a/b", Vec::new(), &none).is_empty());
+        // glab keeps a host's capitals; a tag's host is lowercased. Matched
+        // case aside, and glab handed its own spelling.
+        let mixed = vec!["GitLab.com".to_string(), "Git.Corp:8443".to_string()];
+        assert_eq!(hosts(order_places(Some("git.corp:8443".into()), "group/proj", mixed.clone(), &none)), ["Git.Corp:8443|group/proj"]);
+        assert_eq!(hosts(order_places(None, "a/b/c", mixed.clone(), &none)), ["Git.Corp:8443|a/b/c", "GitLab.com|a/b/c"], "gitlab.com last, case aside");
+        let found_mixed = HashMap::from([("a/b/c".to_string(), "gitlab.com".to_string())]);
+        assert_eq!(hosts(order_places(None, "a/b/c", mixed, &found_mixed)), ["GitLab.com|a/b/c", "Git.Corp:8443|a/b/c"]);
     }
 }

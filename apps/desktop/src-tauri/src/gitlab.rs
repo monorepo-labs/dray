@@ -56,8 +56,10 @@ pub struct Project {
 
 impl Project {
     /// The `gitlab:` key that names it.
+    /// The host lowercased, as a key read off an MR's URL spells it, so one
+    /// project is one key; glab is handed its own spelling at the gate.
     pub fn key(&self) -> String {
-        format!("{KEY_PREFIX}{}/{}", self.host, self.path)
+        format!("{KEY_PREFIX}{}/{}", self.host.to_lowercase(), self.path)
     }
 
     /// The path as the REST API's `projects/:id` takes it.
@@ -131,11 +133,19 @@ static HOSTS: HostCache = HostCache::new();
 struct HostCache {
     held: Mutex<Option<(Instant, Hosts)>>,
     refresh: tokio::sync::Mutex<()>,
+    /// Moved by [`HostCache::forget`]. A refresh started before a Recheck
+    /// read the hosts before the sign-in it was pressed after, so its answer
+    /// is not kept, and nobody arriving after the Recheck takes it.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 impl HostCache {
     const fn new() -> Self {
-        Self { held: Mutex::new(None), refresh: tokio::sync::Mutex::const_new(()) }
+        Self {
+            held: Mutex::new(None),
+            refresh: tokio::sync::Mutex::const_new(()),
+            generation: std::sync::atomic::AtomicU64::new(0),
+        }
     }
 
     fn fresh(&self) -> Option<Hosts> {
@@ -144,26 +154,46 @@ impl HostCache {
         (at.elapsed() < if hosts.read { HOSTS_FOR } else { FAILED_HOSTS_FOR }).then(|| hosts.clone())
     }
 
+    fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
     fn set(&self, hosts: Option<Hosts>) {
         *self.held.lock().unwrap() = hosts.map(|hosts| (Instant::now(), hosts));
     }
 
+    /// Drops the reading, and any refresh running now from being kept.
+    fn forget(&self) {
+        let mut held = self.held.lock().unwrap();
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *held = None;
+    }
+
     /// The held reading while it stands, else `read`'s, which only one caller
-    /// runs: the rest wait on it and take its answer.
+    /// runs: the rest wait on it and take its answer, unless a Recheck came
+    /// between, which has them read again.
     async fn get<F, Fut>(&self, read: F) -> Hosts
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Hosts>,
     {
+        let arrived = self.generation();
         if let Some(hosts) = self.fresh() {
             return hosts;
         }
         let _one = self.refresh.lock().await;
-        if let Some(hosts) = self.fresh() {
+        // A forget clears what is held, so a reading still here was kept in
+        // this caller's generation or a later one.
+        if let Some(hosts) = self.fresh().filter(|_| self.generation() >= arrived) {
             return hosts;
         }
+        let started = self.generation();
         let hosts = read().await;
-        self.set(Some(hosts.clone()));
+        let mut held = self.held.lock().unwrap();
+        if self.generation() == started {
+            *held = Some((Instant::now(), hosts.clone()));
+        }
         hosts
     }
 }
@@ -453,7 +483,7 @@ fn quiet(command: &mut Command) {
 /// Forgets the hosts and every checkout's forge, for `recheck_gh`: a reader
 /// pressing it has usually just installed glab or signed in.
 pub fn forget() {
-    HOSTS.set(None);
+    HOSTS.forget();
     FORGES.lock().unwrap().clear();
     NO_MERGE_CHECKS.lock().unwrap().clear();
     binpath::forget_glab();
@@ -568,19 +598,24 @@ pub(crate) async fn api(host: &str, args: &[&str]) -> Result<String, String> {
     let bin = binpath::glab().await.ok_or(NO_CLI)?;
     let name = gate(host).await?;
     let home = std::env::home_dir().ok_or("no home directory")?;
-    let mut command = Command::new(bin);
-    // The host rides `GITLAB_HOST`, never `--hostname`, which glab 1.116
-    // refuses for a host with a port ("invalid hostname"): `localhost:8929`.
-    command.args(["api"]).args(args).env("GITLAB_HOST", &name).current_dir(home).stdin(Stdio::null()).kill_on_drop(true);
-    // glab prompts where it cannot decide, and a prompt on a pipe nobody
-    // reads is a call that never returns.
-    quiet(&mut command);
-    let out = command.output().await.map_err(|e| format!("could not run glab: {e}"))?;
+    let out = api_command(&bin, &name, args, &home).output().await.map_err(|e| format!("could not run glab: {e}"))?;
     if !out.status.success() {
         let said = crate::git::stderr_or(&out, || "glab exited with an error".to_string());
         return Err(classify(host, said));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The `glab api` run [`api`] makes, against glab's own `name` for the host.
+fn api_command(bin: &std::path::Path, name: &str, args: &[&str], home: &std::path::Path) -> Command {
+    let mut command = Command::new(bin);
+    // The host rides `GITLAB_HOST`, never `--hostname`, which glab 1.116
+    // refuses for a host with a port ("invalid hostname"): `localhost:8929`.
+    command.args(["api"]).args(args).env("GITLAB_HOST", name).current_dir(home).stdin(Stdio::null()).kill_on_drop(true);
+    // glab prompts where it cannot decide, and a prompt on a pipe nobody
+    // reads is a call that never returns.
+    quiet(&mut command);
+    command
 }
 
 /// glab's stderr, with a logged-out host told apart. Matched on what glab
@@ -613,10 +648,14 @@ async fn gate(host: &str) -> Result<String, String> {
 pub(crate) async fn clone_command(project: &Project, dir: &std::path::Path) -> Result<Command, String> {
     let bin = binpath::glab().await.ok_or(NO_CLI)?;
     let name = gate(&project.host).await?;
+    Ok(clone_run(&bin, &name, project, dir))
+}
+
+fn clone_run(bin: &std::path::Path, name: &str, project: &Project, dir: &std::path::Path) -> Command {
     let mut command = Command::new(bin);
     command.args(clone_args(project, dir)).env("GITLAB_HOST", name);
     quiet(&mut command);
-    Ok(command)
+    command
 }
 
 /// The project by its path, the host riding `GITLAB_HOST`: given a URL, glab
@@ -1723,6 +1762,63 @@ mod tests {
         cache.set(None);
         cache.get(read).await;
         assert_eq!(reads.load(Ordering::SeqCst), 2, "a forgotten reading is read again");
+    }
+
+    #[tokio::test]
+    async fn a_recheck_during_a_refresh_is_not_answered_by_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let cache = Arc::new(HostCache::new());
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let reads = Arc::new(AtomicUsize::new(0));
+        let read = |gate: Arc<tokio::sync::Notify>, reads: Arc<AtomicUsize>| async move {
+            let n = reads.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                gate.notified().await;
+            }
+            // The first read saw the hosts before the sign-in; later ones after it.
+            Hosts { read: true, signed_in: if n == 0 { vec![] } else { vec!["git.corp".into()] }, ..Hosts::default() }
+        };
+        let stale = tokio::spawn({
+            let (cache, gate, reads) = (cache.clone(), gate.clone(), reads.clone());
+            async move { cache.get(|| read(gate, reads)).await }
+        });
+        while reads.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        // Recheck pressed mid-refresh; a caller arrives after it and waits.
+        cache.forget();
+        let after = tokio::spawn({
+            let (cache, gate, reads) = (cache.clone(), gate.clone(), reads.clone());
+            async move { cache.get(|| read(gate, reads)).await }
+        });
+        tokio::task::yield_now().await;
+        gate.notify_one();
+        assert!(stale.await.unwrap().signed_in.is_empty(), "the caller from before still gets its answer");
+        assert_eq!(after.await.unwrap().signed_in, ["git.corp"], "the caller after the Recheck reads again");
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        assert_eq!(cache.fresh().unwrap().signed_in, ["git.corp"], "only the fresh reading is kept");
+    }
+
+    #[test]
+    fn api_and_clone_runs_inherit_no_token() {
+        let p = Project { host: "Git.Corp:8443".into(), path: "a/b".into() };
+        let api = api_command(std::path::Path::new("glab"), "Git.Corp:8443", &["graphql"], std::path::Path::new("/"));
+        let clone = clone_run(std::path::Path::new("glab"), "Git.Corp:8443", &p, std::path::Path::new("/tmp/x"));
+        for command in [api, clone] {
+            let std = command.as_std();
+            let env: Vec<_> = std.get_envs().map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned()))).collect();
+            for var in ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"] {
+                assert!(env.iter().any(|(k, v)| k == var && v.is_none()), "{var} is not inherited");
+            }
+            assert!(env.iter().any(|(k, v)| k == "GITLAB_HOST" && v.as_deref() == Some(std::ffi::OsStr::new("Git.Corp:8443"))));
+        }
+    }
+
+    #[test]
+    fn a_key_spells_its_host_as_a_url_key_does() {
+        let p = Project { host: "Git.Corp:8443".into(), path: "Team/App".into() };
+        assert_eq!(p.key(), "gitlab:git.corp:8443/Team/App");
     }
 
     #[tokio::test]
