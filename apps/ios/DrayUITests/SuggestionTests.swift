@@ -1,7 +1,7 @@
 import XCTest
 
 /// Claude Code's guess at the next prompt (#1894) sits over the resting orb, led by a sparkle, and a
-/// swipe left to right or a tap makes it the draft; in the keyboard's sheet it is the placeholder, and the ↖ key fills it in. Against a server
+/// swipe left to right or a tap makes it the draft; in the keyboard's sheet it is the placeholder, and the sparkle key fills it in. Against a server
 /// holding a Claude Code chat whose last turn left a suggestion, named by `DRAY_CHAT`, with the
 /// microphone granted so the orb stays:
 ///   xcrun simctl privacy <udid> grant microphone com.yogesh.dray.ios
@@ -57,7 +57,7 @@ final class SuggestionTests: XCTestCase {
 
         app.buttons["Keyboard"].tap()
         let key = app.buttons["useSuggestion"]
-        XCTAssertTrue(key.waitForExistence(timeout: 5), "no ↖ key in the sheet")
+        XCTAssertTrue(key.waitForExistence(timeout: 5), "no sparkle key in the sheet")
         sleep(1)
         snap(app, "3-sheet-ghost")
         key.tap()

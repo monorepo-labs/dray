@@ -460,13 +460,13 @@ struct GhostLine: View {
     }
 }
 
-/// The ghost's key, the desktop's Tab keycap: the up-left arrow a phone's search fills its box with.
+/// The ghost's key in the field and the sheet, the desktop's Tab keycap: the sparkle the line over the orb leads with.
 struct AcceptKey: View {
     let accept: () -> Void
 
     var body: some View {
         Button(action: accept) {
-            Image(systemName: "arrow.up.left").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.secondary)
+            Image(systemName: "sparkle").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.secondary)
                 .frame(width: 28, height: 28)
                 .background(Theme.raised, in: .rect(cornerRadius: Theme.Radius.sm, style: .continuous))
         }

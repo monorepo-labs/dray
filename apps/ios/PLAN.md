@@ -26,7 +26,7 @@ phone reads and drives it over the same WebSocket the desktop uses
   Claude Code's guess at the next prompt (`prompt_suggestion`, `live_state`'s
   `suggestions`, #1894) takes that line's place in an empty dock, led by a
   sparkle: a swipe left to right or a tap makes it the draft, the desktop's
-  Tab; in the field and the sheet it is the placeholder and an ↖ key fills it in. The session going
+  Tab; in the field and the sheet it is the placeholder and a sparkle key fills it in. The session going
   `in_progress` retires it, as on the server. Android's #2063 is the twin.
   The sheet opens short over the keyboard, as Android's does, and a drag up
   its header takes it to full height (#1415): one detent at a time, since a
