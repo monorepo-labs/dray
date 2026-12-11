@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -24,8 +24,13 @@ use crate::sink::Sink;
 /// The raw tail a client attaching late is given. Past this the oldest bytes
 /// go; a replay starting mid-sequence costs a stray glyph at the top, nothing more.
 const TAIL: usize = 512 * 1024;
-/// Lines the agent's screen model keeps above the visible rows.
-const SCROLLBACK: usize = 5000;
+/// Lines the agent's screen model keeps above the visible rows. Each line is a
+/// row of `vt100` cells: 5000 held ~20MB once a terminal had scrolled that far.
+const SCROLLBACK: usize = 1000;
+/// Output goes out at most this often per terminal. Idle, a keystroke's echo
+/// goes at once; under a flood, reads gather into one event, since 58k events
+/// for 35MB each crossed into the webview on their own.
+const COALESCE: Duration = Duration::from_millis(5);
 /// One read off the PTY. Under load a read returns what is waiting, so output
 /// arrives in chunks this size rather than an event per byte.
 const CHUNK: usize = 32 * 1024;
@@ -41,7 +46,18 @@ struct Screen {
     end: u64,
     /// A UTF-8 character split across two reads, held for the next.
     carry: Vec<u8>,
+    /// Read and drawn but not yet sent, gathering for the next event.
+    pending: Vec<u8>,
+    /// The PTY closed: what is pending goes out, then the exit.
+    closed: bool,
     exited: Option<i32>,
+}
+
+impl Screen {
+    /// How much of `tail` has been sent, which is what a snapshot replays.
+    fn sent(&self) -> usize {
+        self.tail.len().saturating_sub(self.carry.len() + self.pending.len())
+    }
 }
 
 struct Term {
@@ -135,10 +151,13 @@ fn spawn(id: &str, session_id: &str, cwd: &str, size: (u16, u16), sink: &Sink) -
         tail: Vec::new(),
         end: 0,
         carry: Vec::new(),
+        pending: Vec::new(),
+        closed: false,
         exited: None,
     }));
-    let (shared, id, sink) = (screen.clone(), id.to_string(), sink.clone());
-    std::thread::Builder::new().name(format!("terminal {id}")).spawn(move || {
+    let wake = Arc::new(Condvar::new());
+    let (shared, woken) = (screen.clone(), wake.clone());
+    std::thread::Builder::new().name(format!("terminal {id} read")).spawn(move || {
         let mut buf = vec![0u8; CHUNK];
         loop {
             let n = match reader.read(&mut buf) {
@@ -152,8 +171,34 @@ fn spawn(id: &str, session_id: &str, cwd: &str, size: (u16, u16), sink: &Sink) -
                 let cut = s.tail.len() - TAIL;
                 s.tail.drain(..cut);
             }
+            s.pending.extend_from_slice(&buf[..n]);
+            drop(s);
+            woken.notify_one();
+        }
+        shared.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        woken.notify_one();
+    })?;
+    let (shared, id, sink) = (screen.clone(), id.to_string(), sink.clone());
+    std::thread::Builder::new().name(format!("terminal {id} send")).spawn(move || {
+        let mut last = Instant::now() - COALESCE;
+        loop {
+            let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+            while s.pending.is_empty() && !s.closed {
+                s = wake.wait(s).unwrap_or_else(|e| e.into_inner());
+            }
+            if s.pending.is_empty() {
+                break;
+            }
+            let since = last.elapsed();
+            if since < COALESCE {
+                drop(s);
+                std::thread::sleep(COALESCE - since);
+                s = shared.lock().unwrap_or_else(|e| e.into_inner());
+            }
+            last = Instant::now();
+            let raw = std::mem::take(&mut s.pending);
             let mut carry = std::mem::take(&mut s.carry);
-            let text = take_utf8(&mut carry, &buf[..n]);
+            let text = take_utf8(&mut carry, &raw);
             s.carry = carry;
             if text.is_empty() {
                 continue;
@@ -221,7 +266,7 @@ pub async fn terminal_open(session_id: String, home: bool, rows: u16, cols: u16,
     }
     with(&id, |term| {
         let s = term.screen.lock().unwrap_or_else(|e| e.into_inner());
-        let whole = s.tail.len() - s.carry.len().min(s.tail.len());
+        let whole = s.sent();
         Ok(Snapshot {
             terminal: id.clone(),
             data: String::from_utf8_lossy(&s.tail[..whole]).into_owned(),
@@ -383,11 +428,12 @@ async fn settle(id: &str, from: u64, quiet: Duration, text: Option<&str>, timeou
     }
 }
 
-/// `dray terminal`: the session's terminal, opened first where none runs.
+/// `dray terminal`: the session's own terminal, opened first where none runs.
+/// Never a home one: those belong to the New task page, not to a task.
 pub async fn answer_cli(request: TerminalRequest, sink: &Sink) -> Result<Response> {
     let session_id = crate::bots::browser_owner(&request.session_id).await;
     crate::store::get_session_index_item(&session_id).await?.with_context(|| format!("no session {session_id}"))?;
-    let (id, _) = ensure(&session_id, request.home, None, sink).await?;
+    let (id, _) = ensure(&session_id, false, None, sink).await?;
     let end_of = |id: &str| with(id, |t| Ok(t.screen.lock().unwrap_or_else(|e| e.into_inner()).end));
     let output = match request.action {
         TerminalAction::Read { lines } => with(&id, |term| {
@@ -438,7 +484,7 @@ fn since(id: &str, from: u64) -> Result<String> {
     with(id, |term| {
         let s = term.screen.lock().unwrap_or_else(|e| e.into_inner());
         let new = (s.end - from) as usize;
-        let whole = s.tail.len() - s.carry.len().min(s.tail.len());
+        let whole = s.sent();
         let at = whole.saturating_sub(new);
         Ok(plain(&s.tail[at..whole], s.parser.screen().size().1))
     })

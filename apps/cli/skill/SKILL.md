@@ -680,7 +680,7 @@ first, then open it. `--json` on any verb answers as JSON for scripting.
 
 Each session has one terminal tab, a shell in its own directory on its own
 machine, which the user sees and types in too. Every verb opens it where none
-runs. `--home` is the one at the machine's home directory instead.
+runs.
 
 ```bash
 dray terminal run "pnpm test"     # types it, presses Enter, prints the output once it goes quiet

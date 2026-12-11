@@ -15,9 +15,6 @@ pub struct TerminalArgs {
     /// this command.
     #[arg(long, global = true)]
     session: Option<String>,
-    /// The terminal at the machine's home directory, not the session's own.
-    #[arg(long, global = true)]
-    home: bool,
 }
 
 #[derive(Subcommand)]
@@ -66,7 +63,7 @@ pub fn run(args: TerminalArgs) -> Result<(), String> {
         TerminalCommand::Press { key } => TerminalAction::Press { key },
         TerminalCommand::Wait { text, timeout } => TerminalAction::Wait { text, timeout_ms: Some(timeout.saturating_mul(1000)) },
     };
-    match send(Request::Terminal(TerminalRequest { session_id, home: args.home, action }))? {
+    match send(Request::Terminal(TerminalRequest { session_id, action }))? {
         Response::Terminal { output } => {
             if !output.is_empty() {
                 println!("{output}");

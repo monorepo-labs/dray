@@ -131,7 +131,8 @@ import { lockedMidTurn } from "@/lib/liveControls";
 import { nextEffort } from "@/components/composer/ModelSelector";
 import { AGENT_LABELS, HARNESS_ORDER, nextHarness } from "@/lib/model";
 import { cycledModels } from "@/lib/starredModels";
-import ViewTabs, { closeActiveTab, ItemTab, type ViewTab } from "@/components/layout/ViewTabs";
+import ViewTabs, { closeActiveTab, ItemTab, NewTaskTabs, type ViewTab } from "@/components/layout/ViewTabs";
+import { NEW_TASK_ROW, unlightTerminal, useTerminalTabs } from "@/lib/terminal";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { attachmentKey, clearAttachments, pickAttachments, readAttachments, restoreAttachments } from "@/hooks/useAttachments";
@@ -3847,6 +3848,11 @@ function App() {
   // A bot whose empty chat opens on a welcome (Dray Bot) draws as a chat
   // already under way: the welcome in the transcript, the composer below it.
   const welcomeBot = newBot && greetingOf(newBot).length > 0 ? newBot : undefined;
+  // The New task page carries a row of its own: the page, then terminals at
+  // a machine's home folder (#1988). One lit puts the composer away.
+  const newTaskPage = !pageOpen && !shownSession && !welcomeBot;
+  const newTaskTerminals = useTerminalTabs(NEW_TASK_ROW);
+  const newTaskTermLit = newTaskPage && newTaskTerminals.lit !== null;
   // Onboarding (#1421) introduces Dray Bot and ends in its chat.
   const drayBot = bots.find((b) => b.welcome) ?? bots[0];
   const onDrayBot =
@@ -4215,7 +4221,7 @@ function App() {
   };
 
   // Pages with no tabs for the strip: the sheet reaches up behind the header.
-  const tallSheet = pageOpen || !shownSession;
+  const tallSheet = pageOpen || (!shownSession && !newTaskPage);
 
   /// What a highlight's action target does here; the vocabulary is written
   /// down in CHANGELOG.md's own header. Null draws no button.
@@ -4257,7 +4263,7 @@ function App() {
       lead={`${tabsLead}px`}
       // The issues page fills the column, so the centred empty-composer state
       // is wrong there even with no session selected.
-      centered={!shownSession && !pageOpen && !welcomeBot}
+      centered={newTaskPage && !newTaskTermLit}
       panelLeft={panelSide === "left"}
       panelOpen={issuesOpen ? !!pickedIssue : pullsOpen ? !!pickedRow : !!shownSession && panelShown}
       overlay={singleDrop && <DropZone region={singleDrop.region} label={singleDrop.label} />}
@@ -4455,6 +4461,9 @@ function App() {
             >
               {crumb.title} /
             </button>
+          )}
+          {newTaskPage && (
+            <NewTaskTabs alignX={sidebarDrawn < tabsLead ? 0 : sidebarDrawn} afterToggle={sidebarDrawn < tabsLead} />
           )}
           {!pageOpen && shownSession && rowSession && (
             <ViewTabs
@@ -4872,7 +4881,7 @@ function App() {
         // `shownSession`, like the rest of the layout: gated on the snapshot,
         // the composer came up under Files or Diff for as long as a transcript
         // took to load.
-        pageOpen || (shownSession && viewTab !== "chat") ? null : (
+        pageOpen || newTaskTermLit || (shownSession && viewTab !== "chat") ? null : (
         <ChatInput
           onSend={(message, attachments) => void sendFromComposer(message, attachments)}
           commands={slashCommands}
@@ -5135,7 +5144,14 @@ function App() {
       {/* Hidden rather than unmounted, the same bargain the right panel's tabs
           make: the transcript keeps its scroll position and its highlighted
           diffs, and the repo view keeps its selection and its reads. */}
-      <TabBody active={!pageOpen && viewTab === "chat"}>
+      {newTaskTermLit && (
+        <TabBody active>
+          <MountOnce when>
+            <TerminalView row={NEW_TASK_ROW} active onEmpty={() => unlightTerminal(NEW_TASK_ROW)} />
+          </MountOnce>
+        </TabBody>
+      )}
+      <TabBody active={!pageOpen && !newTaskTermLit && viewTab === "chat"}>
       {mainGroup ? (
         <SplitView
           columns={paneColumns}

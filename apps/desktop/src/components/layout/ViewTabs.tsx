@@ -1,8 +1,9 @@
 import {
   ChatBubbleOvalLeftIcon,
+  CommandLineIcon,
   DocumentPlusIcon,
 } from "@heroicons/react/16/solid";
-import { Folder, Plus, Server, SquareTerminal, X } from "lucide-react";
+import { Folder, Plus, Server, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 
 import AgentBeam from "@/components/browser/AgentBeam";
@@ -70,15 +71,24 @@ function pageLabel(page: BrowserTab, browser: string): string {
 }
 import { seededAvatar } from "@/lib/botAvatar";
 import {
+  NEW_TASK_ROW,
   OWN_TERMINAL,
   closeTerminal,
+  focusTerminal,
   homeTerminal,
   isTerminalKey,
   lightTerminal,
   openTerminal,
   tabOf,
+  unlightTerminal,
   useTerminalTabs,
 } from "@/lib/terminal";
+import { NewTaskIcon } from "@/components/icons/SidebarIcons";
+import {
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+} from "@/components/ui/dropdown-menu";
 import { tabLabels } from "@/lib/fileTree";
 import {
   markClosedSlot,
@@ -186,7 +196,8 @@ const added = new Map<string, Added>();
 const MARK = "size-4 shrink-0 text-muted-foreground";
 // The project picker's own folder, so a folder means one thing.
 const FOLDER = <Folder className="size-3.5 shrink-0 fill-current text-muted-foreground" />;
-const TERMINAL = <SquareTerminal className="size-4 shrink-0 text-muted-foreground" />;
+// Filled, as Diff's and Browser's marks are.
+const TERMINAL = <CommandLineIcon className={MARK} />;
 
 /// A bot's tasks open in its row, each a tab that shows the task's own chat.
 export type TaskTabsProps = {
@@ -467,9 +478,7 @@ export default function ViewTabs({
     ...terminals.tabs.map((t) => ({
       key: t.key,
       icon: TERMINAL,
-      label: t.home ? "Home" : "Terminal",
-      // A home on another machine says which; the row's own end names the task's.
-      machine: t.home && t.server !== LOCAL ? serverName(t.server) : undefined,
+      label: "Terminal",
       active: own === "terminal" && terminals.lit === t.key,
       pick: () => {
         lightTerminal(sessionId, t.key);
@@ -919,16 +928,17 @@ export default function ViewTabs({
         disabled: false,
       },
   ].filter((o) => !!o);
-  // The session's own terminal while it is not open, and one at home on each
-  // machine involved: this desktop's, and the task's where that is another.
-  const termOffers = [
-    { key: OWN_TERMINAL, label: "Terminal" },
-    { key: homeTerminal(LOCAL), label: rowServer === LOCAL ? "Home terminal" : `Home terminal on ${serverName(LOCAL)}` },
-    ...(rowServer !== LOCAL ? [{ key: homeTerminal(rowServer), label: `Home terminal on ${serverName(rowServer)}` }] : []),
-  ]
-    .filter((t) => !terminals.tabs.some((open) => open.key === t.key))
-    .map((t) => ({ key: t.key, icon: TERMINAL, label: t.label, add: () => addTerminal(t.key), disabled: false }));
-  offer.push(...termOffers);
+  // The task's one terminal, in its own folder on its own machine. A home
+  // folder's is the New task page's to offer, never a task's.
+  if (!terminals.tabs.some((t) => t.key === OWN_TERMINAL)) {
+    offer.push({
+      key: OWN_TERMINAL,
+      icon: TERMINAL,
+      label: rowServer === LOCAL ? "Terminal" : `Terminal on ${serverName(rowServer)}`,
+      add: () => addTerminal(OWN_TERMINAL),
+      disabled: false,
+    });
+  }
   const plusClass =
     "flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:opacity-50";
 
@@ -1008,7 +1018,10 @@ export default function ViewTabs({
             // A terminal took focus on open; handed back to + it would turn
             // the reader's first space into this menu again.
             onCloseAutoFocus={(e) => {
-              if (terminalOpened.current) e.preventDefault();
+              if (terminalOpened.current) {
+                e.preventDefault();
+                focusTerminal(sessionId);
+              }
               terminalOpened.current = false;
             }}
           >
@@ -1463,5 +1476,109 @@ function TitleInput({
       className="col-start-1 row-start-1 w-full min-w-0 bg-transparent text-foreground outline-none"
     />
     </span>
+  );
+}
+
+/// The New task page's row: the page itself, then a terminal at the home
+/// folder of any machine the reader picks from +. Terminal is all + offers
+/// here, since nothing else has a task to belong to yet.
+export function NewTaskTabs({
+  alignX = 0,
+  afterToggle = false,
+  onChange,
+}: {
+  alignX?: number;
+  afterToggle?: boolean;
+  /// The page or one of its terminals came on screen.
+  onChange?: () => void;
+}) {
+  const servers = useServers();
+  const { tabs, lit } = useTerminalTabs(NEW_TASK_ROW);
+  // A task's own machine is reached through its task, never from here.
+  const machines = [
+    LOCAL,
+    ...servers.filter((s) => (!s.cloud || s.cloudBot) && !s.via && s.status === "connected").map((s) => s.id),
+  ];
+  const open = (server: ServerId) => {
+    openTerminal(NEW_TASK_ROW, { key: homeTerminal(server), server, home: true });
+    onChange?.();
+  };
+  const align = afterToggle
+    ? { marginLeft: "calc(-0.25rem - 13px)", paddingLeft: "13px" }
+    : {
+        marginLeft:
+          alignX > 0 ? `max(-0.25rem, calc(${alignX}px - 0.25rem - var(--tabs-lead)))` : "-0.25rem",
+      };
+  return (
+    <div
+      role="tablist"
+      className="-mx-1 flex min-w-0 flex-1 items-center gap-0.5 self-stretch overflow-hidden pr-1 pl-[3px]"
+      style={align}
+      data-flush={alignX > 0 ? "" : undefined}
+      data-after-toggle={afterToggle ? "" : undefined}
+    >
+      <ItemTab
+        icon={<NewTaskIcon className="size-4 shrink-0 text-muted-foreground" />}
+        label="New task"
+        active={lit === null}
+        fixed
+        strip
+        onPick={() => {
+          unlightTerminal(NEW_TASK_ROW);
+          onChange?.();
+        }}
+      />
+      {tabs.map((t) => (
+        <ItemTab
+          key={t.key}
+          icon={TERMINAL}
+          label="Terminal"
+          machine={t.server !== LOCAL ? serverName(t.server) : undefined}
+          active={lit === t.key}
+          fixed
+          strip
+          onPick={() => {
+            lightTerminal(NEW_TASK_ROW, t.key);
+            onChange?.();
+          }}
+          onClose={() => closeTerminal(NEW_TASK_ROW, t.key)}
+        />
+      ))}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label="Add a tab"
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+          >
+            <Plus className="size-3.5" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          className="w-auto min-w-40"
+          // Into the terminal just opened; handed back to +, a space reopens this.
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            focusTerminal(NEW_TASK_ROW);
+          }}
+        >
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              {TERMINAL}
+              Terminal
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="min-w-40">
+              {machines.map((server) => (
+                <DropdownMenuItem key={server} onSelect={() => open(server)}>
+                  <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                  {serverName(server)}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }

@@ -15,6 +15,8 @@ import { invoke, listen, serverOfSession, type ServerId } from "@/lib/transport"
 export type TermTab = { key: string; server: ServerId; home: boolean };
 
 export const OWN_TERMINAL = "terminal";
+/// The New task page's row, which holds terminals at each machine's home.
+export const NEW_TASK_ROW = "new-task";
 export const homeTerminal = (server: ServerId) => `terminal:home:${server}`;
 export const isTerminalKey = (key: string) => key === OWN_TERMINAL || key.startsWith("terminal:");
 
@@ -64,6 +66,20 @@ export function lightTerminal(row: string, key: string) {
   changed();
 }
 
+/// Puts the keyboard in the row's lit terminal. A menu that opened it calls
+/// this as it closes: its focus trap holds the keys until then, so the
+/// terminal's own focus on mount lands nowhere.
+export function focusTerminal(row: string) {
+  const tab = litTerminal(row);
+  if (tab) lives.get(liveKey(tab.server, terminalId(row, tab.home)))?.engine.focus();
+}
+
+/// Puts the row back on its own view: the New task page's composer.
+export function unlightTerminal(row: string) {
+  if (!lit.delete(row)) return;
+  changed();
+}
+
 /// Closes the tab and ends its shell.
 export function closeTerminal(row: string, key: string) {
   const tab = rows.get(row)?.find((t) => t.key === key);
@@ -100,6 +116,9 @@ type Live = {
   exited: boolean;
   /// An attach went out: a pane mounting again joins what it drew.
   attached: boolean;
+  /// The attach in flight. Keys typed meanwhile wait on it: sent first they
+  /// reach a server with no shell yet, and are lost.
+  opening: Promise<void> | null;
   /// Keystrokes waiting for the write ahead of them, sent as one so they
   /// cannot overtake each other on the wire.
   queue: string;
@@ -115,7 +134,7 @@ export function liveFor(server: ServerId, row: string, home: boolean, theme: Eng
   const found = lives.get(key);
   if (found) return found;
   const engine = createEngine(theme);
-  const live: Live = { engine, server, row, home, end: 0, pending: [], exited: false, attached: false, queue: "", sending: false };
+  const live: Live = { engine, server, row, home, end: 0, pending: [], exited: false, attached: false, opening: null, queue: "", sending: false };
   engine.onData((data) => {
     // A key after the shell exited starts a fresh one, as a terminal app's does.
     if (live.exited) return void attach(live);
@@ -135,6 +154,7 @@ export function liveFor(server: ServerId, row: string, home: boolean, theme: Eng
 async function flush(live: Live) {
   if (live.sending || !live.queue) return;
   live.sending = true;
+  if (live.opening) await live.opening;
   const data = live.queue;
   live.queue = "";
   try {
@@ -149,8 +169,15 @@ async function flush(live: Live) {
 
 /// Opens the shell where none runs, or joins the one running, and draws what
 /// it drew so far.
-export async function attach(live: Live) {
+export function attach(live: Live): Promise<void> {
   live.attached = true;
+  live.opening = open(live).finally(() => {
+    live.opening = null;
+  });
+  return live.opening;
+}
+
+async function open(live: Live) {
   live.pending = [];
   const { rows, cols } = live.engine.size();
   try {
@@ -174,6 +201,9 @@ export async function attach(live: Live) {
 
 function apply(live: Live, start: number, data: string) {
   if (start < live.end) return;
+  // Output skipped: the server let this client fall behind a flood rather
+  // than drop it. The screen is fetched again whole.
+  if (start > live.end) return void attach(live);
   live.engine.write(data);
   live.end = start + encoder.encode(data).length;
 }

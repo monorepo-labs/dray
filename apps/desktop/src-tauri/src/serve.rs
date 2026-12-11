@@ -113,6 +113,11 @@ pub fn frame_in(message: Message) -> Option<String> {
 /// would leave a transcript wrong with nothing to say so.
 const EVENT_BACKLOG: usize = 4096;
 
+/// How far one client may fall behind a terminal's output. Past it the client
+/// skips ahead rather than being dropped: each chunk carries its offset, and a
+/// gap makes the client fetch the screen again.
+const TERMINAL_BACKLOG: usize = 256;
+
 /// How long a connection may take to prove itself — the `/file` head, or the
 /// handshake plus hello — before it is dropped. Everything before the token is
 /// checked is somebody unknown spending this process's memory.
@@ -781,17 +786,35 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
 #[derive(Clone)]
 pub struct Hub {
     events: broadcast::Sender<Arc<str>>,
+    /// Terminal output, by terminal id, apart from `events`: a connection
+    /// forwards only the terminals it opened (#1988). Broadcast whole, a
+    /// `seq` flood in one terminal held every client's webview at full CPU
+    /// throwing it away, and could push a client past `EVENT_BACKLOG`.
+    terminals: broadcast::Sender<Arc<(String, String)>>,
     live: Arc<Mutex<Live>>,
 }
 
 impl Default for Hub {
     fn default() -> Self {
-        Self { events: broadcast::channel(EVENT_BACKLOG).0, live: Default::default() }
+        Self {
+            events: broadcast::channel(EVENT_BACKLOG).0,
+            terminals: broadcast::channel(TERMINAL_BACKLOG).0,
+            live: Default::default(),
+        }
     }
 }
 
 impl Hub {
     pub fn publish(&self, event: &str, payload: &Value) {
+        // Never noted or held for a later client: a terminal is joined by
+        // `terminal_open`, which answers its own replay.
+        if event == "terminal_output" {
+            if self.terminals.receiver_count() > 0 {
+                let id = payload["terminal"].as_str().unwrap_or_default().to_string();
+                let _ = self.terminals.send(Arc::new((id, event_frame(event, payload))));
+            }
+            return;
+        }
         // Noted and sent under one lock, which is what lets a connecting
         // client take a snapshot and subscribe with nothing falling between
         // the two or landing in both.
@@ -1112,6 +1135,15 @@ struct Call {
     cmd: String,
     #[serde(default)]
     args: Value,
+}
+
+/// The terminal a `terminal_open` or `terminal_close` names, as terminal.rs keys it.
+fn terminal_watch(call: &Call) -> Option<String> {
+    if call.cmd != "terminal_open" && call.cmd != "terminal_close" {
+        return None;
+    }
+    let session = call.args["sessionId"].as_str()?;
+    Some(crate::terminal::key(session, call.args["home"].as_bool().unwrap_or(false)))
 }
 
 /// What lives in this process's memory and in no log, sent to every client as
@@ -1857,6 +1889,10 @@ async fn connection(
         let live = hub.live.lock().unwrap_or_else(|e| e.into_inner());
         (hub.events.subscribe(), live.snapshot())
     };
+    let mut terminal_out = hub.terminals.subscribe();
+    // The terminals this connection opened, which alone it is sent output of.
+    let watching: Arc<Mutex<std::collections::HashSet<String>>> = Default::default();
+    let watched = watching.clone();
     // `release` is the CLI release this binary shipped in, which is what the
     // app compares with the newest one out. Set by release-cli.yml alone, so a
     // local build says none and is never offered an update. `dictation` is
@@ -1910,6 +1946,12 @@ async fn connection(
                         eprintln!("[serve] client fell {n} events behind; dropping it");
                         break;
                     }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                chunk = terminal_out.recv() => match chunk {
+                    Ok(chunk) if watched.lock().unwrap_or_else(|e| e.into_inner()).contains(&chunk.0) => chunk.1.clone(),
+                    // Not this connection's, or skipped: the client reads the gap off the offsets.
+                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
             };
@@ -1974,6 +2016,15 @@ async fn connection(
         // Concurrently, as Tauri runs async commands: a send that spawns a
         // child must not hold a permission reply behind it.
         // Answered off the connection, which is whose word it is.
+        if let Some(id) = terminal_watch(&call) {
+            let mut watching = watching.lock().unwrap_or_else(|e| e.into_inner());
+            // Before the open runs, so no chunk after its snapshot is missed.
+            if call.cmd == "terminal_open" {
+                watching.insert(id);
+            } else {
+                watching.remove(&id);
+            }
+        }
         if call.cmd == "set_viewing" {
             let answer = viewing(connection, call.args);
             let _ = replies.send(reply(&call.id, answer));

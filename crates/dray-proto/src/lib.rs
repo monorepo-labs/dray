@@ -288,9 +288,6 @@ pub enum Request {
 #[serde(rename_all = "camelCase")]
 pub struct TerminalRequest {
     pub session_id: String,
-    /// The terminal at the machine's home directory rather than the session's own.
-    #[serde(default)]
-    pub home: bool,
     pub action: TerminalAction,
 }
 
@@ -2074,7 +2071,6 @@ mod tests {
         assert_eq!(Envelope::new(memory.clone()).v, 39);
         let terminal = Request::Terminal(TerminalRequest {
             session_id: "s".into(),
-            home: false,
             action: TerminalAction::Read { lines: None },
         });
         assert_eq!(Envelope::new(terminal.clone()).v, 40);
