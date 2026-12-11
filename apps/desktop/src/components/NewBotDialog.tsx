@@ -272,6 +272,8 @@ export default function NewBotDialog({
                 // White needs an edge on a white sheet.
                 "size-7 cursor-pointer rounded-full shadow-[inset_0_0_0_1px_rgb(0_0_0/0.12)] ring-offset-2 ring-offset-popover",
                 colourOf(avatar)?.name === colour.name && "ring-2 ring-ring/70",
+                // White faces draw black on the light theme, so its swatch does too.
+                colour.name === "white" && "[[data-mode=light]_&]:bg-[#1f1f1f]!",
               )}
             />
           ))}

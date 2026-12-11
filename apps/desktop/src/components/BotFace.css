@@ -99,6 +99,13 @@
   fill: rgb(255 255 255 / 0.92);
 }
 
+/* Flat white would vanish on the light theme's sheet, so it is drawn black
+   there; the dark theme keeps it white. */
+[data-mode="light"] .bot-face .bf-white {
+  fill: #1f1f1f;
+  stroke: none;
+}
+
 /* Following the pointer: the eyes are BotFace's, and the body's motion holds
    where it is rather than jump back to rest, picking up again on leave. */
 .bot-face[data-rolling] .bf-breathe,

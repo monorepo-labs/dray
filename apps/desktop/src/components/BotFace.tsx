@@ -92,8 +92,9 @@ export default function BotFace({
   const [light, mid, deep] = glossStops(face);
   const lightEyes = gloss && !PALE.has(colour ?? "");
   const eyeFill = lightEyes ? `url(#${id}e)` : gloss ? "#1d2440" : EYE_INK;
-  // Flat eyes go light in the light theme too, bar on the pale colours (BotFace.css).
-  const ink = !gloss && !PALE.has(colour ?? "") ? "bf-ink" : undefined;
+  // Flat eyes go light in the light theme too, bar on yellow; white is drawn
+  // black there, so its eyes go light as well (BotFace.css).
+  const ink = !gloss && colour !== "yellow" ? "bf-ink" : undefined;
   return (
     <svg
       ref={svg}
@@ -136,6 +137,7 @@ export default function BotFace({
           {/* White alone gets a hairline flat, or it melts into a light background. */}
           <path
             d={SHAPE_PATHS[name]}
+            className={!gloss && colour === "white" ? "bf-white" : undefined}
             fill={gloss ? `url(#${id}b)` : bodyColour(face)}
             {...(colour === "white" && !gloss && { stroke: "rgb(0 0 0 / 0.14)", strokeWidth: 2, paintOrder: "stroke" })}
           />
