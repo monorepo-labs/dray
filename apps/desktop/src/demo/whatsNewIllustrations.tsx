@@ -1,7 +1,7 @@
 import React, { type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
-import { CommandLineIcon, DocumentPlusIcon } from "@heroicons/react/16/solid";
-import { CircleDot, GitPullRequest } from "lucide-react";
+import { CommandLineIcon } from "@heroicons/react/16/solid";
+import { CircleDot, GitPullRequest, Plus } from "lucide-react";
 
 import AgentIcon from "@/components/AgentIcon";
 import SandboxIcon from "@/components/SandboxIcon";
@@ -1240,7 +1240,7 @@ function AgyLogo() {
 const INK = { card: "bg-[#F4F4F5]", well: "bg-white", ink: "text-[#0A0A0A]", dim: "text-[#71717A]" };
 const BLUE_FILL = { background: DRAY_BLUE };
 
-/// Terminal tabs: the task's tab row with Terminal picked in blue, over the
+/// Terminal tabs: the task's tabs, Terminal picked in blue and + beside it, over the
 /// terminal itself, a dev server up in its own mono type.
 function TerminalTab() {
   const { card, well, ink, dim } = INK;
@@ -1258,10 +1258,13 @@ function TerminalTab() {
   const line = "whitespace-pre text-[11px] leading-4";
   return (
     <div aria-hidden className="flex w-[352px] flex-col gap-[2px]">
-      <div className="grid grid-cols-[1fr_1fr_1.4fr] gap-[2px]">
+      {/* Each tab as wide as its label, and + for a new one, so the row reads as tabs. */}
+      <div className="flex gap-[2px]">
         {tab(<ChatIcon className="size-4 shrink-0" />, "Chat")}
-        {tab(<DocumentPlusIcon className="size-4 shrink-0" />, "Diff")}
         {tab(<CommandLineIcon className="size-4 shrink-0" />, "Terminal", true)}
+        <span className={cn("flex size-12 items-center justify-center", card, dim)}>
+          <Plus className="size-4" strokeWidth={2} />
+        </span>
       </div>
       <div className={cn("p-3", card)}>
         <div className={cn("flex flex-col px-3 py-2", well, ink)} style={{ fontFamily: TERMINAL_FONT }}>
@@ -1430,7 +1433,7 @@ function BotFaces() {
 
 const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean }> }[] = [
   { title: "Bot faces", takes: { "bot-faces": { name: "Developer, Designer and CTO on white, Developer working", Art: BotFaces } } },
-  { title: "Terminal tabs", takes: { "terminal-tab": { name: "Terminal picked in the tab row, a dev server in it", Art: TerminalTab } } },
+  { title: "Terminal tabs", takes: { "terminal-tab": { name: "Chat and Terminal tabs, + for another, a dev server in it", Art: TerminalTab } } },
   { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Boat, Instabox, Agent37, E2B; Instabox picked", Art: SandboxPick } } },
   { title: "Bases that set themselves up", takes: { "base-build": { name: "A base's steps: done, Auto fix at work, Save base to come", Art: BaseSetup } } },
   { title: "GitLab", takes: { "gitlab-requests": { name: "GitLab, its merge requests and issues", Art: GitLabWork } } },

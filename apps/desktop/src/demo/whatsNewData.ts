@@ -29,7 +29,7 @@ export const NEXT_RELEASE: Highlight[] = [
     "A terminal in every task",
     "Open one beside the chat, and your agent can use it too.",
     "terminal-tab",
-    "Terminal picked beside Chat and Diff, a dev server running in it",
+    "A Terminal tab picked beside Chat, a dev server running in it",
   ),
   // Instabox, Agent37 and E2B beside Boat (#1994).
   card(
