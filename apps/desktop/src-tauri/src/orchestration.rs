@@ -1409,6 +1409,7 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
         Request::RequestSecret(ask) => crate::secrets::request(ask, app).await,
         Request::SecretPath(secret) => crate::secrets::path_of(&secret.name).await,
         Request::ListSecrets => crate::secrets::list().await,
+        Request::Sandbox(sandbox) => Ok(crate::byo_boat::sandbox_cli::answer(sandbox).await),
         Request::GithubToken => crate::cloud_machine::github_token(None)
             .await
             .map(|(token, expires_at)| Response::GithubToken { token, expires_at }),

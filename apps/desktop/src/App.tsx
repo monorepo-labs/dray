@@ -213,6 +213,7 @@ import { appendToDraft, onDraftWrite, readDraft, replaceInDraft, writeDraft } fr
 import { draftKey, useDrafts } from "@/hooks/useDrafts";
 import { setIssueOpener } from "@/lib/issue";
 import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
+import { baseFixPrompt, type BaseFix } from "@/lib/baseFix";
 import { readIssueTracker, setIssueRepo, setIssueTracker } from "@/lib/issueTracker";
 import { authFailedTurn } from "@/lib/auth";
 import { basename } from "@/lib/format";
@@ -3390,6 +3391,32 @@ function App() {
       sentAt: localNow(),
     });
   };
+  /// Fix on a base's failed app (#2015): a task on This Mac in the repo's
+  /// checkout, cloned into `~/dray` where there is none, told the app, its
+  /// build and the error, and how to mend the base with `dray sandbox`. Opens it.
+  const startBaseFix = async (fix: BaseFix) => {
+    const remote = `github.com/${fix.repo}`.toLowerCase();
+    const here = projects.find((p) => serverOfPath(p.path) === LOCAL && p.remote?.toLowerCase() === remote);
+    const made = here ? { path: here.path } : await makeCheckout({ kind: "clone", slug: fix.repo, server: LOCAL }, remote, () => {});
+    if ("error" in made) throw new Error(made.error);
+    const { useWorktree: worktree, ...rest } = await usablePicks(LOCAL, lastTaskPicks());
+    const sessionId = crypto.randomUUID();
+    await invoke("send_msg", {
+      sessionId,
+      prompt: baseFixPrompt(fix),
+      attachmentPaths: [],
+      ...rest,
+      cwd: made.path,
+      branch: null,
+      useWorktree: worktree,
+      worktreeName: null,
+      baseRef: null,
+      isNewSession: true,
+      device: DEVICE,
+      sentAt: localNow(),
+    });
+    goToSession(() => void handleSelectSessionIndexItem(sessionId));
+  };
   /// Sends `issue` to `bot`, which is told in a hidden prompt, with the
   /// reader's note, and starts it once free, as an issue card's hand-off does.
   const sendIssueToBot = async (issue: IssueRef, bot: Bot, note = "") => {
@@ -5395,6 +5422,7 @@ function App() {
       // agents cannot use.
       cwd={composerCwd && serverOfPath(composerCwd) === LOCAL ? composerCwd : ""}
       onOpenChat={(chat) => goToSession(() => void handleSelectSessionIndexItem(chat.sessionId, chat))}
+      onFixBaseApp={startBaseFix}
     />
     <SettingsReady onReady={setSettingsReady} />
     </MountOnce>

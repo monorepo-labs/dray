@@ -17,6 +17,7 @@ mod machine;
 mod library;
 mod memory;
 mod routine;
+mod sandbox;
 mod secret;
 mod transcription;
 mod setup;
@@ -108,6 +109,10 @@ enum Command {
     /// use, delete. Phones and desktops dictating here use the one in use.
     #[command(subcommand, arg_required_else_help = true)]
     Transcription(transcription::TranscriptionCommand),
+    /// Sandboxes for tasks: connect a provider, sign in the logins bases
+    /// carry, and set up, build and rebuild each project's base.
+    #[command(subcommand, arg_required_else_help = true)]
+    Sandbox(sandbox::SandboxCommand),
     /// The machines this one reaches: add, list, rename, connect, remove.
     #[command(subcommand, arg_required_else_help = true)]
     Machine(machine::MachineCommand),
@@ -619,6 +624,7 @@ fn run() -> Result<(), String> {
         Command::Share(args) => share(args),
         Command::Ask(args) => ask(args),
         Command::Upload(args) => upload::run(args),
+        Command::Sandbox(command) => sandbox::run(command),
         Command::Machine(command) => machine::run(command),
         Command::Server(command) => setup::server(command),
         Command::Login => setup::login(),
@@ -651,10 +657,12 @@ fn machine_refusal(command: &Command) -> Option<String> {
         | Command::New(_)
         | Command::Ls(_)
         | Command::Send(_)
-        | Command::Ask(_) => None,
+        | Command::Ask(_)
+        // The provider's key and the bases live on whichever server holds it.
+        | Command::Sandbox(_) => None,
         Command::Bot(command) => bot::machine_refusal(command),
         // These act on this machine, or on nothing a server answers.
-        _ => Some("--machine takes session, draft, issue, browser, share and bot commands".into()),
+        _ => Some("--machine takes session, draft, issue, browser, share, sandbox and bot commands".into()),
     }
 }
 

@@ -86,6 +86,7 @@ import WindowControls from "@/components/layout/WindowControls";
 import { SettingsHeaderSlot, SettingsOwnTitle } from "@/components/settings/headerAction";
 import ProjectsSettings from "@/components/settings/ProjectsSettings";
 import SandboxesSettings from "@/components/settings/SandboxesSettings";
+import type { BaseFix } from "@/lib/baseFix";
 import ServersSettings from "@/components/settings/ServersSettings";
 import SecretsSettings from "@/components/settings/SecretsSettings";
 import HandoffSettings from "@/components/settings/HandoffSettings";
@@ -172,6 +173,7 @@ export default function SettingsPage({
   onUpdateChannelChange,
   cwd,
   onOpenChat,
+  onFixBaseApp,
 }: {
   open: boolean;
   onClose: () => void;
@@ -221,6 +223,8 @@ export default function SettingsPage({
   cwd: string;
   /// Leaves Settings for a session: Cloud's setup opens the bot it made.
   onOpenChat: (chat: SessionIndexItem) => void;
+  /// Fix on a base's failed app: starts the task that mends the base, and opens it.
+  onFixBaseApp?: (fix: BaseFix) => Promise<void>;
 }) {
   const transcription = useTranscriptionSettings(open);
 
@@ -272,7 +276,7 @@ export default function SettingsPage({
           />
         ),
         servers: <ServersSettings />,
-        sandboxes: <SandboxesSettings projects={projects} channel={updateChannel} />,
+        sandboxes: <SandboxesSettings projects={projects} channel={updateChannel} onFix={onFixBaseApp} />,
         projects: <ProjectsSettings projects={projects} onSetRunsOn={onSetProjectRunsOn} />,
         accounts: <AccountsSettings cwd={cwd} />,
         // Cloud is for bots alone while Cloud for tasks is on hold (#1862).

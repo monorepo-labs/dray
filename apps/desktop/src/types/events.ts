@@ -495,6 +495,15 @@ export type AnalyticsSetting = { enabled: boolean,
 locked: boolean, };
 
 /**
+ * An app whose build failed, by its path in the setup.
+ */
+export type AppFailure = { path: string, 
+/**
+ * The command and the last lines it printed.
+ */
+error: string, };
+
+/**
  * What is on disk.
  */
 export type AppSettings = { 
@@ -781,7 +790,12 @@ auto: AutoRebuild | null,
  * When an auto rebuild last started, or the schedule was set: only a
  * slot after it is due, so setting one never rebuilds at once.
  */
-autoFrom: string | null, };
+autoFrom: string | null, 
+/**
+ * Apps whose build failed in the last build. One app failing leaves the
+ * rest of the base worth saving, so it is marked here, not the build.
+ */
+failedApps: Array<AppFailure>, };
 
 /**
  * The sign-ins sandbox's Dray, for Settings to offer an update: every new

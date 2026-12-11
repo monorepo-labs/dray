@@ -69,8 +69,9 @@ pub mod login;
 /// for one repo, which an older server reads as a broken CLI. v38 added
 /// `dray ask`, the questions an agent files for the reader (#1937). v39
 /// added `dray bot memory`, for v30's reason. v40 added `dray session
-/// message`, the text of a message a reply names by id (#2020).
-pub const PROTOCOL_VERSION: u32 = 40;
+/// message`, the text of a message a reply names by id (#2020). v41 added
+/// `dray sandbox`, for v30's reason.
+pub const PROTOCOL_VERSION: u32 = 41;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -185,6 +186,7 @@ impl Request {
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
             Request::BotMemory(_) => 39,
             Request::ReadMessage(_) => 40,
+            Request::Sandbox(_) => 41,
         }
     }
 }
@@ -282,6 +284,10 @@ pub enum Request {
     /// `dray session message <id>`: one message's text, for an agent told
     /// only the id of the message the reader replied to (#2020).
     ReadMessage(MessageRef),
+    /// `dray sandbox`: what Settings › Sandboxes does — the provider's key,
+    /// the sign-ins a base carries, and each project's base — so an agent can
+    /// set one up as a person would (#2015).
+    Sandbox(SandboxRequest),
 }
 
 /// A message in a session's chat, by the id a reply names.
@@ -290,6 +296,81 @@ pub enum Request {
 pub struct MessageRef {
     pub session_id: String,
     pub id: String,
+}
+
+/// One `dray sandbox` verb. Answered with [`Response::Sandbox`], whose data is
+/// the server's own JSON for what the verb touched.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "snake_case")]
+pub enum SandboxRequest {
+    /// Each provider, whether it is connected and as whom, the sign-ins, and
+    /// every base in a line.
+    Status,
+    /// The key travels in the request, never argv: the CLI reads it from a
+    /// file or stdin.
+    Connect { provider: String, key: String },
+    Disconnect { provider: String },
+    SignInStart { agent: String },
+    SignInProgress,
+    /// The code a sign-in page gave, which the agent's own login is waiting for.
+    SignInCode { code: String },
+    SignInCancel,
+    /// One base whole: its setup, its last build's steps and failed apps.
+    Show { repo: String },
+    /// Reads the repo's setup off a checkout on this machine, else GitHub.
+    /// `save` fills what the base's setup leaves empty and saves it.
+    Detect { repo: String, save: bool },
+    /// Changes what `change` names and keeps the rest. A base with no setup
+    /// starts from what detection finds.
+    Set { repo: String, change: SandboxSetupChange },
+    /// Builds the base; `fresh` from the sign-ins rather than on the base there is.
+    Build { repo: String, fresh: bool },
+    Cancel { repo: String },
+    Remove { repo: String },
+}
+
+/// What `dray sandbox base set` changes; anything `None` stays.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxSetupChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<SandboxAppChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<SandboxEnvChange>,
+}
+
+/// An app by its path in the repo; one the setup lacks is added.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxAppChange {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<String>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// An env var: `value` sets it, `remove` drops it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxEnvChange {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub remove: bool,
 }
 
 /// What `dray bot memory` asks for. Bots on this machine are always looked
@@ -1533,6 +1614,8 @@ pub enum Response {
     BotMemory { bots: Vec<BotMemoryBot>, skipped: Vec<String> },
     /// What `dray session message` read.
     Message { text: String },
+    /// What a `dray sandbox` verb touched, as the server's own JSON for it.
+    Sandbox { data: serde_json::Value },
     Error { message: String },
 }
 
@@ -2041,6 +2124,8 @@ mod tests {
         assert_eq!(Envelope::new(memory.clone()).v, 39);
         let message = Request::ReadMessage(Default::default());
         assert_eq!(Envelope::new(message.clone()).v, 40);
+        let sandbox = Request::Sandbox(SandboxRequest::Status);
+        assert_eq!(Envelope::new(sandbox.clone()).v, 41);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2061,11 +2146,25 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message])
+            .chain([&memory, &message, &sandbox])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));
         assert!(OLDEST_SPOKEN <= PROTOCOL_VERSION);
+    }
+
+    /// A verb inside the `cmd`-tagged request rides beside it, unit or not.
+    #[test]
+    fn sandbox_verbs_round_trip() {
+        let line = encode_line(&Envelope::new(Request::Sandbox(SandboxRequest::Status))).unwrap();
+        assert_eq!(line.trim(), r#"{"v":41,"cmd":"sandbox","verb":"status"}"#);
+        let set = Request::Sandbox(SandboxRequest::Set {
+            repo: "o/r".into(),
+            change: SandboxSetupChange { install: Some("make".into()), ..Default::default() },
+        });
+        let back: Envelope = serde_json::from_str(&encode_line(&Envelope::new(set)).unwrap()).unwrap();
+        let Request::Sandbox(SandboxRequest::Set { repo, change }) = back.request else { panic!("{back:?}") };
+        assert_eq!((repo.as_str(), change.install.as_deref()), ("o/r", Some("make")));
     }
 
     /// A unit variant inside a flattened, internally tagged enum: the one shape
