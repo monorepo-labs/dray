@@ -44,6 +44,7 @@ const LIVE: Record<string, ComponentType<{ label?: string }>> = { "bot-faces": B
 
 /// The live drawing for a highlight's picture, or null to show the picture.
 export function liveArt(url: string): ComponentType<{ label?: string }> | null {
-  const name = url.split("/").pop()?.replace(/(-white)?\.\w+$/, "");
+  // A cache-busting query or a hash would otherwise hide the extension.
+  const name = url.split(/[?#]/)[0].split("/").pop()?.replace(/(-white)?\.\w+$/, "");
   return (name && LIVE[name]) || null;
 }
