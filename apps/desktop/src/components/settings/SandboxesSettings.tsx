@@ -1163,7 +1163,7 @@ function RepoDialog({
   );
 }
 
-function StepMark({ state }: { state: BuildStep["state"] }) {
+export function StepMark({ state }: { state: BuildStep["state"] }) {
   if (state === "done") return <CheckIcon className="size-4 shrink-0 text-accent-add" />;
   if (state === "running") return <Spinner className="size-4 shrink-0" />;
   if (state === "failed") return <span className="size-4 shrink-0 rounded-full bg-destructive" />;

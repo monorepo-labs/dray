@@ -346,7 +346,7 @@ export default function PullsView({
 
 /// One pull request. ⌘-click opens it on GitHub, the issues page's rule; a
 /// plain click opens the pane beside the list.
-function PullRow({
+export function PullRow({
   row,
   sessions,
   botOf,

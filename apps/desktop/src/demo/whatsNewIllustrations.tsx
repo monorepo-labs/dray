@@ -1,12 +1,29 @@
-import React, { type ReactNode } from "react";
+import React, { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
 import { Blobatar } from "@blobatar/react";
 import { idle } from "blobatar/expression";
+import { ChatBubbleOvalLeftIcon, CommandLineIcon, DocumentPlusIcon } from "@heroicons/react/16/solid";
+import { MoreHorizontal } from "lucide-react";
 
 import AgentIcon from "@/components/AgentIcon";
+import { ItemTab } from "@/components/layout/ViewTabs";
+import { ListGroup, RepoMenu } from "@/components/ListGroup";
+import { PullRow } from "@/components/PullsView";
+import SandboxIcon from "@/components/SandboxIcon";
+import { CardRow, IconTile, SettingsCard } from "@/components/settings/SettingsCard";
+import { StepMark } from "@/components/settings/SandboxesSettings";
+import Subtasks from "@/components/chat/Subtasks";
+import { Button } from "@/components/ui/button";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useTheme } from "@/hooks/useTheme";
+import { PROVIDERS, providerLabel, type SandboxProvider } from "@/lib/byoBoat";
+import type { BuildStep } from "@/lib/cloudAccount";
+import type { CrewRow } from "@/lib/crew";
+import type { InboxRow } from "@/lib/prInbox";
+import { themeFor } from "@/lib/terminal";
 import { BoatIcon, ChatIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
-import type { Harness } from "@/types/events";
+import type { Harness, PrListing, PrMark, SessionIndexItem } from "@/types/events";
 import { avatarProps } from "@/lib/botAvatar";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { cn } from "@/lib/utils";
@@ -1228,7 +1245,218 @@ function AgyLogo() {
   return <AgentIcon harness="antigravity" brand className="size-[88px]" />;
 }
 
+/// The 0.46 takes: the app's own components as they draw on screen, in the
+/// theme the page starts in, with only their inputs faked. Labels alone, no
+/// mono, every gap on the 4px grid.
+function Real({ children }: { children: ReactNode }) {
+  useTheme();
+  return (
+    <TooltipProvider>
+      <div aria-hidden className="pointer-events-none flex text-foreground subpixel-antialiased">
+        {children}
+      </div>
+    </TooltipProvider>
+  );
+}
+
+/// The app's window sheet, which every 0.46 take sits on.
+function Sheet({ className, children }: { className?: string; children: ReactNode }) {
+  return (
+    <div className={cn("flex flex-col overflow-hidden rounded-xl bg-background shadow-card ring-1 ring-border", className)}>
+      {children}
+    </div>
+  );
+}
+
+const TAB_MARK = "size-4 shrink-0 text-muted-foreground";
+const noop = () => {};
+
+/// Terminal tabs: a task's tab row, its chat and Diff with Terminal lit, over
+/// the terminal's sheet in the terminal's own colours (`themeFor`): a dev
+/// server started and up.
+function TerminalTabs() {
+  const box = useRef<HTMLDivElement>(null);
+  const [theme, setTheme] = useState<ReturnType<typeof themeFor> | null>(null);
+  useLayoutEffect(() => {
+    if (box.current) setTheme(themeFor(box.current));
+  }, []);
+  return (
+    <Real>
+      <Sheet className="w-[352px]">
+        <div className="flex h-10 items-center gap-1 border-b border-border px-2">
+          <ItemTab icon={<ChatBubbleOvalLeftIcon className={TAB_MARK} />} label="Fix login loop" active={false} onPick={noop} />
+          <ItemTab icon={<DocumentPlusIcon className={TAB_MARK} />} label="Diff" active={false} fixed onPick={noop} />
+          <ItemTab icon={<CommandLineIcon className={TAB_MARK} />} label="Terminal" active fixed onPick={noop} onClose={noop} />
+        </div>
+        <div
+          ref={box}
+          className="flex h-32 flex-col gap-1 px-3 py-2 text-ui text-foreground"
+          style={theme ? { background: theme.background, color: theme.foreground } : undefined}
+        >
+          <span>
+            <span style={{ color: theme?.green }}>pennant</span> pnpm dev
+          </span>
+          <span>Ready in 412 ms</span>
+          <span>
+            Local <span style={{ color: theme?.cyan }}>localhost:3000</span>
+          </span>
+          <span className="mt-1 flex items-center gap-1">
+            <span style={{ color: theme?.green }}>pennant</span>
+            <span className="h-4 w-2" style={{ background: theme?.cursor }} />
+          </span>
+        </div>
+      </Sheet>
+    </Real>
+  );
+}
+
+/// Your own sandbox account: Settings › Sandboxes' card, a row per provider
+/// as the page draws it, Instabox connected and the rest ready to connect.
+function SandboxAccounts() {
+  const tile = (p: SandboxProvider, connected = false) => (
+    <IconTile status={connected ? "connected" : undefined}>
+      <SandboxIcon provider={p} />
+    </IconTile>
+  );
+  return (
+    <Real>
+      <Sheet className="w-[320px] p-3">
+        <SettingsCard>
+          {PROVIDERS.map((p) =>
+            p === "instabox" ? (
+              <CardRow key={p} icon={tile(p, true)} title={providerLabel(p)}>
+                <Button variant="ghost" size="icon-sm">
+                  <MoreHorizontal />
+                </Button>
+              </CardRow>
+            ) : (
+              <CardRow key={p} icon={tile(p)} title={providerLabel(p)}>
+                <Button size="sm" variant="outline">
+                  Connect
+                </Button>
+              </CardRow>
+            ),
+          )}
+        </SettingsCard>
+      </Sheet>
+    </Real>
+  );
+}
+
+/// Bases that set themselves up: a base's build as its dialog lists it, step
+/// by step, Auto fix done and the base being saved.
+function BaseBuild() {
+  const steps: [BuildStep["state"], string][] = [
+    ["done", "Sandbox"],
+    ["done", "Clone pennant"],
+    ["done", "Install"],
+    ["done", "Build web"],
+    ["done", "Auto fix"],
+    ["running", "Save base"],
+  ];
+  return (
+    <Real>
+      <Sheet className="w-[320px] gap-3 p-4">
+        <span className="flex items-center gap-2 text-ui font-medium [&>svg]:size-4">
+          <FolderIcon />
+          <span className="flex-1">pennant base</span>
+          <span className="flex h-5 items-center gap-1 rounded-md bg-(--veil-raised) px-1.5 text-xs font-medium text-muted-foreground [&>svg]:size-3">
+            <SandboxIcon provider="boat" />
+            Boat
+          </span>
+        </span>
+        <SettingsCard className="min-w-0 bg-(--veil-raised)">
+          {steps.map(([state, name]) => (
+            <div key={name} className="flex h-6 items-center gap-3 px-3">
+              <StepMark state={state} />
+              <span className="flex-1 text-ui font-medium">{name}</span>
+            </div>
+          ))}
+        </SettingsCard>
+      </Sheet>
+    </Real>
+  );
+}
+
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+const mr = (number: number, title: string, mark: Partial<PrMark> = {}, listing: Partial<PrListing> = {}): InboxRow => ({
+  key: `pennant/pennant!${number}`,
+  repo: "pennant/pennant",
+  mark: {
+    number,
+    url: "",
+    headRefName: "",
+    isDraft: false,
+    state: "OPEN",
+    checksState: "PASSING" as PrMark["checksState"],
+    mergeable: null,
+    mergeStateStatus: null,
+    reviewDecision: null,
+    ...mark,
+  },
+  listing: {
+    title,
+    author: "Sam Lee",
+    authorAvatar: null,
+    updatedAt: ago(12),
+    additions: 0,
+    deletions: 0,
+    commentCount: 0,
+    isCrossRepository: false,
+    viewerDidAuthor: true,
+    reviewRequested: false,
+    ...listing,
+  },
+});
+
+/// GitLab: the Pull requests page on a GitLab project, GitLab's mark on the
+/// repo pick and its merge requests listed as pull requests are.
+function GitLabRequests() {
+  const row = (r: InboxRow) => (
+    <PullRow key={r.key} row={r} sessions={[]} botOf={() => undefined} onOpenSession={noop} showRepo={false} picked={false} onPick={noop} />
+  );
+  return (
+    <Real>
+      <Sheet className="w-[352px] py-2 @container">
+        <div className="flex items-center px-3 pb-2">
+          <RepoMenu gitlab repo="pennant/pennant" repos={[{ id: "pennant/pennant", name: "pennant/pennant" }]} onPick={noop} placeholder="" />
+        </div>
+        <ListGroup label="Open" count={3}>
+          {row(mr(128, "Fix login loop"))}
+          {row(mr(127, "Add dark mode", { isDraft: true }, { author: "Ana Ruiz", updatedAt: ago(140) }))}
+          {row(mr(124, "Bump dependencies", {}, { author: "Ana Ruiz", updatedAt: ago(1560) }))}
+        </ListGroup>
+      </Sheet>
+    </Real>
+  );
+}
+
+const subtask = (title: string, busy = false): CrewRow => ({
+  item: { sessionId: title, title } as SessionIndexItem,
+  busy,
+  asking: false,
+  unread: false,
+  background: false,
+  serving: [],
+});
+
+/// Subtasks: the card a task draws over its composer, one subtask working.
+function SubtasksCard() {
+  return (
+    <Real>
+      <Sheet className="w-[352px] pt-3">
+        <Subtasks rows={[subtask("Write API tests", true), subtask("Update the docs"), subtask("Add a migration")]} onOpen={noop} />
+      </Sheet>
+    </Real>
+  );
+}
+
 const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean }> }[] = [
+  { title: "Terminal tabs", takes: { "terminal-tab": { name: "A task's Terminal tab, lit beside its chat and Diff", Art: TerminalTabs } } },
+  { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Settings › Sandboxes, Instabox connected", Art: SandboxAccounts } } },
+  { title: "Bases that set themselves up", takes: { "base-build": { name: "A base's build, Auto fix done, saving", Art: BaseBuild } } },
+  { title: "GitLab", takes: { "gitlab-requests": { name: "Merge requests on the Pull requests page", Art: GitLabRequests } } },
+  { title: "Subtasks", takes: { "subtasks-card": { name: "The Subtasks card, one working", Art: SubtasksCard } } },
   {
     title: "Google Antigravity",
     takes: {
@@ -1302,6 +1530,10 @@ const ROWS: { title: string; takes: Record<string, { name: string; Art: () => Re
     },
   },
 ];
+
+// A capture is zoomed 6.4 times, so a canvas (the working orb) paints at that
+// density too, or it comes out as blurred pixels.
+if (new URLSearchParams(location.search).has("art")) Object.defineProperty(window, "devicePixelRatio", { get: () => 6.4 });
 
 function Demo() {
   const one = new URLSearchParams(location.search).get("art");
