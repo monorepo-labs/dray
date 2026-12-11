@@ -2,6 +2,8 @@ package com.yogesh.dray.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -28,6 +30,12 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalContext
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.net.PairLink
@@ -110,8 +118,10 @@ fun App(incoming: PairLink?, consumed: () -> Unit) {
         }
     }
     val forward = remember { mutableStateOf(true) }
-    fun push(r: Route) { forward.value = true; stack.add(r) }
-    fun pop() { if (stack.size > 1) { forward.value = false; stack.removeAt(stack.lastIndex) } }
+    // A card the switcher grew to full screen is already where the chat is, so its route lands with no slide.
+    val instant = remember { mutableStateOf(false) }
+    fun push(r: Route) { forward.value = true; instant.value = false; stack.add(r) }
+    fun pop() { if (stack.size > 1) { forward.value = false; instant.value = false; stack.removeAt(stack.lastIndex) } }
 
     LaunchedEffect(incoming) {
         if (incoming != null) {
@@ -149,12 +159,29 @@ fun App(incoming: PairLink?, consumed: () -> Unit) {
     val holder = rememberSaveableStateHolder()
     val context = LocalContext.current
     val task = remember { NewTask(store, context.applicationContext) }
+    val scope = rememberCoroutineScope()
+    // The chat the switcher was entered from while it is up, and that chat as it looked then.
+    var switching by remember { mutableStateOf<SessionKey?>(null) }
+    var shot by remember { mutableStateOf<ImageBitmap?>(null) }
+    val screen = rememberGraphicsLayer()
+    val enterSwitcher = { key: SessionKey ->
+        if (switching == null) scope.launch {
+            shot = runCatching { screen.toImageBitmap() }.getOrNull()
+            switching = key
+        }
+        Unit
+    }
 
-    CompositionLocalProvider(LocalNewTask provides task, LocalOpenSession provides { push(Route.Session(it)) }) { Box(Modifier.fillMaxSize()) {
+    CompositionLocalProvider(LocalNewTask provides task, LocalOpenSession provides { push(Route.Session(it)) }, LocalEnterSwitcher provides enterSwitcher) { Box(Modifier.fillMaxSize()) {
         AnimatedContent(
             stack.last(),
+            Modifier.drawWithContent {
+                screen.record { this@drawWithContent.drawContent() }
+                drawLayer(screen)
+            },
             transitionSpec = {
-                if (forward.value) (slideInHorizontally { it / 4 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 8 } + fadeOut())
+                if (instant.value) EnterTransition.None togetherWith ExitTransition.None
+                else if (forward.value) (slideInHorizontally { it / 4 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 8 } + fadeOut())
                 else (slideInHorizontally { -it / 8 } + fadeIn()) togetherWith (slideOutHorizontally { it / 4 } + fadeOut())
             },
             label = "route",
@@ -194,6 +221,23 @@ fun App(incoming: PairLink?, consumed: () -> Unit) {
                 Route.Issues -> IssuesScreen(::pop) { server, issue -> push(Route.Issue(server, issue.id, issue.identifier)) }
                 is Route.Issue -> IssueDetailScreen(route.server, route.id, route.identifier, ::pop) { push(Route.Session(it)) }
             } }
+        }
+        switching?.let { from ->
+            val keys = remember(from) { store.switcherKeys(from) }
+            SwitcherView(from, keys, shot) { picked ->
+                if (picked != null) {
+                    instant.value = true
+                    // The bot under a task opened over it pops back to; anything else opens on its own, over the list.
+                    val under = stack.indexOfLast { it is Route.Session && store.chatOf(it.key) == picked }
+                    if (under >= 0) while (stack.size > under + 1) stack.removeAt(stack.lastIndex)
+                    else {
+                        while (stack.size > 1) stack.removeAt(stack.lastIndex)
+                        stack.add(Route.Session(picked))
+                    }
+                }
+                switching = null
+                shot = null
+            }
         }
         Box(Modifier.align(Alignment.TopCenter).statusBarsPadding()) { ErrorToast() }
     } }

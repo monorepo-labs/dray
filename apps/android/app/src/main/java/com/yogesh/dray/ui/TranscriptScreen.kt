@@ -133,7 +133,9 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
         },
     ) {
         Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().background(Dray.page).statusBarsPadding().navigationBarsPadding().imePadding()) {
+        Column(Modifier.fillMaxSize().background(Dray.page).statusBarsPadding().navigationBarsPadding().imePadding()
+            // A bot's task, which the list hides, has no switcher to swipe into.
+            .then(if (item?.hidden == true) Modifier else Modifier.switcherEdge(key))) {
             TitleBar(key, back, openChanges)
             Box(Modifier.weight(1f)) {
                 SelectionContainer {
