@@ -895,11 +895,12 @@ order?: number | null,
 autoMerge?: boolean, };
 
 /**
- * A Blobatar face: which silhouette and which hue. Strings and degrees rather
- * than the library's 0–1 trait positions, so a later generation of the
- * library moving its cut points cannot change a face somebody picked.
+ * A bot's face: which shape and which colour, by name. `hue` is the colour as
+ * degrees, the only thing a build from before colour names reads, so every
+ * pick writes the nearest one beside the name; a face saved with no name is
+ * read off its hue alone (#2034).
  */
-export type BotAvatar = { shape: string, hue: number, };
+export type BotAvatar = { shape: string, hue: number, colour?: string, };
 
 /**
  * A packed bot, waiting on the server that packed it to be carried away.

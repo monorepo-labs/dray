@@ -1,0 +1,207 @@
+/* A bot face's life by state (#2034). Idle is still. Alive is
+   Grok Bot's own motion: a breath with a glance left then right at its peak,
+   and a blink, at a pace BotFace sets through --bf-cycle and --bf-blink.
+   Working runs the same motion at half its reach, its eyes turned into
+   three pulsing typing dots for as long as it works.
+   The pointer's follow runs over any of them. Amplitudes come in as
+   variables BotFace sets for the face's size and pace. */
+
+.bot-face .bf-breathe,
+.bot-face .bf-glance,
+.bot-face .bf-blink {
+  animation-delay: var(--bf-delay, 0s);
+  animation-iteration-count: infinite;
+  animation-timing-function: ease-in-out;
+}
+
+.bot-face .bf-breathe {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+}
+
+.bot-face .bf-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.bot-face[data-motion][data-state="alive"] .bf-breathe,
+.bot-face[data-motion][data-state="working"] .bf-breathe {
+  animation-name: bf-breathe;
+  animation-duration: var(--bf-cycle, 5s);
+}
+
+.bot-face[data-motion][data-state="alive"] .bf-glance,
+.bot-face[data-motion][data-state="working"] .bf-glance {
+  animation-name: bf-glance;
+  animation-duration: var(--bf-cycle, 5s);
+}
+
+.bot-face[data-motion][data-state="alive"] .bf-blink,
+.bot-face[data-motion][data-state="working"] .bf-blink {
+  animation-name: bf-blink;
+  animation-duration: var(--bf-blink, 2s);
+}
+
+/* Working: the eyes squash round and fade as three dots fade in where they
+   were, in 0.3s, and come back the same way when work ends. */
+.bot-face .bf-eye-l,
+.bot-face .bf-eye-r,
+.bot-face .bf-eye-dots {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    transform 0.3s ease-in-out,
+    opacity 0.3s ease-in-out;
+}
+
+.bot-face .bf-eye-dots {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.bot-face[data-state="working"] .bf-eye-dots {
+  opacity: 1;
+  transform: none;
+}
+
+.bot-face[data-state="working"] .bf-eye-l {
+  opacity: 0;
+  transform: translateX(-2.2px) scaleY(0.46);
+}
+
+.bot-face[data-state="working"] .bf-eye-r {
+  opacity: 0;
+  transform: translateX(2.2px) scaleY(0.46);
+}
+
+/* The dots rise one after another, a chat app's "typing…": 1.2s a round,
+   each 0.15s behind the last, dimming only a little between. */
+.bot-face .bf-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.bot-face[data-motion] .bf-dot {
+  animation: bf-dot 1.2s ease-in-out infinite;
+}
+
+.bot-face[data-motion] .bf-dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.bot-face[data-motion] .bf-dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+/* In the light theme a flat face's eyes are light, as the gradient's are;
+   BotFace marks only the eyes of colours light eyes show on. */
+[data-mode="light"] .bot-face .bf-ink {
+  fill: rgb(255 255 255 / 0.92);
+}
+
+/* A dev build's switch: gradient faces with dark eyes in the dark theme,
+   to compare with the light ones they have as built. */
+[data-mode="dark"] .bot-face .bf-gloss-dark {
+  fill: #1d2440;
+}
+
+/* Gradient white on a dark sheet: next to near-black its pale tints read as
+   plain white, and a light edge glow lit the edges where the shade is
+   deepest, so it looked flat. Here its tints go deeper and the pink glow
+   darker. */
+[data-mode="dark"] .bot-face {
+  --bf-white-mid: #d4d7e7;
+  --bf-white-deep: #8589a8;
+  --bf-white-rim: #b295b2;
+}
+
+/* Flat white would vanish on the light theme's sheet, so it is drawn black
+   there; the dark theme keeps it white. */
+[data-mode="light"] .bot-face .bf-white {
+  fill: #1f1f1f;
+  stroke: none;
+}
+
+/* Following the pointer: the eyes are BotFace's, and the body's motion holds
+   where it is rather than jump back to rest, picking up again on leave. */
+.bot-face[data-rolling] .bf-breathe,
+.bot-face[data-rolling] .bf-glance {
+  animation-play-state: paused;
+}
+
+@keyframes bf-breathe {
+  0%,
+  15% {
+    transform: scale(1);
+  }
+  42%,
+  50% {
+    transform: scale(var(--bf-breathe));
+  }
+  77%,
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes bf-glance {
+  0%,
+  30% {
+    transform: translateX(0);
+  }
+  38%,
+  55% {
+    transform: translateX(var(--bf-left));
+  }
+  62%,
+  72% {
+    transform: translateX(var(--bf-right));
+  }
+  82%,
+  100% {
+    transform: translateX(0);
+  }
+}
+
+@keyframes bf-dot {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.7;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+/* Shut in about a seventh of a blink cycle, eased in and out: a pill, a dot,
+   a dash, and back. A slow cycle gives a lazy blink, a fast one a quick one. */
+@keyframes bf-blink {
+  0%,
+  40% {
+    transform: scaleY(1);
+    animation-timing-function: cubic-bezier(0.55, 0, 0.9, 0.45);
+  }
+  45.5% {
+    transform: scaleY(0.12);
+  }
+  47% {
+    transform: scaleY(0.12);
+    animation-timing-function: cubic-bezier(0.1, 0.55, 0.45, 1);
+  }
+  54.5%,
+  100% {
+    transform: scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-face .bf-breathe,
+  .bot-face .bf-glance,
+  .bot-face .bf-blink,
+  .bot-face .bf-dot {
+    animation: none;
+  }
+}

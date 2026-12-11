@@ -1510,7 +1510,7 @@ async fn dispatch(request: Request, app: &Sink) -> Result<Response> {
             Attached::There(session) => Ok(Response::Session { session }),
         },
         Request::CreateBot(create) => {
-            let avatar = bots::face(create.shape.as_deref(), create.hue)?;
+            let avatar = bots::face(create.shape.as_deref(), create.hue, create.colour.as_deref())?;
             let bot = bots::create_bot(create.name, Some(avatar)).await?;
             crate::analytics::bot_created(None, "cli");
             app.emit(bots::BOTS_CHANGED, ()).ok();

@@ -26,11 +26,11 @@ const LABEL: Record<State, string> = { working: "Working", waiting: "Waiting on 
 
 /// The slot every design shares: the subagent row's orb while it works, the
 /// waiting orb while it is held on the reader, the task's face once done.
-function Slot({ task, size = 20, hovered }: { task: Task; size?: number; hovered: boolean }) {
+function Slot({ task, size = 20 }: { task: Task; size?: number }) {
   if (task.state === "done") {
     return (
       <span className="flex shrink-0 items-center justify-center" style={{ width: size, height: size }}>
-        <BotAvatar seed={task.id} avatar={undefined} follow={hovered} className="block size-full scale-[1.18]" />
+        <BotAvatar seed={task.id} avatar={undefined} className="block size-full" />
       </span>
     );
   }
@@ -59,9 +59,9 @@ const VARIANTS: { name: string; note: string; render: (task: Task, hovered: bool
   {
     name: "A · Chip",
     note: "Hugs its title, filled, no border. Reads as an attachment to the bot's message.",
-    render: (t, h) => (
+    render: (t) => (
       <button type="button" className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-full bg-muted py-1 pr-3 pl-1.5 text-ui transition-colors hover:bg-muted/70">
-        <Slot task={t} size={20} hovered={h} />
+        <Slot task={t} size={20} />
         <span className="truncate">{t.title}</span>
       </button>
     ),
@@ -69,9 +69,9 @@ const VARIANTS: { name: string; note: string; render: (task: Task, hovered: bool
   {
     name: "B · Card",
     note: "Bordered card at a fixed width, chevron on the right. Today's shape, one line.",
-    render: (t, h) => (
+    render: (t) => (
       <button type="button" className="group flex w-full max-w-sm cursor-pointer items-center gap-2.5 rounded-xl border border-border bg-card py-2 pr-2.5 pl-2.5 text-left shadow-(--shadow-card) transition-colors hover:bg-muted/40">
-        <Slot task={t} size={22} hovered={h} />
+        <Slot task={t} size={22} />
         <span className="min-w-0 flex-1 truncate text-ui">{t.title}</span>
         <ChevronRight className="size-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5" />
       </button>
@@ -80,9 +80,9 @@ const VARIANTS: { name: string; note: string; render: (task: Task, hovered: bool
   {
     name: "C · Link",
     note: "No container at all, a line in the flow of the chat. Arrow shows on hover.",
-    render: (t, h) => (
+    render: (t) => (
       <button type="button" className="group flex max-w-full cursor-pointer items-center gap-2 text-left text-ui">
-        <Slot task={t} size={20} hovered={h} />
+        <Slot task={t} size={20} />
         <span className="truncate underline decoration-muted-foreground/30 underline-offset-4 group-hover:decoration-foreground">{t.title}</span>
         <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
       </button>
@@ -91,9 +91,9 @@ const VARIANTS: { name: string; note: string; render: (task: Task, hovered: bool
   {
     name: "D · Inbox line",
     note: "The sidebar's bot row, flattened: title, then the task's latest line dimmed after it.",
-    render: (t, h) => (
+    render: (t) => (
       <button type="button" className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-ui transition-colors hover:bg-muted/50">
-        <Slot task={t} size={22} hovered={h} />
+        <Slot task={t} size={22} />
         <span className="shrink-0 font-medium">{t.title}</span>
         <span className="min-w-0 flex-1 truncate text-muted-foreground/60">{t.last}</span>
       </button>
@@ -102,11 +102,11 @@ const VARIANTS: { name: string; note: string; render: (task: Task, hovered: bool
   {
     name: "E · Event",
     note: "Centred between hairlines, the way a messenger marks someone joining.",
-    render: (t, h) => (
+    render: (t) => (
       <button type="button" className="group flex w-full cursor-pointer items-center gap-3 text-ui">
         <span className="h-px flex-1 bg-border" />
         <span className="flex min-w-0 items-center gap-2 text-muted-foreground group-hover:text-foreground">
-          <Slot task={t} size={18} hovered={h} />
+          <Slot task={t} size={18} />
           <span className="truncate">{t.title}</span>
         </span>
         <span className="h-px flex-1 bg-border" />
@@ -116,9 +116,9 @@ const VARIANTS: { name: string; note: string; render: (task: Task, hovered: bool
   {
     name: "F · Thread bar",
     note: "A rule down the left, like a quoted reply. Ties the task to the message above it.",
-    render: (t, h) => (
+    render: (t) => (
       <button type="button" className="flex w-full cursor-pointer items-center gap-2.5 border-l-2 border-border py-1 pl-3 text-left text-ui transition-colors hover:border-foreground/40">
-        <Slot task={t} size={20} hovered={h} />
+        <Slot task={t} size={20} />
         <span className="min-w-0 flex-1 truncate">{t.title}</span>
         <span className="shrink-0 text-[11px] text-muted-foreground/60">Open</span>
       </button>
@@ -136,9 +136,9 @@ function Grouped() {
     <div className="flex w-full max-w-md flex-col divide-y divide-border overflow-hidden rounded-xl border border-border bg-card shadow-(--shadow-card)">
       {TASKS.map((t) => (
         <Hover key={t.id}>
-          {(h) => (
+          {() => (
             <button type="button" className="group flex w-full cursor-pointer items-center gap-2.5 px-2.5 py-2 text-left text-ui transition-colors hover:bg-muted/40">
-              <Slot task={t} size={22} hovered={h} />
+              <Slot task={t} size={22} />
               <span className="min-w-0 flex-1 truncate">{t.title}</span>
               <ChevronRight className="size-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5" />
             </button>

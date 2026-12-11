@@ -67,7 +67,7 @@ const ROWS: { row: CrewRow; pr?: PrMark }[] = [
 const PRS = new Map(ROWS.map((r) => [r.row.item.sessionId, r.pr]));
 
 const face = (item: SessionIndexItem) => (
-  <BotAvatar seed={item.sessionId} avatar={seededAvatar(item.sessionId)} className="block size-4 shrink-0 scale-[1.18]" />
+  <BotAvatar seed={item.sessionId} avatar={seededAvatar(item.sessionId)} className="block size-4 shrink-0" />
 );
 
 /// The bot's titlebar row with its remote task lit: the bot's chat, both task
