@@ -7,7 +7,6 @@ import BotFace, {
   FACE_SHAPES,
   type FaceFinish,
   type FaceState,
-  type WorkStyle,
   swatchBackground,
 } from "@/components/BotFace";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -21,8 +20,8 @@ import "../App.css";
 /// Nothing in the app uses the new faces yet.
 
 /// What every face on the page shows, from the switches at the top. The
-/// query opens on any of it: `?finish=gradient&state=working&work=think&pace=0.8`.
-type Look = { finish: FaceFinish; state: FaceState; work: WorkStyle; pace: number };
+/// query opens on any of it: `?finish=gradient&state=attention&pace=0.8`.
+type Look = { finish: FaceFinish; state: FaceState; pace: number };
 
 function lookFromQuery(): Look {
   const q = new URLSearchParams(location.search);
@@ -30,7 +29,6 @@ function lookFromQuery(): Look {
   return {
     finish: q.get("finish") === "gradient" ? "gradient" : "flat",
     state: state === "working" || state === "attention" ? state : "idle",
-    work: q.get("work") === "think" ? "think" : "read",
     pace: Math.min(1, Math.max(0, Number(q.get("pace") ?? 0.5))),
   };
 }
@@ -153,14 +151,9 @@ const STATES = [
     what: "Grok Bot's motion: a breath (up 7.5%, held, back) with a glance left then right at its peak, and a blink that squashes the pill to a dot, a dash and back. The pace slider runs it from Chill (10s breath, 4s blink, 0.6 of the reach: barely moving) through the middle (5s, 2s, Grok Bot's own) to Urgent (2.5s, 1s, 1.4 of the reach).",
   },
   {
-    name: "Working: reading",
-    how: "State: Working, Reading.",
-    what: "The eyes run along a line left to right in 1.1s, hop back to the next line down, three lines, then back to the top: a 4.2s loop. One quick blink a loop.",
-  },
-  {
-    name: "Working: thinking",
-    how: "State: Working, Thinking.",
-    what: "The face bobs 3px every 1.4s while the eyes, turned up, drift slowly from one side to the other and back over 5.6s. A quick blink every 2.8s.",
+    name: "Working",
+    how: "State: Working.",
+    what: "Typing: the eyes rest low and drift along the line in 5s, the face taps down 1.2px in a burst of four taps then a burst of two (0.15s a tap) every 2.4s, and every 7s the eyes come up for a look and a blink, then go back down.",
   },
   {
     name: "Follow",
@@ -275,11 +268,6 @@ const FACE_STATES: { value: FaceState; label: string }[] = [
   { value: "attention", label: "Needs attention" },
 ];
 
-const WORK_STYLES: { value: WorkStyle; label: string }[] = [
-  { value: "read", label: "Reading" },
-  { value: "think", label: "Thinking" },
-];
-
 function Controls({ look, set }: { look: Look; set: (change: Partial<Look>) => void }) {
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -294,16 +282,6 @@ function Controls({ look, set }: { look: Look; set: (change: Partial<Look>) => v
           {f.label}
         </Chip>
       ))}
-      {look.state === "working" && (
-        <>
-          <span className="mx-1 h-4 w-px bg-border" />
-          {WORK_STYLES.map((w) => (
-            <Chip key={w.value} on={look.work === w.value} onClick={() => set({ work: w.value })}>
-              {w.label}
-            </Chip>
-          ))}
-        </>
-      )}
       {look.state === "attention" && (
         <label className="ml-2 flex items-center gap-2 text-xs text-muted-foreground">
           Chill

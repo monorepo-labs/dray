@@ -1,7 +1,8 @@
 /* A bot face's life by state (#2034). Idle is still. Needs attention is
    Grok Bot's own motion: a breath with a glance left then right at its peak,
    and a blink, at a pace BotFace sets through --bf-cycle and --bf-blink.
-   Working reads as busy: eyes scanning lines, or a bob with eyes looking up.
+   Working types: eyes down on the keys, small bobs in bursts like
+   keystrokes, and now and then a glance up and a blink.
    The pointer's follow runs over any of them. Amplitudes come in as
    variables BotFace sets for the face's size and pace. */
 
@@ -38,33 +39,22 @@
   animation-duration: var(--bf-blink, 2s);
 }
 
-/* Reading: the eyes run along a line, hop back to the next one down, three
-   lines, then up to the top again; blinks are rarer, as when absorbed. */
-.bot-face[data-motion][data-state="working"][data-work="read"] .bf-glance {
-  animation-name: bf-read;
-  animation-duration: 4.2s;
+/* Typing, calm enough to run for minutes: the eyes rest low and drift along
+   the line being typed, the face taps down a pixel or so in bursts of four,
+   and every 7s the eyes come up for a look and a blink, then go back down. */
+.bot-face[data-motion][data-state="working"] .bf-breathe {
+  animation-name: bf-type-tap;
+  animation-duration: 2.4s;
 }
 
-.bot-face[data-motion][data-state="working"][data-work="read"] .bf-blink {
-  animation-name: bf-blink-short;
-  animation-duration: 4.2s;
+.bot-face[data-motion][data-state="working"] .bf-glance {
+  animation-name: bf-type-look;
+  animation-duration: 7s;
 }
 
-/* Thinking: the whole face bobs steadily while the eyes, turned up, drift
-   from one side to the other and back. */
-.bot-face[data-motion][data-state="working"][data-work="think"] .bf-breathe {
-  animation-name: bf-bob;
-  animation-duration: 1.4s;
-}
-
-.bot-face[data-motion][data-state="working"][data-work="think"] .bf-glance {
-  animation-name: bf-think;
-  animation-duration: 5.6s;
-}
-
-.bot-face[data-motion][data-state="working"][data-work="think"] .bf-blink {
-  animation-name: bf-blink-short;
-  animation-duration: 2.8s;
+.bot-face[data-motion][data-state="working"] .bf-blink {
+  animation-name: bf-type-blink;
+  animation-duration: 7s;
 }
 
 /* Following the pointer: the eyes are BotFace's, and the body's motion holds
@@ -108,51 +98,62 @@
   }
 }
 
-@keyframes bf-read {
-  0% {
-    transform: translate(calc(var(--bf-amp) * -6px), calc(var(--bf-amp) * -3px));
-  }
-  27% {
-    transform: translate(calc(var(--bf-amp) * 6px), calc(var(--bf-amp) * -3px));
-  }
-  33% {
-    transform: translate(calc(var(--bf-amp) * -6px), 0);
-  }
-  60% {
-    transform: translate(calc(var(--bf-amp) * 6px), 0);
-  }
-  66% {
-    transform: translate(calc(var(--bf-amp) * -6px), calc(var(--bf-amp) * 3px));
-  }
-  93% {
-    transform: translate(calc(var(--bf-amp) * 6px), calc(var(--bf-amp) * 3px));
-  }
-  100% {
-    transform: translate(calc(var(--bf-amp) * -6px), calc(var(--bf-amp) * -3px));
-  }
-}
-
-@keyframes bf-bob {
+/* Two bursts of taps a cycle, each tap down and back in 0.15s, the second
+   burst shorter, with rests between. */
+@keyframes bf-type-tap {
   0%,
+  6%,
+  12%,
+  18%,
+  24%,
+  55%,
+  61%,
+  67%,
   100% {
     transform: translateY(0);
   }
-  50% {
-    transform: translateY(calc(var(--bf-amp) * -3px));
+  3%,
+  9%,
+  15%,
+  21%,
+  58%,
+  64% {
+    transform: translateY(calc(var(--bf-amp) * 1.2px));
   }
 }
 
-@keyframes bf-think {
-  0%,
+@keyframes bf-type-look {
+  0% {
+    transform: translate(calc(var(--bf-amp) * -3px), calc(var(--bf-amp) * 4px));
+  }
+  70% {
+    transform: translate(calc(var(--bf-amp) * 3px), calc(var(--bf-amp) * 4px));
+  }
+  76%,
+  84% {
+    transform: translate(0, calc(var(--bf-amp) * -2px));
+  }
+  92%,
   100% {
-    transform: translate(calc(var(--bf-amp) * 5px), calc(var(--bf-amp) * -7px));
+    transform: translate(calc(var(--bf-amp) * -3px), calc(var(--bf-amp) * 4px));
   }
-  40%,
-  50% {
-    transform: translate(calc(var(--bf-amp) * -5px), calc(var(--bf-amp) * -7px));
+}
+
+/* The blink lands while the eyes are up, about 250ms of the 7s. */
+@keyframes bf-type-blink {
+  0%,
+  78% {
+    transform: scaleY(1);
+    animation-timing-function: cubic-bezier(0.55, 0, 0.9, 0.45);
   }
-  90% {
-    transform: translate(calc(var(--bf-amp) * 5px), calc(var(--bf-amp) * -7px));
+  79.5%,
+  80% {
+    transform: scaleY(0.12);
+    animation-timing-function: cubic-bezier(0.1, 0.55, 0.45, 1);
+  }
+  82%,
+  100% {
+    transform: scaleY(1);
   }
 }
 
@@ -172,25 +173,6 @@
     animation-timing-function: cubic-bezier(0.1, 0.55, 0.45, 1);
   }
   54.5%,
-  100% {
-    transform: scaleY(1);
-  }
-}
-
-/* The same blink in a narrower slice of its cycle, for the working loops,
-   whose long cycles would otherwise draw it out: about 270ms in 4.2s. */
-@keyframes bf-blink-short {
-  0%,
-  44% {
-    transform: scaleY(1);
-    animation-timing-function: cubic-bezier(0.55, 0, 0.9, 0.45);
-  }
-  46.5%,
-  47.2% {
-    transform: scaleY(0.12);
-    animation-timing-function: cubic-bezier(0.1, 0.55, 0.45, 1);
-  }
-  50.5%,
   100% {
     transform: scaleY(1);
   }

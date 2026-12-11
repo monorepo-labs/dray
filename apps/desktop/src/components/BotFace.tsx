@@ -74,12 +74,8 @@ export function swatchBackground(hue: number, finish: FaceFinish = "flat"): stri
 export type FaceMotion = "full" | "subtle";
 
 /// What the bot is doing, as its face shows it: `idle` holds still,
-/// `working` looks busy, `attention` breathes, glances and blinks.
+/// `working` types, `attention` breathes, glances and blinks.
 export type FaceState = "idle" | "working" | "attention";
-
-/// How a working face looks busy: eyes scanning lines, or a bob with the
-/// eyes turned up.
-export type WorkStyle = "read" | "think";
 
 /// A bot's face drawn from our own shapes: an upright body and two upright
 /// pill eyes, the same size on every shape. A bot with no pick takes one
@@ -93,7 +89,6 @@ export default function BotFace({
   motion,
   finish = "flat",
   state = "idle",
-  work = "read",
   pace = 0.5,
 }: {
   seed: string;
@@ -102,7 +97,6 @@ export default function BotFace({
   motion?: FaceMotion;
   finish?: FaceFinish;
   state?: FaceState;
-  work?: WorkStyle;
   pace?: number;
 }) {
   const face = avatar ?? seededAvatar(seed);
@@ -125,7 +119,6 @@ export default function BotFace({
       className={cn("bot-face shrink-0", className)}
       data-motion={motion}
       data-state={state}
-      data-work={work}
       data-rolling={rolling || undefined}
       style={{ "--bf-delay": delay, ...paceVars(motion, pace) } as React.CSSProperties}
       onPointerEnter={motion ? follow.track : undefined}
