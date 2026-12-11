@@ -78,12 +78,8 @@ export type FaceMotion = "full" | "subtle";
 
 /// What the bot is doing, as its face shows it: `idle` holds still,
 /// `attention` breathes, glances and blinks, and `working` does the same at
-/// half the reach while typing.
+/// half the reach, its eyes turned into three pulsing typing dots.
 export type FaceState = "idle" | "working" | "attention";
-
-/// Where a working face shows it is typing: three dots `beside` it, or its
-/// own `eyes` turning into the dots, and back now and then for a look.
-export type TypingStyle = "beside" | "eyes";
 
 /// A bot's face drawn from our own shapes: an upright body and two upright
 /// pill eyes, the same size on every shape. A bot with no pick takes one
@@ -98,7 +94,6 @@ export default function BotFace({
   finish = "flat",
   state = "idle",
   pace = 0.5,
-  typing = "beside",
 }: {
   seed: string;
   avatar: Avatar | null | undefined;
@@ -107,7 +102,6 @@ export default function BotFace({
   finish?: FaceFinish;
   state?: FaceState;
   pace?: number;
-  typing?: TypingStyle;
 }) {
   const face = avatar ?? seededAvatar(seed);
   const name = isShape(face.shape) ? face.shape : (RETIRED[face.shape] ?? "round");
@@ -124,7 +118,6 @@ export default function BotFace({
   const [light, mid, deep] = glossStops(face.hue);
   const lightEyes = gloss && !PALE.has(face.hue);
   const eyeFill = lightEyes ? `url(#${id}e)` : gloss ? "#1d2440" : EYE_INK;
-  const eyeDots = state === "working" && typing === "eyes";
   return (
     <svg
       viewBox="0 0 100 100"
@@ -132,7 +125,6 @@ export default function BotFace({
       className={cn("bot-face shrink-0", className)}
       data-motion={motion}
       data-state={state}
-      data-typing={state === "working" ? typing : undefined}
       data-rolling={rolling || undefined}
       style={{ "--bf-delay": delay, ...paceVars(motion, state === "working" ? null : pace) } as React.CSSProperties}
       onPointerEnter={motion ? follow.track : undefined}
@@ -184,38 +176,22 @@ export default function BotFace({
           <g className="bf-glance">
             {[50 - EYE.gap / 2 - EYE.width, 50 + EYE.gap / 2].map((x, i) => (
               <g key={x} ref={(el) => void (eyes.current[i] = el)}>
-                <g className={i ? "bf-morph-r" : "bf-morph-l"}>
+                <g className={i ? "bf-eye-r" : "bf-eye-l"}>
                   <rect className="bf-blink" x={x} y={top} width={EYE.width} height={EYE.height} rx={EYE.width / 2} fill={eyeFill} />
                 </g>
               </g>
             ))}
-            {eyeDots && <EyeDots y={EYE_CENTRE[name]} fill={eyeFill} />}
+            <EyeDots y={EYE_CENTRE[name]} fill={eyeFill} />
           </g>
         </g>
       </g>
-      {state === "working" && typing === "beside" && <TypingDots small={motion === "subtle"} />}
     </svg>
-  );
-}
-
-/// Three big dots at the face's bottom right, over its edge, the way a chat
-/// shows someone typing. Larger against the face at row sizes, so they still
-/// read at 16px. Drawn in the theme's text colour, which stands out on its
-/// background in light and dark alike.
-function TypingDots({ small }: { small: boolean }) {
-  const [r, step] = small ? [8, 19] : [6, 15];
-  return (
-    <g style={{ fill: "var(--foreground, #888)" }}>
-      {[2, 1, 0].map((i) => (
-        <circle key={i} className="bf-dot" cx={104 - i * step} cy={100} r={r} />
-      ))}
-    </g>
   );
 }
 
 /// The eyes as a typing indicator: three dots in the eyes' place, the outer
 /// two where the eyes squash down to, spread a little so a 16px face still
-/// shows three. BotFace.css runs the swap between them.
+/// shows three. Always drawn, so BotFace.css can fade them in and out.
 const DOT = { r: 6.5, step: 17 };
 
 function EyeDots({ y, fill }: { y: number; fill: string }) {

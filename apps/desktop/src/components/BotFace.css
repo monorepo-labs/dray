@@ -1,8 +1,8 @@
 /* A bot face's life by state (#2034). Idle is still. Needs attention is
    Grok Bot's own motion: a breath with a glance left then right at its peak,
    and a blink, at a pace BotFace sets through --bf-cycle and --bf-blink.
-   Working runs the same motion at half its reach, beside three typing
-   dots.
+   Working runs the same motion at half its reach, its eyes turned into
+   three pulsing typing dots for as long as it works.
    The pointer's follow runs over any of them. Amplitudes come in as
    variables BotFace sets for the face's size and pace. */
 
@@ -42,69 +42,43 @@
   animation-duration: var(--bf-blink, 2s);
 }
 
-/* Typing in the eyes, a 6s loop: the eyes squash round and fade as three
-   dots fade in where they were (0.36s), the dots pulse for about 4.3s, then
-   swap back the same way for a glance left and right and a blink before the
-   next round. The breath carries on at half reach throughout. */
-.bot-face[data-motion][data-state="working"][data-typing="eyes"] .bf-glance {
-  animation-name: bf-eyes-look;
-  animation-duration: 6s;
-}
-
-.bot-face[data-motion][data-state="working"][data-typing="eyes"] .bf-blink {
-  animation-name: bf-eyes-blink;
-  animation-duration: 6s;
-}
-
-.bot-face .bf-morph-l,
-.bot-face .bf-morph-r,
+/* Working: the eyes squash round and fade as three dots fade in where they
+   were, in 0.3s, and come back the same way when work ends. */
+.bot-face .bf-eye-l,
+.bot-face .bf-eye-r,
 .bot-face .bf-eye-dots {
   transform-box: fill-box;
   transform-origin: center;
-  animation-delay: var(--bf-delay, 0s);
-  animation-duration: 6s;
-  animation-iteration-count: infinite;
-  animation-timing-function: ease-in-out;
-}
-
-.bot-face[data-motion][data-typing="eyes"] .bf-morph-l {
-  animation-name: bf-morph-l;
-}
-
-.bot-face[data-motion][data-typing="eyes"] .bf-morph-r {
-  animation-name: bf-morph-r;
+  transition:
+    transform 0.3s ease-in-out,
+    opacity 0.3s ease-in-out;
 }
 
 .bot-face .bf-eye-dots {
   opacity: 0;
+  transform: scale(0.6);
 }
 
-.bot-face[data-motion][data-typing="eyes"] .bf-eye-dots {
-  animation-name: bf-eye-dots;
-}
-
-/* In the eyes' place the dots stay strong: the pulse lifts them, and dims
-   them only a little. */
-.bot-face[data-motion] .bf-eye-dots .bf-dot {
-  animation-name: bf-eye-dot;
-}
-
-/* Still, the dots stand in for the eyes for good. */
-.bot-face:not([data-motion])[data-typing="eyes"] .bf-eye-dots {
+.bot-face[data-state="working"] .bf-eye-dots {
   opacity: 1;
+  transform: none;
 }
 
-.bot-face:not([data-motion])[data-typing="eyes"] .bf-morph-l,
-.bot-face:not([data-motion])[data-typing="eyes"] .bf-morph-r {
+.bot-face[data-state="working"] .bf-eye-l {
   opacity: 0;
+  transform: translateX(-2.2px) scaleY(0.46);
 }
 
-/* The typing dots rise and brighten one after another, a chat app's
-   "typing…": 1.2s a round, each dot 0.15s behind the last. */
+.bot-face[data-state="working"] .bf-eye-r {
+  opacity: 0;
+  transform: translateX(2.2px) scaleY(0.46);
+}
+
+/* The dots rise one after another, a chat app's "typing…": 1.2s a round,
+   each 0.15s behind the last, dimming only a little between. */
 .bot-face .bf-dot {
   transform-box: fill-box;
   transform-origin: center;
-  opacity: 0.4;
 }
 
 .bot-face[data-motion] .bf-dot {
@@ -160,85 +134,7 @@
   }
 }
 
-@keyframes bf-morph-l {
-  0%,
-  84%,
-  100% {
-    transform: none;
-    opacity: 1;
-  }
-  6%,
-  78% {
-    transform: translateX(-2.2px) scaleY(0.46);
-    opacity: 0;
-  }
-}
-
-@keyframes bf-morph-r {
-  0%,
-  84%,
-  100% {
-    transform: none;
-    opacity: 1;
-  }
-  6%,
-  78% {
-    transform: translateX(2.2px) scaleY(0.46);
-    opacity: 0;
-  }
-}
-
-@keyframes bf-eye-dots {
-  0%,
-  84%,
-  100% {
-    transform: scale(0.6);
-    opacity: 0;
-  }
-  6%,
-  78% {
-    transform: scale(1);
-    opacity: 1;
-  }
-}
-
-/* While the eyes are back: a look left, then right, then home. */
-@keyframes bf-eyes-look {
-  0%,
-  84% {
-    transform: translateX(0);
-  }
-  88% {
-    transform: translateX(calc(var(--bf-amp) * -4px));
-  }
-  93% {
-    transform: translateX(calc(var(--bf-amp) * 3px));
-  }
-  98%,
-  100% {
-    transform: translateX(0);
-  }
-}
-
-/* One blink while the eyes are back, about 250ms. */
-@keyframes bf-eyes-blink {
-  0%,
-  94% {
-    transform: scaleY(1);
-    animation-timing-function: cubic-bezier(0.55, 0, 0.9, 0.45);
-  }
-  95.8%,
-  96.3% {
-    transform: scaleY(0.12);
-    animation-timing-function: cubic-bezier(0.1, 0.55, 0.45, 1);
-  }
-  98.3%,
-  100% {
-    transform: scaleY(1);
-  }
-}
-
-@keyframes bf-eye-dot {
+@keyframes bf-dot {
   0%,
   60%,
   100% {
@@ -248,19 +144,6 @@
   30% {
     transform: translateY(-4px);
     opacity: 1;
-  }
-}
-
-@keyframes bf-dot {
-  0%,
-  60%,
-  100% {
-    transform: translateY(0);
-    opacity: 0.4;
-  }
-  30% {
-    transform: translateY(-4px);
-    opacity: 0.95;
   }
 }
 
@@ -289,10 +172,7 @@
   .bot-face .bf-breathe,
   .bot-face .bf-glance,
   .bot-face .bf-blink,
-  .bot-face .bf-dot,
-  .bot-face .bf-morph-l,
-  .bot-face .bf-morph-r,
-  .bot-face .bf-eye-dots {
+  .bot-face .bf-dot {
     animation: none;
   }
 }

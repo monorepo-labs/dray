@@ -7,7 +7,6 @@ import BotFace, {
   FACE_SHAPES,
   type FaceFinish,
   type FaceState,
-  type TypingStyle,
   swatchBackground,
 } from "@/components/BotFace";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -21,8 +20,8 @@ import "../App.css";
 /// Nothing in the app uses the new faces yet.
 
 /// What every face on the page shows, from the switches at the top. The
-/// query opens on any of it: `?finish=gradient&state=working&typing=eyes&pace=0.8`.
-type Look = { finish: FaceFinish; state: FaceState; pace: number; typing: TypingStyle };
+/// query opens on any of it: `?finish=gradient&state=attention&pace=0.8`.
+type Look = { finish: FaceFinish; state: FaceState; pace: number };
 
 function lookFromQuery(): Look {
   const q = new URLSearchParams(location.search);
@@ -31,7 +30,6 @@ function lookFromQuery(): Look {
     finish: q.get("finish") === "gradient" ? "gradient" : "flat",
     state: state === "working" || state === "attention" ? state : "idle",
     pace: Math.min(1, Math.max(0, Number(q.get("pace") ?? 0.5))),
-    typing: q.get("typing") === "eyes" ? "eyes" : "beside",
   };
 }
 
@@ -154,8 +152,8 @@ const STATES = [
   },
   {
     name: "Working",
-    how: "State: Working, then Dots beside or Dots as eyes.",
-    what: "Needs attention's motion at its middle pace and half its reach, while typing. Dots beside: three big dots at the bottom right rise and brighten one after another, 1.2s a round, in the theme's text colour, larger against the face at row sizes. Dots as eyes: every 6s the eyes squash round and fade into three dots in their place (0.36s), which pulse the same way for about 4.3s, then turn back into eyes for a glance left and right and a blink.",
+    how: "State: Working.",
+    what: "Needs attention's motion at its middle pace and half its reach, the eyes turned into three typing dots for as long as it works: they squash round and fade into the dots in 0.3s, and the dots rise one after another, 1.2s a round, each 0.15s behind the last. Leaving Working turns them back the same way.",
   },
   {
     name: "Follow",
@@ -264,11 +262,6 @@ const FINISHES: { value: FaceFinish; label: string }[] = [
   { value: "gradient", label: "Gradient" },
 ];
 
-const TYPING_STYLES: { value: TypingStyle; label: string }[] = [
-  { value: "beside", label: "Dots beside" },
-  { value: "eyes", label: "Dots as eyes" },
-];
-
 const FACE_STATES: { value: FaceState; label: string }[] = [
   { value: "idle", label: "Idle" },
   { value: "working", label: "Working" },
@@ -289,16 +282,6 @@ function Controls({ look, set }: { look: Look; set: (change: Partial<Look>) => v
           {f.label}
         </Chip>
       ))}
-      {look.state === "working" && (
-        <>
-          <span className="mx-1 h-4 w-px bg-border" />
-          {TYPING_STYLES.map((t) => (
-            <Chip key={t.value} on={look.typing === t.value} onClick={() => set({ typing: t.value })}>
-              {t.label}
-            </Chip>
-          ))}
-        </>
-      )}
       {look.state === "attention" && (
         <label className="ml-2 flex items-center gap-2 text-xs text-muted-foreground">
           Chill
