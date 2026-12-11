@@ -440,7 +440,7 @@ function PrButton({ pr, status }: { pr: PrMark; status: ReturnType<typeof prStat
         {conflict && (
           <span
             aria-hidden
-            className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-destructive ring-1 ring-sidebar"
+            className="absolute -top-0.5 right-0 size-1.5 rounded-full bg-destructive ring-1 ring-sidebar"
           />
         )}
       </span>
