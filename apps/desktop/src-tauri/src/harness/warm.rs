@@ -55,6 +55,9 @@ pub struct Picks {
     pub fast: bool,
     /// The project, which is also the folder the spare runs in.
     pub cwd: String,
+    /// For a task taking a one-task machine's checkout in place (#1927)
+    /// rather than a thread on the checkout as it is.
+    pub in_place: bool,
 }
 
 impl Picks {
@@ -65,6 +68,7 @@ impl Picks {
             && self.permission_mode == other.permission_mode
             && self.fast == other.fast
             && self.cwd == other.cwd
+            && self.in_place == other.in_place
     }
 }
 
@@ -117,10 +121,22 @@ impl Parked {
     }
 }
 
+/// The branch an in-place spare's checkout was moved onto before it spawned,
+/// and where it was. Made first because Claude Code reads the branch and
+/// recent commits into its context as it starts, so a spare spawned on the
+/// old branch would tell its task the wrong one.
+#[derive(Clone, Debug)]
+pub struct Branched {
+    pub branch: String,
+    pub back: String,
+}
+
 /// A parked child and what it was started on.
 pub struct Spare {
     picks: Picks,
     parked: Parked,
+    /// Set for an in-place spare: the session takes this branch with it.
+    pub branched: Option<Branched>,
     /// The `DRAY_SESSION_ID` it was spawned with.
     alias: String,
     born: Instant,
@@ -142,9 +158,13 @@ impl Spare {
         }
     }
 
-    /// Stops the child without waiting on it: nothing has run in it yet.
+    /// Stops the child without waiting on it: nothing has run in it yet. An
+    /// in-place spare's branch goes with it.
     pub fn discard(self) {
         self.parked.discard();
+        if let Some(branched) = self.branched {
+            unbranch(self.picks.cwd, branched);
+        }
     }
 
     /// Makes the spare `session_id`'s, and the agent's `dray` calls with it.
@@ -202,6 +222,29 @@ pub async fn take(picks: &Picks) -> Option<Spare> {
     ready.then(|| pool.spare.take()).flatten()
 }
 
+/// [`take`] for a task about to take the checkout at `cwd` in place, called
+/// under the lock that judges it free. Any other spare holding that checkout
+/// on a branch of its own is stopped, and a park still making one is
+/// overtaken, so the task never branches from under a spare: theirs is
+/// deleted once the task has moved the checkout on.
+pub async fn take_in_place(picks: Option<&Picks>, cwd: &str) -> Option<Spare> {
+    let mut pool = POOL.lock().await;
+    let now = Instant::now();
+    let ready = pool.spare.as_mut().is_some_and(|spare| {
+        picks.is_some_and(|p| p.in_place && spare.picks.same(p)) && spare.branched.is_some() && spare.usable(now)
+    });
+    if ready {
+        return pool.spare.take();
+    }
+    if pool.spare.as_ref().is_some_and(|s| s.picks.in_place && s.picks.cwd == cwd) {
+        retire(&mut pool, now);
+    }
+    if pool.parking.as_ref().is_some_and(|(_, p)| p.in_place && p.cwd == cwd) {
+        pool.parking = None;
+    }
+    None
+}
+
 /// Has a spare on `picks` ready soon: kept where one is up, else started,
 /// replacing one on other picks.
 pub fn want(picks: Picks) {
@@ -250,6 +293,23 @@ async fn ensure(picks: Picks) -> Result<()> {
         pool.tickets
     };
 
+    // Branched outside the pool's lock, as the spawn is: a fetch can take
+    // seconds. A checkout a task already holds gets no spare at all, since the
+    // next task there gets a worktree, which no spare can stand in for.
+    let branched = match picks.in_place {
+        true => match crate::session::branch_for_spare(&picks.cwd).await {
+            Some(branched) => Some(branched),
+            None => {
+                let mut pool = POOL.lock().await;
+                if pool.parking.as_ref().is_some_and(|(t, _)| *t == ticket) {
+                    pool.parking = None;
+                }
+                return Ok(());
+            }
+        },
+        false => None,
+    };
+
     let alias = uuid::Uuid::new_v4().to_string();
     let parked = match picks.harness {
         Harness::ClaudeCode => claude_code::warm::park(&picks, &alias).await.map(Parked::ClaudeCode),
@@ -271,16 +331,26 @@ async fn ensure(picks: Picks) -> Result<()> {
         Ok(parked) => parked,
         Err(e) => {
             pool.backoff.insert(picks.harness, now + BACKOFF);
+            if let Some(branched) = branched {
+                unbranch(picks.cwd, branched);
+            }
             return Err(e);
         }
     };
+    let spare = Spare { picks, parked, branched, alias, born: now, wanted: now };
     if !current {
-        parked.discard();
+        spare.discard();
         return Ok(());
     }
     retire(&mut pool, now);
-    pool.spare = Some(Spare { picks, parked, alias, born: now, wanted: now });
+    pool.spare = Some(spare);
     Ok(())
+}
+
+/// Puts an unused in-place spare's checkout back, later and off the caller's
+/// locks, since it waits on the lock a task branching in place holds.
+fn unbranch(cwd: String, branched: Branched) {
+    tokio::spawn(async move { crate::session::unbranch_spare(&cwd, &branched).await });
 }
 
 /// Stops the spare there is, backing its harness off where it had exited on
@@ -329,6 +399,7 @@ mod tests {
             permission_mode: ApprovalPolicy::Auto,
             fast: false,
             cwd: cwd.into(),
+            in_place: false,
         }
     }
 
@@ -343,6 +414,7 @@ mod tests {
         assert!(!spare.same(&Picks { harness: Harness::Codex, ..picks("/p", "haiku") }), "another agent");
         assert!(!spare.same(&Picks { fast: true, ..picks("/p", "haiku") }), "fast");
         assert!(!spare.same(&Picks { permission_mode: ApprovalPolicy::Plan, ..picks("/p", "haiku") }), "stance");
+        assert!(!spare.same(&Picks { in_place: true, ..picks("/p", "haiku") }), "a task in place");
     }
 
     /// An agent's `dray` call naming its spare's placeholder reaches the

@@ -645,9 +645,9 @@ export function shareServer(sessionId: string, port: number, browser = sessionId
   });
 }
 
-/** False where the first share sets up its tunnel first, asked of the session's own machine. */
-export function shareReady(sessionId: string) {
-  return invoke<boolean>("share_ready", {}, serverOfSession(sessionId)).catch(() => true);
+/** False where the link must wait on a certificate first, asked of the session's own machine. */
+export function shareReady(sessionId: string, port: number) {
+  return invoke<boolean>("share_ready", { sessionId, port }, serverOfSession(sessionId)).catch(() => true);
 }
 
 export function stopShare(sessionId: string, port: number) {

@@ -1558,17 +1558,23 @@ wrap_life_span_handler! {
             0
         }
 
-        /// Handled here. Left to CEF, a close on a child view is delivered
-        /// to the window holding it — Dray's main window — which raised the
-        /// app's own quit prompt for every tab closed. Answering `1` alone is
-        /// not enough either: CEF then waits for the view hierarchy to be
-        /// torn down, so the tab's view is pulled out of the window here and
-        /// `on_before_close` follows from that.
+        /// Handled here on the Mac and Windows. Left to CEF, a close on a
+        /// child view is delivered to the window holding it — Dray's main
+        /// window — which raised the app's own quit prompt for every tab
+        /// closed. Answering `1` alone is not enough either: CEF then waits
+        /// for the view hierarchy to be torn down, so the tab's view is
+        /// pulled out of the window here and `on_before_close` follows.
+        ///
+        /// **Linux answers `0`**, as cefclient does: CEF's X11 host sends
+        /// `WM_DELETE_WINDOW` to the tab's own window, never the main one,
+        /// and only that handler destroys it and tells the browser. It reads
+        /// no `DestroyNotify`, so a window destroyed here left the close
+        /// waiting forever and the tab in the strip (#1991).
         fn do_close(&self, browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
             let view = browser.and_then(|b| b.host()).map(|h| handle_of(&h)).unwrap_or(0);
             #[cfg(target_os = "linux")]
             if view != 0 {
-                x11::destroy(view);
+                x11::refocus_webview(view);
             }
             #[cfg(windows)]
             if view != 0 {
@@ -1582,7 +1588,7 @@ wrap_life_span_handler! {
                 refocus_webview(view);
                 view.removeFromSuperview();
             }
-            1
+            if cfg!(target_os = "linux") { 0 } else { 1 }
         }
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {

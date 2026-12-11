@@ -79,6 +79,12 @@ const EVENTS: AgentEvent[] = [
     number: 912,
     url: "https://github.com/acme/web/pull/912",
   }),
+  user("And the GitLab side?"),
+  event({
+    type: "issue_card",
+    repo: "acme/platform/api",
+    issues: [row(57, "Rate limit the export endpoint", [label("backend", "#428bca")], "The export endpoint has no rate limit, so one client can queue hundreds of exports at once.")],
+  }),
   user("What's #142 about exactly?"),
   event({ type: "issue_card", repo: "acme/web", issues: [UPLOAD] }),
   say("A 12 MB file takes the tab down. I'd add a size check before the upload and chunk anything over 8 MB."),

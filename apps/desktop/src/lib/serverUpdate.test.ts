@@ -24,6 +24,11 @@ describe("olderThan", () => {
     expect(olderThan({ id: "vps", release: "0.24.0-beta.2" }, SINCE.boat)).toBe(true);
   });
 
+  it("refuses providers to cli-v0.29.0, which shipped without them", () => {
+    expect(olderThan({ id: "vps", release: "0.29.0" }, SINCE.sandboxes)).toBe(true);
+    expect(olderThan({ id: "vps", release: "0.30.0" }, SINCE.sandboxes)).toBe(false);
+  });
+
   it("never asks a server that has said no release", () => {
     expect(olderThan({ id: "vps", release: null }, SINCE.boat)).toBe(false);
     expect(olderThan({ id: "local", release: "0.1.0" }, SINCE.boat)).toBe(false);

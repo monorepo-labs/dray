@@ -32,7 +32,8 @@ const bumped = channel<void>();
 /// answers with, narrowed to the one question this file asks.
 ///
 /// [useIntegrations]: ../hooks/useIntegrations.ts
-export type Connected = { linear: boolean; github: boolean };
+/// GitLab is never a listing pick, so nothing connects it here (#2007).
+export type Connected = { linear: boolean; github: boolean; gitlab?: false };
 
 export function connectedTrackers(integrations: IntegrationsView | null): Connected {
   return { linear: !!integrations?.linear, github: !!integrations?.github };

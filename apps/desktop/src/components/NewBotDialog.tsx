@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import AgentSignIn from "@/components/AgentSignIn";
 import BotAvatar from "@/components/BotAvatar";
+import { swatchBackground } from "@/components/BotFace";
 import { CloudIcon } from "@/components/DrayIcons";
 import ServerFilledIcon from "@/components/icons/ServerFilledIcon";
 import { FailureLine } from "@/components/ServerUpdateLine";
@@ -17,7 +18,8 @@ import {
 import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import PermissionSelector, { offersPermissionModes } from "@/components/composer/PermissionSelector";
-import { DEFAULT_AVATAR, HUES, SHAPES, swatch } from "@/lib/botAvatar";
+import { COLOURS, DEFAULT_AVATAR, SHAPES, colourOf, shapeOf, withColour } from "@/lib/botAvatar";
+import { useFaceFinish } from "@/lib/faceFinish";
 import { refreshBots, serverOfBot } from "@/lib/bots";
 import { moveBot, type SignInAgent, signedIn, startBotMachine, subscribe, useCloudBots } from "@/lib/cloudBots";
 import { stanceFor } from "@/lib/permission";
@@ -83,6 +85,7 @@ export default function NewBotDialog({
 }) {
   const [name, setName] = useState("");
   const [avatar, setAvatar] = useState<Avatar>(DEFAULT_AVATAR);
+  const finish = useFaceFinish();
   const [permissionMode, setPermissionMode] = useState<ApprovalPolicy>("auto");
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -221,7 +224,7 @@ export default function NewBotDialog({
       <DialogContent className="max-w-96 gap-5">
         <DialogTitle>{editing ? "Edit bot" : "New bot"}</DialogTitle>
 
-        <BotAvatar seed={seed} avatar={avatar} animate="always" className="mx-auto size-24" />
+        <BotAvatar seed={seed} avatar={avatar} state="alive" pace={0} className="mx-auto size-24" />
 
         <form
           onSubmit={(e) => {
@@ -242,35 +245,38 @@ export default function NewBotDialog({
         <div role="radiogroup" aria-label="Shape" className="grid grid-cols-5 justify-items-center gap-2">
           {SHAPES.map((shape) => (
             <button
-              key={shape.name}
+              key={shape}
               type="button"
               role="radio"
-              aria-checked={avatar.shape === shape.name}
-              aria-label={shape.name}
-              onClick={() => setAvatar((a) => ({ ...a, shape: shape.name }))}
+              aria-checked={shapeOf(avatar) === shape}
+              aria-label={shape}
+              onClick={() => setAvatar((a) => ({ ...a, shape }))}
               className={cn(
                 "flex size-12 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-muted/60",
-                avatar.shape === shape.name && "bg-[var(--fill-soft,var(--muted))] hover:bg-[var(--fill-soft,var(--muted))]",
+                shapeOf(avatar) === shape && "bg-[var(--fill-soft,var(--muted))] hover:bg-[var(--fill-soft,var(--muted))]",
               )}
             >
-              <BotAvatar seed={seed} avatar={{ shape: shape.name, hue: avatar.hue }} className="size-9" />
+              <BotAvatar seed={seed} avatar={{ ...avatar, shape }} className="size-9" />
             </button>
           ))}
         </div>
 
-        <div role="radiogroup" aria-label="Colour" className="flex flex-wrap justify-center gap-2.5">
-          {HUES.map((colour) => (
+        <div role="radiogroup" aria-label="Colour" className="grid grid-cols-6 justify-items-center gap-2.5">
+          {COLOURS.map((colour) => (
             <button
-              key={colour.hue}
+              key={colour.name}
               type="button"
               role="radio"
-              aria-checked={avatar.hue === colour.hue}
-              aria-label={colour.name}
-              onClick={() => setAvatar((a) => ({ ...a, hue: colour.hue }))}
-              style={{ background: swatch(colour.hue) }}
+              aria-checked={colourOf(avatar)?.name === colour.name}
+              aria-label={colour.label}
+              onClick={() => setAvatar((a) => withColour(a, colour))}
+              style={{ background: swatchBackground(colour, finish) }}
               className={cn(
-                "size-7 cursor-pointer rounded-full ring-offset-2 ring-offset-popover",
-                avatar.hue === colour.hue && "ring-2 ring-ring/70",
+                // White needs an edge on a white sheet.
+                "size-7 cursor-pointer rounded-full shadow-[inset_0_0_0_1px_rgb(0_0_0/0.12)] ring-offset-2 ring-offset-popover",
+                colourOf(avatar)?.name === colour.name && "ring-2 ring-ring/70",
+                // Flat white faces draw black on the light theme, so its swatch does too.
+                finish === "flat" && colour.name === "white" && "[[data-mode=light]_&]:bg-[#1f1f1f]!",
               )}
             />
           ))}

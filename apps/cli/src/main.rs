@@ -17,7 +17,9 @@ mod machine;
 mod library;
 mod memory;
 mod routine;
+mod sandbox;
 mod secret;
+mod terminal;
 mod transcription;
 mod setup;
 mod upload;
@@ -26,7 +28,7 @@ use dray_proto::{
     encode_line, AddVideo, AttachSession, BrowserAction, MergeCard, IssueCard, BrowserRequest, CreateSession, Envelope, Get, Is, IssueInput,
     LinkIssues, ListSessions, Locator, OnMachine, RenameSession, Request, Response, SendMessage, SessionRef,
     React, SessionSummary, SetAside, SetModel, SetNeed, SettleSession, ShareAction, ShareRequest,
-    AskQuestion, QuestionRef, QuestionSummary,
+    AskQuestion, MessageRef, QuestionRef, QuestionSummary,
 };
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -83,6 +85,9 @@ enum Command {
     Secret(secret::SecretCommand),
     /// Drive this session's browser: open pages, read them, click and type.
     Browser(BrowserCommand),
+    /// Read and drive this session's terminal tab: run commands, read the screen.
+    #[command(arg_required_else_help = true)]
+    Terminal(terminal::TerminalArgs),
     /// Pin a question for the user in this chat's "Waiting on you" card until
     /// they answer it or dismiss it: `dray ask "Keep the cap or stream?"`.
     /// `dray ask ls` lists yours; `dray ask done <id>` takes one back.
@@ -108,6 +113,10 @@ enum Command {
     /// use, delete. Phones and desktops dictating here use the one in use.
     #[command(subcommand, arg_required_else_help = true)]
     Transcription(transcription::TranscriptionCommand),
+    /// Sandboxes for tasks: connect a provider, sign in the logins bases
+    /// carry, and set up, build and rebuild each project's base.
+    #[command(subcommand, arg_required_else_help = true)]
+    Sandbox(sandbox::SandboxCommand),
     /// The machines this one reaches: add, list, rename, connect, remove.
     #[command(subcommand, arg_required_else_help = true)]
     Machine(machine::MachineCommand),
@@ -198,6 +207,18 @@ enum SessionCommand {
     /// replying: 👍 got it, 👀 looking into it, ✅ done, 🎉 celebrate,
     /// ❤️ thanks, 😂 funny, 😢 sorry to hear. End the turn with no text after it.
     React(ReactArgs),
+    /// Print one message from a chat, by the id a reply names it with
+    /// ("[Replying to message <id>]"). This session's chat unless --session.
+    Message(MessageArgs),
+}
+
+#[derive(Args)]
+struct MessageArgs {
+    /// The message's id, as the reply named it.
+    id: String,
+    /// The session whose chat holds it. Defaults to this one.
+    #[arg(long)]
+    session: Option<String>,
 }
 
 #[derive(Args)]
@@ -209,7 +230,7 @@ struct ReactArgs {
 
 #[derive(Args)]
 struct IssueCardArgs {
-    /// The repository, as owner/name.
+    /// The repository, as owner/name, or a GitLab project as group/subgroup/project.
     repo: String,
     /// Issue numbers, in the order to list them: 12 15 #18.
     #[arg(required = true, value_parser = issue_number)]
@@ -393,7 +414,7 @@ enum IssueCommand {
 
 #[derive(Args)]
 struct IssueLinkArgs {
-    /// Issue identifiers, like DRA-53 or owner/repo#12.
+    /// Issue identifiers, like DRA-53, owner/repo#12 or group/subgroup/project#12.
     #[arg(required = true, value_name = "ISSUE")]
     session_and_issues: Vec<String>,
 
@@ -602,11 +623,13 @@ fn run() -> Result<(), String> {
         Command::Secret(command) => secret::run(command),
         Command::Transcription(command) => transcription::run(command),
         Command::Browser(args) => browser(args),
+        Command::Terminal(args) => terminal::run(args),
         Command::Video(VideoCommand::Add(args)) => add_media(args.file, args.name, args.session, false),
         Command::Image(ImageCommand::Add(args)) => add_media(args.file, args.name, args.session, true),
         Command::Share(args) => share(args),
         Command::Ask(args) => ask(args),
         Command::Upload(args) => upload::run(args),
+        Command::Sandbox(command) => sandbox::run(command),
         Command::Machine(command) => machine::run(command),
         Command::Server(command) => setup::server(command),
         Command::Login => setup::login(),
@@ -635,14 +658,17 @@ fn machine_refusal(command: &Command) -> Option<String> {
         | Command::Issue(_)
         | Command::Draft(_)
         | Command::Browser(_)
+        | Command::Terminal(_)
         | Command::Share(_)
         | Command::New(_)
         | Command::Ls(_)
         | Command::Send(_)
-        | Command::Ask(_) => None,
+        | Command::Ask(_)
+        // The provider's key and the bases live on whichever server holds it.
+        | Command::Sandbox(_) => None,
         Command::Bot(command) => bot::machine_refusal(command),
         // These act on this machine, or on nothing a server answers.
-        _ => Some("--machine takes session, draft, issue, browser, share and bot commands".into()),
+        _ => Some("--machine takes session, draft, issue, browser, terminal, share, sandbox and bot commands".into()),
     }
 }
 
@@ -654,6 +680,7 @@ fn session(command: SessionCommand) -> Result<(), String> {
         SessionCommand::MergeCard(args) => return merge_card(args),
         SessionCommand::IssueCard(args) => return issue_card(args),
         SessionCommand::React(args) => return react(args),
+        SessionCommand::Message(args) => return read_message(args),
         SessionCommand::Model(args) => return set_model(args),
         SessionCommand::Rename(args) => (
             Request::RenameSession(RenameSession { session_id: args.session_id, title: args.title }),
@@ -966,6 +993,21 @@ fn ask(args: AskArgs) -> Result<(), String> {
             for q in &questions {
                 print_question(q);
             }
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+fn read_message(args: MessageArgs) -> Result<(), String> {
+    let session_id = args
+        .session
+        .or_else(parent_session_id)
+        .ok_or("name the chat with --session <id>, or run this from inside a Dray session.")?;
+    match send(Request::ReadMessage(MessageRef { session_id, id: args.id }))? {
+        Response::Message { text } => {
+            println!("{text}");
             Ok(())
         }
         Response::Error { message } => Err(message),

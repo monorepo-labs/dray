@@ -49,9 +49,16 @@ data class MergeCard(
     val machine: String? = null,
     val repo: String? = null,
 ) {
-    /** Where `pr_marks` and `merge_pr` run on the chat's server: the checkout, or for a task on another machine its GitHub slug. */
-    val prPath: String get() = repo?.let { "github:$it" } ?: projectPath
+    /** Where `pr_marks` and `merge_pr` run on the chat's server: the checkout, or for a task on another machine its repo's key. */
+    val prPath: String get() = repo?.let(::slugKey) ?: projectPath
 }
+
+/**
+ * The key a server reads a repo's PRs through with no checkout: `github:owner/name`, or a
+ * GitLab project's `gitlab:host/group/project` as it already is (`slugKey` in `pr.ts`).
+ */
+fun slugKey(slug: String): String = if (slug.startsWith("gitlab:")) slug else "github:$slug"
+
 
 /** `dray session issue-card`'s card: GitHub issues the bot showed the reader, as GitHub had them when posted. */
 @Serializable
