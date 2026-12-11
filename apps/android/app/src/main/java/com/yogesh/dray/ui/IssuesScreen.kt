@@ -94,9 +94,12 @@ private class IssuesPrefs(context: Context) {
     var repo by mutableStateOf(prefs.getString("issues.repo", "").orEmpty())
     var linearScope by mutableStateOf(prefs.getString("issues.linearScope", "assigned")!!)
     var githubScope by mutableStateOf(prefs.getString("issues.githubScope", "assigned")!!)
+    /** GitHub's pick with no repository: one search across every repo, so its own pair and default. */
+    var allScope by mutableStateOf(prefs.getString("issues.githubAllScope", "involved")!!)
 
     fun save() = prefs.edit().putString("issues.tracker", tracker).putString("issues.repo", repo)
-        .putString("issues.linearScope", linearScope).putString("issues.githubScope", githubScope).apply()
+        .putString("issues.linearScope", linearScope).putString("issues.githubScope", githubScope)
+        .putString("issues.githubAllScope", allScope).apply()
 }
 
 /**
@@ -125,10 +128,18 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
     val scope = rememberCoroutineScope()
 
     val github = picks.tracker == "github"
-    val scopePick = if (github) picks.githubScope else picks.linearScope
     val live = store.trackerServer
     // Before any server is up, the last one read through stands in, so its answers draw.
     val server = store.trackerOr(model.home)
+    // A server from before #2048 reads one repository at a time, so it keeps the old flow.
+    val legacy = server != null && model.legacy[server] == true
+    val needsRepo = legacy && github && picks.repo.isEmpty()
+    val allRepos = github && picks.repo.isEmpty() && !legacy
+    val scopePick = when {
+        !github -> picks.linearScope
+        allRepos -> picks.allScope
+        else -> picks.githubScope.takeIf { it != "involved" } ?: "assigned"
+    }
     val integrations = server?.let { model.integrations[it] }
     val connected = integrations?.let { if (github) it.github != null else it.linear != null }
     val q = server?.let { IssueQuery(it, picks.tracker, scopePick, github && closed, picks.repo, team, project, label, issueType, text.trim()) }
@@ -142,7 +153,7 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
     }
     // Typing waits a beat, so a word is one read rather than one per letter.
     LaunchedEffect(q?.key, live, connected) {
-        if (live == null || q == null || connected != true || (github && picks.repo.isEmpty())) return@LaunchedEffect
+        if (live == null || q == null || connected != true || needsRepo) return@LaunchedEffect
         if (q.text.isNotEmpty()) delay(350)
         model.list(q, force = false, withSettled = settledOpen && !github)
     }
@@ -169,7 +180,7 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
                 scope.launch {
                     live?.let { s ->
                         if (integrations == null) model.readIntegrations(s)
-                        if (q != null && !(github && picks.repo.isEmpty())) model.list(q, force = true, withSettled = settledOpen && !github)
+                        if (q != null && !needsRepo) model.list(q, force = true, withSettled = settledOpen && !github)
                     }
                     refreshing = false
                 }
@@ -190,12 +201,20 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
                     else -> {
                         item("scopes") {
                             Box(Modifier.padding(horizontal = Dray.Space.l, vertical = Dray.Space.s)) {
-                                val options = if (github) listOf("assigned" to "Assigned to me", "all" to "All") else listOf("assigned" to "Assigned to me", "created" to "Created")
+                                val options = when {
+                                    allRepos -> listOf("involved" to "Involves me", "assigned" to "Assigned to me")
+                                    github -> listOf("assigned" to "Assigned to me", "all" to "All")
+                                    else -> listOf("assigned" to "Assigned to me", "created" to "Created")
+                                }
                                 ChipRow {
                                     items(options.size) { i ->
                                         val (value, title) = options[i]
                                         PickChip(title, scopePick == value) {
-                                            if (github) picks.githubScope = value else picks.linearScope = value
+                                            when {
+                                                allRepos -> picks.allScope = value
+                                                github -> picks.githubScope = value
+                                                else -> picks.linearScope = value
+                                            }
                                             picks.save()
                                         }
                                     }
@@ -207,8 +226,8 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
                                 }
                             }
                         }
-                        content(github, picks, filters, q!!, list, error, text, closed, scopePick, settledOpen,
-                            pickRepo = { picks.repo = it; picks.save() },
+                        content(github, needsRepo, allRepos, filters, q!!, list, error, text, closed, scopePick, settledOpen,
+                            pickRepo = { picks.repo = it; picks.githubScope = "assigned"; picks.save() },
                             toggleSettled = {
                                 settledOpen = !settledOpen
                                 if (settledOpen && model.settled[q.key] == null && live != null) scope.launch { model.listSettled(q) }
@@ -230,10 +249,14 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
                     if (connected == true && filters != null) {
                         PickDivider()
                         if (github) {
-                            val repos = filters.teams
-                            if (repos.isNotEmpty()) {
-                                PickMenu("Repository", repos.firstOrNull { it.id == picks.repo }?.name ?: "Choose", repos.map { it.id to it.name }, picks.repo, pick = {
-                                    picks.repo = it; picks.save(); label = null; issueType = null
+                            val repos = filters.teams.map { it.id to it.name }
+                            if (repos.isNotEmpty() || !legacy) {
+                                val face = repos.firstOrNull { it.first == picks.repo }?.second ?: if (legacy) "Choose" else "All repositories"
+                                PickMenu("Repository", face, if (legacy) repos else listOf("" to "All repositories") + repos, picks.repo, pick = {
+                                    picks.repo = it
+                                    // Each view lands on its own default.
+                                    if (it.isEmpty()) picks.allScope = "involved" else picks.githubScope = "assigned"
+                                    picks.save(); label = null; issueType = null
                                 })
                             }
                             if (filters.issueTypes.isNotEmpty()) {
@@ -261,15 +284,15 @@ fun IssuesScreen(back: () -> Unit, open: (server: String, issue: Issue) -> Unit)
 }
 
 private fun LazyListScope.content(
-    github: Boolean, picks: IssuesPrefs, filters: com.yogesh.dray.model.IssueFilters?, q: IssueQuery, list: List<Issue>?,
+    github: Boolean, needsRepo: Boolean, allRepos: Boolean, filters: com.yogesh.dray.model.IssueFilters?, q: IssueQuery, list: List<Issue>?,
     error: com.yogesh.dray.model.IssueUnavailable?, text: String, closed: Boolean, scope: String, settledOpen: Boolean,
     pickRepo: (String) -> Unit, toggleSettled: () -> Unit, settled: List<Issue>?, open: (Issue) -> Unit,
 ) {
     error?.let { e ->
         item("error") { Text(inlineMarkdown(e.sentence(q.tracker)), Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
     }
-    if (github && picks.repo.isEmpty()) {
-        // Nothing is read until a repository is picked: the repositories are the empty state.
+    if (needsRepo) {
+        // An older server reads nothing until a repository is picked: the repositories are the empty state.
         when {
             filters == null -> item("reading") { Reading() }
             filters.teams.isEmpty() -> item("no-repos") { Note("Attach a project with a GitHub remote to see its issues.") }
@@ -293,14 +316,16 @@ private fun LazyListScope.content(
         list == null && error == null -> item("reading") { Reading() }
         list.isNullOrEmpty() && list != null -> item("empty") {
             Note(if (text.isNotBlank()) "No issue matches that." else when {
+                closed && scope == "involved" -> "Nothing closed involves you."
                 closed -> if (scope == "all") "No closed issues in this repository." else "Nothing closed is assigned to you."
+                scope == "involved" -> "Nothing open involves you."
                 scope == "created" -> "Nothing you filed is open."
                 scope == "all" -> "No open issues in this repository."
                 else -> "Nothing assigned to you."
             })
         }
         list == null -> {}
-        github -> for (i in list) item("i-${i.id}") { IssueRowView(i, scopeAll) { open(i) } }
+        github -> for (i in list) item("i-${i.id}") { IssueRowView(i, scopeAll, showRepo = allRepos) { open(i) } }
         else -> grouped("open", list, scopeAll, open)
     }
     // Done and Cancelled are Linear's, start closed, and are read only once opened.
@@ -341,7 +366,7 @@ private fun LazyListScope.grouped(prefix: String, list: List<Issue>, showAssigne
 
 /** One issue: its state, its title over its number, priority, labels and people. */
 @Composable
-private fun IssueRowView(issue: Issue, showAssignee: Boolean, onClick: () -> Unit) {
+private fun IssueRowView(issue: Issue, showAssignee: Boolean, showRepo: Boolean = false, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick).padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -352,6 +377,7 @@ private fun IssueRowView(issue: Issue, showAssignee: Boolean, onClick: () -> Uni
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val foot = Dray.Font.footnote.copy(color = Dray.tertiary)
                 Text(issue.short, style = foot, maxLines = 1)
+                if (showRepo) issue.team?.let { Text(it.substringAfterLast('/'), style = foot, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 if (issue.tracker == "linear" && issue.priority != "none") PriorityGlyph(issue.priority)
                 issue.issueType?.let { LabelDot(it) }
                 for (l in issue.labels.take(2)) LabelDot(l)

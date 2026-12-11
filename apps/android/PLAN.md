@@ -115,7 +115,10 @@ reads and drives it over the same WebSocket the desktop and iOS use
   once, from `page-pulls.json` and `page-issues.json` in the cache dir on a
   fresh launch, and reads behind it (`store/Pulls.kt`, `store/Issues.kt`).
   The PR list's search box narrows by title, number, author or branch on the
-  phone; the issues one asks the tracker. A PR's page reads it through
+  phone; the issues one asks the tracker. GitHub with no repository picked is
+  one search for what involves the reader across every repo (#2048); a server
+  from before it refuses that read, and the page falls back to picking a repo.
+  A PR's page reads it through
   `prs_for_branch` and its description, labels and reviewers through
   `pr_detail` (#1511), and reuses the PR sheet's readiness, checks and
   comments. A comment opens whole in place, replies and threads with it.
