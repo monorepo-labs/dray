@@ -70,8 +70,8 @@ pub mod login;
 /// `dray ask`, the questions an agent files for the reader (#1937). v39
 /// added `dray bot memory`, for v30's reason. v40 added `dray session
 /// message`, the text of a message a reply names by id (#2020). v41 added
-/// `dray sandbox`, for v30's reason.
-pub const PROTOCOL_VERSION: u32 = 41;
+/// `dray sandbox`, for v30's reason, and v42 `dray terminal`.
+pub const PROTOCOL_VERSION: u32 = 42;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -187,6 +187,7 @@ impl Request {
             Request::BotMemory(_) => 39,
             Request::ReadMessage(_) => 40,
             Request::Sandbox(_) => 41,
+            Request::Terminal(_) => 42,
         }
     }
 }
@@ -288,6 +289,8 @@ pub enum Request {
     /// the sign-ins a base carries, and each project's base — so an agent can
     /// set one up as a person would (#2015).
     Sandbox(SandboxRequest),
+    /// `dray terminal`: reads and drives the session's terminal (#1988).
+    Terminal(TerminalRequest),
 }
 
 /// A message in a session's chat, by the id a reply names.
@@ -296,6 +299,46 @@ pub enum Request {
 pub struct MessageRef {
     pub session_id: String,
     pub id: String,
+}
+
+/// A step on a session's terminal, opened first where none runs. Like the
+/// browser, the session is the address: an agent reaches its own terminals alone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalRequest {
+    pub session_id: String,
+    pub action: TerminalAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum TerminalAction {
+    /// The screen as drawn, or the last `lines` of scrollback and screen.
+    Read {
+        #[serde(default)]
+        lines: Option<usize>,
+    },
+    /// Keystrokes, then Enter where `enter`.
+    Type {
+        text: String,
+        #[serde(default)]
+        enter: bool,
+    },
+    /// One named key: enter, tab, esc, an arrow, ctrl-c.
+    Press { key: String },
+    /// Types a command and Enter, then answers its output once it goes quiet.
+    Run {
+        command: String,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    /// Waits for `text` on screen, or for new output to go quiet.
+    Wait {
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
 }
 
 /// One `dray sandbox` verb. Answered with [`Response::Sandbox`], whose data is
@@ -1521,6 +1564,8 @@ pub enum Response {
     /// What a browser action answers: `output` as text for the agent to
     /// read, `data` the same answer for `--json`.
     Browser { output: String, data: serde_json::Value },
+    /// What a terminal step answers: the screen or a command's output.
+    Terminal { output: String },
     /// Where a video landed, the path the chat plays.
     Video { path: String },
     /// The pull request a merge card was posted for, and the task's title.
@@ -2126,6 +2171,11 @@ mod tests {
         assert_eq!(Envelope::new(message.clone()).v, 40);
         let sandbox = Request::Sandbox(SandboxRequest::Status);
         assert_eq!(Envelope::new(sandbox.clone()).v, 41);
+        let terminal = Request::Terminal(TerminalRequest {
+            session_id: "s".into(),
+            action: TerminalAction::Read { lines: None },
+        });
+        assert_eq!(Envelope::new(terminal.clone()).v, 42);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2146,7 +2196,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox])
+            .chain([&memory, &message, &sandbox, &terminal])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

@@ -27,6 +27,7 @@ import PlanPanel from "@/components/PlanPanel";
 const ChangesPanel = lazy(() => import("@/components/ChangesPanel"));
 const ChangesView = lazy(() => import("@/components/changes/ChangesView"));
 const FilesView = lazy(() => import("@/components/files/FilesView"));
+const TerminalView = lazy(() => import("@/components/TerminalPane"));
 const DocsPanel = lazy(() => import("@/components/DocsPanel"));
 const SettingsPage = lazy(() => import("@/components/SettingsPage"));
 const IssuePanel = lazy(() => import("@/components/IssuePanel"));
@@ -131,7 +132,8 @@ import { lockedMidTurn } from "@/lib/liveControls";
 import { nextEffort } from "@/components/composer/ModelSelector";
 import { AGENT_LABELS, HARNESS_ORDER, nextHarness } from "@/lib/model";
 import { cycledModels } from "@/lib/starredModels";
-import ViewTabs, { closeActiveTab, ItemTab, type ViewTab } from "@/components/layout/ViewTabs";
+import ViewTabs, { closeActiveTab, ItemTab, NewTaskTabs, type ViewTab } from "@/components/layout/ViewTabs";
+import { NEW_TASK_ROW, closeTerminal, unlightTerminal, useTerminalTabs } from "@/lib/terminal";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { attachmentKey, clearAttachments, pickAttachments, readAttachments, restoreAttachments } from "@/hooks/useAttachments";
@@ -3635,26 +3637,9 @@ function App() {
       viewTab === "changes" ||
       viewTab === "pick" ||
       viewTab === "subagent" ||
+      viewTab === "terminal" ||
       fullBrowserOpen ||
       !!strip?.lit);
-  const closeTabOrPane = () => {
-    if (!selectedSessionId) return;
-    // The row's own close, so the chord lands where the cross would — and
-    // reaches the Files and Diff tabs themselves once nothing is open in them.
-    if (rowTabOnScreen && closeActiveTab()) return;
-    if (fileShown && activeFile) return closeFile(selectedSessionId, activeFile);
-    if (fullBrowserOpen) return closeBrowserTab();
-    if (gridShown) closeSessionPane(selectedSessionId);
-  };
-  // Bound only where it has something to close: `useHotkey` claims every chord
-  // it matches, and a ⌘W that eats the key and does nothing is worse than one
-  // the app never had.
-  const hasCloseTarget =
-    rowTabOnScreen ||
-    fileShown ||
-    (fullBrowserOpen && (pendingBrowserTab || !!hasBrowserTabs)) ||
-    gridShown;
-  useHotkey("tab.close", closeTabOrPane, { enabled: hasCloseTarget });
   // ⌘E for the right pane against ⌘B for the left.
   //
   // Bound to the bare toggle, deliberately: the titlebar's PR face picks its
@@ -3894,6 +3879,33 @@ function App() {
   // A bot whose empty chat opens on a welcome (Dray Bot) draws as a chat
   // already under way: the welcome in the transcript, the composer below it.
   const welcomeBot = newBot && greetingOf(newBot).length > 0 ? newBot : undefined;
+  // The New task page carries a row of its own: the page, then terminals at
+  // a machine's home folder (#1988). One lit puts the composer away.
+  const newTaskPage = !pageOpen && !shownSession && !welcomeBot;
+  const newTaskTerminals = useTerminalTabs(NEW_TASK_ROW);
+  const newTaskTermLit = newTaskPage && newTaskTerminals.lit !== null;
+  const closeTabOrPane = () => {
+    // The New task page's terminal tabs live in its own row, which the
+    // session row's close never sees.
+    if (newTaskTermLit && newTaskTerminals.lit) return closeTerminal(NEW_TASK_ROW, newTaskTerminals.lit);
+    if (!selectedSessionId) return;
+    // The row's own close, so the chord lands where the cross would — and
+    // reaches the Files and Diff tabs themselves once nothing is open in them.
+    if (rowTabOnScreen && closeActiveTab()) return;
+    if (fileShown && activeFile) return closeFile(selectedSessionId, activeFile);
+    if (fullBrowserOpen) return closeBrowserTab();
+    if (gridShown) closeSessionPane(selectedSessionId);
+  };
+  // Bound only where it has something to close: `useHotkey` claims every chord
+  // it matches, and a ⌘W that eats the key and does nothing is worse than one
+  // the app never had.
+  const hasCloseTarget =
+    newTaskTermLit ||
+    rowTabOnScreen ||
+    fileShown ||
+    (fullBrowserOpen && (pendingBrowserTab || !!hasBrowserTabs)) ||
+    gridShown;
+  useHotkey("tab.close", closeTabOrPane, { enabled: hasCloseTarget });
   // Onboarding (#1421) introduces Dray Bot and ends in its chat.
   const drayBot = bots.find((b) => b.welcome) ?? bots[0];
   const onDrayBot =
@@ -4276,7 +4288,7 @@ function App() {
   };
 
   // Pages with no tabs for the strip: the sheet reaches up behind the header.
-  const tallSheet = pageOpen || !shownSession;
+  const tallSheet = pageOpen || (!shownSession && !newTaskPage);
 
   /// What a highlight's action target does here; the vocabulary is written
   /// down in CHANGELOG.md's own header. Null draws no button.
@@ -4318,7 +4330,7 @@ function App() {
       lead={`${tabsLead}px`}
       // The issues page fills the column, so the centred empty-composer state
       // is wrong there even with no session selected.
-      centered={!shownSession && !pageOpen && !welcomeBot}
+      centered={newTaskPage && !newTaskTermLit}
       panelLeft={panelSide === "left"}
       panelOpen={issuesOpen ? !!pickedIssue : pullsOpen ? !!pickedRow : !!shownSession && panelShown}
       overlay={singleDrop && <DropZone region={singleDrop.region} label={singleDrop.label} />}
@@ -4522,6 +4534,9 @@ function App() {
             >
               {crumb.title} /
             </button>
+          )}
+          {newTaskPage && (
+            <NewTaskTabs alignX={sidebarDrawn < tabsLead ? 0 : sidebarDrawn} afterToggle={sidebarDrawn < tabsLead} />
           )}
           {!pageOpen && shownSession && rowSession && (
             <ViewTabs
@@ -4939,7 +4954,7 @@ function App() {
         // `shownSession`, like the rest of the layout: gated on the snapshot,
         // the composer came up under Files or Diff for as long as a transcript
         // took to load.
-        pageOpen || (shownSession && viewTab !== "chat") ? null : (
+        pageOpen || newTaskTermLit || (shownSession && viewTab !== "chat") ? null : (
         <ChatInput
           onSend={(message, attachments) => void sendFromComposer(message, attachments)}
           commands={slashCommands}
@@ -5202,7 +5217,14 @@ function App() {
       {/* Hidden rather than unmounted, the same bargain the right panel's tabs
           make: the transcript keeps its scroll position and its highlighted
           diffs, and the repo view keeps its selection and its reads. */}
-      <TabBody active={!pageOpen && viewTab === "chat"}>
+      {newTaskTermLit && (
+        <TabBody active>
+          <MountOnce when>
+            <TerminalView row={NEW_TASK_ROW} active onEmpty={() => unlightTerminal(NEW_TASK_ROW)} />
+          </MountOnce>
+        </TabBody>
+      )}
+      <TabBody active={!pageOpen && !newTaskTermLit && viewTab === "chat"}>
       {mainGroup ? (
         <SplitView
           columns={paneColumns}
@@ -5311,6 +5333,18 @@ function App() {
             active={!pageOpen && viewTab === "files"}
             revision={turnRevision}
           />
+          </MountOnce>
+        </TabBody>
+      )}
+      {rowSession && (
+        // The row's terminals, on the machine each runs on (#1988).
+        <TabBody active={!pageOpen && viewTab === "terminal"}>
+          <MountOnce when={!pageOpen && viewTab === "terminal"}>
+            <TerminalView
+              row={rowSession.sessionId}
+              active={!pageOpen && viewTab === "terminal"}
+              onEmpty={() => setViewTab("chat")}
+            />
           </MountOnce>
         </TabBody>
       )}

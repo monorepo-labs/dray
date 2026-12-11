@@ -142,6 +142,7 @@ qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 # running app instead of opening a copy (deep_link.rs).
 tauri-plugin-deep-link = { version = "2", optional = true }
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"], optional = true }
+vt100 = "0.16"
 
 # Metal on macOS, compiled in. Split across tables rather than one entry, since
 # the `metal` feature does not compile elsewhere.

@@ -150,6 +150,7 @@ pub mod sink;
 pub mod star;
 pub mod store;
 pub mod task_pr;
+pub mod terminal;
 pub mod thin;
 pub mod title;
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -887,6 +888,8 @@ async fn set_session_flags(
     orchestration::announce_change(&[settling.as_slice(), adopted.as_slice()].concat(), &sink).await;
     if archived == Some(true) {
         for id in &settling {
+            // Its shells go with it, and the dev servers they were running.
+            terminal::close_session(id, &sink).await;
             if let Err(e) = manager().settle(id).await {
                 eprintln!("could not stop settled session {id}: {e}");
             }
@@ -925,6 +928,7 @@ async fn delete_session(
         },
         false => Vec::new(),
     };
+    terminal::close_session(session_id, &sink).await;
     let deleted = manager().delete(session_id, !keeps, &sink).await;
     // A delete that failed before the entry went leaves the parent live, and
     // its children back under it. One that failed after keeps the adoption.
@@ -1296,6 +1300,7 @@ pub fn run() {
             servers::reconnect_servers,
             servers::server_invoke,
             servers::server_cancel,
+            servers::terminal_events,
             servers::update_server,
             servers::restart_server_now,
             servers::servers_behind,
