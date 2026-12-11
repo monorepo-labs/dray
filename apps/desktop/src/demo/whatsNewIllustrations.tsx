@@ -8,7 +8,6 @@ import { CircleDot, GitPullRequest } from "lucide-react";
 import AgentIcon from "@/components/AgentIcon";
 import GitLabIcon from "@/components/GitLabIcon";
 import SandboxIcon from "@/components/SandboxIcon";
-import { SubtaskIcon } from "@/components/SubtaskIcons";
 import { PROVIDERS, providerLabel } from "@/lib/byoBoat";
 import { TERMINAL_FONT } from "@/lib/terminalEngine";
 import { BoatIcon, ChatIcon, CheckIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
@@ -1380,39 +1379,11 @@ function GitLabWork() {
   );
 }
 
-/// Subtasks: a task, and under it in a blue frame the tasks it started, each
-/// with the subtask mark.
-function SubtaskTree() {
-  const { card, ink, dim } = INK;
-  return (
-    <div aria-hidden className="flex w-[320px] flex-col gap-1">
-      <div className={cn("flex h-11 items-center gap-3 px-3", card, ink)}>
-        <ChatIcon className={cn("size-4 shrink-0", dim)} />
-        <span className="text-[20px] leading-6" style={HEAD}>
-          Ship the billing page
-        </span>
-      </div>
-      <div className="ml-6 flex flex-col gap-[2px] p-[2px]" style={BLUE_FILL}>
-        <span className="flex h-8 items-center px-3 text-[16px] leading-5 text-white" style={HEAD}>
-          Subtasks
-        </span>
-        {["Write API tests", "Update the docs", "Add a migration"].map((t) => (
-          <span key={t} className={cn("flex h-7 items-center gap-3 px-3", card, ink)}>
-            <SubtaskIcon className={cn("size-3.5", dim)} />
-            <span className={cn(UI, "text-[11px] leading-4")}>{t}</span>
-          </span>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 const ROWS: { title: string; takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean }> }[] = [
   { title: "Terminal tabs", takes: { "terminal-tab": { name: "Terminal picked in the tab row, a dev server in it", Art: TerminalTab } } },
   { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Boat, Instabox, Agent37, E2B; Instabox picked", Art: SandboxPick } } },
   { title: "Bases that set themselves up", takes: { "base-build": { name: "A base's steps done, Auto fix in blue", Art: BaseSetup } } },
   { title: "GitLab", takes: { "gitlab-requests": { name: "GitLab, its merge requests and issues", Art: GitLabWork } } },
-  { title: "Subtasks", takes: { "subtasks-card": { name: "A task and the subtasks it started", Art: SubtaskTree } } },
   {
     title: "Google Antigravity",
     takes: {
