@@ -10,6 +10,7 @@ import { MERGE_FILL, METHOD_DETAIL, METHOD_LABEL, TONE_TEXT } from "@/components
 import PrStateIcon, { ChecksRunningIcon } from "@/components/PrStateIcon";
 import { RowAction, RowMenu } from "@/components/Sidebar";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useFixAsks } from "@/hooks/useFixAsks";
 import { useHoverPrefetch } from "@/hooks/useHoverPrefetch";
 import {
@@ -220,11 +221,19 @@ function GroupLabel({ label, count }: { label: string; count: number }) {
   );
 }
 
-/// States a row says without words: the PR glyph carries merged, closed, draft
-/// and red checks, the spinner running ones, Merge the rest. Conflicts take
-/// words while Fix conflicts is off; put `conflict` back here with it.
-/// `unknown` is a few seconds' recompute, not worth a flicker.
-const DRAWN = new Set<PrStatusKey>(["merged", "closed", "draft", "checksFailing", "checksRunning", "ready", "unknown"]);
+/// States a row says without words: the PR glyph carries merged, closed, draft,
+/// red checks and conflicts (a red dot on it), the spinner running ones,
+/// Merge the rest. `unknown` is a few seconds' recompute, not worth a flicker.
+const DRAWN = new Set<PrStatusKey>([
+  "merged",
+  "closed",
+  "draft",
+  "checksFailing",
+  "checksRunning",
+  "conflict",
+  "ready",
+  "unknown",
+]);
 
 function TaskRow({
   row,
@@ -390,20 +399,7 @@ function TaskRow({
         {words && <span className={cn("shrink-0 text-[12px]", TONE_TEXT[words.tone])}>{words.label}</span>}
 
         {/* Opens the pull request in Dray's browser; ⌘-click, the system's. */}
-        {pr && status && (
-          <button
-            type="button"
-            className="flex shrink-0 cursor-pointer items-center gap-1 rounded px-0.5 text-[12px] text-muted-foreground tabular-nums hover:text-foreground"
-            title={`Pull request #${pr.number} · ${status.label.toLowerCase()}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (pr.url) openLink(pr.url, e);
-            }}
-          >
-            {status.key === "checksRunning" ? <ChecksRunningIcon /> : <PrStateIcon pr={pr} strokeWidth={1.5} />}
-            <span>#{pr.number}</span>
-          </button>
-        )}
+        {pr && status && <PrButton pr={pr} status={status} />}
 
         {mergeable && pr && (blocked ? (
           // Its machine is down and this one can't merge for it: the offline
@@ -421,6 +417,42 @@ function TaskRow({
         {fixing && <span className="-mt-1 truncate pb-1.5 pl-7 text-ui text-foreground/50">{fixing}</span>}
       </div>
     </RowMenu>
+  );
+}
+
+/// The row's PR mark. Conflicts draw as a red dot on the glyph, in the red the
+/// word took, with the word in the tooltip: the word cost the row its width.
+function PrButton({ pr, status }: { pr: PrMark; status: ReturnType<typeof prStatus> }) {
+  const conflict = status.key === "conflict";
+  const button = (
+    <button
+      type="button"
+      className="flex shrink-0 cursor-pointer items-center gap-1 rounded px-0.5 text-[12px] text-muted-foreground tabular-nums hover:text-foreground"
+      title={conflict ? undefined : `Pull request #${pr.number} · ${status.label.toLowerCase()}`}
+      aria-label={conflict ? `Pull request #${pr.number}, conflicts` : undefined}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (pr.url) openLink(pr.url, e);
+      }}
+    >
+      <span className="relative flex">
+        {status.key === "checksRunning" ? <ChecksRunningIcon /> : <PrStateIcon pr={pr} strokeWidth={1.5} />}
+        {conflict && (
+          <span
+            aria-hidden
+            className="absolute -top-0.5 right-0 size-1.5 rounded-full bg-destructive ring-1 ring-sidebar"
+          />
+        )}
+      </span>
+      <span>#{pr.number}</span>
+    </button>
+  );
+  if (!conflict) return button;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent side="bottom">Conflicts</TooltipContent>
+    </Tooltip>
   );
 }
 
