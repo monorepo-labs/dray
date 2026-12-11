@@ -1034,6 +1034,8 @@ export function AppRow({
   open,
   detected,
   failed = null,
+  fixing = false,
+  onFix,
   onToggleOpen,
   onChange,
 }: {
@@ -1042,6 +1044,10 @@ export function AppRow({
   detected: Set<string>;
   /// Its build's error from the last base build, where it failed.
   failed?: string | null;
+  /// A Fix task for it is starting.
+  fixing?: boolean;
+  /// Starts a task that mends the base for this app, where one can.
+  onFix?: () => void;
   onToggleOpen: () => void;
   onChange: (change: Partial<CloudApp>, undetect?: string) => void;
 }) {
@@ -1067,7 +1073,15 @@ export function AppRow({
         )}
         <span className="flex-1" />
         {failed ? (
-          <span className="text-ui text-destructive">Failed</span>
+          <>
+            <span className="text-ui text-destructive">Failed</span>
+            {onFix && (
+              <Button variant="outline" size="sm" disabled={fixing} onClick={onFix}>
+                {fixing && <Spinner />}
+                Fix
+              </Button>
+            )}
+          </>
         ) : (
           !open && app.enabled && summary && <span className="text-ui text-muted-foreground">{summary}</span>
         )}

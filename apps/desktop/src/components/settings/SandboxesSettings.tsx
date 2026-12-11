@@ -46,7 +46,8 @@ import {
   type BoatAgent,
 } from "@/lib/byoBoat";
 import { githubSlug } from "@/lib/cloud";
-import { detectSetup, withDetected, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
+import type { BaseFix } from "@/lib/baseFix";
+import { detectSetup, withDetected, type CloudApp, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { LOCAL, type ServerId } from "@/lib/transport";
@@ -70,7 +71,16 @@ import type {
 /// Settings › Sandboxes (#1861): the reader's own Boat account, its sign-ins
 /// and each project's base, on the server holding the key. Paper: "Cloud for
 /// bots, Sandboxes", S1 to S8.
-export default function SandboxesSettings({ projects, channel }: { projects: Project[]; channel: UpdateChannel }) {
+export default function SandboxesSettings({
+  projects,
+  channel,
+  onFix,
+}: {
+  projects: Project[];
+  channel: UpdateChannel;
+  /// Starts a task that mends a base for one of its failed apps.
+  onFix?: (fix: BaseFix) => Promise<void>;
+}) {
   const [server, setServer] = useState<ServerId>(boatServer);
   const [editing, setEditing] = useState<string | null>(null);
   const [watching, setWatching] = useState<string | null>(null);
@@ -80,6 +90,7 @@ export default function SandboxesSettings({ projects, channel }: { projects: Pro
         server={server}
         repo={editing}
         checkout={projects.find((p) => sameRepo(githubSlug(p.remote) ?? "", editing)) ?? null}
+        onFix={onFix}
         onBack={() => setEditing(null)}
         onBuilding={() => {
           setWatching(editing);
@@ -1172,16 +1183,20 @@ function BasePage({
   server,
   repo,
   checkout,
+  onFix,
   onBack,
   onBuilding,
 }: {
   server: ServerId;
   repo: string;
   checkout: Project | null;
+  onFix?: (fix: BaseFix) => Promise<void>;
   onBack: () => void;
   onBuilding: () => void;
 }) {
   useOwnSettingsTitle(true);
+  const machineName = useServers().find((s) => s.id === server)?.name ?? null;
+  const [fixing, setFixing] = useState<string | null>(null);
   const [base, setBase] = useState<BoatBase | null | undefined>(undefined);
   const [setup, setSetup] = useState<ProjectSave>(() => withDetected(null, null).setup);
   const [detected, setDetected] = useState<Set<string>>(new Set());
@@ -1287,6 +1302,15 @@ function BasePage({
   };
 
   const hasBase = !!base && (!!base.snapshot || !!base.kept);
+  // The task runs on This Mac and reaches the base's server by name.
+  const fix = (app: CloudApp, error: string) => {
+    if (!onFix) return;
+    setFixing(app.path);
+    setError(null);
+    onFix({ repo, app: { name: app.name, path: app.path, build: app.build }, error, machine: server === LOCAL ? null : machineName })
+      .catch(setError)
+      .finally(() => setFixing(null));
+  };
 
   return (
     <>
@@ -1455,6 +1479,14 @@ function BasePage({
                 open={openApps.has(app.path)}
                 detected={detected}
                 failed={base?.failedApps?.find((f) => f.path === app.path)?.error ?? null}
+                fixing={fixing === app.path}
+                onFix={
+                  onFix &&
+                  (() => {
+                    const failed = base?.failedApps?.find((f) => f.path === app.path);
+                    if (failed) fix(app, failed.error);
+                  })
+                }
                 onToggleOpen={() =>
                   setOpenApps((o) => {
                     const next = new Set(o);

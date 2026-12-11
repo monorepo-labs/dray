@@ -26,6 +26,9 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use ts_rs::TS;
 
+#[path = "sandbox_cli.rs"]
+pub mod sandbox_cli;
+
 const API: &str = "https://boat.dev/api/v1";
 /// Where the reader's key is kept, beside every other credential here.
 const KEY: &str = "boat:api_key";
