@@ -499,9 +499,13 @@ locked: boolean, };
  */
 export type AppFailure = { path: string, 
 /**
- * The command and the last lines it printed.
+ * The lines of its output that say why.
  */
-error: string, };
+error: string, 
+/**
+ * Its full output's key for [`boat_base_log`], where it was kept.
+ */
+log: string | null, };
 
 /**
  * What is on disk.
@@ -800,7 +804,12 @@ autoFrom: string | null,
  * Apps whose build failed in the last build. One app failing leaves the
  * rest of the base worth saving, so it is marked here, not the build.
  */
-failedApps: Array<AppFailure>, };
+failedApps: Array<AppFailure>, 
+/**
+ * When the last build was called off, none once another job starts. A
+ * cancel puts the base back as it was, which read as nothing happening.
+ */
+cancelledAt: string | null, };
 
 /**
  * The sign-ins sandbox's Dray, for Settings to offer an update: every new
@@ -980,7 +989,15 @@ defaultBase: string | null,
  */
 dirty: number, };
 
-export type BuildStep = { name: string, detail: string | null, state: StepState, };
+export type BuildStep = { name: string, 
+/**
+ * What the step is working from; once it failed, why it did.
+ */
+detail: string | null, state: StepState, 
+/**
+ * A failed step's full output, by its key for [`boat_base_log`].
+ */
+log: string | null, };
 
 /**
  * Everything that changed between two snapshots.
