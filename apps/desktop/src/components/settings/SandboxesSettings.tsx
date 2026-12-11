@@ -1126,15 +1126,18 @@ function BuildDialog({
             </span>
           </DialogTitle>
         </DialogHeader>
-        <SettingsCard className="bg-(--veil-raised)">
+        <SettingsCard className="min-w-0 bg-(--veil-raised)">
           {base.steps.map((step, i) => (
             <div key={i} className="flex h-10 items-center gap-3 px-3">
               <StepMark state={step.state} />
-              <span className={cn("flex-1 text-ui font-medium", step.state === "waiting" && "text-muted-foreground")}>{step.name}</span>
+              <span className={cn("flex-1 text-ui font-medium whitespace-nowrap", step.state === "waiting" && "text-muted-foreground")}>
+                {step.name}
+              </span>
+              {/* Install's detail is the whole command, a line of cargo fetches long on a repo with many crates. */}
               {step.detail && (
-                <span className="flex items-center gap-1 text-xs text-muted-foreground [&>svg]:size-3">
+                <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground [&>svg]:size-3 [&>svg]:shrink-0">
                   {step.detail === "From Boat" && <BoatIcon />}
-                  {step.detail}
+                  <span className="truncate">{step.detail}</span>
                 </span>
               )}
             </div>
