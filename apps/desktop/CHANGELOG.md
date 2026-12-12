@@ -34,6 +34,40 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.46.1 · 2026-12-12
+
+### New
+
+- Start a task with **No project**. It runs in a fresh scratch folder on
+  the machine you pick, from the composer, a bot or
+  `dray session new --no-project`.
+
+### Improved
+
+- The Issues page lists GitHub issues that involve you across all your
+  repos, even with no project attached.
+- A message one agent sends another shows as one line in the chat, with
+  Show more.
+- A new bot gets a white face unless you pick a colour.
+- Bot faces draw dark eyes on every colour in the dark theme.
+- A failed sandbox base step shows its error instead of the install
+  command, and a Log button opens its full output. Android projects are
+  detected too.
+- Codex asks before running an MCP tool instead of refusing it.
+
+### Fixed
+
+- A secret card from a task whose sandbox has stopped can be closed, and
+  answering it wakes the sandbox.
+- A Files tab added in a bot's chat opens the bot's folder, not its
+  newest task's.
+- A bot whose turn ended on a reaction alone shows a small unread dot,
+  not an empty red badge.
+- Two machines sharing a sandbox account no longer delete each other's
+  base.
+- When a Grok hook blocks your prompt, the chat says so instead of
+  showing nothing.
+
 ## 0.46.0 · 2026-12-11 · notify
 
 ### New

@@ -1429,7 +1429,7 @@ dependencies = [
 
 [[package]]
 name = "dray"
-version = "0.46.0"
+version = "0.46.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
