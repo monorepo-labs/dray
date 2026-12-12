@@ -139,6 +139,17 @@ pub enum GrokUpdate {
         stop_reason: String,
     },
 
+    /// A hook stepping in, in grok's own sentence: `⚠ Prompt blocked by
+    /// global/guard: …`. A blocked prompt's turn ends `cancelled` with nothing
+    /// else on the wire, so this line is the only place the reason lives.
+    HookAnnotation {
+        #[serde(default)]
+        message: String,
+        /// `tool_outcome` on a denied tool call, absent otherwise.
+        #[serde(default)]
+        kind: Option<String>,
+    },
+
     // Seen, and drawn as nothing.
     UserMessageChunk,
     ToolCallDeltaChunk,
@@ -154,6 +165,11 @@ pub enum GrokUpdate {
     LastTurnSummary,
     ConfigOptionUpdate,
     Plan,
+    /// Background memory consolidation, which grok's own TUI runs silently
+    /// too. ACP lists no `/dream`, so a reader in Dray never asked for one.
+    MemoryDreamQueued,
+    MemoryDreamStarted,
+    MemoryDreamCompleted,
     #[serde(other)]
     Unknown,
 }
@@ -610,5 +626,74 @@ mod tests {
             parse_notification("_x.ai/something_new", json!({})),
             Err(ParseOutcome::Unknown)
         ));
+    }
+
+    /// Not captured: an API-key login runs no memory, so these are the shapes
+    /// grok 1.0.106's own serde names (`MemoryDreamStarted` with 1 element,
+    /// `MemoryDreamCompleted` with 2, `MemoryDreamResponse` with 3). Whatever
+    /// rides on them, each must land on its own variant and never on
+    /// `Unknown`, which files a failure.
+    #[test]
+    fn memory_dream_kinds_are_named_and_not_filed() {
+        for update in [
+            json!({"sessionUpdate": "memory_dream_queued"}),
+            json!({"sessionUpdate": "memory_dream_started", "observation_count": 12}),
+            json!({"sessionUpdate": "memory_dream_completed",
+                   "result": {"disposition": "merged", "observation_count": 12,
+                              "topics_affected": 3},
+                   "error": null}),
+        ] {
+            let kind = update["sessionUpdate"].clone();
+            let note = parse_notification(
+                "_x.ai/session_notification",
+                json!({"sessionId": "s", "update": update}),
+            )
+            .unwrap_or_else(|_| panic!("{kind} did not parse"));
+            assert!(
+                matches!(
+                    note.update,
+                    GrokUpdate::MemoryDreamQueued
+                        | GrokUpdate::MemoryDreamStarted
+                        | GrokUpdate::MemoryDreamCompleted
+                ),
+                "{kind} fell through to {:?}",
+                note.update
+            );
+        }
+    }
+
+    /// Both shapes as captured off grok 1.0.106: a blocked prompt carries no
+    /// `kind`, a denied tool call carries `tool_outcome`.
+    #[test]
+    fn a_hook_annotation_keeps_its_sentence_and_its_kind() {
+        let parse = |update: Value| {
+            parse_notification(
+                "_x.ai/session_notification",
+                json!({"sessionId": "s", "update": update}),
+            )
+            .unwrap_or_else(|_| panic!("did not parse"))
+            .update
+        };
+
+        let GrokUpdate::HookAnnotation { message, kind } = parse(json!({
+            "sessionUpdate": "hook_annotation",
+            "message": "⚠ Prompt blocked by global/probe: Prompts with BLOCKME are not allowed here.",
+        })) else {
+            panic!("not a hook annotation");
+        };
+        assert_eq!(
+            message,
+            "⚠ Prompt blocked by global/probe: Prompts with BLOCKME are not allowed here."
+        );
+        assert_eq!(kind, None);
+
+        let GrokUpdate::HookAnnotation { kind, .. } = parse(json!({
+            "sessionUpdate": "hook_annotation",
+            "message": "`run_terminal_command` blocked by global/probe: Shell commands are off in this folder.",
+            "kind": "tool_outcome",
+        })) else {
+            panic!("not a hook annotation");
+        };
+        assert_eq!(kind.as_deref(), Some("tool_outcome"));
     }
 }
