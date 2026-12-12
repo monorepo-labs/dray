@@ -96,8 +96,13 @@ reads and drives it over the same WebSocket the desktop and iOS use
   a chat's right edge shrinks it into a card among the list's bots and tasks,
   never from a bot's task, which the list hides. Only the chat it came from
   shows its picture (a `GraphicsLayer` recorded under the routes); the rest
-  draw face and title. A `HorizontalPager` scaled whole, so a slow drag moves
-  one card and a fling several; a tap opens one with no slide, Back leaves.
+  draw face and title. The strip is scaled whole and has its own drag, as iOS's
+  (#2117, iOS #2112): an ordinary swipe moves one card, and distance past half
+  a card or speed past 1600dp/s skip more (`SwitcherDrag.steps`, unit-tested).
+  It trails the finger for the first 56dp, rubber-bands past either end and
+  settles on a spring carrying the release speed. A tap opens a card with no
+  slide; Back leaves, and so does a drag in from the left edge with 3-button
+  navigation. The haptic plays on entering, never on leaving.
   Under gesture navigation the edge is the system's Back outside the 200dp
   band Android lets an app exclude, in the middle of the chat. Once ever
   (`SwitcherLearned`, iOS's #2068), a chat with others to switch to peeks a

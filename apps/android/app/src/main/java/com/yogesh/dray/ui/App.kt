@@ -40,6 +40,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.net.PairLink
 import com.yogesh.dray.store.NewTask
@@ -174,7 +176,10 @@ fun App(incoming: PairLink?, consumed: () -> Unit) {
         learned = true
         SwitcherLearned.learn(context)
     }
+    val haptics = LocalHapticFeedback.current
     val enterSwitcher = { key: SessionKey ->
+        // On entering alone, as the edge swipe takes; leaving plays none.
+        if (switching == null) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
         if (switching == null) scope.launch {
             learn()
             peekShot = null
