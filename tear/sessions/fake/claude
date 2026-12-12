@@ -1,0 +1,7 @@
+#!/bin/sh
+# The fake `claude` (claude.py). This wrapper marks the pid as starting first,
+# since python's own start can outlast a test's quiet window on a loaded
+# machine; claude.py removes the mark once it runs. `exec` keeps the pid.
+dir="${FAKE_CLAUDE_DIR:-/tmp/fake-claude}/starting"
+mkdir -p "$dir" && : > "$dir/$$"
+exec python3 "$(dirname "$0")/claude.py" "$@"
