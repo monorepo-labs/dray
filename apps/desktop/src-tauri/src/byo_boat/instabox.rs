@@ -128,7 +128,24 @@ async fn snapshot_of(key: &str, name: &str) -> Result<Option<(String, Option<(u6
 }
 
 /// Instabox takes no files at create: [`super`] writes them once it runs.
-pub async fn create(key: &str, from: Source<'_>, _name: &str, size: &str, _files: &[(&str, &str)]) -> Result<String, Refusal> {
+pub async fn create(key: &str, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<String, Refusal> {
+    let begun = begin(key, from, name, size, files).await?;
+    finish(key, begun).await
+}
+
+/// A create Instabox has taken, its machine's id known, and what is still
+/// to wait on before it is made.
+#[derive(Debug)]
+pub struct Begun {
+    pub id: String,
+    op: Value,
+    /// The size to set once made, for a snapshot locked to another.
+    resize: Option<(u32, u32)>,
+}
+
+/// The create's request alone. The machine exists once this answers, so a
+/// caller can keep track of it before [`finish`] waits for it to be made.
+pub async fn begin(key: &str, from: Source<'_>, _name: &str, size: &str, _files: &[(&str, &str)]) -> Result<Begun, Refusal> {
     let (vcpus, mem) = spec(size).ok_or_else(|| Refusal::new(WHO, "isn't asked for that size."))?;
     let mut body = json!({
         "metadata": { "dray": "byo" },
@@ -154,8 +171,24 @@ pub async fn create(key: &str, from: Source<'_>, _name: &str, size: &str, _files
         body["memMiB"] = json!(mem);
     }
     let op = call(key, Method::POST, "/v1/machines", Some(body), Duration::from_secs(60)).await?;
+    let id = op.get("machineId").and_then(Value::as_str).unwrap_or_default().to_string();
+    let resize = resize.then_some((vcpus, mem));
+    if id.is_empty() {
+        // Nothing to keep track of yet: made here, as before.
+        let id = finish(key, Begun { id, op, resize }).await?;
+        return Ok(Begun { id, op: Value::Null, resize: None });
+    }
+    Ok(Begun { id, op, resize })
+}
+
+/// Waits for a [`begin`]'s machine to be made, and answers its id.
+pub async fn finish(key: &str, begun: Begun) -> Result<String, Refusal> {
+    let Begun { op, resize, .. } = begun;
+    if op.is_null() {
+        return Ok(begun.id);
+    }
     let id = settled(key, op).await?;
-    if resize {
+    if let Some((vcpus, mem)) = resize {
         // A size-locked snapshot makes its own size alone: another is made
         // stopped, resized, then started.
         call(key, Method::PATCH, &format!("/v1/machines/{id}"), Some(json!({ "vcpus": vcpus, "memMiB": mem })), QUICK).await?;

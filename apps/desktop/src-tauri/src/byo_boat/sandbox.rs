@@ -399,6 +399,20 @@ pub struct Who {
     pub org: Option<String>,
 }
 
+/// A sandbox [`Conn::begin`] made, by id, perhaps not finished.
+#[derive(Debug)]
+pub struct Begun {
+    pub id: String,
+    rest: Option<super::instabox::Begun>,
+}
+
+impl Begun {
+    /// One with nothing left to wait on.
+    pub fn made(id: String) -> Begun {
+        Begun { id, rest: None }
+    }
+}
+
 /// The reader's key on one provider: every call Dray makes there.
 #[derive(Debug, Clone)]
 pub struct Conn {
@@ -443,6 +457,23 @@ impl Conn {
     /// the create where [`Provider::files_at_create`].
     pub async fn create(&self, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<String, Refusal> {
         each!(self, create(from, name, size, files))
+    }
+
+    /// [`Conn::create`] in two: this answers as soon as the sandbox exists,
+    /// so a caller can record it before [`Conn::finish`] waits for the rest.
+    /// Only Instabox has a rest, the operation making it.
+    pub async fn begin(&self, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<Begun, Refusal> {
+        match self.account.provider {
+            Provider::Instabox => super::instabox::begin(&self.key, from, name, size, files).await.map(|b| Begun { id: b.id.clone(), rest: Some(b) }),
+            _ => self.create(from, name, size, files).await.map(Begun::made),
+        }
+    }
+
+    pub async fn finish(&self, begun: Begun) -> Result<String, Refusal> {
+        match begun.rest {
+            Some(rest) => super::instabox::finish(&self.key, rest).await,
+            None => Ok(begun.id),
+        }
     }
 
     pub async fn get(&self, id: &str) -> Result<Sandbox, Refusal> {

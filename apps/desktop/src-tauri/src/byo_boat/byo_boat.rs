@@ -36,7 +36,7 @@ use crate::analytics::{ConnectFailure, SandboxStep};
 use crate::harness::Harness;
 use crate::machines::{self, Saved};
 use crate::store;
-use sandbox::{Account, Conn, Provider, Ran, Refusal, Snap, Source};
+use sandbox::{Account, Begun, Conn, Provider, Ran, Refusal, Snap, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -266,6 +266,13 @@ async fn create(c: &Conn, from: Source<'_>, name: &str, token: &str, size: &str,
     let files = server_files(c.account, token, task);
     let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
     c.create(from, name, size, &files).await
+}
+
+/// [`create`], answering as soon as the sandbox exists: [`Conn::begin`].
+async fn begin(c: &Conn, from: Source<'_>, name: &str, token: &str, size: &str, task: bool) -> Result<Begun, Refusal> {
+    let files = server_files(c.account, token, task);
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    c.begin(from, name, size, &files).await
 }
 
 /// Writes a running machine's server files and starts its server again onto
@@ -2765,20 +2772,37 @@ pub async fn boat_start_machine(repo: String, size: Option<String>, provider: Op
     let snapshot = base.and_then(|b| b.snapshot);
     let bare = kept.is_none() && snapshot.is_none();
     let made = match (&kept, &snapshot) {
-        (Some(kept), _) => fork(&c, kept, &repo, &size).await,
-        (None, Some(snapshot)) => create(&c, Source::Snapshot(snapshot), &format!("{repo} task"), &token, &size, true).await,
+        (Some(kept), _) => fork(&c, kept, &repo, &size).await.map(Begun::made),
+        (None, Some(snapshot)) => begin(&c, Source::Snapshot(snapshot), &format!("{repo} task"), &token, &size, true).await,
         (None, None) => {
             let image = image(&c, &|_: &str| {}).await?;
-            create(&c, from_image(p.provider, &image), &format!("{repo} task"), &token, &size, true).await
+            begin(&c, from_image(p.provider, &image), &format!("{repo} task"), &token, &size, true).await
         }
     };
-    let id = match made {
-        Ok(id) => id,
-        Err(e) if e.code == "snapshot_data_expired" => return Err(expired(p, &repo).await),
-        Err(e) => return Err(Box::pin(size_refusal(&c, &size, e)).await),
+    let refused = async |e: Refusal| match e.code.as_str() {
+        "snapshot_data_expired" => expired(p, &repo).await,
+        _ => Box::pin(size_refusal(&c, &size, e)).await,
     };
+    let begun = match made {
+        Ok(begun) => begun,
+        Err(e) => return Err(refused(e).await),
+    };
+    let id = begun.id.clone();
     let mark = p.byo_mark(&id);
+    // Held from here until the start ends: `tend` deletes an unfinished row
+    // only once no start here still holds its sandbox.
+    let _starting = Hold::on(&STARTS, &id);
+    let row = match machines::add_unfinished_byo(&mark, p.provider.id(), &token).await {
+        Ok(row) => row,
+        Err(e) => {
+            let _ = c.delete(&id).await;
+            return Err(e);
+        }
+    };
     let started = async {
+        if let Err(e) = c.finish(begun).await {
+            return Err(refused(e).await);
+        }
         let url = up(&c, &id).await?;
         // A fork takes no files and carries the base's disk, sealed with no
         // serve token, and some providers take none at create: this
@@ -2794,9 +2818,10 @@ pub async fn boat_start_machine(repo: String, size: Option<String>, provider: Op
         if bare {
             let _ = exec(&c, &id, CLONE_SH, json!({ "DRAY_REPO": repo }), 300).await;
         }
-        let saved = machines::add_byo(&mark, p.provider.id(), &url, &token).await?;
-        answers(&saved).await?;
-        Ok::<_, String>(saved.id)
+        // Asked at its address before the row gets it, so a start cut off
+        // here still leaves the row unfinished for `tend` to delete.
+        answers(&Saved { url: machines::normalize(&url)?, off: false, ..row.clone() }).await?;
+        machines::finish_byo(&row.id, &url).await.map(|saved| saved.id)
     };
     match started.await {
         Ok(id) => {
@@ -2804,12 +2829,59 @@ pub async fn boat_start_machine(repo: String, size: Option<String>, provider: Op
             Ok(id)
         }
         Err(e) => {
-            let _ = c.delete(&id).await;
-            if let Some(saved) = byo_machines(p).await.into_iter().find(|s| s.byo.as_deref() == Some(&mark)) {
-                let _ = machines::remove(&saved.id).await;
-            }
+            drop(_starting);
+            abandon(&c, &row).await;
             Err(e)
         }
+    }
+}
+
+type Held = std::sync::Mutex<Vec<String>>;
+
+/// Sandboxes a start in this process is still making, by id.
+static STARTS: Held = std::sync::Mutex::new(Vec::new());
+
+/// Sandboxes a wake in this process is still bringing back, by id.
+static WAKES: Held = std::sync::Mutex::new(Vec::new());
+
+fn holds(set: &'static Held, sandbox: &str) -> bool {
+    set.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|s| s == sandbox)
+}
+
+/// One start's or wake's hold on its sandbox, let go however it ends: an
+/// aborted one drops it too. Two holds on one sandbox are two entries.
+struct Hold(&'static Held, String);
+
+impl Hold {
+    fn on(set: &'static Held, sandbox: &str) -> Hold {
+        set.lock().unwrap_or_else(|e| e.into_inner()).push(sandbox.to_string());
+        Hold(set, sandbox.to_string())
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = all.iter().position(|s| *s == self.1) {
+            all.swap_remove(at);
+        }
+    }
+}
+
+/// Deletes the sandbox of a start that failed or was cut off, and its row
+/// once the provider confirms. A delete the provider refuses or never hears
+/// keeps the row, so the next `tend` tries again rather than the sandbox
+/// staying on the reader's bill with nothing here that knows of it.
+async fn abandon(c: &Conn, row: &Saved) {
+    let Some(mark) = row.byo.as_deref() else { return };
+    let sandbox = Account::of_byo(mark).1;
+    match c.delete(sandbox).await {
+        Ok(()) => {
+            if let Err(e) = machines::remove(&row.id).await {
+                eprintln!("[byo {}] deleted {sandbox}, but could not forget it: {e}", c.account.id());
+            }
+        }
+        Err(e) => eprintln!("[byo {}] could not delete {sandbox}, will try again: {e}", c.account.id()),
     }
 }
 
@@ -3021,9 +3093,11 @@ pub async fn resume(mark: &str) -> Result<(), String> {
     static WAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = WAKING.lock().await;
     let (p, sandbox) = Account::of_byo(mark);
+    let _waking = Hold::on(&WAKES, sandbox);
     let c = conn(p).await?;
     if !c.get(sandbox).await?.running() {
         c.resume(sandbox).await?;
+        forget_quiet(sandbox);
     }
     up(&c, sandbox).await?;
     // With no systemd (Agent37's VM) nothing starts the server after a stop
@@ -3031,8 +3105,24 @@ pub async fn resume(mark: &str) -> Result<(), String> {
     if p.provider != Provider::Boat {
         exec(&c, sandbox, ENSURE_SH, json!({}), 120).await?;
         relay(&c, sandbox).await?;
+        // These keep the server's memory across a stop, so its idle report
+        // still counts from before it: told, it counts from now, for every
+        // server's `tend` and not only this one's. One from before
+        // `note_woken` refuses it.
+        if let Some(saved) = machines::load().await.into_iter().find(|s| s.byo.as_deref() == Some(mark) && !s.off) {
+            let note = machines::call(&saved, "note_woken", json!({ "brief": false }));
+            let _ = tokio::time::timeout(Duration::from_secs(10), note).await;
+        }
     }
     Ok(())
+}
+
+/// A machine's idle seconds as `tend` acts on them: busy while a wake here
+/// still brings it back, whatever its server says. A `tend` tick inside the
+/// wake reads the report from before the stop where memory was kept, stops
+/// it again, and leaves the wake polling to its six-minute limit.
+fn unless_waking(sandbox: &str, idle: Option<u64>) -> Option<u64> {
+    idle.filter(|_| !holds(&WAKES, sandbox))
 }
 
 /// Deletes a task machine's sandbox by its `byo` mark, for the app dropping
@@ -3050,6 +3140,7 @@ pub async fn wake_if_stopped(saved: &Saved) -> bool {
     if stopped(mark).await != Some(true) {
         return false;
     }
+    let _waking = Hold::on(&WAKES, Account::of_byo(mark).1);
     resume(mark).await.is_ok() && answers(saved).await.is_ok()
 }
 
@@ -3057,9 +3148,12 @@ pub async fn wake_if_stopped(saved: &Saved) -> bool {
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_wake(id: String) -> Result<(), String> {
     let (p, sandbox) = sandbox_for(&id).await?;
+    let _waking = Hold::on(&WAKES, &sandbox);
     resume(&p.byo_mark(&sandbox)).await?;
-    let saved = machines::on(&id).await?;
-    answers(&saved).await
+    // Not `machines::on`: the app turns a row back on as it asks for the
+    // wake, and its save can land after this reads the file.
+    let saved = machines::load().await.into_iter().find(|s| s.id == id && !s.unfinished_byo());
+    answers(&saved.ok_or("That machine never finished starting.")?).await
 }
 
 /// Deletes task machine `id` (a machine id) and forgets it here.
@@ -3112,13 +3206,18 @@ fn quiet() -> std::sync::MutexGuard<'static, Vec<(String, std::time::Instant)>> 
     QUIET_SINCE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn forget_quiet(sandbox: &str) {
+    quiet().retain(|(s, _)| s != sandbox);
+}
+
 /// Seconds idle, or `None` while busy. The machine's own report where its
 /// server has one; a released server has none yet, so it is read off the
 /// sessions there — a turn running is busy — and timed here.
 async fn idle_seconds(saved: &Saved, sandbox: &str, live: &[Value]) -> Option<u64> {
     if let Ok(report) = machines::call(saved, "machine_idle", Value::Null).await {
         let idle = report.get("idle").and_then(Value::as_bool).unwrap_or(false);
-        return idle.then(|| report.get("idleSeconds").and_then(Value::as_u64).unwrap_or(0));
+        let seconds = report.get("idleSeconds").and_then(Value::as_u64).unwrap_or(0);
+        return unless_waking(sandbox, idle.then_some(seconds));
     }
     let busy = live.iter().any(|row| row.get("status").and_then(Value::as_str) == Some("in_progress"));
     let mut quiet = quiet();
@@ -3133,23 +3232,37 @@ async fn idle_seconds(saved: &Saved, sandbox: &str, live: &[Value]) -> Option<u6
             std::time::Instant::now()
         }
     };
-    Some(since.elapsed().as_secs())
+    unless_waking(sandbox, Some(since.elapsed().as_secs()))
 }
 
 /// One pass over this server's task machines on `c`'s provider.
 async fn tend(c: &Conn) {
     for (saved, sandbox) in byo_sandboxes(c.account).await {
+        // A start that failed, or this server stopping mid-start, left it.
+        if saved.unfinished_byo() {
+            // The list was read before this pass's earlier calls, so a start
+            // may have finished since. Read again once no start holds it: a
+            // start lets go only after finishing its row or abandoning it.
+            if !holds(&STARTS, &sandbox) {
+                if let Some(now) = machines::load().await.into_iter().find(|s| s.id == saved.id && s.unfinished_byo()) {
+                    abandon(c, &now).await;
+                }
+            }
+            continue;
+        }
         // A stopped one is left alone until a send wakes it or its task
         // settles, and its quiet clock starts again once it is woken.
         if !c.get(&sandbox).await.is_ok_and(|s| s.running()) {
-            quiet().retain(|(s, _)| s != &sandbox);
+            forget_quiet(&sandbox);
             continue;
         }
         let (Some(live), Some(settled)) = (rows(&saved, false).await, rows(&saved, true).await) else { continue };
         let idle = idle_seconds(&saved, &sandbox, &live).await;
         let result = match step(idle, live.len(), settled.len()) {
             Step::KeepAwake => c.keep_awake(&sandbox).await,
-            Step::Stop => c.stop(&sandbox).await,
+            // Its quiet clock goes with it, or a wake before the next pass
+            // sees it stopped would bring it back already ten minutes idle.
+            Step::Stop => c.stop(&sandbox).await.inspect(|()| forget_quiet(&sandbox)),
             Step::Delete => match c.delete(&sandbox).await {
                 Ok(()) => machines::remove(&saved.id).await.map(drop).map_err(|e| Refusal::new(c.label(), &e)),
                 Err(e) => Err(e),
@@ -3259,6 +3372,21 @@ mod tests {
         let unknown = r#"{"id":1,"result":{"account":{"type":"chatgpt","email":null,"planType":"unknown"}}}"#;
         assert_eq!(codex_account(unknown), (None, None));
         assert_eq!(codex_account(""), (None, None));
+    }
+
+    #[test]
+    fn a_sandbox_just_woken_is_not_idle_whatever_its_server_says() {
+        // Instabox, Agent37 and E2B keep memory across a stop, so a woken
+        // server still reports the idle time it had before it (#2127).
+        let reported = Some(IDLE_STOP + 100);
+        let waking = Hold::on(&WAKES, "sb_woken_test");
+        let again = Hold::on(&WAKES, "sb_woken_test");
+        assert_eq!(step(unless_waking("sb_woken_test", reported), 1, 0), Step::KeepAwake);
+        assert_eq!(step(unless_waking("sb_other_test", reported), 1, 0), Step::Stop);
+        drop(again);
+        assert_eq!(step(unless_waking("sb_woken_test", reported), 1, 0), Step::KeepAwake, "one wake still holds it");
+        drop(waking);
+        assert_eq!(step(unless_waking("sb_woken_test", reported), 1, 0), Step::Stop, "woken, it is judged as before");
     }
 
     #[test]
