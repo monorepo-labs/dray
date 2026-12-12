@@ -2002,9 +2002,7 @@ async fn settle_session(settle: dray_proto::SettleSession, app: &Sink) -> Result
             bail!("session {id} is a bot's own chat — only the user settles that, from the app");
         }
     }
-    if settle.settled && manager().turn_in_flight(id).await {
-        bail!("session {id} is mid-turn — settle it once the turn finishes, or stop it first");
-    }
+    // A turn running is refused inside, under the lock a send holds (#2123).
     if settle.settled && settle.delete_worktree && item.worktree_name.is_none() {
         bail!("session {id} has no worktree of its own to delete");
     }

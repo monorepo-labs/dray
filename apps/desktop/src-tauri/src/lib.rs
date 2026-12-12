@@ -836,7 +836,8 @@ async fn rename_session(session_id: String, title: String, sink: Sink) -> Result
 /// Writes the flags, and on settle stops the session — child, its process
 /// tree, browser tabs. The stop is best-effort and after the write: the flag
 /// has landed either way, and failing the command would tell the frontend a
-/// settle that happened did not.
+/// settle that happened did not. A settle mid-turn is refused: the sidebar's
+/// own check reads a status that can be a send behind (#2123).
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn set_session_flags(
     session_id: &str,
@@ -846,11 +847,41 @@ async fn set_session_flags(
     aside: Option<bool>,
     sink: Sink,
 ) -> Result<Option<SessionIndexItem>, Fail> {
+    write_session_flags(session_id, archived, pinned, hidden, aside, MidTurn::Refuse, sink).await
+}
+
+/// What a settle does about a turn running in the session it settles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MidTurn {
+    /// Refused, for the reader's settle and `dray session settle`.
+    Refuse,
+    /// Stopped, for a settle that must land whatever runs: a bot deleted.
+    Stop,
+}
+
+/// [`set_session_flags`], naming what a turn running in the session does to
+/// a settle.
+pub(crate) async fn write_session_flags(
+    session_id: &str,
+    archived: Option<bool>,
+    pinned: Option<bool>,
+    hidden: Option<bool>,
+    aside: Option<bool>,
+    mid_turn: MidTurn,
+    sink: Sink,
+) -> Result<Option<SessionIndexItem>, Fail> {
+    // Held across the flag write alone: a send waits on it, then finds the
+    // session settled. Dropped before anything below takes the lock again.
+    let idle = match (archived, mid_turn) {
+        (Some(true), MidTurn::Refuse) => Some(manager().lock_idle(session_id).await?),
+        _ => None,
+    };
     // Read first: settling an already settled session from an older chat must
     // not reach the chat the bot moved on to.
     let was_open = archived == Some(true)
         && store::get_session_index_item(session_id).await?.is_some_and(|i| !i.archived);
     let updated = store::set_session_flags(session_id, archived, pinned, hidden, aside).await?;
+    drop(idle);
     if updated.is_none() {
         return Ok(None);
     }
