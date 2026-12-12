@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 
 import { type Colour, bodyColour, colourOf, seededAvatar, shapeOf } from "@/lib/botAvatar";
 import { EYES, SHAPE_PATHS } from "@/lib/botShapes";
-import { type FaceFinish, useFaceFinish, useGlossEyes } from "@/lib/faceFinish";
+import { type FaceFinish, useFaceFinish } from "@/lib/faceFinish";
 import { cn } from "@/lib/utils";
 import type { BotAvatar as Avatar } from "@/types/events";
 import "./BotFace.css";
@@ -10,7 +10,8 @@ import "./BotFace.css";
 /// One dark ink for every flat face's eyes, so they read on white and yellow alike.
 const EYE_INK = "#202020";
 
-/// Colours too pale for light eyes, which keep dark ones in the gradient finish.
+/// Colours too pale for light eyes, which keep dark ones in the gradient finish
+/// whatever the theme.
 const PALE = new Set(["white", "yellow"]);
 
 const mix = (colour: string, other: string, amount: number) => `color-mix(in oklab, ${colour}, ${other} ${amount}%)`;
@@ -78,7 +79,6 @@ export default function BotFace({
   const face = avatar ?? seededAvatar(seed);
   const name = shapeOf(face);
   const devFinish = useFaceFinish();
-  const glossEyes = useGlossEyes();
   const svg = useRef<SVGSVGElement>(null);
   const [small, setSmall] = useState(motion === "subtle");
   useLayoutEffect(() => {
@@ -102,8 +102,9 @@ export default function BotFace({
   const lightEyes = gloss && !PALE.has(colour ?? "");
   const eyeFill = lightEyes ? `url(#${id}e)` : gloss ? "#1d2440" : EYE_INK;
   // Flat eyes go light in the light theme too, bar on yellow; white is drawn
-  // black there, so its eyes go light as well (BotFace.css).
-  const ink = !gloss && colour !== "yellow" ? "bf-ink" : lightEyes && glossEyes === "dark" ? "bf-gloss-dark" : undefined;
+  // black there, so its eyes go light as well. Gradient eyes go dark in the
+  // dark theme (BotFace.css).
+  const ink = !gloss && colour !== "yellow" ? "bf-ink" : lightEyes ? "bf-gloss-ink" : undefined;
   return (
     <svg
       ref={svg}
