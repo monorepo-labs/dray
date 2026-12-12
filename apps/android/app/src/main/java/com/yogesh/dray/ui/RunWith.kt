@@ -70,6 +70,8 @@ import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.BranchList
 import com.yogesh.dray.model.Model
 import com.yogesh.dray.model.Picks
+import com.yogesh.dray.model.providerLabel
+import com.yogesh.dray.store.KeyAt
 import com.yogesh.dray.store.NewTask
 import com.yogesh.dray.wire.decodeOrNull
 import com.yogesh.dray.wire.jsonOf
@@ -261,6 +263,13 @@ private fun WhereCard(task: NewTask, branches: BranchList?, pickBranch: (String)
                     HorizontalDivider(color = Dray.hairline)
                     MenuItem("Attach project…", false, leading = { Icon(Icons.Filled.Add, null, Modifier.size(18.dp), tint = Dray.text) }) { it(); attach() }
                 }
+                val sandbox = task.sandbox
+                if (task.sandboxChoices.isNotEmpty()) {
+                    PickDivider()
+                    SandboxRows(task)
+                }
+                // A sandbox task always gets a worktree, on a checkout of its own.
+                if (sandbox != null) return@PickCard
                 PickDivider()
                 PickRow("Worktree", detail = if (task.worktree) branches?.defaultBase?.let { "from $it" } else null) {
                     PickSwitch(task.worktree, set = task::pickWorktree)
@@ -274,6 +283,26 @@ private fun WhereCard(task: NewTask, branches: BranchList?, pickBranch: (String)
             }
         }
     }
+}
+
+/** Sandbox: off, or a provider whose key a paired server holds; with one on, the size its machine gets. MachineSelector.tsx. */
+@Composable
+private fun SandboxRows(task: NewTask) {
+    val store = LocalStore.current
+    val scope = rememberCoroutineScope()
+    val sandbox = task.sandbox
+    PickMenu(
+        "Sandbox", sandbox?.let(::providerLabel) ?: "Off",
+        listOf("" to "Off") + task.sandboxChoices.map { it to providerLabel(it) }, sandbox.orEmpty(),
+        pick = { task.pickSandbox(it.ifEmpty { null }) },
+    )
+    sandbox ?: return
+    val at = store.sandboxes.keyServer(sandbox)?.let { KeyAt(it, sandbox) } ?: return
+    val sizes = store.sandboxes.sizes[at] ?: return
+    if (sizes.sizes.size < 2) return
+    PickDivider()
+    PickMenu("Size", sizes.sizes.firstOrNull { it.id == sizes.picked }?.label.orEmpty(), sizes.sizes.map { it.id to it.label }, sizes.picked,
+        pick = { size -> scope.launch { runCatching { store.sandboxes.pickSize(at, size) } } })
 }
 
 @Composable

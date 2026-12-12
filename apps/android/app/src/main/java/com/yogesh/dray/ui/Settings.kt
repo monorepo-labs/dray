@@ -41,6 +41,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Mic
@@ -113,6 +114,7 @@ private sealed interface Page {
     data object Servers : Page
     data class Server(val id: String) : Page
     data object Secrets : Page
+    data object Sandboxes : Page
 }
 
 /**
@@ -134,6 +136,7 @@ fun SettingsScreen(focus: String?, back: () -> Unit, dictation: () -> Unit = {},
                     value = if (com.yogesh.dray.push.Push.enabled && com.yogesh.dray.push.Push.available) "On" else "Off", onClick = notifications)
                 OpenBotRow()
                 SettingsRow("Vault", icon = { Icon(Icons.Outlined.Key, null, Modifier.size(20.dp), tint = Dray.secondary) }) { pages.add(Page.Secrets) }
+                SettingsRow("Sandboxes", icon = { Icon(Icons.Outlined.Cloud, null, Modifier.size(20.dp), tint = Dray.secondary) }) { pages.add(Page.Sandboxes) }
             }
             BotAutoMerge()
             About()
@@ -143,6 +146,7 @@ fun SettingsScreen(focus: String?, back: () -> Unit, dictation: () -> Unit = {},
         }
         is Page.Server -> ServerDetail(page.id, ::pop)
         Page.Secrets -> SecretsSettings(::pop)
+        Page.Sandboxes -> SandboxesSettings(::pop)
     }
 }
 
