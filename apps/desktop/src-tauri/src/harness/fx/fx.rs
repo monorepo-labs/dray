@@ -24,7 +24,7 @@ pub mod permissions;
 use crate::events::{AgentEventPayload, ApprovalPolicy};
 use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
-use crate::harness::{read_stderr, record_failure, Harness::Fx};
+use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Fx};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
 use crate::store::{self, next_seq_by_session_id};
@@ -1261,7 +1261,7 @@ async fn read_stdout(
                 Incoming::Request { id, method, params } => {
                     if method == "session/request_permission" {
                         if let Err(err) = raise_permission(&handles, &mut mapper, id, params).await {
-                            record_failure(Fx, &handles.session_id, "unsupported_request", &err.to_string(), &line)
+                            record_unsupported_request(Fx, &handles.session_id, &method, &err.to_string(), &line)
                                 .await;
                             let _ = handles
                                 .client
@@ -1271,7 +1271,7 @@ async fn read_stdout(
                         // `fs/*` and `terminal/*` were not advertised, so one
                         // arriving is fx asking past the capabilities it was
                         // given. A protocol error leaves it to decide.
-                        record_failure(Fx, &handles.session_id, "unsupported_request", &method, &line)
+                        record_unsupported_request(Fx, &handles.session_id, &method, "", &line)
                             .await;
                         let _ = handles.client.respond_err(
                             id,

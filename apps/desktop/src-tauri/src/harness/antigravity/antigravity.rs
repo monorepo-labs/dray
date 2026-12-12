@@ -30,7 +30,7 @@ use crate::events::{AgentEventPayload, ApprovalPolicy};
 use crate::harness::acp::{self, PermissionChoice};
 use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
-use crate::harness::{read_stderr, record_failure, Harness::Antigravity};
+use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Antigravity};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
 use crate::sink::Sink;
@@ -668,12 +668,12 @@ async fn answer_request(
     match method {
         "session/request_permission" => {
             if let Err(err) = raise_permission(handles, mapper, rpc_id, params) {
-                record_failure(Antigravity, &handles.session_id, "unsupported_request", &err.to_string(), line).await;
+                record_unsupported_request(Antigravity, &handles.session_id, method, &err.to_string(), line).await;
                 let _ = handles.client.respond(rpc_id, json!({"outcome": {"outcome": "cancelled"}}));
             }
         }
         _ => {
-            record_failure(Antigravity, &handles.session_id, "unsupported_request", method, line).await;
+            record_unsupported_request(Antigravity, &handles.session_id, method, "", line).await;
             let _ = handles
                 .client
                 .respond_err(rpc_id, -32601, "This client cannot answer that request yet.");
