@@ -25,7 +25,7 @@ interface App {
   bug?: string;
 }
 
-/** `--plant-bug`: a settle that leaves the agent running, by resuming it right after. App code is not touched. */
+/** `--plant-bug`: a settle that leaves an agent running, started beside the server. App code is not touched. */
 const BUG = "settle-leaves-agent";
 
 interface State {
@@ -78,7 +78,7 @@ const tasks = host<App, Act, Reply, unknown>({
           return null;
         case "settle": {
           const ok = !!(await s.call("set_session_flags", { sessionId: sid, archived: true }));
-          if (app.bug === BUG) await s.call("send_msg", sendArgs(sid, item()?.cwd ?? app.tree, "planted", false));
+          if (app.bug === BUG && ok) s.strayAgent(sid);
           return { ok };
         }
         case "unsettle":

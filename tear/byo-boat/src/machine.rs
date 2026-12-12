@@ -25,8 +25,6 @@ pub struct Sessions {
 struct Inner {
     /// By token, which the hello carries.
     machines: HashMap<String, Sessions>,
-    /// (token, command) for every call answered.
-    calls: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -70,10 +68,6 @@ impl StandIn {
     pub fn get(&self, token: &str) -> Sessions {
         self.inner.lock().unwrap().machines.get(token).cloned().unwrap_or_default()
     }
-
-    pub fn calls(&self) -> Vec<(String, String)> {
-        self.inner.lock().unwrap().calls.clone()
-    }
 }
 
 fn row(i: usize, status: &str) -> Value {
@@ -101,8 +95,7 @@ async fn serve(inner: Arc<Mutex<Inner>>, stream: tokio::net::TcpStream) -> Resul
         let id = frame.get("id").cloned().unwrap_or(Value::Null);
         let cmd = frame.get("cmd").and_then(Value::as_str).unwrap_or_default().to_string();
         let answer = {
-            let mut inner = inner.lock().unwrap();
-            inner.calls.push((token.clone(), cmd.clone()));
+            let inner = inner.lock().unwrap();
             let s = inner.machines.get(&token).cloned().unwrap_or_default();
             match cmd.as_str() {
                 "list_session_index_items" => {

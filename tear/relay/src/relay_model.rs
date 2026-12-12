@@ -148,6 +148,9 @@ struct VisitorC {
     /// The hello and every record, as sent.
     sent: Arc<Mutex<Vec<u8>>>,
     reader: Arc<Reader>,
+    /// The task holding the read half, aborted with the writer on a drop so
+    /// the whole socket closes, not just its write half as on a shut.
+    read_task: tokio::task::AbortHandle,
     shut: bool,
     dropped: bool,
     /// Bytes sent after the hello, in data records.
@@ -572,7 +575,7 @@ impl RelayApp {
                 });
                 let reader = Arc::new(Reader::default());
                 let (rd, routed, p) = (reader.clone(), self.routed.clone(), peer.clone());
-                tokio::spawn(async move {
+                let read_task = tokio::spawn(async move {
                     let mut buf = vec![0u8; 8192];
                     loop {
                         match r.read(&mut buf).await {
@@ -587,11 +590,12 @@ impl RelayApp {
                             Err(e) => return *rd.error.lock().unwrap() = Some(e.to_string()),
                         }
                     }
-                });
+                })
+                .abort_handle();
                 let arrived_ms = now_ms(self.start);
                 let silence = dray_relay::IDLE_TIMEOUT.as_millis() as u64 + 2000;
                 let maybe_lost = self.vanished_at[s].is_some_and(|t| arrived_ms < t + silence);
-                self.visitors.push(VisitorC { s, peer, arrived_ms, writes, sent, reader, shut: false, dropped: false, records: 0, maybe_lost });
+                self.visitors.push(VisitorC { s, peer, arrived_ms, writes, sent, reader, read_task, shut: false, dropped: false, records: 0, maybe_lost });
             }
             Act::VSend { v, size } => {
                 let vis = &mut self.visitors[v];
@@ -613,8 +617,10 @@ impl RelayApp {
             Act::VDrop { v } => {
                 let vis = &mut self.visitors[v];
                 vis.dropped = true;
-                // A fresh channel drops the old sender, which ends the writer and the socket's write half.
+                // A fresh channel drops the old sender, which ends the writer
+                // and its half; the read half goes with its task.
                 vis.writes = mpsc::unbounded_channel().0;
+                vis.read_task.abort();
             }
             Act::SSend { v, size } => {
                 if let Some(srv) = self.srv(v) {

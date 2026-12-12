@@ -44,6 +44,23 @@ pub enum Act {
     Restore,
 }
 
+impl Act {
+    fn machine(&self) -> Option<usize> {
+        match self {
+            Act::Task { m }
+            | Act::TurnEnds { m, .. }
+            | Act::Settle { m }
+            | Act::Wake { m }
+            | Act::Drop { m }
+            | Act::Delete { m }
+            | Act::Stopped { m }
+            | Act::AutoStop { m }
+            | Act::WakeMidWatch { m } => Some(*m),
+            Act::Provision | Act::Watch | Act::Outage | Act::Restore => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Reply {
     pub ok: bool,
@@ -251,6 +268,36 @@ pub struct MachinesTest {
     pub p: Provider,
 }
 
+/// What one `watch` pass must leave behind, for every machine `touched` does
+/// not rule out: in a round, a machine another action named may rightly differ.
+fn watch_checks(t: &Trial, touched: impl Fn(usize) -> bool) -> Result<(), Failure> {
+    let (before, after) = (&t.before, &t.snap);
+    for (i, m) in t.machines.iter().enumerate() {
+        if !before.rows.contains(&m.sandbox) || touched(i) {
+            continue;
+        }
+        let s = before.sessions.get(&m.sandbox).cloned().unwrap_or_default();
+        let (was, now) = (state(before, &m.sandbox), state(after, &m.sandbox));
+        let kept = after.rows.contains(&m.sandbox);
+        if was == "running" && s.live == 0 && s.settled > 0 && (kept || now != "gone") {
+            return fail("watch-deletes-settled", format!("{}: every session settled, still {now}, row kept: {kept}", m.sandbox));
+        }
+        if was == "running" && s.live == 0 && s.settled == 0 && !s.busy && s.idle_seconds >= 600 && (kept || now != "gone") {
+            return fail("watch-deletes-unused", format!("{}: never got a task and idle, still {now}", m.sandbox));
+        }
+        if was == "running" && s.live > 0 && !s.busy && s.idle_seconds >= 600 && now != "stopped" {
+            return fail("watch-stops-idle", format!("{}: idle {}s, now {now}", m.sandbox, s.idle_seconds));
+        }
+        if was == "running" && s.busy && now != "running" {
+            return fail("watch-keeps-busy", format!("{}: mid-turn, now {now}", m.sandbox));
+        }
+        if was == "stopped" && (now != "stopped" || !kept) {
+            return fail("watch-leaves-stopped", format!("{}: was stopped, now {now}, row kept: {kept}", m.sandbox));
+        }
+    }
+    Ok(())
+}
+
 fn state<'a>(snap: &'a Snap, sandbox: &str) -> &'a str {
     snap.boxes.get(sandbox).map_or("gone", String::as_str)
 }
@@ -366,36 +413,18 @@ impl Test for MachinesTest {
                         return fail("woken-stays-up", format!("{a:?} answered ok, but {} is {now} after the round [{}]", machine(m).sandbox, with.join(" | ")));
                     }
                 }
+                // A watch in a round answers for every machine no other
+                // action in it named.
+                Act::Watch if !outage_in_round => {
+                    let named: Vec<usize> = run.round.iter().filter_map(|(b, _)| b.machine()).collect();
+                    watch_checks(t, |i| named.contains(&i))?;
+                }
                 _ => {}
             }
         }
         let (Some(last), Some(reply)) = (&run.last, &run.reply) else { return Ok(()) };
         match last {
-            Act::Watch if !before.outage => {
-                for m in &t.machines {
-                    if !before.rows.contains(&m.sandbox) {
-                        continue;
-                    }
-                    let s = before.sessions.get(&m.sandbox).cloned().unwrap_or_default();
-                    let (was, now) = (state(before, &m.sandbox), state(after, &m.sandbox));
-                    let kept = after.rows.contains(&m.sandbox);
-                    if was == "running" && s.live == 0 && s.settled > 0 && (kept || now != "gone") {
-                        return fail("watch-deletes-settled", format!("{}: every session settled, still {now}, row kept: {kept}", m.sandbox));
-                    }
-                    if was == "running" && s.live == 0 && s.settled == 0 && !s.busy && s.idle_seconds >= 600 && (kept || now != "gone") {
-                        return fail("watch-deletes-unused", format!("{}: never got a task and idle, still {now}", m.sandbox));
-                    }
-                    if was == "running" && s.live > 0 && !s.busy && s.idle_seconds >= 600 && now != "stopped" {
-                        return fail("watch-stops-idle", format!("{}: idle {}s, now {now}", m.sandbox, s.idle_seconds));
-                    }
-                    if was == "running" && s.busy && now != "running" {
-                        return fail("watch-keeps-busy", format!("{}: mid-turn, now {now}", m.sandbox));
-                    }
-                    if was == "stopped" && (now != "stopped" || !kept) {
-                        return fail("watch-leaves-stopped", format!("{}: was stopped, now {now}, row kept: {kept}", m.sandbox));
-                    }
-                }
-            }
+            Act::Watch if !before.outage => watch_checks(t, |_| false)?,
             Act::Drop { m } => {
                 let m = machine(m);
                 let (now, kept) = (state(after, &m.sandbox), after.rows.contains(&m.sandbox));

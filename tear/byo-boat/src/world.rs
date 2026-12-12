@@ -5,7 +5,7 @@
 use crate::machine::{Sessions, StandIn};
 use crate::provider::fakes::{self, Fake};
 use crate::proxy::Proxy;
-use dray_core::byo_boat::sandbox::{Conn, Provider, Source};
+use dray_core::byo_boat::sandbox::{Account, Conn, Provider, Source};
 use dray_core::machines;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -22,11 +22,27 @@ pub struct Env {
 
 static ENV: OnceLock<Env> = OnceLock::new();
 
+/// A fresh folder only this user can enter. Made with `create_dir`, which
+/// fails on anything already there, so a folder or link another user planted
+/// at a guessable name is never written through.
+fn private_dir() -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    for attempt in 0u32.. {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
+        let path = std::env::temp_dir().join(format!("dray-tear-byo-{}-{nanos:x}{attempt}", std::process::id()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return path,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 100 => continue,
+            Err(e) => panic!("could not make a private temp folder: {e}"),
+        }
+    }
+    unreachable!()
+}
+
 /// Sets up the process. Call first thing in `main`, before any thread: the
 /// app reads its data dir and every provider's address from the environment.
 pub fn init() {
-    let home = std::env::temp_dir().join(format!("dray-tear-byo-{}", std::process::id()));
-    std::fs::create_dir_all(&home).unwrap();
+    let home = private_dir();
     // A bare machine's clone runs `gh` or `git` in the fake's sandbox folder;
     // both fail at once here rather than reach GitHub.
     let bin = home.join("bin");
@@ -105,10 +121,28 @@ impl From<Sessions> for SessionSnap {
     }
 }
 
+/// The app's fake serves on whichever runtime started it and has no stop, so
+/// each trial's gets a runtime and thread of its own, which end when the
+/// returned sender is dropped.
+async fn own_fake() -> (Fake, tokio::sync::oneshot::Sender<()>) {
+    let (send, started) = tokio::sync::oneshot::channel();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let _ = send.send(fakes::start().await);
+            let _ = stopped.await;
+        });
+    });
+    (started.await.expect("the fake's thread died"), stop)
+}
+
 pub struct Trial {
     pub p: Provider,
     pub c: Conn,
     pub fake: Fake,
+    /// Dropping it ends the fake's runtime, and with it the fake's listener.
+    fake_stop: tokio::sync::oneshot::Sender<()>,
     pub machines: Vec<Machine>,
     /// A busy machine kept last in the list, whose keep-awake marks the end
     /// of a `watch` pass. Never counted as a leak.
@@ -122,7 +156,7 @@ pub const IMAGE: &str = "dray-image";
 impl Trial {
     pub async fn open(p: Provider, sentinel: bool) -> Result<Trial, String> {
         let e = env();
-        let fake = fakes::start().await;
+        let (fake, fake_stop) = own_fake().await;
         e.proxy.reset(&fake.url);
         e.standin.reset();
         for saved in machines::load().await {
@@ -131,22 +165,22 @@ impl Trial {
             }
         }
         for what in ["home", "bases"] {
-            let _ = std::fs::remove_file(e.home.join(p.file(what)));
+            let _ = std::fs::remove_file(e.home.join(Account::first(p).file(what)));
         }
         for other in Provider::ALL.into_iter().filter(|o| *o != p) {
             dray_core::byo_boat::boat_disconnect(Some(other.id().into())).await?;
         }
         dray_core::byo_boat::boat_connect(fakes::KEY.into(), Some(p.id().into())).await?;
-        let c = Conn { provider: p, key: fakes::KEY.into() };
+        let c = Conn { account: Account::first(p), key: fakes::KEY.into() };
         if p != Provider::Boat {
             // Dray's image, already made in the reader's account, as after
             // a first sign-in: making it runs cloud-image.sh for minutes.
             let id = running(&c, "seed").await?;
             c.save_snapshot(&id, IMAGE).await.map_err(|e| e.to_string())?;
             c.delete(&id).await.map_err(|e| e.to_string())?;
-            std::fs::write(e.home.join(p.file("home")), format!(r#"{{"image":"{IMAGE}"}}"#)).map_err(|e| e.to_string())?;
+            std::fs::write(e.home.join(Account::first(p).file("home")), format!(r#"{{"image":"{IMAGE}"}}"#)).map_err(|e| e.to_string())?;
         }
-        let mut trial = Trial { p, c, fake, machines: vec![], sentinel: None, before: Snap::default(), snap: Snap::default() };
+        let mut trial = Trial { p, c, fake, fake_stop, machines: vec![], sentinel: None, before: Snap::default(), snap: Snap::default() };
         if sentinel {
             let id = running(&trial.c, "sentinel").await?;
             let token = format!("sentinel-{id}");
@@ -156,13 +190,14 @@ impl Trial {
                 s.busy = true;
             });
             e.proxy.exempt(&id);
-            trial.sentinel = Some(Machine { row: String::new(), mark: p.byo_mark(&id), sandbox: id, token });
+            trial.sentinel = Some(Machine { row: String::new(), mark: Account::first(p).byo_mark(&id), sandbox: id, token });
         }
         trial.snap = trial.observe().await;
         Ok(trial)
     }
 
     pub fn close(self) {
+        drop(self.fake_stop);
         if let Some(root) = self.fake.home("x").parent().and_then(|p| p.parent()) {
             let _ = std::fs::remove_dir_all(root);
         }
@@ -177,7 +212,7 @@ impl Trial {
         let token = format!("token-{id}");
         let e = env();
         e.standin.add(&token);
-        let mark = self.p.byo_mark(&id);
+        let mark = Account::first(self.p).byo_mark(&id);
         let saved = machines::add_byo(&mark, self.p.id(), &e.standin.url, &token).await?;
         let m = Machine { row: saved.id, sandbox: id, mark, token };
         self.machines.push(m.clone());
@@ -268,8 +303,8 @@ impl Trial {
 
 /// A new sandbox on `c`, running.
 pub async fn running(c: &Conn, name: &str) -> Result<String, String> {
-    let from = if c.provider == Provider::Boat { "dray-image-code" } else { "stock" };
-    let id = c.create(Source::Image(from), name, c.provider.default_size(), &[]).await.map_err(|e| e.to_string())?;
+    let from = if c.account.provider == Provider::Boat { "dray-image-code" } else { "stock" };
+    let id = c.create(Source::Image(from), name, c.account.provider.default_size(), &[]).await.map_err(|e| e.to_string())?;
     // The fake reads "starting" once; reading it here spares wait_running's
     // three-second poll.
     let _ = c.get(&id).await;

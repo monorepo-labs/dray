@@ -47,9 +47,17 @@ keeps a trial's scratch folder.
   re-arms at once: the path an update restart takes.
 
 `--plant-bug` runs each with a bug planted at the harness boundary (a cancel
-whose prompt still goes out, a settle followed by a resume, a cancel the
+whose prompt still goes out, an agent left running past a settle, a cancel the
 server never hears), since app code is not touched.
 
 These drive real processes, so Tear doesn't schedule `dray-serve`'s own
 threads: a token replays the steps exactly, and a race replays most times
 rather than every time.
+
+## What they found
+
+Every bug these models found is fixed, and the same checks now hold the fix:
+queue order, settle against a send, a send to a settled task and a dead
+agent's queue (#2133), BYO sandbox leaks and a wake stopped again (#2135),
+and a stream reset missing a parked pump (#2129, also a plain `cargo test
+regression` in [relay/](relay)).

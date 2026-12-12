@@ -36,44 +36,27 @@ From this folder, with the Tear CLI from `tear/node_modules` (`bun install` in `
 ../node_modules/.bin/tear test Cargo.toml --test relay --runs 300
 ../node_modules/.bin/tear test Cargo.toml --test pump --plant-bug    # window frames lost: caught
 ../node_modules/.bin/tear test Cargo.toml --test relay --plant-bug   # end frames ignored: caught
-cargo test repro                                                     # the finding below, without Tear
+cargo test regression                                                # the finding below, without Tear
 ```
-
-`--masks run` turns the known bug below from a skip into a failure.
 
 ## Findings
 
-### A reset doesn't stop a pump parked on its own socket (`reset-misses-parked-read`)
+### A reset didn't stop a pump parked on its own socket (fixed in #2129)
 
-`Streams::reset` and `reset_all` say the pump "stops both ways". They close the
-stream's credit and drop its inbound queue, which wakes a pump only where it
-waits on the bridge. `pump`'s up half acquires credit *before* it reads its
-socket, so it sits in `read` holding the permit; its down half finishes on the
-far side's `end`, or sits in `write_all` to an app that isn't reading. Reset in
-either state and the pump runs on, the stream gone from the map but its task,
-socket and buffers alive until the app writes or closes.
+`Streams::reset` and `reset_all` closed the stream's credit and dropped its
+inbound queue, which woke a pump only where it waited on the bridge. A pump
+whose up half sat reading its own socket, with its down half done or writing
+to an app that wasn't reading, ran on after the reset. On `dray-serve` that
+kept a reset visitor's task, TLS session and upstream connection open.
 
-Shrunk (pump model): open; the relay-side app writes 1 byte and half-closes;
-the server side resets the stream. The server's pump never ends.
+Shrunk: open; the relay-side app writes 1 byte and half-closes; the server
+side resets the stream. The `pump` model now fails this as `reset-ends-pumps`,
+and `cargo test regression` checks it on the crate alone:
 
 ```sh
-../node_modules/.bin/tear test Cargo.toml --test pump --masks run \
+../node_modules/.bin/tear test Cargo.toml --test pump \
   --replay tpbt1_VFBCVAEB1vbgYTnIFL8EAAABAAAAAQACAAAAEgAAAAIBAgAAEgAAADEAAAACAQIABTEAAAArAAAAAgECAAkrAF1JvbE
 ```
-
-`cargo test repro` shows it on the crate alone: `end`, then `reset`, and the
-pump is still running an hour later (virtual clock).
-
-Where it lands: the relay's own `carry` already drops the pump on a cut ("a
-visitor that reads nothing can leave it parked in a write no reset would
-wake") and its guard ends the rest within LINGER or IDLE, so the relay is
-covered. `dray-serve` (`relay.rs`) is not: it runs `tokio::join!(pump, serve)`
-per visitor and relies on `ResetAll` to end every pump when a bridge drops. A
-visitor that half-closed, then a relay reset (guard cut, eviction) or a bridge
-drop, leaves that visitor's task, TLS session and upstream connection open on
-the server until the upstream writes or closes. dray-serve's own websocket
-usually does close soon after, so in practice it is a slow leak rather than
-something a user sees; nothing on screen changes.
 
 ## Known flake in the `relay` model
 

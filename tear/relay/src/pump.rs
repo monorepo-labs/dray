@@ -456,20 +456,9 @@ impl Test for PumpTest {
                 }
             }
             let both_done = st.ends.iter().all(|e| e.pump.is_some());
-            // Found by this model: a reset wakes a pump only where it waits on
-            // the bridge. Its up half reads its app holding credit already, and
-            // its down half writes to its app, so a pump whose halves are each
-            // done or parked in that I/O runs on. Up is parked while its app has
-            // not closed; down is done once the far side closed, or parked while
-            // its app is not reading. See `repro` below and README.md.
-            let parked = (0..2).any(|i| {
-                let (me, far) = (&st.ends[i], &st.ends[1 - i]);
-                let down_stuck = far.shut || !me.reading;
-                me.pump.is_none() && (!me.shut || !me.reading) && down_stuck
-            });
-            if s.broken && !both_done && parked {
-                return Err(Failure::known_bug("reset-misses-parked-read"));
-            }
+            // Found by this model and fixed in #2129: a reset once woke a pump
+            // only where it waited on the bridge, so one parked reading or
+            // writing its own app ran on. See `regression` below.
             if s.broken && !both_done {
                 return Err(Failure::assert("reset-ends-pumps", format!("stream {conn} was reset but a pump still runs: {:?}", st.ends.iter().map(|e| e.pump.clone()).collect::<Vec<_>>())));
             }
@@ -499,17 +488,16 @@ impl Test for PumpTest {
     }
 }
 
-/// Plain repros of what the model found, against the real crate alone.
+/// What the model found, against the real crate alone, kept so it stays fixed.
 #[cfg(test)]
-mod repro {
+mod regression {
     use super::*;
 
-    /// `Streams::reset` says the pump "stops both ways". After the far side's
-    /// `end` its down half is done, and its up half sits in a read of a local
-    /// app that has not written: neither the closed credit nor the dropped
-    /// queue reaches it, so the pump runs on.
+    /// A reset stops the pump both ways (#2129): after the far side's `end`
+    /// its down half is done and its up half sits in a read of a local app
+    /// that has not written, and the reset must still reach it.
     #[tokio::test(start_paused = true)]
-    async fn a_reset_after_the_far_end_leaves_the_pump_running() {
+    async fn a_reset_after_the_far_end_stops_the_pump() {
         let streams = Streams::default();
         let (control, _controls) = mpsc::unbounded_channel();
         let (data, _datas) = mpsc::channel(64);
@@ -522,8 +510,8 @@ mod repro {
         streams.end(1);
         tokio::time::sleep(Duration::from_millis(1)).await;
         streams.reset(1);
-        let ended = tokio::time::timeout(Duration::from_secs(3600), pump).await;
-        assert!(ended.is_err(), "the pump ended after the reset: {ended:?}");
-        assert!(streams.is_empty(), "though the map has forgotten it");
+        let ended = tokio::time::timeout(Duration::from_secs(5), pump).await;
+        assert!(ended.is_ok(), "the pump ran on after the reset");
+        assert!(streams.is_empty(), "the map still holds the stream");
     }
 }

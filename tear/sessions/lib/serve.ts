@@ -60,6 +60,7 @@ export class Serve {
   private nextId = 0;
   private pending = new Map<number, (f: Frame) => void>();
   private env!: NodeJS.ProcessEnv;
+  private strays: ChildProcess[] = [];
   log: string;
 
   constructor() {
@@ -179,24 +180,18 @@ export class Serve {
   }
 
   /**
-   * Fake children this trial's server started that have not yet logged their
-   * spawn: a python start can outlast the quiet window on a loaded machine,
-   * and reading state then sees the previous child's.
+   * Fake children this trial's server started whose python has not run yet:
+   * the `claude` wrapper marks each pid before python's start, which can
+   * outlast the quiet window on a loaded machine, and reading state then sees
+   * the previous child's. A mark whose process is gone is stale.
    */
   startingChildren(): number {
-    const known = new Set<number>();
-    if (existsSync(this.fakeDir)) {
-      for (const sid of readdirSync(this.fakeDir)) for (const c of this.children(sid)) known.add(c.pid);
-    }
+    const dir = join(this.fakeDir, "starting");
+    if (!existsSync(dir)) return 0;
     let starting = 0;
-    for (const pid of readdirSync("/proc")) {
-      if (!/^\d+$/.test(pid) || known.has(Number(pid))) continue;
-      try {
-        if (!readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("fake/claude\0")) continue;
-        if (!readFileSync(`/proc/${pid}/environ`, "utf8").includes(`FAKE_CLAUDE_DIR=${this.fakeDir}\0`)) continue;
-        if (!readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("--input-format")) continue;
-        starting++;
-      } catch {}
+    for (const pid of readdirSync(dir)) {
+      if (processInfo(Number(pid))) starting++;
+      else rmSync(join(dir, pid), { force: true });
     }
     return starting;
   }
@@ -257,16 +252,17 @@ export class Serve {
 
   /** Whether any fake child for `sid` is still a running process (a SIGKILL logs nothing). */
   childAlive(sid: string): boolean {
-    for (const c of this.children(sid)) {
-      if (c.ev !== "spawn") continue;
-      try {
-        const stat = readFileSync(`/proc/${c.pid}/stat`, "utf8");
-        const state = stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3);
-        const cmd = readFileSync(`/proc/${c.pid}/cmdline`, "utf8");
-        if (state !== "Z" && cmd.includes(sid)) return true;
-      } catch {}
-    }
-    return false;
+    return this.children(sid).some((c) => c.ev === "spawn" && !!processInfo(c.pid)?.includes(sid));
+  }
+
+  /** A fake agent for `sid` the server never started, for a planted bug. Killed with the server. */
+  strayAgent(sid: string): void {
+    const child = spawn(join(FAKE_BIN, "claude"), ["-p", "--input-format", "stream-json", "--resume", sid], {
+      env: this.env,
+      cwd: this.project,
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    this.strays.push(child);
   }
 
   children(sid: string): any[] {
@@ -301,6 +297,7 @@ export class Serve {
     try {
       this.ws?.close();
     } catch {}
+    for (const stray of this.strays.splice(0)) stray.kill("SIGKILL");
     if (this.proc && this.proc.exitCode === null) {
       try {
         process.kill(-this.proc.pid!, "SIGKILL");
@@ -314,6 +311,19 @@ export class Serve {
     this.kill();
     if (!process.env.TEAR_KEEP) rmSync(this.root, { recursive: true, force: true });
   }
+}
+
+/**
+ * A live process's command line, or null where it is gone or a zombie. `ps`
+ * rather than /proc, which macOS lacks; its `stat` and `command` columns read
+ * the same on both.
+ */
+function processInfo(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const out = spawnSync("ps", ["-o", "stat=", "-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+  const line = out.stdout?.trim();
+  if (out.status !== 0 || !line || line.startsWith("Z")) return null;
+  return line;
 }
 
 function jsonl(path: string): any[] {
