@@ -90,8 +90,8 @@ struct SwitcherView: View {
     /// The picked chat, or nil to stay on `from`.
     let done: (SessionKey?) -> Void
     @State private var shrunk = false
-    /// The centred card.
-    @State private var index = 0
+    /// The centred card, by key: `keys` changes under it as the server's list moves.
+    @State private var focus: SessionKey
     /// How far the finger has the strip off `index`, in screen points.
     @State private var drag: CGFloat = 0
     @State private var leaving = false
@@ -101,8 +101,10 @@ struct SwitcherView: View {
     init(from: SessionKey, keys: [SessionKey], shot: UIImage?, done: @escaping (SessionKey?) -> Void) {
         (self.from, self.keys, self.shot, self.done) = (from, keys, shot, done)
         // Set before the first frame, or the strip draws once on the first card.
-        _index = State(initialValue: keys.firstIndex(of: from) ?? 0)
+        _focus = State(initialValue: from)
     }
+
+    private var index: Int { keys.firstIndex(of: focus) ?? 0 }
 
     var body: some View {
         GeometryReader { g in
@@ -130,11 +132,17 @@ struct SwitcherView: View {
                 .onEnded { v in
                     if v.startLocation.x > Switcher.edge { settle(v.translation.width, v.velocity.width, pitch) } else if v.translation.width > 30 { pick(from) }
                 },
-                isEnabled: shrunk && !leaving)
+                // `isEnabled:` is iOS 18; off, the cards' taps still go through.
+                including: shrunk && !leaving ? .all : .subviews)
             .accessibilityScrollAction { edge in
                 guard shrunk, !leaving else { return }
                 let to = index + (edge == .trailing ? 1 : edge == .leading ? -1 : 0)
-                withAnimation(.spring(duration: 0.4, bounce: 0)) { index = min(max(to, 0), keys.count - 1) }
+                withAnimation(.spring(duration: 0.4, bounce: 0)) { focus = keys[min(max(to, 0), keys.count - 1)] }
+            }
+            // A card gone from under the strip: its neighbour, where it stood, takes the centre.
+            .onChange(of: keys) { old, new in
+                guard !new.contains(focus), !new.isEmpty else { return }
+                focus = new[min(old.firstIndex(of: focus) ?? 0, new.count - 1)]
             }
             .onAppear {
                 withAnimation(.spring(duration: 0.38, bounce: 0.12)) { shrunk = true }
@@ -154,7 +162,7 @@ struct SwitcherView: View {
         let speed = abs(left) > 1 ? max(0, min(velocity / left, 12)) : 0
         let duration = 0.42 + 0.06 * Double(min(abs(to - index), 5))
         withAnimation(.interpolatingSpring(duration: duration, bounce: 0.04, initialVelocity: speed)) {
-            index = to
+            focus = keys[to]
             drag = 0
         }
     }
@@ -206,7 +214,7 @@ struct SwitcherView: View {
             }
         }
         if index == i && drag == 0 { return grow() }
-        withAnimation(.easeOut(duration: 0.22)) { index = i; drag = 0 } completion: { grow() }
+        withAnimation(.easeOut(duration: 0.22)) { focus = k; drag = 0 } completion: { grow() }
     }
 }
 
