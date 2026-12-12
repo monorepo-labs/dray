@@ -1,0 +1,71 @@
+{
+ "ticks": 120,
+ "app_median_mb": 521.3173522949219,
+ "app_p95_mb": 521.4892272949219,
+ "agents_median_mb": 340.47520446777344,
+ "agents_p95_mb": 340.58457946777344,
+ "total_median_mb": 860.0738067626953,
+ "total_p95_mb": 862.0738067626953,
+ "app_cpu_pct": 4.795563120434062,
+ "agent_count_median": 2,
+ "main_median_mb": 42.43866729736328,
+ "server_median_mb": 12.141288757324219,
+ "island_median_mb": 0,
+ "webkit_median_mb": 466.7217712402344,
+ "app_peak_mb": 736.6762466430664,
+ "per_agent_p95_mb": 170.29228973388672,
+ "processes": [
+  [
+   27032,
+   "~/Documents/ade/.claude/worktrees/merry-mint-dune/apps/desktop/src-tauri/target/release/dray"
+  ],
+  [
+   84680,
+   "~/Documents/ade/.claude/worktrees/merry-mint-dune/apps/desktop/src-tauri/target/release/dray"
+  ],
+  [
+   84688,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"
+  ],
+  [
+   84689,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"
+  ],
+  [
+   84690,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking"
+  ],
+  [
+   85224,
+   "[agent] ~/.local/share/claude/versions/2.1.337"
+  ],
+  [
+   85261,
+   "[agent] ~/.paper/bin/paper"
+  ],
+  [
+   85262,
+   "[agent] /Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"
+  ],
+  [
+   85263,
+   "[agent] /Applications/Pen.app/Contents/Resources/app.asar.unpacked/out/mcp-server-darwin-arm64"
+  ],
+  [
+   95139,
+   "[agent] ~/.local/share/claude/versions/2.1.337"
+  ],
+  [
+   95269,
+   "[agent] ~/.paper/bin/paper"
+  ],
+  [
+   95270,
+   "[agent] /Applications/VMPal.app/Contents/Helpers/VMPalMachine.app/Contents/MacOS/VMPalMachine"
+  ],
+  [
+   95271,
+   "[agent] /Applications/Pen.app/Contents/Resources/app.asar.unpacked/out/mcp-server-darwin-arm64"
+  ]
+ ]
+}

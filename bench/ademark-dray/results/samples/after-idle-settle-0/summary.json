@@ -1,0 +1,43 @@
+{
+ "ticks": 120,
+ "app_median_mb": 336.73899841308594,
+ "app_p95_mb": 337.02024841308594,
+ "agents_median_mb": 0,
+ "agents_p95_mb": 0,
+ "total_median_mb": 336.73899841308594,
+ "total_p95_mb": 337.02024841308594,
+ "app_cpu_pct": 4.54224831862231,
+ "agent_count_median": 0,
+ "main_median_mb": 43.65741729736328,
+ "server_median_mb": 12.594436645507812,
+ "island_median_mb": 0,
+ "webkit_median_mb": 280.44026947021484,
+ "app_peak_mb": 697.0362167358398,
+ "per_agent_p95_mb": 0,
+ "processes": [
+  [
+   12011,
+   "~/Documents/ade/.claude/worktrees/merry-mint-dune/apps/desktop/src-tauri/target/release/dray"
+  ],
+  [
+   12012,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"
+  ],
+  [
+   12013,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent"
+  ],
+  [
+   12014,
+   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking"
+  ],
+  [
+   60920,
+   "~/Documents/ade/.claude/worktrees/merry-mint-dune/apps/desktop/src-tauri/target/release/dray"
+  ],
+  [
+   12663,
+   "~/.grok/downloads/grok-1.0.104-macos-aarch64"
+  ]
+ ]
+}
