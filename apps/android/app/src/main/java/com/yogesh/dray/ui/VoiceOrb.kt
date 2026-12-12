@@ -4,6 +4,10 @@ import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.clickable
@@ -22,7 +26,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
@@ -60,9 +64,12 @@ fun DockOrb(draft: SessionKey, size: Dp, tap: () -> Unit, modifier: Modifier = M
             turn.snapTo(0f)
         }
     }
+    // Grown here rather than by the caller's animateContentSize, which clipped the full-size circle
+    // to its growing bounds and drew a square corner for the first frames.
+    val shown by animateDpAsState(size, spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = Dp.VisibilityThreshold))
     Box(
         modifier
-            .size(size)
+            .size(shown)
             .shadow(if (size > 76.dp) 20.dp else 14.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
             .clip(CircleShape)
             .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = tap)
@@ -71,7 +78,7 @@ fun DockOrb(draft: SessionKey, size: Dp, tap: () -> Unit, modifier: Modifier = M
                 stateDescription = if (state == Dictation.Recording) "Recording" else ""
             },
     ) {
-        VoiceOrb(size, state, turn = { turn.value }) { if (state == Dictation.Recording) Dictations.level(draft) else 0f }
+        VoiceOrb(shown, state, turn = { turn.value }) { if (state == Dictation.Recording) Dictations.level(draft) else 0f }
     }
 }
 
@@ -101,19 +108,18 @@ fun VoiceOrb(size: Dp, state: Dictation, cpu: Boolean = false, turn: () -> Float
             if (idleFor > 3) break
         }
     }
-    val sizePx = size
-    Box(
-        Modifier.size(size).drawWithCache {
-            if (Build.VERSION.SDK_INT >= 33 && !cpu) {
-                val shader = RuntimeShader(PRISM)
-                val brush = ShaderBrush(shader)
-                onDrawBehind { drawPrism(shader, brush, frame, sizePx.value, turn()) }
-            } else {
-                val cpu = CpuPrism()
-                onDrawBehind { cpu.draw(this, frame, sizePx.value, turn()) }
-            }
-        },
-    )
+    // Held across sizes, so an orb growing frame by frame never compiles its shader again.
+    val paint: DrawScope.(OrbFrame, Float, Float) -> Unit = remember(cpu) {
+        if (Build.VERSION.SDK_INT >= 33 && !cpu) {
+            val shader = RuntimeShader(PRISM)
+            val brush = ShaderBrush(shader);
+            { f, dp, t -> drawPrism(shader, brush, f, dp, t) }
+        } else {
+            val prism = CpuPrism();
+            { f, dp, t -> prism.draw(this, f, dp, t) }
+        }
+    }
+    Box(Modifier.size(size).drawBehind { paint(frame, size.value, turn()) })
 }
 
 /** One frame of an orb, every input already eased, so whatever draws it holds no state of its own. */
