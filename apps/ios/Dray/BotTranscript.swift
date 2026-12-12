@@ -91,7 +91,7 @@ func botItems(_ events: [AgentEvent]) -> [BotItem] {
     var review = false
     for e in main {
         switch e.payload {
-        case .userMessage(let text, let fromTitle, let fromId, _, let images, let kickoff, let fromBot, let replyTo):
+        case .userMessage(let text, let fromTitle, let fromId, _, let images, let kickoff, let fromBot, let replyTo, _):
             review = kickoff && text.hasPrefix("Review:")
             if let fromBot {
                 items.append(.botMessage(id: e.id, botId: fromBot, title: fromTitle ?? "",
@@ -217,7 +217,7 @@ func currentTool(_ events: [AgentEvent]) -> String? {
 /// Whether the newest prompt is Dray's hidden review, whose reply never draws.
 func inReviewTurn(_ events: [AgentEvent]) -> Bool {
     for e in events.reversed() where e.subagent == nil {
-        if case .userMessage(let text, _, _, _, _, let kickoff, _, _) = e.payload { return kickoff && text.hasPrefix("Review:") }
+        if case .userMessage(let text, _, _, _, _, let kickoff, _, _, _) = e.payload { return kickoff && text.hasPrefix("Review:") }
     }
     return false
 }

@@ -40,12 +40,12 @@ enum Item: Identifiable {
     case group(id: String, name: String, calls: [ToolCall], targets: Int, target: String?)
     /// A prompt typed into the running turn: the reader's own words, kept on
     /// screen through a collapse.
-    case prompt(id: String, text: String, from: String?, images: [ImageRef], replyTo: ReplyRef? = nil)
+    case prompt(id: String, text: String, from: String?, images: [ImageRef], replyTo: ReplyRef? = nil, lines: Int = promptLines)
     case failure(id: String, text: String)
 
     var id: String {
         switch self {
-        case .text(let id, _), .group(let id, _, _, _, _), .prompt(let id, _, _, _, _), .failure(let id, _): id
+        case .text(let id, _), .group(let id, _, _, _, _), .prompt(let id, _, _, _, _, _), .failure(let id, _): id
         case .tool(let call): call.id
         }
     }
@@ -62,7 +62,7 @@ enum Item: Identifiable {
 /// A user prompt to the `turn_completed` that closes it.
 struct Turn: Identifiable {
     let id: String
-    var prompt: (text: String, from: String?, images: [ImageRef], replyTo: ReplyRef?)?
+    var prompt: (text: String, from: String?, images: [ImageRef], replyTo: ReplyRef?, lines: Int)?
     var work: [Item] = []
     var completed = false
     /// The red row a failed turn closes on.
@@ -144,7 +144,7 @@ extension Turn {
             switch item {
             case .tool(let call): out += calls([call])
             case .group(_, _, let c, _, _): out += calls(c)
-            case .prompt(_, _, _, let images, _): out += attached(images)
+            case .prompt(_, _, _, let images, _, _): out += attached(images)
             case .text(_, let text): out += messageShots(text)
             case .failure: break
             }
@@ -214,7 +214,7 @@ func buildTurns(_ events: [AgentEvent], busy: Bool) -> [Turn] {
     for e in main {
         switch e.payload {
         case .toolStarted(let callId, _, _, _, _) where results[callId] == nil: open.append(callId)
-        case .userMessage(_, _, _, false, _, _, _, _): abandoned.formUnion(open); open = []
+        case .userMessage(_, _, _, false, _, _, _, _, _): abandoned.formUnion(open); open = []
         default: break
         }
     }
@@ -275,18 +275,19 @@ func buildTurns(_ events: [AgentEvent], busy: Bool) -> [Turn] {
 
     for e in main {
         switch e.payload {
-        case .userMessage(let text, let fromTitle, let fromId, let queued, let images, let kickoff, let fromBot, let replyTo):
+        case .userMessage(let text, let fromTitle, let fromId, let queued, let images, let kickoff, let fromBot, let replyTo, let routine):
             let shown = stripSender(text, title: fromTitle, id: fromId, bot: fromBot != nil)
+            let lines = clampLines(fromId: fromId, routine: routine)
             // Dray's own prompt, a secret's path among them, is the desktop's `isKickoff`: no
             // bubble, queued into a running turn or opening one.
             if queued, current != nil {
                 if !kickoff {
                     flushCalls()
-                    current?.work.append(.prompt(id: e.id, text: shown, from: fromTitle, images: images, replyTo: replyTo))
+                    current?.work.append(.prompt(id: e.id, text: shown, from: fromTitle, images: images, replyTo: replyTo, lines: lines))
                 }
             } else {
                 close()
-                begin(Turn(id: e.id, prompt: kickoff ? nil : (shown, fromTitle, images, replyTo)))
+                begin(Turn(id: e.id, prompt: kickoff ? nil : (shown, fromTitle, images, replyTo, lines)))
             }
         case .assistantText(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
             if current == nil { begin(Turn(id: "head-\(e.id)")) }
@@ -335,6 +336,14 @@ func buildTurns(_ events: [AgentEvent], busy: Bool) -> [Turn] {
     }
     return turns
 }
+
+/// Lines a bubble shows before Show more: the desktop's twenty took half a phone screen, as on
+/// Android (#1597). Still longer than a prompt typed on a phone runs, so only a paste collapses.
+let promptLines = 12
+
+/// The desktop's `clampLines`: one line for a message another agent sent, which is read through
+/// the reply it prompts. A routine is the reader's own prompt on a clock, so it keeps theirs.
+func clampLines(fromId: String?, routine: Bool) -> Int { fromId != nil && !routine ? 1 : promptLines }
 
 /// A relayed prompt opens with a line for the receiving agent; the bubble
 /// names the sender instead. Rebuilt as `relay.ts` does up to the sender's id.

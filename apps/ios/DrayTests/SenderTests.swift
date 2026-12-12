@@ -25,4 +25,18 @@ final class SenderTests: XCTestCase {
         XCTAssertEqual(botId, "ops")
         XCTAssertEqual(title, "Ops")
     }
+
+    /// #2100: another agent's message shows one line; the reader's own and a routine's keep twelve.
+    func testAgentSentMessagesClampToOneLine() throws {
+        let lines = try [
+            #"{"type":"user_message","text":"typed"}"#,
+            #"{"type":"user_message","text":"hi","from":{"sessionId":"t1","title":"Task","machine":null}}"#,
+            #"{"type":"user_message","text":"hi","from":{"sessionId":"b1","title":"Bot","machine":null,"botId":"b"}}"#,
+            #"{"type":"user_message","text":"run","from":{"sessionId":"r1","title":"Daily","machine":null,"routine":true}}"#,
+        ].enumerated().map { i, m in buildTurns([try event("\(i)", m)], busy: false).first?.prompt?.lines }
+        XCTAssertEqual(lines, [promptLines, 1, 1, promptLines])
+
+        let queued = try JSONDecoder().decode(Queued.self, from: Data(#"{"id":"q","text":"hi","from":{"sessionId":"t1","title":"Task"}}"#.utf8))
+        XCTAssertEqual(queued.lines, 1)
+    }
 }

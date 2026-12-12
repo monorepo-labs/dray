@@ -518,14 +518,18 @@ struct Queued: Decodable, Hashable {
     let id: String
     let text: String
     let attachmentPaths: [String]
+    /// A relayed prompt's clamp, read off its sender so it holds the same length once delivered.
+    let lines: Int
 
-    enum CodingKeys: String, CodingKey { case id, text, attachmentPaths }
+    enum CodingKeys: String, CodingKey { case id, text, attachmentPaths, from }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         text = try c.decode(String.self, forKey: .text)
         attachmentPaths = (try? c.decode([String].self, forKey: .attachmentPaths)) ?? []
+        let from = try? c.decodeIfPresent(Sender.self, forKey: .from)
+        lines = clampLines(fromId: from?.sessionId, routine: from?.routine ?? false)
     }
 }
 
@@ -675,6 +679,7 @@ private struct Sender: Decodable {
     let title: String?
     let sessionId: String?
     let botId: String?
+    let routine: Bool?
 }
 
 enum Payload: Decodable {
@@ -683,7 +688,7 @@ enum Payload: Decodable {
     /// `kickoff` is Dray's own prompt (a bot's greeting or review), drawn as nothing; `fromBot` names a bot that sent it.
     /// `replyTo`: what it answers, quoted at the top of its bubble.
     case userMessage(text: String, fromTitle: String?, fromId: String?, queued: Bool, images: [ImageRef],
-                     kickoff: Bool = false, fromBot: String? = nil, replyTo: ReplyRef? = nil)
+                     kickoff: Bool = false, fromBot: String? = nil, replyTo: ReplyRef? = nil, fromRoutine: Bool = false)
     case assistantText(String)
     case toolStarted(callId: String, name: String, toolType: String, input: JSON, title: String?)
     case toolCompleted(callId: String, result: ToolResult)
@@ -740,7 +745,8 @@ enum Payload: Decodable {
                     images: decodeImages(c),
                     kickoff: (try? c.decode(Bool.self, forKey: "kickoff")) ?? false,
                     fromBot: from?.botId,
-                    replyTo: try? c.decodeIfPresent(ReplyRef.self, forKey: "replyTo"))
+                    replyTo: try? c.decodeIfPresent(ReplyRef.self, forKey: "replyTo"),
+                    fromRoutine: from?.routine ?? false)
             case "assistant_text":
                 self = .assistantText(try c.decode(String.self, forKey: "text"))
             case "tool_call_started":
