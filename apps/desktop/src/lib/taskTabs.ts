@@ -95,6 +95,17 @@ export function pickFilesKey(tab: PickTab): string {
   return `pick:${tab.id}:${tab.target}`;
 }
 
+/// What a new pick tab opens on. Files opens the bot's own folder; Diff, which
+/// the folder has none of, the task last at work, most often the one the
+/// reader came to look at. Null where there is nothing to diff.
+export function newPickTarget(
+  kind: PickTab["kind"],
+  bot: string,
+  tasks: readonly { sessionId: string; modified: string }[],
+): string | null {
+  return kind === "files" ? bot : newestSession(tasks);
+}
+
 /// The session whose last turn started or ended most recently.
 export function newestSession(items: readonly { sessionId: string; modified: string }[]): string | null {
   let best: { sessionId: string; at: number } | null = null;

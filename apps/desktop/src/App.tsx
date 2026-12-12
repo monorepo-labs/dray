@@ -258,7 +258,7 @@ import {
   closePickTab,
   closePicksOn,
   closeTaskTab,
-  newestSession,
+  newPickTarget,
   openTaskTab,
   pickFilesKey,
   repickTab,
@@ -4633,9 +4633,7 @@ function App() {
                       canDiff: botTasks.length > 0,
                       onPick: (id) => showPick(strip.bot, strip.owner, id),
                       onAdd: (kind) => {
-                        // The task last at work, which is most often the one
-                        // the reader came to look at.
-                        const target = newestSession(botTasks) ?? (kind === "files" ? strip.bot : null);
+                        const target = newPickTarget(kind, strip.bot, botTasks);
                         if (!target) return null;
                         const id = crypto.randomUUID();
                         setPickTabs((prev) => addPickTab(prev, strip.bot, { id, kind, target }));

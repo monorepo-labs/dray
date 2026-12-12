@@ -6,6 +6,7 @@ import {
   closePicksOn,
   closeTaskTab,
   newestSession,
+  newPickTarget,
   openTaskTab,
   pickFilesKey,
   repickTab,
@@ -84,6 +85,17 @@ describe("pick tabs", () => {
   it("keys a Files pick's store by tab and target", () => {
     expect(pickFilesKey(f)).toBe("pick:2:bot");
     expect(pickFilesKey({ ...f, target: "a" })).not.toBe(pickFilesKey(f));
+  });
+
+  it("opens a new Files pick on the bot and a new Diff pick on its newest task", () => {
+    const tasks = [
+      { sessionId: "a", modified: "2026-11-01T10:00:00Z" },
+      { sessionId: "b", modified: "2026-11-02T10:00:00Z" },
+    ];
+    expect(newPickTarget("files", "bot", tasks)).toBe("bot");
+    expect(newPickTarget("files", "bot", [])).toBe("bot");
+    expect(newPickTarget("changes", "bot", tasks)).toBe("b");
+    expect(newPickTarget("changes", "bot", [])).toBeNull();
   });
 
   it("finds the most recently active session", () => {
