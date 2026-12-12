@@ -185,15 +185,23 @@ fn listing(all: &[&Named]) -> String {
 /// The account `named` names, by id, label or name; with none named, the
 /// only one this server holds (on `provider`, where given), else the only
 /// Boat one, as every verb meant before there were several. None held is
-/// the provider's first, whose verbs then say to connect it.
+/// the provider's first, whose verbs then say to connect it. `connect`
+/// alone may name an id not held, which it then holds.
 async fn account_for(named: Option<&str>, provider: Option<Provider>) -> Result<Account, String> {
+    account_named(named, provider, false).await
+}
+
+async fn account_named(named: Option<&str>, provider: Option<Provider>, unheld_ok: bool) -> Result<Account, String> {
     let on = |a: &Account| provider.is_none_or(|p| a.provider == p);
     if let Some(n) = named {
-        if let Some(a) = Account::parse(n) {
-            return match provider {
-                Some(p) if a.provider != p => Err(format!("{n} is a {} account, not {}.", a.provider.label(), p.label())),
-                _ => Ok(a),
-            };
+        if let Some(a) = Account::parse(&n.to_ascii_lowercase()) {
+            if let Some(p) = provider.filter(|p| *p != a.provider) {
+                return Err(format!("{n} is a {} account, not {}.", a.provider.label(), p.label()));
+            }
+            let held: Vec<Account> = super::conns().await.into_iter().map(|c| c.account).collect();
+            if let Some(a) = by_id(a, &held, unheld_ok) {
+                return Ok(a);
+            }
         }
         let all = names(false).await;
         let found: Vec<&Named> =
@@ -212,6 +220,21 @@ async fn account_for(named: Option<&str>, provider: Option<Provider>) -> Result<
             let these: Vec<&Named> = all.iter().filter(|x| several.contains(&x.account)).collect();
             Err(format!("This server holds {}. Name one with --account.", listing(&these)))
         }
+    }
+}
+
+/// The account id `a` names on this server: itself where held. A bare
+/// provider id is also how `ls` names a provider's only account, whatever
+/// its slot, so it means that one, or the first slot where none is held.
+/// `None` sends the name on to be matched as a name, and refused there.
+fn by_id(a: Account, held: &[Account], unheld_ok: bool) -> Option<Account> {
+    let on: Vec<Account> = held.iter().copied().filter(|h| h.provider == a.provider).collect();
+    match (held.contains(&a), a.slot, on.as_slice()) {
+        (true, ..) => Some(a),
+        (false, 0, [one]) => Some(*one),
+        (false, 0, []) => Some(a),
+        (false, 0, _) => None,
+        (false, ..) => unheld_ok.then_some(a),
     }
 }
 
@@ -236,7 +259,7 @@ async fn connect(provider: Provider, key: String, add: bool, named: Option<&str>
     let held: Vec<Account> = super::conns().await.into_iter().map(|c| c.account).filter(|a| a.provider == provider).collect();
     let (id, checked) = match (add, named, held.as_slice()) {
         (false, Some(n), _) => {
-            let id = account_for(Some(n), Some(provider)).await?.id();
+            let id = account_named(Some(n), Some(provider), true).await?.id();
             (id.clone(), super::boat_connect(key, Some(id)).await?)
         }
         (false, None, [one]) => (one.id(), super::boat_connect(key, Some(one.id())).await?),
@@ -531,6 +554,20 @@ mod tests {
         assert_eq!(only(&[boat(5), e2b], None), Ok(boat(5)));
         assert_eq!(only(&[boat(0), boat(5)], None), Err(vec![boat(0), boat(5)]));
         assert_eq!(only(&[], Some(Provider::E2b)), Ok(e2b));
+    }
+
+    /// `--account boat` is what `ls` prints for a lone second-slot account,
+    /// so it means that one; an id not held is `connect`'s alone.
+    #[test]
+    fn an_id_names_only_what_the_server_holds() {
+        let boat = |slot| Account { provider: Provider::Boat, slot };
+        assert_eq!(by_id(boat(0), &[boat(11)], false), Some(boat(11)));
+        assert_eq!(by_id(boat(0), &[boat(11)], true), Some(boat(11)));
+        assert_eq!(by_id(boat(0), &[], false), Some(boat(0)));
+        assert_eq!(by_id(boat(0), &[boat(11), boat(12)], true), None);
+        assert_eq!(by_id(boat(12), &[boat(0), boat(12)], false), Some(boat(12)));
+        assert_eq!(by_id(boat(13), &[boat(12)], false), None);
+        assert_eq!(by_id(boat(13), &[boat(12)], true), Some(boat(13)));
     }
 
     /// What is saved wins; detection fills only what is empty, and adds the
