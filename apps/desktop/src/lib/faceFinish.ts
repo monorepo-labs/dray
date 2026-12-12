@@ -5,9 +5,6 @@ import { useSyncExternalStore } from "react";
 /// the palette's flat fill, kept for a dev build's switch.
 export type FaceFinish = "flat" | "gradient";
 
-/// The gradient's eyes in the dark theme: light as built, or dark to compare.
-export type GlossEyes = "light" | "dark";
-
 /// A dev build's own switch, kept in localStorage, beside the dev badge at
 /// the sidebar's foot: there so Yogesh can judge a look in the running app
 /// before anyone picks one. Not a setting; a release always reads the first value.
@@ -32,13 +29,7 @@ function devSwitch<T extends string>(key: string, values: readonly T[]) {
 }
 
 const finish = devSwitch<FaceFinish>("dray.dev.faceFinish", ["gradient", "flat"]);
-const glossEyes = devSwitch<GlossEyes>("dray.dev.glossEyes", ["light", "dark"]);
 
 /// Which finish every face in the app draws: gradient, bar a dev build's switch.
 export const useFaceFinish = finish.use;
 export const setFaceFinish = finish.set;
-
-/// Whether gradient faces keep light eyes in the dark theme: yes, bar a dev
-/// build's switch.
-export const useGlossEyes = glossEyes.use;
-export const setGlossEyes = glossEyes.set;

@@ -99,9 +99,9 @@
   fill: rgb(255 255 255 / 0.92);
 }
 
-/* A dev build's switch: gradient faces with dark eyes in the dark theme,
-   to compare with the light ones they have as built. */
-[data-mode="dark"] .bot-face .bf-gloss-dark {
+/* In the dark theme a gradient face's eyes are dark on every colour; the
+   light theme keeps them light, bar on the pale ones. */
+[data-mode="dark"] .bot-face .bf-gloss-ink {
   fill: #1d2440;
 }
 
