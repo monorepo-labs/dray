@@ -339,6 +339,23 @@ pub async fn runnable_model_spec(harness: Harness, model: &ModelId) -> Result<Op
     Ok(spec)
 }
 
+/// Refuses a send to an existing session off its row, read under the
+/// session's lock. A move that landed after the caller read the row leaves
+/// picks belonging to the agent the task just left. A settle holds the same
+/// lock across its flag write (`lock_idle`), so a settled row read here is
+/// final: sent anyway, the prompt would resume an agent behind a row the
+/// reader closed, working where nobody looks (#2124).
+fn refuse_send(row: Option<&SessionIndexItem>, harness: Harness) -> Result<()> {
+    let Some(row) = row else { return Ok(()) };
+    if row.harness != harness {
+        bail!("This task just moved to {}. Send again.", row.harness.label());
+    }
+    if row.archived {
+        bail!("This task is settled. Unsettle it to send.");
+    }
+    Ok(())
+}
+
 /// Fast mode narrowed to what `harness` and `model` can run. See `send_msg`.
 fn clamp_fast(harness: Harness, model: Option<&Model>, fast: bool) -> bool {
     fast && harness.caps().fast_mode.offered() && model.map_or(harness == Harness::Fx, |spec| spec.supports_fast)
@@ -1982,11 +1999,7 @@ impl SessionManager {
             }
         }
 
-        // A move that landed between the read above and this lock: the picks
-        // read there belong to the agent the task just left.
-        if let Some(item) = get_session_index_item(session_id).await?.filter(|i| i.harness != harness) {
-            bail!("This task just moved to {}. Send again.", item.harness.label());
-        }
+        refuse_send(get_session_index_item(session_id).await?.as_ref(), harness)?;
         // An idle child whose first turn since a switch ended before it said
         // anything may have dropped that prompt, and the replay with it. A
         // spawn below asks the same itself.
@@ -2850,6 +2863,22 @@ impl SessionManager {
             Some(s) => s.status.lock().await.turn_in_flight(),
             None => false,
         }
+    }
+
+    /// Holds this session's lock while no turn runs, for a settle to write its
+    /// flag under, or refuses where one does. The lock is what a send holds
+    /// from its settled check to its prompt reaching the child, so the two
+    /// cannot cross: a send that got in first is a turn this refuses, and one
+    /// after reads the flag and stops (#2123). Drop the guard before
+    /// [`settle`](Self::settle), which takes the same lock.
+    pub async fn lock_idle(&self, session_id: &str) -> Result<tokio::sync::OwnedMutexGuard<Option<Session>>> {
+        let guard = self.slot(session_id).await.lock_owned().await;
+        if let Some(s) = guard.as_ref() {
+            if s.status.lock().await.turn_in_flight() {
+                bail!("This task is mid-turn. Settle it once the turn finishes, or stop it first.");
+            }
+        }
+        Ok(guard)
     }
 
     /// Stops what a session has running and nothing else: the child with
@@ -5303,6 +5332,36 @@ async fn apply_deferred(
     fx.record_applied(landed);
 }
 
+static FLUSHING: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// A session's flush lock, out of [`FLUSHING`] and back out of it on drop
+/// once nobody else waits on it, so the map holds only flushes in progress.
+/// Keyed on the id rather than kept on the queue, since six harnesses build
+/// their queue and none of them a lock beside it.
+struct FlushLock {
+    id: String,
+    lock: Arc<Mutex<()>>,
+}
+
+impl FlushLock {
+    fn of(session_id: &str) -> Self {
+        let mut map = FLUSHING.lock().unwrap_or_else(|e| e.into_inner());
+        let lock = map.entry(session_id.to_string()).or_default().clone();
+        FlushLock { id: session_id.to_string(), lock }
+    }
+}
+
+impl Drop for FlushLock {
+    fn drop(&mut self) {
+        let mut map = FLUSHING.lock().unwrap_or_else(|e| e.into_inner());
+        // The map's and ours: no other flush holds or waits on it.
+        if Arc::strong_count(&self.lock) == 2 {
+            map.remove(&self.id);
+        }
+    }
+}
+
 /// Hands every held prompt to the child, oldest first.
 ///
 /// Called from the stdout loop on a tool call starting or finishing, or on the
@@ -5338,6 +5397,12 @@ pub async fn flush_queued(
     // Every other transport takes the whole batch at a boundary. Drained under
     // one lock so a cancel arriving mid-flush either takes a message back before
     // any of this or finds nothing — never races a half-written batch.
+    //
+    // Taken and delivered under the session's flush lock: a tool starting
+    // flushes from the read loop while a send seeing that tool flushes too,
+    // and two batches written at once interleave (P1, P3, P2, #2122).
+    let flushing = FlushLock::of(session_id);
+    let in_order = flushing.lock.lock().await;
     let batch: Vec<QueuedMessage> = std::mem::take(&mut *queued.lock().await);
     if batch.is_empty() {
         return;
@@ -5348,6 +5413,7 @@ pub async fn flush_queued(
         batch, session_id, harness, seq, transport, app, &mut delivered,
     )
     .await;
+    drop(in_order);
     // After delivery, so the pending row goes as its bubble lands.
     publish_queue(session_id, queued, app).await;
 
@@ -6031,6 +6097,109 @@ mod tests {
         session.status.lock().await.on_event(&turn_completed());
         assert!(session.queue_if_in_flight("late", &[], &[], None, None, &sink).await.is_none());
         assert!(session.queued.lock().await.is_empty(), "nothing left for a flush that already ran");
+    }
+
+    /// A tool starting flushes from the read loop while a send that saw the
+    /// tool flushes too. The second batch waits for the first, so the agent
+    /// gets the prompts in the order they were sent, never P1, P3, P2 (#2122).
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn two_flushes_at_once_deliver_in_the_order_sent() {
+        use std::time::Duration;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pipe = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+        let transport = Transport::Lines(pipe.clone());
+        let mut echoed = BufReader::new(child.stdout.take().unwrap()).lines();
+        let id = format!("flush-order-{}", Uuid::now_v7());
+        let seq = Arc::new(AtomicU64::new(0));
+        let queued: QueuedMessages = Default::default();
+        let status = Arc::new(Mutex::new(StatusTracker::default()));
+        let held = |text: &str| QueuedMessage {
+            id: text.into(),
+            session_id: id.clone(),
+            text: text.into(),
+            attachment_paths: Vec::new(),
+            from: None,
+            issues: Vec::new(),
+            hidden: false,
+            origin: None,
+        };
+        let flush = || {
+            let (id, queued, seq, transport, status) =
+                (id.clone(), queued.clone(), seq.clone(), transport.clone(), status.clone());
+            tokio::spawn(async move {
+                let sink = Sink::new(|_, _| {});
+                flush_queued(&id, Harness::ClaudeCode, &queued, &seq, &transport, &status, &sink).await;
+            })
+        };
+        queued.lock().await.extend([held("P1"), held("P2")]);
+
+        // The pipe held, so the first flush stops on P1 with P2 still in hand
+        // when the send queues P3 and flushes it.
+        let writing = pipe.lock().await;
+        let first = flush();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        queued.lock().await.push(held("P3"));
+        let second = flush();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(writing);
+        first.await.unwrap();
+        second.await.unwrap();
+
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let line: serde_json::Value = serde_json::from_str(&echoed.next_line().await.unwrap().unwrap()).unwrap();
+            got.push(line["message"]["content"].as_str().unwrap().to_string());
+        }
+        assert_eq!(got, ["P1", "P2", "P3"]);
+        assert!(FLUSHING.lock().unwrap().get(&id).is_none(), "the flush lock outlived its flushes");
+        let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
+        let _ = std::fs::remove_file(log);
+    }
+
+    /// A settle takes the session's lock only between turns, and keeps it for
+    /// its flag write, so a send cannot start a turn the settle then kills
+    /// (#2123).
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_settle_refuses_a_turn_and_holds_off_a_send() {
+        let manager = SessionManager::default();
+        let mut running = StatusTracker::default();
+        running.on_send();
+        let slot = child_with(&manager, "s", running).await;
+        let refused = manager.lock_idle("s").await.err().expect("settled over a running turn");
+        assert!(refused.to_string().contains("mid-turn"), "{refused}");
+
+        slot.lock().await.as_ref().unwrap().status.lock().await.on_event(&turn_completed());
+        let settling = manager.lock_idle("s").await.expect("an idle session settles");
+        assert!(slot.try_lock().is_err(), "a send could take the session under the settle");
+        drop(settling);
+        assert!(manager.lock_idle("never-ran").await.is_ok(), "a session with no child settles");
+    }
+
+    /// A settled row refuses the send read under the session's lock, as a
+    /// moved one does; an open one, or none, sends (#2124).
+    #[test]
+    fn a_settled_task_takes_no_send() {
+        let row = |archived: bool, harness: &str| -> SessionIndexItem {
+            serde_json::from_value(json!({
+                "sessionId": "s", "harness": harness, "cwd": "/p", "projectPath": "/p",
+                "title": "s", "status": "idle", "created": "2026-01-01T00:00:00Z",
+                "modified": "2026-01-01T00:00:00Z", "archived": archived, "pinned": false,
+            }))
+            .unwrap()
+        };
+        let settled = refuse_send(Some(&row(true, "claude_code")), Harness::ClaudeCode).unwrap_err();
+        assert_eq!(settled.to_string(), "This task is settled. Unsettle it to send.");
+        assert!(refuse_send(Some(&row(false, "codex")), Harness::ClaudeCode).unwrap_err().to_string().contains("moved"));
+        assert!(refuse_send(Some(&row(false, "claude_code")), Harness::ClaudeCode).is_ok());
+        assert!(refuse_send(None, Harness::ClaudeCode).is_ok());
     }
 
     /// Only a child with nothing running and nothing waiting on it is stopped,
