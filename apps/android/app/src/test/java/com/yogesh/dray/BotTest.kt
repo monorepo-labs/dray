@@ -350,9 +350,8 @@ class BotTest {
         assertEquals(listOf(0xFF80AFFBL, 0xFF3E82F4L, 0xFF2A5CAFL), BotFaces.glossStops(blue))
         assertEquals(0xFFA6C7FEL, BotFaces.rimColour(blue))
         assertEquals(listOf(0xFFFFFFFFL, 0xFFD4D7E7L, 0xFF8589A8L), BotFaces.glossStops(BotAvatar("round", 250.0, "white")))
-        assertTrue(BotFaces.lightEyes(blue))
-        assertFalse(BotFaces.lightEyes(BotAvatar("round", 80.0, "yellow")))
-        assertFalse(BotFaces.lightEyes(BotAvatar("round", 250.0, "white")))
+        assertEquals(0xFF1D2440L, BotFaces.eyeInk(BotFaces.Finish.Gradient))
+        assertEquals(0xFF202020L, BotFaces.eyeInk(BotFaces.Finish.Flat))
     }
 
     @Test

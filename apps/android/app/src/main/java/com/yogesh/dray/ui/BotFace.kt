@@ -77,19 +77,13 @@ private class Paints(avatar: BotAvatar, val finish: Finish) {
     val white = BotFaces.colourOf(avatar)?.name == "white"
     val fill: Brush
     val rim = Color(BotFaces.rimColour(avatar)).copy(alpha = BotFaces.RIM_OPACITY)
-    /** Light eyes are white shading down a little, top to bottom, in each eye's own box. */
-    val lightEyes = finish == Finish.Gradient && BotFaces.lightEyes(avatar)
-    val eyeInk = Color(if (finish == Finish.Gradient) BotFaces.GLOSS_DARK_EYE else BotFaces.FLAT_EYE)
+    val eyeInk: Brush = SolidColor(Color(BotFaces.eyeInk(finish)))
 
     init {
         val (p, box) = body(shape)
         path = p
         fill = if (finish == Finish.Gradient) GlossBrush(BotFaces.glossStops(avatar), box) else SolidColor(Color(BotFaces.bodyColour(avatar)))
     }
-
-    fun eyeBrush(top: Float, height: Float): Brush =
-        if (lightEyes) Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.95f), Color.White.copy(alpha = 0.72f)), top, top + height)
-        else SolidColor(eyeInk)
 }
 
 /** CSS `ease-in-out`, every keyframe's easing unless it names its own. */
@@ -184,7 +178,7 @@ fun BotFace(
                             scale(1f, (1 - 0.54f * work) * blink, pivot = centre)
                         }) {
                             drawRoundRect(
-                                paints.eyeBrush(top, eyes.height), Offset(x, top), Size(eyes.width, eyes.height),
+                                paints.eyeInk, Offset(x, top), Size(eyes.width, eyes.height),
                                 CornerRadius(eyes.width / 2), alpha = 1 - work,
                             )
                         }
@@ -236,7 +230,7 @@ private fun DrawScope.drawDots(paints: Paints, work: Float, seconds: Float?) {
             val lift = p?.let { track(it, dotLift) } ?: 0f
             val alpha = p?.let { track(it, dotOpacity) } ?: 1f
             val cy = eyes.centre + lift
-            drawCircle(paints.eyeBrush(cy - r, 2 * r), r, Offset(50 + i * step, cy), alpha = work * alpha)
+            drawCircle(paints.eyeInk, r, Offset(50 + i * step, cy), alpha = work * alpha)
         }
     }
 }
