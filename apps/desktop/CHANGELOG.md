@@ -34,6 +34,33 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.47.0 · 2026-12-13 · notify
+
+### New
+
+- **Several sandbox accounts per provider.** Settings › Sandboxes holds as
+  many as you like, two on Boat included, each with its own sign-ins and
+  bases. Add sandbox sits beside the page title, and New task's machine
+  menu lists every account.
+- A new sign-in on a sandbox account reaches every base it already has,
+  not only bases built after it. A base reads Updating while it takes it.
+- `dray sandbox` works with every sandbox account on a server: `ls` lists
+  them all, and each command takes `--account`.
+
+### Fixed
+
+- Messages queued while an agent works reach it in the order you sent
+  them.
+- Settling a task no longer stops a turn a message has just started.
+- A message sent to a settled task is refused with a note to unsettle it,
+  instead of running an agent nobody sees.
+- A message queued behind an agent that died shows as failed, not pending
+  forever.
+- A sandbox task machine that fails to start, or whose server stops while
+  it starts, no longer keeps running on your sandbox account.
+- Waking a task on Instabox, Agent37 or E2B no longer hangs for six
+  minutes.
+
 ## 0.46.1 · 2026-12-12
 
 ### New
