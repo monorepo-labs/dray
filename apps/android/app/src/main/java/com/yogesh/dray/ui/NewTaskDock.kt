@@ -55,7 +55,6 @@ import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.store.NEW_SESSION
 import com.yogesh.dray.store.NewTask
 import com.yogesh.dray.store.Sandboxes
-import com.yogesh.dray.model.providerLabel
 import androidx.compose.material.icons.outlined.Cloud
 import kotlinx.coroutines.launch
 
@@ -111,6 +110,7 @@ fun NewTaskDock(started: (SessionKey) -> Unit, modifier: Modifier = Modifier) {
 /** Model and effort, machine, project and "···", each opening Run with. */
 @Composable
 private fun Picks(task: NewTask, machine: String?, edit: (() -> Unit)?, open: () -> Unit) {
+    val sandboxes = LocalStore.current.sandboxes
     Row(
         Modifier.fillMaxWidth().height(28.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -124,9 +124,9 @@ private fun Picks(task: NewTask, machine: String?, edit: (() -> Unit)?, open: ()
         // Machine before project: the project is one the machine holds. Either name gives way before the model's.
         val sandbox = task.sandbox
         val where = when (task.placing) {
-            Sandboxes.Step.Starting -> "Starting ${sandbox?.let(::providerLabel).orEmpty()}".trim()
+            Sandboxes.Step.Starting -> "Starting ${sandbox?.let(sandboxes::label).orEmpty()}".trim()
             Sandboxes.Step.Cloning -> "Cloning"
-            null -> sandbox?.let(::providerLabel) ?: machine ?: "Machine"
+            null -> sandbox?.let(sandboxes::label) ?: machine ?: "Machine"
         }
         Pick(if (sandbox != null) Icons.Outlined.Cloud else Icons.Outlined.Dns, where, Modifier.weight(1f, fill = false), open)
         Pick(Icons.Filled.Folder, task.project ?: "Project", Modifier.weight(1f, fill = false), open)

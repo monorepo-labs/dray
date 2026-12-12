@@ -70,7 +70,6 @@ import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.BranchList
 import com.yogesh.dray.model.Model
 import com.yogesh.dray.model.Picks
-import com.yogesh.dray.model.providerLabel
 import com.yogesh.dray.store.KeyAt
 import com.yogesh.dray.store.NewTask
 import com.yogesh.dray.wire.decodeOrNull
@@ -285,15 +284,15 @@ private fun WhereCard(task: NewTask, branches: BranchList?, pickBranch: (String)
     }
 }
 
-/** Sandbox: off, or a provider whose key a paired server holds; with one on, the size its machine gets. MachineSelector.tsx. */
+/** Sandbox: off, or an account whose key a paired server holds; with one on, the size its machine gets. MachineSelector.tsx. */
 @Composable
 private fun SandboxRows(task: NewTask) {
     val store = LocalStore.current
     val scope = rememberCoroutineScope()
     val sandbox = task.sandbox
     PickMenu(
-        "Sandbox", sandbox?.let(::providerLabel) ?: "Off",
-        listOf("" to "Off") + task.sandboxChoices.map { it to providerLabel(it) }, sandbox.orEmpty(),
+        "Sandbox", sandbox?.let(store.sandboxes::label) ?: "Off",
+        listOf("" to "Off") + task.sandboxChoices.map { it to store.sandboxes.label(it) }, sandbox.orEmpty(),
         pick = { task.pickSandbox(it.ifEmpty { null }) },
     )
     sandbox ?: return

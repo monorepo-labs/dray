@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -224,11 +225,15 @@ private fun BotAutoMerge() {
 
 /** A page: its bar, then its groups on the card fill, 28dp apart. */
 @Composable
-internal fun SettingsPage(title: String, back: () -> Unit, fill: Color = Dray.card, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsPage(
+    title: String, back: () -> Unit, fill: Color = Dray.card,
+    action: (@Composable RowScope.() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit,
+) {
     Column(Modifier.fillMaxSize().background(fill).statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Dray.text) }
-            Text(title, style = Dray.Font.headline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, Modifier.weight(1f), style = Dray.Font.headline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            action?.invoke(this)
         }
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 24.dp),
