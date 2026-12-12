@@ -153,7 +153,8 @@ impl Request {
             | Request::ListShares(_) => 10,
             Request::SetRemoteAccess(set) if set.tailscale.is_some() => 33,
             Request::SetRemoteAccess(_) => 11,
-            Request::OnMachine(_) => 12,
+            // An older server here would drop what it cannot spell before forwarding.
+            Request::OnMachine(on) => on.request.version().max(12),
             Request::AddVideo(_) => 13,
             Request::ShareMachines(_) => 14,
             Request::PairAssistant(_) | Request::ListAssistants | Request::RevokeAssistant(_) => 15,
@@ -2158,6 +2159,11 @@ mod tests {
             request: Box::new(Request::ListSessions(Default::default())),
         });
         assert_eq!(Envelope::new(elsewhere.clone()).v, 12);
+        let forwarded = Request::OnMachine(OnMachine {
+            machine: "vps".into(),
+            request: Box::new(Request::Sandbox(SandboxCall { verb: SandboxRequest::Status, account: Some("boat".into()) })),
+        });
+        assert_eq!(Envelope::new(forwarded).v, 44, "a forwarded request carries its own version");
         let video = Request::AddVideo(AddVideo { session_id: "s".into(), path: "/v.mov".into(), name: None });
         assert_eq!(Envelope::new(video.clone()).v, 13);
         let sharing = Request::ShareMachines(Default::default());

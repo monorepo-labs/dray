@@ -299,6 +299,16 @@ impl On {
     fn flag(&self) -> String {
         self.0.as_deref().map(flag).unwrap_or_default()
     }
+
+    /// The account named, by its id, for a wait that asks again and again:
+    /// a name can move to another account mid-wait, when one is removed.
+    fn pinned(&self) -> Result<On, String> {
+        if self.0.is_none() {
+            return Ok(On(None));
+        }
+        let status = self.ask(SandboxRequest::Status)?;
+        Ok(On(text(&status["account"]).or_else(|| self.0.clone())))
+    }
 }
 
 /// ` --account <id>`, quoted where a shell would split it.
@@ -462,6 +472,7 @@ fn dotenv(text: &str) -> Vec<(String, String)> {
 /// Follows a sign-in until it lands, fails, or waits on a code only the user
 /// has, saying what the user must do at each point.
 fn sign_in(on: &On, agent: String) -> Result<(), String> {
+    let on = &on.pinned()?;
     let mut now = on.ask(SandboxRequest::SignInStart { agent: agent.clone() })?;
     let mut said = String::new();
     let started = Instant::now();
@@ -506,6 +517,7 @@ fn sign_in(on: &On, agent: String) -> Result<(), String> {
 
 /// Follows `repo`'s build, a line per step as it moves, then how each app did.
 fn follow(on: &On, repo: &str, cap: Option<Duration>) -> Result<(), String> {
+    let on = &on.pinned()?;
     let started = Instant::now();
     let mut seen: Vec<String> = Vec::new();
     let tty = std::io::stderr().is_terminal();
