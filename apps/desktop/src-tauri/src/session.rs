@@ -1957,12 +1957,7 @@ impl SessionManager {
 
         // A child that exited on its own still sits in the slot, and writing to
         // it fails. Dropped here, so this send resumes it like any idle session.
-        if slot_guard
-            .as_mut()
-            .is_some_and(|s| matches!(s.child.try_wait(), Ok(Some(_))))
-        {
-            slot_guard.take();
-        }
+        drop_exited(&mut slot_guard, app).await;
 
         // A send landing while an fx compaction runs waits it out, so it never
         // queues onto the compacting child: that child compacts again before
@@ -1984,9 +1979,7 @@ impl SessionManager {
             drop(slot_guard);
             tokio::time::sleep(Duration::from_secs(1)).await;
             slot_guard = slot.lock().await;
-            if slot_guard.as_mut().is_some_and(|s| matches!(s.child.try_wait(), Ok(Some(_)))) {
-                slot_guard.take();
-            }
+            drop_exited(&mut slot_guard, app).await;
         }
 
         if let Some(at) = claim_continue {
@@ -2869,16 +2862,20 @@ impl SessionManager {
     /// flag under, or refuses where one does. The lock is what a send holds
     /// from its settled check to its prompt reaching the child, so the two
     /// cannot cross: a send that got in first is a turn this refuses, and one
-    /// after reads the flag and stops (#2123). Drop the guard before
-    /// [`settle`](Self::settle), which takes the same lock.
-    pub async fn lock_idle(&self, session_id: &str) -> Result<tokio::sync::OwnedMutexGuard<Option<Session>>> {
-        let guard = self.slot(session_id).await.lock_owned().await;
-        if let Some(s) = guard.as_ref() {
-            if s.status.lock().await.turn_in_flight() {
+    /// after reads the flag and stops (#2123). The flush lock too: a turn
+    /// reads closed before its flush has opened the next one from the queue,
+    /// so a flush under way is waited out and a prompt still queued refused.
+    /// Drop the guard before [`settle`](Self::settle), which takes the same lock.
+    pub async fn lock_idle(&self, session_id: &str) -> Result<Idle> {
+        let slot = self.slot(session_id).await.lock_owned().await;
+        let flushing = FlushLock::of(session_id);
+        let flush = flushing.lock.clone().lock_owned().await;
+        if let Some(s) = slot.as_ref() {
+            if s.status.lock().await.turn_in_flight() || !s.queued.lock().await.is_empty() {
                 bail!("This task is mid-turn. Settle it once the turn finishes, or stop it first.");
             }
         }
-        Ok(guard)
+        Ok(Idle { _flush: flush, _flushing: flushing, _slot: slot })
     }
 
     /// Stops what a session has running and nothing else: the child with
@@ -3410,6 +3407,20 @@ impl Session {
         origin: Option<Origin>,
         app: &Sink,
     ) -> Result<()> {
+        // At a turn's end the turn reads closed before its flush has written
+        // what was queued behind it, so this prompt goes under the flush lock
+        // and after anything still queued, never between two of them (#2122).
+        // fx is out: it reserves the next turn for its queue in `ingest`.
+        let flushing = FlushLock::of(&self.id);
+        let _in_order = flushing.lock.lock().await;
+        if !self.stdin.one_prompt_per_turn() {
+            let earlier = std::mem::take(&mut *self.queued.lock().await);
+            if !earlier.is_empty() {
+                let mut delivered = 0;
+                deliver_batch(earlier, &self.id, self.harness, &self.seq, &self.stdin, app, &mut delivered).await;
+                publish_queue(&self.id, &self.queued, app).await;
+            }
+        }
         let (_, runs) = deliver_prompt(
             &self.id,
             self.harness,
@@ -5362,6 +5373,15 @@ impl Drop for FlushLock {
     }
 }
 
+/// A session held idle for a settle's flag write, by [`SessionManager::lock_idle`].
+/// Fields drop in order, the flush guard ahead of the `FlushLock` that counts
+/// its holders.
+pub struct Idle {
+    _flush: tokio::sync::OwnedMutexGuard<()>,
+    _flushing: FlushLock,
+    _slot: tokio::sync::OwnedMutexGuard<Option<Session>>,
+}
+
 /// Hands every held prompt to the child, oldest first.
 ///
 /// Called from the stdout loop on a tool call starting or finishing, or on the
@@ -5400,9 +5420,11 @@ pub async fn flush_queued(
     //
     // Taken and delivered under the session's flush lock: a tool starting
     // flushes from the read loop while a send seeing that tool flushes too,
-    // and two batches written at once interleave (P1, P3, P2, #2122).
+    // and two batches written at once interleave (P1, P3, P2, #2122). Held
+    // through `on_send` too: at a turn's end the turn reads closed until then,
+    // and a settle judging it idle in that gap killed the turn this opens.
     let flushing = FlushLock::of(session_id);
-    let in_order = flushing.lock.lock().await;
+    let _in_order = flushing.lock.lock().await;
     let batch: Vec<QueuedMessage> = std::mem::take(&mut *queued.lock().await);
     if batch.is_empty() {
         return;
@@ -5413,7 +5435,6 @@ pub async fn flush_queued(
         batch, session_id, harness, seq, transport, app, &mut delivered,
     )
     .await;
-    drop(in_order);
     // After delivery, so the pending row goes as its bubble lands.
     publish_queue(session_id, queued, app).await;
 
@@ -5670,6 +5691,21 @@ pub(crate) async fn report_session_error(
     }
     if let Err(err) = append_session_event(session_id, agent_event).await {
         eprintln!("[session error log err] {err}");
+    }
+}
+
+/// Drops a child that exited on its own from its slot, stranding what was
+/// queued behind its dead turn first. The dead child's reader strands it too,
+/// but only while the slot still holds that child, so a send getting here
+/// first took the queue away with the `Session` and the prompt sat pending
+/// forever, never logged (#2134). Both drain one queue under its lock, so a
+/// prompt is stranded once whichever comes first.
+async fn drop_exited(slot: &mut Option<Session>, app: &Sink) {
+    if !slot.as_mut().is_some_and(|s| matches!(s.child.try_wait(), Ok(Some(_)))) {
+        return;
+    }
+    if let Some(dead) = slot.take() {
+        strand_queue_on_exit(&dead.id, dead.harness, &dead.queued, &dead.seq, app).await;
     }
 }
 
@@ -6159,6 +6195,159 @@ mod tests {
         }
         assert_eq!(got, ["P1", "P2", "P3"]);
         assert!(FLUSHING.lock().unwrap().get(&id).is_none(), "the flush lock outlived its flushes");
+        let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
+        let _ = std::fs::remove_file(log);
+    }
+
+    /// A live `cat` child whose turn just ended with P1 and P2 still queued
+    /// behind it, the pipe held so a flush of them stops on P1, and what it
+    /// echoes back.
+    #[cfg(unix)]
+    async fn turn_end_with_queue(
+        manager: &SessionManager,
+        id: &str,
+    ) -> (Slot, tokio::sync::OwnedMutexGuard<tokio::process::ChildStdin>, tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>) {
+        use tokio::io::AsyncBufReadExt;
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pipe = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+        let echoed = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut ended = StatusTracker::default();
+        ended.on_send();
+        ended.on_event(&turn_completed());
+        let slot = manager.slot(id).await;
+        let sink = Sink::new(|_, _| {});
+        let session = Session {
+            id: id.to_string(),
+            child,
+            stdin: Transport::Lines(pipe.clone()),
+            harness: Harness::ClaudeCode,
+            model: ModelId::new("m"),
+            effort: None,
+            permission_mode: ApprovalPolicy::default(),
+            launch_stance: ApprovalPolicy::default(),
+            fast: false,
+            seq: Default::default(),
+            status: Arc::new(Mutex::new(ended)),
+            pending_permissions: Default::default(),
+            queued: Default::default(),
+        };
+        session.queue_msg("P1", &[], &[], None, None, &sink).await;
+        session.queue_msg("P2", &[], &[], None, None, &sink).await;
+        *slot.lock().await = Some(session);
+        (slot, pipe.lock_owned().await, echoed)
+    }
+
+    /// The turn-end flush of the queue, as `ingest` runs it, off the slot lock.
+    #[cfg(unix)]
+    async fn flush_from_reader(slot: &Slot) -> tokio::task::JoinHandle<()> {
+        let (id, queued, seq, transport, status) = {
+            let guard = slot.lock().await;
+            let s = guard.as_ref().unwrap();
+            (s.id.clone(), s.queued.clone(), s.seq.clone(), s.stdin.clone(), s.status.clone())
+        };
+        tokio::spawn(async move {
+            flush_queued(&id, Harness::ClaudeCode, &queued, &seq, &transport, &status, &Sink::new(|_, _| {})).await;
+        })
+    }
+
+    /// A turn reads closed before its flush has written what was queued
+    /// behind it. A send in that gap goes direct, and must still land after
+    /// the queue, whether or not the flush has taken it yet (#2122).
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_send_at_a_turns_end_waits_behind_its_queue() {
+        use std::time::Duration;
+        for flush_first in [true, false] {
+            let manager = SessionManager::default();
+            let id = format!("turn-end-send-{}", Uuid::now_v7());
+            let (slot, writing, mut echoed) = turn_end_with_queue(&manager, &id).await;
+            let flush = match flush_first {
+                true => Some(flush_from_reader(&slot).await),
+                false => None,
+            };
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let send = tokio::spawn({
+                let slot = slot.clone();
+                async move {
+                    let mut guard = slot.lock().await;
+                    let sink = Sink::new(|_, _| {});
+                    guard.as_mut().unwrap().send_msg("P3", &[], &[], None, None, None, &sink).await.unwrap();
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(writing);
+            send.await.unwrap();
+            if let Some(flush) = flush {
+                flush.await.unwrap();
+            }
+            let mut got = Vec::new();
+            for _ in 0..3 {
+                let line: serde_json::Value = serde_json::from_str(&echoed.next_line().await.unwrap().unwrap()).unwrap();
+                got.push(line["message"]["content"].as_str().unwrap().to_string());
+            }
+            assert_eq!(got, ["P1", "P2", "P3"], "flush first: {flush_first}");
+            let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
+            let _ = std::fs::remove_file(log);
+        }
+    }
+
+    /// A settle in the gap between a turn closing and its flush opening the
+    /// next turn from the queue: refused while the prompts wait, and after the
+    /// flush has them, waits it out and refuses the turn it opened.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_settle_at_a_turns_end_refuses_the_queued_turn() {
+        use std::time::Duration;
+        let manager = SessionManager::default();
+        let id = format!("turn-end-settle-{}", Uuid::now_v7());
+        let (slot, writing, _echoed) = turn_end_with_queue(&manager, &id).await;
+        assert!(manager.lock_idle(&id).await.is_err(), "settled over prompts about to open a turn");
+
+        let flush = flush_from_reader(&slot).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let settle = tokio::time::timeout(Duration::from_millis(200), manager.lock_idle(&id)).await;
+        assert!(settle.is_err(), "judged idle while a flush was opening a turn");
+        drop(writing);
+        flush.await.unwrap();
+        assert!(manager.lock_idle(&id).await.is_err(), "settled over the turn the flush opened");
+        let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
+        let _ = std::fs::remove_file(log);
+    }
+
+    /// A send that finds the child dead drops it from the slot, and what was
+    /// queued behind its turn is drawn as sent and failed rather than going
+    /// with the `Session`, never logged and pending for good (#2134).
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_dead_childs_queue_is_stranded_when_a_send_replaces_it() {
+        let manager = SessionManager::default();
+        let id = format!("dead-queue-{}", Uuid::now_v7());
+        let mut running = StatusTracker::default();
+        running.on_send();
+        let slot = child_with(&manager, &id, running).await;
+        let shown = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let sink = {
+            let shown = shown.clone();
+            Sink::new(move |_, payload| shown.lock().unwrap().push(payload.clone()))
+        };
+        let mut guard = slot.lock().await;
+        let session = guard.as_mut().unwrap();
+        session.queue_msg("P1", &[], &[], None, None, &sink).await;
+        session.child.kill().await.unwrap();
+
+        drop_exited(&mut guard, &sink).await;
+        assert!(guard.is_none(), "the dead child stayed in the slot");
+        let shown = shown.lock().unwrap().clone();
+        let of = |kind: &str| shown.iter().filter(|e| e["payload"]["type"] == kind).cloned().collect::<Vec<_>>();
+        assert_eq!(of("user_message").len(), 1, "{shown:?}");
+        assert_eq!(of("user_message")[0]["payload"]["text"], "P1");
+        assert_eq!(of("error").len(), 1, "nothing said the prompt was lost: {shown:?}");
+        assert_eq!(shown.iter().filter_map(|e| e.get("queued")).last(), Some(&json!([])), "still drawn as pending");
         let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
         let _ = std::fs::remove_file(log);
     }
