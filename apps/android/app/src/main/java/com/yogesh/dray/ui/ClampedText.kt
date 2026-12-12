@@ -21,15 +21,10 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.yogesh.dray.model.PROMPT_LINES
 
 /** The reversed chat list a [ClampedText] sits in, scrolled to hold the bubble still as it opens. */
 val LocalChatList = staticCompositionLocalOf<LazyListState?> { null }
-
-/**
- * Desktop's twenty lines measured about half a phone screen, a third is what twelve take. Still
- * longer than a prompt typed on a phone runs, so only a paste is ever collapsed.
- */
-private const val CLAMP_LINES = 12
 
 /**
  * How long the bubble is held after its last move. `TurnView`'s 280ms `animateContentSize` grows
@@ -38,12 +33,13 @@ private const val CLAMP_LINES = 12
 private const val HOLD_MS = 400L
 
 /**
- * A user bubble's text, stopped at [CLAMP_LINES] with a "Show more" under it, as desktop's
- * `ClampedBody`. Shared by the delivered bubble and the queued one, so a paste is bounded the
- * same way before and after it is sent.
+ * A user bubble's text, stopped at [lines] with a "Show more" under it, as desktop's
+ * `ClampedBody`: [PROMPT_LINES] for the reader's own, one for another agent's (`clampLines`).
+ * Shared by the delivered bubble and the queued one, so a paste is bounded the same way before
+ * and after it is sent.
  */
 @Composable
-fun ClampedText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+fun ClampedText(text: String, style: TextStyle, modifier: Modifier = Modifier, lines: Int = PROMPT_LINES) {
     var open by rememberSaveable(text) { mutableStateOf(false) }
     // Read off the layout, not the string: whether the lines hold depends on the bubble's width.
     var clipped by remember(text) { mutableStateOf(false) }
@@ -71,7 +67,7 @@ fun ClampedText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
         Text(
             text,
             style = style,
-            maxLines = if (open) Int.MAX_VALUE else CLAMP_LINES,
+            maxLines = if (open) Int.MAX_VALUE else lines,
             overflow = TextOverflow.Ellipsis,
             // Only while collapsed: open, the text is its own full height and never overflows,
             // which would retire the button that collapses it again.

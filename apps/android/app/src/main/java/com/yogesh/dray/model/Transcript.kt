@@ -62,7 +62,7 @@ sealed interface Item {
     /** Consecutive calls to one tool, behind one row. */
     data class Group(override val id: String, val name: String, val calls: List<ToolCall>, val targets: Int, val target: String?) : Item
     /** A prompt typed into the running turn: the reader's own words, kept on screen through a collapse. */
-    data class Prompt(override val id: String, val text: String, val from: String?, val images: List<ImageRef>, val replyTo: ReplyRef? = null) : Item
+    data class Prompt(override val id: String, val text: String, val from: String?, val images: List<ImageRef>, val replyTo: ReplyRef? = null, val lines: Int = PROMPT_LINES) : Item
     data class Failure(override val id: String, val text: String) : Item
     /**
      * Where a secret went: a closed card, or a task's ask its bot's chat on another machine draws
@@ -75,7 +75,7 @@ sealed interface Item {
 }
 
 /** `replyTo`: what it answers, quoted at the top of its bubble. */
-data class TurnPrompt(val text: String, val from: String?, val images: List<ImageRef>, val replyTo: ReplyRef? = null)
+data class TurnPrompt(val text: String, val from: String?, val images: List<ImageRef>, val replyTo: ReplyRef? = null, val lines: Int = PROMPT_LINES)
 
 /** A user prompt to the `turn_completed` that closes it. */
 data class Turn(
@@ -256,17 +256,18 @@ fun buildTurns(events: List<AgentEvent>, busy: Boolean): List<Turn> {
         when (val p = e.payload) {
             is Payload.UserMessage -> {
                 val shown = stripSender(p.text, p.fromTitle, p.fromId, p.fromBot != null)
+                val lines = clampLines(p.fromId, p.fromRoutine)
                 if (p.kickoff && p.queued && current != null) {
                     // Dray's own prompt typed into a running turn — an answered secret's path — draws nothing.
                 } else if (p.queued && current != null) {
                     flushCalls()
-                    append(Item.Prompt(e.id, shown, p.fromTitle, p.images, p.replyTo))
+                    append(Item.Prompt(e.id, shown, p.fromTitle, p.images, p.replyTo, lines))
                 } else if (p.kickoff && current?.let { it.prompt == null && it.work.isNotEmpty() && it.work.all { w -> w is Item.Secret } } == true) {
                     // The answered card's own prompt: the turn its line opened carries on.
                 } else {
                     close()
                     // Dray's own prompt — a secret's path, a review — draws no bubble, as on the desktop.
-                    current = Turn(e.id, if (p.kickoff) null else TurnPrompt(shown, p.fromTitle, p.images, p.replyTo))
+                    current = Turn(e.id, if (p.kickoff) null else TurnPrompt(shown, p.fromTitle, p.images, p.replyTo, lines))
                 }
             }
             is Payload.SecretAnswered -> if (p.answer.draws) {
@@ -323,6 +324,19 @@ fun buildTurns(events: List<AgentEvent>, busy: Boolean): List<Turn> {
     close()
     return turns
 }
+
+/**
+ * Desktop's twenty lines measured about half a phone screen, a third is what twelve take. Still
+ * longer than a prompt typed on a phone runs, so only a paste is ever collapsed.
+ */
+const val PROMPT_LINES = 12
+
+/**
+ * Lines a bubble shows before "Show more", as desktop's `clampLines`: one for a message another
+ * agent sent, which is read through the reply it prompts. A routine is the reader's own prompt on
+ * a clock, so it keeps the reader's clamp.
+ */
+fun clampLines(fromId: String?, routine: Boolean): Int = if (fromId != null && !routine) 1 else PROMPT_LINES
 
 /**
  * A relayed prompt opens with a line for the receiving agent; the bubble names the sender
