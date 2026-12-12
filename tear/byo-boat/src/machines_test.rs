@@ -222,12 +222,20 @@ impl Host for MachinesHost {
         let bug = run.bug;
         let t = &mut run.t;
         t.before = t.snap.clone();
+        // A provider never idle-stops a machine it is resuming, and one
+        // stopped mid-wake leaves the wake polling to its six-minute limit,
+        // so the provider's stop lands before a wake of the same machine.
+        let stops_first = |a: &Act| match a {
+            Act::AutoStop { m } => actions.iter().any(|b| matches!(b, Act::Wake { m: n } if n == m)),
+            _ => false,
+        };
         let replies = block_on(async {
             let mut early = Vec::new();
             for a in &actions {
                 match a {
                     Act::Provision => early.push(Reply::of(t.provision().await.map(drop))),
                     Act::WakeMidWatch { m } => early.push(wake_mid_watch(t, *m).await),
+                    a if stops_first(a) => early.push(perform(t, a, bug).await),
                     _ => {}
                 }
             }
@@ -239,6 +247,7 @@ impl Host for MachinesHost {
             let jobs = actions.iter().enumerate().map(|(i, a)| async move {
                 match a {
                     Act::Provision | Act::WakeMidWatch { .. } => None,
+                    a if stops_first(a) => None,
                     Act::Watch if Some(i) != first_watch => Some(Reply::of(Ok(()))),
                     _ => Some(perform(t, a, bug).await),
                 }
@@ -387,6 +396,9 @@ impl Test for MachinesTest {
         let machine = |i: &usize| &t.machines[*i];
         // A round's replies, whatever order its actions ran in.
         let outage_in_round = before.outage || run.round.iter().any(|(a, _)| *a == Act::Outage);
+        let deleted_by_other = |a: &Act, m: usize| {
+            run.round.iter().any(|(b, _)| b != a && (*b == Act::Watch || matches!(b, Act::Drop { m: n } | Act::Delete { m: n } if *n == m)))
+        };
         for (a, r) in &run.round {
             match a {
                 Act::Drop { m } | Act::Delete { m } if r.ok && state(after, &machine(m).sandbox) != "gone" => {
@@ -395,7 +407,8 @@ impl Test for MachinesTest {
                 Act::Drop { m } if r.ok && after.rows.contains(&machine(m).sandbox) => {
                     return fail("drop-forgets", format!("{a:?} answered ok, its row is still here"));
                 }
-                Act::Drop { m } if !r.ok && !outage_in_round && state(after, &machine(m).sandbox) == "gone" && !after.rows.contains(&machine(m).sandbox) => {
+                // Unless another action in the round may have deleted it first.
+                Act::Drop { m } if !r.ok && !outage_in_round && !deleted_by_other(a, *m) && state(after, &machine(m).sandbox) == "gone" && !after.rows.contains(&machine(m).sandbox) => {
                     return fail("drop-error-means-something-left", format!("{a:?} failed ({:?}) yet sandbox and row are both gone", r.err));
                 }
                 Act::Delete { .. } if !r.ok && !outage_in_round => {

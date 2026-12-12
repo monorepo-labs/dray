@@ -882,8 +882,9 @@ impl Test for RelayTest {
                     if vis.shut && !srv.reader.eof.load(AO::SeqCst) {
                         return Err(Failure::assert("end-reaches-server", format!("visitor {v} closed after {sent} bytes; its server's app saw no end")));
                     }
+                    // An end the server sent must come after every byte it sent.
                     let ssent = srv.sent.lock().unwrap().len() as u64;
-                    if !r.eof.load(AO::SeqCst) && r.got.load(AO::SeqCst) != ssent {
+                    if (!r.eof.load(AO::SeqCst) || srv.shut.load(AO::SeqCst)) && r.got.load(AO::SeqCst) != ssent {
                         return Err(Failure::mismatch("server-bytes-delivered", ssent, r.got.load(AO::SeqCst)));
                     }
                 }
