@@ -1,0 +1,26 @@
+[package]
+name = "dray-tear-byo-boat"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Tear model tests for BYO sandbox task machines (apps/desktop/src-tauri/src/byo_boat)"
+
+# Its own workspace: nothing here is part of the app's build.
+[workspace]
+
+[dependencies]
+# The app's core, headless, as dray-serve builds it.
+dray_core = { package = "dray", path = "../../apps/desktop/src-tauri", default-features = false, features = ["serve"] }
+tear-host = { git = "https://github.com/anomalyco/tear", tag = "v0.3.1" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+# What the app's in-memory provider fake (byo_boat/fakes.rs, included by path) needs.
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+uuid = { version = "1.29", features = ["v4", "v7"] }
+base64 = "0.23"
