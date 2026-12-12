@@ -13,7 +13,7 @@
 //! app-server behind a Node process.
 
 use crate::events::{AgentEventPayload, ApprovalPolicy};
-use crate::harness::{read_stderr, record_failure, Harness::Codex};
+use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Codex};
 use crate::models::{Effort, Model};
 use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
@@ -693,48 +693,7 @@ async fn read_stdout(
             // silence is not neutral: it stalls the session until Codex's own
             // deadline, exactly as an unanswered `can_use_tool` does.
             Incoming::Request { id, method, params } => {
-                let kind = match method.as_str() {
-                    "item/commandExecution/requestApproval" => Some(ApprovalKind::COMMAND),
-                    "item/fileChange/requestApproval" => Some(ApprovalKind::FILE_CHANGE),
-                    _ => None,
-                };
-
-                match kind {
-                    Some(kind) => {
-                        // The card is the answer, and the reply goes out when
-                        // the user presses a button — so nothing is written
-                        // here. An entry left in the map with no card raised is
-                        // the one way this hangs, which is why a request that
-                        // cannot be read is declined below rather than dropped.
-                        if let Err(err) =
-                            raise_permission(&handles, &mut mapper, id, kind, params).await
-                        {
-                            record_failure(Codex,
-                                &handles.session_id,
-                                "unsupported_request",
-                                &err.to_string(),
-                                &line,
-                            )
-                            .await;
-                            let _ = handles.client.respond(id, json!({"decision": "decline"}));
-                        }
-                    }
-                    None => {
-                        record_failure(Codex, &handles.session_id, "unsupported_request", &method, &line)
-                            .await;
-
-                        // Not an approval, so there is nothing to put to the
-                        // user and nothing honest to answer. A protocol error
-                        // leaves the server to decide what to do about a
-                        // request this build cannot serve, which is better than
-                        // a made-up success.
-                        let _ = handles.client.respond_err(
-                            id,
-                            -32601,
-                            "This client cannot answer that request yet.",
-                        );
-                    }
-                }
+                answer_request(&handles, &mut mapper, id, &method, params, &line).await;
                 continue;
             }
 
@@ -979,6 +938,108 @@ pub async fn interrupt_turn(thread: &Thread) -> Result<()> {
 /// from [`Session::respond_permission`](crate::session::Session::respond_permission)
 /// when the user picks, and until then Codex is blocked — the same bargain
 /// `can_use_tool` makes.
+/// Answers one server request: an approval becomes a card, anything else is
+/// refused so the turn moves on.
+///
+/// The card is the answer, and the reply goes out when the user presses a
+/// button — so nothing is written here for one. An entry left in the map with
+/// no card raised is the one way this hangs, which is why a request that cannot
+/// be read is declined rather than dropped.
+///
+/// Of the ten requests app-server can send (0.174), only these three reach a
+/// client set up as Dray is. The rest wait on something Dray never does:
+/// `item/tool/requestUserInput` on Plan mode, `item/permissions/requestApproval`
+/// on an unreleased feature, `item/tool/call` on `dynamicTools`,
+/// `account/chatgptAuthTokens/refresh` on externally managed sign-in,
+/// `attestation/generate` on a capability, and `applyPatchApproval` and
+/// `execCommandApproval` on the retired v1 API.
+async fn answer_request(
+    handles: &ReaderHandles,
+    mapper: &mut mapper::Mapper,
+    id: i64,
+    method: &str,
+    params: Value,
+    line: &str,
+) {
+    let kind = match method {
+        "item/commandExecution/requestApproval" => ApprovalKind::COMMAND,
+        "item/fileChange/requestApproval" => ApprovalKind::FILE_CHANGE,
+        "mcpServer/elicitation/request" => {
+            // Any error answer is read as a decline, so before this every MCP
+            // tool call needing approval failed as "user rejected".
+            let raised = match permissions::McpToolApproval::read(&params) {
+                Some(approval) => raise_mcp_approval(handles, mapper, id, &approval)
+                    .await
+                    .map_err(|err| err.to_string()),
+                None => {
+                    let mode = params.get("mode").and_then(Value::as_str).unwrap_or_default();
+                    Err(format!("no card for elicitation mode {mode}"))
+                }
+            };
+            if let Err(why) = raised {
+                record_unsupported_request(Codex, &handles.session_id, method, &why, line).await;
+                let _ = handles.client.respond(id, permissions::elicitation_decline());
+            }
+            return;
+        }
+        _ => {
+            record_unsupported_request(Codex, &handles.session_id, method, "", line).await;
+
+            // Nothing to put to the user and nothing honest to answer. A
+            // protocol error leaves the server to decide what to do about a
+            // request this build cannot serve, which beats a made-up success.
+            let _ = handles
+                .client
+                .respond_err(id, -32601, "This client cannot answer that request yet.");
+            return;
+        }
+    };
+
+    if let Err(err) = raise_permission(handles, mapper, id, kind, params).await {
+        record_unsupported_request(Codex, &handles.session_id, method, &err.to_string(), line).await;
+        let _ = handles.client.respond(id, json!({"decision": "decline"}));
+    }
+}
+
+/// Draws the card for an MCP tool call Codex wants approved.
+async fn raise_mcp_approval(
+    handles: &ReaderHandles,
+    mapper: &mut mapper::Mapper,
+    rpc_id: i64,
+    approval: &permissions::McpToolApproval,
+) -> Result<()> {
+    let app = handles.app.as_ref().context("no session to ask for yet")?;
+    let request_id = rpc_request_id();
+    let (pending, options) = permissions::pending_for_mcp(approval, rpc_id, &request_id);
+
+    handles
+        .pending
+        .lock()
+        .expect("pending permissions mutex poisoned")
+        .insert(request_id.clone(), pending);
+
+    let event = mapper.synthesize(AgentEventPayload::PermissionRequested {
+        request_id: request_id.clone(),
+        // The request names no tool call, so the card stands for itself.
+        tool_use_id: request_id,
+        tool_name: approval.tool.clone(),
+        display_name: Some(format!("{} · {}", approval.server, approval.tool)),
+        title: Some(format!("{} · {}", approval.server, approval.tool)),
+        description: Some(approval.message.clone()).filter(|m| !m.is_empty()),
+        input: approval.arguments.clone(),
+        blocked_path: None,
+        decision_reason: None,
+        decision_reason_type: None,
+        agent_id: None,
+        options,
+    });
+
+    // Emitted, never logged, as every card is.
+    app.emit("agent_event", &event)?;
+
+    Ok(())
+}
+
 async fn raise_permission(
     handles: &ReaderHandles,
     mapper: &mut mapper::Mapper,
@@ -1296,9 +1357,9 @@ mod tests {
             .find(|o| o.behavior == crate::events::PermissionBehavior::Deny)
             .expect("a card with no refusal cannot be answered honestly");
 
-        // What the button sends, in the envelope `respond` puts around it.
+        // What the button sends: the whole result, as `respond` writes it.
         let decision = pending.options[&deny.id].decision.clone().unwrap();
-        assert_eq!(json!({"decision": decision}), json!({"decision": "cancel"}));
+        assert_eq!(decision, json!({"decision": "cancel"}));
 
         // And the allow carries the server's own word back, not ours.
         let allow = options
@@ -1307,8 +1368,80 @@ mod tests {
             .unwrap();
         assert_eq!(
             pending.options[&allow.id].decision.as_ref().unwrap(),
-            &json!("accept")
+            &json!({"decision": "accept"})
         );
+    }
+
+    /// The real MCP tool approval off 0.174, built into a card and answered.
+    ///
+    /// An unannotated tool under the Auto stance, default config: what every
+    /// reader with an MCP server meets. The capture answered "for this
+    /// session", and Codex ran the tool on it, so that button's result has to
+    /// be the one the capture sent.
+    #[test]
+    fn the_captured_mcp_approval_becomes_a_card_and_an_answer() {
+        let (request, sent) = captured_elicitation();
+        let approval = permissions::McpToolApproval::read(&request).expect("a tool approval");
+        assert_eq!(approval.server, "echo");
+        assert_eq!(approval.tool, "echo");
+        assert_eq!(approval.message, "Allow the echo MCP server to run tool \"echo\"?");
+        assert_eq!(approval.arguments, json!({"message": "hello"}));
+
+        let (pending, options) = permissions::pending_for_mcp(&approval, 0, "req");
+        let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, ["Allow once", "Allow for this session", "Always allow echo", "Deny"]);
+
+        let session = &options[1];
+        assert_eq!(pending.options[&session.id].decision.as_ref(), Some(&sent));
+
+        let deny = &options[3];
+        assert_eq!(
+            pending.options[&deny.id].decision.as_ref().unwrap()["action"],
+            "decline"
+        );
+
+        // The tool ran, which is what says the answer's shape was right.
+        let ran = MCP_TOOL_APPROVAL.lines().any(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            let message: Value = serde_json::from_str(record["line"].as_str().unwrap()).unwrap();
+            let item = &message["params"]["item"];
+            message["method"] == "item/completed"
+                && item["type"] == "mcpToolCall"
+                && item["status"] == "completed"
+        });
+        assert!(ran, "the capture's tool call never completed");
+    }
+
+    /// An MCP server's own form, a sign-in link or a verification is not a tool
+    /// approval, and gets no card.
+    #[test]
+    fn only_a_tool_approval_elicitation_draws_a_card() {
+        let (mut request, _) = captured_elicitation();
+        request["_meta"]["codex_approval_kind"] = json!("browser_auth");
+        assert!(permissions::McpToolApproval::read(&request).is_none());
+
+        let url = json!({"mode": "url", "message": "Sign in", "url": "https://example.com", "elicitationId": "e"});
+        assert!(permissions::McpToolApproval::read(&url).is_none());
+
+        let form = json!({"mode": "form", "_meta": null, "message": "Pick one", "requestedSchema": {}});
+        assert!(permissions::McpToolApproval::read(&form).is_none());
+    }
+
+    /// The elicitation request in the MCP capture, and the result Dray's side
+    /// of it sent back.
+    fn captured_elicitation() -> (Value, Value) {
+        let mut request = None;
+        let mut sent = None;
+        for line in MCP_TOOL_APPROVAL.lines().filter(|l| !l.trim().is_empty()) {
+            let record: Value = serde_json::from_str(line).unwrap();
+            let message: Value = serde_json::from_str(record["line"].as_str().unwrap()).unwrap();
+            if message["method"] == "mcpServer/elicitation/request" {
+                request = Some(message["params"].clone());
+            } else if record["dir"] == "out" && message.get("result").is_some() && message["id"] == 0 {
+                sent = Some(message["result"].clone());
+            }
+        }
+        (request.expect("the capture holds the request"), sent.expect("and its answer"))
     }
 
     /// Pulls the one real `requestApproval` out of the capture. A request is not
@@ -1798,8 +1931,10 @@ mod tests {
     const TOOL_KINDS: &str = include_str!("fixtures/tool_kinds.jsonl");
     const PLAN_UPDATED: &str = include_str!("fixtures/plan_updated.jsonl");
     const SUBAGENT_SLEEP: &str = include_str!("fixtures/subagent_sleep.jsonl");
+    const MCP_TOOL_APPROVAL: &str = include_str!("fixtures/mcp_tool_approval.jsonl");
 
     const FIXTURES: &[(&str, &str)] = &[
+        ("mcp_tool_approval", MCP_TOOL_APPROVAL),
         ("simple_turn", SIMPLE_TURN),
         ("multi_call_turn", MULTI_CALL_TURN),
         ("command_approval", COMMAND_APPROVAL),

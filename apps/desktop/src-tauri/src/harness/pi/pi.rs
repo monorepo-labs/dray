@@ -27,7 +27,7 @@ pub mod rpc;
 
 use crate::events::{AgentEventPayload, ApprovalPolicy, TurnStatus};
 use crate::harness::claude_code::permissions::PendingPermissions;
-use crate::harness::{read_stderr, record_failure, Harness::Pi};
+use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Pi};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
 use crate::store::{self, next_seq_by_session_id};
@@ -775,8 +775,10 @@ async fn read_stdout(
             // build has never seen, which is worth filing.
             let Some((request_id, request, questions)) = dialog::for_request(&event) else {
                 if !dialog::ANNOUNCEMENTS.contains(&method.as_str()) {
-                    let asked = title.clone().unwrap_or_else(|| method.clone());
-                    record_failure(Pi, &session_id, "unsupported_request", &asked, &line).await;
+                    // The title is the extension's own words, so it stays in
+                    // the local file and only the method is reported.
+                    let asked = title.as_deref().unwrap_or_default();
+                    record_unsupported_request(Pi, &session_id, method, asked, &line).await;
 
                     // `cancelled` is the one answer every dialog understands,
                     // resolving each to the default it was built with. A refusal

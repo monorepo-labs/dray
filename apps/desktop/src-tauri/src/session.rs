@@ -3977,16 +3977,17 @@ impl Session {
             (pending, chosen)
         };
 
-        // Answered on the channel that asked. Codex was handed its decision by
-        // the server and sends it back whole; Claude's verdict is composed here
-        // out of the rule the button carried.
+        // Answered on the channel that asked. Codex's button carries the whole
+        // result — the server's own decision for an approval, an elicitation
+        // result for an MCP tool call; Claude's verdict is composed here out of
+        // the rule the button carried.
         match (&self.stdin, &pending.reply) {
             (Transport::Rpc(thread), Reply::Rpc(rpc_id)) => {
-                let decision = chosen
+                let result = chosen
                     .decision
                     .clone()
                     .context("this option carries no decision to send")?;
-                thread.client.respond(*rpc_id, json!({"decision": decision}))?;
+                thread.client.respond(*rpc_id, result)?;
             }
             // fx's decision is the whole ACP outcome envelope, built by the
             // button, so it goes back as the result itself.
