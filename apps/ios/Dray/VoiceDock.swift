@@ -357,15 +357,21 @@ struct DockOrb: View {
     let draft: SessionKey
     let size: CGFloat
     let tap: () -> Void
+    @State private var starts = 0
 
     var body: some View {
         let dictation = Dictations.shared.state(draft)
-        TimelineView(.animation(minimumInterval: 1 / 20, paused: dictation != .recording)) { _ in
-            VoiceOrb(size: size, level: dictation == .recording ? Dictations.shared.level(draft) : 0, state: dictation)
+        // Starting to listen, the light turns once about the ball's own axis as it rises, easing out.
+        KeyframeAnimator(initialValue: 0.0, trigger: starts) { turn in
+            TimelineView(.animation(minimumInterval: 1 / 20, paused: dictation != .recording)) { _ in
+                VoiceOrb(size: size, level: dictation == .recording ? Dictations.shared.level(draft) : 0, state: dictation, turn: turn)
+            }
+        } keyframes: { _ in
+            MoveKeyframe(0)
+            LinearKeyframe(-2 * .pi, duration: 1.2, timingCurve: .bezier(startControlPoint: UnitPoint(x: 0.2, y: 0.9), endControlPoint: UnitPoint(x: 0.3, y: 1)))
         }
         .frame(width: size, height: size)
-        .clipShape(Circle())
-        .overlay(Circle().stroke(Color.white.opacity(0.08), lineWidth: 1).padding(-0.5))
+        .onChange(of: dictation == .starting || dictation == .recording) { _, listening in if listening { starts += 1 } }
         .shadow(color: .black.opacity(0.6), radius: size > 76 ? 20 : 15, y: size > 76 ? 16 : 10)
         .contentShape(Circle())
         .onTapGesture(perform: tap)
