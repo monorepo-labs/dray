@@ -3233,8 +3233,13 @@ async fn tend(c: &Conn) {
     for (saved, sandbox) in byo_sandboxes(c.account).await {
         // A start that failed, or this server stopping mid-start, left it.
         if saved.unfinished_byo() {
+            // The list was read before this pass's earlier calls, so a start
+            // may have finished since. Read again once no start holds it: a
+            // start lets go only after finishing its row or abandoning it.
             if !holds(&STARTS, &sandbox) {
-                abandon(c, &saved).await;
+                if let Some(now) = machines::load().await.into_iter().find(|s| s.id == saved.id && s.unfinished_byo()) {
+                    abandon(c, &now).await;
+                }
             }
             continue;
         }
