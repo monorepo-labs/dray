@@ -111,6 +111,8 @@ struct RootView: View {
                     }
                     .environment(\.openTask) { opened.append($0) }
                     .environment(\.enterSwitcher) { key in
+                        // On entering alone, as the edge swipe takes; leaving plays none.
+                        Haptic.tap()
                         learn()
                         peekShot = nil
                         shot = Switcher.snapshot()
