@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -222,7 +223,7 @@ fun SandboxBasePage(at: KeyAt, repo: String, back: () -> Unit, building: () -> U
                 setup.apps.forEachIndexed { i, app ->
                     if (i > 0) RowDivider()
                     val failed = base?.failedApps?.firstOrNull { it.path == app.path }?.error
-                    AppRow(
+                    key(app.path) { AppRow(
                         app,
                         open = app.path in openApps,
                         detected = detected,
@@ -230,7 +231,7 @@ fun SandboxBasePage(at: KeyAt, repo: String, back: () -> Unit, building: () -> U
                         fixing = fixing == app.path,
                         fix = if (failed != null) ({ fix(app, failed) }) else null,
                         toggle = { openApps = if (app.path in openApps) openApps - app.path else openApps + app.path },
-                    ) { undetect, change -> edit(undetect) { s -> s.copy(apps = s.apps.map { if (it.path == app.path) change(it) else it }) } }
+                    ) { undetect, change -> edit(undetect) { s -> s.copy(apps = s.apps.map { if (it.path == app.path) change(it) else it }) } } }
                 }
             }
         }
@@ -298,12 +299,13 @@ private fun AppRow(
     app: BaseApp, open: Boolean, detected: Set<String>, failed: String?, fixing: Boolean, fix: (() -> Unit)?, toggle: () -> Unit,
     change: (String?, (BaseApp) -> BaseApp) -> Unit,
 ) {
-    var naming by remember { mutableStateOf("") }
+    // Taken once: read off `app.name` live, the first keystroke swapped the field for plain text.
+    val naming = remember { app.name.isEmpty() }
     Column {
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             PickSwitch(app.enabled) { on -> change(null) { it.copy(enabled = on) } }
-            if (app.name.isEmpty()) {
-                Input(naming, { naming = it; change(null) { a -> a.copy(name = it) } }, Modifier.weight(1f), hint = "Name")
+            if (naming) {
+                Input(app.name, { change(null) { a -> a.copy(name = it) } }, Modifier.weight(1f), hint = "Name")
             } else Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(app.name, style = Dray.Font.body.copy(color = if (app.enabled) Dray.text else Dray.tertiary), maxLines = 1)
                 if (app.path != ".") Text(app.path, style = Dray.Font.footnote.copy(color = Dray.tertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
