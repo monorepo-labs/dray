@@ -5,7 +5,6 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
@@ -225,7 +224,7 @@ fun VoiceDock(
             if (typing) {
                 ChatField(words.field, text, { store.drafts[draft] = it }, sending, sendable = ready && !sending, send = start, menu = menu, ghost = ghost) { ghost?.let(accept) }
             } else {
-                DockOrb(draft, if (open && phase != DockPhase.Ready) 120.dp else 76.dp, ::tapped, Modifier.animateContentSize())
+                DockOrb(draft, if (open && phase != DockPhase.Ready) 120.dp else 76.dp, ::tapped)
             }
             AnimatedVisibility(open, enter = fadeIn(), exit = fadeOut()) {
                 DockActions(
