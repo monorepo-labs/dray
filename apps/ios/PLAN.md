@@ -75,6 +75,12 @@ phone reads and drives it over the same WebSocket the desktop uses
   own; a tap opens one in place with Reply and Dismiss (`dismiss_question`,
   final on every device). Questions and task rows swipe to reply too, and a task
   row has Reply.
+- **Subtasks** (#2064, the desktop's #2005): in a bot's Tasks sheet a subtask
+  draws the six-point asterisk where the face goes, or the orb while it works,
+  and a tap on the asterisk opens its parent. A parent's asterisk spins on the
+  right only while a subtask works, as does a list row's whose hidden subtask
+  works. A task's chat carries a Subtasks card at its foot while it has
+  unsettled subtasks, Waiting on you's shape and cap; never a bot's chat.
 - **A bot's Library** (#1753) in its Tasks sheet, the desktop's: its `docs/`
   files and what it filed (`list_library`), pinned first, search, filter and
   Load more past ten. A long press pins, copies or removes. A link opens in

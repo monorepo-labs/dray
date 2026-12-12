@@ -130,6 +130,8 @@ struct TranscriptView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         // A task's chat has the card too, for its open questions alone.
                         StalledCard(chat: key, botId: bot?.id, tasks: botTasks)
+                        // Never in a bot's chat, whose Tasks sheet lists them already.
+                        if bot == nil { SubtasksCard(rows: (store.taskTree()[key.id] ?? []).map(\.key)) }
                         Color.clear.frame(height: 0).id("bottom")
                     }
                 }
