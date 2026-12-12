@@ -38,6 +38,39 @@ const emailCodes = emailOTP({
     }),
 });
 
+/// A week, where Better Auth's own is two days: an invite is often opened
+/// after a weekend.
+const INVITE_LIFE_SECS = 7 * 24 * 60 * 60;
+
+/// Where an invite is opened. The Members page shows the same link to copy,
+/// since no email can go out until a provider is set up (#1298).
+export function inviteUrl(id: string): string {
+  const origin = process.env.NEXT_PUBLIC_SITE_URL || process.env.BETTER_AUTH_URL || "https://www.drayhq.com";
+  return `${origin.replace(/\/$/, "")}/invite/${id}`;
+}
+
+/// Emails an invite. A failure is logged, not thrown: the invite is made
+/// either way, and its link is on the Members page to send by hand.
+async function sendInvite(data: {
+  id: string;
+  email: string;
+  role: string;
+  organization: { name: string };
+  inviter: { user: { name: string } };
+}) {
+  const who = data.inviter.user.name;
+  const as = data.role === "admin" ? "an admin" : "a member";
+  try {
+    await sendMail({
+      to: data.email,
+      subject: `${who} invited you to ${data.organization.name} on Dray`,
+      text: `${who} invited you to join ${data.organization.name} on Dray as ${as}.\n\nOpen this link to accept. It works for a week.\n${inviteUrl(data.id)}`,
+    });
+  } catch (e) {
+    console.error(`[invite] couldn't email ${data.id}: ${(e as Error).message}`);
+  }
+}
+
 /// The cookie naming how this browser last signed in, read by `/login` to
 /// tag that card. Set only alongside a new session, so a cancelled or failed
 /// try never moves it; never stored on the account.
@@ -114,6 +147,8 @@ export const auth = betterAuth({
   },
   plugins: [
     organization({
+      invitationExpiresIn: INVITE_LIFE_SECS,
+      sendInvitationEmail: sendInvite,
       organizationHooks: {
         beforeCreateOrganization: async ({ organization }) => checkSlug(organization.slug),
         beforeUpdateOrganization: async ({ organization }) => checkSlug(organization.slug),

@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 
 import { type Buyer, cancelPlan, creditsUrl, portalUrl, trialUrl } from "@/lib/billing";
 import { buyer } from "@/lib/billing/buyer";
+import { cardCheckProduct } from "@/lib/billing/dodo";
 import { loadOrg } from "@/lib/session";
 
 /// The Cloud page's payments. Each redirects to where it goes next, or answers
@@ -31,7 +32,10 @@ export async function addCredits(slug: string, dollars: number) {
   return pay(slug, (org, b) => creditsUrl(org, dollars, b), "");
 }
 
+/// `trialUrl` answers null both where the trial is spent and where no card
+/// check product is set up; only the first is the reader's to hear about.
 export async function startTrial(slug: string) {
+  if (!cardCheckProduct()) return "Payments are unavailable right now.";
   return pay(slug, trialUrl, "This organization has had its trial.");
 }
 

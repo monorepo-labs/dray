@@ -1,10 +1,13 @@
-import { AppNav } from "./AppNav";
+import { orgPlans } from "@/lib/billing";
+
 import { PAGE } from "./styles";
+import { Sidebar } from "./Sidebar";
 
 type Org = { id: string; name: string; slug: string };
 
-/// The frame of every signed-in page: the bar, then the page in the site's column.
-export function AppShell({
+/// The frame of every signed-in page: the sidebar, then the page in an 880
+/// column beside it. On a phone the sidebar sits above the page instead.
+export async function AppShell({
   org,
   orgs,
   user,
@@ -15,17 +18,18 @@ export function AppShell({
   user: { name: string; email: string; image?: string | null };
   children: React.ReactNode;
 }) {
+  const plans = await orgPlans(orgs.map((o) => o.id));
+  const pick = (o: Org) => ({ id: o.id, slug: o.slug, plan: plans[o.id] ?? "free" });
+
   return (
-    <div data-home className={PAGE}>
-      <main className="px-5 pb-[120px] sm:px-8">
-        <div className="mx-auto w-full max-w-[960px]">
-          <AppNav
-            org={{ id: org.id, name: org.name, slug: org.slug }}
-            orgs={orgs.map((o) => ({ id: o.id, name: o.name, slug: o.slug }))}
-            user={user}
-          />
-          <div className="mt-16 lg:ml-[102px] lg:max-w-[756px]">{children}</div>
-        </div>
+    <div data-home className={`${PAGE} md:flex`}>
+      <Sidebar
+        org={pick(org)}
+        orgs={orgs.map(pick)}
+        user={{ name: user.name, email: user.email, image: user.image ?? null }}
+      />
+      <main className="min-w-0 flex-1 px-5 py-8 sm:px-8 md:px-16 md:py-12">
+        <div className="flex w-full max-w-[880px] flex-col gap-12">{children}</div>
       </main>
     </div>
   );

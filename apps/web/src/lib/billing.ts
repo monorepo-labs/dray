@@ -13,6 +13,7 @@ import { CREDIT_AMOUNTS, planById, type PlanId } from "./plans.ts";
 /// it returns to already shows it. Callers check the reader may manage the org.
 
 export type MachineRun = {
+  id: string;
   startedBy: { name: string; image?: string | null };
   machine: string;
   task: string;
@@ -25,8 +26,11 @@ export type MachineRun = {
 export type CloudUsage = {
   plan: PlanId;
   renewsAt: Date | null;
-  /// Dollars of included Cloud used this period.
+  /// Dollars of Cloud used this period, included and past it alike.
   used: number;
+  /// Dollars of Cloud this period's plan includes, as `cloud_plan` holds it;
+  /// the meter bills past it against credit.
+  included: number;
   /// Dollars of credit on top of the plan.
   credits: number;
   period: { from: Date; to: Date };
@@ -76,8 +80,8 @@ export async function cloudUsage(orgId: string, userId: string | null = null): P
   const period = row ? { from: row.periodStart, to: row.periodEnd } : month();
   const [credits, runs, trial] = await Promise.all([
     pool.query<{ cents: string | null }>(`select sum("amountCents") as cents from cloud_credit where "organizationId" = $1`, [orgId]),
-    pool.query<{ name: string | null; image: string | null; size: string; task: string | null; startedAt: Date; endedAt: Date | null; perHourCents: number }>(
-      `select u.name, u.image, r.size, r.task, r."startedAt", r."endedAt", r."perHourCents"
+    pool.query<{ id: string; name: string | null; image: string | null; size: string; task: string | null; startedAt: Date; endedAt: Date | null; perHourCents: number }>(
+      `select r.id, u.name, u.image, r.size, r.task, r."startedAt", r."endedAt", r."perHourCents"
          from machine_run r left join "user" u on u.id = r."userId"
         where r."organizationId" = $1 and r."startedAt" < $3 and (r."endedAt" is null or r."endedAt" > $2)
         order by r."startedAt" desc`,
@@ -92,6 +96,7 @@ export async function cloudUsage(orgId: string, userId: string | null = null): P
     const to = Math.min(r.endedAt?.getTime() ?? now, period.to.getTime());
     const hours = Math.max(0, to - from) / 3_600_000;
     return {
+      id: r.id,
       startedBy: { name: r.name ?? "Removed member", image: r.image },
       machine: r.size,
       task: r.task ?? "",
@@ -105,6 +110,7 @@ export async function cloudUsage(orgId: string, userId: string | null = null): P
     plan,
     renewsAt: paid && !row.cancelAtPeriodEnd ? row.periodEnd : null,
     used: machineRuns.reduce((sum, r) => sum + r.cost, 0),
+    included: paid ? Number(row.includedCents) / 100 : 0,
     credits: Number(credits.rows[0]?.cents ?? 0) / 100,
     period,
     runs: machineRuns,

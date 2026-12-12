@@ -7,8 +7,6 @@ import { usernameProblem } from "@/lib/slug";
 
 import { ERROR, INPUT, LABEL, MUTED, PRIMARY } from "./styles";
 
-const PREFIX = `flex items-center border border-r-0 border-white/20 px-3 text-[14px] light:border-black/15 ${MUTED}`;
-
 /// The reader's own name and username, with their email shown but fixed.
 export function AccountForm({ user }: { user: { name: string; email: string; username: string } }) {
   const [name, setName] = useState(user.name);
@@ -46,8 +44,8 @@ export function AccountForm({ user }: { user: { name: string; email: string; use
       </label>
       <label className="flex flex-col gap-2">
         <span className={LABEL}>Username</span>
-        <div className="flex items-stretch">
-          <span className={PREFIX}>@</span>
+        <span className={`flex items-center has-focus:border-site-muted ${INPUT}`}>
+          <span className={MUTED}>@</span>
           <input
             value={username}
             maxLength={20}
@@ -57,15 +55,13 @@ export function AccountForm({ user }: { user: { name: string; email: string; use
               setUsername(e.target.value.toLowerCase());
               setSaved(false);
             }}
-            className={INPUT}
+            className="h-full min-w-0 flex-1 bg-transparent outline-none"
           />
-        </div>
-        <span className={`text-[13px] ${MUTED}`}>3–20 lowercase letters, digits or underscores.</span>
+        </span>
       </label>
       <label className="flex flex-col gap-2">
         <span className={LABEL}>Email</span>
         <input value={user.email} disabled className={INPUT} />
-        <span className={`text-[13px] ${MUTED}`}>From your Google account.</span>
       </label>
       {error && <p className={ERROR}>{error}</p>}
       <div className="flex items-center gap-3">

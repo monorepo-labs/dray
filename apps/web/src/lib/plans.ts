@@ -55,7 +55,7 @@ export const TRIAL_TASKS = 3;
 export const FREE_ITEMS = ["Dray on your computer", "Servers and sandboxes", "Your own subscriptions and keys"];
 
 /// The plan the pricing page draws in blue.
-export const FEATURED: PlanId = "pro";
+export const FEATURED: PlanId = "starter";
 
 /// A link under the plans, for more than Pro holds.
 export const CONTACT = {
