@@ -281,6 +281,17 @@ export function previewLine(text: string): string {
     .trim();
 }
 
+/// What a bot row's face carries in its corner. Unread with no reply counted
+/// — its last act a reaction, or a turn that said nothing — is a dot in the
+/// count's colour: the count's own badge with no number read as an alert (#2041).
+export type BotBadge = { kind: "asking" } | { kind: "count"; replies: number } | { kind: "unread" } | null;
+
+export function botBadge(asking: boolean, unread: boolean, replies: number | undefined): BotBadge {
+  if (asking) return { kind: "asking" };
+  if (!unread) return null;
+  return replies && replies > 0 ? { kind: "count", replies } : { kind: "unread" };
+}
+
 /// The bot's chat: its newest session not settled. One ongoing conversation.
 export function botSession(
   items: readonly SessionIndexItem[],

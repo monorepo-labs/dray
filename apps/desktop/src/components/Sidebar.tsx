@@ -22,7 +22,7 @@ import type { Kids } from "@/lib/crew";
 import Orb from "@/components/Orb";
 import BotAvatar, { faceOf } from "@/components/BotAvatar";
 import { setFaceFinish, setGlossEyes, useFaceFinish, useGlossEyes } from "@/lib/faceFinish";
-import { botAt, greetingOf, moveBot, previewLine, type BotEntry } from "@/lib/bots";
+import { botAt, botBadge, greetingOf, moveBot, previewLine, type BotEntry } from "@/lib/bots";
 
 import PrStateIcon, { ChecksRunningIcon, prStateLabel } from "@/components/PrStateIcon";
 import UpdateRow from "@/components/UpdateRow";
@@ -2138,8 +2138,8 @@ function BotRow({
   onEdit: () => void;
 }) {
   const digit = useJumpDigit(sessionId ?? "");
-  const badge = asking ? "asking" : unread ? "unread" : null;
-  const mask = badge === "asking" ? DOT_CUTOUT : badge === "unread" ? COUNT_CUTOUT : undefined;
+  const badge = botBadge(asking, unread, preview?.replies);
+  const mask = !badge ? undefined : badge.kind === "count" ? COUNT_CUTOUT : DOT_CUTOUT;
   // Before its first chat, Dray Bot's greeting is what its chat opens on.
   // A server that words the line sends it plain: cleaning it again would eat
   // the reader's own `*`. An older one sends the raw reply.
@@ -2200,22 +2200,25 @@ function BotRow({
                 className="block size-8"
               />
             </span>
-            {badge === "asking" && (
+            {badge?.kind === "asking" && (
               <span
                 role="img"
                 aria-label="Waiting for you"
                 className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-accent-command"
               />
             )}
-            {badge === "unread" && (
+            {(badge?.kind === "count" || badge?.kind === "unread") && (
               <span
                 role="img"
-                aria-label={`${preview?.replies || 1} unread`}
+                aria-label={badge.kind === "count" ? `${badge.replies} unread` : "Unread"}
                 // One colour for every bot: in the face's own hue it read as part of the face.
                 // Dray theme: green in light; red in dark, deeper than its own red, which is too pale under white text.
-                className="absolute -right-0.5 -bottom-0.5 flex size-4 items-center justify-center rounded-full bg-foreground text-[10px] leading-none font-semibold text-background tabular-nums [[data-theme=default][data-mode=light]_&]:bg-accent-add [[data-theme=default][data-mode=dark]_&]:bg-[oklch(0.55_0.2_25)] [[data-theme=default]_&]:text-white"
+                className={cn(
+                  "absolute -right-0.5 -bottom-0.5 flex items-center justify-center rounded-full bg-foreground text-[10px] leading-none font-semibold text-background tabular-nums [[data-theme=default][data-mode=light]_&]:bg-accent-add [[data-theme=default][data-mode=dark]_&]:bg-[oklch(0.55_0.2_25)] [[data-theme=default]_&]:text-white",
+                  badge.kind === "count" ? "size-4" : "size-2.5",
+                )}
               >
-                {preview?.replies || ""}
+                {badge.kind === "count" && badge.replies}
               </span>
             )}
             {iconOnly && digit && (
