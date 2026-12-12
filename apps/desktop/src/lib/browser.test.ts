@@ -8,7 +8,7 @@ vi.mock("@/lib/transport", () => ({
   serverOfSession: (id: string) => (id === "remote" ? "vps" : "local"),
 }));
 
-const { reachableUrl, browserTarget, normalizeUrl, pageColour, stoppedServer } = await import("@/lib/browser");
+const { reachableUrl, browserTarget, normalizeUrl, pageColour, stoppedServer, profileOf } = await import("@/lib/browser");
 
 type Tab = Parameters<typeof stoppedServer>[0];
 const tab = (url: string, error: string | null, loading = false): Tab => ({
@@ -124,5 +124,30 @@ describe("pageColour", () => {
     const white = "rgb(255, 255, 255)";
     expect(pageColour({ ...tab("http://localhost:4002/", "net::ERR_CONNECTION_REFUSED"), background: white }, "mine")).toBeNull();
     expect(pageColour({ ...tab("http://localhost:4002/", null), background: white }, "mine")).toBe(white);
+  });
+});
+
+describe("profileOf", () => {
+  const profiles = [
+    { id: "default", name: "Default" },
+    { id: "work", name: "Work" },
+  ];
+
+  it("puts every session on the shared profile by default", () => {
+    expect(profileOf({ perTask: false, profiles, sessions: {} }, "a")).toBe("default");
+  });
+
+  it("gives each session its own under the per-task setting", () => {
+    expect(profileOf({ perTask: true, profiles, sessions: {} }, "a")).toBe("task");
+  });
+
+  it("lets a pick win over the setting either way", () => {
+    const sessions = { a: "work", b: "task" };
+    expect(profileOf({ perTask: true, profiles, sessions }, "a")).toBe("work");
+    expect(profileOf({ perTask: false, profiles, sessions }, "b")).toBe("task");
+  });
+
+  it("reads a pick of a deleted profile as no pick", () => {
+    expect(profileOf({ perTask: false, profiles, sessions: { a: "gone" } }, "a")).toBe("default");
   });
 });

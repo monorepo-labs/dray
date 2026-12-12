@@ -33,6 +33,11 @@ pub mod binpath;
 #[cfg(feature = "cef")]
 #[path = "cef/cef.rs"]
 pub mod cef;
+// Without CEF too, so its tests run in a bare `cargo test`.
+#[cfg(feature = "desktop")]
+#[cfg_attr(not(feature = "cef"), allow(dead_code))]
+#[path = "browser/profiles.rs"]
+pub mod browser_profiles;
 // Compiled without the feature too: it needs nothing of CEF's, and that is
 // what keeps its types in `events.ts` and its tests in a bare `cargo test`.
 #[cfg(feature = "desktop")]
@@ -1366,6 +1371,18 @@ pub fn run() {
             cef::browser_pick,
             #[cfg(feature = "cef")]
             cef::browser_snapshot,
+            #[cfg(feature = "cef")]
+            cef::browser_profiles,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_create,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_rename,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_delete,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_per_task,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_pick,
             #[cfg(feature = "cef")]
             chromium::chromium_status,
             #[cfg(feature = "cef")]

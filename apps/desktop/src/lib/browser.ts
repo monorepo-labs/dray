@@ -614,6 +614,74 @@ export function useChromium(): ChromiumStatus | null {
   return useSyncExternalStore(subscribe, () => chromium);
 }
 
+// --- Profiles ----------------------------------------------------------------
+
+export type BrowserProfile = { id: string; name: string };
+/// `browser_profiles.rs`'s `Profiles`: the shared profile first, always.
+export type BrowserProfiles = {
+  perTask: boolean;
+  profiles: BrowserProfile[];
+  /// Session → a profile's id or `OWN_PROFILE`, where the reader picked one.
+  sessions: Record<string, string>;
+};
+
+/// The built-in shared profile, every session's unless the setting or a pick says otherwise.
+export const SHARED_PROFILE = "default";
+/// A session's pick of a profile of its own.
+export const OWN_PROFILE = "task";
+
+/// `null` until read, and for good in a build with no browser.
+let profiles: BrowserProfiles | null = null;
+let profilesStarted = false;
+
+function startProfiles() {
+  if (profilesStarted) return;
+  profilesStarted = true;
+  // Listener first, then the read, dropped if an event beat it: the
+  // `chromium_status` race above.
+  void (async () => {
+    let events = 0;
+    await listen<BrowserProfiles>("browser_profiles", (e) => {
+      events++;
+      profiles = e.payload;
+      notify();
+    });
+    const seen = events;
+    const read = await invoke<BrowserProfiles>("browser_profiles").catch(() => null);
+    if (read && events === seen) {
+      profiles = read;
+      notify();
+    }
+  })();
+}
+
+export function useBrowserProfiles(): BrowserProfiles | null {
+  startProfiles();
+  return useSyncExternalStore(subscribe, () => profiles);
+}
+
+/// The profile `sessionId`'s tabs are on, as the picker names it. A pick of a
+/// deleted profile reads as no pick, as it does in Rust.
+export function profileOf(state: BrowserProfiles, sessionId: string): string {
+  const pick = state.sessions[sessionId];
+  if (pick === OWN_PROFILE || state.profiles.some((p) => p.id === pick)) return pick;
+  return state.perTask ? OWN_PROFILE : SHARED_PROFILE;
+}
+
+export const createProfile = (name: string) => invoke<BrowserProfile>("browser_profile_create", { name });
+export const renameProfile = (id: string, name: string) => invoke("browser_profile_rename", { id, name });
+export const deleteProfile = (id: string) => invoke("browser_profile_delete", { id });
+export const setPerTaskProfiles = (on: boolean) => invoke("browser_profile_per_task", { on });
+/// A refusal (mid-recording) reports where a failed open does.
+export function pickProfile(sessionId: string, profile: string) {
+  openErrors.delete(sessionId);
+  notify();
+  return invoke("browser_profile_pick", { sessionId, profile }).catch((e: unknown) => {
+    openErrors.set(sessionId, String(e));
+    notify();
+  });
+}
+
 /// Starts the download, or retries a failed one. The status event answers.
 export function downloadChromium() {
   return invoke("chromium_download");

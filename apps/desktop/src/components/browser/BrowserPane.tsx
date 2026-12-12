@@ -18,6 +18,7 @@ import {
   SquareDashedMousePointer,
   Trash2,
   Unplug,
+  UserRound,
   X,
 } from "lucide-react";
 import { DocumentPlusIcon } from "@heroicons/react/16/solid";
@@ -75,6 +76,11 @@ import {
   recordingStart,
   useViewport,
   VIEWPORT_PRESETS,
+  OWN_PROFILE,
+  SHARED_PROFILE,
+  pickProfile,
+  profileOf,
+  useBrowserProfiles,
   type Snapshot as BrowserSnapshot,
   type BrowserTab,
   type Device,
@@ -588,6 +594,7 @@ function Chrome({
             </TooltipContent>
           </Tooltip>
         )}
+        {!pinned && <ProfileMenu sessionId={sessionId} />}
         {!pinned && <DeviceMenu sessionId={sessionId} disabled={!current} />}
         <Button
           variant="ghost"
@@ -684,6 +691,50 @@ function DeviceMenu({ sessionId, disabled }: { sessionId: string; disabled: bool
         </div>
       </TooltipTrigger>
       <TooltipContent side={TIP_SIDE}>Device size</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/// Which profile this session's tabs use, picked the way `DeviceMenu` picks a
+/// size and for its reason: a native menu draws over the page's view. Lit
+/// where the session is off what the setting would give it. Open tabs move
+/// over and reload.
+function ProfileMenu({ sessionId }: { sessionId: string }) {
+  const state = useBrowserProfiles();
+  if (!state) return null;
+  const value = profileOf(state, sessionId);
+  const usual = state.perTask ? OWN_PROFILE : SHARED_PROFILE;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <div className="group/profile relative">
+          <span
+            aria-hidden
+            className={cn(
+              buttonVariants({ variant: "ghost", size: "icon-sm" }),
+              "group-hover/profile:bg-foreground/10",
+              value !== usual && "bg-foreground/10",
+            )}
+          >
+            <UserRound className="size-3.5" />
+          </span>
+          <select
+            aria-label="Profile"
+            value={value}
+            onChange={(e) => void pickProfile(sessionId, e.target.value)}
+            className="absolute inset-0 cursor-default appearance-none opacity-0"
+          >
+            {state.profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+            <option value={OWN_PROFILE}>This task</option>
+          </select>
+        </div>
+      </TooltipTrigger>
+      <TooltipContent side={TIP_SIDE}>Profile</TooltipContent>
     </Tooltip>
   );
 }
