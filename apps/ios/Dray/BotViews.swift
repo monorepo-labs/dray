@@ -332,7 +332,7 @@ private struct BotRowView: View {
             case .botMessage(_, let botId, let title, let text, _):
                 VStack(alignment: .trailing, spacing: Theme.Space.xs) {
                     line("Message from") { botChip(id: botId, name: title) }
-                    UserBubble(text: text, from: nil)
+                    UserBubble(text: text, from: nil, lines: 1)
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
             case .botSent(_, let name, let botId, _):

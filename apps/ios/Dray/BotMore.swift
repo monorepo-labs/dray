@@ -53,7 +53,7 @@ func attachments(_ events: [AgentEvent], named: [AgentEvent] = []) -> [Attachmen
     for e in events where e.subagent == nil || e.subagent == .null {
         switch e.payload {
         // A relayed send arrives as a user message too, but another session sent it.
-        case .userMessage(_, let title, let id, _, let list, _, let bot, _):
+        case .userMessage(_, let title, let id, _, let list, _, let bot, _, _):
             out += images(list, byYou: title == nil && id == nil && bot == nil, at: e.ts)
         case .toolCompleted(let callId, let result):
             out += images(result.images, byYou: false, at: e.ts, from: result.images.count == 1 ? readFrom[callId] : nil)

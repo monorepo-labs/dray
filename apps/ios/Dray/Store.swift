@@ -1896,7 +1896,7 @@ final class Store {
             tasks[key] = list
             serving[key] = nil
             if list.isEmpty && items[key]?.busy != true { strand(key) }
-        case .userMessage(let text, _, _, _, _, _, _, _):
+        case .userMessage(let text, _, _, _, _, _, _, _, _):
             queued[key]?.removeAll { $0.text == text }
         case .agentSwitched(let to):
             // A move made anywhere, even where its `session_changed` was missed: the picker follows it.
