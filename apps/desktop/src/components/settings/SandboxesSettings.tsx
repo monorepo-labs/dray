@@ -32,9 +32,14 @@ import { useCopied } from "@/hooks/useCopied";
 import {
   PROVIDERS,
   providerLabel,
+  providerOf,
+  addSandbox,
+  refreshSandboxes,
   sandboxApi,
+  sandboxNames,
   useSandboxAccounts,
-  type SandboxApi,
+  useSandboxesRead,
+  type SandboxId,
   type SandboxProvider,
   boatKeyServer,
   boatServer,
@@ -74,30 +79,24 @@ import type {
   UpdateChannel,
 } from "@/types/events";
 
-/// Each provider's calls, made once so an effect can depend on them.
-const APIS: Record<SandboxProvider, SandboxApi> = {
-  boat: sandboxApi("boat"),
-  instabox: sandboxApi("instabox"),
-  agent37: sandboxApi("agent37"),
-  e2b: sandboxApi("e2b"),
-};
-
-/// The provider a block of the page, and every dialog it opens, is about.
-const SandboxContext = createContext<SandboxProvider>("boat");
+/// The account a block of the page, and every dialog it opens, is about.
+const SandboxContext = createContext<SandboxId>("boat");
 
 function useSandbox() {
-  const provider = useContext(SandboxContext);
-  return { provider, api: APIS[provider], label: providerLabel(provider) };
+  const id = useContext(SandboxContext);
+  const provider = providerOf(id);
+  return { id, provider, api: sandboxApi(id), label: providerLabel(provider) };
 }
 
-/// Where a repo's base is edited or watched: on which provider, and which repo.
-type At = { provider: SandboxProvider; repo: string };
+/// Where a repo's base is edited or watched: on which account, and which repo.
+type At = { account: SandboxId; repo: string };
 
-/// Settings › Sandboxes (#1861): each sandbox provider the reader brings an
-/// account for — Boat, Instabox, Agent37, E2B — with its sign-ins and each
-/// project's base, on the server holding that provider's key. Boat always
-/// draws its block; another draws one once connected, and until then a row
-/// under More sandboxes. Paper: "Cloud for bots, Sandboxes", S1 to S8.
+/// Settings › Sandboxes (#1861): each sandbox account the reader brings —
+/// Boat, Instabox, Agent37, E2B, several on one provider where they have
+/// several — with its sign-ins and each project's base, on the server holding
+/// its key. Until one is connected Boat draws its block and the rest a row
+/// each under More sandboxes; after, each account draws its own and Add
+/// sandbox connects another. Paper: "Cloud for bots, Sandboxes", S1 to S8.
 export default function SandboxesSettings({
   projects,
   channel,
@@ -108,18 +107,24 @@ export default function SandboxesSettings({
   /// Starts a task that mends a base for one of its failed apps.
   onFix?: (fix: BaseFix) => Promise<void>;
 }) {
-  const [servers, setServers] = useState<Record<SandboxProvider, ServerId>>(
-    () => Object.fromEntries(PROVIDERS.map((p) => [p, boatServer(p)])) as Record<SandboxProvider, ServerId>,
-  );
+  const accounts = useSandboxAccounts();
+  const read = useSandboxesRead();
+  // A server picked here for an account, ahead of the one found holding it.
+  const [picked, setPicked] = useState<Record<SandboxId, ServerId>>({});
   const [editing, setEditing] = useState<At | null>(null);
   const [watching, setWatching] = useState<At | null>(null);
-  const accounts = useSandboxAccounts();
+  const [adding, setAdding] = useState<SandboxProvider | null>(null);
   useOwnSettingsTitle(true);
+  const serverOf = (id: SandboxId) => picked[id] ?? accounts.find((a) => a.id === id)?.key ?? boatServer(id);
+  const onServer = (id: SandboxId) => (next: ServerId) => {
+    setBoatServer(next, id);
+    setPicked((all) => ({ ...all, [id]: next }));
+  };
   if (editing) {
     return (
-      <SandboxContext.Provider value={editing.provider}>
+      <SandboxContext.Provider value={editing.account}>
         <BasePage
-          server={servers[editing.provider]}
+          server={serverOf(editing.account)}
           repo={editing.repo}
           checkout={projects.find((p) => sameRepo(githubSlug(p.remote) ?? "", editing.repo)) ?? null}
           onFix={onFix}
@@ -132,28 +137,44 @@ export default function SandboxesSettings({
       </SandboxContext.Provider>
     );
   }
-  const shown = PROVIDERS.filter((p) => p === "boat" || accounts[p].connected);
-  const more = PROVIDERS.filter((p) => !shown.includes(p));
-  const onServer = (p: SandboxProvider) => (next: ServerId) => {
-    setBoatServer(next, p);
-    setServers((all) => ({ ...all, [p]: next }));
-  };
+  const names = sandboxNames(accounts);
+  const shown: SandboxId[] = accounts.length ? accounts.map((a) => a.id) : ["boat"];
+  const more = accounts.length || !read ? [] : PROVIDERS.filter((p) => p !== "boat");
   return (
     <>
       <div className="flex flex-col gap-1">
-        <h1 className="text-lg font-medium tracking-[-0.01em]">Sandboxes</h1>
+        <div className="flex items-center gap-2">
+          <h1 className="flex-1 text-lg font-medium tracking-[-0.01em]">Sandboxes</h1>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="sm">
+                <Plus />
+                Add sandbox
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-44">
+              {PROVIDERS.map((p) => (
+                <DropdownMenuItem key={p} className="gap-2 text-ui [&>svg]:size-3.5" onSelect={() => setAdding(p)}>
+                  <SandboxIcon provider={p} />
+                  {providerLabel(p)}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
         <p className="text-ui text-muted-foreground">Run tasks in the cloud, so they keep going while your Mac is off.</p>
       </div>
-      {shown.map((p) => (
-        <SandboxContext.Provider key={p} value={p}>
+      {shown.map((id) => (
+        <SandboxContext.Provider key={id} value={id}>
           <Overview
-            server={servers[p]}
-            onServer={onServer(p)}
+            server={serverOf(id)}
+            name={names[id] ?? providerLabel(providerOf(id))}
+            onServer={onServer(id)}
             projects={projects}
             channel={channel}
-            watching={watching?.provider === p ? watching.repo : null}
-            onWatch={(repo) => setWatching(repo ? { provider: p, repo } : null)}
-            onEdit={(repo) => setEditing({ provider: p, repo })}
+            watching={watching?.account === id ? watching.repo : null}
+            onWatch={(repo) => setWatching(repo ? { account: id, repo } : null)}
+            onEdit={(repo) => setEditing({ account: id, repo })}
           />
         </SandboxContext.Provider>
       ))}
@@ -162,11 +183,25 @@ export default function SandboxesSettings({
           <SettingsCard>
             {more.map((p) => (
               <SandboxContext.Provider key={p} value={p}>
-                <ConnectRow server={servers[p]} onServer={onServer(p)} />
+                <ConnectRow server={serverOf(p)} onServer={onServer(p)} />
               </SandboxContext.Provider>
             ))}
           </SettingsCard>
         </SettingsSection>
+      )}
+      {adding && (
+        <SandboxContext.Provider value={adding}>
+          <ConnectDialog
+            open
+            add
+            server={LOCAL}
+            onClose={() => setAdding(null)}
+            onConnected={(next, id) => {
+              onServer(id)(next);
+              setAdding(null);
+            }}
+          />
+        </SandboxContext.Provider>
       )}
     </>
   );
@@ -190,6 +225,7 @@ function ConnectRow({ server, onServer }: { server: ServerId; onServer: (server:
         onConnected={(next) => {
           setConnecting(false);
           onServer(next);
+          void refreshSandboxes();
         }}
       />
     </>
@@ -198,6 +234,7 @@ function ConnectRow({ server, onServer }: { server: ServerId; onServer: (server:
 
 function Overview({
   server,
+  name,
   onServer,
   projects,
   channel,
@@ -206,6 +243,8 @@ function Overview({
   onEdit,
 }: {
   server: ServerId;
+  /// The account's own name: its org, or who the key is.
+  name: string;
   onServer: (server: ServerId) => void;
   projects: Project[];
   channel: UpdateChannel;
@@ -213,7 +252,7 @@ function Overview({
   onWatch: (repo: string | null) => void;
   onEdit: (repo: string) => void;
 }) {
-  const { provider, api, label } = useSandbox();
+  const { id, provider, api, label } = useSandbox();
   const [account, setAccount] = useState<BoatAccount | null>(null);
   const [signIns, setSignIns] = useState<SignIns | null>(null);
   const [bases, setBases] = useState<BoatBase[]>([]);
@@ -229,7 +268,7 @@ function Overview({
   // update, and read again once it comes back on another release.
   const release = useServers().find((s) => s.id === server)?.release;
   const [refused, setRefused] = useState(false);
-  const tooOld = refused || olderThan({ id: server, release: release ?? null }, since(provider));
+  const tooOld = refused || olderThan({ id: server, release: release ?? null }, since(id));
   const upkeep = !olderThan({ id: server, release: release ?? null }, SINCE.boatUpkeep);
 
   const follow = useRef(onServer);
@@ -240,11 +279,10 @@ function Overview({
       return null;
     });
     if (next) setRefused(false);
-    const found = await refreshBoatAccount(provider);
     // No key here but one on another server: show that one, as the composer
-    // starts its tasks there.
-    if (next && !next.connected && found.connected && boatKeyServer(provider) !== server) {
-      follow.current(boatKeyServer(provider));
+    // starts its tasks there. A removed key leaves the list here too.
+    if (next && !next.connected && (await refreshBoatAccount(id)).connected && boatKeyServer(id) !== server) {
+      follow.current(boatKeyServer(id));
       return;
     }
     setAccount(next);
@@ -253,7 +291,7 @@ function Overview({
     setBases(await api.bases(server).catch(() => []));
     setHome(await api.home(server).catch(() => null));
     setSizes(await api.sizes(server).catch(() => null));
-  }, [server, provider, api]);
+  }, [server, id, api]);
   useEffect(() => void read(), [read, release]);
 
   useEffect(() => {
@@ -290,7 +328,7 @@ function Overview({
     setError(null);
     void api
       .setSize(server, size)
-      .then(() => refreshBoatSizes(provider))
+      .then(() => refreshBoatSizes(id))
       .catch(setError);
   };
 
@@ -345,18 +383,20 @@ function Overview({
                 <SandboxIcon provider={provider} />
               </IconTile>
             }
-            title={label}
+            title={name}
             detail={
               account.error ? (
                 <span className="text-destructive">{account.error}</span>
               ) : (
-                [account.login, `key on ${serverName(server)}`].filter(Boolean).join(" · ")
+                [name !== label && label, account.login !== name && account.login, `key on ${serverName(server)}`]
+                  .filter(Boolean)
+                  .join(" · ")
               )
             }
           >
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon-sm" aria-label={label}>
+                <Button variant="ghost" size="icon-sm" aria-label={name}>
                   <MoreHorizontal />
                 </Button>
               </DropdownMenuTrigger>
@@ -487,6 +527,7 @@ function Overview({
           setConnecting(false);
           onServer(next);
           void read();
+          void refreshSandboxes();
         }}
       />
       {signing && (
@@ -760,9 +801,10 @@ function UpdateChip({ label, onClick }: { label: string; onClick: () => void }) 
   );
 }
 
-/// The release a server needs for `p`: Boat's first, the others since each
-/// call took a provider.
-const since = (p: SandboxProvider) => (p === "boat" ? SINCE.boat : SINCE.sandboxes);
+/// The release a server needs for account `id`: Boat's first, the other
+/// providers' since each call took a provider, a second account on one
+/// since calls took an account.
+const since = (id: SandboxId) => (id === "boat" ? SINCE.boat : id.includes("-") ? SINCE.sandboxAccounts : SINCE.sandboxes);
 
 /// Where each provider makes an API key.
 const KEYS: Record<SandboxProvider, string> = {
@@ -779,20 +821,24 @@ function ConnectDialog({
   server,
   onClose,
   onConnected,
+  add = false,
 }: {
   open: boolean;
   server: ServerId;
   onClose: () => void;
-  onConnected: (server: ServerId) => void;
+  /// With the id of the account the key went to.
+  onConnected: (server: ServerId, id: SandboxId) => void;
+  /// A new account on the provider, whose id the server picks.
+  add?: boolean;
 }) {
-  const { provider, api, label } = useSandbox();
+  const { id: account, provider, api, label } = useSandbox();
   const servers = useServers().filter((s) => !s.cloud && !s.via && s.status === "connected");
   const [step, setStep] = useState<"choose" | "key">("choose");
   const [key, setKey] = useState("");
   const [on, setOn] = useState<ServerId>(server);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const old = (id: ServerId) => olderThan(servers.find((s) => s.id === id), since(provider));
+  const old = (id: ServerId) => olderThan(servers.find((s) => s.id === id), add ? SINCE.sandboxAccounts : since(account));
   const tooOld = old(on) || (error instanceof ServerTooOld && error.server === on);
   // Back on a newer release, the refusal no longer holds.
   const onRelease = servers.find((s) => s.id === on)?.release;
@@ -810,9 +856,8 @@ function ConnectDialog({
     if (!key.trim()) return;
     setBusy(true);
     setError(null);
-    api
-      .connect(on, key)
-      .then(() => onConnected(on), setError)
+    (add ? addSandbox(provider, on, key) : api.connect(on, key).then(() => account))
+      .then((id) => onConnected(on, id), setError)
       .finally(() => setBusy(false));
   };
 

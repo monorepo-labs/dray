@@ -736,13 +736,18 @@ export type BlockRef = { messageId: string, index: number, };
 export type BlockType = { "type": "text" } | { "type": "thinking" } | { "type": "tool_use", id: string, name: string, };
 
 /**
- * What Settings shows of this server's connection to a provider. Never the key.
+ * What Settings shows of this server's connection to a provider account.
+ * Never the key.
  */
 export type BoatAccount = { connected: boolean, 
 /**
  * Who the provider says the key belongs to, where it says.
  */
 login: string | null, 
+/**
+ * The org the key acts in, where the provider names one.
+ */
+org: string | null, 
 /**
  * Why the saved key no longer works, where it doesn't.
  */
@@ -2524,6 +2529,15 @@ nextRun: string | null, lastResult: RunResult | null, };
  * `check_failed` or `skipped`. `text` is the reply's first line, or why.
  */
 export type RunResult = { outcome: string, text?: string, at: string, };
+
+/**
+ * One account this server holds a key for, as Settings lists it.
+ */
+export type SandboxAccount = { 
+/**
+ * What every `boat_*` command's `provider` argument takes to act on it.
+ */
+id: string, provider: Provider, account: BoatAccount, };
 
 /**
  * What a save did. `Stale` is not an error: the file moved under the reader,

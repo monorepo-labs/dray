@@ -66,6 +66,19 @@ pub async fn verify(key: &str) -> Result<Option<String>, (ConnectFailure, String
     Ok(me.pointer("/user/login").and_then(Value::as_str).map(str::to_string))
 }
 
+/// The org the key acts in, by name. An org key lists its own org alone; an
+/// account key lists every org it is in, the one it acts in marked active
+/// (measured 2026-12-12).
+pub async fn org(key: &str) -> Option<String> {
+    let answer = call(key, Method::GET, "/orgs", None, QUICK).await.ok()?;
+    let orgs = answer.get("orgs")?.as_array()?;
+    let org = match orgs.as_slice() {
+        [one] => one,
+        many => many.iter().find(|o| o.get("active").and_then(Value::as_bool) == Some(true))?,
+    };
+    org.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string)
+}
+
 /// The sizes `machineTypes` in `GET /limits` says the plan starts now.
 pub async fn allowed_sizes(key: &str) -> Vec<&'static str> {
     let types = call(key, Method::GET, "/limits", None, QUICK)

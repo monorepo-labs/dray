@@ -2763,9 +2763,9 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
     if counts {
         crate::analytics::track_active_day();
     }
-    let counted = (server != LOCAL && matches!(cmd.as_str(), "send_msg" | "start_bot" | "boat_connect" | "boat_disconnect"))
+    let counted = (server != LOCAL && matches!(cmd.as_str(), "send_msg" | "start_bot" | "boat_connect" | "sandbox_add" | "boat_disconnect"))
         .then(|| (cmd.clone(), args["cwd"].as_str().map(str::to_string)));
-    let provider = args["provider"].as_str().and_then(Provider::parse).unwrap_or(Provider::Boat);
+    let provider = args["provider"].as_str().and_then(crate::byo_boat::sandbox::Account::parse).map(|a| a.provider).unwrap_or(Provider::Boat);
     let call = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
     let (reply, answer) = oneshot::channel();
     let ticket = {
@@ -2818,7 +2818,7 @@ async fn count_remote(server: String, cmd: String, cwd: Option<String>, provider
         let (os, sandbox) = machine();
         crate::analytics::remote_session_started(item, crate::analytics::Remote { os: os.as_deref(), sandbox }, bot, false);
     };
-    if cmd == "boat_connect" || cmd == "boat_disconnect" {
+    if matches!(cmd.as_str(), "boat_connect" | "sandbox_add" | "boat_disconnect") {
         crate::byo_boat::count_connection(&cmd, provider, answer.as_ref().map(drop).map_err(|e| e.as_str().unwrap_or_default()));
         return;
     }
