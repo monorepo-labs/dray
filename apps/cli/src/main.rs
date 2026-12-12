@@ -115,8 +115,8 @@ enum Command {
     Transcription(transcription::TranscriptionCommand),
     /// Sandboxes for tasks: connect a provider, sign in the logins bases
     /// carry, and set up, build and rebuild each project's base.
-    #[command(subcommand, arg_required_else_help = true)]
-    Sandbox(sandbox::SandboxCommand),
+    #[command(arg_required_else_help = true)]
+    Sandbox(sandbox::Sandbox),
     /// The machines this one reaches: add, list, rename, connect, remove.
     #[command(subcommand, arg_required_else_help = true)]
     Machine(machine::MachineCommand),

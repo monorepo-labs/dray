@@ -71,8 +71,11 @@ pub mod login;
 /// added `dray bot memory`, for v30's reason. v40 added `dray session
 /// message`, the text of a message a reply names by id (#2020). v41 added
 /// `dray sandbox`, for v30's reason, and v42 `dray terminal`. v43 added
-/// `dray sandbox base log`, which a v41 server reads as a broken CLI.
-pub const PROTOCOL_VERSION: u32 = 43;
+/// `dray sandbox base log`, which a v41 server reads as a broken CLI. v44
+/// added `account` on a sandbox verb and `add` on its connect: an older
+/// server ignores both and acts on its first account, which answers like
+/// success.
+pub const PROTOCOL_VERSION: u32 = 44;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -187,7 +190,9 @@ impl Request {
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
             Request::BotMemory(_) => 39,
             Request::ReadMessage(_) => 40,
-            Request::Sandbox(SandboxRequest::Log { .. }) => 43,
+            Request::Sandbox(call) if call.account.is_some() => 44,
+            Request::Sandbox(SandboxCall { verb: SandboxRequest::Connect { add: true, .. }, .. }) => 44,
+            Request::Sandbox(SandboxCall { verb: SandboxRequest::Log { .. }, .. }) => 43,
             Request::Sandbox(_) => 41,
             Request::Terminal(_) => 42,
         }
@@ -290,7 +295,7 @@ pub enum Request {
     /// `dray sandbox`: what Settings › Sandboxes does — the provider's key,
     /// the sign-ins a base carries, and each project's base — so an agent can
     /// set one up as a person would (#2015).
-    Sandbox(SandboxRequest),
+    Sandbox(SandboxCall),
     /// `dray terminal`: reads and drives the session's terminal (#1988).
     Terminal(TerminalRequest),
 }
@@ -343,6 +348,23 @@ pub enum TerminalAction {
     },
 }
 
+/// One `dray sandbox` verb and the account it acts on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxCall {
+    #[serde(flatten)]
+    pub verb: SandboxRequest,
+    /// An account by its id, its name or its label as the app draws them;
+    /// none is the only one the server holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+impl From<SandboxRequest> for SandboxCall {
+    fn from(verb: SandboxRequest) -> Self {
+        SandboxCall { verb, account: None }
+    }
+}
+
 /// One `dray sandbox` verb. Answered with [`Response::Sandbox`], whose data is
 /// the server's own JSON for what the verb touched.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -352,8 +374,13 @@ pub enum SandboxRequest {
     /// every base in a line.
     Status,
     /// The key travels in the request, never argv: the CLI reads it from a
-    /// file or stdin.
-    Connect { provider: String, key: String },
+    /// file or stdin. `add` keeps it as another account on the provider.
+    Connect {
+        provider: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        add: bool,
+    },
     Disconnect { provider: String },
     SignInStart { agent: String },
     SignInProgress,
@@ -2227,15 +2254,19 @@ mod tests {
         assert_eq!(Envelope::new(memory.clone()).v, 39);
         let message = Request::ReadMessage(Default::default());
         assert_eq!(Envelope::new(message.clone()).v, 40);
-        let sandbox = Request::Sandbox(SandboxRequest::Status);
+        let sandbox = Request::Sandbox(SandboxRequest::Status.into());
         assert_eq!(Envelope::new(sandbox.clone()).v, 41);
         let terminal = Request::Terminal(TerminalRequest {
             session_id: "s".into(),
             action: TerminalAction::Read { lines: None },
         });
         assert_eq!(Envelope::new(terminal.clone()).v, 42);
-        let log = Request::Sandbox(SandboxRequest::Log { repo: "o/r".into(), app: None });
+        let log = Request::Sandbox(SandboxRequest::Log { repo: "o/r".into(), app: None }.into());
         assert_eq!(Envelope::new(log.clone()).v, 43);
+        let account = Request::Sandbox(SandboxCall { verb: SandboxRequest::Status, account: Some("boat".into()) });
+        assert_eq!(Envelope::new(account.clone()).v, 44);
+        let add = Request::Sandbox(SandboxRequest::Connect { provider: "boat".into(), key: "k".into(), add: true }.into());
+        assert_eq!(Envelope::new(add.clone()).v, 44);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2256,7 +2287,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox, &terminal, &log])
+            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));
@@ -2266,15 +2297,29 @@ mod tests {
     /// A verb inside the `cmd`-tagged request rides beside it, unit or not.
     #[test]
     fn sandbox_verbs_round_trip() {
-        let line = encode_line(&Envelope::new(Request::Sandbox(SandboxRequest::Status))).unwrap();
+        let line = encode_line(&Envelope::new(Request::Sandbox(SandboxRequest::Status.into()))).unwrap();
         assert_eq!(line.trim(), r#"{"v":41,"cmd":"sandbox","verb":"status"}"#);
-        let set = Request::Sandbox(SandboxRequest::Set {
-            repo: "o/r".into(),
-            change: SandboxSetupChange { install: Some("make".into()), ..Default::default() },
+        let set = Request::Sandbox(SandboxCall {
+            verb: SandboxRequest::Set {
+                repo: "o/r".into(),
+                change: SandboxSetupChange { install: Some("make".into()), ..Default::default() },
+            },
+            account: Some("Dray 2".into()),
         });
         let back: Envelope = serde_json::from_str(&encode_line(&Envelope::new(set)).unwrap()).unwrap();
-        let Request::Sandbox(SandboxRequest::Set { repo, change }) = back.request else { panic!("{back:?}") };
-        assert_eq!((repo.as_str(), change.install.as_deref()), ("o/r", Some("make")));
+        let Request::Sandbox(SandboxCall { verb: SandboxRequest::Set { repo, change }, account }) = back.request else {
+            panic!("{back:?}")
+        };
+        assert_eq!((repo.as_str(), change.install.as_deref(), account.as_deref()), ("o/r", Some("make"), Some("Dray 2")));
+        // A v41 CLI's line, with no account, still reads, and so does a unit verb carrying one.
+        let old: Envelope = serde_json::from_str(r#"{"v":41,"cmd":"sandbox","verb":"connect","provider":"boat","key":"k"}"#).unwrap();
+        let Request::Sandbox(SandboxCall { verb: SandboxRequest::Connect { add: false, .. }, account: None }) = old.request else {
+            panic!("{old:?}")
+        };
+        let unit: Envelope = serde_json::from_str(r#"{"v":44,"cmd":"sandbox","verb":"sign_in_cancel","account":"boat"}"#).unwrap();
+        let Request::Sandbox(SandboxCall { verb: SandboxRequest::SignInCancel, account: Some(_) }) = unit.request else {
+            panic!("{unit:?}")
+        };
     }
 
     /// A unit variant inside a flattened, internally tagged enum: the one shape
