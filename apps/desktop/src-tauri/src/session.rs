@@ -5423,6 +5423,14 @@ pub async fn flush_queued(
     // and two batches written at once interleave (P1, P3, P2, #2122). Held
     // through `on_send` too: at a turn's end the turn reads closed until then,
     // and a settle judging it idle in that gap killed the turn this opens.
+    //
+    // Nothing queued returns before the lock. A direct send holds it while
+    // pi answers its prompt through the very reader that flushes here, so
+    // waiting would deadlock the two; and nothing can be queued meanwhile,
+    // every enqueue taking the session lock that send holds.
+    if queued.lock().await.is_empty() {
+        return;
+    }
     let flushing = FlushLock::of(session_id);
     let _in_order = flushing.lock.lock().await;
     let batch: Vec<QueuedMessage> = std::mem::take(&mut *queued.lock().await);
@@ -6294,6 +6302,27 @@ mod tests {
             let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
             let _ = std::fs::remove_file(log);
         }
+    }
+
+    /// A read loop's flush with nothing queued never waits on the flush lock: a
+    /// direct send to pi holds it while that same loop reads pi's answer.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn an_empty_flush_never_waits_on_a_send() {
+        let id = format!("empty-flush-{}", Uuid::now_v7());
+        let flushing = FlushLock::of(&id);
+        let _sending = flushing.lock.lock().await;
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let transport = Transport::Lines(Arc::new(Mutex::new(child.stdin.take().unwrap())));
+        let (queued, seq, status) = (QueuedMessages::default(), Arc::default(), Arc::default());
+        let sink = Sink::new(|_, _| {});
+        let flush = flush_queued(&id, Harness::ClaudeCode, &queued, &seq, &transport, &status, &sink);
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(200), flush).await;
+        assert!(waited.is_ok(), "the reader waited on a send that waits on the reader");
     }
 
     /// A settle in the gap between a turn closing and its flush opening the
