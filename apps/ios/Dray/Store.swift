@@ -740,6 +740,7 @@ final class Store {
         // A welcome without one forgets nothing: a server too old to name it says nothing either way.
         if let wake = connections[server]?.welcome?.wake { keepWakeRoute(server, wake) }
         onConnected(server)
+        Task { await flushHeld(server) }
         Task { await loadBots(server) }
         Task { await loadHeld(server) }
         // Its own task: a sandbox's sessions need not wait on this server's.
@@ -1603,9 +1604,9 @@ final class Store {
 
     func respond(_ key: SessionKey, requestId: String, optionId: String) async {
         do {
-            _ = try await connections[key.server]?.call("respond_permission", [
+            try await answerCard(key, "respond_permission", [
                 "sessionId": .string(key.id), "requestId": .string(requestId), "optionId": .string(optionId),
-            ], as: JSON.self)
+            ], [requestId])
             retire(key, requestId)
         } catch {
             lastError = error.localizedDescription
@@ -1615,10 +1616,10 @@ final class Store {
     /// Answers keyed by each question's own text, which is how the CLI matches them.
     func answer(_ key: SessionKey, requestId: String, answers: [String: String]) async {
         do {
-            _ = try await connections[key.server]?.call("answer_questions", [
+            try await answerCard(key, "answer_questions", [
                 "sessionId": .string(key.id), "requestId": .string(requestId),
                 "answers": .object(answers.mapValues(JSON.string)),
-            ], as: JSON.self)
+            ], [requestId])
             retire(key, requestId)
         } catch {
             lastError = error.localizedDescription
@@ -1630,19 +1631,79 @@ final class Store {
     /// saved one (`from`) or to decline. The card closes on the `secret_answered` that follows.
     func answerSecret(_ key: SessionKey, requestId: String, value: String?, keep: Bool,
                       useSaved: Bool, always: Bool, from: String?) async throws {
-        _ = try await call(key.server, "answer_secret_request", [
+        try await answerSecretCard(key, "answer_secret_request", [
             "sessionId": .string(key.id), "requestId": .string(requestId),
             "value": value.map(JSON.string) ?? .null, "keep": .bool(keep),
             "useSaved": .bool(useSaved), "always": .bool(always), "from": from.map(JSON.string) ?? .null,
-        ], as: JSON.self)
+        ], [requestId], declined: value == nil && !useSaved)
     }
 
     /// Answers a grouped card whole: the server checks every field before writing any
     /// file, then tells the agent of them all in one prompt. A declined field is `{requestId}` alone.
     func answerSecrets(_ key: SessionKey, _ answers: [[String: JSON]]) async throws {
-        _ = try await call(key.server, "answer_secret_requests", [
+        let ids = answers.compactMap { a -> String? in if case .string(let id)? = a["requestId"] { id } else { nil } }
+        try await answerSecretCard(key, "answer_secret_requests", [
             "sessionId": .string(key.id), "answers": .array(answers.map(JSON.object)),
-        ], as: JSON.self)
+        ], ids, declined: answers.allSatisfy { $0.count == 1 })
+    }
+
+    /// A card's answer given while its session's server could not be reached.
+    private struct HeldAnswer {
+        let id = UUID()
+        let server: UUID
+        let cmd: String
+        let args: [String: JSON]
+        let requestIds: [String]
+    }
+
+    @ObservationIgnored private var heldAnswers: [HeldAnswer] = []
+
+    /// Answers a card on its session's server. Where that server can't be reached, the card
+    /// closes here at once and the answer goes once it is back (`flushHeld`): a task gone, or a
+    /// child that died with its machine, refuses it then, and it is dropped.
+    private func answerCard(_ key: SessionKey, _ cmd: String, _ args: [String: JSON], _ requestIds: [String]) async throws {
+        if serverState[key.server] == .connected {
+            do {
+                _ = try await call(key.server, cmd, args, as: JSON.self)
+                return
+            } catch {
+                if serverState[key.server] == .connected { throw error }
+            }
+        }
+        heldAnswers.append(HeldAnswer(server: key.server, cmd: cmd, args: args, requestIds: requestIds))
+    }
+
+    /// A decline is held like any answer, its card closed here; a value first wakes a machine
+    /// this phone can wake.
+    private func answerSecretCard(_ key: SessionKey, _ cmd: String, _ args: [String: JSON], _ requestIds: [String],
+                                  declined: Bool) async throws {
+        if declined {
+            try await answerCard(key, cmd, args, requestIds)
+            if answerHeld(requestIds.first) {
+                secretAsks[key]?.removeAll { if case .secretRequested(let r) = $0.payload { requestIds.contains(r.requestId) } else { false } }
+            }
+            return
+        }
+        if serverState[key.server] != .connected { _ = await wake(key.server) }
+        _ = try await call(key.server, cmd, args, as: JSON.self)
+    }
+
+    /// Whether `requestId`'s card was answered here and waits: a reconnect must not draw it again.
+    private func answerHeld(_ requestId: String?) -> Bool {
+        guard let requestId else { return false }
+        return heldAnswers.contains { $0.requestIds.contains(requestId) }
+    }
+
+    /// Sends what was held for `server`, oldest first, dropping each once answered.
+    private func flushHeld(_ server: UUID) async {
+        for h in heldAnswers where h.server == server {
+            do {
+                _ = try await call(server, h.cmd, h.args, as: JSON.self)
+            } catch {
+                if serverState[server] != .connected { return }
+            }
+            heldAnswers.removeAll { $0.id == h.id }
+        }
     }
 
     /// The open asks the card led by `request` draws: its whole group where it is the
@@ -1672,10 +1733,11 @@ final class Store {
             // Replaces what is held: a card answered while the socket was down goes.
             for key in asks.keys where key.server == server { asks[key] = nil }
             for key in tasks.keys where key.server == server { tasks[key] = nil }
-            for a in live.asks { asks[SessionKey(server: server, id: a.sessionId), default: []].append(a) }
+            // A card answered here while it was down stays closed until that answer lands.
+            for a in live.asks where !answerHeld(a.payload.askId) { asks[SessionKey(server: server, id: a.sessionId), default: []].append(a) }
             for key in secretAsks.keys where key.server == server { secretAsks[key] = nil }
             for s in live.secrets ?? [] {
-                if case .secretRequested(let r) = s.payload, r.bot != true {
+                if case .secretRequested(let r) = s.payload, r.bot != true, !answerHeld(r.requestId) {
                     secretAsks[SessionKey(server: server, id: s.sessionId), default: []].append(s)
                 }
             }

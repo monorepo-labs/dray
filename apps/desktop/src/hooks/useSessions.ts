@@ -32,6 +32,7 @@ import {
 import { hiddenChildren, leftToParent } from "@/lib/crew";
 import { repoChanged } from "@/lib/prSync";
 import { dropHeld, dropHeldAsks, heldFor, holdEarlyEvent, isAsk } from "@/lib/earlyEvents";
+import { answerCard, answerHeld, onHeldClose } from "@/lib/heldAnswers";
 import { botServerOf, flushHeld, heldFlagFor, holdFlags, noteFlagWrite, onLanded, overlayHeld, settleAfterSend, unholdFlags, useHeldFlags } from "@/lib/heldFlags";
 import { fastFor, fastNotice } from "@/lib/fastMode";
 import { isWindowFocused, onFocusChange } from "@/lib/focus";
@@ -1474,7 +1475,7 @@ const handleRespondPermission = async (
 ) => {
   const fail = failUnlessLeft();
   try {
-    await invoke("respond_permission", { sessionId, requestId, optionId });
+    await answerCard("respond_permission", { sessionId, requestId, optionId }, heldCard(sessionId, requestId));
   } catch (e) {
     fail(e);
   }
@@ -1487,11 +1488,19 @@ const handleAnswerQuestions = async (
 ) => {
   const fail = failUnlessLeft();
   try {
-    await invoke("answer_questions", { sessionId, requestId, answers });
+    await answerCard("answer_questions", { sessionId, requestId, answers }, heldCard(sessionId, requestId));
   } catch (e) {
     fail(e);
   }
 };
+
+// A permission or question card, for closing here while its server is down.
+const heldCard = (sessionId: string, requestId: string) => ({
+  kind: "permission" as const,
+  sessionId,
+  requestId,
+  harness: sessionsRef.current.find((s) => s.sessionId === sessionId)?.harness ?? harness,
+});
 
 // Restores the user's own defaults, not the app's. Selecting a session overwrote
 // the live controls with that session's settings, so every field they can change
@@ -2605,7 +2614,7 @@ useEffect(() => {
 
 useEffect(() => {
   const setupListener = async () => {
-    const unlisten = await listen<AgentEvent>("agent_event", (event) => {
+    const onEvent = (event: { payload: AgentEvent }) => {
       const agentEvent = event.payload;
 
         // A signal to re-read git and GitHub, never a row: kept out of the
@@ -2931,8 +2940,14 @@ useEffect(() => {
             }
         }
 
-    });
-    return unlisten;
+    };
+    const unlisten = await listen<AgentEvent>("agent_event", onEvent);
+    // A card answered while its server is down closes here as a real answer would.
+    const unhold = onHeldClose((payload) => onEvent({ payload }));
+    return () => {
+      unlisten();
+      unhold();
+    };
   };
 
   const listenerPromise = setupListener();
@@ -3103,7 +3118,11 @@ const missedFromTail = async (sessionId: string, held: AgentEvent[]) => {
 /// statuses are that server's to say, and its socket never dropped.
 useEffect(() => {
   const listenerPromise = listen<LiveState>("live_state", ({ payload, server }) => {
-    const { asks, tasks, secrets = [] } = payload;
+    const { tasks } = payload;
+    // A card answered while this server was down stays closed until that answer lands.
+    const unheld = (e: AgentEvent) => !("requestId" in e.payload && answerHeld(e.payload.requestId));
+    const asks = payload.asks.filter(unheld);
+    const secrets = (payload.secrets ?? []).filter(unheld);
     for (const e of [...asks, ...tasks]) noteSession(e.sessionId, server);
     const ours = (sessionId: string) => serverOfSession(sessionId) === server;
     const without = <T,>(map: Record<string, T>): Record<string, T> =>

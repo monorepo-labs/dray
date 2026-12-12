@@ -18,7 +18,8 @@ import { useSecretParties } from "@/hooks/useSecretParties";
 import { seededAvatar } from "@/lib/botAvatar";
 import { isModClick } from "@/lib/platform";
 import { serverName } from "@/lib/servers";
-import { invoke, LOCAL, serverOfSession } from "@/lib/transport";
+import { LOCAL, serverOfSession } from "@/lib/transport";
+import { answerSecretCard } from "@/lib/heldAnswers";
 import { cn } from "@/lib/utils";
 import type { SecretRequestedPayload } from "@/lib/transcript";
 import type { SecretTask } from "@/types/events";
@@ -88,7 +89,7 @@ export default function SecretRequest({
     setSending(answer);
     setError(null);
     try {
-      await invoke("answer_secret_request", {
+      const args = {
         sessionId,
         requestId,
         value,
@@ -96,7 +97,9 @@ export default function SecretRequest({
         useSaved: answer === "saved",
         always: answer !== "decline" && auto,
         from: answer === "saved" ? pick : null,
-      });
+      };
+      const card = { kind: "secret" as const, sessionId, requests: [{ requestId, name }] };
+      await answerSecretCard("answer_secret_request", args, card, answer === "decline");
       if (inputRef.current) inputRef.current.value = "";
     } catch (e) {
       setError(String(e));
@@ -444,7 +447,9 @@ export function SecretGroupRequest({
       return { requestId: ask.requestId, value: valueOf(ask), keep: field.keep || field.auto, always: field.auto };
     });
     try {
-      await invoke("answer_secret_requests", { sessionId, answers });
+      const declined = answers.every((a) => Object.keys(a).length === 1);
+      const card = { kind: "secret" as const, sessionId, requests: asks.map((a) => ({ requestId: a.requestId, name: a.name })) };
+      await answerSecretCard("answer_secret_requests", { sessionId, answers }, card, declined);
       for (const input of inputs.current.values()) input.value = "";
     } catch (e) {
       setError(String(e));
