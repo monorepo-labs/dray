@@ -3097,6 +3097,7 @@ pub async fn resume(mark: &str) -> Result<(), String> {
     let c = conn(p).await?;
     if !c.get(sandbox).await?.running() {
         c.resume(sandbox).await?;
+        forget_quiet(sandbox);
     }
     up(&c, sandbox).await?;
     // With no systemd (Agent37's VM) nothing starts the server after a stop
@@ -3149,8 +3150,10 @@ pub async fn boat_wake(id: String) -> Result<(), String> {
     let (p, sandbox) = sandbox_for(&id).await?;
     let _waking = Hold::on(&WAKES, &sandbox);
     resume(&p.byo_mark(&sandbox)).await?;
-    let saved = machines::on(&id).await?;
-    answers(&saved).await
+    // Not `machines::on`: the app turns a row back on as it asks for the
+    // wake, and its save can land after this reads the file.
+    let saved = machines::load().await.into_iter().find(|s| s.id == id && !s.unfinished_byo());
+    answers(&saved.ok_or("That machine never finished starting.")?).await
 }
 
 /// Deletes task machine `id` (a machine id) and forgets it here.
@@ -3203,6 +3206,10 @@ fn quiet() -> std::sync::MutexGuard<'static, Vec<(String, std::time::Instant)>> 
     QUIET_SINCE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn forget_quiet(sandbox: &str) {
+    quiet().retain(|(s, _)| s != sandbox);
+}
+
 /// Seconds idle, or `None` while busy. The machine's own report where its
 /// server has one; a released server has none yet, so it is read off the
 /// sessions there — a turn running is busy — and timed here.
@@ -3246,14 +3253,16 @@ async fn tend(c: &Conn) {
         // A stopped one is left alone until a send wakes it or its task
         // settles, and its quiet clock starts again once it is woken.
         if !c.get(&sandbox).await.is_ok_and(|s| s.running()) {
-            quiet().retain(|(s, _)| s != &sandbox);
+            forget_quiet(&sandbox);
             continue;
         }
         let (Some(live), Some(settled)) = (rows(&saved, false).await, rows(&saved, true).await) else { continue };
         let idle = idle_seconds(&saved, &sandbox, &live).await;
         let result = match step(idle, live.len(), settled.len()) {
             Step::KeepAwake => c.keep_awake(&sandbox).await,
-            Step::Stop => c.stop(&sandbox).await,
+            // Its quiet clock goes with it, or a wake before the next pass
+            // sees it stopped would bring it back already ten minutes idle.
+            Step::Stop => c.stop(&sandbox).await.inspect(|()| forget_quiet(&sandbox)),
             Step::Delete => match c.delete(&sandbox).await {
                 Ok(()) => machines::remove(&saved.id).await.map(drop).map_err(|e| Refusal::new(c.label(), &e)),
                 Err(e) => Err(e),
