@@ -90,14 +90,11 @@ object BotFaces {
 
     val finish = Finish.Gradient
 
-    /** Colours too pale for light eyes, which keep dark ones in the gradient finish. */
-    private val pale = setOf("white", "yellow")
-
     /** The highlight's share of white and the edge glow's opacity: the desktop's `GLOW`. */
     const val HIGHLIGHT = 34.0
     const val RIM_OPACITY = 0.53f
 
-    /** One dark ink for every flat face's eyes; the gradient's dark eyes on pale colours. */
+    /** One dark ink for every flat face's eyes; the gradient's, on every colour, since this app is dark only. */
     const val FLAT_EYE = 0xFF202020
     const val GLOSS_DARK_EYE = 0xFF1D2440
 
@@ -118,8 +115,8 @@ object BotFaces {
         return argb(mix(light, WHITE, 30.0))
     }
 
-    /** Whether a gradient face's eyes are light: every colour but white and yellow. */
-    fun lightEyes(avatar: BotAvatar) = colourOf(avatar)?.name !in pale
+    /** A face's eye ink: the desktop's dark-theme eyes, dark on every colour (#2105). */
+    fun eyeInk(finish: Finish = this.finish) = if (finish == Finish.Gradient) GLOSS_DARK_EYE else FLAT_EYE
 
     /** A picker swatch's stops in the finish faces are drawn in; flat is the fill alone. */
     fun swatch(colour: Colour, finish: Finish = this.finish): List<Long> {
