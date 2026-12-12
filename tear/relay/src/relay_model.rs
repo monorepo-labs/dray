@@ -539,6 +539,12 @@ impl RelayApp {
                     b.gone = true;
                     if matches!(act, Act::Vanish { .. }) {
                         self.vanished_at[s] = Some(now_ms(self.start));
+                        // A visitor its server hasn't taken yet may have been
+                        // sent to this bridge, in the same round as well.
+                        let routed = self.routed.lock().unwrap();
+                        for vis in self.visitors.iter_mut().filter(|vis| vis.s == s && !routed.contains_key(&vis.peer)) {
+                            vis.maybe_lost = true;
+                        }
                     }
                     let _ = b.cmd.send(if matches!(act, Act::Close { .. }) { BCmd::Close } else { BCmd::Vanish });
                 }
@@ -872,7 +878,9 @@ impl Test for RelayTest {
                 }
                 // A stream nothing has cut carries every byte, and a close, both ways.
                 let bridge_up = app.servers[vis.s].bridges.iter().any(|b| b.n == srv.bridge && !b.gone && b.state.lock().unwrap().closed.is_none());
-                let up = bridge_up && srv.pump.lock().unwrap().is_none() && !vis.dropped && !srv.reset.load(AO::SeqCst) && r.error.lock().unwrap().is_none();
+                // A pump that ended cleanly still owes every byte both ways.
+                let pump_clean = matches!(*srv.pump.lock().unwrap(), None | Some(Ok(_)));
+                let up = bridge_up && pump_clean && !vis.dropped && !srv.reset.load(AO::SeqCst) && r.error.lock().unwrap().is_none();
                 if up {
                     let sent = vis.sent.lock().unwrap().len() as u64;
                     let got = srv.reader.got.load(AO::SeqCst);
