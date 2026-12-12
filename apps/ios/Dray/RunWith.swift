@@ -121,26 +121,57 @@ struct RunWithSheet: View {
                     Divider()
                     Button("Attach project…", systemImage: "plus") { attaching = true }
                 }
-                PickDivider()
-                PickRow("Worktree") {
-                    PickSwitch(label: "Worktree", isOn: $task.worktree)
+                if !task.sandboxChoices.isEmpty {
+                    PickDivider()
+                    sandboxRows
                 }
-                if task.worktree, let branches, branches.offersWorktreeBase {
-                    PickDivider()
-                    Button { pickingBase = true } label: {
-                        PickRow("Start from") {
-                            Text(task.worktreeBase ?? branches.defaultBranch ?? branches.current ?? "").foregroundStyle(Theme.secondary)
-                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.tertiary)
-                        }
+                // A sandbox task always gets a worktree, on a checkout of its own.
+                if task.sandbox == nil { checkoutRows }
+            }
+        }
+    }
+
+    /// Sandbox: off, or a provider whose key a paired server holds; with one on, the size its machine gets. MachineSelector.tsx.
+    @ViewBuilder private var sandboxRows: some View {
+        let sandbox = task.sandbox
+        PickMenu("Sandbox", value: sandbox.map(Sandbox.label) ?? "Off") {
+            Picker("Sandbox", selection: Binding(get: { sandbox }, set: task.pickSandbox)) {
+                Text("Off").tag(String?.none)
+                ForEach(task.sandboxChoices, id: \.self) { Text(Sandbox.label($0)).tag(Optional($0)) }
+            }
+        }
+        if let sandbox, let key = task.sandboxes.keyServer(sandbox) {
+            let at = KeyAt(server: key, provider: sandbox)
+            if let sizes = task.sandboxes.sizes[at], sizes.sizes.count > 1 {
+                PickDivider()
+                PickMenu("Size", value: sizes.sizes.first { $0.id == sizes.picked }?.label ?? "") {
+                    Picker("Size", selection: Binding(get: { sizes.picked }, set: { size in Task { try? await task.sandboxes.pickSize(at, size) } })) {
+                        ForEach(sizes.sizes, id: \.id) { Text($0.label).tag($0.id) }
                     }
-                    .accessibilityIdentifier("row.Start from")
-                } else if !task.worktree, let branches, let current = branches.current {
-                    PickDivider()
-                    PickMenu("Branch", value: current) {
-                        Picker("Branch", selection: Binding(get: { current }, set: pickBranch)) {
-                            ForEach(branches.branches, id: \.self) { Text($0).tag($0) }
-                        }
-                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var checkoutRows: some View {
+        PickDivider()
+        PickRow("Worktree") {
+            PickSwitch(label: "Worktree", isOn: $task.worktree)
+        }
+        if task.worktree, let branches, branches.offersWorktreeBase {
+            PickDivider()
+            Button { pickingBase = true } label: {
+                PickRow("Start from") {
+                    Text(task.worktreeBase ?? branches.defaultBranch ?? branches.current ?? "").foregroundStyle(Theme.secondary)
+                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.tertiary)
+                }
+            }
+            .accessibilityIdentifier("row.Start from")
+        } else if !task.worktree, let branches, let current = branches.current {
+            PickDivider()
+            PickMenu("Branch", value: current) {
+                Picker("Branch", selection: Binding(get: { current }, set: pickBranch)) {
+                    ForEach(branches.branches, id: \.self) { Text($0).tag($0) }
                 }
             }
         }

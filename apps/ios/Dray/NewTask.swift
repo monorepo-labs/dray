@@ -46,6 +46,11 @@ final class NewTask {
         get { basePick?.place == place ? basePick?.branch : nil }
         set { basePick = newValue.map { (place, $0) } }
     }
+    /// The sandbox provider each project's new tasks go to, by project name; none is the machine picked.
+    private var sandboxPicks = Prefs.map("sandboxes")
+    /// Where a sandbox placement is while Start waits on it.
+    private(set) var placing: Sandboxes.Step?
+    let sandboxes: Sandboxes
     private var modelPicks = Prefs.map("models")
     private var effortPicks = Prefs.map("efforts")
     private(set) var modelId = ""
@@ -62,7 +67,10 @@ final class NewTask {
     /// The draft this text came from, removed once it starts or is saved again.
     var draftId: (server: UUID, id: String)?
 
-    init(store: Store) { self.store = store }
+    init(store: Store) {
+        self.store = store
+        sandboxes = Sandboxes(store: store)
+    }
 
     var text: String {
         get { store.drafts[.newSession] ?? "" }
@@ -96,6 +104,19 @@ final class NewTask {
     }
     /// The checkout the picks speak for.
     var place: String { "\(server?.uuidString ?? "")|\(cwd ?? "")" }
+
+    /// The picked project's GitHub repo: a sandbox clones it, so a project with none gets no sandbox.
+    var slug: String? { bot != nil ? nil : Sandbox.slug(held.first { $0.path == cwd }?.remote) }
+    /// Providers a task here could start on: a GitHub project, and a key on some paired server.
+    var sandboxChoices: [String] { slug == nil ? [] : sandboxes.connected }
+    /// The provider this project's next task starts on, or nil for the picked machine.
+    var sandbox: String? { project.flatMap { sandboxPicks[$0] }.flatMap { sandboxChoices.contains($0) ? $0 : nil } }
+
+    func pickSandbox(_ provider: String?) {
+        guard let project else { return }
+        sandboxPicks[project] = provider
+        Prefs.set(sandboxPicks, "sandboxes")
+    }
 
     /// The project menu: a name per repo, split by folder where the server holds two of that name.
     var projectChoices: [ProjectChoice] {
@@ -208,12 +229,40 @@ final class NewTask {
         }
         // At once on the list landing: the old agent's model must never go out under the new agent's name.
         if key == modelsKey { modelId = Picks.usableModel(list, modelPicks[harness] ?? Picks.defaultModel[harness] ?? "", harness) }
+        await sandboxes.readUnread()
+    }
+
+    /// A task with `prompt` in `cwd` on `server`, on the dock's agent and stance, the desktop's
+    /// `startBaseFix`. Its model and effort only where the dock points at that server; the dock's own words stay.
+    func start(on server: UUID, cwd: String, prompt: String) async throws -> SessionKey {
+        let same = server == self.server
+        let id = UUID().uuidString.lowercased()
+        let outcome: SendOutcome = try await store.call(server, "send_msg", [
+            "sessionId": .string(id),
+            "prompt": .string(prompt),
+            "attachmentPaths": [],
+            "harness": .string(harness),
+            "model": JSON(same && !modelId.isEmpty ? modelId : nil),
+            "effort": JSON(same ? effort : nil),
+            "permissionMode": .string(Picks.stanceFor(harness, stance)),
+            "fast": false,
+            "cwd": .string(cwd),
+            "branch": nil,
+            "useWorktree": .bool(worktree),
+            "worktreeName": nil,
+            "baseRef": nil,
+            "isNewSession": true,
+            "device": .string(sendingDevice),
+            "sentAt": sentAt(),
+        ])
+        if let item = outcome.snapshot { store.created(server, item) }
+        return SessionKey(server: server, id: id)
     }
 
     /// The argument set `useSessions.ts` sends for a new session, with the
     /// stance and fast mode narrowed to what this agent and model honour.
     func start() async -> SessionKey? {
-        guard let server, let cwd, ready else { return nil }
+        guard var server, var cwd, ready else { return nil }
         sending = true
         failure = nil
         defer { sending = false }
@@ -221,7 +270,15 @@ final class NewTask {
         let id = UUID().uuidString.lowercased()
         let sent = text
         let base = basePick
+        let sandbox = sandbox, slug = slug
         do {
+            // A sandbox task runs on a machine of its own, made and cloned first: the desktop's `placeTask`.
+            if let sandbox, let slug {
+                defer { placing = nil }
+                (server, cwd) = try await sandboxes.place(sandbox, slug) { placing = $0 }
+            }
+            // A sandbox task always gets a worktree, as on the desktop.
+            let worktree = (worktree || sandbox != nil) && bot == nil
             let outcome: SendOutcome = try await store.call(server, "send_msg", [
                 "sessionId": .string(id),
                 "prompt": .string(sent),
@@ -233,10 +290,10 @@ final class NewTask {
                 "fast": .bool(fast && Picks.offersFast(harness, model)),
                 "cwd": .string(cwd),
                 "branch": nil,
-                "useWorktree": .bool(worktree && bot == nil),
+                "useWorktree": .bool(worktree),
                 "worktreeName": nil,
                 // The server resolves it as `dray session new --base` does.
-                "baseRef": JSON(worktree && bot == nil ? worktreeBase : nil),
+                "baseRef": JSON(worktree && sandbox == nil ? worktreeBase : nil),
                 "isNewSession": true,
                 "device": .string(sendingDevice),
                 "sentAt": sentAt(),

@@ -109,6 +109,8 @@ final class Store {
     var libraryRevision = 0
     /// Bumped by `secrets_changed`, which Settings › Secrets re-reads on.
     var secretsRevision = 0
+    /// Per server, moves on each `boat_bases_changed`: a build started or moved on, from any client or an auto rebuild.
+    var basesRevision: [UUID: Int] = [:]
     /// Open secret cards (#1578), apart from `asks`: logged and closed only by
     /// their own answer, so no turn ending or task draining may strand them. Not
     /// in `asks` either because the Island, which shares this store, has no card for them.
@@ -623,6 +625,25 @@ final class Store {
               let via = identities.keys.first(where: { relayedId($0.parent, $0.machine) == id }),
               let twin = identities[via].flatMap({ directTwins()[$0] }) else { return id }
         return twin
+    }
+
+    /// Machine `machine` of paired server `parent`, once it is shared here and connected: a sandbox
+    /// that server just made for a task. Its `machines_shared` usually lands first; the share list
+    /// is read again every few seconds in case that was missed.
+    func awaitShared(parent: UUID, machine: String, timeout: Duration = .seconds(90)) async throws -> UUID {
+        let id = relayedId(parent, machine)
+        let end = ContinuousClock.now + timeout
+        var asked = ContinuousClock.now - .seconds(10)
+        while ContinuousClock.now < end {
+            let at = reachable(id)
+            if serverState[at] == .connected { return at }
+            if ContinuousClock.now - asked > .seconds(5) {
+                asked = .now
+                await loadShared(parent)
+            }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        throw DrayError("its machine never answered here")
     }
 
     private static func savedIdentities() -> [Via: String] {
@@ -1846,6 +1867,8 @@ final class Store {
             libraryRevision += 1
         case "secrets_changed":
             secretsRevision += 1
+        case "boat_bases_changed":
+            basesRevision[server, default: 0] += 1
         case "machines_shared":
             guard let sharing = try? decoder.decode(EventFrame<Sharing>.self, from: data).payload else { return }
             share(server, sharing.machines)
