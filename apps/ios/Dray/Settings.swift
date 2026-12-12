@@ -10,6 +10,8 @@ enum SettingsPage: Hashable {
     case dictation
     case notifications
     case secrets
+    case sandboxes
+    case sandbox(String)
 }
 
 /// The one Settings screen: a card per server, then Add server, Dictation, Notifications, Vault
@@ -21,6 +23,7 @@ struct SettingsView: View {
     @AppStorage(Dictations.serverKey) private var dictationPick = ""
     @AppStorage(Push.allowKey) private var notify = true
     @AppStorage(LaunchBot.key) private var launchBot = ""
+    @Environment(Sandboxes.self) private var sandboxes
 
     init(focus: UUID?) { _path = State(initialValue: focus.map { [.server($0)] } ?? []) }
 
@@ -42,6 +45,10 @@ struct SettingsView: View {
                         RowDivider(inset: 48)
                         NavigationLink(value: SettingsPage.secrets) {
                             SettingsRow("Vault", icon: "lock")
+                        }
+                        RowDivider(inset: 48)
+                        NavigationLink(value: SettingsPage.sandboxes) {
+                            SettingsRow("Sandboxes", icon: "cloud", value: sandboxes.connected.isEmpty ? "Off" : sandboxes.connected.map(Sandbox.label).joined(separator: ", "))
                         }
                         if !store.allBots.isEmpty || !launchBot.isEmpty {
                             RowDivider(inset: 48)
@@ -85,9 +92,12 @@ struct SettingsView: View {
                 case .dictation: DictationSettings()
                 case .notifications: NotificationSettings()
                 case .secrets: SecretsSettings()
+                case .sandboxes: SandboxesSettings()
+                case .sandbox(let provider): SandboxProviderPage(provider: provider)
                 }
             }
             .task { await Releases.shared.refresh() }
+            .task { await sandboxes.readUnread() }
         }
     }
 

@@ -25,6 +25,7 @@ struct DrayApp: App {
             RootView(launch: launch)
                 .environment(store)
                 .environment(task)
+                .environment(task.sandboxes)
                 .preferredColorScheme(.dark)
                 // Text no screen styles still sits on the scale.
                 .font(Theme.Font.body)

@@ -234,6 +234,16 @@ struct VoiceDock: View {
         }
     }
 
+    /// The machine pick, or the sandbox a task here starts on and how far its machine has got.
+    private var whereLabel: String {
+        let sandbox = task.sandbox.map(Sandbox.label)
+        switch task.placing {
+        case .starting?: return "Starting \(sandbox ?? "")".trimmingCharacters(in: .whitespaces)
+        case .cloning?: return "Cloning"
+        case nil: return sandbox ?? task.server.map(store.name(of:)) ?? "Machine"
+        }
+    }
+
     /// Model and effort, project, machine and "···", each opening Run with, and the keyboard.
     private var picks: some View {
         HStack(spacing: Theme.Space.l) {
@@ -252,8 +262,12 @@ struct VoiceDock: View {
             // Machine before project: the project is one the machine holds.
             Button { picking = true } label: {
                 HStack(spacing: 5) {
-                    ServerIcon().frame(width: 12, height: 12)
-                    Text(task.server.map(store.name(of:)) ?? "Machine").font(Theme.Font.footnote)
+                    if task.sandbox != nil {
+                        Image(systemName: "cloud.fill").resizable().scaledToFit().frame(width: 13, height: 12)
+                    } else {
+                        ServerIcon().frame(width: 12, height: 12)
+                    }
+                    Text(whereLabel).font(Theme.Font.footnote)
                 }
             }
             .accessibilityLabel("Machine")
