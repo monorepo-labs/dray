@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.model.cardAsks
 import com.yogesh.dray.model.TurnPrompt
+import com.yogesh.dray.model.clampLines
 import com.yogesh.dray.model.buildTurns
 import com.yogesh.dray.model.plural
 import com.yogesh.dray.wire.ImageRef
@@ -178,7 +179,7 @@ fun TranscriptScreen(
                                 scope.launch { store.cancelQueued(key); cancelling = false }
                                 Unit
                             })
-                            row(order, "queued-${q.id}") { MaxWidth { UserBubble(TurnPrompt(q.text, null, emptyList()), queued = true, cancel = cancel) } }
+                            row(order, "queued-${q.id}") { MaxWidth { UserBubble(TurnPrompt(q.text, null, emptyList(), lines = clampLines(q.from?.sessionId, q.from?.routine == true)), queued = true, cancel = cancel) } }
                         }
                         turns.reversed().forEach { t -> row(order, t.id) { MaxWidth { TurnView(t) } } }
                         if (!store.checking(key)) placeholder(key, transcript == null, turns.isEmpty() && !busy && queued.isEmpty())

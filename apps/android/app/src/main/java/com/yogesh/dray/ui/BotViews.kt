@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yogesh.dray.model.BotItem
+import com.yogesh.dray.model.PROMPT_LINES
 import com.yogesh.dray.model.BotRow
 import com.yogesh.dray.model.BotFaces
 import com.yogesh.dray.model.BotVerdict
@@ -340,7 +341,7 @@ fun NewDivider() {
  * its top corner, where it lands without moving anything — see [ReplyBubble].
  */
 @Composable
-fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: String? = null, replyTo: ReplyRef? = null, eventId: String? = null) {
+fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: String? = null, replyTo: ReplyRef? = null, eventId: String? = null, lines: Int = PROMPT_LINES) {
     Column(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         // A message of pictures alone has no bubble, so the badge sits on the first one's corner.
         if (images.isNotEmpty()) BoxWithConstraints {
@@ -355,7 +356,7 @@ fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: 
                         .padding(horizontal = 14.dp, vertical = 10.dp).width(IntrinsicSize.Max),
                 ) {
                     replyTo?.let { ReplyQuote(it) }
-                    ClampedText(text, Dray.Font.body.copy(color = Dray.onSent))
+                    ClampedText(text, Dray.Font.body.copy(color = Dray.onSent), lines = lines)
                 }
                 reaction?.let { Box(Modifier.align(Alignment.TopStart).hung(x = (-32).dp)) { ReactionBadge(it) } }
             }
@@ -441,7 +442,8 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, openTask: (S
             is BotItem.Task -> line("Started a new task") { taskChip(item.sessionId, item.title) }
             is BotItem.BotMessage -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 line("Message from") { botChip(item.botId, item.title) }
-                BotUserBubble(item.text)
+                // Another bot's message, so desktop's one-line clamp.
+                BotUserBubble(item.text, lines = 1)
             }
             is BotItem.BotSent -> line("Messaged") { botChip(item.botId, item.name) }
             is BotItem.Learned -> LearnedRow(SessionKey(key.server, item.sessionId), item)

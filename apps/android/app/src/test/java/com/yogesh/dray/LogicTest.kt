@@ -14,6 +14,8 @@ import com.yogesh.dray.model.imagePaths
 import com.yogesh.dray.model.markdownBlocks
 import com.yogesh.dray.model.stageRuns
 import com.yogesh.dray.model.stripSender
+import com.yogesh.dray.model.PROMPT_LINES
+import com.yogesh.dray.model.clampLines
 import com.yogesh.dray.model.summaryLabel
 import com.yogesh.dray.net.parseConnectLine
 import com.yogesh.dray.store.serverId
@@ -191,6 +193,20 @@ class LogicTest {
         val text = "[message from the Dray session \"Fix\" (abc) on mac]\n\nhello"
         assertEquals("hello", stripSender(text, "Fix", "abc"))
         assertEquals(text, stripSender(text, "Other", "abc"))
+    }
+
+    @Test
+    fun agentSentMessagesClampToOneLine() {
+        assertEquals(1, clampLines("abc", routine = false))
+        assertEquals(PROMPT_LINES, clampLines(null, routine = false))
+        assertEquals(PROMPT_LINES, clampLines("routine-1", routine = true))
+        val lines = listOf(
+            """{"type":"user_message","text":"typed"}""",
+            """{"type":"user_message","text":"hi","from":{"sessionId":"t1","title":"Task"}}""",
+            """{"type":"user_message","text":"hi","from":{"sessionId":"b1","title":"Bot","botId":"b"}}""",
+            """{"type":"user_message","text":"run","from":{"sessionId":"r1","title":"Daily","routine":true}}""",
+        ).mapIndexed { i, m -> buildTurns(listOf(event("$i", m)), busy = false).single().prompt!!.lines }
+        assertEquals(listOf(PROMPT_LINES, 1, 1, PROMPT_LINES), lines)
     }
 
     private fun item(id: String, modified: String, parent: String? = null, status: String = "idle") =
