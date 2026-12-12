@@ -1100,7 +1100,7 @@ if [ -f .config/gh/hosts.yml ]; then gh auth setup-git >/dev/null 2>&1; fi
 echo copied"#;
 
 /// Jobs waiting to read the sign-ins sandbox, so only the last one stops it.
-static READING_HOME: [std::sync::atomic::AtomicUsize; 4] = [const { std::sync::atomic::AtomicUsize::new(0) }; 4];
+static READING_HOME: PerAccount<std::sync::atomic::AtomicUsize> = PerAccount::new();
 
 /// Copies every login the sign-ins sandbox holds onto sandbox `id`, machine to
 /// machine through this server's own provider calls: read there sealed under
@@ -1109,13 +1109,13 @@ static READING_HOME: [std::sync::atomic::AtomicUsize; 4] = [const { std::sync::a
 /// are installed first where the base lacks them. False where there is no
 /// sign-ins sandbox to copy from.
 async fn copy_logins(c: &Conn, id: &str) -> Result<bool, String> {
-    let p = c.provider;
+    let p = c.account;
     let Some(home) = read_home(p).await.sandbox else { return Ok(false) };
     let key = mint_token();
-    let at = p as usize;
-    READING_HOME[at].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let reading = READING_HOME.of(p);
+    reading.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let read = {
-        let _one = OPENING[at].lock().await;
+        let _one = OPENING.of(p).lock_owned().await;
         let read: Result<Option<String>, String> = async {
             match c.get(&home).await {
                 Ok(sandbox) if sandbox.failed() => return Ok(None),
@@ -1134,7 +1134,7 @@ async fn copy_logins(c: &Conn, id: &str) -> Result<bool, String> {
             Ok(Some(sealed).filter(|s| s != "none"))
         }
         .await;
-        if READING_HOME[at].fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+        if reading.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
             rest_home(c, &home).await;
         }
         read
@@ -1157,7 +1157,7 @@ async fn copy_logins(c: &Conn, id: &str) -> Result<bool, String> {
 /// leaves no future the compiler can prove `Send`.
 fn copy_logins_due(c: &Conn) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
     Box::pin(async move {
-        let p = c.provider;
+        let p = c.account;
         let due: Vec<String> = read_bases(p)
             .await
             .into_iter()
@@ -2198,7 +2198,7 @@ fn sign_ins_plan() -> Vec<BuildStep> {
 /// that as the base, with no clone, install or build: a login signed in again
 /// reaches every base without rebuilding it.
 async fn base_sign_ins(c: &Conn, repo: &str) -> Result<(), String> {
-    let p = c.provider;
+    let p = c.account;
     let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
     step_to(p, repo, 0, StepState::Running, None).await?;
     let (id, from) = base_sandbox(c, repo, &base, true).await?;
