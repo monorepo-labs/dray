@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { senderPrefix, stripSenderPrefix } from "@/lib/relay";
+import { clampLines, senderPrefix, stripSenderPrefix } from "@/lib/relay";
 
 const from = { sessionId: "abc-123", title: "Fix the login redirect", machine: null };
 
@@ -59,5 +59,17 @@ describe("stripSenderPrefix", () => {
     expect(stripSenderPrefix(`${senderPrefix(from)}\nreview is done`, from)).toBe(
       "\nreview is done",
     );
+  });
+});
+
+describe("clampLines", () => {
+  it("shows one line of a message another agent sent", () => {
+    expect(clampLines(from)).toBe(1);
+    expect(clampLines({ ...from, botId: "bot-1" })).toBe(1);
+  });
+
+  it("keeps twenty for the reader's own and a routine's", () => {
+    expect(clampLines(null)).toBe(20);
+    expect(clampLines({ ...from, routine: true })).toBe(20);
   });
 });

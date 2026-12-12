@@ -15,7 +15,7 @@ import {
 } from "@/lib/highlight";
 import { commandBrand } from "@/lib/pluginBrand";
 import { keyLabel, modifierLabels } from "@/lib/shortcuts";
-import { stripSenderPrefix } from "@/lib/relay";
+import { clampLines, stripSenderPrefix } from "@/lib/relay";
 
 /// Prompts typed into the running turn that the app is still holding.
 ///
@@ -87,10 +87,10 @@ export default function QueuedMessages({
                   data-brand={brand ? "" : undefined}
                   style={brand ? ({ "--brand": brand } as CSSProperties) : undefined}
                 >
-                  {/* Same bubble, same break rule and the same twenty-line
-                      clamp — see `ClampedBody` for why a held prompt cannot be
-                      bounded differently to the delivered one. */}
-                  <ClampedBody>
+                  {/* Same bubble, same break rule and the same clamp — see
+                      `ClampedBody` for why a held prompt cannot be bounded
+                      differently to the delivered one. */}
+                  <ClampedBody lines={clampLines(message.from)}>
                     {highlightSegments(body).map((segment, s) => {
                       // Same marks the delivered bubble draws — see `inlineMark`
                       // for why a queued prompt cannot read differently.
