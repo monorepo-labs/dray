@@ -423,7 +423,7 @@ pub async fn sandbox_accounts() -> Vec<SandboxAccount> {
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_connect(key: String, provider: Option<String>) -> Result<BoatAccount, String> {
     let p = Account::from_arg(provider)?;
-    let connected = connect(p, key).await;
+    let connected = connect(Target::Account(p), key).await;
     // A remote reader's app counts it instead, as it does a session.
     if !crate::analytics::client_counts() {
         let step = match &connected {
@@ -432,30 +432,127 @@ pub async fn boat_connect(key: String, provider: Option<String>) -> Result<BoatA
         };
         crate::analytics::sandbox(step, p.provider.id());
     }
-    connected.map_err(|(_, e)| e)
+    connected.map(|(_, checked)| checked).map_err(|(_, e)| e)
+}
+
+/// Keeps `key` as a new account on `provider`, or as the one it was before
+/// a remove, so its bases and machines come back with it. The server picks
+/// the id: one picked by an app that had not read every account yet
+/// replaced the key of one it had not seen.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn sandbox_add(key: String, provider: String) -> Result<SandboxAccount, String> {
+    let p = Provider::parse(&provider).ok_or_else(|| format!("{provider} isn't a sandbox provider"))?;
+    let added = connect(Target::Add(p), key).await;
+    if !crate::analytics::client_counts() {
+        let step = match &added {
+            Ok(_) => SandboxStep::Connected,
+            Err((why, _)) => SandboxStep::Failed(*why),
+        };
+        crate::analytics::sandbox(step, p.id());
+    }
+    let (account, checked) = added.map_err(|(_, e)| e)?;
+    Ok(SandboxAccount { id: account.id(), provider: p, account: checked })
 }
 
 pub const ALREADY_CONNECTED: &str = "That key is connected already.";
 
-async fn connect(p: Account, key: String) -> Result<BoatAccount, (ConnectFailure, String)> {
-    let key = key.trim().to_string();
-    if key.is_empty() || key.contains(char::is_whitespace) {
-        return Err((ConnectFailure::Malformed, not_a_key(p.provider)));
-    }
-    // A second row for the same key would only make the same sandboxes twice.
-    if conns().await.iter().any(|c| c.account != p && c.key == key) {
-        return Err((ConnectFailure::Other, ALREADY_CONNECTED.into()));
-    }
-    let c = Conn { account: p, key };
-    let who = c.verify().await?;
-    crate::issues::set_credential(&p.key_name(), Some(&c.key)).await.map_err(|e| (ConnectFailure::Save, e))?;
-    Ok(BoatAccount::checked(Ok(who)))
+enum Target {
+    Account(Account),
+    Add(Provider),
 }
 
-/// Forgets the key. Machines and bases already made stay in the account.
+/// Held from the duplicate check to the save, or two connects of one key
+/// both pass the check while each waits on its provider.
+static CONNECTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn connect(to: Target, key: String) -> Result<(Account, BoatAccount), (ConnectFailure, String)> {
+    let provider = match to {
+        Target::Account(a) => a.provider,
+        Target::Add(p) => p,
+    };
+    let key = key.trim().to_string();
+    if key.is_empty() || key.contains(char::is_whitespace) {
+        return Err((ConnectFailure::Malformed, not_a_key(provider)));
+    }
+    let _one = CONNECTING.lock().await;
+    let _across = store::lock_across_processes(KEYS_SEEN).await;
+    let held = conns().await;
+    let account = match to {
+        Target::Account(a) => a,
+        Target::Add(p) => pick(p, &key, &held).await,
+    };
+    // A second row for the same key would only make the same sandboxes twice.
+    if held.iter().any(|c| c.account != account && c.key == key) {
+        return Err((ConnectFailure::Other, ALREADY_CONNECTED.into()));
+    }
+    let c = Conn { account, key };
+    let who = c.verify().await?;
+    crate::issues::set_credential(&account.key_name(), Some(&c.key)).await.map_err(|e| (ConnectFailure::Save, e))?;
+    remember(account, &c.key).await;
+    Ok((account, BoatAccount::checked(Ok(who))))
+}
+
+/// Which key each account last held, as a hash, kept past a remove so the
+/// same key added again finds its account.
+const KEYS_SEEN: &str = "sandbox-keys";
+
+async fn keys_seen() -> std::collections::BTreeMap<String, String> {
+    match store::config_dir().await {
+        Ok(dir) => store::read_json(&dir.join(format!("{KEYS_SEEN}.json"))).await.unwrap_or_default(),
+        Err(_) => Default::default(),
+    }
+}
+
+fn fingerprint(key: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(key.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Callers hold [`KEYS_SEEN`]'s lock.
+async fn remember(account: Account, key: &str) {
+    let mut seen = keys_seen().await;
+    let print = fingerprint(key);
+    if seen.get(&account.id()) == Some(&print) {
+        return;
+    }
+    seen.insert(account.id(), print);
+    let Ok(dir) = store::config_dir().await else { return };
+    let Ok(body) = serde_json::to_vec_pretty(&seen) else { return };
+    if let Err(e) = store::write_atomic(&dir.join(format!("{KEYS_SEEN}.json")), body).await {
+        eprintln!("[byo_boat] could not save {KEYS_SEEN}.json: {e:#}");
+    }
+}
+
+/// The account a new key on `provider` goes to: the one it held before, else
+/// the provider's first while that is free and no other key's, else a new one.
+async fn pick(provider: Provider, key: &str, held: &[Conn]) -> Account {
+    let held: Vec<Account> = held.iter().map(|c| c.account).collect();
+    pick_in(provider, &fingerprint(key), &held, &keys_seen().await)
+}
+
+fn pick_in(provider: Provider, print: &str, held: &[Account], seen: &std::collections::BTreeMap<String, String>) -> Account {
+    let free = |a: Account| !held.contains(&a) && seen.get(&a.id()).is_none_or(|p| p == print);
+    let before = seen.iter().filter(|(_, p)| *p == print).filter_map(|(id, _)| Account::parse(id));
+    if let Some(a) = before.filter(|a| a.provider == provider).find(|a| free(*a)) {
+        return a;
+    }
+    std::iter::once(0)
+        .chain(std::iter::repeat_with(|| uuid::Uuid::new_v4().as_u128() as u32))
+        .map(|slot| Account { provider, slot })
+        .find(|a| free(*a))
+        .expect("an endless supply of slots")
+}
+
+/// Forgets the key. Machines and bases already made stay in the account,
+/// and come back when the same key is added again.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_disconnect(provider: Option<String>) -> Result<(), String> {
     let p = Account::from_arg(provider)?;
+    let _one = CONNECTING.lock().await;
+    let _across = store::lock_across_processes(KEYS_SEEN).await;
+    if let Ok(c) = conn(p).await {
+        remember(p, &c.key).await;
+    }
     crate::issues::set_credential(&p.key_name(), None).await?;
     if !crate::analytics::client_counts() {
         crate::analytics::sandbox(SandboxStep::Disconnected, p.provider.id());
@@ -3085,6 +3182,26 @@ pub async fn watch(sink: crate::sink::Sink) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_added_key_gets_its_old_account_back_and_never_takes_another() {
+        let boat = Account::first(Provider::Boat);
+        let second = Account::parse("boat-1a2b3c4d").unwrap();
+        let (a, b) = (fingerprint("key-a"), fingerprint("key-b"));
+        let seen = |all: &[(Account, &str)]| all.iter().map(|(acc, p)| (acc.id(), p.to_string())).collect();
+
+        // Nothing here yet: the provider's first account.
+        assert_eq!(pick_in(Provider::Boat, &a, &[], &seen(&[])), boat);
+        // Removed and added again: its own account, bases and machines with it.
+        assert_eq!(pick_in(Provider::Boat, &b, &[boat], &seen(&[(boat, &a), (second, &b)])), second);
+        // The first is held, or another key's: a new one, never either.
+        let new = pick_in(Provider::Boat, &b, &[boat], &seen(&[(boat, &a)]));
+        assert!(new.slot != 0 && new.provider == Provider::Boat);
+        let new = pick_in(Provider::Boat, &b, &[], &seen(&[(boat, &a)]));
+        assert!(new != boat && new.provider == Provider::Boat);
+        // Its old account on another provider is no answer here.
+        assert_eq!(pick_in(Provider::E2b, &b, &[], &seen(&[(second, &b)])), Account::first(Provider::E2b));
+    }
 
     /// Each switched-on app with a build gets its own step between Install
     /// and Save, which is where `build` counts its steps from.

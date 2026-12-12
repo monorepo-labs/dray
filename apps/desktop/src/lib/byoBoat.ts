@@ -53,14 +53,6 @@ export const isSandboxId = (id: string): id is SandboxId => ID.test(id);
 
 export const providerOf = (id: SandboxId): SandboxProvider => id.split("-")[0] as SandboxProvider;
 
-/// An id for a new account on `provider`: the provider's own while no
-/// server here holds it, else a slot of its own.
-export function newSandboxId(provider: SandboxProvider): SandboxId {
-  if (!list.some((s) => s.id === provider)) return provider;
-  const slot = Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join("");
-  return slot === "00000000" ? newSandboxId(provider) : `${provider}-${slot}`;
-}
-
 /// One account a server here holds a key for.
 export type ConnectedSandbox = {
   id: SandboxId;
@@ -114,8 +106,15 @@ async function accountsOn(server: ServerId): Promise<{ id: SandboxId; provider: 
 
 /// Finds every connected account again, after a connect, a remove or a
 /// server coming up. Where two servers hold one id, the one Settings keeps
-/// it on wins, else the first asked.
-export async function refreshSandboxes(): Promise<ConnectedSandbox[]> {
+/// it on wins, else the first asked. Callers while one runs share it.
+let finding: Promise<ConnectedSandbox[]> | null = null;
+
+export function refreshSandboxes(): Promise<ConnectedSandbox[]> {
+  finding ??= findSandboxes().finally(() => (finding = null));
+  return finding;
+}
+
+async function findSandboxes(): Promise<ConnectedSandbox[]> {
   const candidates = keyCandidates();
   const held = await Promise.all(candidates.map((server) => accountsOn(server).catch(() => [])));
   const found = new Map<SandboxId, ConnectedSandbox>();
@@ -136,6 +135,16 @@ export async function refreshSandboxes(): Promise<ConnectedSandbox[]> {
 /// Account `id`'s connection after finding every account again.
 export async function refreshBoatAccount(id: SandboxId = "boat"): Promise<BoatAccount> {
   return (await refreshSandboxes()).find((s) => s.id === id)?.account ?? NONE;
+}
+
+/// Connects `key` on `server` as an account of `provider`'s: a new one, or
+/// the one it was before a remove. The server names it, since only it knows
+/// every account it holds.
+export async function addSandbox(provider: SandboxProvider, server: ServerId, key: string): Promise<SandboxId> {
+  if (server !== LOCAL && serverOlderThan(server, SINCE.sandboxAccounts)) throw new ServerTooOld(server);
+  const added = await invokeNewer<SandboxAccount>("sandbox_add", { key, provider }, server);
+  void refreshSandboxes();
+  return added.id;
 }
 
 const connected = (id: SandboxId) => list.find((s) => s.id === id && s.account.connected);

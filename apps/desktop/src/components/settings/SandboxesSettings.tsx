@@ -31,9 +31,9 @@ import Spinner from "@/components/ui/spinner";
 import { useCopied } from "@/hooks/useCopied";
 import {
   PROVIDERS,
-  newSandboxId,
   providerLabel,
   providerOf,
+  addSandbox,
   refreshSandboxes,
   sandboxApi,
   sandboxNames,
@@ -113,7 +113,7 @@ export default function SandboxesSettings({
   const [picked, setPicked] = useState<Record<SandboxId, ServerId>>({});
   const [editing, setEditing] = useState<At | null>(null);
   const [watching, setWatching] = useState<At | null>(null);
-  const [adding, setAdding] = useState<SandboxId | null>(null);
+  const [adding, setAdding] = useState<SandboxProvider | null>(null);
   useOwnSettingsTitle(true);
   const serverOf = (id: SandboxId) => picked[id] ?? accounts.find((a) => a.id === id)?.key ?? boatServer(id);
   const onServer = (id: SandboxId) => (next: ServerId) => {
@@ -154,7 +154,7 @@ export default function SandboxesSettings({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
               {PROVIDERS.map((p) => (
-                <DropdownMenuItem key={p} className="gap-2 text-ui [&>svg]:size-3.5" onSelect={() => setAdding(newSandboxId(p))}>
+                <DropdownMenuItem key={p} className="gap-2 text-ui [&>svg]:size-3.5" onSelect={() => setAdding(p)}>
                   <SandboxIcon provider={p} />
                   {providerLabel(p)}
                 </DropdownMenuItem>
@@ -193,12 +193,12 @@ export default function SandboxesSettings({
         <SandboxContext.Provider value={adding}>
           <ConnectDialog
             open
+            add
             server={LOCAL}
             onClose={() => setAdding(null)}
-            onConnected={(next) => {
-              onServer(adding)(next);
+            onConnected={(next, id) => {
+              onServer(id)(next);
               setAdding(null);
-              void refreshSandboxes();
             }}
           />
         </SandboxContext.Provider>
@@ -225,6 +225,7 @@ function ConnectRow({ server, onServer }: { server: ServerId; onServer: (server:
         onConnected={(next) => {
           setConnecting(false);
           onServer(next);
+          void refreshSandboxes();
         }}
       />
     </>
@@ -278,10 +279,9 @@ function Overview({
       return null;
     });
     if (next) setRefused(false);
-    const found = await refreshBoatAccount(id);
     // No key here but one on another server: show that one, as the composer
-    // starts its tasks there.
-    if (next && !next.connected && found.connected && boatKeyServer(id) !== server) {
+    // starts its tasks there. A removed key leaves the list here too.
+    if (next && !next.connected && (await refreshBoatAccount(id)).connected && boatKeyServer(id) !== server) {
       follow.current(boatKeyServer(id));
       return;
     }
@@ -527,6 +527,7 @@ function Overview({
           setConnecting(false);
           onServer(next);
           void read();
+          void refreshSandboxes();
         }}
       />
       {signing && (
@@ -820,11 +821,15 @@ function ConnectDialog({
   server,
   onClose,
   onConnected,
+  add = false,
 }: {
   open: boolean;
   server: ServerId;
   onClose: () => void;
-  onConnected: (server: ServerId) => void;
+  /// With the id of the account the key went to.
+  onConnected: (server: ServerId, id: SandboxId) => void;
+  /// A new account on the provider, whose id the server picks.
+  add?: boolean;
 }) {
   const { id: account, provider, api, label } = useSandbox();
   const servers = useServers().filter((s) => !s.cloud && !s.via && s.status === "connected");
@@ -833,7 +838,7 @@ function ConnectDialog({
   const [on, setOn] = useState<ServerId>(server);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const old = (id: ServerId) => olderThan(servers.find((s) => s.id === id), since(account));
+  const old = (id: ServerId) => olderThan(servers.find((s) => s.id === id), add ? SINCE.sandboxAccounts : since(account));
   const tooOld = old(on) || (error instanceof ServerTooOld && error.server === on);
   // Back on a newer release, the refusal no longer holds.
   const onRelease = servers.find((s) => s.id === on)?.release;
@@ -851,9 +856,8 @@ function ConnectDialog({
     if (!key.trim()) return;
     setBusy(true);
     setError(null);
-    api
-      .connect(on, key)
-      .then(() => onConnected(on), setError)
+    (add ? addSandbox(provider, on, key) : api.connect(on, key).then(() => account))
+      .then((id) => onConnected(on, id), setError)
       .finally(() => setBusy(false));
   };
 

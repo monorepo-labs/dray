@@ -179,6 +179,7 @@ impl std::ops::Deref for Account {
 }
 
 impl Account {
+    /// Slot 0, whose keys and files keep the names they had before several accounts.
     pub fn first(provider: Provider) -> Account {
         Account { provider, slot: 0 }
     }
@@ -191,6 +192,8 @@ impl Account {
         }
     }
 
+    /// A bare provider id is its first account, `<provider>-<8 hex>` another;
+    /// a zero slot in that form is refused, since the bare id already names it.
     pub fn parse(id: &str) -> Option<Account> {
         match id.split_once('-') {
             None => Provider::parse(id).map(Account::first),
