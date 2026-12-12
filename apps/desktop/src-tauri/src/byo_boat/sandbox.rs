@@ -148,17 +148,31 @@ impl Provider {
         self == Provider::Boat
     }
 
-    /// The snapshot name a repo's base is saved under in the reader's account.
-    pub fn snapshot_name(self, repo: &str) -> String {
+    /// The snapshot name one save of a repo's base goes under: the repo, then
+    /// `tag`, minted fresh for each save. Names are the account's, shared by
+    /// every server on it, so a name only the saving server knows is what
+    /// keeps one server's rebuild or delete off another's base (#2078).
+    pub fn snapshot_name(self, repo: &str, tag: &str) -> String {
+        let name = self.untagged_name(repo);
+        let room = match self {
+            Provider::Boat => name.len(),
+            // Agent37's template names are `^[a-z][a-z0-9-]{1,62}$`, the
+            // tightest of the rest.
+            _ => 63 - tag.len() - 1,
+        };
+        format!("{}-{tag}", name.chars().take(room).collect::<String>().trim_end_matches('-'))
+    }
+
+    /// The name every base for `repo` was saved under before names were
+    /// tagged, the same on every server. Boat answers a save under a name it
+    /// holds as done and keeps the first (measured 2026-12-12), so two servers'
+    /// bases recorded it as theirs and nothing on Boat tells them apart.
+    pub fn untagged_name(self, repo: &str) -> String {
         let flat: String =
             repo.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let name = format!("dray-base-{flat}");
         match self {
-            // Names before the others came stay as they were: a rebuild
-            // deletes the last one by this name.
             Provider::Boat => name,
-            // Agent37's template names are `^[a-z][a-z0-9-]{1,62}$`, the
-            // tightest of the rest.
             _ => name.chars().take(63).collect::<String>().trim_end_matches('-').to_string(),
         }
     }
@@ -525,13 +539,16 @@ mod tests {
 
     #[test]
     fn snapshot_names_fit_every_provider() {
-        assert_eq!(Provider::Boat.snapshot_name("Monorepo-Labs/dray.app"), "dray-base-monorepo-labs-dray-app");
+        assert_eq!(Provider::Boat.untagged_name("Monorepo-Labs/dray.app"), "dray-base-monorepo-labs-dray-app");
+        assert_eq!(Provider::Boat.snapshot_name("Monorepo-Labs/dray.app", "1a2b3c4d"), "dray-base-monorepo-labs-dray-app-1a2b3c4d");
         let long = format!("owner/{}", "a".repeat(80));
-        assert_eq!(Provider::Boat.snapshot_name(&long).len(), 10 + 6 + 80);
+        assert_eq!(Provider::Boat.snapshot_name(&long, "1a2b3c4d").len(), 10 + 6 + 80 + 9);
         for p in [Provider::Instabox, Provider::Agent37, Provider::E2b] {
-            let name = p.snapshot_name(&long);
-            assert!(name.len() <= 63 && !name.ends_with('-'), "{name}");
-            assert!(name.starts_with("dray-base-owner-"));
+            for name in [p.snapshot_name(&long, "1a2b3c4d"), p.snapshot_name("o/ab-", "1a2b3c4d"), p.untagged_name(&long)] {
+                assert!(name.len() <= 63 && !name.ends_with('-') && !name.contains("--"), "{name}");
+                assert!(name.starts_with("dray-base-"), "{name}");
+            }
+            assert!(p.snapshot_name(&long, "1a2b3c4d").ends_with("a-1a2b3c4d"));
         }
     }
 

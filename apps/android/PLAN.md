@@ -65,6 +65,12 @@ reads and drives it over the same WebSocket the desktop and iOS use
   has Cancel (`cancel_queued`), its text back in the draft. A session waiting
   out a usage limit shows when it continues, with Cancel and the way back on
   (`continueAt`, `set_auto_continue`), the desktop's `AutoContinueNotice`.
+  Claude Code's guess at the next prompt (`prompt_suggestion`, `live_state`'s
+  `suggestions`, #1894) sits in an empty dock as ghost text led by a filled
+  sparkle. A swipe right on it takes it in, the reply swipe's feel; so does a
+  tap, on the line over the orb or on the sparkle in the field and the type
+  sheet: the desktop's Tab. The session going `in_progress` retires it, as on
+  the server (`store/Suggestions.kt`).
 - **Permission and question cards**, answered in place, in the transcript and
   under the row in the list.
 - **Replies and open questions** (#1937, the desktop's #1944): swiping the
@@ -86,6 +92,18 @@ reads and drives it over the same WebSocket the desktop and iOS use
   chat is the launch's first frame; only a launch with no cache waits for the
   server. An alert, a link or any move off the list first spends it. Nothing
   else opens a bot unasked (`OpenIntoBot`).
+- **Chat switcher** (`ui/Switcher.kt`, Switcher.swift, #2067): a swipe in from
+  a chat's right edge shrinks it into a card among the list's bots and tasks,
+  never from a bot's task, which the list hides. Only the chat it came from
+  shows its picture (a `GraphicsLayer` recorded under the routes); the rest
+  draw face and title. A `HorizontalPager` scaled whole, so a slow drag moves
+  one card and a fling several; a tap opens one with no slide, Back leaves.
+  Under gesture navigation the edge is the system's Back outside the 200dp
+  band Android lets an app exclude, in the middle of the chat. Once ever
+  (`SwitcherLearned`, iOS's #2068), a chat with others to switch to peeks a
+  second after it opens: a picture of it slides 48dp left onto black to show
+  the next card's edge, then springs back, taking no touches. Entering the
+  switcher first spends it too; animations off skips it.
 
 - **Dictation** (`voice/`, Dictation.swift): per draft, outliving the screen
   that started it. Two engines: Android's `SpeechRecognizer` on the phone

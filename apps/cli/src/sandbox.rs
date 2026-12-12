@@ -100,6 +100,8 @@ pub enum BaseCommand {
     Wait(Wait),
     /// Call off a build under way and delete its sandbox.
     Cancel(Repo),
+    /// The full output of the step the last build failed on.
+    Log(Log),
     /// Delete the base, its saved snapshot and its setup.
     Rm(Repo),
 }
@@ -111,6 +113,16 @@ pub struct Repo {
     /// Print the server's JSON instead.
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args)]
+pub struct Log {
+    /// The project's GitHub repo, owner/name.
+    repo: String,
+    /// A failed app's log, by its path in the repo, rather than the first
+    /// failed step's.
+    #[arg(long, value_name = "PATH")]
+    app: Option<String>,
 }
 
 #[derive(Args)]
@@ -289,6 +301,14 @@ fn base(command: BaseCommand) -> Result<(), String> {
             eprintln!("Called off the build of {}, its sandbox deleted.", r.repo);
             Ok(())
         }
+        BaseCommand::Log(l) => {
+            let found = ask(SandboxRequest::Log { repo: l.repo, app: l.app })?;
+            if let Some(step) = text(&found["step"]) {
+                eprintln!("{step}");
+            }
+            print!("{}", text(&found["text"]).unwrap_or_default());
+            Ok(())
+        }
         BaseCommand::Rm(r) => {
             ask(SandboxRequest::Remove { repo: r.repo.clone() })?;
             eprintln!("Deleted the base of {}.", r.repo);
@@ -446,10 +466,12 @@ fn follow(repo: &str, cap: Option<Duration>) -> Result<(), String> {
         match text(&base["status"]).as_deref() {
             Some("building") => {}
             Some("failed") => {
-                return Err(format!("the build failed: {}", text(&base["error"]).unwrap_or_else(|| "no reason given".into())));
+                print_failures(repo, &base);
+                let at = failed_step(&base).map(|s| format!(" at {}", text(&s["name"]).unwrap_or_default())).unwrap_or_default();
+                return Err(format!("the build failed{at}"));
             }
             _ => {
-                print_outcome(&base);
+                print_outcome(repo, &base);
                 return Ok(());
             }
         }
@@ -464,26 +486,61 @@ fn follow(repo: &str, cap: Option<Duration>) -> Result<(), String> {
     }
 }
 
+/// A step's name, an app's path beside its build. A failed step's detail is
+/// its error, printed under it instead.
 fn step_name(step: &Value) -> String {
     let name = text(&step["name"]).unwrap_or_default();
     match text(&step["detail"]) {
-        Some(detail) if name.starts_with("Build ") => format!("{name} ({detail})"),
+        Some(detail) if name.starts_with("Build ") && text(&step["state"]).as_deref() != Some("failed") => format!("{name} ({detail})"),
         _ => name,
     }
 }
 
-fn print_outcome(base: &Value) {
-    let failed = base["failedApps"].as_array().cloned().unwrap_or_default();
-    let built = base["steps"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|s| text(&s["name"]).is_some_and(|n| n.starts_with("Build ")) && text(&s["state"]).as_deref() == Some("done"))
-        .count();
-    println!("Ready: {built} app(s) built, {} failed.", failed.len());
-    for f in &failed {
-        println!("\nFAILED {}\n{}", text(&f["path"]).unwrap_or_default(), text(&f["error"]).unwrap_or_default());
+fn failed_step(base: &Value) -> Option<&Value> {
+    base["steps"].as_array()?.iter().find(|s| text(&s["state"]).as_deref() == Some("failed"))
+}
+
+/// Each failed step with the lines saying why, and how to read its whole log.
+fn print_failures(repo: &str, base: &Value) {
+    let steps = base["steps"].as_array().cloned().unwrap_or_default();
+    let failed: Vec<&Value> = steps.iter().filter(|s| text(&s["state"]).as_deref() == Some("failed")).collect();
+    for step in &failed {
+        println!("\nFAILED {}", text(&step["name"]).unwrap_or_default());
+        if let Some(why) = text(&step["detail"]).or_else(|| text(&base["error"])) {
+            println!("{why}");
+        }
+        if let Some(key) = text(&step["log"]) {
+            // An app's log is asked for by its path; Install's is the build's first.
+            let app = base["failedApps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|f| text(&f["log"]).as_deref() == Some(key.as_str()))
+                .and_then(|f| text(&f["path"]));
+            match app {
+                Some(path) => println!("Full log: dray sandbox base log {repo} --app {path}"),
+                None => println!("Full log: dray sandbox base log {repo}"),
+            }
+        }
     }
+    // A base from before steps carried their error lists its apps' alone.
+    if failed.is_empty() {
+        for f in base["failedApps"].as_array().into_iter().flatten() {
+            println!("\nFAILED {}\n{}", text(&f["path"]).unwrap_or_default(), text(&f["error"]).unwrap_or_default());
+        }
+    }
+}
+
+/// How the build went: apps built and failed, and that a base build runs no
+/// app's tests, which a reader of "built" would otherwise take for run.
+fn print_outcome(repo: &str, base: &Value) {
+    let steps = base["steps"].as_array().cloned().unwrap_or_default();
+    let builds = || steps.iter().filter(|s| text(&s["name"]).is_some_and(|n| n.starts_with("Build ")));
+    let built = builds().filter(|s| text(&s["state"]).as_deref() == Some("done")).count();
+    let failed = base["failedApps"].as_array().map_or(0, Vec::len);
+    let apps = |n: usize| if n == 1 { "1 app".to_string() } else { format!("{n} apps") };
+    println!("Ready: {} built, {failed} failed. Tests not run: a base build only builds.", apps(built));
+    print_failures(repo, base);
 }
 
 fn print_providers(status: &Value) {
@@ -540,6 +597,9 @@ fn print_bases(bases: &Value) {
             Some(n) if n > 0 => line.push_str(&format!(" · {n} app(s) failed")),
             _ => {}
         }
+        if let Some(at) = text(&b["cancelledAt"]) {
+            line.push_str(&format!(" · last build cancelled {at}"));
+        }
         if b["setUp"].as_bool() == Some(false) {
             line.push_str(" · no setup");
         }
@@ -571,6 +631,9 @@ fn print_base(base: &Value) {
     if let Some(at) = text(&base["builtAt"]) {
         head.push_str(&format!(" · built {at}"));
     }
+    if let Some(at) = text(&base["cancelledAt"]) {
+        head.push_str(&format!(" · last build cancelled {at}"));
+    }
     println!("{head}");
     if base["setup"].is_null() {
         println!("No setup saved. `dray sandbox base detect {} --save` saves one.", text(&base["repo"]).unwrap_or_default());
@@ -587,12 +650,14 @@ fn print_base(base: &Value) {
         println!("Last build");
         steps.iter().for_each(|s| println!("{s}"));
     }
-    if let Some(error) = text(&base["error"]) {
-        println!("Build error: {error}");
+    let repo = text(&base["repo"]).unwrap_or_default();
+    // A build that died before its steps were written has its error alone.
+    if failed_step(base).is_none() {
+        if let Some(error) = text(&base["error"]) {
+            println!("Build error: {error}");
+        }
     }
-    for f in base["failedApps"].as_array().into_iter().flatten() {
-        println!("\nFAILED {}\n{}", text(&f["path"]).unwrap_or_default(), text(&f["error"]).unwrap_or_default());
-    }
+    print_failures(&repo, base);
 }
 
 fn print_detected(found: &Value) {

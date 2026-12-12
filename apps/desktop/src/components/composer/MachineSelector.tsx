@@ -48,6 +48,7 @@ import OrgBadge from "@/components/settings/OrgBadge";
 import { basename } from "@/lib/format";
 import { checkoutsOf, nextCheckout, projectKey, soleServer } from "@/lib/projectGroups";
 import { cloudServer, serverConnected, serverName, useServers } from "@/lib/servers";
+import { isNoProjectPick, NO_PROJECT_LABEL, noProjectPick } from "@/lib/scratch";
 import { displayPath, LOCAL, serverOfPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
@@ -93,14 +94,22 @@ export default function MachineSelector({
   value: string | null;
   onSelect: (path: string) => void;
 }) {
-  useServers();
+  const servers = useServers();
   useCloudPicks();
   useCloudSize();
   useBoatPicks();
   const accounts = useSandboxAccounts();
   const sandboxSizes = useSandboxSizes();
   const [menuOpen, setMenuOpen] = useState(false);
-  const all = value ? checkoutsOf(projects, value) : [];
+  // No project runs on whichever machine is picked, in a scratch folder of its
+  // own there, so every machine stands in as a checkout.
+  const all = isNoProjectPick(value)
+    ? [LOCAL, ...servers.filter((s) => !s.cloud && !s.cloudBot).map((s) => s.id)].map(
+        (server): Project => ({ path: noProjectPick(server), name: NO_PROJECT_LABEL, space: null, lastSelected: "" }),
+      )
+    : value
+      ? checkoutsOf(projects, value)
+      : [];
   const current = all.find((p) => p.path === value);
   const slug = githubSlug(current?.remote);
   const { orgs } = useCloudAccount(CLOUD_TASKS && !!slug);
@@ -251,7 +260,7 @@ export default function MachineSelector({
               <DropdownMenuRadioItem
                 key={checkout.path}
                 value={checkout.path}
-                title={displayPath(checkout.path)}
+                title={isNoProjectPick(checkout.path) ? undefined : displayPath(checkout.path)}
                 disabled={!reachable}
                 className="gap-2 text-ui"
               >

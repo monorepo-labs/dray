@@ -67,6 +67,7 @@ import { basename, isToday, relativeTime } from "@/lib/format";
 import { groupName, members, type SplitGroup } from "@/lib/groups";
 import { sessionBranch } from "@/lib/pr";
 import { checkoutsOf, groupProjects, keyOfPath, leadPath, soleServer } from "@/lib/projectGroups";
+import { NO_PROJECT_KEY, NO_PROJECT_LABEL } from "@/lib/scratch";
 import { offlineLine, projectLabel, serverName, shownOffline, useServers } from "@/lib/servers";
 import { LOCAL, serverOfPath } from "@/lib/transport";
 import { useResizable } from "@/components/ResizeHandle";
@@ -1361,7 +1362,7 @@ export default function Sidebar({
   const projectName = useMemo(() => {
     const named = new Map(projects.map((p) => [p.path, p.name]));
     return (path: string) =>
-      named.get(path) ?? basename(path);
+      path === NO_PROJECT_KEY ? NO_PROJECT_LABEL : (named.get(path) ?? basename(path));
   }, [projects]);
 
   // A filtered list that comes up empty is a different fact from an empty app,

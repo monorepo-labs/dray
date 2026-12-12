@@ -104,7 +104,22 @@ fn first_of_its_kind(key: String) -> bool {
 
 #[cfg(test)]
 mod report_tests {
-    use super::{first_of_its_kind, wire_name};
+    use super::{first_of_its_kind, request_name, wire_name};
+
+    /// A refused request names its method on the report — the one thing the
+    /// first Codex report lacked. A pi dialog title or a serde message in that
+    /// slot does not leave the machine.
+    #[test]
+    fn a_refused_request_reports_its_method_alone() {
+        assert_eq!(
+            request_name("mcpServer/elicitation/request"),
+            Some(("method", "mcpServer/elicitation/request"))
+        );
+        assert_eq!(request_name("can_use_tool"), Some(("method", "can_use_tool")));
+        assert_eq!(request_name("Delete the branch?"), None);
+        assert_eq!(request_name("missing field `itemId` at line 1 column 80"), None);
+        assert_eq!(request_name(""), None);
+    }
 
     /// A method or subtype rides the report; a message, or any other stage's
     /// detail, never does.
@@ -140,10 +155,13 @@ fn wire_name<'a>(stage: &str, detail: &'a str) -> Option<(&'static str, &'a str)
         "unknown_subtype" => "subtype",
         _ => return None,
     };
-    let plain = !detail.is_empty()
-        && detail.len() <= 64
-        && detail.chars().all(|c| c.is_ascii_alphanumeric() || "_-/.$:".contains(c));
-    plain.then_some((field, detail))
+    is_wire_word(detail).then_some((field, detail))
+}
+
+fn is_wire_word(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= 64
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || "_-/.$:".contains(c))
 }
 
 /// Logs a line this build could not use and files it for investigation, with
@@ -159,10 +177,47 @@ fn wire_name<'a>(stage: &str, detail: &'a str) -> Option<(&'static str, &'a str)
 /// embed the value it choked on. Neither leaves the machine — bar a `detail`
 /// that is a wire name, see [`wire_name`].
 pub async fn record_failure(harness: Harness, session_id: &str, stage: &str, detail: &str, line: &str) {
+    record(harness, session_id, stage, detail, line, wire_name(stage, detail)).await;
+}
+
+/// Files a request the CLI is blocked on that this build refused, as stage
+/// `unsupported_request`, with its method on the report — Claude Code's
+/// control-request subtype stands in for one. The urgent stage, and its report
+/// said nothing without the name. `why` is the local reason, often a serde
+/// message, and stays on the machine with the line.
+pub async fn record_unsupported_request(
+    harness: Harness,
+    session_id: &str,
+    method: &str,
+    why: &str,
+    line: &str,
+) {
+    let detail = match (method, why) {
+        (_, "") => method.to_string(),
+        ("", _) => why.to_string(),
+        _ if why == method => method.to_string(),
+        _ => format!("{method}: {why}"),
+    };
+    record(harness, session_id, "unsupported_request", &detail, line, request_name(method)).await;
+}
+
+/// The method an `unsupported_request` report may carry: the request's own
+/// name, held to the same identifier test as [`wire_name`].
+fn request_name(method: &str) -> Option<(&'static str, &str)> {
+    is_wire_word(method).then_some(("method", method))
+}
+
+async fn record(
+    harness: Harness,
+    session_id: &str,
+    stage: &str,
+    detail: &str,
+    line: &str,
+    named: Option<(&'static str, &str)>,
+) {
     let name = harness.wire_name();
     eprintln!("[{name} {stage} err] {detail}\n[{stage} err] raw line: {line}");
 
-    let named = wire_name(stage, detail);
     let key = match named {
         Some((_, wire)) => format!("{name}/{stage}/{wire}"),
         None => format!("{name}/{stage}"),

@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.yogesh.dray.model.Entry
+import com.yogesh.dray.model.HeldAnswers
 import com.yogesh.dray.model.Kids
 import com.yogesh.dray.model.kidsByParent
 import com.yogesh.dray.model.subtasksOf
@@ -150,6 +151,8 @@ class Store(private val context: Context) {
     val replies = mutableStateMapOf<SessionKey, ReplyRef>()
     /** Each session's open questions (#1937), as its server last said: Questions.kt. */
     val questions = mutableStateMapOf<SessionKey, List<OpenQuestion>>()
+    /** Each session's suggested next prompt, the reply dock's ghost: Suggestions.kt. */
+    val suggestions = mutableStateMapOf<SessionKey, String>()
     private var shownError by mutableStateOf<String?>(null)
     /** An action's failure, for the toast. One being offline explains is left out: the offline line says it already. */
     var lastError: String?
@@ -634,6 +637,7 @@ class Store(private val context: Context) {
         scope.launch { loadBots(server) }
         scope.launch { loadHeld(server) }
         scope.launch { loadShared(server) }
+        scope.launch { flushHeld(server) }
         onConnected.forEach { it(server) }
         // Heard on the old socket, so older than the read below; a read never moves `modified`, so a stale `completed` would win.
         statuses.keys.removeAll { it.server == server }
@@ -1120,7 +1124,7 @@ class Store(private val context: Context) {
     }
 
     suspend fun respond(key: SessionKey, requestId: String, optionId: String): Boolean = try {
-        call(key.server, "respond_permission", jsonOf("sessionId" to key.id, "requestId" to requestId, "optionId" to optionId))
+        answerCard(key, "respond_permission", jsonOf("sessionId" to key.id, "requestId" to requestId, "optionId" to optionId), listOf(requestId))
         retire(key, requestId)
         true
     } catch (e: Exception) {
@@ -1130,7 +1134,7 @@ class Store(private val context: Context) {
 
     /** Answers keyed by each question's own text, which is how the CLI matches them. */
     suspend fun answer(key: SessionKey, requestId: String, answers: Map<String, String>): Boolean = try {
-        call(key.server, "answer_questions", jsonOf("sessionId" to key.id, "requestId" to requestId, "answers" to answers))
+        answerCard(key, "answer_questions", jsonOf("sessionId" to key.id, "requestId" to requestId, "answers" to answers), listOf(requestId))
         retire(key, requestId)
         true
     } catch (e: Exception) {
@@ -1145,21 +1149,49 @@ class Store(private val context: Context) {
     suspend fun answerSecret(
         key: SessionKey, requestId: String, value: String?, keep: Boolean, useSaved: Boolean, always: Boolean, from: String?,
     ) {
-        call(
-            key.server, "answer_secret_request",
-            jsonOf(
-                "sessionId" to key.id, "requestId" to requestId, "value" to value, "keep" to keep,
-                "useSaved" to useSaved, "always" to always, "from" to from,
-            ),
+        val args = jsonOf(
+            "sessionId" to key.id, "requestId" to requestId, "value" to value, "keep" to keep,
+            "useSaved" to useSaved, "always" to always, "from" to from,
         )
+        answerSecretCard(key, "answer_secret_request", args, listOf(requestId), declined = value == null && !useSaved)
         retire(key, requestId)
     }
 
     /** Answers a grouped secret card whole, one `secretReply` per field, so the agent gets one prompt. */
     suspend fun answerSecrets(key: SessionKey, answers: List<Map<String, Any>>) {
-        call(key.server, "answer_secret_requests", jsonOf("sessionId" to key.id, "answers" to answers))
-        answers.forEach { retire(key, it["requestId"] as String) }
+        val ids = answers.map { it["requestId"] as String }
+        val args = jsonOf("sessionId" to key.id, "answers" to answers)
+        answerSecretCard(key, "answer_secret_requests", args, ids, declined = answers.all { it.size == 1 })
+        ids.forEach { retire(key, it) }
     }
+
+    private val heldAnswers = HeldAnswers()
+
+    /**
+     * Answers a card on its session's server. Where that server can't be reached, the card closes
+     * here at once and the answer goes once it is back ([HeldAnswers]).
+     */
+    private suspend fun answerCard(key: SessionKey, cmd: String, args: JsonObject, requestIds: List<String>) {
+        if (serverState[key.server] == ConnState.Connected) {
+            try {
+                call(key.server, cmd, args)
+                return
+            } catch (e: Exception) {
+                if (serverState[key.server] == ConnState.Connected) throw e
+            }
+        }
+        heldAnswers.hold(HeldAnswers.Held(key.server, cmd, args, requestIds))
+    }
+
+    /** A decline is held like any answer; a value first wakes a machine this phone can wake. */
+    private suspend fun answerSecretCard(key: SessionKey, cmd: String, args: JsonObject, requestIds: List<String>, declined: Boolean) {
+        if (declined) return answerCard(key, cmd, args, requestIds)
+        if (serverState[key.server] != ConnState.Connected) wake(key.server)
+        call(key.server, cmd, args)
+    }
+
+    private suspend fun flushHeld(server: String) =
+        heldAnswers.flush(server, up = { serverState[server] == ConnState.Connected }) { call(server, it.cmd, it.args) }
 
     private fun retire(key: SessionKey, requestId: String) {
         asks[key]?.let { list -> asks[key] = list.filter { it.payload.askId != requestId } }
@@ -1179,6 +1211,7 @@ class Store(private val context: Context) {
         val payload = frame["payload"]
         botFrame(server, name, payload)
         questionFrame(server, name, payload)
+        suggestionFrame(server, name, payload)
         when (name) {
             "agent_event" -> AgentEvent.decode(payload)?.let { apply(SessionKey(server, it.sessionId), it) }
             "live_state" -> {
@@ -1188,6 +1221,8 @@ class Store(private val context: Context) {
                 tasks.keys.filter { it.server == server }.forEach { tasks.remove(it) }
                 // Open secret cards ride apart from `asks`, logged and outliving the turn; absent from an older server.
                 for (a in AgentEvent.list(live["asks"]) + AgentEvent.list(live["secrets"])) {
+                    // Answered here while it was down: closed until that answer lands.
+                    if (heldAnswers.has(a.payload.askId)) continue
                     val k = SessionKey(server, a.sessionId)
                     if (asks[k].orEmpty().none { it.payload.askId == a.payload.askId }) asks[k] = asks[k].orEmpty() + a
                 }

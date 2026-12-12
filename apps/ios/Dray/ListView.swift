@@ -678,7 +678,9 @@ struct SessionRow: View {
                 rail: store.isAsking(key) ? Theme.accent : item.status == "completed" ? Theme.add : nil,
                 lines: lines, pr: pr,
                 checks: pr?.state == "OPEN" && pr?.checksState == "RUNNING", working: item.busy,
-                offline: store.lost.contains(key.server))
+                offline: store.lost.contains(key.server),
+                // Hidden subtasks alone, since the list nests the rest under this row.
+                subtasks: item.archived != true && store.subtaskWorking(key.id, hiddenOnly: true))
     }
 }
 
@@ -695,6 +697,8 @@ struct RowLine: View {
     var working = false
     /// Its server has been down a while: the row is what it last answered, so nothing on it is live.
     var offline = false
+    /// One of its hidden subtasks is at work.
+    var subtasks = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -712,6 +716,7 @@ struct RowLine: View {
                 .foregroundStyle(Theme.text.opacity(0.88))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if subtasks { SubtaskSpinner().padding(.leading, Theme.Space.s) }
             Group {
                 if offline {
                     // The desktop's offline mark, never the orb: nobody can say it is still working.

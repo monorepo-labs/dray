@@ -1292,9 +1292,13 @@ pub enum StepState {
 #[serde(rename_all = "camelCase")]
 pub struct BuildStep {
     pub name: String,
+    /// What the step is working from; once it failed, why it did.
     #[serde(default)]
     pub detail: Option<String>,
     pub state: StepState,
+    /// A failed step's full output, by its key for [`boat_base_log`].
+    #[serde(default)]
+    pub log: Option<String>,
 }
 
 /// A project's base as Settings shows it.
@@ -1348,6 +1352,10 @@ pub struct BoatBase {
     /// rest of the base worth saving, so it is marked here, not the build.
     #[serde(default)]
     pub failed_apps: Vec<AppFailure>,
+    /// When the last build was called off, none once another job starts. A
+    /// cancel puts the base back as it was, which read as nothing happening.
+    #[serde(default)]
+    pub cancelled_at: Option<String>,
 }
 
 /// An app whose build failed, by its path in the setup.
@@ -1356,8 +1364,11 @@ pub struct BoatBase {
 #[serde(rename_all = "camelCase")]
 pub struct AppFailure {
     pub path: String,
-    /// The command and the last lines it printed.
+    /// The lines of its output that say why.
     pub error: String,
+    /// Its full output's key for [`boat_base_log`], where it was kept.
+    #[serde(default)]
+    pub log: Option<String>,
 }
 
 /// What a base's sandbox is doing: a build, or Dray alone updated on it.
@@ -1488,6 +1499,7 @@ async fn edit_base(p: Provider, repo: &str, change: impl FnOnce(&mut BoatBase)) 
                     auto: None,
                     auto_from: None,
                     failed_apps: Vec::new(),
+                    cancelled_at: None,
                 });
                 bases.sort_by(|a, b| a.repo.cmp(&b.repo));
                 bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)).unwrap_or_default()
@@ -1546,6 +1558,7 @@ pub async fn boat_bases(provider: Option<String>) -> Result<Vec<BoatBase>, Strin
             for step in &mut b.steps {
                 if step.state == StepState::Running {
                     step.state = StepState::Failed;
+                    step.detail = b.error.clone();
                 }
             }
         })
@@ -1614,7 +1627,7 @@ fn buildable(setup: &BaseSetup) -> Vec<&BaseApp> {
 /// The steps a build shows, in order: one per app built, its path beside it.
 fn plan(repo: &str, setup: &BaseSetup) -> Vec<BuildStep> {
     let name = repo.rsplit('/').next().unwrap_or(repo);
-    let step = |name: String, detail: Option<String>| BuildStep { name, detail, state: StepState::Waiting };
+    let step = |name: String, detail: Option<String>| BuildStep { name, detail, state: StepState::Waiting, log: None };
     let mut steps = vec![
         step("Sandbox".into(), None),
         step(format!("Clone {name}"), None),
@@ -1704,7 +1717,7 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
     let precheck = helper.is_some() && base.built_at.is_none();
     let steps = match &work {
         Work::Build { .. } if precheck => {
-            let mut steps = vec![BuildStep { name: "Precheck".into(), detail: None, state: StepState::Waiting }];
+            let mut steps = vec![BuildStep { name: "Precheck".into(), detail: None, state: StepState::Waiting, log: None }];
             steps.extend(plan(&repo, &setup));
             steps
         }
@@ -1713,12 +1726,16 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
         Work::Dray { .. } => return Err("Build the base first.".into()),
     };
     let fresh = matches!(work, Work::Build { .. });
+    if fresh {
+        clear_logs(p, &repo).await;
+    }
     let started = edit_base(p, &repo, |b| {
         b.status = BaseStatus::Building;
         b.job = Some(job);
         b.steps = steps;
         b.sandbox = None;
         b.error = None;
+        b.cancelled_at = None;
         if fresh {
             b.failed_apps.clear();
         }
@@ -1742,12 +1759,14 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
                 let Err(e) = done else { return };
                 b.status = BaseStatus::Failed;
                 b.sandbox = None;
-                b.error = Some(e);
+                // The step it failed on says why; Install's own did already.
                 for step in &mut b.steps {
                     if step.state == StepState::Running {
                         step.state = StepState::Failed;
+                        step.detail = Some(e.clone());
                     }
                 }
+                b.error = Some(e);
             })
             .await;
         }
@@ -1840,7 +1859,7 @@ async fn assisted(
     // A quiet step at the foot of the list while the model reads the errors.
     edit_base(p, repo, |b| {
         b.status = BaseStatus::Building;
-        b.steps.push(BuildStep { name: "Auto fix".into(), detail: None, state: StepState::Running });
+        b.steps.push(BuildStep { name: "Auto fix".into(), detail: None, state: StepState::Running, log: None });
     })
     .await?;
     let fixed = assist::auto_fix(harness, repo, &setup, &failures).await;
@@ -1866,7 +1885,7 @@ async fn assisted(
     edit_base(p, repo, |b| {
         b.setup = Some(next.clone());
         b.failed_apps.clear();
-        b.steps = std::iter::once(BuildStep { name: "Auto fix".into(), detail: Some(said), state: StepState::Done })
+        b.steps = std::iter::once(BuildStep { name: "Auto fix".into(), detail: Some(said), state: StepState::Done, log: None })
             .chain(plan(repo, &next))
             .collect();
     })
@@ -1900,7 +1919,10 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
 
     step_to(3, StepState::Running, None).await?;
     if !setup.install.trim().is_empty() {
-        run_step(c, &id, repo, "install", &setup.install).await?;
+        if let Err(failure) = run_step(c, &id, repo, "install", &setup.install).await {
+            fail_step(p, repo, lead + 3, &failure).await?;
+            return Err(failure.error);
+        }
     }
     step_to(3, StepState::Done, None).await?;
 
@@ -1912,15 +1934,10 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
         step_to(at, StepState::Running, None).await?;
         match run_step(c, &id, repo, &format!("build-{i}"), &app.build).await {
             Ok(()) => step_to(at, StepState::Done, None).await?,
-            Err(error) => {
-                let path = app.path.clone();
-                edit_base(p, repo, |b| {
-                    if let Some(step) = b.steps.get_mut(lead + at) {
-                        step.state = StepState::Failed;
-                    }
-                    b.failed_apps.push(AppFailure { path, error });
-                })
-                .await?;
+            Err(failure) => {
+                fail_step(p, repo, lead + at, &failure).await?;
+                let failed = AppFailure { path: app.path.clone(), error: failure.error, log: failure.log };
+                edit_base(p, repo, |b| b.failed_apps.push(failed)).await?;
             }
         }
     }
@@ -1931,7 +1948,7 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
 
 /// The steps an Update Dray shows, in order.
 fn dray_plan() -> Vec<BuildStep> {
-    let step = |name: &str| BuildStep { name: name.into(), detail: None, state: StepState::Waiting };
+    let step = |name: &str| BuildStep { name: name.into(), detail: None, state: StepState::Waiting, log: None };
     vec![step("Sandbox"), step("Update Dray"), step("Save base")]
 }
 
@@ -2018,15 +2035,12 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str) -> Result<(), Str
     }
     let mut snapshot = None;
     if c.keeps_snapshots().await {
-        let name = p.snapshot_name(repo);
-        // A name is the account's once on Boat and Instabox, so the last
-        // build's goes first; Agent37 and E2B save a new revision of it.
-        if base.snapshot.is_some() && matches!(p, Provider::Boat | Provider::Instabox) {
-            c.delete_snapshot(&name).await?;
-            edit_base(p, repo, |b| b.snapshot = None).await?;
-        }
+        let name = p.snapshot_name(repo, &snapshot_tag());
         if c.save_snapshot(id, &name).await? {
-            saved_snapshot(c, &name).await?;
+            if let Err(e) = saved_snapshot(c, &name).await {
+                let _ = c.delete_snapshot(&name).await;
+                return Err(e);
+            }
             snapshot = Some(name);
         }
     }
@@ -2039,7 +2053,9 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str) -> Result<(), Str
         let _ = c.delete(&old).await;
     }
     let now = now_rfc3339();
+    let mut old = None;
     edit_base(p, repo, |b| {
+        old = b.snapshot.take();
         b.status = BaseStatus::Ready;
         b.sandbox = None;
         b.kept = snapshot.is_none().then(|| id.to_string());
@@ -2055,8 +2071,32 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str) -> Result<(), Str
             step.state = StepState::Done;
         }
     })
-    .await
-    .map(drop)
+    .await?;
+    // The last save goes only once the new one is recorded, so a failed save
+    // leaves the base as it was. Failing to delete it costs storage, not the base.
+    if let Some(name) = old.filter(|name| snapshot.as_ref() != Some(name)) {
+        if let Err(e) = drop_snapshot(c, repo, &name).await {
+            eprintln!("[byo {}] couldn't delete {repo}'s last base {name}: {e}", c.provider.id());
+        }
+    }
+    Ok(())
+}
+
+/// A fresh tag for a snapshot name, so no other server can name it.
+fn snapshot_tag() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..8].to_string()
+}
+
+/// Deletes snapshot `name`, which this server recorded for `repo`'s base.
+/// A tagged name is this server's alone. An untagged one, from before tags,
+/// may be another server's base too, with nothing to tell which, so it is
+/// left: a snapshot kept costs storage, one deleted costs a base.
+async fn drop_snapshot(c: &Conn, repo: &str, name: &str) -> Result<(), String> {
+    if name == c.provider.untagged_name(repo) {
+        eprintln!("[byo {}] left {name}: another server's base may start from it", c.provider.id());
+        return Ok(());
+    }
+    c.delete_snapshot(name).await.map_err(String::from)
 }
 
 /// Waits for the provider to finish saving snapshot `name`, up to 20 minutes.
@@ -2075,11 +2115,23 @@ async fn saved_snapshot(c: &Conn, name: &str) -> Result<(), String> {
     }
 }
 
+/// A step that failed: the lines saying why, and the key its full log is
+/// kept under where it could be read off the sandbox.
+struct StepFailure {
+    error: String,
+    log: Option<String>,
+}
+
+/// How much of a failed step's output is kept: its last megabyte, which
+/// holds the error, since build tools print why they stopped at the end.
+const LOG_MAX: usize = 1_000_000;
+
 /// Runs `command` on a build's sandbox in the project's clone, with the
 /// project's env vars, and waits for it, up to 30 minutes. Values ride the
-/// command's environment, which Boat keeps out of its history, and a failure
-/// reports the output's tail with each value masked.
-async fn run_step(c: &Conn, id: &str, repo: &str, step: &str, command: &str) -> Result<(), String> {
+/// command's environment, which Boat keeps out of its history. A failure
+/// keeps the step's output on this server, each value masked, since the
+/// sandbox is deleted, and answers the lines that say why.
+async fn run_step(c: &Conn, id: &str, repo: &str, step: &str, command: &str) -> Result<(), StepFailure> {
     let p = c.provider;
     let env = read_env(p, repo).await;
     c.put_file(id, ".cache/dray-base/run.sh", RUN_SH).await?;
@@ -2092,27 +2144,189 @@ async fn run_step(c: &Conn, id: &str, repo: &str, step: &str, command: &str) -> 
     exec_detached(c, id, &format!("bash -l $HOME/.cache/dray-base/run.sh {step}"), Value::Object(vars)).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
     let read = format!("cat \"$HOME/.cache/dray-base/{step}.status\" 2>/dev/null || echo running");
-    loop {
+    let timed_out = loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
         match exec(c, id, &read, json!({}), 30).await?.stdout.trim() {
             "done" => return Ok(()),
-            "failed" => break,
-            _ if tokio::time::Instant::now() > deadline => return Err(format!("{command} took over 30 minutes.")),
+            "failed" => break false,
+            _ if tokio::time::Instant::now() > deadline => break true,
             _ => {}
         }
-    }
-    // The first lines naming an error, then the last few: a stack trace alone
-    // filled the tail and hid why (pnpm's `ERR_PNPM_…` sat above it).
-    let log = format!("\"$HOME/.cache/dray-base/{step}.log\"");
-    let read = format!(
-        "{{ grep -m 5 -iE '(^|[^a-z])(error|err_)' {log}; tail -n 5 {log}; }} | grep -v '^ *at ' | awk '!seen[$0]++' | cut -c1-300"
-    );
-    let tail = exec(c, id, &read, json!({}), 30).await?.stdout;
-    let mut said = tail.trim().to_string();
+    };
+    let read = format!("tail -c {LOG_MAX} \"$HOME/.cache/dray-base/{step}.log\" 2>/dev/null");
+    let mut output = exec(c, id, &read, json!({}), 60).await.map(|r| r.stdout).unwrap_or_default();
     for value in env.values().filter(|v| v.len() >= 4) {
-        said = said.replace(value, "••••");
+        output = output.replace(value, "••••");
     }
-    Err(if said.is_empty() { format!("{command} failed.") } else { format!("{command} failed: {said}") })
+    let log = match keep_log(p, repo, step, &output).await {
+        Ok(()) => Some(step.to_string()),
+        Err(e) => {
+            eprintln!("[byo {}] keeping {repo}'s {step} log: {e}", p.id());
+            None
+        }
+    };
+    let said = error_lines(&output);
+    let error = match (timed_out, said.is_empty()) {
+        (true, true) => "Took over 30 minutes.".to_string(),
+        (true, false) => format!("Took over 30 minutes.\n{said}"),
+        (false, true) => "Failed with no output.".to_string(),
+        (false, false) => said,
+    };
+    Err(StepFailure { error, log })
+}
+
+impl From<String> for StepFailure {
+    fn from(error: String) -> Self {
+        StepFailure { error, log: None }
+    }
+}
+
+/// Where a base's last build keeps each failed step's full output: its
+/// sandbox is deleted on a failure, and the output with it.
+async fn logs_dir(p: Provider, repo: &str) -> Result<std::path::PathBuf, String> {
+    // A checked repo holds one `/` and no other separator.
+    let flat = repo.to_ascii_lowercase().replace('/', "--");
+    Ok(store::config_dir().await.map_err(|e| format!("{e:#}"))?.join(format!("{}-logs", p.id())).join(flat))
+}
+
+/// A log's key is its step's on the sandbox: `install`, `build-0`.
+fn valid_log_key(key: &str) -> bool {
+    !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+async fn keep_log(p: Provider, repo: &str, step: &str, output: &str) -> Result<(), String> {
+    if !valid_repo(repo) || !valid_log_key(step) {
+        return Err("not a log's name".into());
+    }
+    let dir = logs_dir(p, repo).await?;
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
+    store::write_atomic(&dir.join(format!("{step}.log")), output.to_string()).await.map_err(|e| format!("{e:#}"))
+}
+
+/// Drops the logs a build before kept: only the last build's are any use.
+async fn clear_logs(p: Provider, repo: &str) {
+    if let Ok(dir) = logs_dir(p, repo).await {
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+}
+
+/// The full output of a step `repo`'s last build failed on, by its log key
+/// (a step's or failed app's `log`); none names the first failed step's.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_base_log(repo: String, step: Option<String>, provider: Option<String>) -> Result<String, String> {
+    let p = Provider::from_arg(provider)?;
+    let base = base_of(&read_bases(p).await, &repo).cloned().ok_or("That project has no base.")?;
+    let key = match step {
+        Some(key) => key,
+        None => base.steps.iter().find_map(|s| s.log.clone()).ok_or("The last build kept no log: no step of it failed.")?,
+    };
+    if !valid_repo(&repo) || !valid_log_key(&key) {
+        return Err(format!("{key} isn't a step's log."));
+    }
+    let path = logs_dir(p, &repo).await?.join(format!("{key}.log"));
+    tokio::fs::read_to_string(&path).await.map_err(|_| format!("No log of {key} from the last build."))
+}
+
+/// Gradle's own advice after a failure, which says nothing of the failure.
+fn footer(line: &str) -> bool {
+    let l = line.trim();
+    l.starts_with("* Try:")
+        || l.starts_with("* Get more help")
+        || l.starts_with("> Run with --")
+        || l.starts_with("> Get more help")
+        || l.starts_with("BUILD FAILED in")
+        || l.starts_with("FAILURE: Build failed")
+        || l.starts_with("Deprecated Gradle features")
+        || l.starts_with("You can use '--warning-mode")
+        || l.starts_with("For more on this, please refer to")
+        || l.contains("actionable tasks:")
+}
+
+/// Whether a line of output names an error, as compilers and package
+/// managers print one: `error:`, `ERR_PNPM_…`, `npm ERR!`, Kotlin's `e: `.
+fn names_error(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    let word = |w: &str| {
+        lower.match_indices(w).any(|(at, _)| at == 0 || !lower.as_bytes()[at - 1].is_ascii_alphabetic())
+    };
+    // "Found 0 errors" says none; "10 errors" says ten.
+    let none = lower.match_indices("0 errors").any(|(at, _)| at == 0 || !lower.as_bytes()[at - 1].is_ascii_digit());
+    (word("error") && !none)
+        || word("err_")
+        || lower.contains("err!")
+        || lower.starts_with("e: ")
+        || lower.starts_with("fatal:")
+        || lower.contains("panicked at")
+}
+
+/// A line as the terminal would have left it: colour codes out, and only
+/// what follows a carriage return, which progress bars redraw over.
+fn plain_line(line: &str) -> String {
+    let line = line.rsplit('\r').next().unwrap_or(line);
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // CSI: ESC [ … final byte in @..~.
+            if chars.clone().next() == Some('[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The lines of a failed step's output that say why: Gradle's "What went
+/// wrong" block, then lines naming an error, else the last lines before a
+/// tool's closing advice. The tail alone was Gradle's "* Try:" footer and
+/// pnpm's stack frames, with the cause above both.
+fn error_lines(output: &str) -> String {
+    const WIDTH: usize = 300;
+    let lines: Vec<String> = output.lines().map(plain_line).filter(|l| !l.trim().is_empty()).collect();
+    let mut out: Vec<String> = Vec::new();
+    let add = |out: &mut Vec<String>, line: &str| {
+        let line: String = line.trim_end().chars().take(WIDTH).collect();
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    };
+    let frame = |l: &str| l.trim_start().starts_with("at ") && l.starts_with(char::is_whitespace);
+    if let Some(at) = lines.iter().position(|l| l.trim() == "* What went wrong:") {
+        for line in lines[at + 1..].iter().take_while(|l| !l.starts_with("* ")).take(6) {
+            add(&mut out, line);
+        }
+    }
+    let named: Vec<&String> = lines.iter().filter(|l| names_error(l) && !frame(l) && !footer(l)).take(6).collect();
+    for line in named {
+        add(&mut out, line);
+    }
+    if out.is_empty() {
+        let tail: Vec<&String> = lines.iter().filter(|l| !footer(l) && !frame(l)).collect();
+        for line in &tail[tail.len().saturating_sub(8)..] {
+            add(&mut out, line);
+        }
+    }
+    out.join("\n")
+}
+
+/// Marks step `at` of `repo`'s build failed with `failure`'s error and log.
+async fn fail_step(p: Provider, repo: &str, at: usize, failure: &StepFailure) -> Result<(), String> {
+    edit_base(p, repo, |b| {
+        if let Some(step) = b.steps.get_mut(at) {
+            step.state = StepState::Failed;
+            step.detail = Some(failure.error.clone());
+            step.log = failure.log.clone();
+        }
+    })
+    .await
+    .map(drop)
 }
 
 /// Stops a build of `repo` this server runs, and deletes its sandbox.
@@ -2138,6 +2352,7 @@ pub async fn boat_base_cancel(repo: String, provider: Option<String>) -> Result<
         b.sandbox = None;
         b.steps.clear();
         b.error = None;
+        b.cancelled_at = Some(now_rfc3339());
     })
     .await
 }
@@ -2160,9 +2375,10 @@ pub async fn boat_base_delete(repo: String, provider: Option<String>) -> Result<
         c.delete(id).await?;
     }
     if let Some(name) = &base.snapshot {
-        c.delete_snapshot(name).await?;
+        drop_snapshot(&c, &repo, name).await?;
     }
     crate::issues::set_credential(&env_key(p, &repo), None).await?;
+    clear_logs(p, &repo).await;
     edit_bases(p, |bases| bases.retain(|b| !b.repo.eq_ignore_ascii_case(&repo))).await
 }
 
@@ -2823,7 +3039,7 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             c.resume(&id).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             c.wait_running(&id, START).await.unwrap_or_else(|e| panic!("{who}: {e}"));
 
-            let name = p.snapshot_name("o/r");
+            let name = p.snapshot_name("o/r", &snapshot_tag());
             assert!(c.keeps_snapshots().await, "{who}");
             assert!(c.save_snapshot(&id, &name).await.unwrap_or_else(|e| panic!("{who}: {e}")), "{who}");
             saved_snapshot(&c, &name).await.unwrap_or_else(|e| panic!("{who}: {e}"));
@@ -2835,9 +3051,28 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             let forked = c.fork(&copy, size).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             assert_eq!(std::fs::read_to_string(fake.home(&forked).join("notes/x.txt")).unwrap(), text, "{who}: a fork carries the disk");
 
-            c.delete_snapshot(&name).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            // A second server's base for the same repo on the same account
+            // (#2078): its save takes a name of its own, and each delete
+            // leaves the other's snapshot standing.
+            let theirs = p.snapshot_name("o/r", &snapshot_tag());
+            assert_ne!(theirs, name, "{who}");
+            assert!(c.save_snapshot(&forked, &theirs).await.unwrap(), "{who}");
+            saved_snapshot(&c, &theirs).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            drop_snapshot(&c, "o/r", &name).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             assert_eq!(c.snapshot_state(&name).await.unwrap(), Snap::Missing, "{who}");
-            c.delete_snapshot(&name).await.unwrap_or_else(|e| panic!("{who}: a second delete is no error: {e}"));
+            assert_eq!(c.snapshot_state(&theirs).await.unwrap(), Snap::Ready, "{who}: the other server's base stays");
+            drop_snapshot(&c, "o/r", &name).await.unwrap_or_else(|e| panic!("{who}: a second delete is no error: {e}"));
+
+            // A base from before tags names the repo's one shared name, which
+            // another server's base may start from too, so it is left.
+            let untagged = p.untagged_name("o/r");
+            assert!(c.save_snapshot(&forked, &untagged).await.unwrap(), "{who}");
+            saved_snapshot(&c, &untagged).await.unwrap();
+            drop_snapshot(&c, "o/r", &untagged).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            assert_eq!(c.snapshot_state(&untagged).await.unwrap(), Snap::Ready, "{who}: a shared name is left");
+            for leftover in [&theirs, &untagged] {
+                c.delete_snapshot(leftover).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+            }
             for gone in [&id, &copy, &forked] {
                 c.delete(gone).await.unwrap_or_else(|e| panic!("{who}: {e}"));
                 c.delete(gone).await.unwrap_or_else(|e| panic!("{who}: a second delete is no error: {e}"));
@@ -2954,6 +3189,48 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         run.unwrap();
     }
 
+    /// Gradle's cause sits above its "* Try:" footer, which was all the
+    /// tail showed; the compiler's own `e:` lines say where.
+    #[test]
+    fn a_gradle_failure_reads_what_went_wrong() {
+        let log = "> Task :app:compileDebugKotlin FAILED\n\
+e: file:///home/user/dray/dray/apps/android/app/src/main/java/Main.kt:12:5 Unresolved reference 'nope'.\n\
+\n\
+FAILURE: Build failed with an exception.\n\
+\n\
+* What went wrong:\n\
+Execution failed for task ':app:compileDebugKotlin'.\n\
+> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction\n\
+   > Compilation error. See log for more details\n\
+\n\
+* Try:\n\
+> Run with --stacktrace option to get the stack trace.\n\
+> Run with --info or --debug option to get more log output.\n\
+> Get more help at https://help.gradle.org.\n\
+\n\
+BUILD FAILED in 41s\n\
+31 actionable tasks: 31 executed\n";
+        let said = error_lines(log);
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines[0], "Execution failed for task ':app:compileDebugKotlin'.");
+        assert!(lines.iter().any(|l| l.starts_with("e: file:///") && l.contains("Unresolved reference")));
+        assert!(!said.contains("* Try") && !said.contains("--stacktrace") && !said.contains("BUILD FAILED"));
+    }
+
+    /// pnpm's code comes before its stack, colour codes and progress redraws
+    /// go, and output naming no error keeps its last lines.
+    #[test]
+    fn error_lines_pick_the_cause() {
+        let pnpm = "Progress: resolved 1\rProgress: resolved 812, done\n\u{1b}[31m ERR_PNPM_OUTDATED_LOCKFILE\u{1b}[39m Cannot install with frozen-lockfile\n    at readLockfile (x.js:1:1)\n    at main (y.js:2:2)\n";
+        assert_eq!(error_lines(pnpm), " ERR_PNPM_OUTDATED_LOCKFILE Cannot install with frozen-lockfile");
+        let quiet = (1..=12).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        assert_eq!(error_lines(&quiet).lines().collect::<Vec<_>>(), (5..=12).map(|n| format!("line {n}")).collect::<Vec<_>>());
+        assert_eq!(error_lines("Found 0 errors.\nmake: *** [all] Error 2"), "make: *** [all] Error 2");
+        assert_eq!(error_lines("Found 10 errors in 3 files.\nok"), "Found 10 errors in 3 files.");
+        assert_eq!(error_lines(""), "");
+        assert!(valid_log_key("build-0") && !valid_log_key("../x") && !valid_log_key(""));
+    }
+
     #[test]
     fn repos_are_checked() {
         assert!(valid_repo("owner/name"));
@@ -3006,6 +3283,13 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
     }
 
     #[test]
+    fn snapshot_tags_differ() {
+        let (a, b) = (snapshot_tag(), snapshot_tag());
+        assert_ne!(a, b);
+        assert!(a.len() == 8 && a.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{a}");
+    }
+
+    #[test]
     fn a_slot_is_the_newest_time_of_day_or_week_passed() {
         // 2026-12-09 is a Wednesday.
         let daily = AutoRebuild { every: Every::Daily, day: 0, minute: 3 * 60 };
@@ -3036,6 +3320,7 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             auto: None,
             auto_from: None,
             failed_apps: Vec::new(),
+            cancelled_at: None,
         };
         assert!(!auto_due(&base, at("2026-12-09T12:00:00Z")), "off is never due");
         base.auto = Some(AutoRebuild { every: Every::Daily, day: 0, minute: 3 * 60 });

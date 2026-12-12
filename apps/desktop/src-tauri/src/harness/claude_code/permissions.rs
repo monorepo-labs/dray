@@ -91,7 +91,7 @@ impl Reply {
 pub struct ResolvedOption {
     pub option: PermissionOption,
     pub updates: Vec<PermissionUpdate>,
-    /// Codex's own decision value, echoed back untouched.
+    /// A JSON-RPC harness's whole result for this button, sent as built.
     pub decision: Option<Value>,
 }
 
@@ -356,6 +356,16 @@ pub fn unparsed_request_id(line: &str) -> Option<String> {
     value.get("request_id")?.as_str().map(str::to_string)
 }
 
+/// A control request's `subtype`, read loosely for the same reason as
+/// [`unparsed_request_id`]: it names a refused request on its failure report,
+/// and the request is refused because it did not parse.
+pub fn request_subtype(line: &str) -> String {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|value| value.get("request")?.get("subtype")?.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +384,16 @@ mod tests {
         assert_eq!(unparsed_request_id(r#"{"type":"assistant","request_id":"r1"}"#), None);
         assert_eq!(unparsed_request_id(r#"{"type":"control_request"}"#), None);
         assert_eq!(unparsed_request_id("not json"), None);
+        assert_eq!(request_subtype(line), "can_use_tool");
+    }
+
+    /// The subtype is what a refused request's report names, so one Dray has no
+    /// variant for must still give it up.
+    #[test]
+    fn an_unmodelled_request_names_its_subtype() {
+        let line = r#"{"type":"control_request","request_id":"r2","request":{"subtype":"from_the_future","x":1}}"#;
+        assert_eq!(request_subtype(line), "from_the_future");
+        assert_eq!(request_subtype("not json"), "");
     }
 
     fn request_with(suggestions: Vec<PermissionUpdate>) -> PermissionRequest {

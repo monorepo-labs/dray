@@ -1,5 +1,5 @@
 use crate::events::ApprovalPolicy;
-use crate::harness::{claude_code, read_stderr, record_failure, Harness::ClaudeCode};
+use crate::harness::{claude_code, read_stderr, record_failure, record_unsupported_request, Harness::ClaudeCode};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker};
 use crate::store::next_seq_by_session_id;
@@ -407,7 +407,8 @@ async fn read_stdout(
                 // blocked on. Refused by its id alone, the same answer an
                 // unmodelled subtype gets below, or the turn hangs.
                 if let Some(request_id) = permissions::unparsed_request_id(&line) {
-                    record_failure(ClaudeCode, session_id, "unsupported_request", &why, &line).await;
+                    let subtype = permissions::request_subtype(&line);
+                    record_unsupported_request(ClaudeCode, session_id, &subtype, &why, &line).await;
                     let denial = permissions::auto_deny_response(
                         &request_id,
                         "This client could not read that request.",
@@ -458,7 +459,8 @@ async fn read_stdout(
             request: parser::ControlRequest::Unsupported,
         } = &claude_event
         {
-            record_failure(ClaudeCode, session_id, "unsupported_request", "unanswerable", &line).await;
+            let subtype = permissions::request_subtype(&line);
+            record_unsupported_request(ClaudeCode, session_id, &subtype, "unanswerable", &line).await;
 
             let denial = permissions::auto_deny_response(
                 request_id,

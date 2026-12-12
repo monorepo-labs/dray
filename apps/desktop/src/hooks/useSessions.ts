@@ -1,6 +1,7 @@
 import { CANCELLED, invoke, listen, LOCAL, noteSession, qualify, serverOfPath, serverOfSession, type ServerId } from "@/lib/transport";
 import { inheritSpaces, keyOfPath, projectKey } from "@/lib/projectGroups";
 import { botsOf, isBotPath, keepBots, keepPreviews, previewsOf, previewsSeen, refreshBots, subscribePreviews, useBots } from "@/lib/bots";
+import { isNoProjectPick, isProjectless, noProjectPick } from "@/lib/scratch";
 import { mergeFrom, remoteServers, serverConnected, serverName, subscribeServers } from "@/lib/servers";
 import { networkOffline, offlineFailure, subscribeNetwork } from "@/lib/network";
 import { indexRow, keptRow, loadServerCaches, saveServerCache, unreachable, withKept } from "@/lib/serverCache";
@@ -31,6 +32,7 @@ import {
 import { hiddenChildren, leftToParent } from "@/lib/crew";
 import { repoChanged } from "@/lib/prSync";
 import { dropHeld, dropHeldAsks, heldFor, holdEarlyEvent, isAsk } from "@/lib/earlyEvents";
+import { answerCard, answerHeld, onHeldClose } from "@/lib/heldAnswers";
 import { botServerOf, flushHeld, heldFlagFor, holdFlags, noteFlagWrite, onLanded, overlayHeld, settleAfterSend, unholdFlags, useHeldFlags } from "@/lib/heldFlags";
 import { fastFor, fastNotice } from "@/lib/fastMode";
 import { isWindowFocused, onFocusChange } from "@/lib/focus";
@@ -539,6 +541,7 @@ const warmBoatTarget = !selectedSessionId ? boatTarget(projects, projectPath) : 
 const prewarmPicks =
   !selectedSessionId &&
   projectPath &&
+  !isNoProjectPick(projectPath) &&
   !isBotPath(projectPath) &&
   (warmBoatTarget || (!useWorktree && !onCloud(projects, projectPath)))
     ? { harness, model: modelId, effort, permissionMode: stanceFor(harness, permissionMode), fast, cwd: projectPath, boat: warmBoatTarget }
@@ -752,6 +755,12 @@ const retagSpace = async (from: string, to: string | null) => {
 // reachable, since a stale pick still sends: the picker draws "Attach project"
 // while `send_msg` runs happily in the project the reader just walked away from.
 const handleSelectProject = (path: string | null) => {
+  // A scratch folder is one task's, so picking where one ran picks No project
+  // on its machine. Never stamped: launch reopens the last real project.
+  if (isProjectless(path)) {
+    setProjectPath(noProjectPick(serverOfPath(path as string)));
+    return;
+  }
   setProjectPath(path);
   if (path === null) return;
   // Held here too, since this stamp is what picks a project's machine next time
@@ -765,7 +774,7 @@ const handleSelectProject = (path: string | null) => {
 // Checks the branch out for real, so the picker is the only thing that moves the
 // working tree — by send time the repo is already where the session expects it.
 const runCheckout = async (target: string, stash: boolean) => {
-  if (!projectPath) return;
+  if (!projectPath || isNoProjectPick(projectPath)) return;
 
   try {
     const list = await invoke<BranchList>("checkout_branch", {
@@ -788,7 +797,7 @@ const runCheckout = async (target: string, stash: boolean) => {
 // made a remote-only branch local, or the reader fetched.
 const refreshBranches = () => {
   const asked = projectPath;
-  if (!asked) return;
+  if (!asked || isNoProjectPick(asked)) return;
   invoke<BranchList>("list_branches", { cwd: asked })
     .then((list) => {
       if (projectPathRef.current === asked) setBranches(list);
@@ -1052,9 +1061,22 @@ const handleSendMsg = async (
       setPlacing(null);
     }
   }
+  // No project: the picked machine makes the task a scratch folder of its own.
+  let scratch: string | null = null;
+  if (isNewSession && isNoProjectPick(cwd)) {
+    const server = serverOfPath(cwd);
+    try {
+      scratch = cwd = qualify(await invoke<string>("new_scratch_dir", { hint: message }, server), server);
+    } catch (e) {
+      setError(
+        String(e).includes("unknown command") ? "Update this server to start a task with no project." : String(e),
+      );
+      return false;
+    }
+  }
   // A bot's folder is no project, and its chat runs in the folder itself. A
   // cloud task always gets a worktree, whatever the saved toggle says.
-  const worktree = (useWorktree || placed !== null) && !isBotPath(cwd);
+  const worktree = (useWorktree || placed !== null) && !isBotPath(cwd) && scratch === null;
   const stance = (isNewSession ? stanceFor : taskStance)(harness, permissionMode);
   if (!sessionId) {
     sessionId = crypto.randomUUID();
@@ -1115,8 +1137,8 @@ const handleSendMsg = async (
       sessionId,
       harness,
       cwd,
-      projectPath: switching ? selected.projectPath : placed ?? projectPath ?? cwd,
-      branch: !worktree && !placed ? branch : null,
+      projectPath: switching ? selected.projectPath : scratch ?? placed ?? projectPath ?? cwd,
+      branch: !worktree && !placed && !scratch ? branch : null,
       worktreeName: null,
       worktreeRemoved: false,
       inPlace: false,
@@ -1235,7 +1257,7 @@ const handleSendMsg = async (
       // Recorded, not acted on — the picker already checked it out. Null for a
       // worktree session, whose branch the CLI names itself, and for a placed
       // one, whose checkout the picker never read.
-      branch: isNewSession && !worktree && !placed ? branch : null,
+      branch: isNewSession && !worktree && !placed && !scratch ? branch : null,
       useWorktree: isNewSession && worktree,
       worktreeName: null,
       // Placed sessions are a server's own picks, never this picker's.
@@ -1453,7 +1475,7 @@ const handleRespondPermission = async (
 ) => {
   const fail = failUnlessLeft();
   try {
-    await invoke("respond_permission", { sessionId, requestId, optionId });
+    await answerCard("respond_permission", { sessionId, requestId, optionId }, heldCard(sessionId, requestId));
   } catch (e) {
     fail(e);
   }
@@ -1466,11 +1488,19 @@ const handleAnswerQuestions = async (
 ) => {
   const fail = failUnlessLeft();
   try {
-    await invoke("answer_questions", { sessionId, requestId, answers });
+    await answerCard("answer_questions", { sessionId, requestId, answers }, heldCard(sessionId, requestId));
   } catch (e) {
     fail(e);
   }
 };
+
+// A permission or question card, for closing here while its server is down.
+const heldCard = (sessionId: string, requestId: string) => ({
+  kind: "permission" as const,
+  sessionId,
+  requestId,
+  harness: sessionsRef.current.find((s) => s.sessionId === sessionId)?.harness ?? harness,
+});
 
 // Restores the user's own defaults, not the app's. Selecting a session overwrote
 // the live controls with that session's settings, so every field they can change
@@ -1495,7 +1525,9 @@ const handleNewSession = () => {
   // project" rather than "a bot's", since a bot just deleted is no longer in
   // the list that says so. `handleNewBotSession` aims it back after this.
   setProjectPath((path) =>
-    path && !projects.some((p) => p.path === path) ? (lastSelected(projects)?.path ?? null) : path,
+    path && !isNoProjectPick(path) && !projects.some((p) => p.path === path)
+      ? (lastSelected(projects)?.path ?? null)
+      : path,
   );
   // The slot is one value for the whole app, so a failure left in it follows
   // the reader out of the session it happened in. It reports the reader's own
@@ -2552,7 +2584,7 @@ useEffect(() => {
 // The guard matters because switching projects quickly would otherwise let a
 // slower repo's response land on top of the faster one's.
 useEffect(() => {
-  if (!projectPath) {
+  if (!projectPath || isNoProjectPick(projectPath)) {
     setBranches(null);
     setBranch(null);
     return;
@@ -2582,7 +2614,7 @@ useEffect(() => {
 
 useEffect(() => {
   const setupListener = async () => {
-    const unlisten = await listen<AgentEvent>("agent_event", (event) => {
+    const onEvent = (event: { payload: AgentEvent }) => {
       const agentEvent = event.payload;
 
         // A signal to re-read git and GitHub, never a row: kept out of the
@@ -2908,8 +2940,14 @@ useEffect(() => {
             }
         }
 
-    });
-    return unlisten;
+    };
+    const unlisten = await listen<AgentEvent>("agent_event", onEvent);
+    // A card answered while its server is down closes here as a real answer would.
+    const unhold = onHeldClose((payload) => onEvent({ payload }));
+    return () => {
+      unlisten();
+      unhold();
+    };
   };
 
   const listenerPromise = setupListener();
@@ -3080,7 +3118,11 @@ const missedFromTail = async (sessionId: string, held: AgentEvent[]) => {
 /// statuses are that server's to say, and its socket never dropped.
 useEffect(() => {
   const listenerPromise = listen<LiveState>("live_state", ({ payload, server }) => {
-    const { asks, tasks, secrets = [] } = payload;
+    const { tasks } = payload;
+    // A card answered while this server was down stays closed until that answer lands.
+    const unheld = (e: AgentEvent) => !("requestId" in e.payload && answerHeld(e.payload.requestId));
+    const asks = payload.asks.filter(unheld);
+    const secrets = (payload.secrets ?? []).filter(unheld);
     for (const e of [...asks, ...tasks]) noteSession(e.sessionId, server);
     const ours = (sessionId: string) => serverOfSession(sessionId) === server;
     const without = <T,>(map: Record<string, T>): Record<string, T> =>

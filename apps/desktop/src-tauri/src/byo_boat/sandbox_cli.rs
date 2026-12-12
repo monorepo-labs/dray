@@ -64,7 +64,28 @@ async fn run(request: SandboxRequest) -> Result<Value, String> {
             super::boat_base_delete(repo, None).await?;
             Ok(Value::Null)
         }
+        SandboxRequest::Log { repo, app } => log(&repo, app).await,
     }
+}
+
+/// A failed step's full output, with the step's name: `app` by its path.
+async fn log(repo: &str, app: Option<String>) -> Result<Value, String> {
+    let current = base(repo).await?;
+    let (name, key) = match app {
+        Some(path) => {
+            let path = path.trim().trim_end_matches('/');
+            let path = if path.is_empty() { "." } else { path };
+            let failed = current.failed_apps.iter().find(|f| f.path == path).ok_or_else(|| format!("{path} didn't fail in the last build."))?;
+            let key = failed.log.clone().ok_or_else(|| format!("No log of {path} was kept."))?;
+            (current.steps.iter().find(|s| s.log.as_deref() == Some(&key)).map(|s| s.name.clone()), key)
+        }
+        None => {
+            let step = current.steps.iter().find(|s| s.log.is_some()).ok_or("The last build kept no log: no step of it failed.")?;
+            (Some(step.name.clone()), step.log.clone().unwrap_or_default())
+        }
+    };
+    let text = super::boat_base_log(repo.to_string(), Some(key.clone()), None).await?;
+    Ok(json!({ "step": name, "log": key, "text": text }))
 }
 
 fn provider_of(name: &str) -> Result<&'static str, String> {
@@ -91,6 +112,7 @@ async fn status() -> Result<Value, String> {
                 "builtAt": b.built_at,
                 "setUp": b.setup.is_some(),
                 "failedApps": b.failed_apps.len(),
+                "cancelledAt": b.cancelled_at,
             })
         })
         .collect();
@@ -121,6 +143,7 @@ async fn base(repo: &str) -> Result<BoatBase, String> {
         auto: None,
         auto_from: None,
         failed_apps: Vec::new(),
+        cancelled_at: None,
     }))
 }
 

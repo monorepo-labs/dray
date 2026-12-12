@@ -46,6 +46,7 @@ Options:
 |---|---|
 | `--project <path>` | Repo to run in. Defaults to the current session's, or the repo you are in. With `--no-worktree`, any folder. |
 | `--no-worktree` | Run in the `--project` folder as it is, with no worktree or branch — see *Work outside a worktree*. |
+| `--no-project` | Run in a fresh scratch folder with no project, repo or worktree — see *Work that belongs to no project*. |
 | `--model <alias>` | `opus`, `sonnet`, `fable`, `haiku` on Claude Code; a `provider/model` id on pi. Defaults to the current session's model — see *Model and effort*. |
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra`. Defaults to the current session's — see *Model and effort*. |
 | `--harness <name>` | `claude_code`, `codex`, `pi`, `fx` or `grok`. Defaults to the current session's. |
@@ -217,6 +218,18 @@ own checkout, or a folder that is no repo at all. It is for work that changes no
 repo's files — setting up a machine, infra, research. **Never for editing a
 repo**: the session shares that checkout with the user and every other session
 in it. It takes no `--base`.
+
+### Work that belongs to no project
+
+```bash
+dray session new --no-project "Compare three hosted Postgres providers on price and limits"
+```
+
+`--no-project` runs the session in a fresh scratch folder of its own on the
+machine that runs it, with no repo, branch or worktree. For research, planning,
+drafting and questions that belong to no repo. It takes no `--project`,
+`--base` or `--no-worktree`. The sidebar lists it under **No project**, and
+settling it leaves the folder on disk.
 
 `'~'` is the home folder of the machine that runs it. Quoted, so with
 `--machine` the shell leaves it for that machine to expand; unquoted, it is this
@@ -816,6 +829,7 @@ dray sandbox base set acme/app --app apps/api --build "cargo build" --on
 dray sandbox base set acme/app --env-file "$file" # env vars from a dotenv file, `-` for stdin
 dray sandbox base build acme/app --no-wait        # start a build; `wait` follows it
 dray sandbox base wait acme/app --max-minutes 1   # follow it, a line per step, then how each app did
+dray sandbox base log acme/app --app apps/api    # the whole output of a failed step; no --app for Install's
 dray sandbox base rm acme/app                     # delete the base and its snapshot
 ```
 
@@ -839,8 +853,10 @@ and where it says the page hands back a code, ask for that code the same way.
 **A build takes from minutes to most of an hour**, longer than a shell call may
 run. Start it with `--no-wait` and follow it with `base wait --max-minutes 1`,
 again until it ends, or run the waiting form in the background. A build ends
-ready even when some apps fail: each failed app is printed with its error, and
-the rest of the base is saved. **Fixing one** is reading that error, changing
+ready even when some apps fail: each failed app is printed with the lines of
+its output that name the error, and the rest of the base is saved. Those lines
+are a pick; where they don't say enough, `base log` prints the step's whole
+output. A base build runs no app's tests. **Fixing one** is reading that error, changing
 the setup — a missing system package goes in `--install`, before the project's
 own install; a wrong command in that app's `--build` — and building again,
 which starts from the base there is (`--fresh` starts from the sign-ins). Turn

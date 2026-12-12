@@ -36,3 +36,13 @@ export function stripSenderPrefix(text: string, from: MessageSender | null | und
   }
   return text;
 }
+
+/// How many lines a bubble shows before "Show more": one for a message another
+/// agent sent, twenty for one the reader typed.
+///
+/// An agent's message is read through the reply it prompts, so drawn in full it
+/// buries the conversation it feeds. A routine is the reader's own prompt fired
+/// on a clock, not an agent speaking, so it keeps the reader's clamp.
+export function clampLines(from: MessageSender | null | undefined): number {
+  return from && !from.routine ? 1 : 20;
+}

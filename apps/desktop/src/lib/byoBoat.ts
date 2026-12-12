@@ -332,6 +332,7 @@ export function sandboxApi(p: SandboxProvider) {
     reveal: (server: ServerId, repo: string) => call<Record<string, string>>(p, "boat_base_reveal", { repo }, server),
     build: (server: ServerId, repo: string, current: boolean) => call<BoatBase>(p, "boat_base_build", { repo, current }, server),
     cancel: (server: ServerId, repo: string) => call<BoatBase>(p, "boat_base_cancel", { repo }, server),
+    log: (server: ServerId, repo: string, step: string) => call<string>(p, "boat_base_log", { repo, step }, server),
     remove: (server: ServerId, repo: string) => call<null>(p, "boat_base_delete", { repo }, server),
     sizes: (server: ServerId) => call<BoatSizes>(p, "boat_sizes", {}, server),
     setSize: (server: ServerId, size: string) => call<null>(p, "boat_set_size", { size }, server),

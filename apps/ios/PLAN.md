@@ -23,6 +23,11 @@ phone reads and drives it over the same WebSocket the desktop uses
   in a sheet that can also send, and Cancel asks first. A swipe up from the
   resting orb or under it opens that sheet too, on every dock (#1302);
   "Swipe up to type" sits over the orb until the reader has done it three times.
+  Claude Code's guess at the next prompt (`prompt_suggestion`, `live_state`'s
+  `suggestions`, #1894) takes that line's place in an empty dock, led by a
+  sparkle: a swipe left to right or a tap makes it the draft, the desktop's
+  Tab; in the field and the sheet it is the placeholder and a sparkle key fills it in. The session going
+  `in_progress` retires it, as on the server. Android's #2063 is the twin.
   The sheet opens short over the keyboard, as Android's does, and a drag up
   its header takes it to full height (#1415): one detent at a time, since a
   sheet offered both goes to the larger as soon as the keyboard is up. A
@@ -70,6 +75,12 @@ phone reads and drives it over the same WebSocket the desktop uses
   own; a tap opens one in place with Reply and Dismiss (`dismiss_question`,
   final on every device). Questions and task rows swipe to reply too, and a task
   row has Reply.
+- **Subtasks** (#2064, the desktop's #2005): in a bot's Tasks sheet a subtask
+  draws the six-point asterisk where the face goes, or the orb while it works,
+  and a tap on the asterisk opens its parent. A parent's asterisk spins on the
+  right only while a subtask works, as does a list row's whose hidden subtask
+  works. A task's chat carries a Subtasks card at its foot while it has
+  unsettled subtasks, Waiting on you's shape and cap; never a bot's chat.
 - **A bot's Library** (#1753) in its Tasks sheet, the desktop's: its `docs/`
   files and what it filed (`list_library`), pinned first, search, filter and
   Load more past ten. A long press pins, copies or removes. A link opens in

@@ -33,6 +33,11 @@ capturing a session and committing it.
 | `cancel.jsonl` | Stop. The killed call gets **no terminal update at all** — and a sibling already running still lands its result, which is why "a cancelled turn answers nothing" is the wrong reading. |
 | `ask_user.jsonl` | `_x.ai/ask_user_question`, including a single-select question sending `multiSelect: null` rather than omitting it. |
 | `subagent.jsonl` | A `spawn_subagent` child streaming its **whole transcript** down the parent's pipe under its own session id. The filter every other fixture takes for granted. |
+| `hook_annotation.jsonl` | Grok Build **1.0.106**, against a local stand-in model endpoint (`GROK_XAI_API_BASE_URL`, a dummy `XAI_API_KEY`, a scratch `GROK_HOME`), so the model's replies are canned and the hooks are real. A `UserPromptSubmit` hook blocking a prompt — `hook_annotation` with no `kind`, then a `cancelled` turn — and a `PreToolUse` hook denying a shell call, whose `kind: "tool_outcome"` sentence the failed call's own result repeats. |
+
+`memory_dream_*` has no fixture: an API-key login runs no memory, so nothing
+here can make grok dream. Its shapes are pinned by hand in
+[parser.rs](../parser.rs), from the serde names in the 1.0.106 binary.
 
 `_x.ai/exit_plan_mode` has no fixture on purpose: it is a client *request* with a
 three-field body, so the hand-written JSON in [permissions.rs](../permissions.rs)

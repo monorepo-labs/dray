@@ -70,8 +70,9 @@ pub mod login;
 /// `dray ask`, the questions an agent files for the reader (#1937). v39
 /// added `dray bot memory`, for v30's reason. v40 added `dray session
 /// message`, the text of a message a reply names by id (#2020). v41 added
-/// `dray sandbox`, for v30's reason, and v42 `dray terminal`.
-pub const PROTOCOL_VERSION: u32 = 42;
+/// `dray sandbox`, for v30's reason, and v42 `dray terminal`. v43 added
+/// `dray sandbox base log`, which a v41 server reads as a broken CLI.
+pub const PROTOCOL_VERSION: u32 = 43;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -186,6 +187,7 @@ impl Request {
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
             Request::BotMemory(_) => 39,
             Request::ReadMessage(_) => 40,
+            Request::Sandbox(SandboxRequest::Log { .. }) => 43,
             Request::Sandbox(_) => 41,
             Request::Terminal(_) => 42,
         }
@@ -370,6 +372,13 @@ pub enum SandboxRequest {
     Build { repo: String, fresh: bool },
     Cancel { repo: String },
     Remove { repo: String },
+    /// The full output a step of the last build failed with: `app` names a
+    /// failed app by its path, none the first failed step.
+    Log {
+        repo: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
+    },
 }
 
 /// What `dray sandbox base set` changes; anything `None` stays.
@@ -1436,6 +1445,13 @@ pub struct CreateSession {
     /// worktree, which [`SessionSummary::worktree_name`] shows the CLI.
     #[serde(default)]
     pub no_worktree: bool,
+    /// Run in a fresh scratch folder of the machine's own, with no project,
+    /// repo or worktree (#1853). For research, planning and drafting.
+    ///
+    /// No protocol bump, as with `no_worktree`: an old app ignores it and runs
+    /// in the caller's project, which [`SessionSummary::cwd`] shows the CLI.
+    #[serde(default)]
+    pub no_project: bool,
     /// `auto`, `manual`, `plan` or `bypassPermissions`. `None` inherits the
     /// parent's stance, except under a bot, whose tasks start on Auto whatever
     /// its chat runs on. A string, since the CLI has no use for the enum.
@@ -1936,6 +1952,29 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
+/// The folder under a Dray home that holds every task with no project (#1853).
+pub const SCRATCH_DIR: &str = "scratch";
+
+/// Whether `path` is a task's scratch folder: `scratch/<YYYY-MM-DD>-…-<6 hex>`.
+/// Nothing on the index marks a projectless task, so this is how every reader
+/// knows one; `isScratchPath` in the app's `scratch.ts` is the same rule.
+pub fn is_scratch_path(path: &str) -> bool {
+    let mut parts = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
+    let (Some(name), Some(parent)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let bytes = name.as_bytes();
+    let dated = bytes.len() >= 17
+        && bytes[..11].iter().enumerate().all(|(i, b)| match i {
+            4 | 7 | 10 => *b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+    dated && parent == SCRATCH_DIR && {
+        let tail = &bytes[bytes.len() - 7..];
+        tail[0] == b'-' && tail[1..].iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+}
+
 /// How each package manager installs git, the first one found winning. The
 /// app shows the same line to copy where `dray setup` would print it, so the
 /// two are one table.
@@ -1951,6 +1990,18 @@ pub const GIT_INSTALLS: [(&str, &str); 6] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_scratch_folder_reads_as_one() {
+        assert!(is_scratch_path("/Users/me/.dray/scratch/2026-12-07-notes-a1b2c3"));
+        assert!(is_scratch_path("/Users/me/.dray/scratch/2026-12-07-a1b2c3/"));
+        assert!(is_scratch_path(r"C:\Users\me\.dray\scratch\2026-12-07-notes-a1b2c3"));
+        assert!(!is_scratch_path("/Users/me/.dray/scratch"));
+        assert!(!is_scratch_path("/Users/me/code/scratch/notes"));
+        assert!(!is_scratch_path("/Users/me/code/2026-12-07-notes-a1b2c3"));
+        assert!(!is_scratch_path("/Users/me/.dray/scratch/2026-12-07-notes-a1b2cz"));
+        assert!(!is_scratch_path("/Users/me/.dray/scratch/2026-12-07-notes-a1b2c3/sub"));
+    }
 
     #[test]
     fn pair_link_encodes_every_part() {
@@ -2183,6 +2234,8 @@ mod tests {
             action: TerminalAction::Read { lines: None },
         });
         assert_eq!(Envelope::new(terminal.clone()).v, 42);
+        let log = Request::Sandbox(SandboxRequest::Log { repo: "o/r".into(), app: None });
+        assert_eq!(Envelope::new(log.clone()).v, 43);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2203,7 +2256,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox, &terminal])
+            .chain([&memory, &message, &sandbox, &terminal, &log])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

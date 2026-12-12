@@ -446,6 +446,7 @@ mod collect {
 
     async fn collect(app: &Sink, backoff: &mut HashMap<String, (Instant, Duration)>) {
         let list = load().await;
+        crate::secrets::forget_held(&list.iter().map(|r| r.machine.clone()).collect()).await;
         if list.is_empty() {
             return;
         }
@@ -535,7 +536,10 @@ mod collect {
         crate::stalls::remote_answered(&saved.id, &saved.name, taken.facts.clone()).await;
         let said = taken.reports.iter().map(|r| (r.child.clone(), r.text.clone()));
         crate::stalls::note_said(&saved.id, said).await;
-        for ask in &taken.secrets {
+        // Declines held while it was down go first; their asks are still in
+        // this answer, and their cards are already closed.
+        let declined = crate::secrets::flush_held(saved).await;
+        for ask in taken.secrets.iter().filter(|a| !declined.contains(&a.request_id)) {
             if let Some((_, to)) = open.iter().find(|(r, _)| r.child == ask.child) {
                 crate::secrets::relay(saved, ask.clone(), to, app).await;
             }

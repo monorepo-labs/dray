@@ -314,6 +314,8 @@ struct LiveState: Decodable {
     /// Every session's open questions (#1937), kept on disk by the server. Absent
     /// from a server that predates them, which keeps none.
     let questions: [Lenient<OpenQuestion>]?
+    /// Each session's suggested next prompt (#1894); absent from a server that makes none.
+    let suggestions: [PromptSuggestion]?
 }
 
 /// What a sent message replies to (#1937): a message in the chat, an open
@@ -482,6 +484,12 @@ struct HeldFlag: Decodable, Equatable {
 
 struct HeldChanged: Decodable {
     let held: [HeldFlag]
+}
+
+/// `prompt_suggestion`: Claude Code's guess at the reader's next prompt (#1894), never logged.
+struct PromptSuggestion: Decodable {
+    let sessionId: String
+    let text: String
 }
 
 struct StatusEvent: Decodable {

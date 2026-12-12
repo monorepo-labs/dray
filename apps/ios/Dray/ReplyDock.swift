@@ -35,6 +35,8 @@ struct ReplyDock: View {
     private var busy: Bool { item?.busy ?? false }
     private var dictation: Dictation { Dictations.shared.state(key) }
     private var text: String { (store.drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The agent's guess at the next message, while there are no words of the reader's own.
+    private var ghost: String? { (store.drafts[key] ?? "").isEmpty ? store.suggestions[key] : nil }
     /// Nothing can transcribe: a text field stands where the orb would. Never mid-recording,
     /// or losing the one server that could would take Done away with the mic still on.
     private var typing: Bool { store.typesOnly && dictation == .idle }
@@ -93,6 +95,13 @@ struct ReplyDock: View {
             }
             if !open, let line = hint ?? note {
                 KeptNote(line: line, draft: key).transition(.opacity)
+            } else if !open, !typing, let ghost {
+                // The phone's Tab: the words become the draft, the bubble waiting to send or edit.
+                GhostLine(text: ghost) {
+                    Haptic.tap()
+                    store.drafts[key] = ghost
+                }
+                .transition(.opacity)
             } else if !open, !typing, swiped < SwipeHint.learned {
                 Text(SwipeHint.line).font(Theme.Font.footnote).foregroundStyle(Theme.tertiary).transition(.opacity)
             }
@@ -100,7 +109,7 @@ struct ReplyDock: View {
                 // Dim while the server or the network is away; the banner up top says why, and typing still works.
                 if typing {
                     ChatInput(placeholder: "Message", text: Binding(get: { store.drafts[key] ?? "" }, set: { store.drafts[key] = $0 }),
-                              sending: sending, sendable: !text.isEmpty && !sending && sendable, send: send, assist: assist)
+                              sending: sending, sendable: !text.isEmpty && !sending && sendable, send: send, assist: assist, ghost: ghost)
                 } else {
                     // New task's size while it listens; back to rest size once the bubble takes the room.
                     DockOrb(draft: key, size: phase == .recording || phase == .transcribing ? 120 : 76, tap: tapped)
@@ -139,6 +148,7 @@ struct ReplyDock: View {
         .animation(Theme.motion, value: hint)
         .animation(Theme.motion, value: connected)
         .animation(Theme.motion, value: store.replies[key])
+        .animation(Theme.motion, value: ghost)
         .onChange(of: phase) { confirming = false }
         // The bot sheet's pick is the newer word on model and effort; the dock's own would override it.
         .onChange(of: pick) {
@@ -167,7 +177,7 @@ struct ReplyDock: View {
         }
         .sheet(isPresented: $editing) {
             TextSheet(title: sheetTitle, text: Binding(get: { store.drafts[key] ?? "" }, set: { store.drafts[key] = $0 }),
-                      send: { editing = false; send() }, sendable: dictation == .idle, assist: assist)
+                      send: { editing = false; send() }, sendable: dictation == .idle, assist: assist, ghost: ghost)
         }
         .sheet(isPresented: $picking) { thisTask }
         // Leaving mid-recording sends what was said into this session's draft, the desktop's rule.

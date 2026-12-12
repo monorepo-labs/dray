@@ -169,7 +169,8 @@ fn fork(world: &mut World, prefix: &str, source: &str) -> Option<String> {
 }
 
 fn snapshot(world: &mut World, source: &str, name: &str) {
-    let id = format!("sn_{}", world.snapshots.len() + 1);
+    world.next += 1;
+    let id = format!("sn_{}", world.next);
     copy_dir(&world.root.join("boxes").join(source), &world.root.join("snapshots").join(&id));
     world.snapshots.insert(name.into(), id);
 }
@@ -277,7 +278,12 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
                     answer(200, json!({ "exitCode": exit, "stdout": stdout }))
                 }
                 ("POST", ["saved-snapshots"]) => {
-                    snapshot(&mut world.lock().unwrap(), body["sandboxId"].as_str().unwrap(), body["name"].as_str().unwrap());
+                    let mut w = world.lock().unwrap();
+                    let name = body["name"].as_str().unwrap();
+                    // Measured: a name Boat holds answers done and keeps the first.
+                    if !w.snapshots.contains_key(name) {
+                        snapshot(&mut w, body["sandboxId"].as_str().unwrap(), name);
+                    }
                     answer(201, json!({ "snapshot": { "status": "pending" } }))
                 }
                 ("GET", ["saved-snapshots", name]) => match world.lock().unwrap().snapshots.contains_key(*name) {
