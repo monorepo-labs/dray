@@ -1,4 +1,4 @@
-import { providerLabel, sandboxIo, type SandboxProvider } from "@/lib/byoBoat";
+import { sandboxIo, sandboxLabel, type SandboxId } from "@/lib/byoBoat";
 import { placeTask, type Placed, type PlaceIo, type PlaceStep } from "@/lib/cloud";
 import { serverOlderThan, SINCE } from "@/lib/serverUpdate";
 import { invoke, type ServerId } from "@/lib/transport";
@@ -17,8 +17,8 @@ export type BoatTarget = {
   size: string | null;
   /// The server holding the key, which makes the machine.
   key: ServerId;
-  /// The provider the machine is on.
-  provider: SandboxProvider;
+  /// The sandbox account the machine is on.
+  provider: SandboxId;
 };
 
 /// What the agent on it starts on, as `prewarm_session` takes it.
@@ -88,7 +88,7 @@ export function warmBoat(target: BoatTarget, agent: BoatAgent) {
         h.step = step;
         h.onStep(step);
       },
-      `${providerLabel(target.provider)} machine`,
+      `${sandboxLabel(target.provider)} machine`,
     );
     h.placed.then(
       (placed) => {

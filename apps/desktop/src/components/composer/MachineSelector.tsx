@@ -20,16 +20,16 @@ import { type ReactNode, useState } from "react";
 
 import SandboxIcon from "@/components/SandboxIcon";
 import {
-  PROVIDERS,
-  providerLabel,
+  providerOf,
   refreshBoatSizes,
+  sandboxLabel,
   sandboxPicked,
   setBoatSize,
   setSandboxPick,
   useBoatPicks,
   useSandboxAccounts,
   useSandboxSizes,
-  type SandboxProvider,
+  type SandboxId,
 } from "@/lib/byoBoat";
 import { CLOUD_TASKS, cloudPicked, cloudSizeFor, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
 import {
@@ -54,8 +54,7 @@ import type { Project } from "@/types/events";
 
 /// The Cloud and sandbox entries' radio values, which no path can be.
 const CLOUD = "cloud:";
-const sandboxValue = (p: SandboxProvider) => `sandbox:${p}`;
-const providerOfValue = (value: string) => PROVIDERS.find((p) => sandboxValue(p) === value) ?? null;
+const sandboxValue = (id: SandboxId) => `sandbox:${id}`;
 
 
 /// This Mac's mark, from Paper's machine menu (v2 · 1).
@@ -126,7 +125,7 @@ export default function MachineSelector({
   const open = cloudOpen(pick);
   const picked = open && cloudPicked(projectKey(current));
   // The reader's own sandbox accounts, where any server here holds a key (#1861, #1957).
-  const offered = slug ? PROVIDERS.filter((p) => accounts[p].connected) : [];
+  const offered = slug ? accounts.filter((a) => a.account.connected).map((a) => a.id) : [];
   const offersBoat = offered.length > 0;
   const sandbox = sandboxPicked(projectKey(current));
   const on = sandbox && offered.includes(sandbox) ? sandbox : null;
@@ -142,10 +141,10 @@ export default function MachineSelector({
   const onSize = onSizes?.sizes.find((z) => z.id === onSizes.picked);
 
   const choose = (next: string) => {
-    const provider = providerOfValue(next);
+    const account = offered.find((id) => sandboxValue(id) === next) ?? null;
     setCloudPick(projectKey(current), next === CLOUD);
-    setSandboxPick(projectKey(current), provider);
-    if (next !== CLOUD && !provider) onSelect(next);
+    setSandboxPick(projectKey(current), account);
+    if (next !== CLOUD && !account) onSelect(next);
   };
   const chooseCloudOrg = (id: string) => {
     if (!slug) return;
@@ -173,14 +172,14 @@ export default function MachineSelector({
               className="max-w-40 gap-1.5 px-1.5 text-ui text-muted-foreground disabled:opacity-100"
             >
               {on ? (
-                <SandboxIcon provider={on} className="size-3.5 shrink-0" />
+                <SandboxIcon provider={providerOf(on)} className="size-3.5 shrink-0" />
               ) : picked ? (
                 <CloudIcon className="size-3.5 shrink-0" />
               ) : (
                 machineIcon(serverOfPath(current.path))
               )}
               {on ? (
-                <SizeLabel label={providerLabel(on)} size={onSize} />
+                <SizeLabel label={sandboxLabel(on, accounts)} size={onSize} />
               ) : picked ? (
                 <SizeLabel label="Cloud" size={pickedSize} />
               ) : (
@@ -270,15 +269,15 @@ export default function MachineSelector({
               </DropdownMenuRadioItem>
             );
           })}
-          {/* Each provider's sizes as Cloud's: the plan's own, the pick kept by the key's server. */}
+          {/* Each account's sizes as Cloud's: the plan's own, the pick kept by the key's server. */}
           {offered.map((p) => {
             const sizes = sandboxSizes[p];
-            const icon = <SandboxIcon provider={p} className="size-3.5 text-muted-foreground" />;
+            const icon = <SandboxIcon provider={providerOf(p)} className="size-3.5 text-muted-foreground" />;
             return sizes?.sizes.length ? (
               <SizedRow
                 key={p}
                 icon={icon}
-                label={providerLabel(p)}
+                label={sandboxLabel(p, accounts)}
                 sizes={sizes.sizes}
                 size={sizes.picked}
                 picked={on === p}
@@ -291,7 +290,7 @@ export default function MachineSelector({
             ) : (
               <DropdownMenuRadioItem key={p} value={sandboxValue(p)} className="gap-2 text-ui">
                 {icon}
-                <span className="flex-1">{providerLabel(p)}</span>
+                <span className="flex-1">{sandboxLabel(p, accounts)}</span>
               </DropdownMenuRadioItem>
             );
           })}

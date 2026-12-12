@@ -57,41 +57,10 @@ impl Provider {
         Provider::ALL.into_iter().find(|p| p.id() == id)
     }
 
-    /// A command's `provider` argument: none is Boat, as every app before
-    /// the others sends.
-    pub fn from_arg(arg: Option<String>) -> Result<Provider, String> {
-        match arg.as_deref() {
-            None | Some("") => Ok(Provider::Boat),
-            Some(id) => Provider::parse(id).ok_or_else(|| format!("{id} isn't a sandbox provider")),
-        }
-    }
-
-    /// Where the reader's key is kept, beside every other credential here.
-    pub fn key_name(self) -> String {
-        format!("{}:api_key", self.id())
-    }
-
-    /// One of this provider's files in the server's config dir: Boat's keep
-    /// the names they had before the others came.
-    pub fn file(self, what: &str) -> String {
-        format!("{}-{what}.json", self.id())
-    }
-
-    /// A task machine's `byo` mark on its saved row: Boat's sandbox id bare,
-    /// as rows from before the others carry it, else `<provider>:<id>`.
-    pub fn byo_mark(self, sandbox: &str) -> String {
-        match self {
-            Provider::Boat => sandbox.to_string(),
-            _ => format!("{}:{sandbox}", self.id()),
-        }
-    }
-
     /// The provider and sandbox id a `byo` mark names.
     pub fn of_byo(mark: &str) -> (Provider, &str) {
-        match mark.split_once(':') {
-            Some((p, id)) => Provider::parse(p).map_or((Provider::Boat, mark), |p| (p, id)),
-            None => (Provider::Boat, mark),
-        }
+        let (account, sandbox) = Account::of_byo(mark);
+        (account.provider, sandbox)
     }
 
     /// Sizes it starts, smallest first.
@@ -186,6 +155,96 @@ impl Provider {
             Provider::Instabox => id.len() == 28 && id.starts_with("m_") && lower(&id[2..]),
             Provider::Agent37 => id.len() == 10 && lower(id),
             Provider::E2b => (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+        }
+    }
+}
+
+/// One account connected on a provider: its key, sign-ins sandbox, bases and
+/// machines. The first on each provider is slot 0 and spelled as the provider
+/// itself, so every key, file and mark from before several were kept is that
+/// account's; another has a random slot, so two servers adding one each
+/// rarely pick the same id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Account {
+    pub provider: Provider,
+    pub slot: u32,
+}
+
+/// An account is its provider for everything but where it keeps its things.
+impl std::ops::Deref for Account {
+    type Target = Provider;
+    fn deref(&self) -> &Provider {
+        &self.provider
+    }
+}
+
+impl Account {
+    /// Slot 0, whose keys and files keep the names they had before several accounts.
+    pub fn first(provider: Provider) -> Account {
+        Account { provider, slot: 0 }
+    }
+
+    /// `boat`, or `boat-1a2b3c4d` for another Boat account.
+    pub fn id(self) -> String {
+        match self.slot {
+            0 => self.provider.id().to_string(),
+            slot => format!("{}-{slot:08x}", self.provider.id()),
+        }
+    }
+
+    /// A bare provider id is its first account, `<provider>-<8 hex>` another;
+    /// a zero slot in that form is refused, since the bare id already names it.
+    pub fn parse(id: &str) -> Option<Account> {
+        match id.split_once('-') {
+            None => Provider::parse(id).map(Account::first),
+            Some((p, slot)) if slot.len() == 8 && slot.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) => {
+                let slot = u32::from_str_radix(slot, 16).ok().filter(|s| *s != 0)?;
+                Provider::parse(p).map(|provider| Account { provider, slot })
+            }
+            Some(_) => None,
+        }
+    }
+
+    /// A command's `provider` argument, which names an account: none is the
+    /// first Boat one, as every app before the others sends.
+    pub fn from_arg(arg: Option<String>) -> Result<Account, String> {
+        match arg.as_deref() {
+            None | Some("") => Ok(Account::first(Provider::Boat)),
+            Some(id) => Account::parse(id).ok_or_else(|| format!("{id} isn't a sandbox provider")),
+        }
+    }
+
+    /// Where the reader's key is kept, beside every other credential here.
+    pub fn key_name(self) -> String {
+        format!("{}:api_key", self.id())
+    }
+
+    /// The account a credential name is the key of.
+    pub fn of_key_name(name: &str) -> Option<Account> {
+        name.strip_suffix(":api_key").and_then(Account::parse)
+    }
+
+    /// One of this account's files in the server's config dir: the first
+    /// one's keep the names they had before several came.
+    pub fn file(self, what: &str) -> String {
+        format!("{}-{what}.json", self.id())
+    }
+
+    /// A task machine's `byo` mark on its saved row: the first Boat
+    /// account's sandbox id bare, as rows from before the others carry it,
+    /// else `<account>:<id>`.
+    pub fn byo_mark(self, sandbox: &str) -> String {
+        match (self.provider, self.slot) {
+            (Provider::Boat, 0) => sandbox.to_string(),
+            _ => format!("{}:{sandbox}", self.id()),
+        }
+    }
+
+    /// The account and sandbox id a `byo` mark names.
+    pub fn of_byo(mark: &str) -> (Account, &str) {
+        match mark.split_once(':') {
+            Some((a, id)) => Account::parse(a).map_or((Account::first(Provider::Boat), mark), |a| (a, id)),
+            None => (Account::first(Provider::Boat), mark),
         }
     }
 }
@@ -333,16 +392,37 @@ pub enum Snap {
     Missing,
 }
 
+/// Whose a key is, as far as its provider says.
+#[derive(Debug, Clone, Default)]
+pub struct Who {
+    pub login: Option<String>,
+    pub org: Option<String>,
+}
+
+/// A sandbox [`Conn::begin`] made, by id, perhaps not finished.
+#[derive(Debug)]
+pub struct Begun {
+    pub id: String,
+    rest: Option<super::instabox::Begun>,
+}
+
+impl Begun {
+    /// One with nothing left to wait on.
+    pub fn made(id: String) -> Begun {
+        Begun { id, rest: None }
+    }
+}
+
 /// The reader's key on one provider: every call Dray makes there.
 #[derive(Debug, Clone)]
 pub struct Conn {
-    pub provider: Provider,
+    pub account: Account,
     pub key: String,
 }
 
 macro_rules! each {
     ($self:ident, $m:ident ( $($arg:expr),* )) => {
-        match $self.provider {
+        match $self.account.provider {
             Provider::Boat => super::boat_api::$m(&$self.key, $($arg),*).await,
             Provider::Instabox => super::instabox::$m(&$self.key, $($arg),*).await,
             Provider::Agent37 => super::agent37::$m(&$self.key, $($arg),*).await,
@@ -353,13 +433,18 @@ macro_rules! each {
 
 impl Conn {
     pub fn label(&self) -> &'static str {
-        self.provider.label()
+        self.account.label()
     }
 
     /// Whose key it is, where the provider says, after checking it may list
     /// sandboxes, which every machine call needs.
-    pub async fn verify(&self) -> Result<Option<String>, (ConnectFailure, String)> {
-        each!(self, verify())
+    pub async fn verify(&self) -> Result<Who, (ConnectFailure, String)> {
+        let login = each!(self, verify())?;
+        let org = match self.account.provider {
+            Provider::Boat => super::boat_api::org(&self.key).await,
+            _ => None,
+        };
+        Ok(Who { login, org })
     }
 
     /// The sizes the reader's plan starts now, smallest first.
@@ -372,6 +457,23 @@ impl Conn {
     /// the create where [`Provider::files_at_create`].
     pub async fn create(&self, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<String, Refusal> {
         each!(self, create(from, name, size, files))
+    }
+
+    /// [`Conn::create`] in two: this answers as soon as the sandbox exists,
+    /// so a caller can record it before [`Conn::finish`] waits for the rest.
+    /// Only Instabox has a rest, the operation making it.
+    pub async fn begin(&self, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<Begun, Refusal> {
+        match self.account.provider {
+            Provider::Instabox => super::instabox::begin(&self.key, from, name, size, files).await.map(|b| Begun { id: b.id.clone(), rest: Some(b) }),
+            _ => self.create(from, name, size, files).await.map(Begun::made),
+        }
+    }
+
+    pub async fn finish(&self, begun: Begun) -> Result<String, Refusal> {
+        match begun.rest {
+            Some(rest) => super::instabox::finish(&self.key, rest).await,
+            None => Ok(begun.id),
+        }
     }
 
     pub async fn get(&self, id: &str) -> Result<Sandbox, Refusal> {
@@ -514,9 +616,10 @@ mod tests {
 
     #[test]
     fn byo_marks_keep_boat_bare_and_name_the_rest() {
-        assert_eq!(Provider::Boat.byo_mark("bx_78wjsmzd"), "bx_78wjsmzd");
-        assert_eq!(Provider::of_byo("bx_78wjsmzd"), (Provider::Boat, "bx_78wjsmzd"));
-        let mark = Provider::Instabox.byo_mark("m_abc");
+        let boat = Account::first(Provider::Boat);
+        assert_eq!(boat.byo_mark("bx_78wjsmzd"), "bx_78wjsmzd");
+        assert_eq!(Account::of_byo("bx_78wjsmzd"), (boat, "bx_78wjsmzd"));
+        let mark = Account::first(Provider::Instabox).byo_mark("m_abc");
         assert_eq!(mark, "instabox:m_abc");
         assert_eq!(Provider::of_byo(&mark), (Provider::Instabox, "m_abc"));
         assert_eq!(Provider::of_byo("agent37:ab12cd34ef"), (Provider::Agent37, "ab12cd34ef"));
@@ -524,17 +627,36 @@ mod tests {
     }
 
     #[test]
+    fn a_second_account_keeps_its_own_key_files_and_marks() {
+        let second = Account { provider: Provider::Boat, slot: 0x1a2b3c4d };
+        assert_eq!(second.id(), "boat-1a2b3c4d");
+        assert_eq!(Account::parse("boat-1a2b3c4d"), Some(second));
+        assert_eq!(second.key_name(), "boat-1a2b3c4d:api_key");
+        assert_eq!(Account::of_key_name("boat-1a2b3c4d:api_key"), Some(second));
+        assert_eq!(Account::of_key_name("boat:api_key"), Some(Account::first(Provider::Boat)));
+        assert_eq!(Account::of_key_name("boat:env:o/r"), None);
+        assert_eq!(second.file("bases"), "boat-1a2b3c4d-bases.json");
+        let mark = second.byo_mark("bx_78wjsmzd");
+        assert_eq!(mark, "boat-1a2b3c4d:bx_78wjsmzd");
+        assert_eq!(Account::of_byo(&mark), (second, "bx_78wjsmzd"));
+        assert_eq!(Provider::of_byo(&mark), (Provider::Boat, "bx_78wjsmzd"));
+        for wrong in ["boat-00000000", "boat-1A2B3C4D", "boat-1a2b3c", "vercel-1a2b3c4d", "boat-1a2b3c4d-x"] {
+            assert_eq!(Account::parse(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
     fn a_missing_provider_argument_is_boat() {
-        assert_eq!(Provider::from_arg(None), Ok(Provider::Boat));
-        assert_eq!(Provider::from_arg(Some("agent37".into())), Ok(Provider::Agent37));
-        assert!(Provider::from_arg(Some("vercel".into())).is_err());
+        assert_eq!(Account::from_arg(None), Ok(Account::first(Provider::Boat)));
+        assert_eq!(Account::from_arg(Some("agent37".into())), Ok(Account::first(Provider::Agent37)));
+        assert!(Account::from_arg(Some("vercel".into())).is_err());
     }
 
     #[test]
     fn files_keep_boats_old_names() {
-        assert_eq!(Provider::Boat.file("bases"), "boat-bases.json");
-        assert_eq!(Provider::Instabox.file("home"), "instabox-home.json");
-        assert_eq!(Provider::Boat.key_name(), "boat:api_key");
+        assert_eq!(Account::first(Provider::Boat).file("bases"), "boat-bases.json");
+        assert_eq!(Account::first(Provider::Instabox).file("home"), "instabox-home.json");
+        assert_eq!(Account::first(Provider::Boat).key_name(), "boat:api_key");
     }
 
     #[test]

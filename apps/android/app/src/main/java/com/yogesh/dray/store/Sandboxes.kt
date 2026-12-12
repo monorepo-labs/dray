@@ -18,7 +18,13 @@ import com.yogesh.dray.model.sameRepo
 import com.yogesh.dray.wire.obj
 import com.yogesh.dray.wire.str
 import com.yogesh.dray.model.providerArgs
-import com.yogesh.dray.model.providerLabel
+import com.yogesh.dray.model.ACCOUNTS_SINCE
+import com.yogesh.dray.model.SandboxAccount
+import com.yogesh.dray.model.accountRank
+import com.yogesh.dray.model.isSandboxId
+import com.yogesh.dray.model.olderThan
+import com.yogesh.dray.model.providerOf
+import com.yogesh.dray.model.sandboxLabel
 import com.yogesh.dray.model.tooOldFor
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.wire.DrayError
@@ -30,13 +36,15 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
-/** A provider on one paired server: where its key, bases and sizes live. */
-data class KeyAt(val server: String, val provider: String)
+/** One sandbox account on one paired server: where its key, bases and sizes live. */
+data class KeyAt(val server: String, val account: String) {
+    val provider: String get() = providerOf(account)
+}
 
 /**
- * byoBoat.ts, restated for the phone: each provider's account on the paired servers, the one
- * holding its key, and that key's bases and sizes. Every call goes to a paired server, never a
- * machine it shares: a task's sandbox holds no key.
+ * byoBoat.ts, restated for the phone: every sandbox account on the paired servers, several on one
+ * provider included (#2116), the server holding each key, and that key's bases and sizes. Every
+ * call goes to a paired server, never a machine it shares: a task's sandbox holds no key.
  */
 class Sandboxes(private val store: Store) {
     val accounts = mutableStateMapOf<KeyAt, BoatAccount>()
@@ -46,23 +54,37 @@ class Sandboxes(private val store: Store) {
     val home = mutableStateMapOf<KeyAt, BoatHome>()
     /** Providers a server is too old to tell apart from Boat. */
     val tooOld = mutableStateMapOf<KeyAt, Boolean>()
+    /** Servers asked for every account they hold, so New task asks each once. */
+    private val asked = mutableStateMapOf<String, Boolean>()
 
     /** Paired servers up now, the only ones a key can be on. */
     val servers: List<String>
         get() = store.live.filter { it.via == null && store.serverState[it.id] == ConnState.Connected }.map { it.id }
 
-    /** The server holding `provider`'s key, the first that says so. */
-    fun keyServer(provider: String): String? = servers.firstOrNull { accounts[KeyAt(it, provider)]?.connected == true }
+    /** The server holding account `id`'s key, the first that says so. */
+    fun keyServer(id: String): String? = servers.firstOrNull { accounts[KeyAt(it, id)]?.connected == true }
 
-    /** Providers with a key on some paired server, in the desktop's order. */
-    val connected: List<String> get() = PROVIDERS.filter { keyServer(it) != null }
+    /** Accounts with a key on some paired server, in the desktop's order. */
+    val connected: List<String>
+        get() = servers.flatMap { s -> accounts.filter { it.key.server == s && it.value.connected }.keys.map { it.account } }
+            .distinct().sortedWith(compareBy({ accountRank(it) }, { it }))
+
+    /** Each connected account with what its server says of it: what names it. */
+    val named: List<Pair<String, BoatAccount>>
+        get() = connected.mapNotNull { id -> keyServer(id)?.let { s -> accounts[KeyAt(s, id)] }?.let { id to it } }
+
+    /** Whether every paired server up now has been asked, so a page can tell none from not yet. */
+    val read: Boolean get() = servers.all { asked[it] == true }
+
+    /** How New task names account `id`. */
+    fun label(id: String): String = sandboxLabel(id, named)
 
     private suspend fun call(at: KeyAt, cmd: String, vararg args: Pair<String, Any?>, timeoutMs: Long = 60_000) =
-        store.call(at.server, cmd, jsonOf(*args, *providerArgs(at.provider)), timeoutMs)
+        store.call(at.server, cmd, jsonOf(*args, *providerArgs(at.account)), timeoutMs)
 
-    /** Reads one provider on one server: its account, and with a key, its bases and sizes. */
+    /** Reads one account on one server: its connection, and with a key, its bases and sizes. */
     suspend fun read(at: KeyAt) {
-        if (tooOldFor(at.provider, store.release(at.server))) {
+        if (tooOldFor(at.account, store.release(at.server))) {
             tooOld[at] = true
             accounts.remove(at)
             return
@@ -71,13 +93,48 @@ class Sandboxes(private val store: Store) {
         // A server from before sandboxes answers `unknown command`: no key there.
         val account = runCatching { decodeOrNull<BoatAccount>(call(at, "boat_account")) }.getOrNull() ?: BoatAccount()
         accounts[at] = account
-        if (!account.connected) {
+        readKeyed(at)
+    }
+
+    private suspend fun readKeyed(at: KeyAt) {
+        if (accounts[at]?.connected != true) {
             bases.remove(at)
             sizes.remove(at)
             return
         }
         runCatching { decodeList<BoatBase>(call(at, "boat_bases")) }.onSuccess { bases[at] = it }
         runCatching { decodeOrNull<BoatSizes>(call(at, "boat_sizes")) }.onSuccess { s -> if (s != null) sizes[at] = s }
+    }
+
+    /**
+     * Every account `server` holds, through `sandbox_accounts`. A server from before several accounts
+     * is asked for each provider's one, as before.
+     */
+    suspend fun readServer(server: String) {
+        val listed = if (olderThan(store.release(server), ACCOUNTS_SINCE)) null
+        else runCatching { decodeList<SandboxAccount>(store.call(server, "sandbox_accounts")) }.getOrNull()
+        if (listed == null) {
+            coroutineScope { PROVIDERS.map { async { read(KeyAt(server, it)) } }.awaitAll() }
+        } else {
+            val held = listed.filter { isSandboxId(it.id) }
+            // One removed elsewhere leaves the list.
+            for (at in accounts.keys.filter { it.server == server && held.none { h -> h.id == it.account } }) {
+                accounts.remove(at)
+                bases.remove(at)
+                sizes.remove(at)
+            }
+            for (at in tooOld.keys.filter { it.server == server }) tooOld.remove(at)
+            coroutineScope {
+                held.map { a ->
+                    async {
+                        val at = KeyAt(server, a.id)
+                        accounts[at] = a.account
+                        readKeyed(at)
+                    }
+                }.awaitAll()
+            }
+        }
+        asked[server] = true
     }
 
     /** Everything a provider's page draws: the account and bases as [read], and its sign-ins and sign-ins sandbox. */
@@ -88,29 +145,41 @@ class Sandboxes(private val store: Store) {
         readHome(at)
     }
 
-    /** Every provider on every paired server, at once. */
+    /** Every account on every paired server, at once. */
     suspend fun readAll() = coroutineScope {
-        servers.flatMap { s -> PROVIDERS.map { p -> async { read(KeyAt(s, p)) } } }.awaitAll()
+        servers.map { async { readServer(it) } }.awaitAll()
     }
 
     /** Only the servers not read yet: what New task needs to offer a sandbox, without asking again on every open. */
     suspend fun readUnread() = coroutineScope {
-        servers.flatMap { s -> PROVIDERS.map { KeyAt(s, it) } }.filter { it !in accounts && it !in tooOld }
-            .map { async { read(it) } }.awaitAll()
+        servers.filter { asked[it] != true }.map { async { readServer(it) } }.awaitAll()
     }
 
     suspend fun readBases(at: KeyAt) {
         runCatching { decodeList<BoatBase>(call(at, "boat_bases")) }.onSuccess { bases[at] = it }
     }
 
+    /** Replaces account `at`'s key, or connects a provider's first account as before several. */
     suspend fun connect(at: KeyAt, key: String) {
         call(at, "boat_connect", "key" to key)
         read(at)
     }
 
+    /**
+     * Keeps `key` on `server` as a new account of `provider`'s, or the one it was before a remove. The
+     * server picks the id, since only it knows every account it holds. Answers the id.
+     */
+    suspend fun add(server: String, provider: String, key: String): String {
+        if (olderThan(store.release(server), ACCOUNTS_SINCE)) throw DrayError("Update ${store.name(server)}")
+        val added = decodeOrNull<SandboxAccount>(store.call(server, "sandbox_add", jsonOf("key" to key, "provider" to provider)))
+            ?: throw DrayError("the server named no account")
+        readServer(server)
+        return added.id
+    }
+
     suspend fun disconnect(at: KeyAt) {
         call(at, "boat_disconnect")
-        read(at)
+        readServer(at.server)
     }
 
     /** Builds `repo`'s base again on the base there is, as the desktop's Rebuild does. */
@@ -214,9 +283,10 @@ class Sandboxes(private val store: Store) {
      * the key makes it and shares it here, as it does for the desktop (#1957). Answers the machine's
      * server id and the clone's path. A machine that fails to clone is dropped.
      */
-    suspend fun place(provider: String, slug: String, onStep: (Step) -> Unit): Pair<String, String> {
-        val key = keyServer(provider) ?: throw DrayError("No ${providerLabel(provider)} key on a connected server")
-        val at = KeyAt(key, provider)
+    suspend fun place(account: String, slug: String, onStep: (Step) -> Unit): Pair<String, String> {
+        val name = label(account)
+        val key = keyServer(account) ?: throw DrayError("No $name key on a connected server")
+        val at = KeyAt(key, account)
         onStep(Step.Starting)
         // Minutes from a cold image; the server deletes a machine that never answers, so a retry starts clean.
         val machine = try {
@@ -225,7 +295,7 @@ class Sandboxes(private val store: Store) {
         } catch (e: Exception) {
             // A refused size moves the saved one.
             runCatching { decodeOrNull<BoatSizes>(call(at, "boat_sizes")) }.getOrNull()?.let { sizes[at] = it }
-            throw DrayError("Couldn't start a ${providerLabel(provider)} machine: ${e.message}")
+            throw DrayError("Couldn't start a $name machine: ${e.message}")
         }
         onStep(Step.Cloning)
         return try {
@@ -236,7 +306,7 @@ class Sandboxes(private val store: Store) {
             server to project.path
         } catch (e: Exception) {
             runCatching { store.call(key, "boat_drop", jsonOf("id" to machine)) }
-            throw DrayError("Couldn't clone $slug onto its ${providerLabel(provider)} machine: ${e.message}")
+            throw DrayError("Couldn't clone $slug onto its $name machine: ${e.message}")
         }
     }
 }

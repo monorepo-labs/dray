@@ -1830,7 +1830,7 @@ pub async fn delete_bot(id: String, sink: Sink) -> Result<(), Fail> {
         .map(|s| s.session_id)
         .collect();
     for session_id in open {
-        crate::set_session_flags(&session_id, Some(true), None, None, None, sink.clone()).await?;
+        crate::write_session_flags(&session_id, Some(true), None, None, None, crate::MidTurn::Stop, sink.clone()).await?;
     }
     let bot = bots.remove(at);
     save_list(&bots).await?;

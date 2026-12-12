@@ -9,7 +9,7 @@ import { loginOf, seedLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptPrMark, prMarksChanged } from "@/hooks/usePrMarks";
 import { asleepById, holdThroughResume, resumeBoat } from "@/lib/boat";
 import { CLOUD_BOT, CloudError, cloudIo, isCloud, onCloud, placeTask, setCloudFailure, setPlacing } from "@/lib/cloud";
-import { boatTarget, onBoat, providerLabel, sandboxIo, useBoatPicks, useSandboxAccounts, useSandboxSizes } from "@/lib/byoBoat";
+import { boatTarget, onBoat, sandboxIo, sandboxLabel, useBoatPicks, useSandboxAccounts, useSandboxSizes } from "@/lib/byoBoat";
 import { keepCloudTranscript, keptCloudTranscript } from "@/lib/cloudTranscripts";
 import { readDraft, writeDraft } from "@/hooks/useDraft";
 import { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from "react";
@@ -1043,7 +1043,7 @@ const handleSendMsg = async (
       const target = boat ? boatTarget(projects, cwd) : null;
       const warm = target ? takeWarmBoat(target, setPlacing) : null;
       const where = await (boat
-        ? placeTask(remote, sandboxIo(target?.provider ?? "boat"), setPlacing, `${providerLabel(target?.provider ?? "boat")} machine`, warm)
+        ? placeTask(remote, sandboxIo(target?.provider ?? "boat"), setPlacing, `${sandboxLabel(target?.provider ?? "boat")} machine`, warm)
         : placeTask(remote, cloudIo, setPlacing));
       setProjects((prev) => mergeFrom(prev, where.server, where.cloned, pathOfProject));
       placed = cwd = where.path;

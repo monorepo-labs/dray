@@ -23,6 +23,9 @@ export const SINCE = {
   /// `provider`, which an older server ignores and acts on Boat instead.
   /// cli-v0.29.0 shipped before this, so the next release is the first.
   sandboxes: "0.30.0",
+  /// Several accounts on one provider: `sandbox_accounts`, and an account id
+  /// in `provider`, which an older server refuses as no provider.
+  sandboxAccounts: "0.30.2",
 } as const;
 
 /// Whether `server` says it runs a release older than `since`. One that has

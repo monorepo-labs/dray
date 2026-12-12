@@ -96,8 +96,13 @@ reads and drives it over the same WebSocket the desktop and iOS use
   a chat's right edge shrinks it into a card among the list's bots and tasks,
   never from a bot's task, which the list hides. Only the chat it came from
   shows its picture (a `GraphicsLayer` recorded under the routes); the rest
-  draw face and title. A `HorizontalPager` scaled whole, so a slow drag moves
-  one card and a fling several; a tap opens one with no slide, Back leaves.
+  draw face and title. The strip is scaled whole and has its own drag, as iOS's
+  (#2117, iOS #2112): an ordinary swipe moves one card, and distance past half
+  a card or speed past 1600dp/s skip more (`SwitcherDrag.steps`, unit-tested).
+  It trails the finger for the first 56dp, rubber-bands past either end and
+  settles on a spring carrying the release speed. A tap opens a card with no
+  slide; Back leaves, and so does a drag in from the left edge with 3-button
+  navigation. The haptic plays on entering, never on leaving.
   Under gesture navigation the edge is the system's Back outside the 200dp
   band Android lets an app exclude, in the middle of the chat. Once ever
   (`SwitcherLearned`, iOS's #2068), a chat with others to switch to peeks a
@@ -203,6 +208,18 @@ reads and drives it over the same WebSocket the desktop and iOS use
   before cli 0.27.0. Run
   with's Sandbox row (a GitHub project only) and Size (`boat_set_size`, kept
   by the key's server) pick where the task runs, per project on this phone.
+- **Several sandbox accounts** (#2118, the desktop's #2116): a server lists
+  its accounts with `sandbox_accounts` (one before cli 0.30.2 is asked
+  `boat_account` per provider), and every `boat_*` call's `provider` names an
+  account id: `boat` for a provider's first, as every key from before was,
+  else `boat-1a2b3c4d`, picked by the server on `sandbox_add`. `KeyAt` is a
+  server and an account id. Once one account is connected the page lists
+  accounts, each opening its own page, and the provider switches go; Add
+  sandbox at the title's right picks a provider, then Connect. An account is
+  named after its org, else its login, else its provider, a repeat numbered
+  ("Dray 2"); Run with names one as "Boat · Dray 2" only where two share a
+  provider. A Sandbox pick saved before names a provider, which is its first
+  account's id, so it carries over.
   Start is `placeTask`: `boat_start_machine` on the key's server, which
   shares the new machine like any other (`machines_shared`), then
   `clone_github_repo` on it and `send_msg` there with a worktree

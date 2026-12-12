@@ -110,6 +110,11 @@ impl Saved {
         }
     }
 
+    /// A task machine whose start never finished: [`add_unfinished_byo`]'s row.
+    pub fn unfinished_byo(&self) -> bool {
+        self.byo.is_some() && self.url.is_empty()
+    }
+
     /// The name it gets when the reader gives none.
     pub fn unnamed(&self) -> String {
         match &self.ssh {
@@ -794,7 +799,16 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
 /// (#1861): the sandbox `mark` names, answering at `url` with `token`. Not
 /// admitted first, since its server is still starting; the caller waits on it.
 pub async fn add_byo(mark: &str, provider: &str, url: &str, token: &str) -> Result<Saved, String> {
-    let url = normalize(url)?;
+    normalize(url)?;
+    let saved = add_unfinished_byo(mark, provider, token).await?;
+    finish_byo(&saved.id, url).await
+}
+
+/// Saves a task machine whose start is still under way, the moment its
+/// sandbox exists: off and with no address, so nothing connects to it, but a
+/// row all the same, so a start that fails or is cut off leaves something
+/// `byo_boat::watch` finds and deletes rather than a sandbox billing forever.
+pub async fn add_unfinished_byo(mark: &str, provider: &str, token: &str) -> Result<Saved, String> {
     let _guard = SAVE.lock().await;
     let mut list = load().await;
     let saved = Saved {
@@ -802,9 +816,9 @@ pub async fn add_byo(mark: &str, provider: &str, url: &str, token: &str) -> Resu
         // The sandbox's id is a name no other machine has, and the app reads
         // the row as its provider wherever a machine is named.
         name: format!("{provider}-{}", mark.rsplit(':').next().unwrap_or(mark)),
-        url,
+        url: String::new(),
         ssh: None,
-        off: false,
+        off: true,
         beta: false,
         ignored: None,
         boat: None,
@@ -815,11 +829,23 @@ pub async fn add_byo(mark: &str, provider: &str, url: &str, token: &str) -> Resu
         unknown: Default::default(),
     };
     refuse_taken(&list, &saved.name, None)?;
-    // The token before the row: an app reading the row connects at once.
     crate::issues::set_credential(&credential_name(&saved.id), Some(token)).await?;
     list.push(saved.clone());
     write(&list).await?;
     Ok(saved)
+}
+
+/// Gives an unfinished task machine its address and turns it on, once its
+/// server has answered there.
+pub async fn finish_byo(id: &str, url: &str) -> Result<Saved, String> {
+    let url = normalize(url)?;
+    let _guard = SAVE.lock().await;
+    let mut list = load().await;
+    let at = list.iter().position(|s| s.id == id).ok_or("The task machine was removed while it started.")?;
+    list[at].url = url;
+    list[at].off = false;
+    write(&list).await?;
+    Ok(list.swap_remove(at))
 }
 
 /// Takes the token and any open login with it.

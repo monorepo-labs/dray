@@ -3,7 +3,14 @@ package com.yogesh.dray
 import com.yogesh.dray.model.AutoRebuild
 import com.yogesh.dray.model.BaseApp
 import com.yogesh.dray.model.BaseSetup
+import com.yogesh.dray.model.BoatAccount
 import com.yogesh.dray.model.BoatBase
+import com.yogesh.dray.model.SandboxAccount
+import com.yogesh.dray.model.accountRank
+import com.yogesh.dray.model.isSandboxId
+import com.yogesh.dray.model.providerOf
+import com.yogesh.dray.model.sandboxLabel
+import com.yogesh.dray.model.sandboxNames
 import com.yogesh.dray.model.BoatSizes
 import com.yogesh.dray.model.DetectedSetup
 import com.yogesh.dray.model.EnvEdit
@@ -55,6 +62,49 @@ class SandboxesTest {
         assertFalse(tooOldFor("instabox", "1.0.0"))
         // The Mac app and a dev build name no release.
         assertFalse(tooOldFor("agent37", null))
+    }
+
+    @Test fun secondAccountsWantTheReleaseThatListsThem() {
+        assertEquals(listOf("provider" to "boat-1a2b3c4d"), providerArgs("boat-1a2b3c4d").toList())
+        assertTrue(tooOldFor("boat-1a2b3c4d", "0.30.1"))
+        assertFalse(tooOldFor("boat-1a2b3c4d", "0.30.2"))
+        assertFalse(tooOldFor("boat-1a2b3c4d", null))
+        assertFalse(tooOldFor("e2b", "0.30.1"))
+    }
+
+    @Test fun accountIdsNameTheirProvider() {
+        assertTrue(isSandboxId("boat"))
+        assertTrue(isSandboxId("e2b-0123abcd"))
+        assertFalse(isSandboxId("boat-xyz"))
+        assertFalse(isSandboxId("daytona"))
+        assertEquals("boat", providerOf("boat-1a2b3c4d"))
+        assertEquals("agent37", providerOf("agent37"))
+        assertTrue(accountRank("boat") < accountRank("boat-1a2b3c4d"))
+        assertTrue(accountRank("boat-1a2b3c4d") < accountRank("instabox"))
+    }
+
+    @Test fun accountsAreNamedAndNumberedWhereTwoShareAProvider() {
+        val all = listOf(
+            "boat" to BoatAccount(true, login = "yogesh", org = "Dray"),
+            "boat-1a2b3c4d" to BoatAccount(true, login = "yogesh", org = "Dray"),
+            "e2b" to BoatAccount(true, login = "me@x.dev"),
+            "instabox" to BoatAccount(true),
+        )
+        assertEquals(mapOf("boat" to "Dray", "boat-1a2b3c4d" to "Dray 2", "e2b" to "me@x.dev", "instabox" to "Instabox"), sandboxNames(all))
+        assertEquals("Boat · Dray 2", sandboxLabel("boat-1a2b3c4d", all))
+        assertEquals("Boat · Dray", sandboxLabel("boat", all))
+        assertEquals("E2B", sandboxLabel("e2b", all))
+        assertEquals("Boat", sandboxLabel("boat", all.take(1)))
+    }
+
+    @Test fun decodesTheAccountList() {
+        val list = decodeList<SandboxAccount>(wireJson.parseToJsonElement("""[
+            {"id":"boat","provider":"boat","account":{"connected":true,"login":"yogesh","org":"Dray","error":null}},
+            {"id":"boat-1a2b3c4d","provider":"boat","account":{"connected":true,"login":null,"error":"Boat didn't accept that key."}}
+        ]"""))
+        assertEquals(listOf("boat", "boat-1a2b3c4d"), list.map { it.id })
+        assertEquals("Dray", list[0].account.org)
+        assertNull(list[1].account.org)
     }
 
     @Test fun clonedProjectByRemoteThenFolder() {

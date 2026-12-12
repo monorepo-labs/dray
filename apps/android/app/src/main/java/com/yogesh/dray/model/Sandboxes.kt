@@ -26,9 +26,44 @@ val PROVIDER_KEYS = mapOf(
     "e2b" to "https://e2b.dev/dashboard?tab=keys",
 )
 
-/** What a server holds of its key for a provider. Never the key. */
+/** What a server holds of its key for one account. Never the key. */
 @Serializable
-data class BoatAccount(val connected: Boolean = false, val login: String? = null, val error: String? = null)
+data class BoatAccount(val connected: Boolean = false, val login: String? = null, val org: String? = null, val error: String? = null)
+
+/** One account a server holds a key for, as `sandbox_accounts` lists it. */
+@Serializable
+data class SandboxAccount(val id: String, val provider: String = "", val account: BoatAccount = BoatAccount())
+
+/**
+ * An account's id, what every `boat_*` call's `provider` takes: the provider's own for its first
+ * account, as every key from before several were kept is, else `boat-1a2b3c4d`, which the server picks.
+ */
+private val ACCOUNT_ID = Regex("^(boat|instabox|agent37|e2b)(-[0-9a-f]{8})?$")
+
+fun isSandboxId(id: String) = ACCOUNT_ID.matches(id)
+
+fun providerOf(id: String): String = id.substringBefore('-')
+
+/** Boat's first, then each provider's first account before its others, as the desktop orders them. */
+fun accountRank(id: String): Int = PROVIDERS.indexOf(providerOf(id)) * 2 + (if (id.contains('-')) 1 else 0)
+
+/** What each account is called: its org, else who the key is, else its provider; a second answering the same is numbered. */
+fun sandboxNames(accounts: List<Pair<String, BoatAccount>>): Map<String, String> {
+    val seen = mutableMapOf<Pair<String, String>, Int>()
+    return accounts.associate { (id, account) ->
+        val base = account.org ?: account.login ?: providerLabel(providerOf(id))
+        val n = (seen[providerOf(id) to base] ?: 0) + 1
+        seen[providerOf(id) to base] = n
+        id to if (n == 1) base else "$base $n"
+    }
+}
+
+/** How New task names account `id`: its provider, with the account's own name only where two share it ("Boat · Dray 2"). */
+fun sandboxLabel(id: String, accounts: List<Pair<String, BoatAccount>>): String {
+    val provider = providerLabel(providerOf(id))
+    if (accounts.count { providerOf(it.first) == providerOf(id) } < 2) return provider
+    return "$provider · ${sandboxNames(accounts)[id] ?: provider}"
+}
 
 /** An app whose build failed in a base's last build, with the command and its last lines. */
 @Serializable
@@ -198,14 +233,16 @@ fun sameRepo(a: String, b: String) = a.equals(b, ignoreCase = true)
 fun repoName(repo: String) = repo.substringAfterLast('/')
 
 /**
- * The arguments a `boat_*` call takes for `provider`: Boat's name none, so a server from before the
- * others reads them as it always did.
+ * The arguments a `boat_*` call takes for account `id`: the first Boat account's name none, so a
+ * server from before the others reads them as it always did.
  */
-fun providerArgs(provider: String): Array<Pair<String, Any?>> =
-    if (provider == "boat") emptyArray() else arrayOf("provider" to provider)
+fun providerArgs(id: String): Array<Pair<String, Any?>> =
+    if (id == "boat") emptyArray() else arrayOf("provider" to id)
 
 /** The CLI release the other providers came in: an older server ignores `provider` and acts on Boat. */
 const val SANDBOXES_SINCE = "0.30.0"
+/** The release several accounts on one provider came in: `sandbox_accounts`, `sandbox_add`, an account id in `provider`. */
+const val ACCOUNTS_SINCE = "0.30.2"
 /** The release Update Dray and auto rebuilds came in (#1959). */
 const val UPKEEP_SINCE = "0.27.0"
 
@@ -223,8 +260,12 @@ fun compareRelease(a: String, b: String): Int {
 /** Whether a server on `release` predates `since`. None said (the Mac app, a dev build) never does. */
 fun olderThan(release: String?, since: String) = release != null && compareRelease(release, since) < 0
 
-/** Whether a server on `release` would take a non-Boat provider for Boat. */
-fun tooOldFor(provider: String, release: String?): Boolean = provider != "boat" && olderThan(release, SANDBOXES_SINCE)
+/** Whether a server on `release` can't act on account `id`: it would take another provider for Boat, or refuse a second account. */
+fun tooOldFor(id: String, release: String?): Boolean = when {
+    id == "boat" -> false
+    id.contains('-') -> olderThan(release, ACCOUNTS_SINCE)
+    else -> olderThan(release, SANDBOXES_SINCE)
+}
 
 /** Whether a sandbox's Dray is older than `latest`. One that says none predates saying, so is behind anything out. */
 fun drayBehind(have: String?, latest: String?): Boolean {

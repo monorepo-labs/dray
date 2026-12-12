@@ -1012,20 +1012,22 @@ pub(crate) mod elsewhere {
     }
 
     /// `--machine boat`, `instabox`, `agent37` or `e2b`: the reader's own
-    /// account on that sandbox provider (#1861).
-    pub fn sandbox(machine: &str) -> Option<crate::byo_boat::sandbox::Provider> {
-        crate::byo_boat::sandbox::Provider::parse(machine)
+    /// account on that sandbox provider (#1861), or one account by its id
+    /// (`boat-1a2b3c4d`) where they have several.
+    pub fn sandbox(machine: &str) -> Option<crate::byo_boat::sandbox::Account> {
+        crate::byo_boat::sandbox::Account::parse(machine)
     }
 
     /// A fresh sandbox on `p` for one task, made by this server with the key
     /// it holds — no app needed — from the project's base, the project cloned there.
-    pub async fn start_boat(p: crate::byo_boat::sandbox::Provider, origin: Option<&str>) -> Result<String> {
+    pub async fn start_boat(p: crate::byo_boat::sandbox::Account, origin: Option<&str>) -> Result<String> {
         let label = p.label();
         let slug = origin
             .and_then(|o| o.strip_prefix("github.com/"))
             .filter(|slug| slug.split('/').count() == 2)
             .ok_or_else(|| anyhow!("{label} runs projects with a GitHub remote — pass --project <repo path> for one"))?;
-        let id = Box::pin(crate::byo_boat::boat_start_machine(slug.to_string(), None, Some(p.id().into())))
+        let p = crate::byo_boat::held_account(p).await;
+        let id = Box::pin(crate::byo_boat::boat_start_machine(slug.to_string(), None, Some(p.id())))
             .await
             .map_err(|e| anyhow!("couldn't start a {label} machine: {e}"))?;
         let cloned = async {
@@ -2000,9 +2002,7 @@ async fn settle_session(settle: dray_proto::SettleSession, app: &Sink) -> Result
             bail!("session {id} is a bot's own chat — only the user settles that, from the app");
         }
     }
-    if settle.settled && manager().turn_in_flight(id).await {
-        bail!("session {id} is mid-turn — settle it once the turn finishes, or stop it first");
-    }
+    // A turn running is refused inside, under the lock a send holds (#2123).
     if settle.settled && settle.delete_worktree && item.worktree_name.is_none() {
         bail!("session {id} has no worktree of its own to delete");
     }
