@@ -368,7 +368,7 @@ struct DockOrb: View {
             }
         } keyframes: { _ in
             MoveKeyframe(0)
-            LinearKeyframe(2 * .pi, duration: 1.2, timingCurve: .bezier(startControlPoint: UnitPoint(x: 0.2, y: 0.9), endControlPoint: UnitPoint(x: 0.3, y: 1)))
+            LinearKeyframe(-2 * .pi, duration: 1.2, timingCurve: .bezier(startControlPoint: UnitPoint(x: 0.2, y: 0.9), endControlPoint: UnitPoint(x: 0.3, y: 1)))
         }
         .frame(width: size, height: size)
         .onChange(of: dictation == .starting || dictation == .recording) { _, listening in if listening { starts += 1 } }
