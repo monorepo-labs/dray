@@ -8,21 +8,33 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
-use dray_proto::{Request, Response, SandboxAppChange, SandboxEnvChange, SandboxRequest, SandboxSetupChange};
+use dray_proto::{Request, Response, SandboxAppChange, SandboxCall, SandboxEnvChange, SandboxRequest, SandboxSetupChange};
 use serde_json::Value;
 
 use crate::{send, unexpected};
 
+#[derive(Args)]
+pub struct Sandbox {
+    /// The account to act on where the server holds several: its id, its
+    /// name or its label, as `dray sandbox ls` prints them. None is the only one.
+    #[arg(long, global = true, value_name = "ACCOUNT")]
+    account: Option<String>,
+    #[command(subcommand)]
+    command: SandboxCommand,
+}
+
 #[derive(Subcommand)]
 pub enum SandboxCommand {
-    /// Each provider and whether it is connected, the sign-ins bases carry,
-    /// and every project's base.
+    /// Every account and whether it is connected, the sign-ins its bases
+    /// carry, and every project's base on it.
     Ls,
     /// Connect a provider with its API key. The key is read from --key-file or
     /// stdin, never an argument: ask the user for it with `dray secret request`.
-    #[command(after_help = "dray sandbox connect boat --key-file \"$path\"")]
+    #[command(after_help = "dray sandbox connect boat --key-file \"$path\"\n\
+                            dray sandbox connect boat --add --key-file \"$path\"\n\
+                            dray sandbox connect boat --account boat-1a2b3c4d --key-file \"$path\"")]
     Connect(Connect),
-    /// Forget a provider's key. Its sandboxes and bases stay in the account.
+    /// Forget an account's key. Its sandboxes and bases stay in the account.
     Disconnect(Provider),
     /// The logins every base carries, signed in once on the sign-ins sandbox.
     #[command(subcommand, arg_required_else_help = true)]
@@ -47,6 +59,9 @@ pub struct Connect {
     /// Without it the key is read from stdin.
     #[arg(long, value_name = "PATH")]
     key_file: Option<PathBuf>,
+    /// Keep the key as another account on the provider, beside those held.
+    #[arg(long)]
+    add: bool,
 }
 
 #[derive(Subcommand)]
@@ -203,65 +218,128 @@ pub struct Wait {
 }
 
 /// `dray sandbox …`.
-pub fn run(command: SandboxCommand) -> Result<(), String> {
-    match command {
+pub fn run(sandbox: Sandbox) -> Result<(), String> {
+    let on = On(sandbox.account.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()));
+    match sandbox.command {
         SandboxCommand::Ls => {
-            let status = ask(SandboxRequest::Status)?;
+            let status = on.ask(SandboxRequest::Status)?;
+            if status["accounts"].is_array() {
+                print_accounts(&status, on.0.is_some(), |a| [sign_in_lines(&a["signIns"], &a.hint), base_lines(&a["bases"], &a.hint)].concat());
+                return Ok(());
+            }
             print_providers(&status);
-            print_sign_ins(&status["signIns"]);
-            print_bases(&status["bases"]);
+            print_lines(sign_in_lines(&status["signIns"], ""));
+            print_lines(base_lines(&status["bases"], ""));
             Ok(())
         }
         SandboxCommand::Connect(c) => {
+            if c.add && on.0.is_some() {
+                return Err("--add keeps the key as a new account; --account names one held. Pass one of them.".into());
+            }
             let key = read_secret(c.key_file, "key")?;
-            let account = ask(SandboxRequest::Connect { provider: c.provider.clone(), key })?;
+            let account = on.ask(SandboxRequest::Connect { provider: c.provider.clone(), key, add: c.add })?;
+            let name = text(&account["label"]).unwrap_or(c.provider);
+            // An account's id is worth saying only once it shares its provider.
+            let id = text(&account["id"]).filter(|_| name.contains(" · ")).map(|id| format!(" (--account {id})")).unwrap_or_default();
             match text(&account["login"]) {
-                Some(login) => eprintln!("Connected {} as {login}.", c.provider),
-                None => eprintln!("Connected {}.", c.provider),
+                Some(login) => eprintln!("Connected {name} as {login}{id}."),
+                None => eprintln!("Connected {name}{id}."),
             }
             Ok(())
         }
         SandboxCommand::Disconnect(p) => {
-            ask(SandboxRequest::Disconnect { provider: p.provider.clone() })?;
-            eprintln!("Disconnected {}. Its sandboxes and bases stay in the account.", p.provider);
+            let gone = on.ask(SandboxRequest::Disconnect { provider: p.provider.clone() })?;
+            let name = text(&gone["label"]).unwrap_or(p.provider);
+            eprintln!("Disconnected {name}. Its sandboxes and bases stay in the account.");
             Ok(())
         }
         SandboxCommand::Signin(SigninCommand::Ls) => {
-            print_sign_ins(&ask(SandboxRequest::Status)?["signIns"]);
+            let status = on.ask(SandboxRequest::Status)?;
+            match accounts_shown(&status, on.0.is_some()) {
+                Some(_) => print_accounts(&status, on.0.is_some(), |a| sign_in_lines(&a["signIns"], &a.hint)),
+                None => print_lines(sign_in_lines(&status["signIns"], &on.flag())),
+            }
             Ok(())
         }
-        SandboxCommand::Signin(SigninCommand::Add(a)) => sign_in(a.agent),
+        SandboxCommand::Signin(SigninCommand::Add(a)) => sign_in(&on, a.agent),
         SandboxCommand::Signin(SigninCommand::Code(c)) => {
             let code = read_secret(c.file, "code")?;
-            ask(SandboxRequest::SignInCode { code })?;
-            eprintln!("Code sent. `dray sandbox signin ls` shows when the sign-in lands.");
+            on.ask(SandboxRequest::SignInCode { code })?;
+            eprintln!("Code sent. `dray sandbox signin ls{}` shows when the sign-in lands.", on.flag());
             Ok(())
         }
         SandboxCommand::Signin(SigninCommand::Cancel) => {
-            ask(SandboxRequest::SignInCancel)?;
+            on.ask(SandboxRequest::SignInCancel)?;
             eprintln!("Called off.");
             Ok(())
         }
-        SandboxCommand::Base(command) => base(command),
+        SandboxCommand::Base(command) => base(&on, command),
     }
 }
 
-fn base(command: BaseCommand) -> Result<(), String> {
+/// The account a verb acts on, `None` for the only one the server holds.
+struct On(Option<String>);
+
+impl On {
+    /// Sends one verb. A server from before `dray sandbox` refuses the line by
+    /// its version; that refusal names the app, which reads wrong for a server
+    /// reached over SSH, so it is said again here.
+    fn ask(&self, verb: SandboxRequest) -> Result<Value, String> {
+        match send(Request::Sandbox(SandboxCall { verb, account: self.0.clone() }))? {
+            Response::Sandbox { data } => Ok(data),
+            Response::Error { message } if message.contains("the app speaks v") => {
+                Err(format!("`dray sandbox` needs a newer Dray server than this one ({message})"))
+            }
+            Response::Error { message } => Err(message),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// ` --account <it>` for a command this one prints, or nothing.
+    fn flag(&self) -> String {
+        self.0.as_deref().map(flag).unwrap_or_default()
+    }
+
+    /// The account named, by its id, for a wait that asks again and again:
+    /// a name can move to another account mid-wait, when one is removed.
+    fn pinned(&self) -> Result<On, String> {
+        if self.0.is_none() {
+            return Ok(On(None));
+        }
+        let status = self.ask(SandboxRequest::Status)?;
+        Ok(On(text(&status["account"]).or_else(|| self.0.clone())))
+    }
+}
+
+/// ` --account <id>`, quoted where a shell would split it.
+fn flag(account: &str) -> String {
+    if account.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+        format!(" --account {account}")
+    } else {
+        format!(" --account '{}'", account.replace('\'', "'\\''"))
+    }
+}
+
+fn base(on: &On, command: BaseCommand) -> Result<(), String> {
     match command {
         BaseCommand::Ls => {
-            print_bases(&ask(SandboxRequest::Status)?["bases"]);
+            let status = on.ask(SandboxRequest::Status)?;
+            match accounts_shown(&status, on.0.is_some()) {
+                Some(_) => print_accounts(&status, on.0.is_some(), |a| base_lines(&a["bases"], &a.hint)),
+                None => print_lines(base_lines(&status["bases"], &on.flag())),
+            }
             Ok(())
         }
         BaseCommand::Show(r) => {
-            let base = ask(SandboxRequest::Show { repo: r.repo })?;
+            let base = on.ask(SandboxRequest::Show { repo: r.repo })?;
             if r.json {
                 return print_json(&base);
             }
-            print_base(&base);
+            print_base(&base, &on.flag());
             Ok(())
         }
         BaseCommand::Detect(d) => {
-            let found = ask(SandboxRequest::Detect { repo: d.repo.clone(), save: d.save })?;
+            let found = on.ask(SandboxRequest::Detect { repo: d.repo.clone(), save: d.save })?;
             if d.json {
                 return print_json(&found);
             }
@@ -272,9 +350,10 @@ fn base(command: BaseCommand) -> Result<(), String> {
             let missing = list(&found["envMissing"]);
             if !missing.is_empty() {
                 eprintln!(
-                    "The repo lists env vars the base has no value for: {}. Ask the user for them with `dray secret request`, then `dray sandbox base set {} --env-file <file>`.",
+                    "The repo lists env vars the base has no value for: {}. Ask the user for them with `dray secret request`, then `dray sandbox base set {}{} --env-file <file>`.",
                     missing.join(", "),
-                    d.repo
+                    d.repo,
+                    on.flag()
                 );
             }
             Ok(())
@@ -282,27 +361,27 @@ fn base(command: BaseCommand) -> Result<(), String> {
         BaseCommand::Set(s) => {
             let repo = s.repo.clone();
             let change = setup_change(s)?;
-            let base = ask(SandboxRequest::Set { repo, change })?;
-            print_base(&base);
-            eprintln!("Saved. `dray sandbox base build {}` builds it.", text(&base["repo"]).unwrap_or_default());
+            let base = on.ask(SandboxRequest::Set { repo, change })?;
+            print_base(&base, &on.flag());
+            eprintln!("Saved. `dray sandbox base build {}{}` builds it.", text(&base["repo"]).unwrap_or_default(), on.flag());
             Ok(())
         }
         BaseCommand::Build(b) => {
-            ask(SandboxRequest::Build { repo: b.repo.clone(), fresh: b.fresh })?;
+            on.ask(SandboxRequest::Build { repo: b.repo.clone(), fresh: b.fresh })?;
             if b.no_wait {
-                eprintln!("Building. `dray sandbox base wait {}` follows it.", b.repo);
+                eprintln!("Building. `dray sandbox base wait {}{}` follows it.", b.repo, on.flag());
                 return Ok(());
             }
-            follow(&b.repo, None)
+            follow(on, &b.repo, None)
         }
-        BaseCommand::Wait(w) => follow(&w.repo, w.max_minutes.map(|m| Duration::from_secs(m * 60))),
+        BaseCommand::Wait(w) => follow(on, &w.repo, w.max_minutes.map(|m| Duration::from_secs(m * 60))),
         BaseCommand::Cancel(r) => {
-            ask(SandboxRequest::Cancel { repo: r.repo.clone() })?;
+            on.ask(SandboxRequest::Cancel { repo: r.repo.clone() })?;
             eprintln!("Called off the build of {}, its sandbox deleted.", r.repo);
             Ok(())
         }
         BaseCommand::Log(l) => {
-            let found = ask(SandboxRequest::Log { repo: l.repo, app: l.app })?;
+            let found = on.ask(SandboxRequest::Log { repo: l.repo, app: l.app })?;
             if let Some(step) = text(&found["step"]) {
                 eprintln!("{step}");
             }
@@ -310,24 +389,10 @@ fn base(command: BaseCommand) -> Result<(), String> {
             Ok(())
         }
         BaseCommand::Rm(r) => {
-            ask(SandboxRequest::Remove { repo: r.repo.clone() })?;
+            on.ask(SandboxRequest::Remove { repo: r.repo.clone() })?;
             eprintln!("Deleted the base of {}.", r.repo);
             Ok(())
         }
-    }
-}
-
-/// Sends one verb. A server from before `dray sandbox` refuses the line by
-/// its version; that refusal names the app, which reads wrong for a server
-/// reached over SSH, so it is said again here.
-fn ask(request: SandboxRequest) -> Result<Value, String> {
-    match send(Request::Sandbox(request))? {
-        Response::Sandbox { data } => Ok(data),
-        Response::Error { message } if message.contains("the app speaks v") => {
-            Err(format!("`dray sandbox` needs a newer Dray server than this one ({message})"))
-        }
-        Response::Error { message } => Err(message),
-        other => Err(unexpected(other)),
     }
 }
 
@@ -406,8 +471,9 @@ fn dotenv(text: &str) -> Vec<(String, String)> {
 
 /// Follows a sign-in until it lands, fails, or waits on a code only the user
 /// has, saying what the user must do at each point.
-fn sign_in(agent: String) -> Result<(), String> {
-    let mut now = ask(SandboxRequest::SignInStart { agent: agent.clone() })?;
+fn sign_in(on: &On, agent: String) -> Result<(), String> {
+    let on = &on.pinned()?;
+    let mut now = on.ask(SandboxRequest::SignInStart { agent: agent.clone() })?;
     let mut said = String::new();
     let started = Instant::now();
     loop {
@@ -430,7 +496,8 @@ fn sign_in(agent: String) -> Result<(), String> {
                 }
                 if now["paste"].as_bool() == Some(true) {
                     println!(
-                        "The page then shows a code to bring back. Ask the user for it with `dray secret request`, then `dray sandbox signin code --file <file>`."
+                        "The page then shows a code to bring back. Ask the user for it with `dray secret request`, then `dray sandbox signin code{} --file <file>`.",
+                        on.flag()
                     );
                     return Ok(());
                 }
@@ -438,10 +505,10 @@ fn sign_in(agent: String) -> Result<(), String> {
             _ => {}
         }
         if started.elapsed() > Duration::from_secs(15 * 60) {
-            return Err(format!("the {agent} sign-in is still waiting; `dray sandbox signin ls` shows when it lands"));
+            return Err(format!("the {agent} sign-in is still waiting; `dray sandbox signin ls{}` shows when it lands", on.flag()));
         }
         std::thread::sleep(Duration::from_secs(3));
-        now = ask(SandboxRequest::SignInProgress)?;
+        now = on.ask(SandboxRequest::SignInProgress)?;
         if now.is_null() {
             return Err("the sign-in was called off".into());
         }
@@ -449,12 +516,13 @@ fn sign_in(agent: String) -> Result<(), String> {
 }
 
 /// Follows `repo`'s build, a line per step as it moves, then how each app did.
-fn follow(repo: &str, cap: Option<Duration>) -> Result<(), String> {
+fn follow(on: &On, repo: &str, cap: Option<Duration>) -> Result<(), String> {
+    let on = &on.pinned()?;
     let started = Instant::now();
     let mut seen: Vec<String> = Vec::new();
     let tty = std::io::stderr().is_terminal();
     loop {
-        let base = ask(SandboxRequest::Show { repo: repo.to_string() })?;
+        let base = on.ask(SandboxRequest::Show { repo: repo.to_string() })?;
         for step in base["steps"].as_array().into_iter().flatten() {
             let line = format!("{:8} {}", text(&step["state"]).unwrap_or_default(), step_name(step));
             let key = line.clone();
@@ -466,17 +534,17 @@ fn follow(repo: &str, cap: Option<Duration>) -> Result<(), String> {
         match text(&base["status"]).as_deref() {
             Some("building") => {}
             Some("failed") => {
-                print_failures(repo, &base);
+                print_failures(repo, &base, &on.flag());
                 let at = failed_step(&base).map(|s| format!(" at {}", text(&s["name"]).unwrap_or_default())).unwrap_or_default();
                 return Err(format!("the build failed{at}"));
             }
             _ => {
-                print_outcome(repo, &base);
+                print_outcome(repo, &base, &on.flag());
                 return Ok(());
             }
         }
         if cap.is_some_and(|cap| started.elapsed() > cap) {
-            eprintln!("Still building. `dray sandbox base wait {repo}` follows it again.");
+            eprintln!("Still building. `dray sandbox base wait {repo}{}` follows it again.", on.flag());
             return Ok(());
         }
         if tty {
@@ -501,7 +569,7 @@ fn failed_step(base: &Value) -> Option<&Value> {
 }
 
 /// Each failed step with the lines saying why, and how to read its whole log.
-fn print_failures(repo: &str, base: &Value) {
+fn print_failures(repo: &str, base: &Value, flag: &str) {
     let steps = base["steps"].as_array().cloned().unwrap_or_default();
     let failed: Vec<&Value> = steps.iter().filter(|s| text(&s["state"]).as_deref() == Some("failed")).collect();
     for step in &failed {
@@ -518,8 +586,8 @@ fn print_failures(repo: &str, base: &Value) {
                 .find(|f| text(&f["log"]).as_deref() == Some(key.as_str()))
                 .and_then(|f| text(&f["path"]));
             match app {
-                Some(path) => println!("Full log: dray sandbox base log {repo} --app {path}"),
-                None => println!("Full log: dray sandbox base log {repo}"),
+                Some(path) => println!("Full log: dray sandbox base log {repo}{flag} --app {path}"),
+                None => println!("Full log: dray sandbox base log {repo}{flag}"),
             }
         }
     }
@@ -533,34 +601,107 @@ fn print_failures(repo: &str, base: &Value) {
 
 /// How the build went: apps built and failed, and that a base build runs no
 /// app's tests, which a reader of "built" would otherwise take for run.
-fn print_outcome(repo: &str, base: &Value) {
+fn print_outcome(repo: &str, base: &Value, flag: &str) {
     let steps = base["steps"].as_array().cloned().unwrap_or_default();
     let builds = || steps.iter().filter(|s| text(&s["name"]).is_some_and(|n| n.starts_with("Build ")));
     let built = builds().filter(|s| text(&s["state"]).as_deref() == Some("done")).count();
     let failed = base["failedApps"].as_array().map_or(0, Vec::len);
     let apps = |n: usize| if n == 1 { "1 app".to_string() } else { format!("{n} apps") };
     println!("Ready: {} built, {failed} failed. Tests not run: a base build only builds.", apps(built));
-    print_failures(repo, base);
+    print_failures(repo, base, flag);
 }
 
+/// A server from before several accounts: its one provider's line.
 fn print_providers(status: &Value) {
     for p in status["providers"].as_array().into_iter().flatten() {
-        let account = &p["account"];
-        let state = if account["connected"].as_bool() == Some(true) {
-            match (text(&account["login"]), text(&account["error"])) {
-                (_, Some(error)) => format!("connected, but: {error}"),
-                (Some(login), None) => format!("connected as {login}"),
-                (None, None) => "connected".into(),
-            }
-        } else {
-            format!("not connected — `dray sandbox connect {}`", text(&p["id"]).unwrap_or_default())
-        };
+        let state = account_state(&p["account"])
+            .unwrap_or_else(|| format!("not connected — `dray sandbox connect {}`", text(&p["id"]).unwrap_or_default()));
         println!("{}  {state}", text(&p["name"]).unwrap_or_default());
     }
 }
 
-fn print_sign_ins(sign_ins: &Value) {
-    let Some(map) = sign_ins.as_object() else { return };
+/// "connected as …", or none where the account isn't connected.
+fn account_state(account: &Value) -> Option<String> {
+    if account["connected"].as_bool() != Some(true) {
+        return None;
+    }
+    Some(match (text(&account["login"]), text(&account["error"])) {
+        (_, Some(error)) => format!("connected, but: {error}"),
+        (Some(login), None) => format!("connected as {login}"),
+        (None, None) => "connected".into(),
+    })
+}
+
+/// One account of a status, with the flag its printed commands carry.
+struct Shown<'a> {
+    account: &'a Value,
+    hint: String,
+}
+
+impl std::ops::Index<&str> for Shown<'_> {
+    type Output = Value;
+    fn index(&self, key: &str) -> &Value {
+        &self.account[key]
+    }
+}
+
+/// The accounts a listing draws: the one named alone, else all of them.
+/// `None` from a server from before several accounts, or one holding one.
+fn accounts_shown(status: &Value, named: bool) -> Option<Vec<Shown<'_>>> {
+    let all = status["accounts"].as_array()?;
+    if !named && all.len() < 2 {
+        return None;
+    }
+    let several = all.len() > 1;
+    let chosen = text(&status["account"]);
+    Some(
+        all.iter()
+            .filter(|a| !named || text(&a["id"]) == chosen)
+            .map(|account| Shown {
+                account,
+                hint: if several { flag(&text(&account["id"]).unwrap_or_default()) } else { String::new() },
+            })
+            .collect(),
+    )
+}
+
+/// Each account under its label, as the app names it, with `each`'s lines
+/// for it, indented under it where there are several; a provider with none
+/// says how to connect it.
+fn print_accounts(status: &Value, named: bool, each: impl Fn(&Shown) -> Vec<String>) {
+    let all = status["accounts"].as_array().cloned().unwrap_or_default();
+    if !named && !all.iter().any(|a| text(&a["provider"]).as_deref() == Some("boat")) {
+        println!("Boat  not connected — `dray sandbox connect boat`");
+        if all.is_empty() {
+            return;
+        }
+        println!();
+    }
+    let shown = match accounts_shown(status, named) {
+        Some(shown) => shown,
+        None => all.iter().map(|account| Shown { account, hint: String::new() }).collect(),
+    };
+    for (i, a) in shown.iter().enumerate() {
+        if i > 0 {
+            println!();
+        }
+        let label = text(&a["label"]).unwrap_or_default();
+        let id = text(&a["id"]).unwrap_or_default();
+        // The id where the label alone can't be passed back unambiguously.
+        let head = if shown.len() > 1 || label != text(&a["providerName"]).unwrap_or_default() { format!("{label} ({id})") } else { label };
+        let state = account_state(&a["account"]).unwrap_or_else(|| "not connected".into());
+        println!("{head}  {state}");
+        let indent = if shown.len() > 1 { "  " } else { "" };
+        each(a).iter().for_each(|line| println!("{indent}{line}"));
+    }
+}
+
+fn print_lines(lines: Vec<String>) {
+    lines.iter().for_each(|line| println!("{line}"));
+}
+
+fn sign_in_lines(sign_ins: &Value, hint: &str) -> Vec<String> {
+    let Some(map) = sign_ins.as_object() else { return Vec::new() };
     let mut lines = Vec::new();
     for (agent, label) in [("claude", "Claude"), ("codex", "Codex"), ("github", "GitHub"), ("grok", "Grok"), ("fx", "fx"), ("pi", "pi"), ("opencode", "OpenCode"), ("antigravity", "Antigravity")] {
         match map.get(agent) {
@@ -570,24 +711,21 @@ fn print_sign_ins(sign_ins: &Value) {
             }
             _ if matches!(agent, "claude" | "codex" | "github") => {
                 let id = if agent == "github" { "gh" } else { agent };
-                lines.push(format!("  {label}: not signed in — `dray sandbox signin add {id}`"));
+                lines.push(format!("  {label}: not signed in — `dray sandbox signin add {id}{hint}`"));
             }
             _ => {}
         }
     }
-    println!("Sign-ins (a base needs GitHub and one agent)");
-    for line in lines {
-        println!("{line}");
-    }
+    lines.insert(0, "Sign-ins (a base needs GitHub and one agent)".into());
+    lines
 }
 
-fn print_bases(bases: &Value) {
+fn base_lines(bases: &Value, hint: &str) -> Vec<String> {
     let bases = bases.as_array().cloned().unwrap_or_default();
     if bases.is_empty() {
-        println!("No bases. `dray sandbox base detect <owner/name> --save` starts one.");
-        return;
+        return vec![format!("No bases. `dray sandbox base detect <owner/name> --save{hint}` starts one.")];
     }
-    println!("Bases");
+    let mut lines = vec!["Bases".to_string()];
     for b in &bases {
         let mut line = format!("  {}  {}", text(&b["repo"]).unwrap_or_default(), text(&b["status"]).unwrap_or_default());
         if let Some(at) = text(&b["builtAt"]) {
@@ -603,8 +741,9 @@ fn print_bases(bases: &Value) {
         if b["setUp"].as_bool() == Some(false) {
             line.push_str(" · no setup");
         }
-        println!("{line}");
+        lines.push(line);
     }
+    lines
 }
 
 fn print_setup(setup: &Value) {
@@ -626,7 +765,7 @@ fn print_setup(setup: &Value) {
     }
 }
 
-fn print_base(base: &Value) {
+fn print_base(base: &Value, flag: &str) {
     let mut head = format!("{} · {}", text(&base["repo"]).unwrap_or_default(), text(&base["status"]).unwrap_or_default());
     if let Some(at) = text(&base["builtAt"]) {
         head.push_str(&format!(" · built {at}"));
@@ -636,7 +775,7 @@ fn print_base(base: &Value) {
     }
     println!("{head}");
     if base["setup"].is_null() {
-        println!("No setup saved. `dray sandbox base detect {} --save` saves one.", text(&base["repo"]).unwrap_or_default());
+        println!("No setup saved. `dray sandbox base detect {} --save{flag}` saves one.", text(&base["repo"]).unwrap_or_default());
     } else {
         print_setup(&base["setup"]);
     }
@@ -657,7 +796,7 @@ fn print_base(base: &Value) {
             println!("Build error: {error}");
         }
     }
-    print_failures(&repo, base);
+    print_failures(&repo, base, flag);
 }
 
 fn print_detected(found: &Value) {
