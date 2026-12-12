@@ -144,6 +144,7 @@ async fn base(repo: &str) -> Result<BoatBase, String> {
         auto_from: None,
         failed_apps: Vec::new(),
         cancelled_at: None,
+        logins_due: false,
     }))
 }
 

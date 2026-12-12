@@ -635,7 +635,7 @@ function BaseRow({
   // A cancel puts the base back as it was, so the row says it happened.
   const cancelled = !building && base?.status !== "failed" && !!base?.cancelledAt;
   const detail = building ? (
-    base?.job === "updateDray" ? "Updating" : "Building"
+    base?.job === "updateDray" || base?.job === "signIns" ? "Updating" : "Building"
   ) : base?.status === "failed" ? (
     <button type="button" className="cursor-pointer text-destructive" onClick={onWatch}>
       Failed

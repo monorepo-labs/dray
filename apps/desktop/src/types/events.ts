@@ -701,9 +701,10 @@ taskType: string, description: string, };
 export type BaseApp = { name: string, path: string, enabled: boolean, build: string, test: string, };
 
 /**
- * What a base's sandbox is doing: a build, or Dray alone updated on it.
+ * What a base's sandbox is doing: a build, or Dray or the sign-ins alone
+ * updated on it.
  */
-export type BaseJob = "build" | "auto" | "updateDray";
+export type BaseJob = "build" | "auto" | "updateDray" | "signIns";
 
 /**
  * A project's base setup as saved: the fields of Cloud's, env by name alone.
