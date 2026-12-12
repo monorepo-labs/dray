@@ -1,14 +1,15 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
 
-/// A user bubble's text, stopped at twenty lines with a "Show more" under it.
+/// A user bubble's text, stopped at `lines` lines with a "Show more" under it.
 ///
 /// A pasted wall — a stack trace, a whole file — otherwise fills the transcript
 /// and buries the answer it asked for. Twenty is long enough that a typed
 /// prompt is never collapsed and only a paste is. Nothing is truncated: the
 /// reader's own words stay reachable, a prompt being the one thing in the
-/// transcript they wrote.
+/// transcript they wrote. A message another agent sent stops at one line
+/// (`clampLines`).
 ///
 /// Shared by the delivered bubble and the queued one, which is not tidiness: a
 /// held prompt is drawn by `QueuedMessages` and the same words by `UserMessage`
@@ -23,11 +24,14 @@ import { cn } from "@/lib/utils";
 /// the reader wrote.
 export default function ClampedBody({
   className,
+  lines = 20,
   children,
 }: {
   /// The span's own type styling. The break rule is this component's, since it
   /// is what the clamp is measured against.
   className?: string;
+  /// Lines shown while collapsed.
+  lines?: number;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -49,14 +53,15 @@ export default function ClampedBody({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [open]);
+  }, [open, lines]);
 
   return (
     <>
       <span
         ref={body}
-        className={cn("whitespace-pre-wrap wrap-anywhere", className, !open && "line-clamp-20")}
-        // A file link or an issue tag clipped past the twentieth line is hidden
+        className={cn("whitespace-pre-wrap wrap-anywhere", className, !open && "line-clamp-(--clamp)")}
+        style={{ "--clamp": lines } as CSSProperties}
+        // A file link or an issue tag clipped past the last shown line is hidden
         // but still in the tab order, so tabbing reaches a control nobody can
         // see. Opening on focus is the cure that costs no accessibility:
         // `inert` would take the visible text off the accessibility tree along
