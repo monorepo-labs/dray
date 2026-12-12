@@ -1,7 +1,7 @@
 import XCTest
 
 /// A markdown table in a reply grows its rows and stays inside the bubble, and
-/// Settings lists five servers with the rest behind All servers. Against a real
+/// Settings lists three servers with the rest behind All servers. Against a real
 /// server holding a chat titled `DRAY_TABLE_CHAT` whose reply carries this table:
 ///   | PR | What it does |
 ///   |---|---|
@@ -43,7 +43,7 @@ final class TableAndServersTests: XCTestCase {
         app.buttons["Settings"].tap()
         let all = app.descendants(matching: .any)["settings.allServers"]
         XCTAssertTrue(all.waitForExistence(timeout: 10), "no All servers row with seven servers")
-        XCTAssertFalse(app.staticTexts["Machine 5"].exists, "Settings listed a sixth server")
+        XCTAssertFalse(app.staticTexts["Machine 3"].exists, "Settings listed a fourth server")
         snap(app, "settings")
         all.tap()
         XCTAssertTrue(app.staticTexts["Machine 6"].waitForExistence(timeout: 5), "All servers left one out")
