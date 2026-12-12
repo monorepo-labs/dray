@@ -4,8 +4,8 @@
 # Runs the agent's own login in a pseudo-terminal and leaves, in
 # ~/.cache/dray-login/<agent>/: `url` and `code` once the login shows them,
 # then `status`, done or failed, and on a failure `error`, the login's own
-# words. Dray reads those four files and nothing else: the login stays on
-# this machine. Claude's long-lived token goes to ~/.config/dray/claude.env,
+# words. The sign-in reads those four files and nothing else; a base takes
+# the login later sealed, sandbox to sandbox (copy_logins in byo_boat.rs). Claude's long-lived token goes to ~/.config/dray/claude.env,
 # which the server's unit reads; the others write their own files. A code
 # the page gives back (Claude's, Antigravity's) is written to `in` by Dray,
 # then Enter.

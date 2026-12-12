@@ -7,8 +7,9 @@
 //! A project's base is a sandbox the reader signs in on once — Claude, Codex,
 //! GitHub — saved as a snapshot in their account. Each task machine starts as
 //! a copy of it, so their logins ride their own provider. The base is driven
-//! through the provider's command API, and Dray reads back only a login's
-//! link and code: [login.sh] keeps the login itself on the machine.
+//! through the provider's command API. A sign-in reads back only its link and
+//! code ([login.sh]); a later one reaches built bases sealed, sandbox to
+//! sandbox through this server ([`copy_logins`]), never Dray's site.
 //!
 //! A task machine is a [`machines::Saved`] marked `byo`, reached at its
 //! published serve port with a token minted here, so forwarding, the sidebar
@@ -392,7 +393,8 @@ pub async fn boat_disconnect(provider: Option<String>) -> Result<(), String> {
 /// The reader's one sandbox for sign-ins: Claude, Codex and GitHub are signed
 /// in on it once and it is kept stopped. Every base starts as a fork of it,
 /// so the logins ride the reader's own provider, from one of their sandboxes
-/// to the next, and Dray never reads or copies one. One per provider.
+/// to the next; a sign-in after a base was built is copied in machine to
+/// machine ([`copy_logins`]). One per provider.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Home {
@@ -981,9 +983,115 @@ async fn settle(c: &Conn, id: &str, agent: &str) -> Result<Settled, String> {
         let (who, plan) = signed_in_as(c, id, agent).await;
         let signed = Some(SignedIn { who, plan, at: now_rfc3339() });
         edit_home(p, |h| *h.signed_in.slot(agent) = signed).await?;
+        // A building base takes it once its build ends.
+        edit_bases(p, |bases| {
+            for b in bases.iter_mut().filter(|b| b.ready() || b.status == BaseStatus::Building) {
+                b.logins_due = true;
+            }
+        })
+        .await?;
+        let c = c.clone();
+        tokio::spawn(async move { copy_logins_due(&c).await });
     }
     rest_home(c, id).await;
     Ok(settled)
+}
+
+/// Every login file an agent or GitHub writes on the sign-ins sandbox, under
+/// its home: what a base takes when a sign-in there changes.
+const LOGIN_FILES: &str = ".config/dray/claude.env .config/systemd/user/dray.service.d/claude-login.conf \
+.codex/auth.json .config/gh/hosts.yml .grok/auth.json .fx/auth.json .pi/agent/auth.json \
+.local/share/opencode/auth.json .gemini/antigravity-cli/antigravity-oauth-token";
+
+/// Packs the login files there are, sealed with `DRAY_SEAL`: a key minted for
+/// this one copy, riding the environment alone, so the output a provider may
+/// keep of a command is ciphertext.
+const LOGINS_OUT_SH: &str = r#"set -o pipefail
+cd "$HOME" || exit 1
+set --
+for f in $DRAY_FILES; do [ -f "$f" ] && set -- "$@" "$f"; done
+[ $# -gt 0 ] || { echo none; exit 0; }
+echo; tar czf - "$@" | openssl enc -aes-256-cbc -pbkdf2 -pass env:DRAY_SEAL | base64 -w0"#;
+
+/// Unpacks [`LOGINS_OUT_SH`]'s bundle over a base's own logins, and points
+/// git at gh's again, as the sign-in did.
+const LOGINS_IN_SH: &str = r#"set -o pipefail
+cd "$HOME" || exit 1
+printf '%s' "$DRAY_LOGINS" | base64 -d | openssl enc -d -aes-256-cbc -pbkdf2 -pass env:DRAY_SEAL | tar xzf - || exit 1
+if [ -f .config/gh/hosts.yml ]; then gh auth setup-git >/dev/null 2>&1; fi
+echo copied"#;
+
+/// Jobs waiting to read the sign-ins sandbox, so only the last one stops it.
+static READING_HOME: [std::sync::atomic::AtomicUsize; 4] = [const { std::sync::atomic::AtomicUsize::new(0) }; 4];
+
+/// Copies every login the sign-ins sandbox holds onto sandbox `id`, machine to
+/// machine through this server's own provider calls: read there sealed under
+/// a key minted here, which reaches each sandbox in its environment alone, and
+/// never written to this server's disk or any log. Agents the reader added
+/// are installed first where the base lacks them. False where there is no
+/// sign-ins sandbox to copy from.
+async fn copy_logins(c: &Conn, id: &str) -> Result<bool, String> {
+    let p = c.provider;
+    let Some(home) = read_home(p).await.sandbox else { return Ok(false) };
+    let key = mint_token();
+    let at = p as usize;
+    READING_HOME[at].fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let read = {
+        let _one = OPENING[at].lock().await;
+        let read: Result<Option<String>, String> = async {
+            match c.get(&home).await {
+                Ok(sandbox) if sandbox.failed() => return Ok(None),
+                Ok(sandbox) if !sandbox.running() => c.resume(&home).await?,
+                Ok(_) => {}
+                Err(e) if e.not_found() => return Ok(None),
+                Err(e) => return Err(e.to_string()),
+            }
+            c.wait_running(&home, START).await?;
+            let ran = exec(c, &home, LOGINS_OUT_SH, json!({ "DRAY_FILES": LOGIN_FILES, "DRAY_SEAL": key }), 60).await?;
+            let sealed = ran.stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default().to_string();
+            // Never the output itself in an error: it is the logins.
+            if ran.exit != 0 || sealed.is_empty() {
+                return Err(format!("Couldn't read the sign-ins on {}.", c.label()));
+            }
+            Ok(Some(sealed).filter(|s| s != "none"))
+        }
+        .await;
+        if READING_HOME[at].fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            rest_home(c, &home).await;
+        }
+        read
+    };
+    let Some(sealed) = read? else { return Ok(false) };
+    for agent in read_home(p).await.signed_in.added.iter().filter_map(|a| agent_of(a).ok()) {
+        ensure_installed(c, id, agent, &|_: &str| {}).await?;
+    }
+    let ran = exec(c, id, LOGINS_IN_SH, json!({ "DRAY_LOGINS": sealed, "DRAY_SEAL": key }), 120).await?;
+    if !ran.stdout.contains("copied") {
+        return Err("Couldn't copy the sign-ins onto the base.".into());
+    }
+    Ok(true)
+}
+
+/// Starts a sign-ins job on every base a sign-in has changed since it took
+/// its logins, and isn't running another job: after a sign-in, after each job
+/// ends, and on [`watch`]'s minute, which picks them up after a restart.
+/// Boxed: a job's end calls it, and the cycle through [`start`] otherwise
+/// leaves no future the compiler can prove `Send`.
+fn copy_logins_due(c: &Conn) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+    Box::pin(async move {
+        let p = c.provider;
+        let due: Vec<String> = read_bases(p)
+            .await
+            .into_iter()
+            .filter(|b| b.logins_due && b.ready() && b.setup.is_some() && b.status != BaseStatus::Building)
+            .map(|b| b.repo)
+            .collect();
+        for repo in due {
+            if let Err(e) = start(c.clone(), repo.clone(), BaseJob::SignIns, Work::SignIns).await {
+                eprintln!("[byo {}] couldn't copy the sign-ins to {repo}'s base: {e}", p.id());
+            }
+        }
+    })
 }
 
 /// Types the pasted code into the login whose page gave it — Claude's or
@@ -1356,6 +1464,11 @@ pub struct BoatBase {
     /// cancel puts the base back as it was, which read as nothing happening.
     #[serde(default)]
     pub cancelled_at: Option<String>,
+    /// A sign-in finished on the sign-ins sandbox since this base last took
+    /// its logins: [`copy_logins_due`] copies them in and saves it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(skip)]
+    pub logins_due: bool,
 }
 
 /// An app whose build failed, by its path in the setup.
@@ -1371,7 +1484,8 @@ pub struct AppFailure {
     pub log: Option<String>,
 }
 
-/// What a base's sandbox is doing: a build, or Dray alone updated on it.
+/// What a base's sandbox is doing: a build, or Dray or the sign-ins alone
+/// updated on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
@@ -1379,6 +1493,8 @@ pub enum BaseJob {
     Build,
     Auto,
     UpdateDray,
+    /// The sign-ins sandbox's logins copied in, the project left as built.
+    SignIns,
 }
 
 /// A base's rebuild schedule, in UTC: the app turns the reader's local day
@@ -1500,6 +1616,7 @@ async fn edit_base(p: Provider, repo: &str, change: impl FnOnce(&mut BoatBase)) 
                     auto_from: None,
                     failed_apps: Vec::new(),
                     cancelled_at: None,
+                    logins_due: false,
                 });
                 bases.sort_by(|a, b| a.repo.cmp(&b.repo));
                 bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)).unwrap_or_default()
@@ -1693,6 +1810,7 @@ fn valid_channel(channel: String) -> Result<String, String> {
 enum Work {
     Build { current: bool },
     Dray { channel: String, at_least: Option<String> },
+    SignIns,
 }
 
 /// Held from the check that no job runs on a base to that job's handle
@@ -1712,7 +1830,7 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
     // build, and once after a build some app failed.
     let helper = match &work {
         Work::Build { .. } => assist::assistant().await,
-        Work::Dray { .. } => None,
+        Work::Dray { .. } | Work::SignIns => None,
     };
     let precheck = helper.is_some() && base.built_at.is_none();
     let steps = match &work {
@@ -1723,9 +1841,13 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
         }
         Work::Build { .. } => plan(&repo, &setup),
         Work::Dray { .. } if base.ready() => dray_plan(),
-        Work::Dray { .. } => return Err("Build the base first.".into()),
+        Work::SignIns if base.ready() => sign_ins_plan(),
+        Work::Dray { .. } | Work::SignIns => return Err("Build the base first.".into()),
     };
     let fresh = matches!(work, Work::Build { .. });
+    // A build takes the sign-ins as they are when it reaches them, so one
+    // finishing after this is copied in after the build.
+    let takes_logins = !matches!(work, Work::Dray { .. });
     if fresh {
         clear_logs(p, &repo).await;
     }
@@ -1739,6 +1861,9 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
         if fresh {
             b.failed_apps.clear();
         }
+        if takes_logins {
+            b.logins_due = false;
+        }
     })
     .await?;
     let task = tokio::spawn({
@@ -1747,6 +1872,7 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
             let done = match &work {
                 Work::Build { current } => assisted(&c, &repo, setup, *current && base.ready(), helper, precheck).await,
                 Work::Dray { channel, at_least } => update_base_dray(&c, &repo, channel, at_least.as_deref()).await,
+                Work::SignIns => base_sign_ins(&c, &repo).await,
             };
             if done.is_err() {
                 let sandbox = base_of(&read_bases(p).await, &repo).and_then(|b| b.sandbox.clone());
@@ -1769,6 +1895,16 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
                 b.error = Some(e);
             })
             .await;
+            // A sign-in that finished while this ran, once this job is off the list.
+            tokio::spawn(async move {
+                for _ in 0..40 {
+                    if !building_here(p, &repo) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                copy_logins_due(&c).await;
+            });
         }
     });
     builds().push((build_key(p, &repo), task.abort_handle()));
@@ -1789,6 +1925,9 @@ async fn step_to(p: Provider, repo: &str, at: usize, state: StepState, detail: O
     .map(drop)
 }
 
+/// [`base_sandbox`]'s word for a sandbox made from the base there is.
+const FROM_BASE: &str = "From base";
+
 /// A running sandbox to build `repo`'s base on, and where it came from: the
 /// base there is where `current`, else the reader's sign-ins, else Dray's
 /// bare image. Noted on the base, so a failure deletes it.
@@ -1799,10 +1938,10 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
     let name = format!("{repo} base");
     let from_home = format!("From {}", c.label());
     let made = if current && base.kept.is_some() {
-        c.fork(base.kept.as_deref().unwrap_or_default(), &size).await.map(|id| (id, "From base".to_string()))
+        c.fork(base.kept.as_deref().unwrap_or_default(), &size).await.map(|id| (id, FROM_BASE.to_string()))
     } else if current && base.snapshot.is_some() {
         let snapshot = base.snapshot.as_deref().unwrap_or_default();
-        create(c, Source::Snapshot(snapshot), &name, &mint_token(), &size, false).await.map(|id| (id, "From base".to_string()))
+        create(c, Source::Snapshot(snapshot), &name, &mint_token(), &size, false).await.map(|id| (id, FROM_BASE.to_string()))
     } else if let Some(home) = home {
         c.fork(&home, &size).await.map(|id| (id, from_home))
     } else {
@@ -1915,6 +2054,23 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
     }
     step_to(1, StepState::Done, None).await?;
 
+    // A base's own logins may be dead since; the sign-ins sandbox's are current.
+    let from = if from == FROM_BASE {
+        step_to(2, StepState::Running, None).await?;
+        match copy_logins(c, &id).await {
+            Ok(true) => format!("From {}", c.label()),
+            Ok(false) => from,
+            // The build goes on; a sign-ins job after it tries again, and
+            // says why on the row where it fails too.
+            Err(e) => {
+                eprintln!("[byo {}] couldn't copy the sign-ins to {repo}'s base: {e}", p.id());
+                edit_base(p, repo, |b| b.logins_due = true).await?;
+                from
+            }
+        }
+    } else {
+        from
+    };
     step_to(2, StepState::Done, Some(from)).await?;
 
     step_to(3, StepState::Running, None).await?;
@@ -1950,6 +2106,32 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
 fn dray_plan() -> Vec<BuildStep> {
     let step = |name: &str| BuildStep { name: name.into(), detail: None, state: StepState::Waiting, log: None };
     vec![step("Sandbox"), step("Update Dray"), step("Save base")]
+}
+
+/// The steps a sign-ins job shows, in order.
+fn sign_ins_plan() -> Vec<BuildStep> {
+    let step = |name: &str| BuildStep { name: name.into(), detail: None, state: StepState::Waiting, log: None };
+    vec![step("Sandbox"), step("Sign-ins"), step("Save base")]
+}
+
+/// Copies the sign-ins sandbox's logins onto a copy of `repo`'s base and saves
+/// that as the base, with no clone, install or build: a login signed in again
+/// reaches every base without rebuilding it.
+async fn base_sign_ins(c: &Conn, repo: &str) -> Result<(), String> {
+    let p = c.provider;
+    let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
+    step_to(p, repo, 0, StepState::Running, None).await?;
+    let (id, from) = base_sandbox(c, repo, &base, true).await?;
+    step_to(p, repo, 0, StepState::Done, Some(from)).await?;
+
+    step_to(p, repo, 1, StepState::Running, None).await?;
+    if !copy_logins(c, &id).await? {
+        return Err(format!("There are no sign-ins on {} to copy.", c.label()));
+    }
+    step_to(p, repo, 1, StepState::Done, Some(format!("From {}", c.label()))).await?;
+
+    step_to(p, repo, 2, StepState::Running, None).await?;
+    save(c, repo, &base, &id).await
 }
 
 /// Updates Dray on a copy of `repo`'s base and saves that as the base, with
@@ -2815,6 +2997,7 @@ pub async fn watch(sink: crate::sink::Sink) {
             if let Ok(c) = conn(p).await {
                 tend(&c).await;
                 refresh_bases(&c).await;
+                copy_logins_due(&c).await;
                 rebuild_due(&c).await;
             }
         }
@@ -2973,6 +3156,52 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         let out = std::process::Command::new("bash").args(["-c", &script, "_"]).arg(&log).output().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), token);
+    }
+
+    /// The sign-ins sandbox's logins reach a base whole, over the base's own,
+    /// and only under the key minted for the copy: the bundle is ciphertext.
+    #[test]
+    fn logins_copy_from_one_home_to_another_under_their_key() {
+        let run = |home: &std::path::Path, script: &str, env: &[(&str, &str)]| {
+            let mut cmd = std::process::Command::new("bash");
+            cmd.arg("-s").env("HOME", home).current_dir(home).envs(env.iter().copied());
+            cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+            let mut child = cmd.spawn().unwrap();
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).trim().to_string())
+        };
+        let root = std::env::temp_dir().join(format!("dray-logins-{}", uuid::Uuid::new_v4().simple()));
+        let (from, to) = (root.join("home"), root.join("base"));
+        for (dir, file, text) in [
+            (&from, ".config/dray/claude.env", "CLAUDE_CODE_OAUTH_TOKEN=new\n"),
+            (&from, ".codex/auth.json", "{\"new\":1}"),
+            (&to, ".config/dray/claude.env", "CLAUDE_CODE_OAUTH_TOKEN=dead\n"),
+            (&to, "keep.txt", "the base's own"),
+        ] {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let key = mint_token();
+        let (exit, sealed) = run(&from, LOGINS_OUT_SH, &[("DRAY_FILES", LOGIN_FILES), ("DRAY_SEAL", &key)]);
+        assert_eq!(exit, 0);
+        let sealed = sealed.lines().last().unwrap().to_string();
+        assert!(!sealed.contains("CLAUDE") && !sealed.is_empty());
+        let (_, wrong) = run(&to, LOGINS_IN_SH, &[("DRAY_LOGINS", &sealed), ("DRAY_SEAL", &mint_token())]);
+        assert!(!wrong.contains("copied"), "another key opens nothing");
+        let (_, said) = run(&to, LOGINS_IN_SH, &[("DRAY_LOGINS", &sealed), ("DRAY_SEAL", &key)]);
+        assert!(said.contains("copied"));
+        let read = |f: &str| std::fs::read_to_string(to.join(f)).unwrap();
+        assert_eq!(read(".config/dray/claude.env"), "CLAUDE_CODE_OAUTH_TOKEN=new\n");
+        assert_eq!(read(".codex/auth.json"), "{\"new\":1}");
+        assert_eq!(read("keep.txt"), "the base's own");
+        // A sign-ins sandbox with no login says so rather than sending nothing.
+        let empty = root.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(run(&empty, LOGINS_OUT_SH, &[("DRAY_FILES", LOGIN_FILES), ("DRAY_SEAL", &key)]), (0, "none".into()));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Every provider answers the seam the same way, against a fake shaped as
@@ -3321,6 +3550,7 @@ BUILD FAILED in 41s\n\
             auto_from: None,
             failed_apps: Vec::new(),
             cancelled_at: None,
+            logins_due: false,
         };
         assert!(!auto_due(&base, at("2026-12-09T12:00:00Z")), "off is never due");
         base.auto = Some(AutoRebuild { every: Every::Daily, day: 0, minute: 3 * 60 });
