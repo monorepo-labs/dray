@@ -29,7 +29,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{mpsc, oneshot, Semaphore};
 
 pub const PROTOCOL: u32 = 1;
 pub const BRIDGE_PATH: &str = "/v1/bridge";
@@ -194,6 +194,9 @@ struct Handle {
     /// What the far side may still send, so one that ignores its window is
     /// reset rather than queued without bound.
     allowance: Arc<AtomicI64>,
+    /// Dropped with the handle, which is what ends a pump parked on its own
+    /// socket: there it waits on neither the credit nor the queue.
+    _gone: oneshot::Sender<()>,
 }
 
 /// One bridge's open streams, shared by its reader and each stream's pump.
@@ -206,6 +209,7 @@ pub struct Opened {
     inbound: mpsc::UnboundedReceiver<Inbound>,
     credit: Arc<Semaphore>,
     allowance: Arc<AtomicI64>,
+    gone: oneshot::Receiver<()>,
 }
 
 /// Why a stream ended badly. A `Peer` reset is not answered with one.
@@ -225,8 +229,9 @@ impl Streams {
         let (tx, rx) = mpsc::unbounded_channel();
         let credit = Arc::new(Semaphore::new(WINDOW as usize));
         let allowance = Arc::new(AtomicI64::new(WINDOW as i64));
-        self.map().insert(conn, Handle { inbound: tx, credit: credit.clone(), allowance: allowance.clone() });
-        Opened { conn, inbound: rx, credit, allowance }
+        let (gone_tx, gone) = oneshot::channel();
+        self.map().insert(conn, Handle { inbound: tx, credit: credit.clone(), allowance: allowance.clone(), _gone: gone_tx });
+        Opened { conn, inbound: rx, credit, allowance, gone }
     }
 
     pub fn len(&self) -> usize {
@@ -268,8 +273,7 @@ impl Streams {
         }
     }
 
-    /// Ends one stream at once: its pump sees the queue close and its credit
-    /// go, and stops both ways.
+    /// Ends one stream at once: its pump stops both ways, wherever it waits.
     pub fn reset(&self, conn: u32) {
         if let Some(handle) = self.map().remove(&conn) {
             handle.credit.close();
@@ -294,7 +298,7 @@ impl Streams {
     where
         S: AsyncRead + AsyncWrite + Send,
     {
-        let Opened { conn, mut inbound, credit, allowance } = opened;
+        let Opened { conn, mut inbound, credit, allowance, mut gone } = opened;
         let (mut reader, mut writer) = tokio::io::split(io);
         let up_out = out.clone();
         let resets = out.control.clone();
@@ -350,6 +354,7 @@ impl Streams {
         let (mut up_done, mut down_done) = (None, None);
         let ended = loop {
             tokio::select! {
+                _ = &mut gone => break Err(Broken::Peer("reset".into())),
                 r = &mut up, if up_done.is_none() => match r {
                     Ok(n) => up_done = Some(n),
                     Err(e) => break Err(e),
@@ -476,6 +481,40 @@ mod tests {
         let pump = tokio::spawn({ let a = a.clone(); async move { a.pump(opened, a_io, to_b).await } });
         a.reset(9);
         let ended = tokio::time::timeout(Duration::from_secs(2), pump).await.expect("stops").unwrap();
+        assert!(matches!(ended, Err(Broken::Peer(_))), "{ended:?}");
+    }
+
+    /// The up half parks in a read of an app that wrote nothing, holding its
+    /// credit, and the down half is done on `end`: only the handle going can
+    /// reach it (#2121).
+    #[tokio::test]
+    async fn a_reset_after_the_far_end_stops_a_pump_parked_on_its_socket() {
+        let streams = Streams::default();
+        let (control, _controls) = mpsc::unbounded_channel();
+        let (data, _datas) = mpsc::channel(8);
+        let opened = streams.open(1);
+        let (near, _app) = tokio::io::duplex(4096);
+        let pump = tokio::spawn({ let s = streams.clone(); async move { s.pump(opened, near, Outbound { control, data }).await } });
+        streams.end(1);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        streams.reset(1);
+        let ended = tokio::time::timeout(Duration::from_secs(2), pump).await.expect("the reset ends the pump").unwrap();
+        assert!(matches!(ended, Err(Broken::Peer(_))), "{ended:?}");
+    }
+
+    /// The down half parks in a write to an app that isn't reading.
+    #[tokio::test]
+    async fn a_bridge_drop_stops_a_pump_parked_writing_to_its_app() {
+        let streams = Streams::default();
+        let (control, _controls) = mpsc::unbounded_channel();
+        let (data, _datas) = mpsc::channel(8);
+        let opened = streams.open(2);
+        let (near, _app) = tokio::io::duplex(16);
+        let pump = tokio::spawn({ let s = streams.clone(); async move { s.pump(opened, near, Outbound { control, data }).await } });
+        assert!(streams.data(2, &[7u8; 64]));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        streams.reset_all();
+        let ended = tokio::time::timeout(Duration::from_secs(2), pump).await.expect("reset_all ends the pump").unwrap();
         assert!(matches!(ended, Err(Broken::Peer(_))), "{ended:?}");
     }
 
