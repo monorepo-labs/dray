@@ -584,6 +584,15 @@ pub(crate) async fn credential(name: &str) -> Option<String> {
     read_credentials().await.remove(name).filter(|v| !v.trim().is_empty())
 }
 
+/// Every credential holding a value, by name and value, for a caller that
+/// keeps several of one kind (sandbox accounts).
+pub(crate) async fn credentials_named(keep: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> =
+        read_credentials().await.into_iter().filter(|(name, value)| keep(name) && !value.trim().is_empty()).collect();
+    found.sort();
+    found
+}
+
 /// Stores `value` under `name`, or removes the entry for `None`.
 pub(crate) async fn set_credential(name: &str, value: Option<&str>) -> Result<(), String> {
     let _guard = CREDENTIALS_LOCK.lock().await;

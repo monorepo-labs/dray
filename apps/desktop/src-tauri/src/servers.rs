@@ -2765,7 +2765,7 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
     }
     let counted = (server != LOCAL && matches!(cmd.as_str(), "send_msg" | "start_bot" | "boat_connect" | "boat_disconnect"))
         .then(|| (cmd.clone(), args["cwd"].as_str().map(str::to_string)));
-    let provider = args["provider"].as_str().and_then(Provider::parse).unwrap_or(Provider::Boat);
+    let provider = args["provider"].as_str().and_then(crate::byo_boat::sandbox::Account::parse).map(|a| a.provider).unwrap_or(Provider::Boat);
     let call = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
     let (reply, answer) = oneshot::channel();
     let ticket = {

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const invoke = vi.fn(async (..._args: unknown[]) => null);
 vi.mock("@/lib/transport", () => ({ invoke: (...args: unknown[]) => invoke(...args), LOCAL: "local" }));
-vi.mock("@/lib/byoBoat", () => ({ sandboxIo: () => ({}), providerLabel: (p: string) => p }));
+vi.mock("@/lib/byoBoat", () => ({ sandboxIo: () => ({}), sandboxLabel: (p: string) => p }));
 vi.mock("@/lib/serverUpdate", () => ({ SINCE: { boatWarm: "0.28.0" }, serverOlderThan: () => false }));
 
 const { boatWarmHeld, dropBoatWarm, resetBoatWarm, takeBoatWarm, warmBoat } = await import("@/lib/boatWarm");

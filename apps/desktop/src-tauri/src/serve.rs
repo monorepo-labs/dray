@@ -2747,6 +2747,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         agent_login_cancel() => ok(crate::agent_login::cancel().await);
         // Bring your own Boat (#1861): the reader's key, their project bases, their task machines.
         boat_account(provider: Option<String>) => ok(crate::byo_boat::boat_account(provider).await);
+        sandbox_accounts() => ok(crate::byo_boat::sandbox_accounts().await);
         boat_connect(key: String, provider: Option<String>) => crate::byo_boat::boat_connect(key, provider).await;
         boat_disconnect(provider: Option<String>) => crate::byo_boat::boat_disconnect(provider).await;
         boat_sign_ins(provider: Option<String>) => crate::byo_boat::boat_sign_ins(provider).await;
