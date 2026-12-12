@@ -167,10 +167,22 @@ reads and drives it over the same WebSocket the desktop and iOS use
 - **Sandboxes** (#2065, the desktop's #1861): Settings › Sandboxes
   (`SandboxesSettings.kt`) has each provider's switch, on while a paired
   server holds its key (`boat_account`, asked of every paired server), the
-  key going to the server picked in Connect; and each connected provider's
-  bases with their state and Rebuild (`boat_base_build`, `current: true`),
-  read again on `boat_bases_changed` and every 3s while one builds. Setting a
-  base up, sign-ins, auto rebuild and Update Dray stay on the desktop. Run
+  key going to the server picked in Connect. A connected provider opens its
+  page, the desktop's whole Sandboxes settings with the same calls: Replace
+  key and Remove, Default size, sign-ins (`boat_sign_in_*`, polled 1–1.5s
+  while the sheet is open, cancelled on close unless done or checking), the
+  sign-ins sandbox's Update Dray, and a base per project or repo with Set up,
+  Rebuild, Update Dray, Auto rebuild (local on screen, UTC on the wire), the
+  build sheet with Cancel, and Update all. Add from GitHub lists
+  `boat_github_repos`; a base's page (`SandboxBase.kt`) is `withDetected` over
+  `detect_cloud_setup` (or `_github` with no checkout), env with Paste .env
+  and reveal, runtime, install and apps, Save and Build base. Fix starts a
+  task on the key's server in its checkout (cloned if none), not on This Mac,
+  so its `dray sandbox` names no machine. Bases are read again on
+  `boat_bases_changed`, every 2s while one builds and 30s while one has a
+  schedule. `latest_dray` is app-only, so "behind" reads the CLI channel
+  manifest (`Releases.cli`). Update Dray and auto rebuild hide on a server
+  before cli 0.27.0. Run
   with's Sandbox row (a GitHub project only) and Size (`boat_set_size`, kept
   by the key's server) pick where the task runs, per project on this phone.
   Start is `placeTask`: `boat_start_machine` on the key's server, which

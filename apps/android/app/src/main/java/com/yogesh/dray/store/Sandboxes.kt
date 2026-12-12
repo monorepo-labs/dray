@@ -1,11 +1,22 @@
 package com.yogesh.dray.store
 
 import androidx.compose.runtime.mutableStateMapOf
+import com.yogesh.dray.model.AutoRebuild
 import com.yogesh.dray.model.BoatAccount
 import com.yogesh.dray.model.BoatBase
+import com.yogesh.dray.model.BoatHome
 import com.yogesh.dray.model.BoatSizes
+import com.yogesh.dray.model.DetectedSetup
+import com.yogesh.dray.model.GithubRepo
 import com.yogesh.dray.model.PROVIDERS
+import com.yogesh.dray.model.SetupEdit
+import com.yogesh.dray.model.SignInProgress
+import com.yogesh.dray.model.SignIns
 import com.yogesh.dray.model.clonedProject
+import com.yogesh.dray.model.githubSlug
+import com.yogesh.dray.model.sameRepo
+import com.yogesh.dray.wire.obj
+import com.yogesh.dray.wire.str
 import com.yogesh.dray.model.providerArgs
 import com.yogesh.dray.model.providerLabel
 import com.yogesh.dray.model.tooOldFor
@@ -31,6 +42,8 @@ class Sandboxes(private val store: Store) {
     val accounts = mutableStateMapOf<KeyAt, BoatAccount>()
     val bases = mutableStateMapOf<KeyAt, List<BoatBase>>()
     val sizes = mutableStateMapOf<KeyAt, BoatSizes>()
+    val signIns = mutableStateMapOf<KeyAt, SignIns>()
+    val home = mutableStateMapOf<KeyAt, BoatHome>()
     /** Providers a server is too old to tell apart from Boat. */
     val tooOld = mutableStateMapOf<KeyAt, Boolean>()
 
@@ -67,6 +80,14 @@ class Sandboxes(private val store: Store) {
         runCatching { decodeOrNull<BoatSizes>(call(at, "boat_sizes")) }.onSuccess { s -> if (s != null) sizes[at] = s }
     }
 
+    /** Everything a provider's page draws: the account and bases as [read], and its sign-ins and sign-ins sandbox. */
+    suspend fun readPage(at: KeyAt) {
+        read(at)
+        if (accounts[at]?.connected != true) return
+        readSignIns(at)
+        readHome(at)
+    }
+
     /** Every provider on every paired server, at once. */
     suspend fun readAll() = coroutineScope {
         servers.flatMap { s -> PROVIDERS.map { p -> async { read(KeyAt(s, p)) } } }.awaitAll()
@@ -93,10 +114,77 @@ class Sandboxes(private val store: Store) {
     }
 
     /** Builds `repo`'s base again on the base there is, as the desktop's Rebuild does. */
-    suspend fun rebuild(at: KeyAt, repo: String) {
-        decodeOrNull<BoatBase>(call(at, "boat_base_build", "repo" to repo, "current" to true))?.let { built ->
-            bases[at] = bases[at].orEmpty().map { if (it.repo.equals(repo, true)) built else it }
-        }
+    suspend fun rebuild(at: KeyAt, repo: String) = build(at, repo, current = true)
+
+    /** Starts a build from the saved setup: on the base there is, else fresh from the sign-ins. */
+    suspend fun build(at: KeyAt, repo: String, current: Boolean) =
+        keep(at, decodeOrNull<BoatBase>(call(at, "boat_base_build", "repo" to repo, "current" to current)))
+
+    suspend fun cancel(at: KeyAt, repo: String) = keep(at, decodeOrNull<BoatBase>(call(at, "boat_base_cancel", "repo" to repo)))
+
+    suspend fun updateDray(at: KeyAt, repo: String, latest: String) =
+        keep(at, decodeOrNull<BoatBase>(call(at, "boat_base_update_dray", "repo" to repo, "channel" to "stable", "atLeast" to latest)))
+
+    /** `auto` is UTC, as the server keeps it; null turns it off. */
+    suspend fun setAuto(at: KeyAt, repo: String, auto: AutoRebuild?) =
+        keep(at, decodeOrNull<BoatBase>(call(at, "boat_base_set_auto", "repo" to repo, "auto" to auto?.let {
+            jsonOf("every" to it.every, "day" to it.day, "minute" to it.minute)
+        })))
+
+    /** Saves the setup page's copy; a null env value keeps the saved one. */
+    suspend fun saveSetup(at: KeyAt, repo: String, setup: SetupEdit) = keep(at, decodeOrNull<BoatBase>(call(
+        at, "boat_base_save_setup", "repo" to repo,
+        "setup" to jsonOf(
+            "branch" to setup.branch.trim(),
+            "runtime" to setup.runtime,
+            "install" to setup.install,
+            "workspace" to setup.workspace,
+            "apps" to setup.apps.map { jsonOf("name" to it.name, "path" to it.path, "enabled" to it.enabled, "build" to it.build, "test" to it.test) },
+            "env" to setup.env.filter { it.name.isNotBlank() }.map { jsonOf("name" to it.name.trim(), "value" to it.value) },
+        ),
+    )))
+
+    /** Every saved env value of `repo`'s base, by name, read only when the reader asks to see one. */
+    suspend fun reveal(at: KeyAt, repo: String): Map<String, String> =
+        call(at, "boat_base_reveal", "repo" to repo).obj?.mapValues { it.value.str.orEmpty() }.orEmpty()
+
+    /** The repos the sign-ins sandbox's GitHub login reaches. */
+    suspend fun githubRepos(at: KeyAt): List<GithubRepo> = decodeList(call(at, "boat_github_repos", timeoutMs = 120_000))
+
+    /** A repo's setup read off a checkout on the key's server where it has one, else off GitHub there. */
+    suspend fun detect(at: KeyAt, repo: String): DetectedSetup? {
+        val checkout = store.projects[at.server].orEmpty().firstOrNull { githubSlug(it.remote)?.let { r -> sameRepo(r, repo) } == true }
+        return if (checkout != null) decodeOrNull(store.call(at.server, "detect_cloud_setup", jsonOf("path" to checkout.path)))
+        else decodeOrNull(store.call(at.server, "detect_cloud_setup_github", jsonOf("repo" to repo), timeoutMs = 120_000))
+    }
+
+    suspend fun readSignIns(at: KeyAt) {
+        runCatching { decodeOrNull<SignIns>(call(at, "boat_sign_ins")) }.getOrNull()?.let { signIns[at] = it }
+    }
+
+    suspend fun readHome(at: KeyAt) {
+        runCatching { decodeOrNull<BoatHome>(call(at, "boat_home")) }.getOrNull()?.let { home[at] = it }
+    }
+
+    suspend fun updateHomeDray(at: KeyAt, latest: String) {
+        decodeOrNull<BoatHome>(call(at, "boat_home_update_dray", "channel" to "stable", "atLeast" to latest))?.let { home[at] = it }
+    }
+
+    suspend fun signInStart(at: KeyAt, agent: String): SignInProgress? =
+        decodeOrNull(call(at, "boat_sign_in_start", "agent" to agent, timeoutMs = 10 * 60_000))
+
+    suspend fun signInProgress(at: KeyAt): SignInProgress? = decodeOrNull(call(at, "boat_sign_in_progress"))
+
+    suspend fun signInCode(at: KeyAt, code: String) { call(at, "boat_sign_in_code", "code" to code) }
+
+    suspend fun signInCancel(at: KeyAt) { call(at, "boat_sign_in_cancel") }
+
+    /** A build's answer replaces its base's row, or adds one for a repo set up just now. */
+    private fun keep(at: KeyAt, base: BoatBase?): BoatBase? {
+        base ?: return null
+        val list = bases[at].orEmpty()
+        bases[at] = if (list.any { sameRepo(it.repo, base.repo) }) list.map { if (sameRepo(it.repo, base.repo)) base else it } else list + base
+        return base
     }
 
     /** The size new tasks get, kept by the key's server so the desktop and its bots get it too. */
@@ -112,6 +200,14 @@ class Sandboxes(private val store: Store) {
 
     /** Where a placement is, for the dock: starting the machine, then cloning onto it. */
     enum class Step { Starting, Cloning }
+
+    /** `slug`'s checkout on `server`, cloned there where it has none: where Fix's task runs. */
+    suspend fun checkout(server: String, slug: String): String {
+        store.projects[server].orEmpty().firstOrNull { githubSlug(it.remote)?.let { r -> sameRepo(r, slug) } == true }?.let { return it.path }
+        val cloned = decodeList<Project>(store.call(server, "clone_github_repo", jsonOf("slug" to slug), timeoutMs = 10 * 60_000))
+        store.attached(server, cloned)
+        return clonedProject(cloned, slug, { it.remote }, { it.path })?.path ?: throw DrayError("the clone of $slug didn't list")
+    }
 
     /**
      * A fresh sandbox on `provider` for one task in `slug`, the project cloned there: the server holding

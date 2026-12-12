@@ -290,6 +290,34 @@ class NewTask(private val store: Store, context: Context) {
         store.sandboxes.readUnread()
     }
 
+    /**
+     * A task with `prompt` in `cwd` on `server`, on the dock's agent and stance, the desktop's
+     * `startBaseFix`. Its model and effort only where the dock points at that server; the dock's own words stay.
+     */
+    suspend fun startWith(server: String, cwd: String, prompt: String): SessionKey {
+        val same = server == this.server
+        val id = UUID.randomUUID().toString().lowercase()
+        val reply = store.call(server, "send_msg", jsonOf(
+            "sessionId" to id,
+            "prompt" to prompt,
+            "attachmentPaths" to emptyList<String>(),
+            "harness" to harness,
+            "model" to (if (same) modelId.ifEmpty { null } else null),
+            "effort" to (if (same) effort else null),
+            "permissionMode" to Picks.stanceFor(harness, stance),
+            "fast" to false,
+            "cwd" to cwd,
+            "branch" to null,
+            "useWorktree" to worktree,
+            "worktreeName" to null,
+            "baseRef" to null,
+            "isNewSession" to true,
+            *sentFrom(),
+        ))
+        decodeOrNull<SessionItem>(reply["snapshot"])?.let { store.created(server, it) }
+        return SessionKey(server, id)
+    }
+
     /** The argument set `useSessions.ts` sends for a new session, stance and fast narrowed to what this agent and model honour. */
     suspend fun start(): SessionKey? {
         var server = server ?: return null
