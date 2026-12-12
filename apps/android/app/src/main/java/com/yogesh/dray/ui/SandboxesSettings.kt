@@ -102,6 +102,9 @@ import com.yogesh.dray.model.GithubRepo
 import com.yogesh.dray.model.MORE_AGENTS
 import com.yogesh.dray.model.PROVIDERS
 import com.yogesh.dray.model.PROVIDER_KEYS
+import com.yogesh.dray.model.ACCOUNTS_SINCE
+import com.yogesh.dray.model.providerOf
+import com.yogesh.dray.model.sandboxNames
 import com.yogesh.dray.model.SignInProgress
 import com.yogesh.dray.model.UPKEEP_SINCE
 import com.yogesh.dray.model.agentHarness
@@ -127,11 +130,11 @@ import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 
-// SandboxesSettings.tsx, restated for the phone: the providers, each connected one's page (its key,
-// size, sign-ins and bases), and a base's setup page (SandboxBase.kt). Same server calls, same order.
+// SandboxesSettings.tsx, restated for the phone: the accounts, each one's page (its key, size,
+// sign-ins and bases), and a base's setup page (SandboxBase.kt). Same server calls, same order.
 
 private sealed interface SandboxPage {
-    data class Provider(val provider: String) : SandboxPage
+    data class Account(val id: String) : SandboxPage
     data class Base(val at: KeyAt, val repo: String) : SandboxPage
 }
 
@@ -149,20 +152,21 @@ fun SandboxesSettings(back: () -> Unit) {
     LaunchedEffect(Unit) { Releases.refresh() }
 
     when (val page = stack.lastOrNull()) {
-        null -> ProvidersPage(back) { stack = stack + SandboxPage.Provider(it) }
-        is SandboxPage.Provider -> {
-            val key = sandboxes.keyServer(page.provider)
+        null -> AccountsPage(back) { stack = stack + SandboxPage.Account(it) }
+        is SandboxPage.Account -> {
+            val key = sandboxes.keyServer(page.id)
             if (key == null) {
                 // Removed here or elsewhere: nothing left to show.
                 LaunchedEffect(Unit) { stack = stack.dropLast(1) }
                 return
             }
+            val at = KeyAt(key, page.id)
             ProviderPage(
-                KeyAt(key, page.provider),
-                watching = watching?.takeIf { it.first.provider == page.provider }?.second,
-                watch = { repo -> watching = repo?.let { KeyAt(key, page.provider) to it } },
+                at,
+                watching = watching?.takeIf { it.first.account == page.id }?.second,
+                watch = { repo -> watching = repo?.let { at to it } },
                 back = { stack = stack.dropLast(1) },
-                edit = { repo -> stack = stack + SandboxPage.Base(KeyAt(key, page.provider), repo) },
+                edit = { repo -> stack = stack + SandboxPage.Base(at, repo) },
             )
         }
         is SandboxPage.Base -> SandboxBasePage(
@@ -176,62 +180,86 @@ fun SandboxesSettings(back: () -> Unit) {
     }
 }
 
-/** Each provider: on while a paired server holds its key, opening its page then. */
+/**
+ * Every connected account, each opening its page, with Add sandbox at the title's right. Until one
+ * is connected, each provider's switch instead.
+ */
 @Composable
-private fun ProvidersPage(back: () -> Unit, open: (String) -> Unit) {
+private fun AccountsPage(back: () -> Unit, open: (String) -> Unit) {
     val store = LocalStore.current
     val sandboxes = store.sandboxes
-    val scope = rememberCoroutineScope()
     var connecting by remember { mutableStateOf<String?>(null) }
-    var disconnecting by remember { mutableStateOf<KeyAt?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var adding by remember { mutableStateOf<String?>(null) }
     val servers = sandboxes.servers
+    val connected = sandboxes.connected
+    val names = sandboxNames(sandboxes.named)
 
-    SettingsPage("Sandboxes", back) {
-        RowGroup {
+    SettingsPage("Sandboxes", back, action = { AddSandbox { adding = it } }) {
+        if (connected.isNotEmpty()) RowGroup {
+            connected.forEachIndexed { i, id ->
+                if (i > 0) RowDivider(inset = 48.dp)
+                val key = sandboxes.keyServer(id) ?: return@forEachIndexed
+                val account = sandboxes.accounts[KeyAt(key, id)]
+                val label = providerLabel(providerOf(id))
+                val name = names[id] ?: label
+                ActionRow(
+                    { Icon(Icons.Outlined.Cloud, null, Modifier.size(20.dp), tint = if (account?.error != null) Dray.destructive else Dray.text) },
+                    name,
+                    detail = listOfNotNull(
+                        label.takeIf { it != name },
+                        account?.login?.takeIf { it != name },
+                        store.name(key).takeIf { servers.size > 1 },
+                    ).joinToString(" · ").ifEmpty { null },
+                    onClick = { open(id) },
+                ) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = Dray.tertiary) }
+            }
+        } else if (sandboxes.read) RowGroup {
             PROVIDERS.forEachIndexed { i, p ->
                 if (i > 0) RowDivider(inset = 48.dp)
-                val key = sandboxes.keyServer(p)
-                val at = key?.let { KeyAt(it, p) }
-                val account = at?.let { sandboxes.accounts[it] }
                 val old = servers.isNotEmpty() && servers.all { sandboxes.tooOld[KeyAt(it, p)] == true }
-                ProviderRow(
-                    p,
-                    on = key != null,
-                    failing = account?.error != null,
-                    enabled = servers.isNotEmpty() && !old,
-                    open = if (key != null) ({ open(p) }) else null,
-                ) { on -> if (on) connecting = p else disconnecting = at }
+                ProviderRow(p, enabled = servers.isNotEmpty() && !old) { connecting = p }
             }
         }
-        error?.let { ErrorLine(it) }
     }
 
     connecting?.let { p -> ConnectSheet(p, null) { connecting = null } }
-    disconnecting?.let { at ->
-        DisconnectDialog(at, { disconnecting = null }) {
-            disconnecting = null
-            scope.launch { runCatching { sandboxes.disconnect(at) }.onFailure { error = it.message } }
+    adding?.let { p -> ConnectSheet(p, null, add = true) { adding = null } }
+}
+
+/** Add sandbox: a provider, then its Connect. */
+@Composable
+private fun AddSandbox(pick: (String) -> Unit) {
+    Box {
+        var menu by remember { mutableStateOf(false) }
+        Row(
+            Modifier.clip(CircleShape).clickable { menu = true }.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(Icons.Filled.Add, null, Modifier.size(18.dp), tint = Dray.text)
+            Text("Add sandbox", style = Dray.Font.subhead, maxLines = 1)
+        }
+        DropdownMenu(menu, { menu = false }, Modifier.widthIn(min = 180.dp), containerColor = Dray.raised) {
+            for (p in PROVIDERS) DropdownMenuItem(
+                text = { Text(providerLabel(p), style = Dray.Font.body) },
+                leadingIcon = { Icon(Icons.Outlined.Cloud, null, Modifier.size(20.dp), tint = Dray.secondary) },
+                onClick = { menu = false; pick(p) },
+            )
         }
     }
 }
 
-/** A provider: its mark, lit while a key is held and red where the key stopped working, its switch, and its page. */
+/** A provider before any account is connected: its mark and its switch, which opens Connect. */
 @Composable
-private fun ProviderRow(provider: String, on: Boolean, failing: Boolean, enabled: Boolean, open: (() -> Unit)?, set: (Boolean) -> Unit) {
+private fun ProviderRow(provider: String, enabled: Boolean, connect: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).alpha(if (enabled || on) 1f else 0.45f)
-            .then(if (open != null) Modifier.clickable(onClick = open) else Modifier).padding(start = 16.dp, end = 12.dp),
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).alpha(if (enabled) 1f else 0.45f).padding(start = 16.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(
-            if (on) Icons.Outlined.Cloud else Icons.Outlined.CloudOff, null, Modifier.size(20.dp),
-            tint = when { failing -> Dray.destructive; on -> Dray.text; else -> Dray.tertiary },
-        )
+        Icon(Icons.Outlined.CloudOff, null, Modifier.size(20.dp), tint = Dray.tertiary)
         Text(providerLabel(provider), Modifier.weight(1f), style = Dray.Font.body, maxLines = 1)
-        PickSwitch(on, enabled = enabled || on, set = set)
-        if (open != null) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = Dray.tertiary)
+        PickSwitch(false, enabled = enabled) { if (it) connect() }
     }
 }
 
@@ -247,6 +275,8 @@ private fun ProviderPage(at: KeyAt, watching: String?, watch: (String?) -> Unit,
     val provider = at.provider
     val label = providerLabel(provider)
     val account = sandboxes.accounts[at]
+    // The account's own name: its org, else who the key is, numbered where two answer the same.
+    val title = sandboxNames(sandboxes.named)[at.account] ?: label
     val signIns = sandboxes.signIns[at]
     val home = sandboxes.home[at]
     val sizes = sandboxes.sizes[at]
@@ -295,7 +325,7 @@ private fun ProviderPage(at: KeyAt, watching: String?, watch: (String?) -> Unit,
     val homeBehind = home?.exists == true && !home.updating && drayBehind(home.dray, latest)
     val added = signIns?.added.orEmpty().filter { it in MORE_AGENTS }
 
-    SettingsPage(label, back) {
+    SettingsPage(title, back) {
         RowGroup {
             Box {
                 var menu by remember { mutableStateOf(false) }
@@ -305,9 +335,9 @@ private fun ProviderPage(at: KeyAt, watching: String?, watch: (String?) -> Unit,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Icon(Icons.Outlined.Cloud, null, Modifier.size(20.dp), tint = if (account?.error != null) Dray.destructive else Dray.text)
-                    Text(account?.login ?: label, Modifier.weight(1f), style = Dray.Font.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(listOfNotNull(label.takeIf { it != title }, account?.login?.takeIf { it != title }).joinToString(" · ").ifEmpty { label }, Modifier.weight(1f), style = Dray.Font.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (sandboxes.servers.size > 1) Text(store.name(at.server), style = Dray.Font.body.copy(color = Dray.secondary), maxLines = 1)
-                    IconButton({ menu = true }) { Icon(Icons.Filled.MoreHoriz, "$label options", tint = Dray.secondary) }
+                    IconButton({ menu = true }) { Icon(Icons.Filled.MoreHoriz, "$title options", tint = Dray.secondary) }
                 }
                 Box(Modifier.align(Alignment.BottomEnd)) {
                     DropdownMenu(menu, { menu = false }, Modifier.widthIn(min = 160.dp), containerColor = Dray.raised) {
@@ -388,8 +418,8 @@ private fun ProviderPage(at: KeyAt, watching: String?, watch: (String?) -> Unit,
         error?.let { ErrorLine(it) }
     }
 
-    if (replacing) ConnectSheet(provider, at.server) { replacing = false; scope.launch { sandboxes.readPage(at) } }
-    if (removing) DisconnectDialog(at, { removing = false }) {
+    if (replacing) ConnectSheet(at.account, at.server) { replacing = false; scope.launch { sandboxes.readPage(at) } }
+    if (removing) DisconnectDialog(title, { removing = false }) {
         removing = false
         act { sandboxes.disconnect(at) }
     }
@@ -502,15 +532,21 @@ private fun BaseRow(
 private fun shortDate(iso: String): String =
     parseDate(iso)?.let { DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it)).substringBeforeLast(',') } ?: ""
 
-/** A provider's API key onto a paired server: the one picked, or `fixed` for Replace key. Cleared once sent. */
+/**
+ * An API key onto a paired server, the one picked or `fixed` for Replace key: as account `account`'s,
+ * or with `add` as a new account on that provider, whose id the server picks. Cleared once sent.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConnectSheet(provider: String, fixed: String?, close: () -> Unit) {
+private fun ConnectSheet(account: String, fixed: String?, add: Boolean = false, close: () -> Unit) {
     val store = LocalStore.current
     val sandboxes = store.sandboxes
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val servers = sandboxes.servers.filter { sandboxes.tooOld[KeyAt(it, provider)] != true }
+    val provider = providerOf(account)
+    val servers = sandboxes.servers.filter {
+        if (add) !olderThan(store.release(it), ACCOUNTS_SINCE) else sandboxes.tooOld[KeyAt(it, account)] != true
+    }
     var picked by remember { mutableStateOf(fixed ?: servers.firstOrNull()) }
     var picking by remember { mutableStateOf(false) }
     var key by remember { mutableStateOf("") }
@@ -527,7 +563,7 @@ private fun ConnectSheet(provider: String, fixed: String?, close: () -> Unit) {
         error = null
         scope.launch {
             try {
-                sandboxes.connect(KeyAt(server, provider), key.trim())
+                if (add) sandboxes.add(server, provider, key.trim()) else sandboxes.connect(KeyAt(server, account), key.trim())
                 key = ""
                 close()
             } catch (e: CancellationException) {
@@ -583,11 +619,11 @@ private fun ConnectSheet(provider: String, fixed: String?, close: () -> Unit) {
 }
 
 @Composable
-private fun DisconnectDialog(at: KeyAt, dismiss: () -> Unit, confirm: () -> Unit) {
+private fun DisconnectDialog(name: String, dismiss: () -> Unit, confirm: () -> Unit) {
     AlertDialog(
         onDismissRequest = dismiss,
         containerColor = Dray.card,
-        title = { Text("Disconnect ${providerLabel(at.provider)}?", style = Dray.Font.headline) },
+        title = { Text("Disconnect $name?", style = Dray.Font.headline) },
         confirmButton = { TextButton(confirm) { Text("Disconnect", color = Dray.destructive) } },
         dismissButton = { TextButton(dismiss) { Text("Cancel", color = Dray.secondary) } },
     )

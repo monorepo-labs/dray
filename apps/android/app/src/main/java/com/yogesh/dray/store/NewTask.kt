@@ -141,15 +141,15 @@ class NewTask(private val store: Store, context: Context) {
     /** The picked project's GitHub repo: a sandbox clones it, so a project with none gets no sandbox. */
     val slug: String? get() = if (bot != null || draftFolder != null) null else githubSlug(held.firstOrNull { it.path == cwd }?.remote)
 
-    /** Providers a task here could start on: a GitHub project, and a key on some paired server. */
+    /** Accounts a task here could start on: a GitHub project, and a key on some paired server. */
     val sandboxChoices: List<String> get() = if (slug == null) emptyList() else store.sandboxes.connected
 
-    /** The provider this project's next task starts on, or null for the picked machine. */
+    /** The account this project's next task starts on, or null for the picked machine. A pick from before several accounts names a provider, its first account's id. */
     val sandbox: String? get() = project?.let { sandboxPicks[it] }?.takeIf { it in sandboxChoices }
 
-    fun pickSandbox(provider: String?) {
+    fun pickSandbox(account: String?) {
         val name = project ?: return
-        sandboxPicks = if (provider == null) sandboxPicks - name else sandboxPicks + (name to provider)
+        sandboxPicks = if (account == null) sandboxPicks - name else sandboxPicks + (name to account)
         writeMap("sandboxes", sandboxPicks)
     }
 

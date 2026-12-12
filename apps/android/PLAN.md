@@ -208,6 +208,18 @@ reads and drives it over the same WebSocket the desktop and iOS use
   before cli 0.27.0. Run
   with's Sandbox row (a GitHub project only) and Size (`boat_set_size`, kept
   by the key's server) pick where the task runs, per project on this phone.
+- **Several sandbox accounts** (#2118, the desktop's #2116): a server lists
+  its accounts with `sandbox_accounts` (one before cli 0.30.2 is asked
+  `boat_account` per provider), and every `boat_*` call's `provider` names an
+  account id: `boat` for a provider's first, as every key from before was,
+  else `boat-1a2b3c4d`, picked by the server on `sandbox_add`. `KeyAt` is a
+  server and an account id. Once one account is connected the page lists
+  accounts, each opening its own page, and the provider switches go; Add
+  sandbox at the title's right picks a provider, then Connect. An account is
+  named after its org, else its login, else its provider, a repeat numbered
+  ("Dray 2"); Run with names one as "Boat · Dray 2" only where two share a
+  provider. A Sandbox pick saved before names a provider, which is its first
+  account's id, so it carries over.
   Start is `placeTask`: `boat_start_machine` on the key's server, which
   shares the new machine like any other (`machines_shared`), then
   `clone_github_repo` on it and `send_msg` there with a worktree
