@@ -48,6 +48,8 @@ fun rememberedModel(context: Context, harness: String): String {
  */
 class NewTask(private val store: Store, context: Context) {
     private val prefs = context.getSharedPreferences("new", Context.MODE_PRIVATE)
+    // Above every pick read through `readMap`: declared below them it was still null then, and each read came back empty.
+    private val mapSerializer = MapSerializer(String.serializer(), String.serializer())
 
     /** A project by name, so one repo checked out on two machines is one pick. */
     var projectName by mutableStateOf(prefs.getString("project", null))
@@ -413,7 +415,6 @@ class NewTask(private val store: Store, context: Context) {
         }
     }
 
-    private val mapSerializer = MapSerializer(String.serializer(), String.serializer())
 
     private fun readMap(key: String): Map<String, String> =
         prefs.getString(key, null)?.let { runCatching { wireJson.decodeFromString(mapSerializer, it) }.getOrNull() }.orEmpty()
