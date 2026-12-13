@@ -17,6 +17,7 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
+import LineageRails from "@/components/LineageRails";
 import { SubtaskSpinner } from "@/components/SubtaskIcons";
 import type { Kids } from "@/lib/crew";
 import Orb from "@/components/Orb";
@@ -3374,7 +3375,6 @@ function SessionRow({
   // The rail this row elbows onto is its parent's, one step to the left of the
   // one it opens for its own children.
   const ownRail = RAIL_X + (depth - 1) * STEP;
-  const parentCarriesOn = guides[depth - 1] ?? false;
   // The trailing slot is drawing a spinner or an orb rather than a timestamp.
   // An offline row's mark stays under the cursor like the orb does, since its
   // tooltip is the only place the reason is said.
@@ -3482,63 +3482,7 @@ function SessionRow({
           )}
         </span>
 
-        {/* The lineage, drawn as rails: this row elbows onto its parent's, and
-            an ancestor's carries straight through to the last row of its
-            subtree. Aria-hidden and never a target — it is a picture of the
-            list's own shape, and a screen reader reads the rows in the order
-            they are drawn anyway.
-
-            Every piece sits on its own pixel and no two overlap.
-            `--sidebar-border` is white at 8%, so two segments sharing a column
-            stack to ~15% and read as a bright patch halfway down the rail. */}
-
-        {/* One pass-through per ancestor above this row's own parent whose line
-            is still open, each on its own column. */}
-        {guides.slice(0, -1).map(
-          (open, level) =>
-            open && (
-              <span
-                key={level}
-                aria-hidden
-                className="pointer-events-none absolute top-0 -bottom-px w-px bg-sidebar-border"
-                style={{ left: RAIL_X + level * STEP }}
-              />
-            ),
-        )}
-
-        {depth > 0 && (
-          <>
-            {/* Stops at the elbow unless the parent's rail carries on below —
-                never a full-height line with the corner drawn over half of it.
-                Rows sit in a `gap-px` column, so a piece that carries on has to
-                reach 1px past its own bottom edge or the rail reads dashed. */}
-            <span
-              aria-hidden
-              className="pointer-events-none absolute top-0 w-px bg-sidebar-border"
-              style={{
-                left: ownRail,
-                height: parentCarriesOn ? "calc(100% + 1px)" : "50%",
-              }}
-            />
-            {/* Square corner, started one pixel clear of the vertical's own
-                column. */}
-            <span
-              aria-hidden
-              className="pointer-events-none absolute h-px bg-sidebar-border"
-              style={{ left: ownRail + 1, top: "50%", width: ELBOW - 5 }}
-            />
-          </>
-        )}
-
-        {/* The rail this row opens for the rows under it, from its own centre
-            down. Without it a parent's line would start a row late. */}
-        {opens && (
-          <span
-            aria-hidden
-            className="pointer-events-none absolute -bottom-px w-px bg-sidebar-border"
-            style={{ left: RAIL_X + depth * STEP, top: "50%" }}
-          />
-        )}
+        <LineageRails depth={depth} guides={guides} opens={opens} railX={RAIL_X} step={STEP} elbow={ELBOW} on="frame" />
 
         {/* A fixed slot rather than padding, so every row at a level starts its
             title on the same column whatever else the row is carrying. */}

@@ -326,10 +326,10 @@ fun buildTurns(events: List<AgentEvent>, busy: Boolean): List<Turn> {
 }
 
 /**
- * Desktop's twenty lines measured about half a phone screen, a third is what twelve take. Still
- * longer than a prompt typed on a phone runs, so only a paste is ever collapsed.
+ * Desktop's three (#2157): the reader already knows what they wrote, so three lines are enough to
+ * say which message it was, and a long prompt no longer buries the answer it asked for.
  */
-const val PROMPT_LINES = 12
+const val PROMPT_LINES = 3
 
 /**
  * Lines a bubble shows before "Show more", as desktop's `clampLines`: one for a message another

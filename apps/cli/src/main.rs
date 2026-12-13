@@ -358,10 +358,12 @@ struct New {
     #[arg(long, value_name = "MODE")]
     permission_mode: Option<String>,
 
-    /// The Cloud machine's size by its spec, with --machine cloud: 2cpu-4gb,
-    /// 4cpu-8gb, 8cpu-16gb or 16cpu-32gb. Defaults to the size Settings ›
-    /// Cloud keeps for bots, else 4cpu-8gb.
-    #[arg(long, value_parser = ["2cpu-4gb", "4cpu-8gb", "8cpu-16gb", "16cpu-32gb"])]
+    /// The sandbox machine's size by its spec, with --machine boat (or
+    /// instabox, agent37, e2b), like 8cpu-16gb. Boat starts 2cpu-4gb,
+    /// 4cpu-8gb, 8cpu-16gb and 16cpu-32gb; a size the provider lacks or the
+    /// plan doesn't start is refused. Defaults to the provider's default,
+    /// 4cpu-8gb.
+    #[arg(long, value_name = "SPEC", value_parser = parse_size)]
     size: Option<String>,
 
     /// Keep the session out of the sidebar. It shows only in the calling
@@ -745,10 +747,20 @@ fn session(command: SessionCommand) -> Result<(), String> {
     }
 }
 
+/// A size spelled by spec, `<n>cpu-<m>gb`; which ones exist is the
+/// provider's to say, on the server.
+fn parse_size(spec: &str) -> Result<String, String> {
+    let spec = spec.to_ascii_lowercase();
+    let shaped = spec
+        .strip_suffix("gb")
+        .and_then(|s| s.split_once("cpu-"))
+        .is_some_and(|(cpu, gb)| cpu.parse::<u32>().is_ok() && gb.parse::<u32>().is_ok());
+    if shaped { Ok(spec) } else { Err("a size is spelled by spec, like 8cpu-16gb".into()) }
+}
+
 fn new(args: New) -> Result<(), String> {
-    if args.size.is_some() && MACHINE.get().map(String::as_str) != Some("cloud") {
-        return Err("--size names a Cloud machine's size — pass --machine cloud with it".into());
-    }
+    // No --machine is no refusal here: a bot's project may default its
+    // tasks to a sandbox, which the server alone knows.
     let request = Request::CreateSession(CreateSession {
         prompt: args.prompt,
         project_path: if args.no_project { None } else { resolve_project(args.project) },

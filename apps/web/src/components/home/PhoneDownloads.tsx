@@ -7,6 +7,8 @@ import { AppleGlyph } from "@/components/AppleGlyph";
 import { APP_STORE } from "@/lib/links";
 import { posthog } from "@/lib/posthog";
 
+import { EmailLink } from "./EmailLink";
+
 const FILLED =
   "inline-flex h-10 items-center gap-2 rounded-[6px] bg-white px-4 text-[14px] leading-5 font-medium text-[#0B0B0F] shadow-[inset_0_-1px_0_#4D4C4C,0_1px_2px_#00000040,0_10px_28px_-10px_#00000099] transition-opacity hover:opacity-90 light:bg-[#0A0A0A] light:text-white light:shadow-[inset_0_-1px_0_#000,0_1px_2px_#00000040]";
 const OUTLINE =
@@ -27,15 +29,18 @@ function phone(): Phone {
 
 /// This phone's own store button: the App Store on an iPhone, the Android
 /// beta on Android, both where it can't tell. Renders both until it has read
-/// the user agent, so the server's HTML never guesses wrong.
+/// the user agent, so the server's HTML never guesses wrong. `secondary`
+/// outlines them, for under a filled button.
 export function StoreButtons({
   from,
   className = "",
   android = "Get the Android beta",
+  secondary = false,
 }: {
   from: "hero" | "cta";
   className?: string;
   android?: string;
+  secondary?: boolean;
 }) {
   const [os, setOs] = useState<Phone>("other");
   useEffect(() => setOs(phone()), []);
@@ -48,14 +53,14 @@ export function StoreButtons({
           target="_blank"
           rel="noopener noreferrer"
           onClick={() => posthog.capture("app_store_click", { from }, { transport: "sendBeacon" })}
-          className={`${FILLED} w-full justify-center`}
+          className={`${secondary ? OUTLINE : FILLED} w-full justify-center`}
         >
           <AppleGlyph className="-mt-0.5 size-4" />
           Download for iPhone
         </a>
       )}
       {os !== "ios" && (
-        <a href="/download#android" className={`${os === "android" ? FILLED : OUTLINE} w-full justify-center`}>
+        <a href="/download#android" className={`${os === "android" && !secondary ? FILLED : OUTLINE} w-full justify-center`}>
           <AndroidGlyph className="size-4" />
           {android}
         </a>
@@ -64,11 +69,13 @@ export function StoreButtons({
   );
 }
 
-/// The hero's buttons on a phone, and a line pointing at the desktop apps.
+/// The hero on a phone: the download link mailed for the desktop, its own
+/// store buttons under it, and a line pointing at the desktop apps.
 export function PhoneDownloads({ className = "" }: { className?: string }) {
   return (
     <div className={className}>
-      <StoreButtons from="hero" className="mt-8" />
+      <EmailLink from="hero" primary className="mt-8" />
+      <StoreButtons from="hero" secondary className="mt-3" />
       <p className="mt-4 text-[14px] leading-5 tracking-[-0.01em] text-white/50 light:text-black/50">
         Also on Mac, Windows and Linux.{" "}
         <a href="/download" className={LINK}>

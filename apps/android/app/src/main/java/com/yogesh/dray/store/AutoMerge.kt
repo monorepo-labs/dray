@@ -65,6 +65,8 @@ suspend fun Store.postMergeCards() {
         val asked = marksAt[repo] ?: continue
         val url = mark.url ?: continue
         if (mark.state != "OPEN") continue
+        // A subtask on its parent's branch shares the parent's PR, whose card is the parent's to post.
+        if (taskPr(key, task) == null) continue
         val watch = watchPr(p.watches[url], mark, asked).also { p.watches[url] = it }
         watched += url
         if (!turnEnded(task.status, moved.second, asked) || !cardDue(mark, watch, asked) || url in p.done) continue

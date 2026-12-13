@@ -33,6 +33,8 @@ patchedDependencies:
   # The orb's draw allocated 3-6 KB a frame (an array and a scope per dot), and
   # with a task working WebKit's heap climbed until a collection (#1872). The
   # patch draws the same frames allocating nothing; drop it once upstream does.
+  # It also stills Idle · Blink between blinks and says how long, so the idle
+  # task orb sleeps on one timer instead of drawing ~20 frames a second (#2140).
   '@yogesharc/thinking-orbs@0.1.2': patches/@yogesharc__thinking-orbs@0.1.2.patch
 
 peerDependencyRules:

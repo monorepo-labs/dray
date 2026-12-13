@@ -585,12 +585,12 @@
     border-color: transparent;
   }
 
-  /* In a bot chat, where the bot's replies are bubbles too, the reader's is
-     filled blue as in light mode, a step deeper so white prose holds on a
-     near-black page. L 0.562 is the lightest that keeps that prose at 4.5:1;
-     the phone's bubble is this colour too. The tag colours are the light block's, for its reason: on
-     a saturated fill the palette's own accents sink. */
-  [data-bot-chat] .user-bubble {
+  /* The reader's bubble is filled blue as in light mode, in task and bot chats
+     alike, a step deeper so white prose holds on a near-black page. L 0.562 is
+     the lightest that keeps that prose at 4.5:1; the phone's bubble is this
+     colour too. The tag colours are the light block's, for its reason: on a
+     saturated fill the palette's own accents sink. */
+  .user-bubble {
     background: oklch(0.562 0.17 252);
     color: oklch(0.99 0 0);
     box-shadow: none;
@@ -605,7 +605,7 @@
 
   /* The light block's reason: a palette-scoped fill outweighs the shared
      branded rule, so the brand takes its fill and ink back here. */
-  [data-bot-chat] .user-bubble[data-brand] {
+  .user-bubble[data-brand] {
     background: var(--brand);
     color: var(--brand-ink);
   }
@@ -1006,11 +1006,12 @@
    blue. Set on the palette selectors because an alias resolves where it is
    declared. Stripes are faint by default, since dark ink on a pale card cuts
    into the line; the two deep cards take them stronger. */
-/* A bot chat's bubbles, in every other dark palette: both sides would be grey
-   cards there, so the reader's takes the palette's signature colour — the one
-   its break card wears — with that card's ink. The fill is light and the ink
-   dark, so the tags inside take deep tones of their usual hues. */
-[data-mode="dark"]:not([data-theme="default"]) [data-bot-chat] .user-bubble:not([data-brand]) {
+/* The reader's bubble in every other dark palette, task and bot chats alike: a
+   grey card there sits beside the bot's grey replies, so it takes the palette's
+   signature colour — the one its break card wears — with that card's ink. The
+   fill is light and the ink dark, so the tags inside take deep tones of their
+   usual hues. */
+[data-mode="dark"]:not([data-theme="default"]) .user-bubble:not([data-brand]) {
   background: var(--break-card);
   color: var(--break-ink);
   box-shadow: none;
@@ -1629,6 +1630,21 @@ body.col-resize * {
    before the feet — Chromium's dark tab, sampled at 23% and 10% white, then
    taken down to 18% and 8%; nothing on the curves. A line round the feet
    read as an outline drawn on, not an edge catching light. */
+/* `LineageRails`' colour: `--sidebar-border` over the surface the rail sits on
+   (`--rail-under`, the frame or the sheet) over the body's backdrop, painted as
+   one opaque fill. Every surface here is a veil, so no single opaque colour
+   per theme matches; this is the stack as the eye sees it, the backdrop pinned
+   to the window as the body's own is. Translucent, two rails crossing doubled
+   their ink at the joint. Under vibrancy it shows the backdrop at full
+   strength rather than the desktop through it. */
+.lineage-rail {
+  background:
+    linear-gradient(var(--sidebar-border) 0 0),
+    linear-gradient(var(--rail-under, transparent) 0 0),
+    linear-gradient(to bottom, var(--backdrop-top), var(--backdrop-bottom)) fixed,
+    var(--background);
+}
+
 /* The sheet's drops, in two boxes 8px past the sheet's so each mask covers its
    shadow too; a mask clips at the border box, and the shadow sits outside it.
    The top one is cast from the ring's outer edge, 1px out, as the lit tab's

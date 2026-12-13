@@ -265,6 +265,10 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
                             "features": [{ "key": "savedSnapshots", "available": true }] }),
                 ),
                 ("GET", ["sandboxes"]) => answer(200, json!({ "sandboxes": [] })),
+                // A type the limits above don't start, refused as Boat does.
+                ("POST", ["sandboxes"] | ["sandboxes", _, "fork"]) if !matches!(body["type"].as_str(), None | Some("small" | "default")) => {
+                    answer(403, json!({ "code": "machine_class_plan_required", "message": "needs a larger plan" }))
+                }
                 ("POST", ["sandboxes"]) => {
                     let mut w = world.lock().unwrap();
                     let id = make(&mut w, "boat", body["from"].as_str());

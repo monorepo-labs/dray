@@ -1,7 +1,6 @@
 import { useState } from "react";
 
 import Orb from "@/components/Orb";
-import { SubtaskIcon } from "@/components/SubtaskIcons";
 import { Button } from "@/components/ui/button";
 import { useHoverPrefetch } from "@/hooks/useHoverPrefetch";
 import type { CrewRow } from "@/lib/crew";
@@ -13,7 +12,7 @@ const ROWS_SHOWN = 5;
 /// Above a task's composer while it has unsettled subtasks: the Waiting on you
 /// card's shape, a row per subtask, so a task idle on its own subtask reads as
 /// waiting rather than stuck. The orb holds the face's place while one works,
-/// the subtask mark otherwise; a click opens it.
+/// and nothing otherwise, since a subtask waits on its task; a click opens it.
 export default function Subtasks({
   rows,
   onOpen,
@@ -59,12 +58,8 @@ function SubtaskRow({ row, onOpen }: { row: CrewRow; onOpen: (sessionId: string,
       className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-[var(--fill-soft,color-mix(in_oklab,var(--muted)_50%,transparent))] focus-visible:ring-2 focus-visible:ring-ring"
     >
       <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground">
-        {row.busy && !row.asking ? (
+        {row.busy && !row.asking && (
           <Orb state="working" size={24} label="Working" />
-        ) : row.background ? (
-          <Orb state="background" variant="spiral" size={24} label="Background tasks running" />
-        ) : (
-          <SubtaskIcon className="size-5" />
         )}
       </span>
       <span className="min-w-0 flex-1 truncate text-ui text-foreground">{row.item.title}</span>
