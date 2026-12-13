@@ -105,8 +105,19 @@ fn stubs() -> &'static Path {
             std::fs::write(&path, format!("#!/bin/sh\nexit {exit}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // macOS ships no `setsid`, which a detached exec's line starts with:
+        // there it just runs the command. A host with one keeps its own.
+        if !on_path("setsid") {
+            let path = dir.join("setsid");
+            std::fs::write(&path, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         dir
     })
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
 }
 
 /// Runs `command` through `program` with the sandbox's folder as its home.
