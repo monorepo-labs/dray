@@ -37,6 +37,7 @@ jobs:
           Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
       - name: Build the tests
+        id: build
         run: cargo test --no-default-features --features serve --lib --no-run
 
       - name: Remove the runner's gh
@@ -58,7 +59,7 @@ jobs:
       # Last of the runner's own tools to need Git: everything after is pwsh
       # and the already built tests.
       - name: Remove the runner's Git
-        if: always()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           choco uninstall git git.install -y --no-progress 2>&1 | Select-Object -Last 3
           $u = "$env:ProgramFiles\Git\unins000.exe"
@@ -66,42 +67,42 @@ jobs:
           if (Test-Path "$env:ProgramFiles\Git\bin\bash.exe") { throw "Git still installed" }
 
       - name: Install Git for Windows, and run it without a restart
-        if: always()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           $env:Path = ($env:Path -split ';' | Where-Object { $_ -notmatch '\\Git\\' }) -join ';'
           cargo test --no-default-features --features serve --lib tool_install::tests::live_git_install_is_found_without_a_restart -- --ignored --exact --nocapture
 
       - name: Install Claude Code
-        if: always()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env: { DRAY_LIVE_AGENT: claude_code }
         run: cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
 
       - name: Install Codex
-        if: always()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env: { DRAY_LIVE_AGENT: codex }
         run: cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
 
       - name: Install pi
-        if: always()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env: { DRAY_LIVE_AGENT: pi }
         run: cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
 
       - name: Install Grok Build
-        if: always()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env: { DRAY_LIVE_AGENT: grok }
         run: cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
 
       - name: Install OpenCode
-        if: always()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env: { DRAY_LIVE_AGENT: opencode }
         run: cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
 
       - name: Install Antigravity
-        if: always()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env: { DRAY_LIVE_AGENT: antigravity }
         run: cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
 
       - name: fx is not offered
-        if: always()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env: { DRAY_LIVE_AGENT: fx }
         run: cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
