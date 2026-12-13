@@ -30,12 +30,22 @@ export const PictureRootContext = createContext<PictureRoot | null>(null);
 /// screenshot takes to load and decode here.
 export const NEAR_SCREENS = 2;
 
+/// The near observer's root margin for a scroller `height` tall, in pixels:
+/// the spec resolves a percentage margin against the root's width, so a
+/// percentage would reach less than two screens in a narrow pane in an engine
+/// that follows it. WebKitGTK and Chromium both use the height today.
+export function nearMargin(height: number): string {
+  return `${Math.round(height * NEAR_SCREENS)}px 0px`;
+}
+
 type Report = (view: View, distance: () => number) => void;
 type Pic = { report: Report; seen: boolean; near: boolean; height: number | null };
 type Root = {
   scroller: HTMLElement;
   seen: IntersectionObserver;
   near: IntersectionObserver;
+  /// The scroller height `near`'s margin was made for.
+  nearFor: number;
   sizes: ResizeObserver;
   hidden: boolean;
   pics: Map<Element, Pic>;
@@ -158,7 +168,8 @@ function rootFor(api: PictureRoot, scroller: HTMLElement): Root {
   const root: Root = {
     scroller,
     seen: watch("seen", "0px"),
-    near: watch("near", `${NEAR_SCREENS * 100}% 0px`),
+    near: watch("near", nearMargin(scroller.clientHeight)),
+    nearFor: scroller.clientHeight,
     sizes: new ResizeObserver((changed) => {
       if (scroller.clientHeight === 0) {
         if (root.hidden) return;
@@ -168,6 +179,16 @@ function rootFor(api: PictureRoot, scroller: HTMLElement): Root {
           if (pic.seen || pic.near) pic.report("hidden", () => 0);
         }
         return;
+      }
+      // A new height means a new reach. The new observer's first report gives
+      // each picture its near-ness under it, so one near under both never
+      // passes through far and keeps its tier.
+      if (scroller.clientHeight !== root.nearFor) {
+        const old = root.near;
+        root.near = watch("near", nearMargin(scroller.clientHeight));
+        root.nearFor = scroller.clientHeight;
+        for (const el of root.pics.keys()) root.near.observe(el);
+        old.disconnect();
       }
       const view = scroller.getBoundingClientRect();
       if (root.hidden) {

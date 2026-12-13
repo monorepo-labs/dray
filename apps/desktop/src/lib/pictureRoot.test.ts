@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { carriedHeight, gap, rowShift } from "@/lib/pictureRoot";
+import { carriedHeight, gap, NEAR_SCREENS, nearMargin, rowShift } from "@/lib/pictureRoot";
 
 describe("gap", () => {
   const view = { top: 100, bottom: 900 };
@@ -58,5 +58,13 @@ describe("carriedHeight", () => {
   it("carries nothing from another picture, or from none", () => {
     expect(carriedHeight({ key: "/a.png", height: 0 }, "/b.png")).toBeNull();
     expect(carriedHeight(null, "/a.png")).toBeNull();
+  });
+
+  it("reaches the near margin in pixels from the scroller's height, never its width", () => {
+    expect(NEAR_SCREENS).toBe(2);
+    // The tester's window: a scroller 960 wide and 646 tall, which a "200%" margin reached in both engines.
+    expect(nearMargin(646)).toBe("1292px 0px");
+    expect(nearMargin(200)).toBe("400px 0px");
+    expect(nearMargin(333.5)).toBe("667px 0px");
   });
 });
