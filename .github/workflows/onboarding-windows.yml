@@ -1,7 +1,8 @@
 # Onboarding's installs on a real Windows, run by hand (#2154): gh and Git by winget on
 # a runner whose own gh is removed first and taken off PATH, then found by the
 # same process with no restart; then each agent's Install, one step each so
-# one failing leaves the rest to answer. Publishes nothing.
+# one failing leaves the rest to answer. Publishes nothing. A push to this
+# branch that touches this file runs it too, until it is on main.
 name: Onboarding on Windows
 
 on:
