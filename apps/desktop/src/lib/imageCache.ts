@@ -228,6 +228,15 @@ export function readLanded(path: string, url: string | null, shown: string | nul
   return undefined;
 }
 
+/// True while a picture should start reading `path` through `read_file`: it
+/// wants its bytes, no read of its own runs or landed, nothing is cached, and
+/// the asset protocol refused it. Watched as a whole, since the refusal is
+/// often learned later, by the size probe, while the picture already wants its
+/// bytes.
+export function needsRead(path: string, reading: PictureRead | null): boolean {
+  return wantsBytes(path) && !reading && !entries.has(path) && refused.has(path);
+}
+
 /// True once the asset protocol has refused `path`.
 export function wasRefused(path: string): boolean {
   return refused.has(path);

@@ -10,6 +10,7 @@ import {
   isLiveImage,
   KEPT_FOR_MS,
   markRefused,
+  needsRead,
   planImages,
   rankDrawn,
   readImage,
@@ -287,6 +288,22 @@ describe("imageCache", () => {
       expect(readLanded("/tmp/back.png", again, null)).toEqual({ path: "/tmp/back.png", src: again, failed: false });
       expect(isDrawn("/tmp/back.png")).toBe(true);
       expect(cachedImage("/tmp/back.png")?.src).toBe(again);
+    });
+
+    it("needs a read once a near picture's path turns out refused, not before", async () => {
+      noteSize("/tmp/later.png", 10, 10);
+      hold("/tmp/later.png", "near", 100);
+      await settle();
+      expect(needsRead("/tmp/later.png", null)).toBe(false);
+      // The size probe learns the asset protocol refuses it, with nothing else changing.
+      markRefused("/tmp/later.png");
+      expect(needsRead("/tmp/later.png", null)).toBe(true);
+      // A read of its own running, or a far picture, needs none.
+      expect(needsRead("/tmp/later.png", { path: "/tmp/later.png", src: null, failed: false })).toBe(false);
+      markRefused("/tmp/far.png");
+      hold("/tmp/far.png", "far");
+      await settle();
+      expect(needsRead("/tmp/far.png", null)).toBe(false);
     });
 
     it("keeps a far picture's blob while its message's viewer is open", async () => {

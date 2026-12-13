@@ -10,6 +10,7 @@ import {
   wantsBytes,
   isLiveImage,
   markRefused,
+  needsRead,
   readImage,
   readLanded,
   type PictureRead,
@@ -95,15 +96,16 @@ export default function ProofImage({
   // came through `read_file` reads again behind it, since agents rewrite
   // `/tmp/shot.png` under one name.
   const recheck = hit?.recheck ? hit.src : null;
-  const needsRead = !reading && !hit && skipDirect;
+  const mustRead = needsRead(path, reading);
   useEffect(() => {
     if (!pic.wantsBytes || !wantsBytes(path)) return;
     if (recheck) startRead(recheck);
-    else if (needsRead) startRead(null);
-    // Once per coming near: both turn false the moment a read starts, and a
-    // read dropped while far clears, so the next coming near reads again.
+    else if (mustRead) startRead(null);
+    // Once per coming near, or once the path turns out refused while near: a
+    // read starting turns `mustRead` false, and one dropped while far clears,
+    // so the next coming near reads again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startRead, pic.wantsBytes]);
+  }, [startRead, pic.wantsBytes, mustRead]);
 
   if (reading?.failed) return <>{fallback}</>;
 
