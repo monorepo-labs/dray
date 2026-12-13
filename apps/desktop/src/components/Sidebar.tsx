@@ -3482,7 +3482,7 @@ function SessionRow({
           )}
         </span>
 
-        <LineageRails depth={depth} guides={guides} opens={opens} railX={RAIL_X} step={STEP} elbow={ELBOW} />
+        <LineageRails depth={depth} guides={guides} opens={opens} railX={RAIL_X} step={STEP} elbow={ELBOW} on="frame" />
 
         {/* A fixed slot rather than padding, so every row at a level starts its
             title on the same column whatever else the row is carrying. */}

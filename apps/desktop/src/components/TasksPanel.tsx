@@ -360,8 +360,9 @@ function TaskRow({
         // Content starts just past the elbow onto its parent's rail.
         style={sub ? { paddingLeft: RAIL_X + (depth - 1) * STEP + ELBOW } : undefined}
       >
-        <LineageRails depth={depth} guides={guides} opens={opens} railX={RAIL_X} step={STEP} elbow={ELBOW} mid={16} />
-        <span className="flex h-8 items-center gap-2">
+        <LineageRails depth={depth} guides={guides} opens={opens} railX={RAIL_X} step={STEP} elbow={ELBOW} mid={sub ? 14 : 16} clear={faced ? 12 : 8} on="sheet" />
+        {/* A subtask a step shorter than its task, on the 4px grid. */}
+        <span className={cn("flex items-center gap-2", sub ? "h-7" : "h-8")}>
         {faced && (
           <span className="flex size-5 shrink-0 items-center justify-center">
             {working ? (
