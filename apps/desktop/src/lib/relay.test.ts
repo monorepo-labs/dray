@@ -68,8 +68,8 @@ describe("clampLines", () => {
     expect(clampLines({ ...from, botId: "bot-1" })).toBe(1);
   });
 
-  it("keeps twenty for the reader's own and a routine's", () => {
-    expect(clampLines(null)).toBe(20);
-    expect(clampLines({ ...from, routine: true })).toBe(20);
+  it("keeps three for the reader's own and a routine's", () => {
+    expect(clampLines(null)).toBe(3);
+    expect(clampLines({ ...from, routine: true })).toBe(3);
   });
 });

@@ -52,7 +52,7 @@ export function useAutoMergeCards({ items, bots, prFor, readAt, statusBySession 
     () => items.filter((i) => !i.archived && i.parentSessionId && i.parentSessionId !== i.sessionId),
     [items],
   );
-  const listed = useMemo(() => new Set(items.map((i) => i.sessionId)), [items]);
+  const byId = useMemo(() => new Map(items.map((i) => [i.sessionId, i])), [items]);
   const botServers = useMemo(() => [...new Set(bots.map((b) => serverOfPath(b.path)))], [bots]);
   const botChats = useMemo(
     () => items.filter((i) => !i.archived && botAt(bots, i.cwd)).map((i) => i.sessionId).sort().join("\n"),
@@ -76,6 +76,10 @@ export function useAutoMergeCards({ items, bots, prFor, readAt, statusBySession 
       const mark = prFor(task.projectPath, branch);
       const asked = readAt(task.projectPath);
       if (!branch || !mark || mark.state !== "OPEN" || asked === undefined) continue;
+      // A subtask on its parent's branch shares the parent's PR, whose card
+      // is the parent's to post in its own starter's chat.
+      const parent = byId.get(task.parentSessionId as string);
+      if (parent && !parent.archived && prFor(parent.projectPath, sessionBranch(parent))?.url === mark.url) continue;
       const key = mark.url;
       const watch = watchPr(watches.current.get(key), mark, asked);
       watches.current.set(key, watch);
@@ -90,7 +94,7 @@ export function useAutoMergeCards({ items, bots, prFor, readAt, statusBySession 
       // parent no list here holds — a bot chat Start fresh settled — is asked
       // of each server that could own it, until one answers with a chat.
       const parentId = task.parentSessionId as string;
-      const servers = listed.has(parentId)
+      const servers = byId.has(parentId)
         ? [serverOfSession(parentId)]
         : [...new Set([serverOfSession(task.sessionId), ...botServers, LOCAL])];
       const args = { sessionId: parentId, taskId: task.sessionId, number: mark.number, url: mark.url, branch };
@@ -107,7 +111,7 @@ export function useAutoMergeCards({ items, bots, prFor, readAt, statusBySession 
     for (const key of watches.current.keys()) if (!watched.has(key)) watches.current.delete(key);
     for (const id of movedAt.current.keys()) if (!seen.has(id)) movedAt.current.delete(id);
     setPending(ready.size > 0);
-  }, [tasks, listed, botServers, prFor, readAt, statusBySession, tick]);
+  }, [tasks, byId, botServers, prFor, readAt, statusBySession, tick]);
 
   useEffect(() => {
     if (!pending) return;

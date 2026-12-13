@@ -78,13 +78,9 @@ private fun SubtaskRow(key: SessionKey, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // The orb holds the face's place while it works, the asterisk otherwise.
+        // The orb while it works, and nothing otherwise, since a subtask waits on its task.
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            when {
-                item.busy && !asking -> Orb(OrbKind.Working, 24.dp, label = "Working")
-                store.inBackground(key) && !asking -> Orb(OrbKind.Background, 24.dp, label = "Background tasks running")
-                else -> SubtaskIcon(20.dp)
-            }
+            if (item.busy && !asking) Orb(OrbKind.Working, 24.dp, label = "Working")
         }
         Text(
             item.title.ifEmpty { "Untitled" }, Modifier.weight(1f),

@@ -32,6 +32,11 @@ pub const QUICK: Duration = Duration::from_secs(30);
 /// A size as a provider starts one: its id there, vCPUs and GB of memory.
 pub type Size = (&'static str, u32, u32);
 
+/// A size as `--size` and Dray Cloud spell it: `8cpu-16gb`.
+pub fn spec_name(vcpu: u32, gb: u32) -> String {
+    format!("{vcpu}cpu-{gb}gb")
+}
+
 impl Provider {
     pub const ALL: [Provider; 4] = [Provider::Boat, Provider::Instabox, Provider::Agent37, Provider::E2b];
 
@@ -97,6 +102,22 @@ impl Provider {
 
     pub fn size_spec(self, size: &str) -> Option<Size> {
         self.sizes().iter().find(|(id, ..)| *id == size).copied()
+    }
+
+    /// The size a spec like `8cpu-16gb` names here (Boat's `large`), or why
+    /// there is none: the specs this provider does start.
+    pub fn size_by_spec(self, spec: &str) -> Result<&'static str, String> {
+        let wanted = spec.to_ascii_lowercase();
+        if let Some((id, ..)) = self.sizes().iter().find(|&&(_, vcpu, gb)| wanted == spec_name(vcpu, gb)) {
+            return Ok(id);
+        }
+        let specs: Vec<String> = self.sizes().iter().map(|&(_, vcpu, gb)| spec_name(vcpu, gb)).collect();
+        let has = match specs.as_slice() {
+            [one] => format!("{one} alone"),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+            [] => "none".into(),
+        };
+        Err(format!("{} has no {spec} machine — its sizes are {has}", self.label()))
     }
 
     /// Boat may drop a stopped sandbox's disk after 14 days, so a kept base

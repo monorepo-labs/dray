@@ -226,14 +226,18 @@ reads and drives it over the same WebSocket the desktop and iOS use
   (`store/Sandboxes.kt`). Boat's calls name no `provider`; the others are
   hidden on a server before cli 0.30.0, which would read them as Boat. No
   warm start: the phone sends no keystrokes to warm on.
-- **Subtasks** (#2060, the desktop's #2005, `model/Subtasks.kt`): a task
-  another listed task started carries the six-point asterisk in a bot's Tasks
-  sheet where its face sits (the orb while it works, the asterisk then moving
-  to the right); a tap on the asterisk opens its parent. A row spins the
-  asterisk on its right only while one of its subtasks works; the list does
-  the same for hidden subtasks alone. Above a task's composer, a Subtasks card
-  in Waiting on you's shape and cap lists its unsettled subtasks; never in a
-  bot's chat. Read off the index's `parentSessionId` and `adoptedBy`.
+- **Subtasks** (#2060, the desktop's #2005 and #2155, `model/Subtasks.kt`): a
+  task another listed task started waits on that task, not the reader. In a
+  bot's Tasks sheet it sits under its parent wherever the parent files
+  (`nestTasks`), hung off opaque rails (`LineageRails.kt`), a row shorter, with
+  the orb while it works and nothing otherwise: no face, no asking colour, no
+  room kept. One on its parent's branch shares the parent's PR (`ownPr`,
+  `taskPr`), so it draws no PR mark and posts no merge card. It never reaches
+  Waiting on you, even from a server that still sends it. The list spins the
+  asterisk on a row while its hidden subtasks work. Above a task's composer, a
+  Subtasks card in Waiting on you's shape and cap lists its unsettled
+  subtasks, the orb on a working one; never in a bot's chat. Read off the
+  index's `parentSessionId` and `adoptedBy`.
 
 Left for the tasks building on this: New task (Run with), bots and bot chat,
 Changes, the rest of Settings, the PR sheet, the runs sheet behind "N

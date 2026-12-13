@@ -4,9 +4,9 @@ import { cn } from "@/lib/utils";
 
 /// A user bubble's text, stopped at `lines` lines with a "Show more" under it.
 ///
-/// A pasted wall — a stack trace, a whole file — otherwise fills the transcript
-/// and buries the answer it asked for. Twenty is long enough that a typed
-/// prompt is never collapsed and only a paste is. Nothing is truncated: the
+/// A long prompt or a pasted wall otherwise fills the transcript and buries the
+/// answer it asked for, and the reader already knows what they wrote, so three
+/// lines is enough to say which message it was. Nothing is truncated: the
 /// reader's own words stay reachable, a prompt being the one thing in the
 /// transcript they wrote. A message another agent sent stops at one line
 /// (`clampLines`).
@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils";
 /// the reader wrote.
 export default function ClampedBody({
   className,
-  lines = 20,
+  lines = 3,
   children,
 }: {
   /// The span's own type styling. The break rule is this component's, since it
@@ -38,9 +38,9 @@ export default function ClampedBody({
   const body = useRef<HTMLSpanElement>(null);
   const [clipped, setClipped] = useState(false);
 
-  // Measured rather than counted off the string: whether twenty lines hold a
+  // Measured rather than counted off the string: whether three lines hold a
   // prompt depends on how wide the column is, and a "Show more" expanding to
-  // the same twenty lines is a control that does nothing. Read only while
+  // the same three lines is a control that does nothing. Read only while
   // collapsed — expanded, the element is its own full height and reports no
   // overflow, which would retire the button that collapses it again.
   useLayoutEffect(() => {

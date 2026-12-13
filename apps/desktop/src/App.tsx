@@ -248,7 +248,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { crewRows, crewSeen, inSidebar, kidsByParent, withHiddenAsks, type CrewRow } from "@/lib/crew";
+import { crewRows, crewSeen, inSidebar, kidsByParent, ownPr, withHiddenAsks, type CrewRow } from "@/lib/crew";
 import type { Stall } from "@/lib/stalled";
 import { useStalledTasks } from "@/hooks/useStalledTasks";
 import { useLibrary } from "@/hooks/useLibrary";
@@ -1642,14 +1642,18 @@ function App() {
   // and a banner per bot when new ones land while the window is away.
   // A task whose machine is down reads its repo's marks from here: its own
   // key's are a relaunch away from gone, and stale until then.
+  const itemsById = useMemo(() => new Map(sessionIndexItems.map((i) => [i.sessionId, i])), [sessionIndexItems]);
   const taskPr = useCallback(
     (row: CrewRow): PrMark | undefined => {
-      const branch = sessionBranch(row.item);
-      const repo = offlineRepo(row.item);
-      const own = prMarks.prFor(row.item.projectPath, branch);
-      return repo ? (prMarks.prFor(slugKey(repo), branch) ?? own) : own;
+      const prOf = (item: SessionIndexItem) => {
+        const branch = sessionBranch(item);
+        const repo = offlineRepo(item);
+        const own = prMarks.prFor(item.projectPath, branch);
+        return repo ? (prMarks.prFor(slugKey(repo), branch) ?? own) : own;
+      };
+      return ownPr(row, prOf, itemsById);
     },
-    [prMarks.prFor, offlineRepo],
+    [prMarks.prFor, offlineRepo, itemsById],
   );
   const taskPrReadAt = useCallback(
     (row: CrewRow) => {
