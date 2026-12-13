@@ -131,6 +131,8 @@ export function BotRow({
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex items-baseline gap-2">
           <span className={cx("min-w-0 flex-1 truncate text-ui text-sidebar-foreground", unread > 0 && "font-medium")}>{name}</span>
+          {/* The face that shows it is aria-hidden. */}
+          {working && <span className="sr-only">Working</span>}
           <span className="shrink-0 text-[11px] text-muted-foreground/70 tabular-nums">{time}</span>
         </span>
         <span className="truncate text-ui text-foreground/70">{preview}</span>
