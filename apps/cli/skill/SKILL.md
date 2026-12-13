@@ -56,7 +56,7 @@ Options:
 | `--fast` | Run at the agent's faster tier, which spends more usage. Inherits this session's when the harness is the same — see *Fast mode*. |
 | `--permission-mode <mode>` | `auto`, `manual` (ask every time), `plan` or `bypassPermissions`. Defaults to the current session's; a bot's tasks start on `auto`. Never looser than your own stance: a looser ask is lowered, and the output says so. Pass it only when the user asked for a stance. |
 | `--hidden` | Keep the session out of the sidebar — see *Hidden sessions*. |
-| `--size <size>` | With `--machine cloud`: the Cloud machine's size by its spec, `2cpu-4gb`, `4cpu-8gb`, `8cpu-16gb` or `16cpu-32gb`. Defaults to the size the user set for bots in Settings › Cloud, else `4cpu-8gb`. Pass it when the user named one or the work needs it. |
+| `--size <spec>` | With `--machine boat` (or `instabox`, `agent37`, `e2b`): the sandbox's size by its spec. Boat: `2cpu-4gb`, `4cpu-8gb`, `8cpu-16gb` (twice the rate) or `16cpu-32gb` (larger plans). Instabox has Boat's four, Agent37 `2cpu-4gb`, `4cpu-8gb`, `4cpu-16gb`, `4cpu-32gb` and `8cpu-64gb`, E2B `4cpu-8gb` alone. A size the provider lacks or the plan doesn't start is refused, naming the ones it does. Defaults to the provider's default, `4cpu-8gb`. Pass `8cpu-16gb` for a big repo whose build runs out of memory on the default, or when the user named a size. |
 
 ### Fast mode
 

@@ -1485,9 +1485,9 @@ pub struct CreateSession {
     /// its chat runs on. A string, since the CLI has no use for the enum.
     #[serde(default)]
     pub permission_mode: Option<String>,
-    /// A Dray Cloud machine's size by its spec (`4cpu-8gb`), with `--machine
-    /// cloud` alone. `None` takes the size Settings › Cloud keeps for bots,
-    /// else the site's default.
+    /// A machine's size by its spec (`8cpu-16gb`), with `--machine cloud` or
+    /// a sandbox provider (`boat`) alone. `None` takes the provider's
+    /// default on a sandbox, Settings › Cloud's bot size on Cloud.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
 }
