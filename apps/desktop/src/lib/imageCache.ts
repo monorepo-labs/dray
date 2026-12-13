@@ -213,6 +213,21 @@ export function readImage(key: string, read: () => Promise<string | null>): Prom
   return done;
 }
 
+/// One picture's own `read_file` read: `src` null while it runs.
+export type PictureRead = { path: string; src: string | null; failed: boolean };
+
+/// What a picture keeps of its read once `readImage` answered `url`, with
+/// `shown` the cached picture already drawn; `undefined` keeps what it has. A
+/// read the cache dropped, because the picture went far before it landed,
+/// leaves nothing, so the picture reads again when it comes near rather than
+/// waiting on a read that is gone.
+export function readLanded(path: string, url: string | null, shown: string | null): PictureRead | null | undefined {
+  if (url && !isLiveImage(path, url)) return shown ? undefined : null;
+  if (url && url !== shown) return { path, src: url, failed: false };
+  if (!url && !shown) return { path, src: null, failed: true };
+  return undefined;
+}
+
 /// True once the asset protocol has refused `path`.
 export function wasRefused(path: string): boolean {
   return refused.has(path);

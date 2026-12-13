@@ -11,6 +11,8 @@ import {
   isLiveImage,
   markRefused,
   readImage,
+  readLanded,
+  type PictureRead,
   rememberImage,
   wasRefused,
 } from "@/lib/imageCache";
@@ -18,9 +20,6 @@ import { dataUrlSize, urlSize, type Size } from "@/lib/pictureSize";
 import { fileSrc, invoke } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { FileBody } from "@/types/events";
-
-/// What `read_file` answered for one path: `null` while it reads.
-type Read = { path: string; src: string | null; failed: boolean };
 
 /// `path`'s size without decoding it: through the URL the webview loads, or,
 /// where that is refused, `read_file`'s bytes, of which only the header is read.
@@ -58,7 +57,7 @@ export default function ProofImage({
   fallback?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const [read, setRead] = useState<Read | null>(null);
+  const [read, setRead] = useState<PictureRead | null>(null);
   const viewing = useMessageViewing();
   const pic = usePictureView(path, { viewing: open || viewing, probe: () => probe(path) });
   const { drawn } = pic;
@@ -79,17 +78,13 @@ export default function ProofImage({
   /// screen, which stays unless the file's bytes changed.
   const startRead = useCallback(
     (shown: string | null) => {
-      const settle = (next: Read) => setRead((cur) => (!cur || cur.path === path ? next : cur));
+      const settle = (next: PictureRead | null | undefined) =>
+        next !== undefined && setRead((cur) => (!cur || cur.path === path ? next : cur));
       if (!shown) settle({ path, src: null, failed: false });
       readImage(path, () =>
         invoke<FileBody>("read_file", { path }).then((body) => (body.kind === "image" ? body.dataUrl : null)),
       ).then(
-        (url) => {
-          // Landed after the picture was let go: the cache dropped it already.
-          if (url && !isLiveImage(path, url)) return !shown && settle({ path, src: null, failed: false });
-          if (url && url !== shown) settle({ path, src: url, failed: false });
-          else if (!url && !shown) settle({ path, src: null, failed: true });
-        },
+        (url) => settle(readLanded(path, url, shown)),
         () => !shown && settle({ path, src: null, failed: true }),
       );
     },
@@ -105,7 +100,8 @@ export default function ProofImage({
     if (!pic.wantsBytes || !wantsBytes(path)) return;
     if (recheck) startRead(recheck);
     else if (needsRead) startRead(null);
-    // Once per coming near: both turn false the moment a read lands.
+    // Once per coming near: both turn false the moment a read starts, and a
+    // read dropped while far clears, so the next coming near reads again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startRead, pic.wantsBytes]);
 

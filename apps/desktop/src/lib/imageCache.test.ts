@@ -13,6 +13,7 @@ import {
   planImages,
   rankDrawn,
   readImage,
+  readLanded,
   rememberImage,
   wantsBytes,
   wasRefused,
@@ -260,6 +261,32 @@ describe("imageCache", () => {
       await settle();
       expect(isLiveImage("/tmp/late.png", src!)).toBe(false);
       expect(cachedImage("/tmp/late.png")).toBeNull();
+    });
+
+    it("reads again when a picture whose read was dropped while far comes near, and draws it", async () => {
+      noteSize("/tmp/back.png", 10, 10);
+      const h = hold("/tmp/back.png", "near", 100);
+      await settle();
+      // The read starts, the picture goes far, the read finishes.
+      let land!: (url: string) => void;
+      const first = readImage("/tmp/back.png", () => new Promise((r) => (land = r)));
+      h.see("far");
+      await settle();
+      land(dataUrl([1]));
+      const dropped = await first;
+      await settle();
+      // Dropped: the picture keeps no read, so nothing waits on one that is gone.
+      expect(readLanded("/tmp/back.png", dropped, null)).toBeNull();
+      // The picture comes near again: a read starts, and the picture draws.
+      h.see("near", () => 100);
+      await settle();
+      expect(wantsBytes("/tmp/back.png")).toBe(true);
+      const again = await readImage("/tmp/back.png", async () => dataUrl([1]));
+      await settle();
+      expect(again).not.toBe(dropped);
+      expect(readLanded("/tmp/back.png", again, null)).toEqual({ path: "/tmp/back.png", src: again, failed: false });
+      expect(isDrawn("/tmp/back.png")).toBe(true);
+      expect(cachedImage("/tmp/back.png")?.src).toBe(again);
     });
 
     it("keeps a far picture's blob while its message's viewer is open", async () => {
