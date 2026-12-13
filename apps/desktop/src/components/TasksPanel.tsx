@@ -3,6 +3,7 @@ import { Check, ChevronDown, Ellipsis } from "lucide-react";
 import { useId, useState, useSyncExternalStore } from "react";
 
 import BotAvatar, { faceOf } from "@/components/BotAvatar";
+import LineageRails from "@/components/LineageRails";
 import MachineMark from "@/components/MachineMark";
 import Orb from "@/components/Orb";
 import { MERGE_FILL, METHOD_DETAIL, METHOD_LABEL, TONE_TEXT } from "@/components/PrPanel";
@@ -190,26 +191,33 @@ export default function TasksPanel({
     ...(pinned.length ? [{ key: "pinned", label: "Pinned", rows: pinned }] : []),
     ...groups.map((g) => ({ key: g.state, label: GROUP_LABEL[g.state], rows: g.rows })),
   ];
-  // A subtask follows its parent wherever the parent files, one step in.
-  const draw = (row: CrewRow, depth = 0): React.ReactNode[] => [
-    <TaskRow
-      key={row.item.sessionId}
-      row={row}
-      depth={depth}
-      pr={prOf(row)}
-      onOpen={onOpen}
-      onSetFlags={onSetFlags}
-      onFork={onFork}
-      onDelete={onDelete}
-      onDetach={onDetach}
-      onMerge={onMerge}
-      mergeBlock={mergeBlock}
-      onFixConflicts={onFixConflicts}
-      fixAsk={fixAsks[row.item.sessionId]}
-      now={now}
-    />,
-    ...(kids.get(row.item.sessionId) ?? []).flatMap((kid) => draw(kid, depth + 1)),
-  ];
+  // A subtask follows its parent wherever the parent files, one step in, on
+  // the sidebar's rails. `guides` says, per level above, whether that line
+  // carries on below.
+  const draw = (row: CrewRow, depth = 0, guides: boolean[] = []): React.ReactNode[] => {
+    const under = kids.get(row.item.sessionId) ?? [];
+    return [
+      <TaskRow
+        key={row.item.sessionId}
+        row={row}
+        depth={depth}
+        guides={guides}
+        opens={under.length > 0}
+        pr={prOf(row)}
+        onOpen={onOpen}
+        onSetFlags={onSetFlags}
+        onFork={onFork}
+        onDelete={onDelete}
+        onDetach={onDetach}
+        onMerge={onMerge}
+        mergeBlock={mergeBlock}
+        onFixConflicts={onFixConflicts}
+        fixAsk={fixAsks[row.item.sessionId]}
+        now={now}
+      />,
+      ...under.flatMap((kid, i) => draw(kid, depth + 1, [...guides, i < under.length - 1])),
+    ];
+  };
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-(--panel-foot)">
       <div className="flex shrink-0 flex-col px-1 py-2">
@@ -237,6 +245,13 @@ function GroupLabel({ label, count }: { label: string; count: number }) {
   );
 }
 
+/// Rail geometry, in px from the row's left edge: a task's subtasks hang off
+/// a rail dropped from the centre of its face, which sits past the row's 8px
+/// padding.
+const RAIL_X = 18;
+const STEP = 20;
+const ELBOW = 12;
+
 /// States a row says without words: the PR glyph carries merged, closed, draft,
 /// red checks and conflicts (a red dot on it), the spinner running ones,
 /// Merge the rest. `unknown` is a few seconds' recompute, not worth a flicker.
@@ -263,11 +278,17 @@ function TaskRow({
   mergeBlock,
   fixAsk,
   depth,
+  guides,
+  opens,
   now,
 }: {
   row: CrewRow;
   /// How far under a listed task this subtask sits; 0 for a task.
   depth: number;
+  /// [LineageRails]' flags: which lines above carry on below this row.
+  guides: boolean[];
+  /// Subtasks of its own follow it.
+  opens: boolean;
   pr: PrMark | undefined;
   onOpen: (sessionId: string, alone: boolean) => void;
   onSetFlags: (sessionId: string, flags: Flags) => Promise<void>;
@@ -302,8 +323,10 @@ function TaskRow({
   // Words only where the glyph, the spinner or a button cannot say it.
   const words = status && !DRAWN.has(status.key) ? status : null;
   const fixing = fixLine(fixAsk, pr, now);
-  // A subtask waits on its parent, so it says only whether it is working.
+  // A subtask waits on its parent, so it says only whether it is working, and
+  // takes no room for the orb while it is not.
   const sub = depth > 0;
+  const faced = !sub || working;
 
   return (
     <RowMenu
@@ -331,27 +354,30 @@ function TaskRow({
         onPointerLeave={prefetch.onPointerLeave}
         onPointerDown={prefetch.onPointerDown}
         className={cn(
-          "group flex w-full cursor-pointer flex-col rounded-md px-2 text-left text-ui text-muted-foreground outline-none hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted/50",
+          "group relative flex w-full cursor-pointer flex-col rounded-md px-2 text-left text-ui text-muted-foreground outline-none hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted/50",
           item.aside && "opacity-50",
         )}
-        // One face and gap in per level, so a subtask's orb sits under its parent's title.
-        style={sub ? { paddingLeft: 8 + depth * 28 } : undefined}
+        // Content starts just past the elbow onto its parent's rail.
+        style={sub ? { paddingLeft: RAIL_X + (depth - 1) * STEP + ELBOW } : undefined}
       >
+        <LineageRails depth={depth} guides={guides} opens={opens} railX={RAIL_X} step={STEP} elbow={ELBOW} mid={16} />
         <span className="flex h-8 items-center gap-2">
-        <span className="flex size-5 shrink-0 items-center justify-center">
-          {working ? (
-            <Orb state="working" label="Working" />
-          ) : sub ? null : row.background ? (
-            <Orb state="background" variant="spiral" label="Background tasks running" />
-          ) : (
-            <BotAvatar
-              seed={id}
-              avatar={seededAvatar(id)}
-              {...faceOf({ asking: row.asking, unread: row.unread })}
-              className="block size-5"
-            />
-          )}
-        </span>
+        {faced && (
+          <span className="flex size-5 shrink-0 items-center justify-center">
+            {working ? (
+              <Orb state="working" label="Working" />
+            ) : row.background ? (
+              <Orb state="background" variant="spiral" label="Background tasks running" />
+            ) : (
+              <BotAvatar
+                seed={id}
+                avatar={seededAvatar(id)}
+                {...faceOf({ asking: row.asking, unread: row.unread })}
+                className="block size-5"
+              />
+            )}
+          </span>
+        )}
         {/* ⋯ and Settle float over the title's tail, which fades out under
             them, rather than taking room of their own: taking it pushed the
             pull request and Merge along under the cursor on every hover. */}
@@ -421,8 +447,8 @@ function TaskRow({
         {/* Off while the bot fixes conflicts itself, on its nudge. */}
         {/* {status?.key === "conflict" && pr && <FixConflicts onFix={() => onFixConflicts(row, pr)} />} */}
         </span>
-        {/* Under the title, past the face's 20px and the 8px gap. */}
-        {fixing && <span className="-mt-1 truncate pb-1.5 pl-7 text-ui text-foreground/50">{fixing}</span>}
+        {/* Under the title, past the face's 20px and the 8px gap where there is one. */}
+        {fixing && <span className={cn("-mt-1 truncate pb-1.5 text-ui text-foreground/50", faced && "pl-7")}>{fixing}</span>}
       </div>
     </RowMenu>
   );
