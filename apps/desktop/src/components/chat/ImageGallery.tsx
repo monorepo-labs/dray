@@ -14,6 +14,7 @@ import {
 } from "react";
 
 import ImageLightbox, { type LightboxImage } from "@/components/chat/ImageLightbox";
+import { viewedAround } from "@/lib/imageCache";
 import { cn } from "@/lib/utils";
 
 /// How big a picture in a message's text is drawn. Capped on both axes and
@@ -33,7 +34,8 @@ type Media = {
 
 const MediaContext = createContext<Media | null>(null);
 const RowContext = createContext(false);
-const ViewingContext = createContext(false);
+/// The items the open viewer is on or a step away from, by id; `null` closed.
+const ViewingContext = createContext<Set<string> | null>(null);
 
 /// What a picture or recording inside a `MessageMedia` gets back: where it sits
 /// in the message, and how to open the message's viewer on it.
@@ -45,10 +47,14 @@ export type MessageMediaSlot = {
   open: (focusTo: HTMLElement | null) => void;
   /// How many items the message holds right now.
   count: () => number;
+  /// The viewer is on this item or a step away, so its bytes stay held
+  /// however far off screen it sits.
+  viewing: boolean;
 };
 
 /// Puts this item in the viewer of the message around it, under its resolved
-/// `src`; `null` outside one, where the item opens its own way.
+/// `src`, or `pending` while it has none yet; `null` outside one, where the
+/// item opens its own way.
 ///
 /// Reported rather than read off the markdown, because a local file only knows
 /// its `src` once it has loaded or fallen back to `read_file`'s data URL.
@@ -57,32 +63,29 @@ export function useMessageMedia(item: LightboxImage | null): MessageMediaSlot | 
   const id = useId();
   const el = useRef<HTMLElement | null>(null);
   const register = media?.register;
-  const src = item?.src;
+  const has = !!item;
+  const src = item?.src ?? "";
   const name = item?.name ?? "image";
   const video = item?.video ?? false;
+  const pending = item?.pending ?? false;
   useEffect(() => {
     if (!register) return;
-    register(id, src ? { el, item: { src, name, video } } : null);
+    register(id, has ? { el, item: { src, name, video, pending } } : null);
     return () => register(id, null);
-  }, [register, id, src, name, video]);
+  }, [register, id, has, src, name, video, pending]);
   const ref = useCallback((node: HTMLElement | null) => {
     el.current = node;
   }, []);
+  const viewing = useContext(ViewingContext)?.has(id) ?? false;
   return useMemo(
-    () => (media ? { ref, open: (focusTo) => media.open(id, focusTo), count: media.count } : null),
-    [media, ref, id],
+    () => (media ? { ref, open: (focusTo) => media.open(id, focusTo), count: media.count, viewing } : null),
+    [media, ref, id, viewing],
   );
 }
 
 /// True inside a row of pictures, where an item draws as a gallery tile.
 export function useInImageRow(): boolean {
   return useContext(RowContext);
-}
-
-/// True while the viewer of the message around this item is open, so every
-/// picture it steps through stays loaded however far off screen it sits.
-export function useMessageViewing(): boolean {
-  return useContext(ViewingContext);
 }
 
 /// One agent message's pictures and recordings, opening one viewer that steps
@@ -138,10 +141,15 @@ export function MessageMedia({ children }: { children: ReactNode }) {
     last.current = { ids: list.map(([id]) => id), items: list.map(([, entry]) => entry.item) };
   }
   const at = openId ? last.current.ids.indexOf(openId) : -1;
+  const ids = last.current.ids;
+  const aroundKey = openId ? `${Math.max(at, 0)}:${ids.join(",")}` : null;
+  // Rebuilt only when the place moves, or every item would re-render per register.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const around = useMemo(() => (openId ? viewedAround(ids, at) : null), [aroundKey]);
 
   return (
     <MediaContext.Provider value={media}>
-      <ViewingContext.Provider value={openId !== null}>{children}</ViewingContext.Provider>
+      <ViewingContext.Provider value={around}>{children}</ViewingContext.Provider>
       {/* The viewer's own player must not join the message it is showing. */}
       <MediaContext.Provider value={null}>
         <ImageLightbox

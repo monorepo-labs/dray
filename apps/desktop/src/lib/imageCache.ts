@@ -33,7 +33,8 @@ import { knownSize, noteSize, watchSizes } from "@/lib/pictureSize";
 ///   the chat just left, or that first pass frees what was kept for the second.
 /// - `hidden`: its pane is `display: none`. Frozen as it was, kept like a
 ///   left chat's, so showing the pane draws no placeholders.
-/// - `viewing`: off screen, but its message's viewer is open on the set.
+/// - `viewing`: off screen, but its message's viewer is on it or a step away
+///   (`viewedAround`).
 export type View = "visible" | "near" | "far" | "hidden" | "viewing" | "unreported";
 
 /// Decoded bytes of every drawn picture, at 4 a pixel and each picture once,
@@ -136,6 +137,18 @@ export function watchImage(key: string, fn: () => void): () => void {
     set.delete(fn);
     if (set.size === 0) listeners.delete(key);
   };
+}
+
+/// Which of a viewer's `ids` stay warm while it is open on `at`: that one and
+/// a step either way, wrapping as its arrows do. The rest read when stepped
+/// to, so a message of sixty screenshots holds three files' bytes, not sixty.
+export function viewedAround<T>(ids: T[], at: number): Set<T> {
+  const n = ids.length;
+  const out = new Set<T>();
+  if (n === 0) return out;
+  const i = Math.min(Math.max(at, 0), n - 1);
+  for (const step of [-1, 0, 1]) out.add(ids[(i + step + n) % n]);
+  return out;
 }
 
 export type Hold = {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode, type SyntheticEvent } from "react";
 
-import { GalleryPicture, useInImageRow, useMessageMedia, useMessageViewing } from "@/components/chat/ImageGallery";
+import { GalleryPicture, useInImageRow, useMessageMedia } from "@/components/chat/ImageGallery";
 import ImageLightbox from "@/components/chat/ImageLightbox";
 import { usePictureView } from "@/hooks/usePictureView";
 import { basename } from "@/lib/format";
@@ -59,9 +59,6 @@ export default function ProofImage({
 }) {
   const [open, setOpen] = useState(false);
   const [read, setRead] = useState<PictureRead | null>(null);
-  const viewing = useMessageViewing();
-  const pic = usePictureView(path, { viewing: open || viewing, probe: () => probe(path) });
-  const { drawn } = pic;
   // A blob the cache let go of is revoked, so a read it no longer answers
   // for is no read at all.
   const reading = read?.path === path && (read.src === null || isLiveImage(path, read.src)) ? read : null;
@@ -69,10 +66,14 @@ export default function ProofImage({
   // Refused before: straight to `read_file`, not a round trip to a 403 first.
   const skipDirect = !hit && !reading && wasRefused(path);
 
-  // What the picture is, drawn or not: the viewer opens on it.
+  // What the picture is, drawn or not: the viewer opens on it. One still to
+  // read is in the viewer too, pending, and reads once stepped to or beside.
   const real = reading ? reading.src : hit ? hit.src : skipDirect ? null : fileSrc(path);
-  const src = drawn ? real : null;
-  const slot = useMessageMedia(real ? { src: real, name: basename(path) } : null);
+  const slot = useMessageMedia(
+    real ? { src: real, name: basename(path) } : { src: "", name: basename(path), pending: true },
+  );
+  const pic = usePictureView(path, { viewing: open || !!slot?.viewing, probe: () => probe(path) });
+  const src = pic.drawn ? real : null;
   const inRow = useInImageRow();
 
   /// Reads `path` through `read_file`. `shown` is the cached picture already on

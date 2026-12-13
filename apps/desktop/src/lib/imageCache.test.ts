@@ -19,6 +19,7 @@ import {
   wantsBytes,
   wasRefused,
   watchImage,
+  viewedAround,
   type View,
 } from "@/lib/imageCache";
 import { clearSizes, noteSize } from "@/lib/pictureSize";
@@ -441,6 +442,55 @@ describe("imageCache", () => {
       expect(isDrawn("/h1.png")).toBe(false);
       expect(isDrawn("/h2.png")).toBe(true);
       expect(cachedImage("/h1.png")?.decoded).toBe(false);
+    });
+  });
+
+  describe("an open viewer", () => {
+    it("keeps the picture it is on and one step either way, wrapping", () => {
+      const ids = ["a", "b", "c", "d", "e"];
+      expect(viewedAround(ids, 2)).toEqual(new Set(["b", "c", "d"]));
+      expect(viewedAround(ids, 0)).toEqual(new Set(["e", "a", "b"]));
+      expect(viewedAround(ids, 4)).toEqual(new Set(["d", "e", "a"]));
+      expect(viewedAround(["a"], 0)).toEqual(new Set(["a"]));
+      expect(viewedAround([], 0)).toEqual(new Set());
+    });
+
+    it("holds a 60-picture message inside the budget, the current picture and its neighbours' bytes kept", async () => {
+      const BLOB = 100;
+      clearImageCache(3000);
+      const keys = Array.from({ length: 60 }, (_, i) => `/tmp/s${i}.png`);
+      for (const key of keys) noteSize(key, 10, 10);
+      const holds = keys.map((key, i) => hold(key, i < 2 ? "visible" : "far"));
+      // What each `ProofImage` does: read while it wants its bytes.
+      const readWanted = async () => {
+        for (const [i, key] of keys.entries()) {
+          if (wantsBytes(key) && !cachedImage(key)) await readImage(key, async () => dataUrl(Array(BLOB).fill(i)));
+        }
+        await settle();
+      };
+      const open = async (at: number) => {
+        const around = viewedAround(keys, at);
+        keys.forEach((key, i) => holds[i].see(i < 2 ? "visible" : around.has(key) ? "viewing" : "far"));
+        await settle();
+        await readWanted();
+      };
+
+      await open(30);
+      expect(cachedBytes()).toBeLessThanOrEqual(3000);
+      for (const key of [keys[29], keys[30], keys[31]]) expect(cachedImage(key)?.src).toMatch(/^blob:/);
+      expect(keys.filter((key) => cachedImage(key)?.src.startsWith("blob:")).length).toBe(5);
+
+      // A step on: the one left behind goes, the next one ahead reads.
+      await open(31);
+      expect(cachedBytes()).toBeLessThanOrEqual(3000);
+      expect(cachedImage(keys[29])).toBeNull();
+      for (const key of [keys[30], keys[31], keys[32]]) expect(cachedImage(key)?.src).toMatch(/^blob:/);
+
+      // A jump down the strip reads the picture it lands on.
+      await open(50);
+      expect(cachedBytes()).toBeLessThanOrEqual(3000);
+      for (const key of [keys[49], keys[50], keys[51]]) expect(cachedImage(key)?.src).toMatch(/^blob:/);
+      expect(cachedImage(keys[31])).toBeNull();
     });
   });
 

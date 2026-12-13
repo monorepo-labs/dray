@@ -33,7 +33,7 @@ export type PictureView = {
 /// placeholder ([imageCache]).
 ///
 /// `key` null opts out, drawing as before. `viewing` holds the picture near
-/// while a viewer that steps through it is open. `probe` learns its size at
+/// while a viewer is on it or a step away. `probe` learns its size at
 /// idle while it is unknown, so its placeholder takes its real place before
 /// the reader scrolls to it.
 export function usePictureView(

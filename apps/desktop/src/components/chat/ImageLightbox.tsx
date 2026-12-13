@@ -10,7 +10,10 @@ import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { useFirstFrame } from "@/hooks/useFirstFrame";
 import { cn } from "@/lib/utils";
 
-export type LightboxImage = { src: string; name: string; video?: boolean };
+/// `pending`: a picture with nothing to draw yet, a file read through
+/// `read_file` that reads once the viewer steps to it. Drawn as a pulsing box,
+/// so the strip never skips it.
+export type LightboxImage = { src: string; name: string; video?: boolean; pending?: boolean };
 
 /// A picture's or a recording's thumbnail, cropped square to its box. A video
 /// shows its first frame under a play mark, since a still is otherwise
@@ -39,6 +42,7 @@ export function Thumb({
   const done = () => setLoadedSrc(item.src);
   const first = useFirstFrame();
   const pic = usePictureView(item.video ? null : pictureKey);
+  if (item.pending) return <span className={cn("block animate-pulse bg-muted", className)} />;
   if (!item.video) {
     const cached = pictureKey ? cachedImage(pictureKey) : null;
     const decoded = !!cached?.decoded && cached.src === item.src;
@@ -191,7 +195,9 @@ export default function ImageLightbox({
             onClick={closeOnBackdrop}
             className="flex min-h-0 w-full flex-1 items-center justify-center"
           >
-            {current.video ? (
+            {current.pending ? (
+              <div className="size-[min(60vh,60vw)] animate-pulse rounded-lg bg-white/10" />
+            ) : current.video ? (
               // Keyed so stepping away stops it rather than carrying the
               // playhead onto the next recording.
               <VideoPlayer key={current.src} src={current.src} className="max-h-[75vh] max-w-[80vw]" />
