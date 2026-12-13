@@ -96,24 +96,34 @@ fn copy_dir(from: &Path, to: &Path) {
 fn stubs() -> &'static Path {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("dray-fake-stubs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // `pgrep` finds nothing: the host's own dray-serve is no machine's.
         for (name, exit) in [("systemctl", 0), ("loginctl", 0), ("pkill", 0), ("killall", 0), ("dray", 0), ("dray-serve", 0), ("sudo", 0), ("pgrep", 1)] {
             let path = dir.join(name);
             std::fs::write(&path, format!("#!/bin/sh\nexit {exit}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            make_executable(&path);
         }
         // macOS ships no `setsid`, which a detached exec's line starts with:
         // there it just runs the command. A host with one keeps its own.
         if !on_path("setsid") {
             let path = dir.join("setsid");
             std::fs::write(&path, "#!/bin/sh\nexec \"$@\"\n").unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            make_executable(&path);
         }
         dir
     })
+}
+
+/// Windows has no mode bit to set; without this the test build failed there.
+fn make_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 fn on_path(program: &str) -> bool {

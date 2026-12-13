@@ -30,23 +30,70 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// own PowerShell 5.1 runs.
 #[cfg(not(windows))]
 fn installer(script: &str) -> Command {
+    let script = without_curl(script, has_tool("curl"), has_tool("wget"));
     let mut command = Command::new("/bin/sh");
-    command.args(["-c", script]);
+    command.args(["-c", &script]).stdin(Stdio::null());
     command
+}
+
+#[cfg(not(windows))]
+fn has_tool(name: &str) -> bool {
+    ["/usr/bin", "/bin", "/usr/local/bin"].iter().any(|dir| std::path::Path::new(dir).join(name).is_file())
+}
+
+/// Whether curl has to be installed before this agent's installer can run:
+/// pi's and OpenCode's fetch with curl inside, and the rest fall back to wget,
+/// so they need it only where wget is missing too.
+#[cfg(target_os = "linux")]
+fn needs_curl(harness: Harness) -> bool {
+    !has_tool("curl") && (matches!(harness, Harness::Pi | Harness::OpenCode) || !has_tool("wget"))
+}
+
+/// `script` fetched with wget where there is no curl: fresh Ubuntu desktops
+/// ship wget alone. Claude's, Codex's, Grok's, Antigravity's and fx's
+/// installers fall back to wget inside too; pi's and OpenCode's get curl
+/// installed first ([`needs_curl`]).
+#[cfg_attr(windows, allow(dead_code))]
+fn without_curl(script: &str, curl: bool, wget: bool) -> String {
+    match script.strip_prefix("curl -fsSL ") {
+        Some(rest) if !curl && wget => format!("wget -qO- {rest}"),
+        _ => script.to_string(),
+    }
 }
 
 #[cfg(windows)]
 fn installer(script: &str) -> Command {
     let mut command = Command::new("powershell");
     command
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        // Interactive, on a pipe closed at once: a script that checks for a
+        // terminal finds none and takes its defaults, and one that asks
+        // anyway, as pi's does about PATH, reads an empty answer, its
+        // default. NUL reads as a console to .NET, and -NonInteractive turns
+        // that unguarded question into a failure after pi is installed.
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .stdin(Stdio::piped())
         .creation_flags(crate::platform::CREATE_NO_WINDOW);
+    crate::platform::own_module_path(&mut command);
     command
 }
 
-/// Why there is nothing to run, with the vendor's page where there is one: on
-/// Windows, fx and OpenCode publish no installer.
+/// A failed installer's reason: its newest line that says something. Colour
+/// codes come out first, since OpenCode ends on a bare `ESC[0m`, and so does
+/// PowerShell's error furniture (`At line:1`, `+ ~~~`, `+ CategoryInfo`),
+/// which follows the one line naming what went wrong.
+fn reason(text: &str) -> Option<String> {
+    text.lines()
+        .map(crate::title::readable)
+        .filter(|line| !line.is_empty() && !line.starts_with('+') && !line.starts_with("At line:"))
+        .next_back()
+}
+
+/// Why there is nothing to run, with the vendor's page where there is one: fx
+/// has no Windows build.
 fn no_installer(harness: Harness) -> String {
+    if !harness.runs_here() {
+        return format!("{} runs on macOS and Linux only", harness.label());
+    }
     match harness.docs_url() {
         "" => format!("Dray can't install {}", harness.label()),
         docs => format!("Dray can't install {} here. Install it yourself: {docs}", harness.label()),
@@ -114,10 +161,7 @@ pub async fn update_agent(harness: Harness) -> Result<Option<AgentUpdate>, Strin
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        // Colour codes out first: OpenCode ends on a bare `ESC[0m`, which was
-        // the whole message.
-        let said = text.lines().map(crate::title::readable).filter(|line| !line.is_empty()).last();
-        return Err(said.unwrap_or_else(|| format!("{} update failed", harness.label())));
+        return Err(reason(&text).unwrap_or_else(|| format!("{} update failed", harness.label())));
     }
     // "Updated" is read back, never assumed, so a recheck that cannot answer
     // is a failure rather than the success its silence would look like.
@@ -155,17 +199,33 @@ pub async fn install_agent(harness: Harness) -> Result<(), String> {
         return Err(no_installer(harness));
     }
     if !binpath::agent_installed(harness).await {
+        #[cfg(target_os = "linux")]
+        if needs_curl(harness) {
+            use crate::tool_install::{CANCELLED, NO_INSTALLER, NO_PRIVILEGE};
+            crate::tool_install::install_curl().await.map_err(|err| match err.as_str() {
+                // Sentinels pass through, so onboarding can hand the install
+                // to a terminal or report why.
+                CANCELLED | NO_INSTALLER | NO_PRIVILEGE => err,
+                _ => format!("{} needs curl, and installing it failed: {err}", harness.label()),
+            })?;
+        }
+        // pi's install.ps1 installs Node.js only when it can ask.
+        #[cfg(windows)]
+        if harness == Harness::Pi {
+            crate::tool_install::ensure_node()
+                .await
+                .map_err(|err| format!("pi needs Node.js, and installing it failed: {err}"))?;
+        }
         let output = tokio::time::timeout(
             UPDATE_TIMEOUT,
-            installer(script).stdin(Stdio::null()).kill_on_drop(true).output(),
+            installer(script).kill_on_drop(true).output(),
         )
         .await
         .map_err(|_| format!("{} install took too long", harness.label()))?
         .map_err(|err| format!("could not install {}: {err}", harness.label()))?;
         if !output.status.success() {
             let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-            let said = text.lines().map(str::trim).filter(|line| !line.is_empty()).last();
-            return Err(said.map_or_else(|| format!("{} install failed", harness.label()), String::from));
+            return Err(reason(&text).unwrap_or_else(|| format!("{} install failed", harness.label())));
         }
     }
     if recheck_agent(harness).await {
@@ -186,6 +246,13 @@ pub async fn install_agent_in_terminal(harness: Harness) -> Result<(), String> {
         ("", docs) => crate::apps::open_url(docs).await,
         (command, _) => crate::apps::run_in_powershell(command).await,
     };
+    // curl first, under sudo, where the installer needs it and it is missing.
+    #[cfg(target_os = "linux")]
+    if needs_curl(harness) {
+        if let Some(curl) = crate::tool_install::curl_terminal_line() {
+            return crate::apps::run_in_terminal(&format!("{curl} && {}", harness.install_command()), "").await;
+        }
+    }
     #[cfg(not(windows))]
     crate::apps::run_in_terminal(harness.install_command(), "").await
 }
@@ -355,6 +422,63 @@ fn newer(latest: &str, current: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Onboarding's Install for the agent `DRAY_LIVE_AGENT` names, for real,
+    /// then the same process finding and running it. Run per agent by
+    /// `onboarding-windows.yml`.
+    #[tokio::test]
+    #[ignore = "installs an agent for real"]
+    async fn live_install_is_found_and_runs() {
+        let name = std::env::var("DRAY_LIVE_AGENT").expect("DRAY_LIVE_AGENT names the agent");
+        let harness: Harness = serde_json::from_value(serde_json::json!(name)).unwrap();
+        let before = binpath::agent_installed(harness).await;
+        let result = install_agent(harness).await;
+        if !harness.runs_here() {
+            let error = result.unwrap_err();
+            assert!(error.contains("macOS and Linux only"), "{error}");
+            println!("{name}: not offered here ({error})");
+            return;
+        }
+        result.unwrap();
+        let bin = binpath::agent_binary(harness).await;
+        assert!(bin.is_absolute(), "{name} not found after install");
+        let out = binpath::command(&bin).arg("--version").env("PATH", agent_path(&bin)).output().await.unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{name} --version: {said} {}", String::from_utf8_lossy(&out.stderr));
+        println!("{name}: installed before: {before}; at {}; {}", bin.display(), said.trim());
+
+        // The sign-in terminal's own line, from this process's `PATH`, which
+        // predates the install: PowerShell on Windows, never Git Bash.
+        let line = crate::apps::agent_line(&bin, "--version", "");
+        let shell = if cfg!(windows) { ["powershell", "-NoProfile", "-Command"] } else { ["/bin/sh", "-c", ""] };
+        let mut terminal = std::process::Command::new(shell[0]);
+        terminal.args(shell[1..].iter().filter(|a| !a.is_empty())).arg(&line).stdin(Stdio::null());
+        let out = terminal.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{name}'s terminal line: {said} {}", String::from_utf8_lossy(&out.stderr));
+        println!("{name}: its terminal line runs: {}", said.trim());
+    }
+
+    /// Only a machine with wget and no curl is rewritten, and only the fetch.
+    #[test]
+    fn a_curl_less_machine_fetches_with_wget() {
+        let claude = Harness::ClaudeCode.unix_install_command();
+        assert_eq!(without_curl(claude, false, true), "wget -qO- https://claude.ai/install.sh | bash");
+        assert_eq!(without_curl(claude, true, true), claude);
+        assert_eq!(without_curl(claude, false, false), claude);
+    }
+
+    /// As Windows PowerShell 5.1 reports a script that failed under `iex`.
+    #[test]
+    fn a_powershell_failure_reads_as_its_error_line() {
+        let text = "Downloading...\r\nExpand-Archive : The term 'Expand-Archive' is not recognized as the name of a cmdlet.\r\nAt line:1 char:33\r\n+ irm https://pi.dev/install.ps1 | iex\r\n+                                 ~~~\r\n    + CategoryInfo          : ObjectNotFound: (Expand-Archive:String) [], CommandNotFoundException\r\n    + FullyQualifiedErrorId : CommandNotFoundException\r\n\r\n";
+        assert_eq!(
+            reason(text).as_deref(),
+            Some("Expand-Archive : The term 'Expand-Archive' is not recognized as the name of a cmdlet.")
+        );
+        assert_eq!(reason("failed\n\x1b[0m\n").as_deref(), Some("failed"));
+        assert_eq!(reason("\n \n"), None);
+    }
 
     #[test]
     fn reads_each_clis_version_line() {

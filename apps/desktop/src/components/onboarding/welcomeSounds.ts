@@ -54,8 +54,10 @@ function voice(ctx: BaseAudioContext, to: AudioNode, hz: number, type: Oscillato
   osc.stop(until);
 }
 
-/// How long the song takes to rise from silent to full volume.
+/// How long the song takes to rise from silent to its level.
 const RISE_S = 1;
+/// Half the recording's own level: at full, it startled a reader not expecting music.
+const LEVEL = 0.5;
 
 /// `played` holds once the song has started in this run, so its control
 /// outlives the song and offers it again.
@@ -82,14 +84,14 @@ export function setOnboardingMusicMuted(muted: boolean) {
   setMusic({ muted });
 }
 
-/// Plays the song again from its first note, at full volume and unmuted.
+/// Plays the song again from its first note, unmuted.
 export function replayOnboardingMusic() {
   setMusic({ muted: false });
   startOnboardingMusic(0);
 }
 
 /// Onboarding's song, "Welcome to Dray", from the logo on: silent at first,
-/// rising to reach full volume `fullAtMs` from now. Played once, to its own
+/// rising to its level `fullAtMs` from now. Played once, to its own
 /// ending, and never stopped: it outlives onboarding, so a
 /// reader quick through setup and sign-in still hears it out. A second call
 /// while it plays does nothing, which is also what keeps StrictMode's second
@@ -115,7 +117,7 @@ export function startOnboardingMusic(fullAtMs: number) {
   const full = ctx.currentTime + fullAtMs / 1000;
   master.gain.setValueAtTime(0, 0);
   master.gain.setValueAtTime(0, Math.max(0, full - RISE_S));
-  master.gain.linearRampToValueAtTime(1, full);
+  master.gain.linearRampToValueAtTime(LEVEL, full);
   mute = ctx.createGain();
   mute.gain.value = music.muted ? 0 : 1;
   master.connect(mute).connect(ctx.destination);

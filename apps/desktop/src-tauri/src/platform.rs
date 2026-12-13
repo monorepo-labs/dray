@@ -71,6 +71,14 @@ pub fn kill(pid: u32) {
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Lets Windows PowerShell 5.1 find its own modules. Under a pwsh 7 parent it
+/// inherits pwsh's `PSModulePath` and then fails to autoload `Expand-Archive`
+/// and the like; with none set it builds its own.
+#[cfg(windows)]
+pub fn own_module_path(command: &mut tokio::process::Command) {
+    command.env_remove("PSModulePath");
+}
+
 /// Kills `pid` and every process under it, which Unix gets from a process
 /// group. Walked while `pid` lives: an orphan names a dead parent the walk
 /// cannot vouch for, so killing the root first strands its children.

@@ -326,6 +326,112 @@ pub fn track_sign_in_gate(step: GateStep, reason: GateReason) {
     track(event, json!({ "reason": reason }));
 }
 
+/// A step of onboarding (#1421, #2154): its three pages, and the four things
+/// its setup page does.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingStep {
+    Welcome,
+    Setup,
+    AgentInstall,
+    AgentSignIn,
+    /// Git for Windows, ahead of Claude Code there.
+    GitInstall,
+    GithubInstall,
+    GithubSignIn,
+    Bot,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingOutcome {
+    Shown,
+    Done,
+    Failed,
+}
+
+/// Why an onboarding step failed: a closed set, never the error's text,
+/// which can carry paths and the installer's output.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingFailure {
+    /// The reader closed the sign-in, or turned down the privilege prompt.
+    Cancelled,
+    TimedOut,
+    /// It installed, and Dray still can't find it.
+    NotFound,
+    /// Nothing here to install with: no Homebrew, winget or package manager.
+    NoInstaller,
+    /// Linux: no way to ask for the root password in the app.
+    NoPrivilege,
+    /// fx on Windows.
+    Unsupported,
+    Error,
+}
+
+/// What the setup page found for `gh` once it had looked.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum GhFound {
+    Missing,
+    SignedOut,
+    Ready,
+}
+
+/// The rest of an onboarding event, each part only where it applies: the
+/// agent an install or sign-in is for, why a step failed, and on the setup
+/// page's `shown` what the machine already had.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnboardingDetail {
+    #[serde(default)]
+    harness: Option<Harness>,
+    #[serde(default)]
+    reason: Option<OnboardingFailure>,
+    #[serde(default)]
+    agents_installed: Option<u8>,
+    #[serde(default)]
+    agents_signed_in: Option<u8>,
+    #[serde(default)]
+    gh: Option<GhFound>,
+}
+
+/// Reports an onboarding step shown, done or failed. Only the webview knows
+/// the pages and what the reader pressed; `os` rides every event already.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn track_onboarding(step: OnboardingStep, outcome: OnboardingOutcome, detail: Option<OnboardingDetail>) {
+    let (event, props) = onboarding_event(step, outcome, detail.unwrap_or_default());
+    track(event, props);
+}
+
+fn onboarding_event(step: OnboardingStep, outcome: OnboardingOutcome, detail: OnboardingDetail) -> (&'static str, Value) {
+    let event = match outcome {
+        OnboardingOutcome::Shown => "onboarding_step_shown",
+        OnboardingOutcome::Done => "onboarding_step_done",
+        OnboardingOutcome::Failed => "onboarding_step_failed",
+    };
+    let mut props = Map::new();
+    props.insert("step".into(), json!(step));
+    // A harness this build cannot name is the other build's own spelling: text
+    // from outside the closed set, so it stays out.
+    if let Some(harness) = detail.harness.filter(|h| !matches!(h, Harness::Other(_))) {
+        props.insert("harness".into(), json!(harness));
+    }
+    if let OnboardingOutcome::Failed = outcome {
+        props.insert("reason".into(), json!(detail.reason.unwrap_or(OnboardingFailure::Error)));
+    }
+    if let Some(n) = detail.agents_installed {
+        props.insert("agents_installed".into(), n.into());
+    }
+    if let Some(n) = detail.agents_signed_in {
+        props.insert("agents_signed_in".into(), n.into());
+    }
+    if let Some(gh) = detail.gh {
+        props.insert("gh".into(), json!(gh));
+    }
+    (event, Value::Object(props))
+}
+
 /// A step of a browser sign-in, reported by the server that runs it.
 #[derive(Debug, Clone, Copy)]
 pub enum SignInStep {
@@ -809,6 +915,43 @@ mod tests {
         // A sandbox too old to say its OS is Linux all the same; a kept machine is not known.
         assert_eq!(at(Some(Remote { os: None, sandbox: Some("cloud") })), (json!("linux"), json!("cloud")));
         assert_eq!(at(Some(Remote { os: None, sandbox: None })), (json!("unknown"), json!("none")));
+    }
+
+    /// An onboarding step carries what applies to it and nothing else, a
+    /// failure always has a reason, and the webview's JSON reads as typed.
+    #[test]
+    fn an_onboarding_step_carries_only_its_closed_details() {
+        let detail = |json: Value| serde_json::from_value::<OnboardingDetail>(json).unwrap();
+        assert_eq!(
+            onboarding_event(OnboardingStep::Welcome, OnboardingOutcome::Shown, OnboardingDetail::default()),
+            ("onboarding_step_shown", json!({ "step": "welcome" }))
+        );
+        assert_eq!(
+            onboarding_event(
+                OnboardingStep::Setup,
+                OnboardingOutcome::Shown,
+                detail(json!({ "agentsInstalled": 2, "agentsSignedIn": 0, "gh": "missing" }))
+            ),
+            ("onboarding_step_shown", json!({ "step": "setup", "agents_installed": 2, "agents_signed_in": 0, "gh": "missing" }))
+        );
+        assert_eq!(
+            onboarding_event(
+                OnboardingStep::AgentInstall,
+                OnboardingOutcome::Failed,
+                detail(json!({ "harness": "opencode", "reason": "timed_out" }))
+            ),
+            ("onboarding_step_failed", json!({ "step": "agent_install", "harness": "opencode", "reason": "timed_out" }))
+        );
+        assert_eq!(
+            onboarding_event(OnboardingStep::GithubSignIn, OnboardingOutcome::Failed, OnboardingDetail::default()),
+            ("onboarding_step_failed", json!({ "step": "github_sign_in", "reason": "error" }))
+        );
+        // A reason on a step that did not fail says nothing, so it is dropped.
+        assert_eq!(
+            onboarding_event(OnboardingStep::GithubInstall, OnboardingOutcome::Done, detail(json!({ "reason": "cancelled" }))),
+            ("onboarding_step_done", json!({ "step": "github_install" }))
+        );
+        assert!(serde_json::from_value::<OnboardingDetail>(json!({ "reason": "a sentence" })).is_err());
     }
 
     /// A sandbox connection reports its provider and, on failure, a closed

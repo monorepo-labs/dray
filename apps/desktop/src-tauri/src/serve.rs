@@ -2654,6 +2654,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         track_render_error(code: Option<u32>, frames: Vec<String>) => ok(crate::track_render_error(code, frames));
         track_active_day() => ok(crate::analytics::track_active_day());
         track_sign_in_gate(step: crate::analytics::GateStep, reason: crate::analytics::GateReason) => ok(crate::analytics::track_sign_in_gate(step, reason));
+        track_onboarding(step: crate::analytics::OnboardingStep, outcome: crate::analytics::OnboardingOutcome, detail: Option<crate::analytics::OnboardingDetail>) =>
+            ok(crate::analytics::track_onboarding(step, outcome, detail));
         // The panel opening, which nothing else reaches the server for; counted
         // by `island_used` off the connection, so the call itself does nothing.
         island_opened() => ok(());
@@ -2801,6 +2803,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         recheck_gh() => ok(github::recheck_gh().await);
         recheck_glab() => ok(github::recheck_glab().await);
         install_gh() => github::install_gh().await;
+        ensure_git() => crate::tool_install::ensure_git().await;
         merge_access(cwd: String) => ok(github::merge_access(cwd).await);
         get_integrations() => ok(issues::get_integrations().await);
         github_repo(cwd: String) => ok(issues::github_repo(cwd).await);

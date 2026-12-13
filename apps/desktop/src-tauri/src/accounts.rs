@@ -1782,16 +1782,19 @@ pub async fn run_agent_login(
 ) -> Result<(), String> {
     let provider = checked_provider(provider)?;
     let offered = installed_options(harness, provider.as_deref(), false).await;
-    let mut command = pick(offered, harness, &auth)?;
-    // The copy Dray runs, not the reader's `PATH`'s: with OpenCode 1 and 2
-    // both installed, the bare name signed the other one in.
-    if harness == Harness::OpenCode {
-        if let Some(rest) = command.strip_prefix("opencode ") {
-            let bin = binpath::agent_binary(harness).await;
-            command = format!("{} {rest}", crate::apps::sh_quote(&bin.to_string_lossy()));
-        }
-    }
-    crate::apps::run_in_terminal(&command, &cwd).await
+    let command = match pick(offered, harness, &auth) {
+        Ok(command) => command,
+        // OpenCode 2 lists its ways in per provider; with none named, its own
+        // picker asks, which is what onboarding wants.
+        Err(_) if harness == Harness::OpenCode && provider.is_none() && auth == "oauth" => "opencode auth login".into(),
+        Err(err) => return Err(err),
+    };
+    // Every command starts with the agent's own name. The copy Dray runs takes
+    // its place, not the reader's `PATH`'s: with OpenCode 1 and 2 both
+    // installed, the bare name signed the other one in.
+    let args = command.split_once(' ').map_or("", |(_, rest)| rest);
+    let bin = binpath::agent_binary(harness).await;
+    crate::apps::run_agent_in_terminal(&bin, args, &cwd).await
 }
 
 /// The sign-in command `auth` names, built by [`options`] — never text a

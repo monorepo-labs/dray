@@ -822,6 +822,28 @@ pub struct Capabilities {
     pub fork_needs_cli: bool,
 }
 
+/// OpenCode 2 on Windows. OpenCode publishes no `install.ps1` (404), but its
+/// `install` script does this same thing under Git Bash: the newest
+/// `@opencode/cli` binary package off npm's registry (`-baseline` for a CPU
+/// without AVX2), its `opencode.exe` into `~/.opencode/bin`, which `binpath`
+/// knows. The user `PATH` gets the folder too, for the reader's own
+/// terminals. Needs nothing but PowerShell and Windows' own `tar`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const OPENCODE_WINDOWS_INSTALL: &str = concat!(
+    "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';",
+    "$a=if($env:PROCESSOR_ARCHITECTURE -eq 'ARM64'){'arm64'}else{'x64'};",
+    "if($a -eq 'x64' -and -not (Add-Type -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool IsProcessorFeaturePresent(int f);' -Name K -Namespace OpenCodeInstall -PassThru)::IsProcessorFeaturePresent(40)){$a='x64-baseline'};",
+    "$v=(Invoke-RestMethod https://registry.npmjs.org/@opencode/cli/latest).version;",
+    "$t=Join-Path $env:TEMP \"opencode-install-$v\";New-Item -ItemType Directory -Force $t|Out-Null;",
+    "Invoke-WebRequest \"https://registry.npmjs.org/@opencode/cli-windows-$a/-/cli-windows-$a-$v.tgz\" -OutFile \"$t\\cli.tgz\";",
+    "tar -xzf \"$t\\cli.tgz\" -C $t;if($LASTEXITCODE){throw 'could not unpack OpenCode'};",
+    "$d=Join-Path $HOME '.opencode\\bin';New-Item -ItemType Directory -Force $d|Out-Null;",
+    "Move-Item -Force \"$t\\package\\bin\\opencode.exe\" \"$d\\opencode.exe\";Remove-Item -Recurse -Force $t;",
+    "$p=[Environment]::GetEnvironmentVariable('Path','User');",
+    "if(\";$p;\" -notlike \"*;$d;*\"){$n=(@($d,$p)|Where-Object{$_}) -join ';';[Environment]::SetEnvironmentVariable('Path',$n,'User')};",
+    "Write-Output \"installed OpenCode $v\"",
+);
+
 impl Harness {
     /// The one table. Exhaustive, so a harness added later is asked every
     /// question the last one was asked.
@@ -1057,8 +1079,8 @@ impl Harness {
 
     /// On Windows, the PowerShell installer each vendor publishes beside its
     /// `install.sh`, which Git Bash cannot stand in for: Claude Code's refuses
-    /// MINGW. fx and OpenCode publish none (both 404), so they answer empty and
-    /// the reader is sent to [`docs_url`](Self::docs_url) instead.
+    /// MINGW. fx runs on macOS and Linux alone (its docs, and no Windows build
+    /// on releases.fx.sh), so it answers empty.
     #[cfg(windows)]
     pub fn install_command(self) -> &'static str {
         match self {
@@ -1067,16 +1089,24 @@ impl Harness {
             Harness::Pi => "irm https://pi.dev/install.ps1 | iex",
             Harness::Grok => "irm https://x.ai/cli/install.ps1 | iex",
             Harness::Antigravity => "irm https://antigravity.google/cli/install.ps1 | iex",
-            Harness::Fx | Harness::OpenCode | Harness::Other(_) => "",
+            Harness::OpenCode => OPENCODE_WINDOWS_INSTALL,
+            Harness::Fx | Harness::Other(_) => "",
         }
     }
 
+    /// Whether the CLI runs on this OS at all: fx has no Windows build.
+    pub fn runs_here(self) -> bool {
+        !(cfg!(windows) && self == Harness::Fx)
+    }
+
     /// "Install it with `…`", or the vendor's page where there is no command
-    /// to give, for a sentence that goes on to say what to do next.
+    /// to give, for a sentence that goes on to say what to do next. A command
+    /// too long to read in a sentence, OpenCode's on Windows, gives the page.
     pub fn install_advice(self) -> String {
         match (self.install_command(), self.docs_url()) {
             ("", "") => format!("Dray can't install {}", self.label()),
             ("", docs) => format!("Install it from {docs}"),
+            (command, docs) if command.len() > 100 && !docs.is_empty() => format!("Install it from {docs}"),
             (command, _) => format!("Install it with `{command}`"),
         }
     }
