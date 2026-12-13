@@ -24,7 +24,7 @@
 /// pinned on its URL so a switch back paints in its first frame, and goes
 /// `KEPT_FOR_MS` later unless the reader came back.
 
-import { knownSize, noteSize } from "@/lib/pictureSize";
+import { knownSize, noteSize, watchSizes } from "@/lib/pictureSize";
 
 /// Where one mounted copy of a picture sits.
 /// - `near`: within `NEAR_SCREENS` of the view, so warm, and drawn if it fits.
@@ -87,6 +87,12 @@ const refused = new Set<string>();
 const listeners = new Map<string, Set<() => void>>();
 let budget = IMAGE_BUDGET_BYTES;
 let planQueued = false;
+
+// A picture's cost is its size, so a size learned on load or rewritten under
+// the same name moves the budget, with no hold changing to say so.
+watchSizes((key) => {
+  if (holds.has(key) || kept.has(key)) schedulePlan();
+});
 
 export type Cached = {
   src: string;

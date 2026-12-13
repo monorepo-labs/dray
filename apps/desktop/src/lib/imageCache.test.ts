@@ -386,6 +386,21 @@ describe("imageCache", () => {
       expect([...["/n1.png", "/n2.png", "/n3.png"]].map(isDrawn)).toEqual([true, true, false]);
     });
 
+    it("plans again when a drawn picture's size grows, letting the farthest go", async () => {
+      clearImageCache(3 * DECODED);
+      for (const key of ["/tmp/on.png", "/tmp/n1.png", "/tmp/n2.png"]) noteSize(key, 10, 10);
+      await shown("/tmp/on.png", "visible");
+      hold("/tmp/n1.png", "near", 100);
+      hold("/tmp/n2.png", "near", 200);
+      await settle();
+      expect(["/tmp/on.png", "/tmp/n1.png", "/tmp/n2.png"].map(isDrawn)).toEqual([true, true, true]);
+      // Rewritten wider under the same name: learned on its load, nothing else moves.
+      noteSize("/tmp/on.png", 20, 10);
+      await settle();
+      expect(["/tmp/on.png", "/tmp/n1.png", "/tmp/n2.png"].map(isDrawn)).toEqual([true, true, false]);
+      expect(cachedBytes()).toBeLessThanOrEqual(3 * DECODED);
+    });
+
     it("never lets a picture on screen go, even past the budget", async () => {
       clearImageCache(DECODED / 2);
       noteSize("/on1.png", 10, 10);
