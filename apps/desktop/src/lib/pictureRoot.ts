@@ -50,11 +50,31 @@ export function gap(box: { top: number; bottom: number }, view: { top: number; b
   return 0;
 }
 
-/// How far to move the scroll when a picture's height goes from `before` to
-/// `after`: by the change where the picture starts above the view's top, so
-/// what the reader is looking at stays put, and not at all otherwise.
-export function shiftFor(before: number, after: number, top: number, viewTop: number): number {
-  return top < viewTop ? after - before : 0;
+/// One picture's height before and after a resize pass, and where it starts.
+/// `before` is null for one never measured, which moves nothing.
+export type Resized = { top: number; before: number | null; after: number };
+
+/// How far to move the scroll for pictures that changed height, so what the
+/// reader is looking at stays put. Pictures side by side in one row, a gallery,
+/// move what follows by the row's growth once: its tallest picture's. So a
+/// shorter one growing inside a taller row moves nothing. Only rows starting
+/// above the view's top count. Unchanged pictures of a changed row come with
+/// `before` equal to `after`.
+export function rowShift(pics: Resized[], viewTop: number): number {
+  const rows: Resized[][] = [];
+  for (const pic of pics) {
+    const row = rows.find((r) => Math.abs(r[0].top - pic.top) <= 1);
+    if (row) row.push(pic);
+    else rows.push([pic]);
+  }
+  let delta = 0;
+  for (const row of rows) {
+    if (row[0].top >= viewTop) continue;
+    const after = Math.max(...row.map((p) => p.after));
+    const before = Math.max(...row.map((p) => p.before ?? p.after));
+    delta += after - before;
+  }
+  return delta;
 }
 
 /// Reports where `el` sits in `api`'s scroller as it changes. Starts once the
@@ -145,15 +165,22 @@ function rootFor(api: PictureRoot, scroller: HTMLElement): Root {
         }
         return;
       }
-      let delta = 0;
+      const resized: Resized[] = [];
       for (const item of changed) {
         const pic = root.pics.get(item.target);
         if (!pic) continue;
         const box = item.target.getBoundingClientRect();
-        const before = pic.height;
+        resized.push({ top: box.top, before: pic.height, after: box.height });
         pic.height = box.height;
-        if (before !== null) delta += shiftFor(before, box.height, box.top, view.top);
       }
+      if (resized.length === 0) return;
+      // The rest of each changed row, which shares its height.
+      for (const [el, pic] of root.pics) {
+        if (changed.some((item) => item.target === el) || pic.height === null) continue;
+        const top = el.getBoundingClientRect().top;
+        if (resized.some((r) => Math.abs(r.top - top) <= 1)) resized.push({ top, before: pic.height, after: pic.height });
+      }
+      const delta = rowShift(resized, view.top);
       if (delta !== 0 && api.canShift()) api.shift(delta);
     }),
     hidden: scroller.clientHeight === 0,
