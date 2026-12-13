@@ -34,6 +34,33 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.48.0 · 2026-12-13 · notify
+
+### New
+
+- When an MCP server asks Claude Code to confirm something, Dray shows
+  Accept and Decline instead of refusing it.
+- On Windows and Linux, setup installs gh, Git, Node and your agents for
+  you, and each agent signs in from your own terminal.
+- `dray session new --size 8cpu-16gb` picks a bigger sandbox machine for
+  one task, for builds that run out of memory on the default size.
+
+### Improved
+
+- Your own messages stop at three lines, with the rest behind Show more.
+  In task chats they take the same fill as in a bot's chat.
+- A bot's Tasks tab nests subtasks under the task that started them.
+  Subtasks no longer appear in Waiting on you.
+- Chats full of screenshots use less memory: pictures far off screen wait
+  as placeholders until you scroll near them.
+- Bot faces and the idle orb stop redrawing a chat at rest.
+- The setup song plays quieter.
+
+### Fixed
+
+- A subtask working on its parent's branch no longer shows a second PR
+  mark or Merge button, or posts its parent's merge card.
+
 ## 0.47.0 · 2026-12-13 · notify
 
 ### New
