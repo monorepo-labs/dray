@@ -1333,27 +1333,35 @@ mod tests {
         ));
     }
 
-    /// An MCP server's elicitation, in the SDK's documented shape. Was refused
-    /// as `Unsupported` with a permission verdict, which the CLI cannot read.
+    /// An MCP server's elicitation, as v2.1.346 sends each kind: a confirmation,
+    /// a form with a field, a sign-in link. Was refused as `Unsupported` with a
+    /// permission verdict, which the CLI cannot read.
     #[test]
     fn parses_an_elicitation_request() {
-        let line = r#"{"type":"control_request","request_id":"e1","request":{"subtype":"elicitation","mcp_server_name":"deploys","message":"Deploy?","mode":"form","requested_schema":{"type":"object","properties":{}}}}"#;
-        let Ok(ClaudeCodeEvent::ControlRequest {
-            request: ControlRequest::Elicitation(request),
-            ..
-        }) = parse_line(line)
-        else {
-            panic!("an elicitation parses as one");
+        let requests: Vec<ElicitationRequest> = include_str!("fixtures/elicitation.jsonl")
+            .lines()
+            .map(|line| match parse_line(line) {
+                Ok(ClaudeCodeEvent::ControlRequest {
+                    request: ControlRequest::Elicitation(request),
+                    ..
+                }) => request,
+                other => panic!("an elicitation parses as one: {other:?}"),
+            })
+            .collect();
+        let [confirm, form, url] = &requests[..] else {
+            panic!("three captures");
         };
-        assert_eq!(request.mcp_server_name, "deploys");
-        assert_eq!(request.message, "Deploy?");
-        assert_eq!(request.mode.as_deref(), Some("form"));
 
-        let url = r#"{"type":"control_request","request_id":"e2","request":{"subtype":"elicitation","mcp_server_name":"s","message":"Sign in","mode":"url","url":"https://example.com","elicitation_id":"el-1"}}"#;
-        assert!(matches!(
-            parse_line(url),
-            Ok(ClaudeCodeEvent::ControlRequest { request: ControlRequest::Elicitation(_), .. })
-        ));
+        assert_eq!(confirm.mcp_server_name, "elicit-test");
+        assert_eq!(confirm.message, "Deploy build 812 to production?");
+        assert_eq!(confirm.mode.as_deref(), Some("form"));
+        assert_eq!(confirm.requested_schema.as_ref().unwrap()["properties"], serde_json::json!({}));
+
+        assert!(form.requested_schema.as_ref().unwrap()["properties"]["name"].is_object());
+
+        assert_eq!(url.mode.as_deref(), Some("url"));
+        assert_eq!(url.url.as_deref(), Some("https://example.com/oauth?state=abc"));
+        assert_eq!(url.elicitation_id.as_deref(), Some("el-signin-1"));
     }
 
     /// Denial leaves no `permission_denied` line — the request was answered, so
