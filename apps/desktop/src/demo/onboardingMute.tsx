@@ -1,7 +1,8 @@
-// Onboarding's mute button on the two pages it sits on: the Dray Bot step and
-// the sign-in page. `?page=bot` mounts the real onboarding flow, with Tauri's
-// IPC mocked so every agent and `gh` read as ready and the flow walks itself
-// to the Dray Bot step in about 13s. `?page=signin` mounts the real sign-in
+// Onboarding's mute button on the pages it sits on: setup, the Dray Bot step
+// and the sign-in page. `?page=bot` mounts the real onboarding flow, with
+// Tauri's IPC mocked so every agent and `gh` read as ready and the flow walks
+// itself to the Dray Bot step in about 13s. `?page=setup` has nothing
+// installed, so the flow stops at setup. `?page=signin` mounts the real sign-in
 // page with the song started under it. The song plays for real wherever the
 // browser lets a page start audio; the button shows either way. `&ended`
 // makes every play end after 1.5s, for the play-again state, since a page
@@ -19,15 +20,19 @@ import DemoThemeBar from "@/demo/ThemeBar";
 import { HARNESS_ORDER } from "@/lib/model";
 import "../App.css";
 
+const query = new URLSearchParams(location.search);
+const page = query.get("page") ?? "bot";
+const installed = page !== "setup";
+
 const READY: Record<string, unknown> = {
   agent_accounts: HARNESS_ORDER.map((harness) => ({
     harness,
     label: harness,
-    installed: true,
-    accounts: [{ state: "logged_in" }],
+    installed,
+    accounts: installed ? [{ state: "logged_in" }] : [],
     providers: [],
   })),
-  recheck_gh: true,
+  recheck_gh: installed,
   get_integrations: { linear: null, github: { name: "demo" } },
   list_bots: [],
 };
@@ -40,8 +45,6 @@ mockIPC(
   { shouldMockEvents: true },
 );
 
-const query = new URLSearchParams(location.search);
-const page = query.get("page") ?? "bot";
 if (query.has("ended")) {
   AudioBufferSourceNode.prototype.start = function (this: AudioBufferSourceNode) {
     setTimeout(() => this.onended?.(new Event("ended")), 1500);

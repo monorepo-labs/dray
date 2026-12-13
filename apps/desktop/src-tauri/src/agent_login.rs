@@ -34,6 +34,9 @@ struct Run {
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
 
 const URL_WAIT: Duration = Duration::from_secs(30);
+
+/// A terminal's "where is the cursor" query (DSR 6).
+const CURSOR_ASK: &str = "\x1b[6n";
 const CODE_WAIT: Duration = Duration::from_secs(60);
 /// How long one [`wait`] holds before answering "not yet"; the app asks again.
 const POLL: Duration = Duration::from_secs(20);
@@ -210,7 +213,8 @@ fn find_link(raw: &str, wanted: impl Fn(&str) -> bool) -> Option<String> {
 /// A device code as Codex and gh draw it: two groups of four or more capitals
 /// and digits around a dash, on a line of its own or after a colon.
 fn find_device_code(text: &str) -> Option<String> {
-    text.split(|c: char| c.is_whitespace() || c == ':').find_map(|word| {
+    // gh 2.107 puts it in brackets: "One-time code (1A2B-3C4D) copied to clipboard".
+    text.split(|c: char| c.is_whitespace() || matches!(c, ':' | '(' | ')')).find_map(|word| {
         let (a, b) = word.split_once('-')?;
         let part = |p: &str| (4..=6).contains(&p.len()) && p.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
         (part(a) && part(b)).then(|| word.to_string())
@@ -354,8 +358,17 @@ fn start_blocking(agent: Agent, bin: &std::path::Path) -> Result<LoginStart> {
 
     let deadline = Instant::now() + URL_WAIT;
     let mut picked = false;
+    let mut answered = 0;
     loop {
         let raw = run.out.lock().unwrap().clone();
+        // Where the cursor is, as a terminal would say. Windows' ConPTY opens
+        // by asking and holds the child's output until it hears back, so gh
+        // there drew nothing at all.
+        for _ in answered..raw.matches(CURSOR_ASK).count() {
+            run.writer.write_all(b"\x1b[1;1R")?;
+            run.writer.flush()?;
+            answered += 1;
+        }
         // agy opens on a menu of sign-in methods, Google's first.
         if agent == Agent::Antigravity && !picked && plain(&raw).contains("Select login method") {
             run.writer.write_all(b"\r")?;
@@ -547,6 +560,15 @@ mod tests {
         let start = ready(Agent::Gh, raw).unwrap();
         assert_eq!(start.url, "https://github.com/login/device");
         assert_eq!(start.code.as_deref(), Some("1A2B-3C4D"));
+    }
+
+    /// As gh 2.107.0 draws it, the code in brackets, the clipboard named.
+    #[test]
+    fn reads_ghs_bracketed_device_code() {
+        let raw = "\x1b[0;33m!\x1b[0m One-time code (\x1b[0;1;39m9497-68A4\x1b[0m) copied to clipboard\r\n\x1b[0;1;39mOpen this URL\x1b[0m to continue in your web browser: https://github.com/login/device\r\n";
+        let start = ready(Agent::Gh, raw).unwrap();
+        assert_eq!(start.url, "https://github.com/login/device");
+        assert_eq!(start.code.as_deref(), Some("9497-68A4"));
     }
 
     /// Each other agent's page, by the host Boat's `login.sh` reads it from:
