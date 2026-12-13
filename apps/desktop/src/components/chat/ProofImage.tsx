@@ -108,12 +108,25 @@ export default function ProofImage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startRead, pic.wantsBytes, mustRead]);
 
+  // A picture of no size learned yet draws a bare stand-in until it is near,
+  // and that stand-in is still its place in the message's viewer: one never
+  // placed there is never stepped to, and never loads from it.
+  const picRef = pic.ref;
+  const slotRef = slot?.ref;
+  const standInRef = useCallback(
+    (el: HTMLElement | null) => {
+      picRef(el);
+      slotRef?.(el);
+    },
+    [picRef, slotRef],
+  );
+
   if (reading?.failed) return <>{fallback}</>;
 
   const shown = src ?? pic.placeholder;
   // Nothing to draw yet, but something to watch: the observer is what says
   // the picture came near.
-  if (!shown) return <span ref={pic.ref} />;
+  if (!shown) return <span ref={standInRef} />;
   const placeholder = !src;
   const decoded = !!hit?.decoded && src === hit.src;
 

@@ -22,7 +22,9 @@ import "../App.css";
 ///
 /// `/pics/url-*` load through their URL, as attachments and `dray browser`
 /// shots do; `/pics/read-*` are refused and read through `read_file`, as a
-/// picture in `/tmp` is.
+/// picture in `/tmp` is. C's `.svg` is a picture whose size the header reader
+/// cannot learn, so it has no placeholder until it loads; with `?fresh` the
+/// viewer leg checks it is still in its message's viewer.
 
 if (new URLSearchParams(location.search).has("fresh")) localStorage.removeItem("dray.pictureSizes");
 
@@ -86,6 +88,7 @@ async function prepare(paths: string[]) {
   invoke: async (cmd: string, args: { path?: string }) => {
     if (cmd !== "read_file") throw new Error(`demo: nothing stubbed for ${cmd}`);
     reads++;
+    if (args.path?.endsWith(".svg")) return { kind: "image", dataUrl: `data:image/svg+xml;base64,${btoa(DIAGRAM)}` };
     const b = await blob(numberOf(args.path ?? ""));
     const dataUrl = await new Promise<string>((done) => {
       const r = new FileReader();
@@ -95,6 +98,9 @@ async function prepare(paths: string[]) {
     return { kind: "image", dataUrl };
   },
 };
+
+const DIAGRAM =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#e8eef8"/><circle cx="300" cy="200" r="120" fill="#4a7bd0"/></svg>';
 
 const LOREM =
   "The agent checked the page again and took a screenshot of what it saw. This paragraph is long enough to wrap, so each turn has real height around its picture.";
@@ -125,9 +131,14 @@ const TURNS = 20;
 ///
 /// A: pictures loaded by URL. B: pictures read through `read_file`, a row of
 /// three, and one message with a picture at each end, screens apart.
-function sessionEvents(which: "A" | "B"): AgentEvent[] {
+function sessionEvents(which: "A" | "B" | "C"): AgentEvent[] {
   const id = `demo-pictures-${which}`;
   const out: AgentEvent[] = [];
+  if (which === "C") {
+    const far = Array.from({ length: 60 }, () => LOREM).join("\n\n");
+    const reply = `Before:\n\n![before](/pics/read-C01-1.png)\n\n${far}\n\nDiagram:\n\n![diagram](/pics/read-C01-2.svg)\n\n${far}\n\nAfter:\n\n![after](/pics/read-C01-3.png)`;
+    return turn(id, "Check the diagram.", reply);
+  }
   for (let n = 1; n <= TURNS; n++) {
     const kind = which === "A" ? "url" : "read";
     const one = `/pics/${kind}-${which}${pad(n)}.png`;
@@ -146,10 +157,11 @@ function sessionEvents(which: "A" | "B"): AgentEvent[] {
 const pathsIn = (events: AgentEvent[]) =>
   events.flatMap((e) => (e.payload.type === "assistant_text" ? [...e.payload.text.matchAll(/\]\(([^)]+)\)/g)].map((m) => m[1]) : []));
 
-const SESSIONS = { A: sessionEvents("A"), B: sessionEvents("B") };
-const ALL_PATHS = [...pathsIn(SESSIONS.A), ...pathsIn(SESSIONS.B)];
+const SESSIONS = { A: sessionEvents("A"), B: sessionEvents("B"), C: sessionEvents("C") };
+const ALL_PATHS = [...pathsIn(SESSIONS.A), ...pathsIn(SESSIONS.B), ...pathsIn(SESSIONS.C)];
+const DIAGRAM_PATH = "/pics/read-C01-2.svg";
 
-const snapshot = (which: "A" | "B"): SessionSnapshot =>
+const snapshot = (which: "A" | "B" | "C"): SessionSnapshot =>
   ({
     events: SESSIONS[which],
     olderBefore: null,
@@ -193,7 +205,7 @@ const describe = (img: HTMLImageElement) => `${isReal(img) ? "loading" : "placeh
 const mb = (bytes: number) => Math.round(bytes / 1048576);
 
 function Demo() {
-  const [which, setWhich] = useState<"A" | "B">("A");
+  const [which, setWhich] = useState<"A" | "B" | "C">("A");
   const [shown, setShown] = useState(true);
   const [ready, setReady] = useState(false);
   const [verdict, setVerdict] = useState("");
@@ -314,6 +326,31 @@ function Demo() {
       note(strip >= 2, `viewer: ${strip} in its strip`);
       document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await frames(10);
+
+      // A picture of no known size, screens from both its neighbours, is in
+      // the viewer and loads once stepped to.
+      flushSync(() => setWhich("C"));
+      await frames(10);
+      const sizeless = !knownSize(DIAGRAM_PATH);
+      const last = chatImages().find((img) => img.alt === "after");
+      if (!last) throw new Error("no 'after' picture in C");
+      last.scrollIntoView({ block: "center" });
+      await frames(10);
+      last.closest("button")!.click();
+      await sleep(500);
+      const items = document.querySelectorAll("[role=dialog] button[aria-label^='Show']").length;
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      let shownDiagram = false;
+      for (const until = performance.now() + 3000; !shownDiagram && performance.now() < until; await sleep(100)) {
+        const big = document.querySelector<HTMLImageElement>(`[role=dialog] img[alt="${DIAGRAM_PATH.split("/").pop()}"]`);
+        shownDiagram = !!big && big.complete && big.naturalWidth > 0;
+      }
+      note(
+        sizeless && items === 3 && shownDiagram,
+        `sizeless picture${sizeless ? "" : " (size already known, run with ?fresh)"}: ${items} of 3 in the viewer, ${shownDiagram ? "drawn" : "not drawn"} when stepped to`,
+      );
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await frames(10);
     } catch (e) {
       note(false, (e as Error).message);
     }
@@ -343,8 +380,8 @@ function Demo() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="outline" onClick={() => setWhich((w) => (w === "A" ? "B" : "A"))}>
-            Switch to {which === "A" ? "B" : "A"}
+          <Button size="sm" variant="outline" onClick={() => setWhich((w) => (w === "A" ? "B" : w === "B" ? "C" : "A"))}>
+            Switch to {which === "A" ? "B" : which === "B" ? "C" : "A"}
           </Button>
           <Button size="sm" variant="outline" onClick={() => setShown((s) => !s)}>
             {shown ? "Hide pane" : "Show pane"}

@@ -455,6 +455,33 @@ describe("imageCache", () => {
       expect(viewedAround([], 0)).toEqual(new Set());
     });
 
+    it("reads a far picture of no known size once the viewer steps beside it, and draws it", async () => {
+      const ids = ["/tmp/a.png", "/tmp/b.png", "/tmp/c.png", "/tmp/diagram.svg", "/tmp/d.png", "/tmp/e.png"];
+      const diagram = ids[3];
+      for (const key of ids) if (key !== diagram) noteSize(key, 10, 10);
+      markRefused(diagram);
+      const holds = ids.map((key, i) => hold(key, i === 0 ? "visible" : "far"));
+      const step = async (at: number) => {
+        const around = viewedAround(ids, at);
+        ids.forEach((key, i) => holds[i].see(i === 0 ? "visible" : around.has(key) ? "viewing" : "far"));
+        await settle();
+      };
+
+      await step(0);
+      expect(needsRead(diagram, null)).toBe(false);
+
+      await step(2);
+      expect(needsRead(diagram, null)).toBe(true);
+      const src = await readImage(diagram, async () => dataUrl([60, 115, 118, 103]));
+      await settle();
+      expect(cachedImage(diagram)?.src).toBe(src);
+      expect(isDrawn(diagram)).toBe(true);
+
+      await step(3);
+      expect(cachedImage(diagram)?.src).toBe(src);
+      expect(isDrawn(diagram)).toBe(true);
+    });
+
     it("holds a 60-picture message inside the budget, the current picture and its neighbours' bytes kept", async () => {
       const BLOB = 100;
       clearImageCache(3000);
