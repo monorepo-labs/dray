@@ -14,10 +14,10 @@ use crate::{
         claude_code::{
             parser::{
                 self, AskUserQuestionInput, AssistantMessage, ContentBlock, ContentDelta,
-                ControlRequest, PermissionRequest, ResultEvent, StreamFrame, SystemEvent,
+                ControlRequest, ElicitationRequest, PermissionRequest, ResultEvent, StreamFrame, SystemEvent,
                 UserContent, UserContentBlock, UserMessage, ASK_USER_QUESTION,
             },
-            permissions::{PendingPermissions, PendingRequest},
+            permissions::{self, PendingPermissions, PendingRequest},
             ClaudeCodeEvent,
         },
         Harness,
@@ -250,14 +250,19 @@ impl Mapper {
                 request_id,
                 request,
             } => {
-                let ControlRequest::CanUseTool(request) = request else {
+                let session_id = self.session_id.clone().unwrap_or_default();
+
+                let request = match request {
+                    ControlRequest::CanUseTool(request) => request,
+                    // Only one the read loop judged drawable reaches here.
+                    ControlRequest::Elicitation(elicitation) => {
+                        return Ok(Some(self.elicitation_card(session_id, request_id, elicitation)));
+                    }
                     // Answered in the read loop, which owns the pipe back. The
                     // request needs a reply either way, and this one can't
                     // become a question the user could answer.
-                    return Ok(None);
+                    _ => return Ok(None),
                 };
-
-                let session_id = self.session_id.clone().unwrap_or_default();
 
                 if let Some((pending, payload)) = as_questions(&request_id, &request) {
                     self.pending_permissions
@@ -304,6 +309,39 @@ impl Mapper {
                 Ok(Some(self.build(session_id, None, None, payload)))
             }
         }
+    }
+
+    /// An MCP server's confirmation on the permission card, as Codex draws an
+    /// MCP tool approval. The server's own sentence is the card's subject.
+    fn elicitation_card(
+        &mut self,
+        session_id: String,
+        request_id: String,
+        request: ElicitationRequest,
+    ) -> AgentEvent {
+        let (pending, options) = permissions::pending_for_elicitation(&request_id, &request);
+        self.pending_permissions
+            .lock()
+            .expect("pending permissions mutex poisoned")
+            .insert(request_id.clone(), pending);
+
+        let server = request.mcp_server_name;
+        let message = Some(request.message).filter(|m| !m.trim().is_empty());
+        let payload = AgentEventPayload::PermissionRequested {
+            tool_use_id: request_id.clone(),
+            request_id,
+            tool_name: server.clone(),
+            display_name: request.display_name.or_else(|| Some(server.clone())),
+            title: request.title.or(Some(server)),
+            description: message.or(request.description),
+            input: Value::Null,
+            blocked_path: None,
+            decision_reason: None,
+            decision_reason_type: None,
+            agent_id: None,
+            options,
+        };
+        self.build(session_id, None, None, payload)
     }
 
     /// `&self` because the counter is atomic: `Session` advances the same one

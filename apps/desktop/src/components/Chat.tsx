@@ -1031,6 +1031,14 @@ export default function Chat({
                     planAsked(ask.toolName, ask.input) ? onOpenPlan : undefined
                   }
                   keyRank={active ? RANK_OWN : undefined}
+                  // An MCP server's confirmation is a sentence and two buttons,
+                  // so it sits narrow (384px) rather than across the chat.
+                  // On Claude Code it is the one card with no tool input.
+                  className={
+                    session.harness === "claude_code" && ask.input == null
+                      ? "w-full max-w-sm self-start"
+                      : undefined
+                  }
                 />
               ),
             )}
