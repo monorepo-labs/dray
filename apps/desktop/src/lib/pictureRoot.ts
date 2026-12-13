@@ -77,17 +77,32 @@ export function rowShift(pics: Resized[], viewTop: number): number {
   return delta;
 }
 
-/// Reports where `el` sits in `api`'s scroller as it changes. Starts once the
-/// commit that mounted it is done, since a child's ref lands before its
-/// chat's scroller ref does.
-export function observePicture(api: PictureRoot, el: Element, report: Report): () => void {
-  let stop: (() => void) | null = null;
+/// The height a picture's new element starts its record from: the last one
+/// measured for the element it drew before (a bare `span` while its size is
+/// unknown, then its `img`), so the height the swap gained above the view
+/// still moves the view. Never another picture's.
+export function carriedHeight(last: { key: string; height: number | null } | null, key: string): number | null {
+  return last && last.key === key ? last.height : null;
+}
+
+/// Reports where `el` sits in `api`'s scroller as it changes, its height
+/// record starting at `from`. Starts once the commit that mounted it is done,
+/// since a child's ref lands before its chat's scroller ref does. The stop it
+/// answers gives back the last height measured, for the next element.
+export function observePicture(
+  api: PictureRoot,
+  el: Element,
+  report: Report,
+  from: number | null = null,
+): () => number | null {
+  let stop: (() => number | null) | null = null;
   let cancelled = false;
   queueMicrotask(() => {
     const scroller = api.scroller();
     if (cancelled || !scroller || !el.isConnected) return;
     const root = rootFor(api, scroller);
-    root.pics.set(el, { report, seen: false, near: false, height: null });
+    const pic: Pic = { report, seen: false, near: false, height: from };
+    root.pics.set(el, pic);
     root.seen.observe(el);
     root.near.observe(el);
     root.sizes.observe(el);
@@ -96,16 +111,18 @@ export function observePicture(api: PictureRoot, el: Element, report: Report): (
       root.seen.unobserve(el);
       root.near.unobserve(el);
       root.sizes.unobserve(el);
-      if (root.pics.size > 0) return;
-      root.seen.disconnect();
-      root.near.disconnect();
-      root.sizes.disconnect();
-      roots.delete(scroller);
+      if (root.pics.size === 0) {
+        root.seen.disconnect();
+        root.near.disconnect();
+        root.sizes.disconnect();
+        roots.delete(scroller);
+      }
+      return pic.height;
     };
   });
   return () => {
     cancelled = true;
-    stop?.();
+    return stop ? stop() : from;
   };
 }
 

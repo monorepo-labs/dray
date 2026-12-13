@@ -11,7 +11,7 @@ import {
 
 import { holdImage, isDrawn, wantsBytes, watchImage, type Hold, type View } from "@/lib/imageCache";
 import { knownSize, learnSize, noteSize, placeholderSrc, watchSizes, type Size } from "@/lib/pictureSize";
-import { observePicture, PictureRootContext } from "@/lib/pictureRoot";
+import { carriedHeight, observePicture, PictureRootContext } from "@/lib/pictureRoot";
 
 export type PictureView = {
   /// On the element drawn: the picture, or what stands in for it.
@@ -78,16 +78,25 @@ export function usePictureView(
   }, [key, tell]);
   useEffect(tell, [viewing, tell]);
 
-  const unobserve = useRef<(() => void) | null>(null);
+  const unobserve = useRef<(() => number | null) | null>(null);
+  const last = useRef<{ key: string; height: number | null } | null>(null);
   const ref = useCallback(
     (el: Element | null) => {
-      unobserve.current?.();
+      const stop = unobserve.current;
       unobserve.current = null;
+      if (stop && last.current) last.current = { key: last.current.key, height: stop() };
       if (!el || !root || !key) return;
-      unobserve.current = observePicture(root, el, (view, distance) => {
-        place.current = { view, distance };
-        tell();
-      });
+      const from = carriedHeight(last.current, key);
+      last.current = { key, height: from };
+      unobserve.current = observePicture(
+        root,
+        el,
+        (view, distance) => {
+          place.current = { view, distance };
+          tell();
+        },
+        from,
+      );
     },
     [root, key, tell],
   );

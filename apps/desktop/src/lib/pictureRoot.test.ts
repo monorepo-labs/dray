@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { gap, rowShift } from "@/lib/pictureRoot";
+import { carriedHeight, gap, rowShift } from "@/lib/pictureRoot";
 
 describe("gap", () => {
   const view = { top: 100, bottom: 900 };
@@ -44,5 +44,19 @@ describe("rowShift", () => {
 
   it("adds separate rows", () => {
     expect(rowShift([one(-900, 100, 200), one(-500, 100, 150)], 100)).toBe(150);
+  });
+});
+
+describe("carriedHeight", () => {
+  it("starts a picture's new element from the height its last one measured, so the swap moves the view", () => {
+    // A bare span while the size was unknown, measured at 0; then the img, 288 tall, above the view.
+    const from = carriedHeight({ key: "/a.png", height: 0 }, "/a.png");
+    expect(from).toBe(0);
+    expect(rowShift([{ top: -500, before: from, after: 288 }], 100)).toBe(288);
+  });
+
+  it("carries nothing from another picture, or from none", () => {
+    expect(carriedHeight({ key: "/a.png", height: 0 }, "/b.png")).toBeNull();
+    expect(carriedHeight(null, "/a.png")).toBeNull();
   });
 });
