@@ -730,8 +730,9 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
         Request::CreateSession(create) => create.size.take(),
         _ => None,
     };
-    if size.is_some() && machine != elsewhere::CLOUD {
-        bail!("--size names a Cloud machine's size — pass --machine cloud with it");
+    let on_boat = elsewhere::sandbox(machine);
+    if size.is_some() && machine != elsewhere::CLOUD && on_boat.is_none() {
+        bail!("{SIZE_NEEDS_MACHINE}");
     }
     let starts = creates || matches!(request, Request::StartDraft(_));
     // A bot made on Cloud gets a machine of its own, which it keeps: the
@@ -743,7 +744,6 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     if machine == elsewhere::CLOUD && !creates && bot_named.is_none() {
         bail!("only `dray session new` and `dray bot new` take --machine cloud — a cloud task's own machine is named on its row");
     }
-    let on_boat = elsewhere::sandbox(machine);
     if let Some(p) = on_boat.filter(|_| !creates) {
         bail!("only `dray session new` takes --machine {} — a {} task's own machine is named on its row", p.id(), p.label());
     }
@@ -765,7 +765,7 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
         (true, Some(name)) => Some(elsewhere::start_cloud_bot(name).await?),
         (true, None) => Some(elsewhere::start_cloud(forward.origin.as_deref(), size.as_deref()).await?),
         (false, _) => match on_boat {
-            Some(p) => Some(elsewhere::start_boat(p, forward.origin.as_deref()).await?),
+            Some(p) => Some(elsewhere::start_boat(p, forward.origin.as_deref(), size.as_deref()).await?),
             None => None,
         },
     };
@@ -1020,14 +1020,14 @@ pub(crate) mod elsewhere {
 
     /// A fresh sandbox on `p` for one task, made by this server with the key
     /// it holds — no app needed — from the project's base, the project cloned there.
-    pub async fn start_boat(p: crate::byo_boat::sandbox::Account, origin: Option<&str>) -> Result<String> {
+    pub async fn start_boat(p: crate::byo_boat::sandbox::Account, origin: Option<&str>, size: Option<&str>) -> Result<String> {
         let label = p.label();
         let slug = origin
             .and_then(|o| o.strip_prefix("github.com/"))
             .filter(|slug| slug.split('/').count() == 2)
             .ok_or_else(|| anyhow!("{label} runs projects with a GitHub remote — pass --project <repo path> for one"))?;
         let p = crate::byo_boat::held_account(p).await;
-        let id = Box::pin(crate::byo_boat::boat_start_machine(slug.to_string(), None, Some(p.id())))
+        let id = Box::pin(crate::byo_boat::start_sized_machine(slug.to_string(), p, size))
             .await
             .map_err(|e| anyhow!("couldn't start a {label} machine: {e}"))?;
         let cloned = async {
@@ -2755,12 +2755,15 @@ async fn apply_issue(link: &LinkIssues, input: &IssueInput) -> Result<Vec<IssueR
     }
 }
 
+/// `--size` on a task this machine runs itself, which has no size to pick.
+const SIZE_NEEDS_MACHINE: &str = "--size names a sandbox machine's size — pass --machine boat (or instabox, agent37, e2b) with it";
+
 async fn create_session(create: CreateSession, caller: Option<&Caller>, app: &Sink) -> Result<Response> {
     if create.prompt.trim().is_empty() {
         bail!("a session needs a prompt");
     }
     if create.size.is_some() {
-        bail!("--size names a Cloud machine's size — pass --machine cloud with it");
+        bail!("{SIZE_NEEDS_MACHINE}");
     }
 
     let calling = calling(create.parent_session_id.as_deref(), caller).await?;
