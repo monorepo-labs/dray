@@ -46,6 +46,14 @@ describe("serverCard", () => {
     expect(s.offline).toBeUndefined();
   });
 
+  it("leaves out a subtask an older server still sends, held here or not", () => {
+    const sub = { item: item("sub", { parentSessionId: "a" }) };
+    const far = { item: item("far", { parentSessionId: "a" }) };
+    const rows = [crew("a"), crew("sub", { nested: true, parent: "a" }, { parentSessionId: "a" })];
+    const shown = serverCard(card([stall("a"), stall("sub", sub), stall("far", far)]), rows, "local");
+    expect(shown.map((s) => s.row.item.sessionId)).toEqual(["a"]);
+  });
+
   it("drops a task that moved since the server judged it", () => {
     const rows = [crew("a", {}, { modified: "2026-11-12T10:05:00Z" }), crew("b", { busy: true })];
     expect(serverCard(card([stall("a"), stall("b")]), rows, "local")).toEqual([]);

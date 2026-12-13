@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { taskCounts, taskRuns, type TaskGroup } from "@/components/TasksPanel";
+import { nestRows, taskCounts, taskRuns, type TaskGroup } from "@/components/TasksPanel";
 import type { CrewRow } from "@/lib/crew";
 import type { PrMark, SessionIndexItem } from "@/types/events";
 
@@ -30,6 +30,21 @@ const mark = (over: Partial<PrMark> = {}): PrMark => ({
 const ids = (groups: TaskGroup[]) => groups.map((g) => [g.state, ...g.rows.map((r) => r.item.sessionId)]);
 
 const none = () => undefined;
+
+describe("nestRows", () => {
+  it("files subtasks under their parent, at any depth, and an orphan as a task", () => {
+    const rows = [
+      row("t"),
+      row("sub", { nested: true, parent: "t" }),
+      row("deep", { nested: true, parent: "sub" }),
+      row("orphan", { nested: true, parent: "gone" }),
+    ];
+    const { top, kids } = nestRows(rows);
+    expect(top.map((r) => r.item.sessionId)).toEqual(["t", "orphan"]);
+    expect(kids.get("t")?.map((r) => r.item.sessionId)).toEqual(["sub"]);
+    expect(kids.get("sub")?.map((r) => r.item.sessionId)).toEqual(["deep"]);
+  });
+});
 
 describe("taskRuns", () => {
   it("splits even a two-row list, a waiting task above a newer idle one", () => {

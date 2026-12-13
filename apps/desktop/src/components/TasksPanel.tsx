@@ -3,7 +3,6 @@ import { Check, ChevronDown, Ellipsis } from "lucide-react";
 import { useId, useState, useSyncExternalStore } from "react";
 
 import BotAvatar, { faceOf } from "@/components/BotAvatar";
-import { SubtaskMark, SubtaskSpinner } from "@/components/SubtaskIcons";
 import MachineMark from "@/components/MachineMark";
 import Orb from "@/components/Orb";
 import { MERGE_FILL, METHOD_DETAIL, METHOD_LABEL, TONE_TEXT } from "@/components/PrPanel";
@@ -98,6 +97,21 @@ export function taskCounts(rows: CrewRow[], prOf: (row: CrewRow) => PrMark | und
   return counts;
 }
 
+/// The rows a Tasks tab files, and each listed task's subtasks, which sit under
+/// it rather than in a group of their own. A subtask whose parent is not listed
+/// files as a task.
+export function nestRows(rows: CrewRow[]): { top: CrewRow[]; kids: Map<string, CrewRow[]> } {
+  const listed = new Set(rows.map((r) => r.item.sessionId));
+  const top: CrewRow[] = [];
+  const kids = new Map<string, CrewRow[]>();
+  for (const row of rows) {
+    const parent = row.nested && row.parent && listed.has(row.parent) ? row.parent : null;
+    if (!parent) top.push(row);
+    else kids.set(parent, [...(kids.get(parent) ?? []), row]);
+  }
+  return { top, kids };
+}
+
 export type TaskGroup = { state: TaskState | "aside"; rows: CrewRow[] };
 
 /// The Pinned rows, then one group per state that has rows, set aside last.
@@ -170,16 +184,18 @@ export default function TasksPanel({
     );
   }
 
-  const { pinned, groups } = taskRuns(rows, prOf);
-  const titles = new Map(rows.map((r) => [r.item.sessionId, r.item.title]));
+  const { top, kids } = nestRows(rows);
+  const { pinned, groups } = taskRuns(top, prOf);
   const labelled = [
     ...(pinned.length ? [{ key: "pinned", label: "Pinned", rows: pinned }] : []),
     ...groups.map((g) => ({ key: g.state, label: GROUP_LABEL[g.state], rows: g.rows })),
   ];
-  const draw = (row: CrewRow) => (
+  // A subtask follows its parent wherever the parent files, one step in.
+  const draw = (row: CrewRow, depth = 0): React.ReactNode[] => [
     <TaskRow
       key={row.item.sessionId}
       row={row}
+      depth={depth}
       pr={prOf(row)}
       onOpen={onOpen}
       onSetFlags={onSetFlags}
@@ -190,10 +206,10 @@ export default function TasksPanel({
       mergeBlock={mergeBlock}
       onFixConflicts={onFixConflicts}
       fixAsk={fixAsks[row.item.sessionId]}
-      parentTitle={row.parent ? titles.get(row.parent) : undefined}
       now={now}
-    />
-  );
+    />,
+    ...(kids.get(row.item.sessionId) ?? []).flatMap((kid) => draw(kid, depth + 1)),
+  ];
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-(--panel-foot)">
       <div className="flex shrink-0 flex-col px-1 py-2">
@@ -202,7 +218,7 @@ export default function TasksPanel({
       {labelled.flatMap((group, i) => [
         i > 0 && <div key={`gap ${group.key}`} aria-hidden className="h-4 shrink-0" />,
         group.label && <GroupLabel key={group.key} label={group.label} count={group.rows.length} />,
-        ...group.rows.map(draw),
+        ...group.rows.flatMap((row) => draw(row)),
       ])}
       </div>
       {children}
@@ -246,10 +262,12 @@ function TaskRow({
   onMerge,
   mergeBlock,
   fixAsk,
-  parentTitle,
+  depth,
   now,
 }: {
   row: CrewRow;
+  /// How far under a listed task this subtask sits; 0 for a task.
+  depth: number;
   pr: PrMark | undefined;
   onOpen: (sessionId: string, alone: boolean) => void;
   onSetFlags: (sessionId: string, flags: Flags) => Promise<void>;
@@ -260,8 +278,6 @@ function TaskRow({
   mergeBlock: (row: CrewRow, pr: PrMark) => string | null;
   onFixConflicts: (row: CrewRow, pr: PrMark) => Promise<void>;
   fixAsk: FixAsk | undefined;
-  /// The listed task that started this one, which its subtask mark names and opens.
-  parentTitle: string | undefined;
   now: number;
 }) {
   // Read for the re-render alone: a server renamed moves the name in the row's tooltip.
@@ -286,7 +302,8 @@ function TaskRow({
   // Words only where the glyph, the spinner or a button cannot say it.
   const words = status && !DRAWN.has(status.key) ? status : null;
   const fixing = fixLine(fixAsk, pr, now);
-  const up = row.parent && parentTitle !== undefined ? { parentId: row.parent, parentTitle } : null;
+  // A subtask waits on its parent, so it says only whether it is working.
+  const sub = depth > 0;
 
   return (
     <RowMenu
@@ -317,16 +334,15 @@ function TaskRow({
           "group flex w-full cursor-pointer flex-col rounded-md px-2 text-left text-ui text-muted-foreground outline-none hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted/50",
           item.aside && "opacity-50",
         )}
+        // One face and gap in per level, so a subtask's orb sits under its parent's title.
+        style={sub ? { paddingLeft: 8 + depth * 28 } : undefined}
       >
         <span className="flex h-8 items-center gap-2">
         <span className="flex size-5 shrink-0 items-center justify-center">
           {working ? (
             <Orb state="working" label="Working" />
-          ) : row.background ? (
+          ) : sub ? null : row.background ? (
             <Orb state="background" variant="spiral" label="Background tasks running" />
-          ) : up ? (
-            // A subtask has no face of its own: the mark takes the face's place.
-            <SubtaskMark {...up} onOpen={onOpen} />
           ) : (
             <BotAvatar
               seed={id}
@@ -346,12 +362,12 @@ function TaskRow({
               settleShown
                 ? "row-reached:[mask-image:linear-gradient(to_left,transparent_52px,black_76px)]"
                 : "row-reached:[mask-image:linear-gradient(to_left,transparent_26px,black_50px)]",
-              row.asking && "text-[var(--task-asking,var(--accent-command))]",
+              row.asking && !sub && "text-[var(--task-asking,var(--accent-command))]",
             )}
           >
             {item.title}
           </span>
-          {row.asking && <span className="sr-only">Waiting for you</span>}
+          {row.asking && !sub && <span className="sr-only">Waiting for you</span>}
           <span className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 opacity-0 row-reached:pointer-events-auto row-reached:opacity-100">
             <Button
               variant="ghost"
@@ -375,12 +391,6 @@ function TaskRow({
             )}
           </span>
         </span>
-
-        {/* The orb holds the face's place while a subtask runs, so the mark
-            moves here, before the server's, and still reads as a subtask. */}
-        {up && (working || row.background) && <SubtaskMark {...up} onOpen={onOpen} />}
-
-        {row.kids?.working && <SubtaskSpinner />}
 
         <MachineMark machine={machine} />
 

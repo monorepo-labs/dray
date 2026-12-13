@@ -130,8 +130,9 @@ export function stalledTasks(
 ): Stall[] {
   const stalls: Stall[] = [];
   const onChild = waitingOnChildren(rows, now);
-  // A task's sub-task idle with no PR to mend or merge waits on that task,
-  // which holds its report: never on the reader. `stalls.rs`'s `sub_tasks`.
+  // A task's sub-task waits on that task, which holds its report: never on the
+  // reader, so it draws no card row and its bot hears of nothing but a fix to
+  // a PR of its own. `prOf` already leaves out a PR it shares with its task.
   const ids = new Set(rows.map((r) => r.item.sessionId));
   const subTask = (row: CrewRow) => !!row.item.parentSessionId && ids.has(row.item.parentSessionId);
   for (const row of rows) {
@@ -160,6 +161,7 @@ export function stalledTasks(
 
     const touched = Date.parse(item.modified) || now;
     if (pr && (ready || checking)) {
+      if (subTask(row)) continue;
       const since = Math.max(was ?? 0, touched);
       if (now - since >= STALL_MS)
         stalls.push({ row, pr, kind: "ready", since, key: `${id}:ready:${pr.number}:${item.modified}`, checking });
