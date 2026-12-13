@@ -1,11 +1,6 @@
 "use client";
 
 import { Children, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { Blobatar } from "@blobatar/react";
-import { useGaze } from "@blobatar/react/gaze";
-import { idle } from "blobatar/expression";
-import "blobatar/motion.css";
-import "blobatar/gaze.css";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -18,95 +13,46 @@ import {
   X,
 } from "lucide-react";
 
+import { BotFace as Face, type FaceState } from "./BotFace";
+import { type BotAvatar, seededAvatar } from "./botAvatar";
 import { Composer } from "./Chat";
 import { ModelPicker } from "./ModelPicker";
 import { cx } from "./Window";
 
-/// A face's pick, as the app stores it: a shape by name and a hue in degrees.
-export type Avatar = { shape: string; hue: number };
+export type Avatar = BotAvatar;
+export { seededAvatar };
 
-/// Blobatar's silhouettes at the middle of each band, `lib/botAvatar.ts`'s
-/// table copied: the library picks a shape off a number, the bot stores a name.
-const SHAPES = [
-  { name: "round", position: 0.11 },
-  { name: "organic", position: 0.35 },
-  { name: "boxy", position: 0.54 },
-  { name: "capsule", position: 0.65 },
-  { name: "nub", position: 0.745 },
-  { name: "cloud", position: 0.825 },
-  { name: "hexagon", position: 0.9325 },
-  { name: "sun", position: 0.965 },
-  { name: "triangle", position: 0.99 },
-] as const;
-
-const HUES = [25, 50, 80, 145, 185, 250, 295, 340];
-
-/// The app's picked-face tone. Left to the seed, most faces land pale.
-const TONE = 0.55;
-
-/// A face for something with no pick of its own, such as a task a bot
-/// started — the app's `seededAvatar`, hash for hash, so a task drawn here
-/// wears the face the app would give it.
-export function seededAvatar(seed: string): Avatar {
-  let hash = 0;
-  for (const ch of seed) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
-  hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b) >>> 0;
-  hash = (hash ^ (hash >>> 16)) >>> 0;
-  return { shape: SHAPES[hash % SHAPES.length].name, hue: HUES[(hash >>> 8) % HUES.length] };
-}
-
-function faceProps(avatar: Avatar) {
-  const shape = SHAPES.find((s) => s.name === avatar.shape) ?? SHAPES[0];
-  return { traits: { shape: shape.position }, hue: avatar.hue, tone: TONE };
-}
-
-/// A bot's face, or a task's. `follow` points the eyes at the cursor, for a
-/// row being hovered; `still` runs no gaze at all, for faces drawn many to a
-/// chat, as the app's own `still` does.
+/// A bot's face, or a task's, as the app's `BotAvatar` draws it: moving as
+/// `state` says and following the pointer over it, bar `still`, for faces
+/// drawn many to a chat.
 export function BotFace({
   seed,
   avatar,
-  follow = false,
   still = false,
+  state,
+  pace,
   className,
 }: {
   seed: string;
   avatar?: Avatar;
-  follow?: boolean;
   still?: boolean;
+  state?: FaceState;
+  pace?: number;
   className?: string;
 }) {
-  const props = faceProps(avatar ?? seededAvatar(seed));
-  return still ? (
-    <Blobatar name={seed} aria-hidden expression={idle} animate="hover" {...props} className={cx("shrink-0", className)} />
-  ) : (
-    <GazingFace seed={seed} props={props} follow={follow} className={className} />
-  );
+  return <Face seed={seed} avatar={avatar} motion={still ? undefined : "auto"} state={state} pace={pace} className={className} />;
 }
 
-function GazingFace({
-  seed,
-  props,
-  follow,
-  className,
-}: {
-  seed: string;
-  props: ReturnType<typeof faceProps>;
-  follow: boolean;
-  className?: string;
-}) {
-  const { ref } = useGaze({ travel: 6, lookAt: follow ? "pointer" : "rest" });
-  return (
-    <Blobatar
-      ref={ref}
-      name={seed}
-      aria-hidden
-      expression={idle}
-      animate={follow ? "always" : "hover"}
-      {...props}
-      className={cx("shrink-0", className)}
-    />
-  );
+/// What a bot's face shows for its chat, the app's `faceOf`: typing while it
+/// works, alive while it asks, alive at its chillest over an unread reply.
+function faceOf({ busy, asking, unread }: { busy: boolean; asking: boolean; unread: boolean }): {
+  state: FaceState;
+  pace?: number;
+} {
+  if (busy) return { state: "working" };
+  if (asking) return { state: "alive", pace: 0.5 };
+  if (unread) return { state: "alive", pace: 0 };
+  return { state: "idle" };
 }
 
 /// A face with a rounded hole where its badge sits, as a mask, since the
@@ -148,15 +94,12 @@ export function BotRow({
   active?: boolean;
   onClick?: () => void;
 }) {
-  const [hovered, setHovered] = useState(false);
   const badge = asking ? "asking" : unread ? "unread" : null;
   const mask = badge === "asking" ? DOT_CUTOUT : badge === "unread" ? COUNT_CUTOUT : undefined;
   const Row = onClick ? "button" : "div";
   return (
     <Row
       {...(onClick && { type: "button" as const, onClick, "aria-current": active || undefined })}
-      onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => setHovered(false)}
       className={cx(
         "group relative flex w-full items-center gap-2 rounded-md py-1 pr-[5px] pl-1 text-left",
         "transition-[color,background-color] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
@@ -168,7 +111,7 @@ export function BotRow({
           className="block size-8"
           style={mask ? { maskImage: mask, WebkitMaskImage: mask, maskRepeat: "no-repeat", WebkitMaskRepeat: "no-repeat" } : undefined}
         >
-          <BotFace seed={seed} avatar={avatar} follow={hovered} className="block size-8 scale-[1.18]" />
+          <BotFace seed={seed} avatar={avatar} {...faceOf({ busy: working, asking, unread: unread > 0 })} className="block size-8" />
         </span>
         {badge === "asking" && (
           <span role="img" aria-label="Waiting for you" className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-accent-command" />
@@ -307,7 +250,7 @@ function PartyChip({ id, title, onClick }: { id: string; title: string; onClick?
       style={{ "--party-wash": `oklch(0.7 0.12 ${hue} / 0.16)`, "--party-ink": `oklch(0.78 0.12 ${hue})` } as CSSProperties}
     >
       <span className="size-5 shrink-0">
-        <BotFace still seed={id} className="block size-5 scale-[1.18]" />
+        <BotFace still seed={id} className="block size-5" />
       </span>
       <span className="truncate">{title}</span>
     </Chip>
@@ -424,7 +367,7 @@ export function MergeCard({
   merging: boolean;
   onConfirm: () => void;
 }) {
-  const face = <BotFace still seed={taskId} className="block size-full scale-[1.18]" />;
+  const face = <BotFace seed={taskId} className="block size-full" />;
   if (pr.state === "merged") {
     return (
       <div className="flex max-w-full items-center gap-1.5 self-start text-ui text-muted-foreground">
@@ -517,7 +460,6 @@ export function WaitingRow({
   onToggle?: () => void;
   onOpen?: () => void;
 }) {
-  const [hovered, setHovered] = useState(false);
   return (
     <div className={cx("flex flex-col rounded-lg", expanded && "bg-muted/30")}>
       {/* A div, since a button cannot hold Open task inside it. */}
@@ -532,11 +474,9 @@ export function WaitingRow({
           e.preventDefault();
           onToggle?.();
         }}
-        onPointerEnter={() => setHovered(true)}
-        onPointerLeave={() => setHovered(false)}
         className="group flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <BotFace seed={id} follow={hovered} className="block size-8 shrink-0 scale-[1.18]" />
+        <BotFace seed={id} className="block size-8 shrink-0" />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex items-center gap-2">
             <span className="min-w-0 truncate text-ui text-foreground">{title}</span>
@@ -584,17 +524,14 @@ export function TaskRow({
   pr?: Pr;
   onOpen?: () => void;
 }) {
-  const [hovered, setHovered] = useState(false);
   return (
     <button
       type="button"
       onClick={onOpen}
-      onPointerEnter={() => setHovered(true)}
-      onPointerLeave={() => setHovered(false)}
       className="group flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-ui text-muted-foreground outline-none hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
     >
       <span className="flex size-5 shrink-0 items-center justify-center">
-        {working ?? <BotFace seed={id} follow={hovered} className="block size-5 scale-[1.18]" />}
+        {working ?? <BotFace seed={id} className="block size-5" />}
       </span>
       <span className="min-w-0 flex-1 truncate">{title}</span>
       {machine && <MachineMark />}

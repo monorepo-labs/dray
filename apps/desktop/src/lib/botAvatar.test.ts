@@ -71,3 +71,17 @@ describe("the iOS copy", () => {
     }
   });
 });
+
+describe("the site's copy", () => {
+  // drayhq.com draws the same faces from a copy (apps/web/src/components/app), its build reading nothing here.
+  const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const body = (source: string) => source.slice(source.indexOf("/// Every shape a face can take"));
+
+  it("draws the same shapes and eyes", () => {
+    expect(read("../../../web/src/components/app/botShapes.ts")).toBe(read("./botShapes.ts"));
+  });
+
+  it("picks the same colours and seeds the same faces", () => {
+    expect(body(read("../../../web/src/components/app/botAvatar.ts"))).toBe(body(read("./botAvatar.ts")));
+  });
+});

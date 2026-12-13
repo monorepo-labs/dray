@@ -411,7 +411,7 @@ export function BotTabs({ scene, bot, name }: { scene: BotScene; bot: BotId; nam
         <ItemTab
           key={t.id}
           strip
-          icon={t.working ? <Orb size={16} /> : <BotFace still seed={t.id} className="block size-4 shrink-0 scale-[1.18]" />}
+          icon={t.working ? <Orb size={16} /> : <BotFace still seed={t.id} className="block size-4 shrink-0" />}
           label={t.title}
           trailing={t.machine && <MachineMark />}
           active={state.view === t.id}
