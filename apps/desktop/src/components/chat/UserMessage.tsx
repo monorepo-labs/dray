@@ -58,7 +58,7 @@ const BADGE_CORNER = "absolute top-0 -left-6";
 /// back off here, since the row above already says who is talking — safe to
 /// mute precisely because the field, not the prose, is what draws it.
 ///
-/// A pasted wall is clamped to twenty lines by [ClampedBody], which the queued
+/// A long prompt is clamped to three lines by [ClampedBody], which the queued
 /// bubble shares — so the same prompt is bounded the same way before and after
 /// delivery. A message another agent sent is clamped to one (`clampLines`).
 ///
