@@ -24,6 +24,7 @@
 /// pinned on its URL so a switch back paints in its first frame, and goes
 /// `KEPT_FOR_MS` later unless the reader came back.
 
+import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { knownSize, noteSize, watchSizes } from "@/lib/pictureSize";
 
 /// Where one mounted copy of a picture sits.
@@ -60,6 +61,10 @@ const UNKNOWN_COST = 2880 * 1800 * 4;
 /// Paths the asset protocol refused, so a remount goes straight to `read_file`.
 /// Strings alone, so a cap on count is enough.
 const REFUSED_CAP = 1000;
+/// Kept across launches beside the sizes: a known size skips the probe that
+/// would learn a refusal, and a path not known refused reads only once its
+/// drawn `<img>` fails, which is too late to read ahead of the screen.
+const REFUSED_KEY = "dray.pictureRefused";
 
 type Entry = {
   src: string;
@@ -84,7 +89,7 @@ const warm = new Set<string>();
 const retired = new Map<string, string[]>();
 const reads = new Map<string, Promise<string | null>>();
 const expiries = new Map<string, ReturnType<typeof setTimeout>>();
-const refused = new Set<string>();
+let refusedPaths: Set<string> | null = null;
 const listeners = new Map<string, Set<() => void>>();
 let budget = IMAGE_BUDGET_BYTES;
 let planQueued = false;
@@ -253,19 +258,29 @@ export function readLanded(path: string, url: string | null, shown: string | nul
 /// often learned later, by the size probe, while the picture already wants its
 /// bytes.
 export function needsRead(path: string, reading: PictureRead | null): boolean {
-  return wantsBytes(path) && !reading && !entries.has(path) && refused.has(path);
+  return wantsBytes(path) && !reading && !entries.has(path) && refusals().has(path);
 }
 
-/// True once the asset protocol has refused `path`.
+/// True once the asset protocol has refused `path`, in this launch or an earlier one.
 export function wasRefused(path: string): boolean {
-  return refused.has(path);
+  return refusals().has(path);
 }
 
-/// Notes the asset protocol refused `path`, so its next mount skips straight to `read_file`.
+/// Notes the asset protocol refused `path`, so its next mount, this launch or
+/// a later one, skips straight to `read_file`.
 export function markRefused(path: string): void {
+  const refused = refusals();
   refused.delete(path);
   refused.add(path);
   if (refused.size > REFUSED_CAP) refused.delete(refused.values().next().value!);
+  writeLocalStorage(REFUSED_KEY, [...refused]);
+}
+
+function refusals(): Set<string> {
+  if (refusedPaths) return refusedPaths;
+  const stored = readLocalStorage<unknown>(REFUSED_KEY, []);
+  refusedPaths = new Set(Array.isArray(stored) ? stored.filter((p): p is string => typeof p === "string") : []);
+  return refusedPaths;
 }
 
 /// Forgets `key`, for a URL that stopped loading: a file moved or deleted.
@@ -291,7 +306,8 @@ export function planImages(): void {
   if (planQueued) plan();
 }
 
-/// Empties the cache, for tests, with a budget a test can fill.
+/// Empties the cache, for tests, with a budget a test can fill. Refusals are
+/// read from storage again, as a launch does.
 export function clearImageCache(cap = IMAGE_BUDGET_BYTES): void {
   budget = cap;
   for (const [key, entry] of [...entries]) drop(key, entry, false);
@@ -302,7 +318,7 @@ export function clearImageCache(cap = IMAGE_BUDGET_BYTES): void {
   drawn.clear();
   warm.clear();
   retired.clear();
-  refused.clear();
+  refusedPaths = null;
   listeners.clear();
   planQueued = false;
 }

@@ -220,6 +220,23 @@ describe("imageCache", () => {
     expect(wasRefused("/tmp/999.png")).toBe(true);
   });
 
+  it("remembers refusals across a launch, so a near picture of known size reads ahead", async () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => stored.get(k) ?? null,
+      setItem: (k: string, v: string) => void stored.set(k, v),
+    });
+    clearImageCache();
+    markRefused("/home/files/b-14.png");
+    // A launch: memory gone, storage kept, the size known, so no probe runs.
+    clearImageCache();
+    noteSize("/home/files/b-14.png", 10, 10);
+    hold("/home/files/b-14.png", "near", 500);
+    await settle();
+    expect(wasRefused("/home/files/b-14.png")).toBe(true);
+    expect(needsRead("/home/files/b-14.png", null)).toBe(true);
+  });
+
   describe("by scroll position", () => {
     it("draws a picture near the view and lets one far off go", async () => {
       noteSize("/near.png", 10, 10);
