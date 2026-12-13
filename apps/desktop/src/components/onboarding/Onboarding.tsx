@@ -155,8 +155,8 @@ function Setup({ agents, github, onNext }: { agents: AgentSetup; github: GithubS
       </div>
       <AgentSignIn
         server={LOCAL}
-        agent={agents.signingIn ?? (github.signingIn ? "gh" : null)}
-        onClose={(signedIn) => (agents.signingIn ? agents.closeSignIn(signedIn) : github.closeSignIn(signedIn))}
+        agent={github.signingIn ? "gh" : null}
+        onClose={github.closeSignIn}
         layer="z-[1020]"
       />
     </main>

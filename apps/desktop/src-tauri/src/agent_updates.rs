@@ -446,6 +446,17 @@ mod tests {
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{name} --version: {said} {}", String::from_utf8_lossy(&out.stderr));
         println!("{name}: installed before: {before}; at {}; {}", bin.display(), said.trim());
+
+        // The sign-in terminal's own line, from this process's `PATH`, which
+        // predates the install: PowerShell on Windows, never Git Bash.
+        let line = crate::apps::agent_line(&bin, "--version", "");
+        let shell = if cfg!(windows) { ["powershell", "-NoProfile", "-Command"] } else { ["/bin/sh", "-c", ""] };
+        let mut terminal = std::process::Command::new(shell[0]);
+        terminal.args(shell[1..].iter().filter(|a| !a.is_empty())).arg(&line).stdin(Stdio::null());
+        let out = terminal.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{name}'s terminal line: {said} {}", String::from_utf8_lossy(&out.stderr));
+        println!("{name}: its terminal line runs: {}", said.trim());
     }
 
     /// Only a machine with wget and no curl is rewritten, and only the fetch.
