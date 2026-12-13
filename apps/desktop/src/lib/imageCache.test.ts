@@ -6,118 +6,184 @@ import {
   clearImageCache,
   forgetImage,
   holdImage,
+  isAdmitted,
+  isLiveImage,
   KEPT_FOR_MS,
   markRefused,
+  planImages,
+  rankAdmissions,
   readImage,
   rememberImage,
   wasRefused,
+  watchImage,
+  type View,
 } from "@/lib/imageCache";
+import { clearSizes, noteSize } from "@/lib/pictureSize";
 
 const dataUrl = (bytes: number[]) => `data:image/png;base64,${Buffer.from(bytes).toString("base64")}`;
+
+/// Every picture decodes at 10×10 here: 400 bytes of pixels.
+const DECODED = 400;
+class FakeImage {
+  src = "";
+  naturalWidth = 10;
+  naturalHeight = 10;
+  decode() {
+    return Promise.resolve();
+  }
+}
+
+/// Lets the plan run and the pins' decodes land.
+async function settle() {
+  for (let i = 0; i < 5; i++) {
+    planImages();
+    await Promise.resolve();
+  }
+}
+
+function hold(key: string, view: View, distance = 0) {
+  const h = holdImage(key);
+  h.see(view, () => distance);
+  return h;
+}
 
 describe("imageCache", () => {
   let revoked: string[];
   beforeEach(() => {
     clearImageCache();
+    clearSizes();
     revoked = [];
+    vi.stubGlobal("Image", FakeImage);
     vi.spyOn(URL, "revokeObjectURL").mockImplementation((url) => void revoked.push(url));
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
 
-  it("remembers a URL the webview loaded, with nothing to recheck", () => {
+  it("remembers a URL the webview loaded, with nothing to recheck", async () => {
+    hold("/a.png", "visible");
+    await settle();
     rememberImage("/a.png", "asset://localhost/a.png");
-    expect(cachedImage("/a.png")).toEqual({ src: "asset://localhost/a.png", recheck: false });
+    await settle();
+    expect(cachedImage("/a.png")).toEqual({ src: "asset://localhost/a.png", recheck: false, decoded: true });
     expect(cachedImage("/b.png")).toBeNull();
   });
 
   it("reads a file once into a blob, and a recheck of the same bytes swaps nothing", async () => {
+    hold("/tmp/shot.png", "visible");
+    await settle();
     const src = await readImage("/tmp/shot.png", async () => dataUrl([1, 2, 3]));
     expect(src).toMatch(/^blob:/);
-    expect(cachedImage("/tmp/shot.png")).toEqual({ src, recheck: true });
+    expect(cachedImage("/tmp/shot.png")).toMatchObject({ src, recheck: true });
     expect(await readImage("/tmp/shot.png", async () => dataUrl([1, 2, 3]))).toBe(src);
     expect(revoked).toEqual([]);
   });
 
   it("swaps in a rewritten file and revokes the old blob once nothing shows it", async () => {
-    const release = holdImage("/tmp/shot.png");
+    const h = hold("/tmp/shot.png", "visible");
+    await settle();
     const first = await readImage("/tmp/shot.png", async () => dataUrl([1, 2, 3]));
     const second = await readImage("/tmp/shot.png", async () => dataUrl([4, 5, 6]));
     expect(second).not.toBe(first);
     expect(cachedImage("/tmp/shot.png")?.src).toBe(second);
     // Still mounted, so still drawn from the old URL until it remounts.
     expect(revoked).toEqual([]);
-    release(true);
+    expect(isLiveImage("/tmp/shot.png", first!)).toBe(true);
+    h.release();
     expect(revoked).toEqual([first]);
   });
 
   it("keeps a picture past its unmount only if it was in view", async () => {
-    const shown = holdImage("/shown.png");
-    const scrolled = holdImage("/scrolled.png");
+    const shown = hold("/shown.png", "visible");
+    const scrolled = hold("/scrolled.png", "near");
+    await settle();
     const kept = await readImage("/shown.png", async () => dataUrl([1]));
     const freed = await readImage("/scrolled.png", async () => dataUrl([2]));
-    shown(true);
-    scrolled(false);
+    await settle();
+    shown.release();
+    scrolled.release();
+    await settle();
     expect(cachedImage("/shown.png")?.src).toBe(kept);
     expect(cachedImage("/scrolled.png")).toBeNull();
     expect(revoked).toEqual([freed]);
-    expect(cachedBytes()).toBe(1);
+    expect(cachedBytes()).toBe(1 + DECODED);
   });
 
   it("drops a kept picture two minutes after its chat was left", async () => {
     vi.useFakeTimers();
-    try {
-      const release = holdImage("/left.png");
-      const src = await readImage("/left.png", async () => dataUrl([1]));
-      release(true);
-      vi.advanceTimersByTime(KEPT_FOR_MS - 1);
-      expect(cachedImage("/left.png")?.src).toBe(src);
-      vi.advanceTimersByTime(1);
-      expect(cachedImage("/left.png")).toBeNull();
-      expect(revoked).toEqual([src]);
-      expect(cachedBytes()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
+    const h = hold("/left.png", "visible");
+    await settle();
+    const src = await readImage("/left.png", async () => dataUrl([1]));
+    h.release();
+    await settle();
+    vi.advanceTimersByTime(KEPT_FOR_MS - 1);
+    expect(cachedImage("/left.png")?.src).toBe(src);
+    vi.advanceTimersByTime(1);
+    await settle();
+    expect(cachedImage("/left.png")).toBeNull();
+    expect(isAdmitted("/left.png")).toBe(false);
+    expect(revoked).toEqual([src]);
+    expect(cachedBytes()).toBe(0);
   });
 
   it("keeps a picture whose chat was come back to before it expired", async () => {
     vi.useFakeTimers();
-    try {
-      const first = holdImage("/back.png");
-      const src = await readImage("/back.png", async () => dataUrl([1]));
-      first(true);
-      vi.advanceTimersByTime(KEPT_FOR_MS - 1000);
-      const again = holdImage("/back.png");
-      vi.advanceTimersByTime(KEPT_FOR_MS);
-      expect(cachedImage("/back.png")?.src).toBe(src);
-      // Left again: the two minutes start over from here.
-      again(true);
-      vi.advanceTimersByTime(KEPT_FOR_MS - 1);
-      expect(cachedImage("/back.png")).not.toBeNull();
-      vi.advanceTimersByTime(1);
-      expect(cachedImage("/back.png")).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
+    const first = hold("/back.png", "visible");
+    await settle();
+    const src = await readImage("/back.png", async () => dataUrl([1]));
+    first.release();
+    vi.advanceTimersByTime(KEPT_FOR_MS - 1000);
+    const again = holdImage("/back.png");
+    await settle();
+    vi.advanceTimersByTime(KEPT_FOR_MS);
+    expect(cachedImage("/back.png")?.src).toBe(src);
+    // Left again: the two minutes start over from here.
+    again.see("visible");
+    again.release();
+    vi.advanceTimersByTime(KEPT_FOR_MS - 1);
+    expect(cachedImage("/back.png")).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(cachedImage("/back.png")).toBeNull();
   });
 
   it("keeps a picture unmounted before anything said whether it was in view", async () => {
-    const brief = holdImage("/brief.png");
+    const h = hold("/brief.png", "visible");
+    await settle();
     await readImage("/brief.png", async () => dataUrl([1]));
-    brief(null);
+    h.release();
+    // A switch: mounted, unmounted before the observer reported, mounted again.
+    const brief = holdImage("/brief.png");
+    await settle();
+    brief.release();
+    await settle();
     expect(cachedImage("/brief.png")).not.toBeNull();
+    const again = holdImage("/brief.png");
+    await settle();
+    expect(isAdmitted("/brief.png")).toBe(true);
+    again.release();
+  });
+
+  it("admits nothing new for a copy the observer has not reported", async () => {
+    holdImage("/fresh.png");
+    await settle();
+    expect(isAdmitted("/fresh.png")).toBe(false);
   });
 
   it("keeps a path two pictures show if either unmounts in view", async () => {
-    const first = holdImage("/both.png");
-    const second = holdImage("/both.png");
+    const first = hold("/both.png", "visible");
+    const second = hold("/both.png", "far");
+    await settle();
     await readImage("/both.png", async () => dataUrl([1]));
-    first(true);
-    second(false);
+    first.release();
+    second.release();
     expect(cachedImage("/both.png")).not.toBeNull();
   });
 
   it("joins reads of one path already running", async () => {
+    hold("/x.png", "visible");
+    await settle();
     let calls = 0;
     const read = async () => {
       calls++;
@@ -129,28 +195,13 @@ describe("imageCache", () => {
   });
 
   it("answers null for a file that is no picture, caching nothing", async () => {
+    hold("/notes.txt", "visible");
     expect(await readImage("/notes.txt", async () => null)).toBeNull();
     expect(cachedImage("/notes.txt")).toBeNull();
   });
 
-  it("evicts the least recently drawn past the budget, never one on screen", async () => {
-    clearImageCache(10);
-    const held = holdImage("/a.png");
-    const a = await readImage("/a.png", async () => dataUrl([1, 1, 1, 1]));
-    const b = await readImage("/b.png", async () => dataUrl([2, 2, 2, 2]));
-    const c = await readImage("/c.png", async () => dataUrl([3, 3, 3, 3]));
-    // /a.png is oldest but held, so /b.png goes instead.
-    expect(cachedImage("/a.png")?.src).toBe(a);
-    expect(cachedImage("/b.png")).toBeNull();
-    expect(cachedImage("/c.png")?.src).toBe(c);
-    expect(revoked).toEqual([b]);
-    expect(cachedBytes()).toBe(8);
-    // Back under the budget, so a release in view evicts nothing more.
-    held(true);
-    expect(cachedImage("/a.png")?.src).toBe(a);
-  });
-
-  it("forgets a path whose URL stopped loading", () => {
+  it("forgets a path whose URL stopped loading", async () => {
+    hold("/gone.png", "visible");
     rememberImage("/gone.png", "asset://localhost/gone.png");
     forgetImage("/gone.png");
     expect(cachedImage("/gone.png")).toBeNull();
@@ -163,5 +214,183 @@ describe("imageCache", () => {
     for (let i = 0; i < 1000; i++) markRefused(`/tmp/${i}.png`);
     expect(wasRefused("/tmp/first.png")).toBe(false);
     expect(wasRefused("/tmp/999.png")).toBe(true);
+  });
+
+  describe("by scroll position", () => {
+    it("admits a picture near the view and lets one far off go", async () => {
+      const near = hold("/near.png", "near", 500);
+      hold("/far.png", "far");
+      await settle();
+      expect(isAdmitted("/near.png")).toBe(true);
+      expect(isAdmitted("/far.png")).toBe(false);
+      rememberImage("/near.png", "asset://localhost/near.png");
+      await settle();
+      expect(cachedBytes()).toBe(DECODED);
+      // Scrolled far: the pin goes, the URL stays for when it comes back.
+      near.see("far");
+      await settle();
+      expect(isAdmitted("/near.png")).toBe(false);
+      expect(cachedImage("/near.png")).toMatchObject({ src: "asset://localhost/near.png", decoded: false });
+      expect(cachedBytes()).toBe(0);
+    });
+
+    it("frees a read file's blob when its picture goes far, to read again when near", async () => {
+      const h = hold("/tmp/far.png", "visible");
+      await settle();
+      const src = await readImage("/tmp/far.png", async () => dataUrl([1, 2]));
+      h.see("far");
+      await settle();
+      expect(cachedImage("/tmp/far.png")).toBeNull();
+      expect(revoked).toEqual([src]);
+      expect(isLiveImage("/tmp/far.png", src!)).toBe(false);
+      expect(cachedBytes()).toBe(0);
+    });
+
+    it("drops a read that lands after its picture went far", async () => {
+      const h = hold("/tmp/late.png", "near");
+      await settle();
+      let land!: (url: string) => void;
+      const read = readImage("/tmp/late.png", () => new Promise((r) => (land = r)));
+      h.see("far");
+      await settle();
+      land(dataUrl([9]));
+      const src = await read;
+      await settle();
+      expect(isLiveImage("/tmp/late.png", src!)).toBe(false);
+      expect(cachedImage("/tmp/late.png")).toBeNull();
+    });
+
+    it("keeps a far picture's blob while its message's viewer is open", async () => {
+      const h = hold("/tmp/view.png", "visible");
+      await settle();
+      const src = await readImage("/tmp/view.png", async () => dataUrl([1]));
+      h.see("viewing");
+      await settle();
+      expect(cachedImage("/tmp/view.png")?.src).toBe(src);
+      expect(revoked).toEqual([]);
+    });
+
+    it("tells a watcher when its picture is admitted and let go", async () => {
+      let calls = 0;
+      watchImage("/w.png", () => calls++);
+      const h = hold("/w.png", "near");
+      await settle();
+      expect(calls).toBe(1);
+      h.see("far");
+      await settle();
+      expect(calls).toBe(2);
+    });
+
+    it("counts a known size before the picture ever decodes", () => {
+      noteSize("/big.png", 2880, 1800);
+      expect(rankAdmissions([{ key: "/big.png", tier: 2, order: 0, cost: 2880 * 1800 * 4 }], 1)).toEqual(new Set());
+    });
+  });
+
+  describe("the budget", () => {
+    // Every picture here decodes to 400 bytes, so a budget of 800 fits two.
+    const BUDGET = 2 * DECODED;
+    const shown = async (key: string, view: View, distance = 0) => {
+      const h = hold(key, view, distance);
+      await settle();
+      rememberImage(key, `asset://localhost${key}`);
+      await settle();
+      return h;
+    };
+
+    it("keeps the chat just left over pictures near the view, so a switch back beats pre-decoding", async () => {
+      clearImageCache(BUDGET);
+      noteSize("/a1.png", 10, 10);
+      noteSize("/b1.png", 10, 10);
+      noteSize("/b2.png", 10, 10);
+      noteSize("/b3.png", 10, 10);
+      (await shown("/a1.png", "visible")).release();
+      await shown("/b1.png", "visible");
+      hold("/b2.png", "near", 100);
+      hold("/b3.png", "near", 200);
+      await settle();
+      expect(isAdmitted("/a1.png")).toBe(true);
+      expect(isAdmitted("/b1.png")).toBe(true);
+      expect(isAdmitted("/b2.png")).toBe(false);
+      expect(isAdmitted("/b3.png")).toBe(false);
+    });
+
+    it("lets a chat left earlier go before pictures near the view", async () => {
+      vi.useFakeTimers();
+      clearImageCache(BUDGET);
+      for (const key of ["/old.png", "/last.png", "/near.png"]) noteSize(key, 10, 10);
+      (await shown("/old.png", "visible")).release();
+      vi.advanceTimersByTime(5000);
+      (await shown("/last.png", "visible")).release();
+      hold("/near.png", "near", 100);
+      await settle();
+      expect(isAdmitted("/last.png")).toBe(true);
+      expect(isAdmitted("/near.png")).toBe(true);
+      expect(isAdmitted("/old.png")).toBe(false);
+      expect(cachedImage("/old.png")).toBeNull();
+    });
+
+    it("lets the farthest near picture go first", async () => {
+      clearImageCache(BUDGET);
+      for (const key of ["/n1.png", "/n2.png", "/n3.png"]) noteSize(key, 10, 10);
+      hold("/n3.png", "near", 3000);
+      hold("/n1.png", "near", 100);
+      hold("/n2.png", "near", 900);
+      await settle();
+      expect([...["/n1.png", "/n2.png", "/n3.png"]].map(isAdmitted)).toEqual([true, true, false]);
+    });
+
+    it("never lets a picture on screen go, even past the budget", async () => {
+      clearImageCache(DECODED / 2);
+      await shown("/on1.png", "visible");
+      await shown("/on2.png", "visible");
+      expect(isAdmitted("/on1.png")).toBe(true);
+      expect(isAdmitted("/on2.png")).toBe(true);
+      expect(cachedBytes()).toBe(2 * DECODED);
+    });
+
+    it("holds a picture on screen in one of two visible panes as on screen", async () => {
+      clearImageCache(DECODED);
+      noteSize("/other.png", 10, 10);
+      await shown("/split.png", "visible");
+      // The same picture in the second pane, scrolled far there.
+      hold("/split.png", "far");
+      await shown("/other.png", "visible");
+      expect(isAdmitted("/split.png")).toBe(true);
+      expect(isAdmitted("/other.png")).toBe(true);
+    });
+
+    it("freezes a hidden pane's pictures, and lets the longest hidden go first", async () => {
+      vi.useFakeTimers();
+      clearImageCache(BUDGET);
+      for (const key of ["/h1.png", "/h2.png", "/on.png"]) noteSize(key, 10, 10);
+      const first = await shown("/h1.png", "visible");
+      first.see("hidden");
+      vi.advanceTimersByTime(5000);
+      const second = await shown("/h2.png", "visible");
+      second.see("hidden");
+      await settle();
+      // Hidden is not let go of: showing the pane draws them at once.
+      expect(isAdmitted("/h1.png")).toBe(true);
+      expect(isAdmitted("/h2.png")).toBe(true);
+      // But it is no claim on the budget against what is on screen.
+      await shown("/on.png", "visible");
+      expect(isAdmitted("/h1.png")).toBe(false);
+      expect(isAdmitted("/h2.png")).toBe(true);
+      expect(cachedImage("/h1.png")?.decoded).toBe(false);
+    });
+  });
+
+  it("ranks by tier, then order, and always admits what is on screen", () => {
+    const picked = rankAdmissions(
+      [
+        { key: "near-far", tier: 2, order: 900, cost: 5 },
+        { key: "near-close", tier: 2, order: 10, cost: 5 },
+        { key: "screen", tier: 4, order: 0, cost: 20 },
+        { key: "left", tier: 3, order: 0, cost: 5 },
+      ],
+      30,
+    );
+    expect(picked).toEqual(new Set(["screen", "left", "near-close"]));
   });
 });

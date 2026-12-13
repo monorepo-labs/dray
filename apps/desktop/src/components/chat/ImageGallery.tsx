@@ -6,12 +6,15 @@ import {
   useId,
   useMemo,
   useRef,
+  useReducer,
   useState,
   type ReactNode,
   type RefCallback,
+  type SyntheticEvent,
 } from "react";
 
 import ImageLightbox, { type LightboxImage } from "@/components/chat/ImageLightbox";
+import { cn } from "@/lib/utils";
 
 /// How big a picture in a message's text is drawn. Capped on both axes and
 /// cropped on neither, so a phone screenshot lands narrow and a desktop one
@@ -30,6 +33,7 @@ type Media = {
 
 const MediaContext = createContext<Media | null>(null);
 const RowContext = createContext(false);
+const ViewingContext = createContext(false);
 
 /// What a picture or recording inside a `MessageMedia` gets back: where it sits
 /// in the message, and how to open the message's viewer on it.
@@ -75,6 +79,12 @@ export function useInImageRow(): boolean {
   return useContext(RowContext);
 }
 
+/// True while the viewer of the message around this item is open, so every
+/// picture it steps through stays loaded however far off screen it sits.
+export function useMessageViewing(): boolean {
+  return useContext(ViewingContext);
+}
+
 /// One agent message's pictures and recordings, opening one viewer that steps
 /// through them all.
 ///
@@ -84,47 +94,61 @@ export function useInImageRow(): boolean {
 /// register as they load and a file read through `read_file` lands late.
 export function MessageMedia({ children }: { children: ReactNode }) {
   const entries = useRef(new Map<string, Entry>());
-  // The list is a snapshot taken on open and kept through the close, so the
-  // fade-out draws the picture it was showing.
-  const [view, setView] = useState<{ items: LightboxImage[]; index: number | null }>({
-    items: [],
-    index: null,
-  });
+  // Which item the viewer is on, by id: a picture far off screen loads only
+  // once the viewer opens, and its registering lands while it is open, so the
+  // list is read again on each one and an index into it would drift.
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [, bump] = useReducer((n: number) => n + 1, 0);
+  const openRef = useRef(openId);
+  openRef.current = openId;
+  // The list as last shown, kept through the close, so the fade-out draws the
+  // picture it was showing.
+  const last = useRef<{ ids: string[]; items: LightboxImage[] }>({ ids: [], items: [] });
   const focusTo = useRef<HTMLElement | null>(null);
 
-  const media = useMemo<Media>(() => {
-    const placed = () =>
+  const placed = useCallback(
+    () =>
       [...entries.current.entries()]
         .filter(([, entry]) => entry.el.current?.isConnected)
         .sort(([, a], [, b]) =>
           a.el.current!.compareDocumentPosition(b.el.current!) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
-        );
-    return {
+        ),
+    [],
+  );
+
+  const media = useMemo<Media>(
+    () => ({
       register: (id, entry) => {
         if (entry) entries.current.set(id, entry);
         else entries.current.delete(id);
+        if (openRef.current) bump();
       },
       open: (id, to) => {
-        const list = placed();
-        const index = list.findIndex(([key]) => key === id);
-        if (index === -1) return;
+        if (!placed().some(([key]) => key === id)) return;
         focusTo.current = to;
-        setView({ items: list.map(([, entry]) => entry.item), index });
+        setOpenId(id);
       },
       count: () => placed().length,
-    };
-  }, []);
+    }),
+    [placed],
+  );
+
+  if (openId) {
+    const list = placed();
+    last.current = { ids: list.map(([id]) => id), items: list.map(([, entry]) => entry.item) };
+  }
+  const at = openId ? last.current.ids.indexOf(openId) : -1;
 
   return (
     <MediaContext.Provider value={media}>
-      {children}
+      <ViewingContext.Provider value={openId !== null}>{children}</ViewingContext.Provider>
       {/* The viewer's own player must not join the message it is showing. */}
       <MediaContext.Provider value={null}>
         <ImageLightbox
-          images={view.items}
-          index={view.index}
-          onIndex={(index) => setView((v) => ({ ...v, index }))}
-          onClose={() => setView((v) => ({ ...v, index: null }))}
+          images={last.current.items}
+          index={openId === null ? null : Math.max(at, 0)}
+          onIndex={(index) => setOpenId(last.current.ids[index] ?? null)}
+          onClose={() => setOpenId(null)}
           // WebKit never focuses a clicked button, so Radix's own return lands
           // on the body and the next Tab starts from the top of the window.
           onCloseAutoFocus={(e) => {
@@ -151,33 +175,30 @@ export default function ImageGallery({ children }: { children: ReactNode }) {
   );
 }
 
-/// How a picture in a message loads. Lazy, or every screenshot in a long chat
-/// decodes on mount at full size; but one drawn before ([imageCache]) is
-/// already decoded, and anything but eager and sync leaves it blank for the
-/// frame it remounts in.
-export function pictureLoading(cached: boolean) {
-  return cached
-    ? ({ loading: "eager", decoding: "sync" } as const)
-    : ({ loading: "lazy", decoding: "async" } as const);
-}
-
 /// One picture in a gallery row, opening the message's viewer on click.
 export function GalleryPicture({
   src,
   alt = "",
   slot,
-  cached = false,
+  decoded = false,
+  lazy = false,
+  placeholder = false,
   imgRef,
   onLoad,
   onError,
 }: {
-  src: string;
+  src: string | undefined;
   alt?: string;
   slot: MessageMediaSlot;
-  /// Drawn before, so its pixels are already decoded.
-  cached?: boolean;
+  /// Its pixels are already decoded, so it paints in the frame it mounts in.
+  decoded?: boolean;
+  /// Left to the webview to load as it nears: a picture the image cache does
+  /// not manage, from someone else's server.
+  lazy?: boolean;
+  /// `src` stands in for a picture released off screen ([imageCache]).
+  placeholder?: boolean;
   imgRef?: RefCallback<HTMLImageElement>;
-  onLoad?: () => void;
+  onLoad?: (e: SyntheticEvent<HTMLImageElement>) => void;
   onError?: () => void;
 }) {
   return (
@@ -191,10 +212,11 @@ export function GalleryPicture({
         ref={imgRef}
         src={src}
         alt={alt}
-        {...pictureLoading(cached)}
+        loading={lazy ? "lazy" : "eager"}
+        decoding={decoded ? "sync" : "async"}
         onLoad={onLoad}
         onError={onError}
-        className={`${GALLERY_IMAGE_CLASS} transition-opacity hover:opacity-90`}
+        className={cn(GALLERY_IMAGE_CLASS, "transition-opacity hover:opacity-90", placeholder && "bg-muted")}
       />
     </button>
   );

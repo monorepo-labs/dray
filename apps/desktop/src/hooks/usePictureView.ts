@@ -1,0 +1,117 @@
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  type RefCallback,
+  type SyntheticEvent,
+} from "react";
+
+import { holdImage, isAdmitted, watchImage, type Hold, type View } from "@/lib/imageCache";
+import { knownSize, learnSize, noteSize, placeholderSrc, watchSizes, type Size } from "@/lib/pictureSize";
+import { observePicture, PictureRootContext } from "@/lib/pictureRoot";
+
+export type PictureView = {
+  /// On the element drawn: the picture, or what stands in for it.
+  ref: RefCallback<Element>;
+  /// Draw the real picture. False draws `placeholder`, which holds no pixels.
+  admitted: boolean;
+  /// An empty picture of this one's size, or `undefined` while it is unknown.
+  placeholder: string | undefined;
+  /// On the real picture's `load`, which teaches its size.
+  onLoad: (e: SyntheticEvent<HTMLImageElement>) => void;
+};
+
+/// One chat picture's place in the image cache: mounted under `key` (its path,
+/// qualified for its server), reporting where it sits in the chat's scroller,
+/// and told whether to draw itself or its placeholder ([imageCache]).
+///
+/// `key` null opts out, drawing as before. `viewing` holds the picture near
+/// while a viewer that steps through it is open. `probe` learns its size at
+/// idle while it is unknown, so its placeholder takes its real place before
+/// the reader scrolls to it.
+export function usePictureView(
+  key: string | null,
+  { viewing = false, probe }: { viewing?: boolean; probe?: () => Promise<Size | null> } = {},
+): PictureView {
+  const root = useContext(PictureRootContext);
+  const [, bump] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    if (!key) return;
+    const unwatch = watchImage(key, bump);
+    const unsize = watchSizes((changed) => changed === key && bump());
+    return () => {
+      unwatch();
+      unsize();
+    };
+  }, [key]);
+
+  const hold = useRef<Hold | null>(null);
+  const place = useRef<{ view: View; distance: () => number }>({
+    view: root ? "unreported" : "visible",
+    distance: () => 0,
+  });
+  const viewingRef = useRef(viewing);
+  viewingRef.current = viewing;
+  const tell = useCallback(() => {
+    const { view, distance } = place.current;
+    if (view === "unreported") return;
+    hold.current?.see(viewingRef.current && view !== "visible" ? "viewing" : view, distance);
+  }, []);
+
+  // A layout effect, so the hold exists before the observer's first report.
+  useLayoutEffect(() => {
+    if (!key) return;
+    const h = holdImage(key);
+    hold.current = h;
+    tell();
+    return () => {
+      h.release();
+      hold.current = null;
+    };
+  }, [key, tell]);
+  useEffect(tell, [viewing, tell]);
+
+  const unobserve = useRef<(() => void) | null>(null);
+  const ref = useCallback(
+    (el: Element | null) => {
+      unobserve.current?.();
+      unobserve.current = null;
+      if (!el || !root || !key) return;
+      unobserve.current = observePicture(root, el, (view, distance) => {
+        place.current = { view, distance };
+        tell();
+      });
+    },
+    [root, key, tell],
+  );
+
+  const size = key ? knownSize(key) : null;
+  const probeRef = useRef(probe);
+  probeRef.current = probe;
+  const wantsSize = !!key && !!probe && !size;
+  useEffect(() => {
+    if (!key || !wantsSize) return;
+    return learnSize(
+      key,
+      () => probeRef.current?.() ?? Promise.resolve(null),
+      () => (place.current.view === "visible" ? 0 : place.current.distance()),
+    );
+  }, [key, wantsSize]);
+
+  const onLoad = useCallback(
+    (e: SyntheticEvent<HTMLImageElement>) => {
+      if (key) noteSize(key, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight);
+    },
+    [key],
+  );
+
+  return {
+    ref,
+    admitted: key ? isAdmitted(key) : true,
+    placeholder: size ? placeholderSrc(size) : undefined,
+    onLoad,
+  };
+}

@@ -4,6 +4,9 @@ import { useState } from "react";
 import ImageLightbox from "@/components/chat/ImageLightbox";
 import { basename } from "@/lib/format";
 import { useSessionPath } from "@/hooks/useChatSession";
+import { usePictureView } from "@/hooks/usePictureView";
+import { cachedImage, rememberImage } from "@/lib/imageCache";
+import { urlSize } from "@/lib/pictureSize";
 import { carriedPreview } from "@/lib/provisional";
 import { cn } from "@/lib/utils";
 import type { ImageRef } from "@/types/events";
@@ -61,9 +64,10 @@ export default function ImageRow({
         src: held ?? (image.path ? fileSrc(onServer(image.path)) : image.url),
         name: image.path ? basename(image.path) : "image",
         held: Boolean(held),
+        key: image.path ? onServer(image.path) : null,
       };
     })
-    .filter((image): image is { src: string; name: string; held: boolean } => Boolean(image.src));
+    .filter((image): image is Viewable => Boolean(image.src));
 
   // `null` is closed. The index is the viewer's whole state, so opening at a
   // given picture and stepping to the next are the same operation.
@@ -98,36 +102,7 @@ export default function ImageRow({
             onClick={() => setOpenIndex(i)}
             className="min-w-0 cursor-zoom-in"
           >
-            {/* Lazy, or every screenshot in the transcript decodes on mount at
-                full resolution — 10–20MB each as a bitmap, kept by WebKit's
-                image cache until memory pressure — for a row drawn 320px tall.
-                Switching between two screenshot-heavy sessions was measured at
-                ~800MB in 90s; only what nears the viewport should decode.
-                A picture just sent is the exception: it is on screen, already
-                decoded once, and either deferral blanked it for a few frames
-                as its row remounted. */}
-            <img
-              src={image.src}
-              alt=""
-              loading={image.held ? "eager" : "lazy"}
-              decoding={image.held ? "sync" : "async"}
-              className={cn(
-                "rounded-md transition-opacity hover:opacity-90",
-                sent
-                  // Square, so a row of mixed aspect ratios is a grid rather
-                  // than a ragged strip. `object-cover` crops to hold that; the
-                  // whole picture is one click away and that view contains it.
-                  // The hairline keeps a white screenshot off the white page.
-                  ? "sent-image size-20 border-[0.5px] border-border object-cover"
-                  // Capped on both axes and cropped on neither: with both
-                  // dimensions left `auto`, the caps scale the picture rather
-                  // than trim it, so a wide screenshot and a tall one each land
-                  // at a size worth reading and neither sets the column's width.
-                  // The border is the only thing separating a pale screenshot
-                  // from the page behind it.
-                  : "max-h-80 max-w-full border border-border",
-              )}
-            />
+            <RowPicture image={image} sent={sent} />
           </button>
         ))}
 
@@ -166,5 +141,56 @@ export default function ImageRow({
         onClose={() => setOpenIndex(null)}
       />
     </div>
+  );
+}
+
+type Viewable = { src: string; name: string; held: boolean; key: string | null };
+
+/// One picture of the row, loaded while near the view ([imageCache]). An image
+/// with no path, only a `url`, is drawn as before: it has no key to hold it by.
+function RowPicture({ image, sent }: { image: Viewable; sent: boolean }) {
+  // A sent tile is a fixed square, so it needs no size to stand in for it.
+  const pic = usePictureView(image.key, { probe: sent ? undefined : () => urlSize(image.src) });
+  const cached = image.key ? cachedImage(image.key) : null;
+  const src = pic.admitted || image.held ? image.src : undefined;
+  const drawn = src ?? pic.placeholder;
+  // A picture just sent is on screen and decoded once already; one drawn from
+  // cache has its pixels. Either deferred blanks it for a frame as it remounts.
+  const decoded = image.held || (!!cached?.decoded && cached.src === image.src);
+  return (
+    <img
+      ref={pic.ref}
+      src={drawn}
+      alt=""
+      // Keyless, the webview's own lazy loading is all there is.
+      loading={image.key ? "eager" : "lazy"}
+      decoding={decoded ? "sync" : "async"}
+      onLoad={
+        src
+          ? (e) => {
+              pic.onLoad(e);
+              // A held preview is the composer's blob, not this cache's to keep.
+              if (image.key && !image.held) rememberImage(image.key, src);
+            }
+          : undefined
+      }
+      className={cn(
+        "rounded-md transition-opacity hover:opacity-90",
+        !src && "bg-muted",
+        sent
+          // Square, so a row of mixed aspect ratios is a grid rather
+          // than a ragged strip. `object-cover` crops to hold that; the
+          // whole picture is one click away and that view contains it.
+          // The hairline keeps a white screenshot off the white page.
+          ? "sent-image size-20 border-[0.5px] border-border object-cover"
+          // Capped on both axes and cropped on neither: with both
+          // dimensions left `auto`, the caps scale the picture rather
+          // than trim it, so a wide screenshot and a tall one each land
+          // at a size worth reading and neither sets the column's width.
+          // The border is the only thing separating a pale screenshot
+          // from the page behind it.
+          : "max-h-80 max-w-full border border-border",
+      )}
+    />
   );
 }

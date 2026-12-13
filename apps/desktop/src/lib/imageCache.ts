@@ -1,50 +1,86 @@
-/// Pictures in messages, remembered across mounts.
+/// Pictures in chats: which are decoded, within one budget, and what each drew
+/// from, remembered across mounts.
 ///
-/// Switching tasks remounts every row of the transcript, and a picture with
-/// nothing remembered starts over: a local file outside Dray's attachments asks
-/// the asset protocol, is refused, then reads the whole file again through
-/// `read_file` as a base64 data URL and decodes it. So each path keeps the URL
-/// that drew it, with an off-screen `Image` pinned on it so the webview keeps
-/// the decoded pixels, and a remount paints in its first frame.
+/// A picture is **admitted** while it is worth its pixels: on screen, near it,
+/// or on screen in a chat just left. An admitted picture draws its real URL,
+/// with an off-screen `Image` pinned on it so the webview decodes it ahead of
+/// a scroll and keeps the pixels across a remount, so switching tasks and back
+/// paints in the first frame. One not admitted draws a placeholder of its size
+/// ([pictureSize]) and holds nothing: no pin, and no `blob:` bytes.
 ///
-/// Only pictures on screen when their chat is left are kept: those are what
-/// the reader sees first on coming back. One scrolled out of view is freed as
-/// it unmounts and loads again, lazily, when scrolled to. A kept one goes
-/// `KEPT_FOR_MS` after its chat was left unless the reader came back.
+/// Where each mounted copy sits is its `View`, reported by the chat's scroller
+/// (`usePictureView`). What gets admitted is one plan over every picture, run
+/// after any change, which keeps decoded pixels and blob bytes under
+/// `IMAGE_BUDGET_BYTES` in this order of what goes first:
+///
+/// 1. on screen in a chat left earlier, or a pane hidden earlier;
+/// 2. near the view, farthest first;
+/// 3. on screen in the chat left last, so a switch back beats a pre-decode;
+/// 4. never what is on screen, even over budget.
+///
+/// A picture on screen when its chat is left goes `KEPT_FOR_MS` later unless
+/// the reader came back. One scrolled out of view is freed as it unmounts.
+
+import { knownSize, noteSize } from "@/lib/pictureSize";
+
+/// Where one mounted copy of a picture sits.
+/// - `unreported`: mounted, not yet seen by the observer. A switch mounts,
+///   unmounts and mounts again within a frame, so this counts as on screen in
+///   the chat just left, or that first pass frees what was kept for the second.
+/// - `hidden`: its pane is `display: none`. Frozen as it was, kept like a
+///   left chat's, so showing the pane draws no placeholders.
+/// - `viewing`: off screen, but its message's viewer is open on the set.
+export type View = "visible" | "near" | "far" | "hidden" | "viewing" | "unreported";
+
+/// Decoded pins at 4 bytes a pixel, plus the `blob:` bytes of files read
+/// through `read_file`. Six 2880×1800 screenshots decoded, five once their
+/// blobs count: in a chat of one screenshot a turn, what is on screen and the
+/// nearest one or two each way, or fewer of those and the screen of the chat
+/// just left. A decoded picture measured about 1.6× its pixel bytes in
+/// WebKitGTK's RSS, where a chat once held its whole window decoded.
+export const IMAGE_BUDGET_BYTES = 128 * 1024 * 1024;
+
+/// How long a picture outlives the chat it was left on screen in.
+export const KEPT_FOR_MS = 2 * 60 * 1000;
+
+/// Leaves this close together are one chat's: its rows unmount in one commit.
+const SAME_LEAVE_MS = 1000;
+
+/// What a picture never measured is taken to cost: a Retina screenshot.
+const UNKNOWN_COST = 2880 * 1800 * 4;
+
+/// Paths the asset protocol refused, so a remount goes straight to `read_file`.
+/// Strings alone, so a cap on count is enough.
+const REFUSED_CAP = 1000;
 
 type Entry = {
   src: string;
   /// Fingerprint of the bytes behind a `blob:` URL this cache made, which it
   /// revokes on eviction; `null` for a URL the webview loads itself.
   print: string | null;
-  /// The blob's bytes, plus decoded pixels once the pin has them.
-  bytes: number;
+  /// The blob's bytes.
+  blob: number;
+  /// Decoded bytes once the pin has them.
+  decoded: number | null;
   pin: { src: string } | null;
 };
 
-/// Past this the least recently drawn pictures go, bar any still mounted: a
-/// backstop for the screenfuls of many chats left in turn. About three
-/// full-size Retina screenshots decoded.
-export const IMAGE_CACHE_BYTES = 64 * 1024 * 1024;
-
-/// How long a picture outlives the chat it was left on screen in.
-export const KEPT_FOR_MS = 2 * 60 * 1000;
-
-/// Paths the asset protocol refused, so a remount goes straight to `read_file`.
-/// Strings alone, so a cap on count is enough.
-const REFUSED_CAP = 1000;
+type HoldRec = { view: View; distance: () => number; since: number };
 
 const entries = new Map<string, Entry>();
-/// Pictures mounted per path, whether or not their entry exists yet, and
-/// whether one of them already unmounted in view.
-const holds = new Map<string, { count: number; inView: boolean }>();
-/// `blob:` URLs replaced while their path was on screen, revoked once it is not.
+const holds = new Map<string, Set<HoldRec>>();
+/// Unmounted pictures kept for a switch back, by when their chat was left.
+const kept = new Map<string, number>();
+const admitted = new Set<string>();
+/// `blob:` URLs replaced while their picture was mounted, revoked once it is not.
 const retired = new Map<string, string[]>();
 const reads = new Map<string, Promise<string | null>>();
 const expiries = new Map<string, ReturnType<typeof setTimeout>>();
 const refused = new Set<string>();
+const listeners = new Map<string, Set<() => void>>();
 let total = 0;
-let budget = IMAGE_CACHE_BYTES;
+let budget = IMAGE_BUDGET_BYTES;
+let planQueued = false;
 
 export type Cached = {
   src: string;
@@ -52,74 +88,115 @@ export type Cached = {
   /// agents retake `/tmp/shot.png` under one name. Attachments, recordings and
   /// shots, which the webview loads itself, are written once.
   recheck: boolean;
+  /// The pin has its pixels, so an `<img>` on this URL can paint synchronously.
+  decoded: boolean;
 };
 
-/// What `path` drew from last, or `null`. Counts as a use for eviction order.
-export function cachedImage(path: string): Cached | null {
-  const entry = entries.get(path);
-  if (!entry) return null;
-  entries.delete(path);
-  entries.set(path, entry);
-  return { src: entry.src, recheck: entry.print !== null };
+/// What `key` drew from last, or `null`.
+export function cachedImage(key: string): Cached | null {
+  const entry = entries.get(key);
+  return entry ? { src: entry.src, recheck: entry.print !== null, decoded: entry.decoded !== null } : null;
 }
 
-/// Keeps `path`'s entry while a picture of it is mounted, since evicting it
-/// would revoke a `blob:` URL the viewer may still open. Returns the release,
-/// told whether the picture was in view as it unmounted, `null` where nothing
-/// had said yet; the entry outlives the last one unless every one was out.
-///
-/// `null` keeps: a switch mounts the chat's rows, unmounts them and mounts them
-/// again within a frame, and that first unmount must not free the pictures
-/// kept for the second.
-export function holdImage(path: string): (inView: boolean | null) => void {
-  clearTimeout(expiries.get(path));
-  expiries.delete(path);
-  const hold = holds.get(path) ?? { count: 0, inView: false };
-  hold.count++;
-  holds.set(path, hold);
-  let held = true;
-  return (inView) => {
-    if (!held) return;
-    held = false;
-    const cur = holds.get(path);
-    if (!cur) return;
-    cur.inView ||= inView !== false;
-    if (--cur.count > 0) return;
-    holds.delete(path);
-    for (const url of retired.get(path) ?? []) URL.revokeObjectURL(url);
-    retired.delete(path);
-    const entry = entries.get(path);
-    if (entry && !cur.inView) drop(path, entry);
-    else if (entry) expire(path);
-    evict();
+/// True while `src` is still a URL this cache answers for `key`: a `blob:` it
+/// let go of is revoked, and a copy of it held elsewhere would draw nothing.
+export function isLiveImage(key: string, src: string): boolean {
+  return entries.get(key)?.src === src || (retired.get(key)?.includes(src) ?? false);
+}
+
+/// True while `key` should draw its real picture rather than a placeholder.
+export function isAdmitted(key: string): boolean {
+  return admitted.has(key);
+}
+
+/// Calls `fn` whenever `key` is admitted or let go, or what it draws from changes.
+export function watchImage(key: string, fn: () => void): () => void {
+  let set = listeners.get(key);
+  if (!set) listeners.set(key, (set = new Set()));
+  set.add(fn);
+  return () => {
+    set.delete(fn);
+    if (set.size === 0) listeners.delete(key);
   };
 }
 
-/// Records a URL the webview loaded `path` from by itself.
-export function rememberImage(path: string, src: string): void {
-  if (entries.get(path)?.src === src) return;
-  put(path, { src, print: null, bytes: 0, pin: pin(path, src) });
+export type Hold = {
+  /// Where this copy sits now. `distance` answers how far off screen it is in
+  /// pixels, read when the plan runs, which ranks near pictures.
+  see(view: View, distance?: () => number): void;
+  /// The copy unmounted. On screen as it went, the picture is kept.
+  release(): void;
+};
+
+/// One mounted copy of `key`. A picture mounted twice, in two panes, takes
+/// the better place of the two.
+export function holdImage(key: string): Hold {
+  clearTimeout(expiries.get(key));
+  expiries.delete(key);
+  kept.delete(key);
+  let set = holds.get(key);
+  if (!set) holds.set(key, (set = new Set()));
+  const rec: HoldRec = { view: "unreported", distance: () => 0, since: Date.now() };
+  set.add(rec);
+  schedulePlan();
+  let held = true;
+  return {
+    see(view, distance) {
+      if (!held) return;
+      if (view === "hidden" && rec.view !== "hidden") rec.since = Date.now();
+      rec.view = view;
+      if (distance) rec.distance = distance;
+      schedulePlan();
+    },
+    release() {
+      if (!held) return;
+      held = false;
+      const mine = holds.get(key);
+      mine?.delete(rec);
+      if (mine?.size === 0) holds.delete(key);
+      const inView = rec.view === "visible" || rec.view === "unreported" || rec.view === "hidden";
+      // A read still in flight lands into the kept entry.
+      if (inView && admitted.has(key) && (entries.has(key) || reads.has(key))) {
+        const at = rec.view === "hidden" ? rec.since : Date.now();
+        kept.set(key, Math.max(kept.get(key) ?? 0, at));
+        expire(key);
+      }
+      if (!holds.has(key)) {
+        for (const url of retired.get(key) ?? []) URL.revokeObjectURL(url);
+        retired.delete(key);
+        const entry = entries.get(key);
+        if (entry && !kept.has(key)) drop(key, entry, false);
+      }
+      schedulePlan();
+    },
+  };
 }
 
-/// `path` through `read`, which answers a `data:` URL or `null` where the file
+/// Records a URL the webview loaded `key` from by itself.
+export function rememberImage(key: string, src: string): void {
+  if (entries.get(key)?.src === src) return;
+  put(key, { src, print: null, blob: 0, decoded: null, pin: null });
+}
+
+/// `key` through `read`, which answers a `data:` URL or `null` where the file
 /// is no picture. Answers the URL to draw: the cached one where the bytes are
 /// the same, so a recheck of an unchanged file swaps nothing.
-export function readImage(path: string, read: () => Promise<string | null>): Promise<string | null> {
-  const running = reads.get(path);
+export function readImage(key: string, read: () => Promise<string | null>): Promise<string | null> {
+  const running = reads.get(key);
   if (running) return running;
   const done = (async () => {
     const dataUrl = await read();
     if (!dataUrl) return null;
     const blob = await (await fetch(dataUrl)).blob();
     const print = fingerprint(new Uint8Array(await blob.arrayBuffer()));
-    const old = entries.get(path);
+    const old = entries.get(key);
     if (old?.print === print) return old.src;
     const src = URL.createObjectURL(blob);
-    put(path, { src, print, bytes: blob.size, pin: pin(path, src) });
+    put(key, { src, print, blob: blob.size, decoded: null, pin: null });
     return src;
   })();
-  reads.set(path, done);
-  void done.finally(() => reads.delete(path)).catch(() => {});
+  reads.set(key, done);
+  void done.finally(() => reads.delete(key)).catch(() => {});
   return done;
 }
 
@@ -135,10 +212,10 @@ export function markRefused(path: string): void {
   if (refused.size > REFUSED_CAP) refused.delete(refused.values().next().value!);
 }
 
-/// Forgets `path`, for a URL that stopped loading: a file moved or deleted.
-export function forgetImage(path: string): void {
-  const entry = entries.get(path);
-  if (entry) drop(path, entry);
+/// Forgets `key`, for a URL that stopped loading: a file moved or deleted.
+export function forgetImage(key: string): void {
+  const entry = entries.get(key);
+  if (entry) drop(key, entry, false);
 }
 
 /// Total bytes held, for tests.
@@ -146,75 +223,203 @@ export function cachedBytes(): number {
   return total;
 }
 
+/// Runs a pending plan now, for tests.
+export function planImages(): void {
+  if (planQueued) plan();
+}
+
 /// Empties the cache, for tests, with a budget a test can fill.
-export function clearImageCache(cap = IMAGE_CACHE_BYTES): void {
+export function clearImageCache(cap = IMAGE_BUDGET_BYTES): void {
   budget = cap;
-  for (const [path, entry] of [...entries]) drop(path, entry);
+  for (const [key, entry] of [...entries]) drop(key, entry, false);
   for (const timer of expiries.values()) clearTimeout(timer);
   expiries.clear();
   holds.clear();
+  kept.clear();
+  admitted.clear();
   retired.clear();
   refused.clear();
+  listeners.clear();
+  total = 0;
+  planQueued = false;
 }
 
-function put(path: string, entry: Entry) {
-  const old = entries.get(path);
-  if (old) drop(path, old);
-  entries.set(path, entry);
-  total += entry.bytes;
-  // A read that lands after its picture unmounted is kept no longer than one
-  // that landed before.
-  if (!holds.has(path)) expire(path);
-  evict();
+export type Candidate = { key: string; tier: number; order: number; cost: number };
+
+/// Which pictures are admitted: by tier, highest first, then by `order`,
+/// lowest first, while their cost fits in `budget`. Tier 4, on screen, always.
+export function rankAdmissions(candidates: Candidate[], cap: number): Set<string> {
+  const sorted = [...candidates].sort((a, b) => b.tier - a.tier || a.order - b.order);
+  const out = new Set<string>();
+  let used = 0;
+  for (const c of sorted) {
+    if (c.tier < 4 && used + c.cost > cap) continue;
+    out.add(c.key);
+    used += c.cost;
+  }
+  return out;
 }
 
-/// Drops `path` once `KEPT_FOR_MS` passes with nothing mounting it again.
-function expire(path: string) {
-  clearTimeout(expiries.get(path));
+const ON_SCREEN = 4;
+const LEFT_LAST = 3;
+const NEAR = 2;
+const LEFT_EARLIER = 1;
+
+function candidates(): Candidate[] {
+  let newest = -Infinity;
+  for (const at of kept.values()) newest = Math.max(newest, at);
+  for (const set of holds.values()) {
+    for (const rec of set) if (rec.view === "hidden") newest = Math.max(newest, rec.since);
+  }
+  const out = new Map<string, Candidate>();
+  const consider = (key: string, tier: number, order: number) => {
+    const old = out.get(key);
+    if (old && (old.tier > tier || (old.tier === tier && old.order <= order))) return;
+    out.set(key, { key, tier, order, cost: old?.cost ?? cost(key) });
+  };
+  const left = (key: string, at: number) => consider(key, at >= newest - SAME_LEAVE_MS ? LEFT_LAST : LEFT_EARLIER, -at);
+  for (const [key, set] of holds) {
+    for (const rec of set) {
+      if (rec.view === "visible") consider(key, ON_SCREEN, 0);
+      // Keeps what a remount found admitted; admits nothing new, or opening a
+      // chat would start loading its whole window before anything reported.
+      else if (rec.view === "unreported" && admitted.has(key)) consider(key, LEFT_LAST, 0);
+      else if (rec.view === "viewing") consider(key, NEAR, -1);
+      else if (rec.view === "near") consider(key, NEAR, rec.distance());
+      else if (rec.view === "hidden") left(key, rec.since);
+    }
+  }
+  for (const [key, at] of kept) left(key, at);
+  return [...out.values()];
+}
+
+function cost(key: string): number {
+  const entry = entries.get(key);
+  const size = knownSize(key);
+  const pixels = entry?.decoded ?? (size ? size.w * size.h * 4 : UNKNOWN_COST);
+  return pixels + (entry?.blob ?? 0);
+}
+
+function schedulePlan() {
+  if (planQueued) return;
+  planQueued = true;
+  queueMicrotask(() => {
+    if (planQueued) plan();
+  });
+}
+
+function plan() {
+  planQueued = false;
+  const next = rankAdmissions(candidates(), budget);
+  for (const key of [...admitted]) {
+    if (next.has(key)) continue;
+    admitted.delete(key);
+    letGo(key);
+    notify(key);
+  }
+  for (const key of next) {
+    if (admitted.has(key)) continue;
+    admitted.add(key);
+    const entry = entries.get(key);
+    if (entry && !entry.pin) entry.pin = pin(key, entry.src);
+    notify(key);
+  }
+}
+
+/// Frees what `key` held now that it is not admitted. A mounted picture keeps
+/// a URL the webview loads itself, which costs nothing undrawn, but not a
+/// blob, which is read again when the picture comes near, unless its viewer
+/// is open and may step to it.
+function letGo(key: string) {
+  const entry = entries.get(key);
+  if (!holds.has(key)) {
+    kept.delete(key);
+    clearTimeout(expiries.get(key));
+    expiries.delete(key);
+    if (entry) drop(key, entry, false);
+    return;
+  }
+  if (!entry) return;
+  unpin(entry);
+  if (entry.print !== null && !viewing(key)) drop(key, entry, false);
+}
+
+function viewing(key: string): boolean {
+  for (const rec of holds.get(key) ?? []) if (rec.view === "viewing") return true;
+  return false;
+}
+
+function notify(key: string) {
+  for (const fn of listeners.get(key) ?? []) fn();
+}
+
+function put(key: string, entry: Entry) {
+  const old = entries.get(key);
+  if (old) drop(key, old, true);
+  // A read landing after its picture unmounted out of view, or went far, has
+  // nothing to draw: it reads again when it comes near.
+  const stale = !holds.has(key) ? !kept.has(key) : entry.print !== null && !admitted.has(key) && !viewing(key);
+  if (stale) {
+    if (entry.print !== null) URL.revokeObjectURL(entry.src);
+    return;
+  }
+  entries.set(key, entry);
+  total += entry.blob;
+  if (admitted.has(key)) entry.pin = pin(key, entry.src);
+  notify(key);
+  schedulePlan();
+}
+
+/// Drops `key` once `KEPT_FOR_MS` passes with nothing mounting it again.
+function expire(key: string) {
+  clearTimeout(expiries.get(key));
   expiries.set(
-    path,
+    key,
     setTimeout(() => {
-      expiries.delete(path);
-      const entry = entries.get(path);
-      if (entry && !holds.has(path)) drop(path, entry);
+      expiries.delete(key);
+      kept.delete(key);
+      const entry = entries.get(key);
+      if (entry && !holds.has(key)) drop(key, entry, false);
+      schedulePlan();
     }, KEPT_FOR_MS),
   );
 }
 
-function evict() {
-  for (const [path, entry] of entries) {
-    if (total <= budget) return;
-    if (!holds.has(path)) drop(path, entry);
-  }
+function unpin(entry: Entry) {
+  if (!entry.pin) return;
+  entry.pin.src = "";
+  entry.pin = null;
+  total -= entry.decoded ?? 0;
+  entry.decoded = null;
 }
 
-function drop(path: string, entry: Entry) {
-  entries.delete(path);
-  clearTimeout(expiries.get(path));
-  expiries.delete(path);
-  total -= entry.bytes;
-  if (entry.pin) entry.pin.src = "";
+/// `retire` keeps a replaced blob alive while its picture is mounted, since
+/// the `<img>` swaps to the new one only on its next render.
+function drop(key: string, entry: Entry, retire: boolean) {
+  unpin(entry);
+  if (entries.get(key) === entry) entries.delete(key);
+  total -= entry.blob;
   if (entry.print === null) return;
-  // A picture still mounted may hold the URL, and its viewer would open on nothing.
-  if (holds.has(path)) retired.set(path, [...(retired.get(path) ?? []), entry.src]);
+  if (retire && holds.has(key)) retired.set(key, [...(retired.get(key) ?? []), entry.src]);
   else URL.revokeObjectURL(entry.src);
 }
 
-/// An off-screen image on the same URL, so the webview keeps the resource and
-/// its decoded pixels rather than fetching and decoding again on remount.
-/// Its decoded size joins the entry's bytes once known.
-function pin(path: string, src: string): { src: string } | null {
+/// An off-screen image on the same URL, so the webview decodes it ahead of a
+/// scroll and keeps the resource and its pixels across a remount. Its decoded
+/// size joins the budget once known.
+function pin(key: string, src: string): { src: string } | null {
   if (typeof Image === "undefined") return null;
   const img = new Image();
   img.src = src;
   img.decode().then(
     () => {
-      const entry = entries.get(path);
+      const entry = entries.get(key);
       if (entry?.pin !== img) return;
-      const decoded = img.naturalWidth * img.naturalHeight * 4;
-      entry.bytes += decoded;
-      total += decoded;
-      evict();
+      noteSize(key, img.naturalWidth, img.naturalHeight);
+      entry.decoded = img.naturalWidth * img.naturalHeight * 4;
+      total += entry.decoded;
+      notify(key);
+      schedulePlan();
     },
     () => {},
   );
