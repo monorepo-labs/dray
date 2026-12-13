@@ -13,6 +13,7 @@ import { agentLogin, harnessOfSignIn, signInLabel, type SignInAgent } from "@/li
 import { serverName } from "@/lib/servers";
 import { ServerTooOld } from "@/lib/serverUpdate";
 import { invoke, type ServerId } from "@/lib/transport";
+import { cn } from "@/lib/utils";
 import type { AgentAvailability } from "@/types/events";
 
 /// Signs an agent in on `server` through the agent's own login, run there:
@@ -24,11 +25,14 @@ export default function AgentSignIn({
   server,
   agent,
   onClose,
+  layer,
 }: {
   server: ServerId;
   /// The agent to sign in; null closes the dialog.
   agent: SignInAgent | null;
   onClose: (signedIn: boolean) => void;
+  /// A z-index class for overlay and dialog both, raised over onboarding.
+  layer?: string;
 }) {
   const [start, setStart] = useState<{ url: string; code?: string } | null>(null);
   /// What runs before the login can start: the wake, then any install.
@@ -127,7 +131,7 @@ export default function AgentSignIn({
 
   return (
     <Dialog open={!!agent} onOpenChange={(next) => !next && onClose(false)}>
-      <DialogContent showClose className="sm:max-w-100">
+      <DialogContent showClose className={cn("sm:max-w-100", layer)} overlayClassName={layer}>
         <DialogHeader>
           <DialogTitle>Sign in to {label}</DialogTitle>
         </DialogHeader>

@@ -30,9 +30,23 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// own PowerShell 5.1 runs.
 #[cfg(not(windows))]
 fn installer(script: &str) -> Command {
+    let has = |name: &str| ["/usr/bin", "/bin", "/usr/local/bin"].iter().any(|dir| std::path::Path::new(dir).join(name).is_file());
+    let script = without_curl(script, has("curl"), has("wget"));
     let mut command = Command::new("/bin/sh");
-    command.args(["-c", script]);
+    command.args(["-c", &script]);
     command
+}
+
+/// `script` fetched with wget where there is no curl: fresh Ubuntu desktops
+/// ship wget alone. Claude's, Codex's, Grok's, Antigravity's and fx's
+/// installers fall back to wget inside too; pi's and OpenCode's still fail
+/// there, in their own words.
+#[cfg_attr(windows, allow(dead_code))]
+fn without_curl(script: &str, curl: bool, wget: bool) -> String {
+    match script.strip_prefix("curl -fsSL ") {
+        Some(rest) if !curl && wget => format!("wget -qO- {rest}"),
+        _ => script.to_string(),
+    }
 }
 
 #[cfg(windows)]
@@ -44,9 +58,12 @@ fn installer(script: &str) -> Command {
     command
 }
 
-/// Why there is nothing to run, with the vendor's page where there is one: on
-/// Windows, fx and OpenCode publish no installer.
+/// Why there is nothing to run, with the vendor's page where there is one: fx
+/// has no Windows build.
 fn no_installer(harness: Harness) -> String {
+    if !harness.runs_here() {
+        return format!("{} runs on macOS and Linux only", harness.label());
+    }
     match harness.docs_url() {
         "" => format!("Dray can't install {}", harness.label()),
         docs => format!("Dray can't install {} here. Install it yourself: {docs}", harness.label()),
@@ -355,6 +372,40 @@ fn newer(latest: &str, current: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Onboarding's Install for the agent `DRAY_LIVE_AGENT` names, for real,
+    /// then the same process finding and running it. Run per agent by
+    /// `onboarding-windows.yml`.
+    #[tokio::test]
+    #[ignore = "installs an agent for real"]
+    async fn live_install_is_found_and_runs() {
+        let name = std::env::var("DRAY_LIVE_AGENT").expect("DRAY_LIVE_AGENT names the agent");
+        let harness: Harness = serde_json::from_value(serde_json::json!(name)).unwrap();
+        let before = binpath::agent_installed(harness).await;
+        let result = install_agent(harness).await;
+        if !harness.runs_here() {
+            let error = result.unwrap_err();
+            assert!(error.contains("macOS and Linux only"), "{error}");
+            println!("{name}: not offered here ({error})");
+            return;
+        }
+        result.unwrap();
+        let bin = binpath::agent_binary(harness).await;
+        assert!(bin.is_absolute(), "{name} not found after install");
+        let out = binpath::command(&bin).arg("--version").env("PATH", agent_path(&bin)).output().await.unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{name} --version: {said} {}", String::from_utf8_lossy(&out.stderr));
+        println!("{name}: installed before: {before}; at {}; {}", bin.display(), said.trim());
+    }
+
+    /// Only a machine with wget and no curl is rewritten, and only the fetch.
+    #[test]
+    fn a_curl_less_machine_fetches_with_wget() {
+        let claude = Harness::ClaudeCode.unix_install_command();
+        assert_eq!(without_curl(claude, false, true), "wget -qO- https://claude.ai/install.sh | bash");
+        assert_eq!(without_curl(claude, true, true), claude);
+        assert_eq!(without_curl(claude, false, false), claude);
+    }
 
     #[test]
     fn reads_each_clis_version_line() {

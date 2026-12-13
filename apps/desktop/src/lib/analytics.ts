@@ -1,4 +1,5 @@
-import { invoke } from "@/lib/transport";
+import { invoke, LOCAL } from "@/lib/transport";
+import type { Harness } from "@/types/events";
 
 /// Reports a feature the frontend owns, for the handful whose only chokepoint
 /// is a click handler — the backend reports its own.
@@ -23,6 +24,38 @@ export type GateReason = "first_launch" | "settings" | "required" | "signed_out"
 /// [`trackFeature`].
 export function trackSignInGate(step: "shown" | "skipped", reason: GateReason) {
   void invoke("track_sign_in_gate", { step, reason }).catch(() => {});
+}
+
+export type OnboardingStep = "welcome" | "setup" | "agent_install" | "agent_sign_in" | "github_install" | "github_sign_in" | "bot";
+
+export type OnboardingFailure = "cancelled" | "timed_out" | "not_found" | "no_installer" | "no_privilege" | "unsupported" | "error";
+
+export type OnboardingDetail = {
+  harness?: Harness;
+  reason?: OnboardingFailure;
+  agentsInstalled?: number;
+  agentsSignedIn?: number;
+  gh?: "missing" | "signed_out" | "ready";
+};
+
+/// Reports an onboarding step shown, done or failed. Always to this machine's
+/// own server, which is the one onboarding sets up. Swallows failures like
+/// [`trackFeature`].
+export function trackOnboarding(step: OnboardingStep, outcome: "shown" | "done" | "failed", detail?: OnboardingDetail) {
+  void invoke("track_onboarding", { step, outcome, detail: detail ?? null }, LOCAL).catch(() => {});
+}
+
+/// The closed reason an install's error stands for, so its text, which can
+/// carry paths and installer output, never leaves the machine.
+export function onboardingFailure(error: unknown): OnboardingFailure {
+  const text = String(error);
+  if (text === "no-brew" || text === "no-installer") return "no_installer";
+  if (text === "no-privilege") return "no_privilege";
+  if (text === "cancelled") return "cancelled";
+  if (text.includes("took too long")) return "timed_out";
+  if (text.includes("can't find it")) return "not_found";
+  if (text.includes("runs on macOS and Linux only")) return "unsupported";
+  return "error";
 }
 
 /// Reports a render error by **where** it broke, never by what it said.

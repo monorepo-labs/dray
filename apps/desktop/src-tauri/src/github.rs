@@ -1102,38 +1102,35 @@ pub async fn recheck_glab() -> bool {
     binpath::glab().await.is_some()
 }
 
-/// Installs `gh` with Homebrew, for onboarding. `Err("no-brew")` where there is
-/// no Homebrew, which the caller answers by opening GitHub's install page; any
-/// other `Err` is brew's own last line.
+/// Installs `gh` for onboarding ([`crate::gh_install`]), then looks for it
+/// again so the running app sees it. `Ok(false)` is an install that ran and
+/// left no `gh` Dray can find. `Err` is one of `gh_install`'s sentinels, or
+/// `"no-brew"` on a Mac, which the caller answers by opening GitHub's page or
+/// a terminal; anything else is the installer's own last line.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn install_gh() -> Result<bool, String> {
     if binpath::gh().await.is_some() {
         return Ok(true);
     }
-    let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
-        .into_iter()
-        .map(Path::new)
-        .find(|p| p.exists())
-        .ok_or("no-brew")?;
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(600),
-        Command::new(brew)
-            .args(["install", "gh"])
-            // Its own update first can take minutes and changes nothing gh needs.
-            .env("HOMEBREW_NO_AUTO_UPDATE", "1")
-            .stdin(Stdio::null())
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .map_err(|_| "GitHub CLI install took too long".to_string())?
-    .map_err(|err| format!("could not run brew: {err}"))?;
-    if !output.status.success() {
-        let text = String::from_utf8_lossy(&output.stderr);
-        let said = text.lines().map(str::trim).filter(|line| !line.is_empty()).last();
-        return Err(said.unwrap_or("GitHub CLI install failed").to_string());
+    let ran = crate::gh_install::install().await;
+    // Found wins over the exit code: winget answers non-zero for a package it
+    // already has, apt for an unrelated repo that failed to refresh.
+    if recheck_gh().await {
+        return Ok(true);
     }
-    Ok(recheck_gh().await)
+    ran.map(|()| false)
+}
+
+/// The same install in a terminal the reader can watch and type a password
+/// into: Linux's `sudo`, Windows' winget in PowerShell. `Err("no-installer")`
+/// where there is none, which the caller answers with GitHub's page.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn install_gh_in_terminal() -> Result<(), String> {
+    let line = crate::gh_install::terminal_line().ok_or(crate::gh_install::NO_INSTALLER)?;
+    #[cfg(windows)]
+    return crate::apps::run_in_powershell(&line).await;
+    #[cfg(not(windows))]
+    crate::apps::run_in_terminal(&line, "").await
 }
 
 /// Maps a raw `gh` failure onto the reason the panel branches on. Split out so

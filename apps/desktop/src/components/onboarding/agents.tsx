@@ -3,8 +3,11 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { useAgentAccounts } from "@/hooks/useAgentAccounts";
 import { rereadAgentAvailability } from "@/hooks/useAgentAvailability";
+import { onboardingFailure, trackOnboarding } from "@/lib/analytics";
+import { type SignInAgent, signInOf } from "@/lib/cloudBots";
 import { onFocusChange } from "@/lib/focus";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
+import { IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { invoke, LOCAL } from "@/lib/transport";
 import type { AuthOption, Harness, IntegrationsView } from "@/types/events";
 
@@ -12,23 +15,38 @@ export type SetupState = "checking" | "ready" | "signin" | "install" | "installi
 
 export type SetupRow = { harness: Harness; label: string; state: SetupState; error: string | null };
 
+/// Off a Mac, sign-ins run inside the app ([AgentSignIn]) rather than in a
+/// terminal: Windows' terminal route needs Git Bash, which a fresh machine
+/// lacks, and a terminal started from Dray has Dray's `PATH`, which predates
+/// the agent it just installed.
+const IN_APP_SIGN_IN = !IS_MAC;
+
+/// fx runs on macOS and Linux alone, so a Windows reader is never offered it.
+const HARNESSES = HARNESS_ORDER.filter((h) => !(IS_WINDOWS && h === "fx"));
+
 export type AgentSetup = {
   rows: SetupRow[];
   ready: SetupRow[];
   /// The one thing to do about `harness`: install it, sign it in, or retry a
-  /// failed install in Terminal.
+  /// failed install in a terminal.
   act: (harness: Harness) => void;
+  /// The sign-in open in the app now, if any.
+  signingIn: SignInAgent | null;
+  closeSignIn: (signedIn: boolean) => void;
 };
 
-/// Every agent on this Mac, read the way the Accounts tab reads them, plus
+/// Every agent on this machine, read the way the Accounts tab reads them, plus
 /// whatever onboarding is doing about each one right now.
 export function useAgentSetup(): AgentSetup {
   const { agents, refresh } = useAgentAccounts("", LOCAL);
   // What this screen started, keyed by agent: the accounts read can't say
   // "installing", and a login in Terminal reads as signed out until it lands.
   const [doing, setDoing] = useState<Partial<Record<Harness, { state: SetupState; error?: string }>>>({});
-  // Installs handed to Terminal, looked for again when the window comes back.
+  const [signingIn, setSigningIn] = useState<Harness | null>(null);
+  // Installs handed to a terminal, looked for again when the window comes back.
   const inTerminal = useRef(new Set<Harness>());
+  // Sign-ins started here, reported done once their agent reads signed in.
+  const signInsStarted = useRef(new Set<Harness>());
 
   useEffect(
     () =>
@@ -37,12 +55,13 @@ export function useAgentSetup(): AgentSetup {
         const pending = [...inTerminal.current];
         void Promise.all(pending.map((harness) => invoke<boolean>("recheck_agent", { harness }, LOCAL).catch(() => false))).then(
           (found) => {
-            // One still missing stays handed to Terminal, so its card never
+            // One still missing stays handed to the terminal, so its card never
             // falls back to the in-app install that already failed.
             pending.forEach((harness, i) => {
               if (!found[i]) return;
               inTerminal.current.delete(harness);
               mark(harness, null);
+              trackOnboarding("agent_install", "done", { harness });
             });
             if (found.some(Boolean)) rereadAgentAvailability();
             void refresh();
@@ -61,14 +80,36 @@ export function useAgentSetup(): AgentSetup {
     });
 
   const signIn = useCallback(async (harness: Harness) => {
-    const options = await invoke<AuthOption[]>("agent_auth_options", { harness, provider: null }, LOCAL).catch(() => []);
-    const first = options.find((o) => o.command);
-    if (!first) return mark(harness, null);
+    signInsStarted.current.add(harness);
+    trackOnboarding("agent_sign_in", "shown", { harness });
     mark(harness, "signing");
-    await invoke("run_agent_login", { harness, provider: null, auth: first.id, cwd: "" }, LOCAL).catch(() => mark(harness, null));
+    if (IN_APP_SIGN_IN) return setSigningIn(harness);
+    const options = await invoke<AuthOption[]>("agent_auth_options", { harness, provider: null }, LOCAL).catch(() => []);
+    // OpenCode 2 names no terminal sign-in without a provider; the app's own
+    // picks one.
+    if (!options.some((o) => o.command)) return setSigningIn(harness);
+    const first = options.find((o) => o.command)!;
+    await invoke("run_agent_login", { harness, provider: null, auth: first.id, cwd: "" }, LOCAL).catch(() => {
+      mark(harness, null);
+      signInsStarted.current.delete(harness);
+      trackOnboarding("agent_sign_in", "failed", { harness, reason: "error" });
+    });
   }, []);
 
-  const rows = HARNESS_ORDER.map((harness): SetupRow => {
+  const closeSignIn = (signedIn: boolean) => {
+    const harness = signingIn;
+    setSigningIn(null);
+    if (!harness) return;
+    if (signedIn) {
+      void refresh().then(() => mark(harness, null));
+      return;
+    }
+    mark(harness, null);
+    signInsStarted.current.delete(harness);
+    trackOnboarding("agent_sign_in", "failed", { harness, reason: "cancelled" });
+  };
+
+  const rows = HARNESSES.map((harness): SetupRow => {
     const agent = agents?.find((a) => a.harness === harness);
     const signedIn = agent?.accounts.some((a) => a.state === "logged_in");
     const known: SetupState = !agent ? "checking" : !agent.installed ? "install" : signedIn ? "ready" : "signin";
@@ -79,6 +120,16 @@ export function useAgentSetup(): AgentSetup {
     return { harness, label: agent?.label ?? AGENT_LABELS[harness], state, error: now?.error ?? null };
   });
 
+  const readyKey = rows
+    .filter((r) => r.state === "ready")
+    .map((r) => r.harness)
+    .join(",");
+  useEffect(() => {
+    for (const harness of readyKey.split(",") as Harness[]) {
+      if (signInsStarted.current.delete(harness)) trackOnboarding("agent_sign_in", "done", { harness });
+    }
+  }, [readyKey]);
+
   const act = (harness: Harness) => {
     const row = rows.find((r) => r.harness === harness);
     if (!row) return;
@@ -88,31 +139,54 @@ export function useAgentSetup(): AgentSetup {
       mark(harness, "install");
       void invoke("install_agent_in_terminal", { harness }, LOCAL).catch(() => {});
     } else if (row.state === "install") {
+      trackOnboarding("agent_install", "shown", { harness });
       mark(harness, "installing");
       invoke("install_agent", { harness }, LOCAL)
         .then(async () => {
+          trackOnboarding("agent_install", "done", { harness });
           rereadAgentAvailability();
           await refresh();
           await signIn(harness);
         })
-        .catch((err) => mark(harness, "failed", String(err)));
+        .catch((err) => {
+          trackOnboarding("agent_install", "failed", { harness, reason: onboardingFailure(err) });
+          mark(harness, "failed", String(err));
+        });
     }
   };
 
-  return { rows, ready: rows.filter((r) => r.state === "ready"), act };
+  return {
+    rows,
+    ready: rows.filter((r) => r.state === "ready"),
+    act,
+    signingIn: signingIn && signInOf(signingIn),
+    closeSignIn,
+  };
 }
 
-export type GithubSetup = { state: SetupState; error: string | null; act: () => void };
+export type GithubSetup = {
+  state: SetupState;
+  error: string | null;
+  act: () => void;
+  /// The in-app sign-in is open.
+  signingIn: boolean;
+  closeSignIn: (signedIn: boolean) => void;
+};
 
-/// `gh` on this Mac, installed and signed in, read the way Settings reads it
-/// and read again whenever the window comes back from Terminal or a browser.
+/// `gh` on this machine, installed and signed in, read the way Settings reads
+/// it and read again whenever the window comes back from a terminal or a
+/// browser.
 export function useGithubSetup(): GithubSetup {
   const [known, setKnown] = useState<SetupState>("checking");
   const [doing, setDoing] = useState<{ state: SetupState; error?: string } | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const signInStarted = useRef(false);
 
   const read = useCallback(async () => {
     const found = await invoke<boolean>("recheck_gh", {}, LOCAL).catch(() => false);
     if (!found) return setKnown("install");
+    // A failed install finished by hand in a terminal is found here.
+    setDoing((d) => (d?.state === "failed" ? null : d));
     const view = await invoke<IntegrationsView>("get_integrations", {}, LOCAL).catch(() => null);
     setKnown(view?.github ? "ready" : "signin");
   }, []);
@@ -122,34 +196,78 @@ export function useGithubSetup(): GithubSetup {
     return onFocusChange((focused) => focused && void read());
   }, [read]);
 
+  useEffect(() => {
+    if (known !== "ready" || !signInStarted.current) return;
+    signInStarted.current = false;
+    trackOnboarding("github_sign_in", "done");
+  }, [known]);
+
   const signIn = () => {
+    signInStarted.current = true;
+    trackOnboarding("github_sign_in", "shown");
     setDoing({ state: "signing" });
-    invoke("run_gh_login", { server: null }, LOCAL).catch(() => setDoing(null));
+    if (IN_APP_SIGN_IN) return setSigningIn(true);
+    invoke("run_gh_login", { server: null }, LOCAL).catch(() => {
+      setDoing(null);
+      signInStarted.current = false;
+      trackOnboarding("github_sign_in", "failed", { reason: "error" });
+    });
+  };
+
+  const closeSignIn = (signedIn: boolean) => {
+    setSigningIn(false);
+    if (signedIn) {
+      void read().then(() => setDoing(null));
+      return;
+    }
+    setDoing(null);
+    signInStarted.current = false;
+    trackOnboarding("github_sign_in", "failed", { reason: "cancelled" });
+  };
+
+  /// The install in a terminal: sudo can ask for the password there, and
+  /// winget shows its progress. GitHub's page where there is no terminal
+  /// route, or on a Mac without Homebrew.
+  const installByHand = () => {
+    if (IS_MAC) return void openUrl(GH_PAGE);
+    invoke("install_gh_in_terminal", {}, LOCAL).catch(() => void openUrl(GH_PAGE));
   };
 
   const state = known === "ready" || !doing ? known : doing.state;
 
   const act = () => {
     if (state === "signin" || state === "signing") signIn();
-    else if (state === "failed") void openUrl(GH_PAGE);
+    else if (state === "failed") installByHand();
     else if (state === "install") {
+      trackOnboarding("github_install", "shown");
       setDoing({ state: "installing" });
       invoke<boolean>("install_gh", {}, LOCAL)
         .then(async (found) => {
           await read();
-          if (found) signIn();
-          else setDoing({ state: "failed", error: "GitHub CLI installed, but Dray can't find it" });
+          if (found) {
+            trackOnboarding("github_install", "done");
+            signIn();
+          } else {
+            trackOnboarding("github_install", "failed", { reason: "not_found" });
+            setDoing({ state: "failed", error: "GitHub CLI installed, but Dray can't find it" });
+          }
         })
         .catch((err) => {
-          if (String(err) === "no-brew") {
+          const error = String(err);
+          trackOnboarding("github_install", "failed", { reason: onboardingFailure(err) });
+          if (error === "cancelled") setDoing(null);
+          else if (error === "no-brew" || error === "no-installer") {
             setDoing(null);
             void openUrl(GH_PAGE);
-          } else setDoing({ state: "failed", error: String(err) });
+          } else if (error === "no-privilege") {
+            setDoing({ state: "failed", error: "Finish the install in the terminal" });
+            installByHand();
+          } else setDoing({ state: "failed", error });
         });
     }
   };
 
-  return { state, error: doing?.error ?? null, act };
+  return { state, error: doing?.error ?? null, act, signingIn, closeSignIn };
 }
 
 const GH_PAGE = "https://cli.github.com";

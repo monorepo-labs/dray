@@ -642,6 +642,12 @@ fn known_dirs() -> Vec<PathBuf> {
         // the default install.
         git_bin().or_else(|| std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("Git").join("bin"))),
         std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("GitHub CLI")),
+        // gh's MSI installed for one user, scoop's shims, Chocolatey's.
+        std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Programs").join("GitHub CLI")),
+        Some(home.join("scoop").join("shims")),
+        std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("chocolatey").join("bin")),
+        // OpenCode 2's own installer, which Dray's Windows install copies.
+        Some(home.join(".opencode").join("bin")),
     ]
     .into_iter()
     .flatten()
@@ -665,7 +671,7 @@ fn known_dirs() -> Vec<PathBuf> {
         return Vec::new();
     };
 
-    vec![
+    let mut dirs = vec![
         home.join(".local/bin"),
         home.join(".claude/local"),
         home.join(".bun/bin"),
@@ -693,7 +699,18 @@ fn known_dirs() -> Vec<PathBuf> {
             .join("bin"),
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
-    ]
+    ];
+    // Where Linux package managers put `gh` and friends: an AppImage's `PATH`
+    // starts with its own `usr/bin`, and a `.desktop` launch may lack the
+    // snap and Linuxbrew dirs a login shell adds.
+    #[cfg(target_os = "linux")]
+    dirs.extend([
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/snap/bin"),
+        PathBuf::from("/home/linuxbrew/.linuxbrew/bin"),
+        home.join(".linuxbrew/bin"),
+    ]);
+    dirs
 }
 
 /// The directory each resolved CLI sits in, for the child's `PATH`.

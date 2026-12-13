@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
+import AgentSignIn from "@/components/AgentSignIn";
 import BotAvatar from "@/components/BotAvatar";
 import { DEFAULT_AVATAR } from "@/lib/botAvatar";
 import GitHubIcon from "@/components/GitHubIcon";
@@ -8,6 +9,7 @@ import WindowControls from "@/components/layout/WindowControls";
 import { GateCards } from "@/components/SignInGate";
 import { Continue } from "@/components/WhatsNewPage";
 import { useQuitAtOnce } from "@/hooks/useQuitAtOnce";
+import { trackOnboarding } from "@/lib/analytics";
 import { invoke, LOCAL } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { Bot } from "@/types/events";
@@ -61,6 +63,17 @@ export function Flow({ onStart }: { onStart: () => void }) {
   const github = useGithubSetup();
   // The music starts with the logo and plays to its end, past onboarding.
   useEffect(() => startOnboardingMusic(MUSIC_UP_AT), []);
+  // Setup reports its own showing, once it knows what the machine had.
+  const shown = useRef<string | null>(null);
+  useEffect(() => {
+    if (step === "setup" || shown.current === step) return;
+    shown.current = step;
+    trackOnboarding(step, "shown");
+  }, [step]);
+  const leave = (from: "welcome" | "setup", to: "setup" | "bot") => {
+    trackOnboarding(from, "done");
+    setStep(to);
+  };
   return (
     // Above the sign-in gate (1000), which it comes before.
     <div className="fixed inset-0 z-[1010] flex flex-col overflow-hidden bg-black text-white select-none">
@@ -68,9 +81,17 @@ export function Flow({ onStart }: { onStart: () => void }) {
         {step === "bot" && <MuteButton />}
         <WindowControls />
       </header>
-      {step === "welcome" && <Welcome onNext={() => setStep("setup")} />}
-      {step === "setup" && <Setup agents={agents} github={github} onNext={() => setStep("bot")} />}
-      {step === "bot" && <MeetBot bot={bot} onStart={onStart} />}
+      {step === "welcome" && <Welcome onNext={() => leave("welcome", "setup")} />}
+      {step === "setup" && <Setup agents={agents} github={github} onNext={() => leave("setup", "bot")} />}
+      {step === "bot" && (
+        <MeetBot
+          bot={bot}
+          onStart={() => {
+            trackOnboarding("bot", "done");
+            onStart();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -81,6 +102,19 @@ export function Flow({ onStart }: { onStart: () => void }) {
 function Setup({ agents, github, onNext }: { agents: AgentSetup; github: GithubSetup; onNext: () => void }) {
   const shown = useStagger([...agents.rows.map((r) => r.state), github.state]);
   const ghState = shown[shown.length - 1];
+  // What the machine had when setup first answered: why a reader stalls here
+  // reads off this.
+  const reported = useRef(false);
+  const looked = agents.rows.every((r) => r.state !== "checking") && github.state !== "checking";
+  useEffect(() => {
+    if (!looked || reported.current) return;
+    reported.current = true;
+    trackOnboarding("setup", "shown", {
+      agentsInstalled: agents.rows.filter((r) => r.state !== "install").length,
+      agentsSignedIn: agents.ready.length,
+      gh: github.state === "install" ? "missing" : github.state === "ready" ? "ready" : "signed_out",
+    });
+  }, [looked, agents, github.state]);
   const done = shown.every((s) => s !== "checking") && agents.ready.length > 0 && ghState === "ready";
   const next = useRef(onNext);
   next.current = onNext;
@@ -119,6 +153,12 @@ function Setup({ agents, github, onNext }: { agents: AgentSetup; github: GithubS
           />
         </div>
       </div>
+      <AgentSignIn
+        server={LOCAL}
+        agent={agents.signingIn ?? (github.signingIn ? "gh" : null)}
+        onClose={(signedIn) => (agents.signingIn ? agents.closeSignIn(signedIn) : github.closeSignIn(signedIn))}
+        layer="z-[1020]"
+      />
     </main>
   );
 }
