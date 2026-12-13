@@ -78,7 +78,7 @@ export function Flow({ onStart }: { onStart: () => void }) {
     // Above the sign-in gate (1000), which it comes before.
     <div className="fixed inset-0 z-[1010] flex flex-col overflow-hidden bg-black text-white select-none">
       <header data-tauri-drag-region="deep" className="relative z-10 flex h-(--titlebar-h,40px) shrink-0 items-center justify-end">
-        {step === "bot" && <MuteButton />}
+        {step !== "welcome" && <MuteButton />}
         <WindowControls />
       </header>
       {step === "welcome" && <Welcome onNext={() => leave("welcome", "setup")} />}
