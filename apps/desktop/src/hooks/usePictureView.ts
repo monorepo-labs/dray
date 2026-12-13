@@ -9,7 +9,7 @@ import {
   type SyntheticEvent,
 } from "react";
 
-import { holdImage, isAdmitted, watchImage, type Hold, type View } from "@/lib/imageCache";
+import { holdImage, isDrawn, wantsBytes, watchImage, type Hold, type View } from "@/lib/imageCache";
 import { knownSize, learnSize, noteSize, placeholderSrc, watchSizes, type Size } from "@/lib/pictureSize";
 import { observePicture, PictureRootContext } from "@/lib/pictureRoot";
 
@@ -17,7 +17,10 @@ export type PictureView = {
   /// On the element drawn: the picture, or what stands in for it.
   ref: RefCallback<Element>;
   /// Draw the real picture. False draws `placeholder`, which holds no pixels.
-  admitted: boolean;
+  drawn: boolean;
+  /// Hold the picture's bytes, drawn or not: a file read through `read_file`
+  /// reads now, so drawing it later is a decode and not a read.
+  wantsBytes: boolean;
   /// An empty picture of this one's size, or `undefined` while it is unknown.
   placeholder: string | undefined;
   /// On the real picture's `load`, which teaches its size.
@@ -26,7 +29,8 @@ export type PictureView = {
 
 /// One chat picture's place in the image cache: mounted under `key` (its path,
 /// qualified for its server), reporting where it sits in the chat's scroller,
-/// and told whether to draw itself or its placeholder ([imageCache]).
+/// and told whether to draw itself, hold only its bytes, or draw its
+/// placeholder ([imageCache]).
 ///
 /// `key` null opts out, drawing as before. `viewing` holds the picture near
 /// while a viewer that steps through it is open. `probe` learns its size at
@@ -110,7 +114,8 @@ export function usePictureView(
 
   return {
     ref,
-    admitted: key ? isAdmitted(key) : true,
+    drawn: key ? isDrawn(key) : true,
+    wantsBytes: key ? wantsBytes(key) : true,
     placeholder: size ? placeholderSrc(size) : undefined,
     onLoad,
   };

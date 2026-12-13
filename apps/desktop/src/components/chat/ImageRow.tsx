@@ -152,7 +152,7 @@ function RowPicture({ image, sent }: { image: Viewable; sent: boolean }) {
   // A sent tile is a fixed square, so it needs no size to stand in for it.
   const pic = usePictureView(image.key, { probe: sent ? undefined : () => urlSize(image.src) });
   const cached = image.key ? cachedImage(image.key) : null;
-  const src = pic.admitted || image.held ? image.src : undefined;
+  const src = pic.drawn || image.held ? image.src : undefined;
   const drawn = src ?? pic.placeholder;
   // A picture just sent is on screen and decoded once already; one drawn from
   // cache has its pixels. Either deferred blanks it for a frame as it remounts.

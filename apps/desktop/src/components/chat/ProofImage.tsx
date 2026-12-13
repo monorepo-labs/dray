@@ -7,7 +7,7 @@ import { basename } from "@/lib/format";
 import {
   cachedImage,
   forgetImage,
-  isAdmitted,
+  wantsBytes,
   isLiveImage,
   markRefused,
   readImage,
@@ -61,7 +61,7 @@ export default function ProofImage({
   const [read, setRead] = useState<Read | null>(null);
   const viewing = useMessageViewing();
   const pic = usePictureView(path, { viewing: open || viewing, probe: () => probe(path) });
-  const { admitted } = pic;
+  const { drawn } = pic;
   // A blob the cache let go of is revoked, so a read it no longer answers
   // for is no read at all.
   const reading = read?.path === path && (read.src === null || isLiveImage(path, read.src)) ? read : null;
@@ -71,7 +71,7 @@ export default function ProofImage({
 
   // What the picture is, drawn or not: the viewer opens on it.
   const real = reading ? reading.src : hit ? hit.src : skipDirect ? null : fileSrc(path);
-  const src = admitted ? real : null;
+  const src = drawn ? real : null;
   const slot = useMessageMedia(real ? { src: real, name: basename(path) } : null);
   const inRow = useInImageRow();
 
@@ -96,25 +96,25 @@ export default function ProofImage({
     [path],
   );
 
-  // Reads when it comes near. One drawn from cache that came through
-  // `read_file` reads again behind it, since agents rewrite `/tmp/shot.png`
-  // under one name.
+  // Reads when it comes near, ahead of being drawn. One drawn from cache that
+  // came through `read_file` reads again behind it, since agents rewrite
+  // `/tmp/shot.png` under one name.
   const recheck = hit?.recheck ? hit.src : null;
   const needsRead = !reading && !hit && skipDirect;
   useEffect(() => {
-    if (!admitted || !isAdmitted(path)) return;
+    if (!pic.wantsBytes || !wantsBytes(path)) return;
     if (recheck) startRead(recheck);
     else if (needsRead) startRead(null);
-    // Once per admission: both turn false the moment a read lands.
+    // Once per coming near: both turn false the moment a read lands.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startRead, admitted]);
+  }, [startRead, pic.wantsBytes]);
 
   if (reading?.failed) return <>{fallback}</>;
 
-  const drawn = src ?? pic.placeholder;
+  const shown = src ?? pic.placeholder;
   // Nothing to draw yet, but something to watch: the observer is what says
   // the picture came near.
-  if (!drawn) return <span ref={pic.ref} />;
+  if (!shown) return <span ref={pic.ref} />;
   const placeholder = !src;
   const decoded = !!hit?.decoded && src === hit.src;
 
@@ -134,7 +134,7 @@ export default function ProofImage({
   if (slot && inRow) {
     return (
       <GalleryPicture
-        src={drawn}
+        src={shown}
         alt={alt}
         slot={slot}
         decoded={decoded}
@@ -156,7 +156,7 @@ export default function ProofImage({
       >
         <img
           ref={pic.ref}
-          src={drawn}
+          src={shown}
           alt={alt}
           loading="eager"
           decoding={decoded ? "sync" : "async"}

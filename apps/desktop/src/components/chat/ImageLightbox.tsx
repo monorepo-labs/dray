@@ -43,7 +43,7 @@ export function Thumb({
     const cached = pictureKey ? cachedImage(pictureKey) : null;
     const decoded = !!cached?.decoded && cached.src === item.src;
     // Its box is fixed, so an undrawn thumb needs no stand-in.
-    const src = pic.admitted ? item.src : undefined;
+    const src = pic.drawn ? item.src : undefined;
     return (
       <img
         ref={pic.ref}

@@ -1,29 +1,33 @@
-/// Pictures in chats: which are decoded, within one budget, and what each drew
-/// from, remembered across mounts.
+/// Pictures in chats: which draw their real pixels, within one budget, and
+/// what each drew from, remembered across mounts.
 ///
-/// A picture is **admitted** while it is worth its pixels: on screen, near it,
-/// or on screen in a chat just left. An admitted picture draws its real URL,
-/// with an off-screen `Image` pinned on it so the webview decodes it ahead of
-/// a scroll and keeps the pixels across a remount, so switching tasks and back
-/// paints in the first frame. One not admitted draws a placeholder of its size
-/// ([pictureSize]) and holds nothing: no pin, and no `blob:` bytes.
+/// A picture with its real URL in the page is decoded, on screen or not, so
+/// the budget is spent on that. Each mounted picture is in one of three tiers:
+///
+/// - **drawn**: its real URL in the page. On screen always; beyond that the
+///   nearest first, within `IMAGE_BUDGET_BYTES`.
+/// - **warm**: near the view ([pictureRoot]) but not drawn. A file read
+///   through `read_file` keeps its `blob:` bytes, so drawing it is a decode
+///   and not a read; nothing in the page shows them.
+/// - **far**: a placeholder of its size ([pictureSize]), holding nothing.
 ///
 /// Where each mounted copy sits is its `View`, reported by the chat's scroller
-/// (`usePictureView`). What gets admitted is one plan over every picture, run
-/// after any change, which keeps decoded pixels and blob bytes under
-/// `IMAGE_BUDGET_BYTES` in this order of what goes first:
+/// (`usePictureView`). One plan over every picture, run after any change,
+/// picks the drawn set in this order of what goes first:
 ///
 /// 1. on screen in a chat left earlier, or a pane hidden earlier;
 /// 2. near the view, farthest first;
-/// 3. on screen in the chat left last, so a switch back beats a pre-decode;
+/// 3. on screen in the chat left last, so a switch back beats drawing ahead;
 /// 4. never what is on screen, even over budget.
 ///
-/// A picture on screen when its chat is left goes `KEPT_FOR_MS` later unless
-/// the reader came back. One scrolled out of view is freed as it unmounts.
+/// A picture on screen when its chat is left is kept, an off-screen `Image`
+/// pinned on its URL so a switch back paints in its first frame, and goes
+/// `KEPT_FOR_MS` later unless the reader came back.
 
 import { knownSize, noteSize } from "@/lib/pictureSize";
 
 /// Where one mounted copy of a picture sits.
+/// - `near`: within `NEAR_SCREENS` of the view, so warm, and drawn if it fits.
 /// - `unreported`: mounted, not yet seen by the observer. A switch mounts,
 ///   unmounts and mounts again within a frame, so this counts as on screen in
 ///   the chat just left, or that first pass frees what was kept for the second.
@@ -32,12 +36,15 @@ import { knownSize, noteSize } from "@/lib/pictureSize";
 /// - `viewing`: off screen, but its message's viewer is open on the set.
 export type View = "visible" | "near" | "far" | "hidden" | "viewing" | "unreported";
 
-/// Decoded pins at 4 bytes a pixel, plus the `blob:` bytes of files read
-/// through `read_file`. Six 2880×1800 screenshots decoded, five once their
-/// blobs count: in a chat of one screenshot a turn, what is on screen and the
-/// nearest one or two each way, or fewer of those and the screen of the chat
-/// just left. A decoded picture measured about 1.6× its pixel bytes in
-/// WebKitGTK's RSS, where a chat once held its whole window decoded.
+/// Decoded bytes of every drawn picture, at 4 a pixel and each picture once,
+/// plus every held `blob:` of a file read through `read_file`. A kept pin
+/// counts as decoded too: WebKitGTK holds only its file bytes, but what an
+/// off-page `Image` holds on a Mac is unmeasured.
+///
+/// About six 2880×1800 screenshots drawn at once: at two to a screen, the
+/// screen and about one more each way. A drawn one measured about 2.7× its
+/// pixel bytes in WebKitGTK's RSS under software GL, which keeps its textures
+/// in the web process; the Mac's multiple is unmeasured.
 export const IMAGE_BUDGET_BYTES = 128 * 1024 * 1024;
 
 /// How long a picture outlives the chat it was left on screen in.
@@ -60,8 +67,7 @@ type Entry = {
   print: string | null;
   /// The blob's bytes.
   blob: number;
-  /// Decoded bytes once the pin has them.
-  decoded: number | null;
+  /// On a picture kept for a switch back while nothing mounts it.
   pin: { src: string } | null;
 };
 
@@ -71,14 +77,14 @@ const entries = new Map<string, Entry>();
 const holds = new Map<string, Set<HoldRec>>();
 /// Unmounted pictures kept for a switch back, by when their chat was left.
 const kept = new Map<string, number>();
-const admitted = new Set<string>();
+const drawn = new Set<string>();
+const warm = new Set<string>();
 /// `blob:` URLs replaced while their picture was mounted, revoked once it is not.
 const retired = new Map<string, string[]>();
 const reads = new Map<string, Promise<string | null>>();
 const expiries = new Map<string, ReturnType<typeof setTimeout>>();
 const refused = new Set<string>();
 const listeners = new Map<string, Set<() => void>>();
-let total = 0;
 let budget = IMAGE_BUDGET_BYTES;
 let planQueued = false;
 
@@ -88,14 +94,14 @@ export type Cached = {
   /// agents retake `/tmp/shot.png` under one name. Attachments, recordings and
   /// shots, which the webview loads itself, are written once.
   recheck: boolean;
-  /// The pin has its pixels, so an `<img>` on this URL can paint synchronously.
+  /// Kept for a switch back, so an `<img>` on this URL paints synchronously.
   decoded: boolean;
 };
 
 /// What `key` drew from last, or `null`.
 export function cachedImage(key: string): Cached | null {
   const entry = entries.get(key);
-  return entry ? { src: entry.src, recheck: entry.print !== null, decoded: entry.decoded !== null } : null;
+  return entry ? { src: entry.src, recheck: entry.print !== null, decoded: entry.pin !== null } : null;
 }
 
 /// True while `src` is still a URL this cache answers for `key`: a `blob:` it
@@ -105,11 +111,17 @@ export function isLiveImage(key: string, src: string): boolean {
 }
 
 /// True while `key` should draw its real picture rather than a placeholder.
-export function isAdmitted(key: string): boolean {
-  return admitted.has(key);
+export function isDrawn(key: string): boolean {
+  return drawn.has(key);
 }
 
-/// Calls `fn` whenever `key` is admitted or let go, or what it draws from changes.
+/// True while `key` should hold its bytes, drawn or not: a file read through
+/// `read_file` reads ahead of being drawn.
+export function wantsBytes(key: string): boolean {
+  return drawn.has(key) || warm.has(key);
+}
+
+/// Calls `fn` whenever `key` changes tier, or what it draws from changes.
 export function watchImage(key: string, fn: () => void): () => void {
   let set = listeners.get(key);
   if (!set) listeners.set(key, (set = new Set()));
@@ -156,7 +168,7 @@ export function holdImage(key: string): Hold {
       if (mine?.size === 0) holds.delete(key);
       const inView = rec.view === "visible" || rec.view === "unreported" || rec.view === "hidden";
       // A read still in flight lands into the kept entry.
-      if (inView && admitted.has(key) && (entries.has(key) || reads.has(key))) {
+      if (inView && drawn.has(key) && (entries.has(key) || reads.has(key))) {
         const at = rec.view === "hidden" ? rec.since : Date.now();
         kept.set(key, Math.max(kept.get(key) ?? 0, at));
         expire(key);
@@ -166,6 +178,7 @@ export function holdImage(key: string): Hold {
         retired.delete(key);
         const entry = entries.get(key);
         if (entry && !kept.has(key)) drop(key, entry, false);
+        else if (entry && !entry.pin) entry.pin = pin(entry.src);
       }
       schedulePlan();
     },
@@ -175,7 +188,7 @@ export function holdImage(key: string): Hold {
 /// Records a URL the webview loaded `key` from by itself.
 export function rememberImage(key: string, src: string): void {
   if (entries.get(key)?.src === src) return;
-  put(key, { src, print: null, blob: 0, decoded: null, pin: null });
+  put(key, { src, print: null, blob: 0, pin: null });
 }
 
 /// `key` through `read`, which answers a `data:` URL or `null` where the file
@@ -192,7 +205,7 @@ export function readImage(key: string, read: () => Promise<string | null>): Prom
     const old = entries.get(key);
     if (old?.print === print) return old.src;
     const src = URL.createObjectURL(blob);
-    put(key, { src, print, blob: blob.size, decoded: null, pin: null });
+    put(key, { src, print, blob: blob.size, pin: null });
     return src;
   })();
   reads.set(key, done);
@@ -218,8 +231,15 @@ export function forgetImage(key: string): void {
   if (entry) drop(key, entry, false);
 }
 
-/// Total bytes held, for tests.
+/// What the budget counts now: drawn pictures' pixels, kept pins' and every
+/// held blob, for tests and the demo's meter.
 export function cachedBytes(): number {
+  let total = 0;
+  for (const key of drawn) total += pixels(key);
+  for (const [key, entry] of entries) {
+    total += entry.blob;
+    if (entry.pin && !drawn.has(key)) total += pixels(key);
+  }
   return total;
 }
 
@@ -236,19 +256,19 @@ export function clearImageCache(cap = IMAGE_BUDGET_BYTES): void {
   expiries.clear();
   holds.clear();
   kept.clear();
-  admitted.clear();
+  drawn.clear();
+  warm.clear();
   retired.clear();
   refused.clear();
   listeners.clear();
-  total = 0;
   planQueued = false;
 }
 
 export type Candidate = { key: string; tier: number; order: number; cost: number };
 
-/// Which pictures are admitted: by tier, highest first, then by `order`,
-/// lowest first, while their cost fits in `budget`. Tier 4, on screen, always.
-export function rankAdmissions(candidates: Candidate[], cap: number): Set<string> {
+/// Which pictures are drawn: by tier, highest first, then by `order`, lowest
+/// first, while their cost fits in `budget`. Tier 4, on screen, always.
+export function rankDrawn(candidates: Candidate[], cap: number): Set<string> {
   const sorted = [...candidates].sort((a, b) => b.tier - a.tier || a.order - b.order);
   const out = new Set<string>();
   let used = 0;
@@ -265,7 +285,9 @@ const LEFT_LAST = 3;
 const NEAR = 2;
 const LEFT_EARLIER = 1;
 
-function candidates(): Candidate[] {
+/// Warm pictures' blobs are held whether drawn or not, so they come off the
+/// budget first and near pictures are ranked on their pixels alone.
+function candidates(warmNow: Set<string>): Candidate[] {
   let newest = -Infinity;
   for (const at of kept.values()) newest = Math.max(newest, at);
   for (const set of holds.values()) {
@@ -275,15 +297,16 @@ function candidates(): Candidate[] {
   const consider = (key: string, tier: number, order: number) => {
     const old = out.get(key);
     if (old && (old.tier > tier || (old.tier === tier && old.order <= order))) return;
-    out.set(key, { key, tier, order, cost: old?.cost ?? cost(key) });
+    const blob = warmNow.has(key) ? 0 : (entries.get(key)?.blob ?? 0);
+    out.set(key, { key, tier, order, cost: pixels(key) + blob });
   };
   const left = (key: string, at: number) => consider(key, at >= newest - SAME_LEAVE_MS ? LEFT_LAST : LEFT_EARLIER, -at);
   for (const [key, set] of holds) {
     for (const rec of set) {
       if (rec.view === "visible") consider(key, ON_SCREEN, 0);
-      // Keeps what a remount found admitted; admits nothing new, or opening a
-      // chat would start loading its whole window before anything reported.
-      else if (rec.view === "unreported" && admitted.has(key)) consider(key, LEFT_LAST, 0);
+      // Keeps what a remount found drawn; draws nothing new, or opening a
+      // chat would start drawing its whole window before anything reported.
+      else if (rec.view === "unreported" && drawn.has(key)) consider(key, LEFT_LAST, 0);
       else if (rec.view === "viewing") consider(key, NEAR, -1);
       else if (rec.view === "near") consider(key, NEAR, rec.distance());
       else if (rec.view === "hidden") left(key, rec.since);
@@ -293,11 +316,17 @@ function candidates(): Candidate[] {
   return [...out.values()];
 }
 
-function cost(key: string): number {
-  const entry = entries.get(key);
+function pixels(key: string): number {
   const size = knownSize(key);
-  const pixels = entry?.decoded ?? (size ? size.w * size.h * 4 : UNKNOWN_COST);
-  return pixels + (entry?.blob ?? 0);
+  return size ? size.w * size.h * 4 : UNKNOWN_COST;
+}
+
+function warmKeys(): Set<string> {
+  const out = new Set<string>();
+  for (const [key, set] of holds) {
+    for (const rec of set) if (rec.view === "near" || rec.view === "viewing") out.add(key);
+  }
+  return out;
 }
 
 function schedulePlan() {
@@ -310,26 +339,43 @@ function schedulePlan() {
 
 function plan() {
   planQueued = false;
-  const next = rankAdmissions(candidates(), budget);
-  for (const key of [...admitted]) {
+  const warmNow = warmKeys();
+  let reserved = 0;
+  for (const key of warmNow) reserved += entries.get(key)?.blob ?? 0;
+  const next = rankDrawn(candidates(warmNow), budget - reserved);
+  const changed = new Set<string>();
+  for (const key of [...drawn]) {
     if (next.has(key)) continue;
-    admitted.delete(key);
-    letGo(key);
-    notify(key);
+    drawn.delete(key);
+    changed.add(key);
   }
   for (const key of next) {
-    if (admitted.has(key)) continue;
-    admitted.add(key);
-    const entry = entries.get(key);
-    if (entry && !entry.pin) entry.pin = pin(key, entry.src);
-    notify(key);
+    if (drawn.has(key)) continue;
+    drawn.add(key);
+    changed.add(key);
   }
+  for (const key of [...warm]) {
+    if (warmNow.has(key)) continue;
+    warm.delete(key);
+    changed.add(key);
+  }
+  for (const key of warmNow) {
+    if (warm.has(key)) continue;
+    warm.add(key);
+    changed.add(key);
+  }
+  for (const key of changed) if (!wantsBytes(key)) letGo(key);
+  // A picture mounted again and drawn by the page needs its pin no longer.
+  for (const [key, set] of holds) {
+    const entry = entries.get(key);
+    if (entry?.pin && [...set].some((rec) => rec.view !== "unreported")) unpin(entry);
+  }
+  for (const key of changed) notify(key);
 }
 
-/// Frees what `key` held now that it is not admitted. A mounted picture keeps
-/// a URL the webview loads itself, which costs nothing undrawn, but not a
-/// blob, which is read again when the picture comes near, unless its viewer
-/// is open and may step to it.
+/// Frees what `key` held now that it is neither drawn nor warm. A mounted
+/// picture keeps a URL the webview loads itself, which costs nothing undrawn,
+/// but not a blob, which is read again when the picture comes near.
 function letGo(key: string) {
   const entry = entries.get(key);
   if (!holds.has(key)) {
@@ -341,12 +387,7 @@ function letGo(key: string) {
   }
   if (!entry) return;
   unpin(entry);
-  if (entry.print !== null && !viewing(key)) drop(key, entry, false);
-}
-
-function viewing(key: string): boolean {
-  for (const rec of holds.get(key) ?? []) if (rec.view === "viewing") return true;
-  return false;
+  if (entry.print !== null) drop(key, entry, false);
 }
 
 function notify(key: string) {
@@ -358,14 +399,13 @@ function put(key: string, entry: Entry) {
   if (old) drop(key, old, true);
   // A read landing after its picture unmounted out of view, or went far, has
   // nothing to draw: it reads again when it comes near.
-  const stale = !holds.has(key) ? !kept.has(key) : entry.print !== null && !admitted.has(key) && !viewing(key);
+  const stale = !holds.has(key) ? !kept.has(key) : entry.print !== null && !wantsBytes(key);
   if (stale) {
     if (entry.print !== null) URL.revokeObjectURL(entry.src);
     return;
   }
   entries.set(key, entry);
-  total += entry.blob;
-  if (admitted.has(key)) entry.pin = pin(key, entry.src);
+  if (!holds.has(key)) entry.pin = pin(entry.src);
   notify(key);
   schedulePlan();
 }
@@ -389,8 +429,6 @@ function unpin(entry: Entry) {
   if (!entry.pin) return;
   entry.pin.src = "";
   entry.pin = null;
-  total -= entry.decoded ?? 0;
-  entry.decoded = null;
 }
 
 /// `retire` keeps a replaced blob alive while its picture is mounted, since
@@ -398,32 +436,28 @@ function unpin(entry: Entry) {
 function drop(key: string, entry: Entry, retire: boolean) {
   unpin(entry);
   if (entries.get(key) === entry) entries.delete(key);
-  total -= entry.blob;
   if (entry.print === null) return;
   if (retire && holds.has(key)) retired.set(key, [...(retired.get(key) ?? []), entry.src]);
   else URL.revokeObjectURL(entry.src);
 }
 
-/// An off-screen image on the same URL, so the webview decodes it ahead of a
-/// scroll and keeps the resource and its pixels across a remount. Its decoded
-/// size joins the budget once known.
-function pin(key: string, src: string): { src: string } | null {
+/// An off-screen image on a kept picture's URL, so the webview keeps the
+/// resource, and its pixels where it will, until the chat is come back to.
+function pin(src: string): { src: string } | null {
   if (typeof Image === "undefined") return null;
   const img = new Image();
   img.src = src;
   img.decode().then(
     () => {
-      const entry = entries.get(key);
-      if (entry?.pin !== img) return;
-      noteSize(key, img.naturalWidth, img.naturalHeight);
-      entry.decoded = img.naturalWidth * img.naturalHeight * 4;
-      total += entry.decoded;
-      notify(key);
-      schedulePlan();
+      if (img.src) noteSizeOf(img);
     },
     () => {},
   );
   return img;
+}
+
+function noteSizeOf(img: HTMLImageElement) {
+  for (const [key, entry] of entries) if (entry.pin === img) noteSize(key, img.naturalWidth, img.naturalHeight);
 }
 
 /// FNV-1a over the bytes and their length: telling a rewritten file from the
