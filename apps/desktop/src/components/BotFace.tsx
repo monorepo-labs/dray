@@ -359,11 +359,19 @@ function useFollow(
       setRolling(false);
       return;
     }
+    // Settled on a still pointer: no frames until it moves or leaves.
+    s.frame = settled ? 0 : requestAnimationFrame(tick);
+  };
+
+  const wake = (s: NonNullable<typeof state.current>) => {
+    if (s.frame) return;
+    s.last = performance.now();
     s.frame = requestAnimationFrame(tick);
   };
 
   return {
     track: (event: React.PointerEvent<SVGSVGElement>) => {
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
       const box = event.currentTarget.getBoundingClientRect();
       const clamp = (v: number) => Math.max(-1, Math.min(1, v));
       const x = clamp(((event.clientX - box.left) / box.width - 0.5) * 2);
@@ -371,6 +379,7 @@ function useFollow(
       const target = { yaw: x * REACH, pitch: -y * REACH, roll: x * REACH * TILT, grow: GROW };
       if (state.current) {
         state.current.target = target;
+        wake(state.current);
         return;
       }
       state.current = { frame: 0, pose: { ...REST }, speed: { ...REST }, target, last: performance.now() };
@@ -378,7 +387,9 @@ function useFollow(
       state.current.frame = requestAnimationFrame(tick);
     },
     home: () => {
-      if (state.current) state.current.target = REST;
+      if (!state.current) return;
+      state.current.target = REST;
+      wake(state.current);
     },
   };
 }
