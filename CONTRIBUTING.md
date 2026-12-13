@@ -73,21 +73,14 @@ screenshot or recording for the PR.
 
 1. **Open an issue first** for a feature, bug fix or refactor, and put
    `Fixes #123` in the PR body. Docs, tooling and copy tweaks need none.
-2. **Open the PR as a draft** while you work: `gh pr create --draft`. Drafts
-   are not reviewed.
-3. **Mark it ready** (`gh pr ready`) when it is done. That runs the
-   `Claude Code Review` Action
-   ([workflow](.github/workflows/claude-code-review.yml),
-   [prompt](.claude/commands/ci-code-review.md)) on every push from then on.
-   Its `claude-review` check is required on `main`.
+2. **Open the PR as a draft** while you work: `gh pr create --draft`.
+3. **Mark it ready** (`gh pr ready`) when it is done. Greptile reviews
+   each push (it may review the draft too): a summary comment with a
+   confidence score, and inline comments for what it finds.
 4. **Fix what it finds** and push. It reviews each push again. A PR is ready
-   to merge when the latest review on the head commit says "No issues found",
-   "No new issues found since …", or "Skipped: …" for a trivial change. A run
-   that posts no comment is a broken review, not a clean one.
+   to merge when Greptile gives 5/5 with no open findings, its summary's
+   "Last reviewed commit" naming the head commit. `/greploop` runs this loop.
 5. **Squash merge.** One commit per PR on `main`, titled with its number.
-
-A PR that touches only markdown, images or video is not reviewed: the check
-passes on its own.
 
 ### Screenshots and videos
 
