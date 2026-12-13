@@ -90,6 +90,7 @@ jobs:
         env: { DRAY_LIVE_AGENT: pi }
         run: |
           # The runner's Node off PATH, so Dray's winget route for it runs.
+          # pi's script ends by asking to add itself to PATH, terminal or not.
           $env:Path = ($env:Path -split ';' | Where-Object { $_ -notmatch 'nodejs' }) -join ';'
           cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
 

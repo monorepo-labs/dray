@@ -65,9 +65,12 @@ fn without_curl(script: &str, curl: bool, wget: bool) -> String {
 fn installer(script: &str) -> Command {
     let mut command = Command::new("powershell");
     command
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
-        // A pipe, closed at once, rather than NUL, which .NET takes for a
-        // console: pi's script then asks, and -NonInteractive refuses.
+        // Interactive, on a pipe closed at once: a script that checks for a
+        // terminal finds none and takes its defaults, and one that asks
+        // anyway, as pi's does about PATH, reads an empty answer, its
+        // default. NUL reads as a console to .NET, and -NonInteractive turns
+        // that unguarded question into a failure after pi is installed.
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
         .stdin(Stdio::piped())
         .creation_flags(crate::platform::CREATE_NO_WINDOW);
     crate::platform::own_module_path(&mut command);
