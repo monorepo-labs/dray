@@ -9,9 +9,12 @@ import com.yogesh.dray.wire.SessionItem
 data class Kids(val count: Int, val working: Boolean)
 
 /** The session `item` hangs under: its parent while that is live, else the one that adopted it when the parent was settled. */
-fun treeParent(item: SessionItem, live: Set<String>): String? {
+fun treeParent(item: SessionItem, live: Set<String>): String? = treeParent(item) { it in live }
+
+/** [treeParent], asking `live` one id at a time rather than building the set. */
+fun treeParent(item: SessionItem, live: (String) -> Boolean): String? {
     val p = item.parentSessionId
-    return if (p != null && p in live) p else item.adoptedBy ?: p
+    return if (p != null && live(p)) p else item.adoptedBy ?: p
 }
 
 /** The children that count: unsettled, one copy per id, never a routine's run, which is the bot's own scheduled work. */
@@ -50,6 +53,18 @@ fun subtasksOf(list: Collection<Entry>, parent: String): List<Entry> =
  */
 fun ownPr(pr: PrMark?, parentPr: PrMark?): PrMark? =
     if (pr != null && parentPr != null && pr.url == parentPr.url && pr.number == parentPr.number) null else pr
+
+/**
+ * [ownPr] against the task `item` hangs under now ([treeParent]): with its own parent settled, the
+ * one that adopted it, which is the row the Tasks sheet draws it under. `held` answers a session by
+ * id, settled ones included; a settled parent carries no row, so the subtask keeps its PR then.
+ */
+fun ownPrUnder(item: SessionItem, pr: PrMark?, held: (String) -> SessionItem?, prOf: (SessionItem) -> PrMark?): PrMark? {
+    if (pr == null) return null
+    val parent = treeParent(item) { held(it)?.let { p -> p.archived != true } == true }
+        ?.takeIf { it != item.sessionId }?.let(held)?.takeIf { it.archived != true } ?: return pr
+    return ownPr(pr, prOf(parent))
+}
 
 /**
  * A bot's Tasks list with each subtask under its parent, TasksPanel.tsx's `nestRows`: `top` in the

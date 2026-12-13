@@ -4,7 +4,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.ProjectKey
 import com.yogesh.dray.model.SessionKey
-import com.yogesh.dray.model.ownPr
+import com.yogesh.dray.model.ownPrUnder
 import com.yogesh.dray.model.prStatus
 import com.yogesh.dray.model.sessionBranch
 import com.yogesh.dray.net.ConnState
@@ -174,15 +174,12 @@ fun Store.overlaid(item: SessionItem): SessionItem =
 fun Store.task(key: SessionKey): SessionItem? = items[key]?.let(::overlaid)
 
 /**
- * `key`'s PR, unless it shares its parent's: a subtask on its parent's branch answers for none
- * ([ownPr]). A settled parent carries no row, so the subtask keeps it then.
+ * `key`'s PR, unless it shares the PR of the task it hangs under: a subtask on its parent's branch
+ * answers for none ([ownPrUnder]).
  */
 fun Store.taskPr(key: SessionKey, item: SessionItem): PrMark? {
-    val pr = prMark(key, item) ?: return null
-    val parentId = item.parentSessionId?.takeIf { it != item.sessionId } ?: return pr
-    val parent = SessionKey(key.server, parentId).takeIf { it in items } ?: items.keys.firstOrNull { it.id == parentId } ?: return pr
-    val held = task(parent)?.takeIf { it.archived != true } ?: return pr
-    return ownPr(pr, prMark(parent, held))
+    fun keyOf(id: String) = SessionKey(key.server, id).takeIf { it in items } ?: items.keys.firstOrNull { it.id == id }
+    return ownPrUnder(item, prMark(key, item), { id -> keyOf(id)?.let(::task) }) { p -> keyOf(p.sessionId)?.let { prMark(it, p) } }
 }
 
 internal suspend fun Store.loadHeld(server: String) {
