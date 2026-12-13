@@ -1,6 +1,6 @@
 import { botAt } from "@/lib/bots";
 import type { NoticeKind } from "@/hooks/useNotices";
-import type { BackgroundTask, Bot, SessionIndexItem, SessionStatus } from "@/types/events";
+import type { BackgroundTask, Bot, PrMark, SessionIndexItem, SessionStatus } from "@/types/events";
 
 /// One session the selected one started, and what it is doing.
 export type CrewRow = {
@@ -24,8 +24,6 @@ export type CrewRow = {
   nested?: boolean;
   /// The listed task that started it, where `nested`.
   parent?: string;
-  /// Its own unsettled children, for the row's child badge.
-  kids?: Kids;
 };
 
 /// A session's unsettled children: how many, and whether one is mid-turn.
@@ -76,7 +74,6 @@ export function crewRows(
     siblings.push(i);
     byParent.set(parent, siblings);
   }
-  const kidsOf = kidsByParent(items, state);
   const out: CrewRow[] = [];
   const roots = [parentId, ...also];
   // A cycle in the index costs a short list rather than a hung render.
@@ -88,7 +85,7 @@ export function crewRows(
     for (const kid of kids) {
       if (seen.has(kid.sessionId)) continue;
       seen.add(kid.sessionId);
-      const row = { ...rowState(kid, state), kids: kidsOf.get(kid.sessionId) };
+      const row = rowState(kid, state);
       out.push(nested ? { ...row, nested, parent: treeParent(kid, live) ?? undefined } : row);
       walk([kid.sessionId], true);
     }
@@ -117,6 +114,22 @@ export function kidsByParent(
     out.set(parent, { count: at.count + 1, working: at.working || working });
   }
   return out;
+}
+
+/// The pull request a task answers for. A subtask on its parent's branch shares
+/// the parent's PR, which the parent's row carries: it gets none of its own, so
+/// no second mark, Merge or stall. Matched by the PR itself, as `stalls.rs`'s
+/// `own_pr` does.
+export function ownPr(
+  row: CrewRow,
+  prOf: (item: SessionIndexItem) => PrMark | undefined,
+  byId: ReadonlyMap<string, SessionIndexItem>,
+): PrMark | undefined {
+  const pr = prOf(row.item);
+  if (!pr || !row.nested || !row.parent) return pr;
+  const parent = byId.get(row.parent);
+  const theirs = parent && prOf(parent);
+  return theirs && theirs.url === pr.url && theirs.number === pr.number ? undefined : pr;
 }
 
 /// The session `item` hangs under: its parent while that is live, else the
