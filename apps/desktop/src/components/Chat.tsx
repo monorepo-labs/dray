@@ -1032,11 +1032,11 @@ export default function Chat({
                   }
                   keyRank={active ? RANK_OWN : undefined}
                   // An MCP server's confirmation is a sentence and two buttons,
-                  // so it takes the merge card's width rather than the chat's.
+                  // so it sits narrow (384px) rather than across the chat.
                   // On Claude Code it is the one card with no tool input.
                   className={
                     session.harness === "claude_code" && ask.input == null
-                      ? "w-full max-w-lg self-start"
+                      ? "w-full max-w-sm self-start"
                       : undefined
                   }
                 />
