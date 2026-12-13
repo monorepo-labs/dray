@@ -654,6 +654,24 @@ fn known_dirs() -> Vec<PathBuf> {
     .collect()
 }
 
+/// Git for Windows' root, the folder holding `bin\bash.exe`: beside a
+/// `git.exe` on `PATH`, or at either install's default, machine-wide or per
+/// user. Asked fresh each time, since onboarding installs it mid-run.
+#[cfg(windows)]
+pub fn git_for_windows() -> Option<PathBuf> {
+    // The first `git.exe` on `PATH` may be `mingw64\bin`'s, two levels down.
+    let beside_path = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).filter(|dir| dir.join("git.exe").is_file()).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|dir| dir.ancestors().skip(1).take(2).map(Path::to_path_buf).collect::<Vec<_>>());
+    let defaults = [
+        std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("Git")),
+        std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Programs").join("Git")),
+    ];
+    defaults.into_iter().flatten().chain(beside_path).find(|root| root.join("bin").join("bash.exe").is_file())
+}
+
 /// `<Git>\bin` for the `git.exe` on the inherited `PATH`, which Git for
 /// Windows keeps at `<Git>\cmd`.
 #[cfg(windows)]

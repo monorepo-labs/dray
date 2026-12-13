@@ -30,17 +30,29 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// own PowerShell 5.1 runs.
 #[cfg(not(windows))]
 fn installer(script: &str) -> Command {
-    let has = |name: &str| ["/usr/bin", "/bin", "/usr/local/bin"].iter().any(|dir| std::path::Path::new(dir).join(name).is_file());
-    let script = without_curl(script, has("curl"), has("wget"));
+    let script = without_curl(script, has_tool("curl"), has_tool("wget"));
     let mut command = Command::new("/bin/sh");
     command.args(["-c", &script]);
     command
 }
 
+#[cfg(not(windows))]
+fn has_tool(name: &str) -> bool {
+    ["/usr/bin", "/bin", "/usr/local/bin"].iter().any(|dir| std::path::Path::new(dir).join(name).is_file())
+}
+
+/// Whether curl has to be installed before this agent's installer can run:
+/// pi's and OpenCode's fetch with curl inside, and the rest fall back to wget,
+/// so they need it only where wget is missing too.
+#[cfg(target_os = "linux")]
+fn needs_curl(harness: Harness) -> bool {
+    !has_tool("curl") && (matches!(harness, Harness::Pi | Harness::OpenCode) || !has_tool("wget"))
+}
+
 /// `script` fetched with wget where there is no curl: fresh Ubuntu desktops
 /// ship wget alone. Claude's, Codex's, Grok's, Antigravity's and fx's
-/// installers fall back to wget inside too; pi's and OpenCode's still fail
-/// there, in their own words.
+/// installers fall back to wget inside too; pi's and OpenCode's get curl
+/// installed first ([`needs_curl`]).
 #[cfg_attr(windows, allow(dead_code))]
 fn without_curl(script: &str, curl: bool, wget: bool) -> String {
     match script.strip_prefix("curl -fsSL ") {
@@ -172,6 +184,16 @@ pub async fn install_agent(harness: Harness) -> Result<(), String> {
         return Err(no_installer(harness));
     }
     if !binpath::agent_installed(harness).await {
+        #[cfg(target_os = "linux")]
+        if needs_curl(harness) {
+            use crate::tool_install::{CANCELLED, NO_INSTALLER, NO_PRIVILEGE};
+            crate::tool_install::install_curl().await.map_err(|err| match err.as_str() {
+                // Sentinels pass through, so onboarding can hand the install
+                // to a terminal or report why.
+                CANCELLED | NO_INSTALLER | NO_PRIVILEGE => err,
+                _ => format!("{} needs curl, and installing it failed: {err}", harness.label()),
+            })?;
+        }
         let output = tokio::time::timeout(
             UPDATE_TIMEOUT,
             installer(script).stdin(Stdio::null()).kill_on_drop(true).output(),
@@ -203,6 +225,13 @@ pub async fn install_agent_in_terminal(harness: Harness) -> Result<(), String> {
         ("", docs) => crate::apps::open_url(docs).await,
         (command, _) => crate::apps::run_in_powershell(command).await,
     };
+    // curl first, under sudo, where the installer needs it and it is missing.
+    #[cfg(target_os = "linux")]
+    if needs_curl(harness) {
+        if let Some(curl) = crate::tool_install::curl_terminal_line() {
+            return crate::apps::run_in_terminal(&format!("{curl} && {}", harness.install_command()), "").await;
+        }
+    }
     #[cfg(not(windows))]
     crate::apps::run_in_terminal(harness.install_command(), "").await
 }

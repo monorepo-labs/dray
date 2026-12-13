@@ -335,6 +335,8 @@ pub enum OnboardingStep {
     Setup,
     AgentInstall,
     AgentSignIn,
+    /// Git for Windows, ahead of Claude Code there.
+    GitInstall,
     GithubInstall,
     GithubSignIn,
     Bot,

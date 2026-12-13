@@ -26,7 +26,15 @@ export function trackSignInGate(step: "shown" | "skipped", reason: GateReason) {
   void invoke("track_sign_in_gate", { step, reason }).catch(() => {});
 }
 
-export type OnboardingStep = "welcome" | "setup" | "agent_install" | "agent_sign_in" | "github_install" | "github_sign_in" | "bot";
+export type OnboardingStep =
+  | "welcome"
+  | "setup"
+  | "agent_install"
+  | "agent_sign_in"
+  | "git_install"
+  | "github_install"
+  | "github_sign_in"
+  | "bot";
 
 export type OnboardingFailure = "cancelled" | "timed_out" | "not_found" | "no_installer" | "no_privilege" | "unsupported" | "error";
 

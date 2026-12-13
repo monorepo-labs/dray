@@ -1102,9 +1102,9 @@ pub async fn recheck_glab() -> bool {
     binpath::glab().await.is_some()
 }
 
-/// Installs `gh` for onboarding ([`crate::gh_install`]), then looks for it
+/// Installs `gh` for onboarding ([`crate::tool_install`]), then looks for it
 /// again so the running app sees it. `Ok(false)` is an install that ran and
-/// left no `gh` Dray can find. `Err` is one of `gh_install`'s sentinels, or
+/// left no `gh` Dray can find. `Err` is one of `tool_install`'s sentinels, or
 /// `"no-brew"` on a Mac, which the caller answers by opening GitHub's page or
 /// a terminal; anything else is the installer's own last line.
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1112,7 +1112,7 @@ pub async fn install_gh() -> Result<bool, String> {
     if binpath::gh().await.is_some() {
         return Ok(true);
     }
-    let ran = crate::gh_install::install().await;
+    let ran = crate::tool_install::install_gh().await;
     // Found wins over the exit code: winget answers non-zero for a package it
     // already has, apt for an unrelated repo that failed to refresh.
     if recheck_gh().await {
@@ -1126,7 +1126,7 @@ pub async fn install_gh() -> Result<bool, String> {
 /// where there is none, which the caller answers with GitHub's page.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn install_gh_in_terminal() -> Result<(), String> {
-    let line = crate::gh_install::terminal_line().ok_or(crate::gh_install::NO_INSTALLER)?;
+    let line = crate::tool_install::gh_terminal_line().ok_or(crate::tool_install::NO_INSTALLER)?;
     #[cfg(windows)]
     return crate::apps::run_in_powershell(&line).await;
     #[cfg(not(windows))]

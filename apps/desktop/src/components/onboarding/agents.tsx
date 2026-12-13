@@ -24,6 +24,8 @@ const IN_APP_SIGN_IN = !IS_MAC;
 /// fx runs on macOS and Linux alone, so a Windows reader is never offered it.
 const HARNESSES = HARNESS_ORDER.filter((h) => !(IS_WINDOWS && h === "fx"));
 
+const NEEDS_GIT = "Claude Code needs Git for Windows";
+
 export type AgentSetup = {
   rows: SetupRow[];
   ready: SetupRow[];
@@ -130,29 +132,56 @@ export function useAgentSetup(): AgentSetup {
     }
   }, [readyKey]);
 
+  const inTerminalInstall = (harness: Harness) => {
+    inTerminal.current.add(harness);
+    mark(harness, "install");
+    void invoke("install_agent_in_terminal", { harness }, LOCAL).catch(() => {});
+  };
+
+  /// Git for Windows ahead of Claude Code, which runs under its Git Bash.
+  /// False where it is still missing, the card then failed.
+  const gitFirst = async (harness: Harness): Promise<boolean> => {
+    if (!IS_WINDOWS || harness !== "claude_code") return true;
+    mark(harness, "installing");
+    try {
+      if (await invoke<boolean>("ensure_git", {}, LOCAL)) trackOnboarding("git_install", "done");
+      return true;
+    } catch (err) {
+      trackOnboarding("git_install", "failed", { reason: onboardingFailure(err) });
+      mark(harness, "failed", `${NEEDS_GIT}: ${err}`);
+      return false;
+    }
+  };
+
+  const install = async (harness: Harness) => {
+    if (!(await gitFirst(harness))) return;
+    trackOnboarding("agent_install", "shown", { harness });
+    mark(harness, "installing");
+    try {
+      await invoke("install_agent", { harness }, LOCAL);
+    } catch (err) {
+      trackOnboarding("agent_install", "failed", { harness, reason: onboardingFailure(err) });
+      // curl's install could not ask for the password here; sudo can, in a terminal.
+      if (String(err) === "no-privilege") return inTerminalInstall(harness);
+      return mark(harness, "failed", String(err));
+    }
+    trackOnboarding("agent_install", "done", { harness });
+    rereadAgentAvailability();
+    await refresh();
+    await signIn(harness);
+  };
+
   const act = (harness: Harness) => {
     const row = rows.find((r) => r.harness === harness);
     if (!row) return;
-    if (row.state === "signin" || row.state === "signing") void signIn(harness);
-    else if (row.state === "failed" || (row.state === "install" && inTerminal.current.has(harness))) {
-      inTerminal.current.add(harness);
-      mark(harness, "install");
-      void invoke("install_agent_in_terminal", { harness }, LOCAL).catch(() => {});
-    } else if (row.state === "install") {
-      trackOnboarding("agent_install", "shown", { harness });
-      mark(harness, "installing");
-      invoke("install_agent", { harness }, LOCAL)
-        .then(async () => {
-          trackOnboarding("agent_install", "done", { harness });
-          rereadAgentAvailability();
-          await refresh();
-          await signIn(harness);
-        })
-        .catch((err) => {
-          trackOnboarding("agent_install", "failed", { harness, reason: onboardingFailure(err) });
-          mark(harness, "failed", String(err));
-        });
-    }
+    const installed = agents?.find((a) => a.harness === harness)?.installed;
+    // A Git install that failed is tried again, not handed to Claude's own.
+    const gitFailed = row.state === "failed" && row.error?.startsWith(NEEDS_GIT);
+    if (row.state === "signin" || row.state === "signing" || (gitFailed && installed))
+      void gitFirst(harness).then((ok) => (ok ? signIn(harness) : undefined));
+    else if (gitFailed) void install(harness);
+    else if (row.state === "failed" || (row.state === "install" && inTerminal.current.has(harness))) inTerminalInstall(harness);
+    else if (row.state === "install") void install(harness);
   };
 
   return {

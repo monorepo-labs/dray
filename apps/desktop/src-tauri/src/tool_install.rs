@@ -1,0 +1,412 @@
+//! Installs the system tools onboarding needs and a fresh machine lacks, each
+//! by the route its maker documents: `gh` (Homebrew on a Mac, winget on
+//! Windows, GitHub's own apt or rpm repo or the distro's package on Linux),
+//! Git for Windows (winget), which Claude Code needs there, and curl on a
+//! Linux that has none, which pi's and OpenCode's installers need.
+//!
+//! Callers look for the tool again afterwards rather than trusting the exit
+//! code: winget answers non-zero for a package it already has, and a package
+//! manager can fail on an unrelated repo after putting the tool in place.
+
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+
+use tokio::process::Command;
+
+/// Answered when this machine has nothing Dray can install with. The caller
+/// sends the reader to the tool's page.
+pub const NO_INSTALLER: &str = "no-installer";
+/// Linux only: a root install with no way to ask for the password here (no
+/// passwordless sudo, no polkit agent). The caller runs it in a terminal,
+/// where sudo can ask.
+pub const NO_PRIVILEGE: &str = "no-privilege";
+/// The reader turned the privilege prompt down.
+pub const CANCELLED: &str = "cancelled";
+
+const TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Installs `gh` here, without a window. `Ok` means the installer ran, not
+/// that `gh` is now found.
+pub async fn install_gh() -> Result<(), String> {
+    let (command, pkexec) = gh_installer().await?;
+    run(command, pkexec, "GitHub CLI").await
+}
+
+/// Runs one installer to its end, its failure reduced to a sentinel or its
+/// own last line.
+async fn run(mut command: Command, pkexec: bool, what: &str) -> Result<(), String> {
+    let output = tokio::time::timeout(TIMEOUT, command.stdin(Stdio::null()).kill_on_drop(true).output())
+        .await
+        .map_err(|_| format!("{what} install took too long"))?
+        .map_err(|err| format!("could not run the {what} installer: {err}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    // pkexec's own codes: 126 is the dialog dismissed, 127 no agent to ask
+    // with, or not allowed.
+    if pkexec {
+        match output.status.code() {
+            Some(126) => return Err(CANCELLED.into()),
+            Some(127) => return Err(NO_PRIVILEGE.into()),
+            _ => {}
+        }
+    }
+    let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let said = text.lines().map(str::trim).filter(|line| !line.is_empty()).last();
+    Err(said.map_or_else(|| format!("{what} install failed"), String::from))
+}
+
+/// The `gh` install as one line for a terminal, for when the in-app run
+/// failed or could not ask for the password. `None` where there is nothing
+/// to run.
+#[cfg(target_os = "linux")]
+pub fn gh_terminal_line() -> Option<String> {
+    if let Some(brew) = linuxbrew() {
+        return Some(format!("{} install gh", crate::apps::sh_quote(&brew.to_string_lossy())));
+    }
+    gh_script(&system_has).map(|script| format!("sudo sh -c {}", crate::apps::sh_quote(&script)))
+}
+
+/// [`gh_terminal_line`] on Windows: a PowerShell line, where winget shows its
+/// progress and the UAC prompt sits in front of the reader.
+#[cfg(windows)]
+pub fn gh_terminal_line() -> Option<String> {
+    Some(format!("winget install {}", winget_args("GitHub.cli").join(" ")))
+}
+
+#[cfg(target_os = "macos")]
+pub fn gh_terminal_line() -> Option<String> {
+    brew().map(|brew| format!("{} install gh", crate::apps::sh_quote(&brew.to_string_lossy())))
+}
+
+/// The installer, and whether it is pkexec, whose exit codes mean something
+/// of their own.
+#[cfg(target_os = "macos")]
+async fn gh_installer() -> Result<(Command, bool), String> {
+    // The Mac keeps its own sentinel: onboarding sends a Mac with no
+    // Homebrew to GitHub's page, which offers the .pkg.
+    let brew = brew().ok_or("no-brew")?;
+    Ok((brew_install(&brew), false))
+}
+
+#[cfg(target_os = "macos")]
+fn brew() -> Option<PathBuf> {
+    ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].into_iter().map(PathBuf::from).find(|p| p.exists())
+}
+
+#[cfg(unix)]
+fn brew_install(brew: &Path) -> Command {
+    let mut command = Command::new(brew);
+    // Its own update first can take minutes and changes nothing gh needs.
+    command.args(["install", "gh"]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
+    command
+}
+
+/// winget's arguments for `id`. The agreements are accepted up front since
+/// nothing can answer winget's own questions; a machine-wide package still
+/// raises UAC, which is the prompt it needs.
+#[cfg(windows)]
+fn winget_args(id: &str) -> [&str; 7] {
+    ["--id", id, "--exact", "--source", "winget", "--accept-package-agreements", "--accept-source-agreements"]
+}
+
+#[cfg(windows)]
+fn winget_install(winget: PathBuf, id: &str) -> Command {
+    let mut command = Command::new(winget);
+    command
+        .arg("install")
+        .args(winget_args(id))
+        .args(["--silent", "--disable-interactivity"])
+        .creation_flags(crate::platform::CREATE_NO_WINDOW);
+    command
+}
+
+#[cfg(windows)]
+async fn gh_installer() -> Result<(Command, bool), String> {
+    if let Some(winget) = winget() {
+        return Ok((winget_install(winget, "GitHub.cli"), false));
+    }
+    // Scoop is a PowerShell script behind a shim, and installs per user.
+    let scoop = std::env::home_dir().map(|h| h.join("scoop").join("shims").join("scoop.ps1")).filter(|p| p.is_file());
+    if let Some(scoop) = scoop {
+        let mut command = Command::new("powershell");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(scoop)
+            .args(["install", "gh"])
+            .creation_flags(crate::platform::CREATE_NO_WINDOW);
+        return Ok((command, false));
+    }
+    Err(NO_INSTALLER.into())
+}
+
+/// `winget.exe` on `PATH`, else where Windows keeps its app alias: a `PATH`
+/// inherited from before the App Installer arrived can lack it.
+#[cfg(windows)]
+fn winget() -> Option<PathBuf> {
+    let on_path = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).map(|dir| dir.join("winget.exe")).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let alias = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Microsoft").join("WindowsApps").join("winget.exe"));
+    on_path.into_iter().chain(alias).find(|p| p.is_file())
+}
+
+/// Makes sure Git for Windows is here, installing it with winget where it is
+/// not, and puts its `cmd` folder on this process's `PATH` so Dray's own
+/// `git` calls find it without a restart. Claude Code needs its Git Bash; an
+/// agent's children get its folders from [`crate::binpath`]'s known dirs.
+/// `Ok(true)` where it installed Git just now.
+#[cfg(windows)]
+pub async fn ensure_git() -> Result<bool, String> {
+    if let Some(root) = crate::binpath::git_for_windows() {
+        adopt_git(&root);
+        return Ok(false);
+    }
+    let winget = winget().ok_or(NO_INSTALLER)?;
+    let ran = run(winget_install(winget, "Git.Git"), false, "Git").await;
+    match crate::binpath::git_for_windows() {
+        Some(root) => {
+            adopt_git(&root);
+            Ok(true)
+        }
+        None => ran.and(Err("Git installed, but Dray can't find it".into())),
+    }
+}
+
+/// Git for Windows is Windows' alone.
+#[cfg(not(windows))]
+pub async fn ensure_git() -> Result<bool, String> {
+    Ok(false)
+}
+
+/// Puts `<root>\cmd` at the front of this process's `PATH`, where every bare
+/// `Command::new("git")` here looks. Safe on Windows, where std takes its own
+/// lock around every environment read and write.
+#[cfg(windows)]
+fn adopt_git(root: &std::path::Path) {
+    let cmd = root.join("cmd");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    if dirs.contains(&cmd) {
+        return;
+    }
+    dirs.insert(0, cmd);
+    if let Ok(joined) = std::env::join_paths(dirs) {
+        std::env::set_var("PATH", joined);
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn gh_installer() -> Result<(Command, bool), String> {
+    // Linuxbrew needs no root, so it goes first where the reader has it.
+    if let Some(brew) = linuxbrew() {
+        return Ok((brew_install(&brew), false));
+    }
+    as_root(gh_script(&system_has).ok_or(NO_INSTALLER)?).await
+}
+
+/// Installs curl, for an agent installer that fetches with it inside: pi's
+/// and OpenCode's. Fresh Ubuntu desktops ship wget and no curl.
+#[cfg(target_os = "linux")]
+pub async fn install_curl() -> Result<(), String> {
+    let (command, pkexec) = as_root(package_script("curl", &system_has).ok_or(NO_INSTALLER)?).await?;
+    run(command, pkexec, "curl").await
+}
+
+/// The curl install as a terminal line's first half, joined to what needs it
+/// with `&&`.
+#[cfg(target_os = "linux")]
+pub fn curl_terminal_line() -> Option<String> {
+    package_script("curl", &system_has).map(|script| format!("sudo sh -c {}", crate::apps::sh_quote(&script)))
+}
+
+/// `script` run as root: directly as root, by passwordless sudo, which is
+/// consent the reader already gave, or by pkexec's dialog in a graphical
+/// session. The flag says it is pkexec.
+#[cfg(target_os = "linux")]
+async fn as_root(script: String) -> Result<(Command, bool), String> {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &script]);
+        return Ok((command, false));
+    }
+    if let Some(sudo) = system_tool("sudo") {
+        let ok = Command::new(&sudo)
+            .args(["-n", "true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+        if ok.is_ok_and(|s| s.success()) {
+            let mut command = Command::new(sudo);
+            command.args(["-n", "/bin/sh", "-c", &script]);
+            return Ok((command, false));
+        }
+    }
+    let graphical = std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some();
+    if let Some(pkexec) = system_tool("pkexec").filter(|_| graphical) {
+        let mut command = Command::new(pkexec);
+        command.args(["/bin/sh", "-c", &script]);
+        return Ok((command, true));
+    }
+    Err(NO_PRIVILEGE.into())
+}
+
+#[cfg(target_os = "linux")]
+fn linuxbrew() -> Option<PathBuf> {
+    let home = std::env::home_dir();
+    [Some(PathBuf::from("/home/linuxbrew/.linuxbrew/bin/brew")), home.map(|h| h.join(".linuxbrew/bin/brew"))]
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_file())
+}
+
+/// A system binary by its usual paths, never the inherited `PATH`, which an
+/// AppImage fronts with its own `usr/bin`.
+#[cfg(target_os = "linux")]
+fn system_tool(name: &str) -> Option<PathBuf> {
+    ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].into_iter().map(|dir| Path::new(dir).join(name)).find(|p| p.is_file())
+}
+
+#[cfg(target_os = "linux")]
+fn system_has(name: &str) -> bool {
+    system_tool(name).is_some()
+}
+
+/// The root script installing the distro's own `package` with whichever
+/// package manager `has` finds. apt tries before refreshing its lists, since
+/// a fresh install's lists are usually current and the refresh is slow.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn package_script(package: &str, has: &dyn Fn(&str) -> bool) -> Option<String> {
+    Some(if has("apt-get") {
+        format!(
+            "export DEBIAN_FRONTEND=noninteractive\napt-get install -y {package} || {{ apt-get update || true; apt-get install -y {package}; }}"
+        )
+    } else if has("dnf") {
+        format!("dnf install -y {package}")
+    } else if has("yum") {
+        format!("yum install -y {package}")
+    } else if has("zypper") {
+        format!("zypper --non-interactive install {package}")
+    } else if has("pacman") {
+        format!("pacman -S --noconfirm --needed {package}")
+    } else if has("apk") {
+        format!("apk add {package}")
+    } else {
+        return None;
+    })
+}
+
+/// The root script installing `gh`: GitHub's own repo where it publishes one
+/// (apt, dnf/yum, zypper), so the reader gets a current `gh` rather than the
+/// one their release froze, and the distro's package on Arch and Alpine,
+/// whose own is current. On apt and dnf a repo that cannot be fetched falls
+/// back to the distro's package.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn gh_script(has: &dyn Fn(&str) -> bool) -> Option<String> {
+    const FETCH: &str = "fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL \"$1\"; else wget -qO- \"$1\"; fi; }";
+    let body = if has("apt-get") {
+        "export DEBIAN_FRONTEND=noninteractive
+k=/etc/apt/keyrings/githubcli-archive-keyring.gpg
+mkdir -p -m 755 /etc/apt/keyrings
+if fetch https://cli.github.com/packages/githubcli-archive-keyring.gpg > \"$k.tmp\"; then
+  mv \"$k.tmp\" \"$k\" && chmod go+r \"$k\"
+  echo \"deb [arch=$(dpkg --print-architecture) signed-by=$k] https://cli.github.com/packages stable main\" > /etc/apt/sources.list.d/github-cli.list
+else
+  rm -f \"$k.tmp\"
+fi
+apt-get update || true
+apt-get install -y gh"
+            .to_string()
+    } else if has("dnf") || has("yum") {
+        let pm = if has("dnf") { "dnf" } else { "yum" };
+        format!("r=/etc/yum.repos.d/gh-cli.repo\nfetch https://cli.github.com/packages/rpm/gh-cli.repo > \"$r\" || rm -f \"$r\"\n{pm} install -y gh")
+    } else if has("zypper") {
+        "zypper --non-interactive addrepo https://cli.github.com/packages/rpm/gh-cli.repo || true
+zypper --non-interactive --gpg-auto-import-keys install gh"
+            .to_string()
+    } else {
+        return package_script("github-cli", has);
+    };
+    Some(format!("set -e\n{FETCH}\n{body}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MANAGERS: [&str; 6] = ["apt-get", "dnf", "yum", "zypper", "pacman", "apk"];
+
+    /// Each package manager gets its own route, apt and dnf by GitHub's repo,
+    /// and a machine with none gets nothing to run rather than a guess.
+    #[test]
+    fn gh_has_a_route_per_package_manager() {
+        let gh = |name: &'static str| gh_script(&move |n: &str| n == name);
+        let apt = gh("apt-get").unwrap();
+        assert!(apt.contains("https://cli.github.com/packages stable main"));
+        assert!(apt.ends_with("apt-get install -y gh"));
+        assert!(gh("dnf").unwrap().ends_with("dnf install -y gh"));
+        assert!(gh("yum").unwrap().ends_with("yum install -y gh"));
+        assert!(gh("zypper").unwrap().contains("gh-cli.repo"));
+        assert_eq!(gh("pacman").unwrap(), "pacman -S --noconfirm --needed github-cli");
+        assert_eq!(gh("apk").unwrap(), "apk add github-cli");
+        assert_eq!(gh_script(&|_| false), None);
+    }
+
+    #[test]
+    fn curl_has_a_route_per_package_manager() {
+        for pm in MANAGERS {
+            let script = package_script("curl", &|n| n == pm).unwrap();
+            assert!(script.contains(pm.trim_end_matches("-get")) && script.contains("curl"), "{pm}: {script}");
+        }
+        assert_eq!(package_script("curl", &|_| false), None);
+    }
+
+    /// Every route is valid sh, since a syntax error would read as the
+    /// install failing for no reason the reader could act on.
+    #[cfg(unix)]
+    #[test]
+    fn every_script_parses() {
+        for pm in MANAGERS {
+            let has = |n: &str| n == pm;
+            for script in [gh_script(&has).unwrap(), package_script("curl", &has).unwrap()] {
+                let status = std::process::Command::new("/bin/sh").args(["-n", "-c", &script]).status().unwrap();
+                assert!(status.success(), "{pm}: {script}");
+            }
+        }
+    }
+
+    /// The real install on a machine with no `gh`, then the same process
+    /// finding it: what onboarding's card relies on. Run by
+    /// `onboarding-windows.yml` on a runner whose `gh` it removed first.
+    #[tokio::test]
+    #[ignore = "installs gh for real"]
+    async fn live_gh_install_is_found_without_a_restart() {
+        assert_eq!(crate::binpath::gh().await, None, "gh must be missing first");
+        assert_eq!(crate::github::install_gh().await, Ok(true));
+        let gh = crate::binpath::gh().await.expect("found in this same process");
+        let out = std::process::Command::new(&gh).arg("--version").output().unwrap();
+        assert!(out.status.success());
+        println!("gh found at {}: {}", gh.display(), String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or(""));
+    }
+
+    /// Git for Windows installed for real, then a bare `git` from this same
+    /// process running: Dray's own git calls are all bare.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "installs Git for real"]
+    async fn live_git_install_is_found_without_a_restart() {
+        assert_eq!(crate::binpath::git_for_windows(), None, "Git must be missing first");
+        assert_eq!(ensure_git().await, Ok(true));
+        let root = crate::binpath::git_for_windows().expect("found in this same process");
+        assert!(root.join("bin").join("bash.exe").is_file());
+        let out = std::process::Command::new("git").arg("--version").output().unwrap();
+        assert!(out.status.success());
+        println!("Git at {}: {}", root.display(), String::from_utf8_lossy(&out.stdout).trim());
+    }
+}
