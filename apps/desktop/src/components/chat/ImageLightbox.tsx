@@ -3,12 +3,17 @@ import { Dialog } from "radix-ui";
 import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Play, X } from "lucide-react";
 
 import VideoPlayer from "@/components/chat/VideoPlayer";
+import { usePictureView } from "@/hooks/usePictureView";
+import { cachedImage, rememberImage } from "@/lib/imageCache";
 import { Button } from "@/components/ui/button";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { useFirstFrame } from "@/hooks/useFirstFrame";
 import { cn } from "@/lib/utils";
 
-export type LightboxImage = { src: string; name: string; video?: boolean };
+/// `pending`: a picture with nothing to draw yet, a file read through
+/// `read_file` that reads once the viewer steps to it. Drawn as a pulsing box,
+/// so the strip never skips it.
+export type LightboxImage = { src: string; name: string; video?: boolean; pending?: boolean };
 
 /// A picture's or a recording's thumbnail, cropped square to its box. A video
 /// shows its first frame under a play mark, since a still is otherwise
@@ -20,26 +25,46 @@ export function Thumb({
   item,
   className,
   small = false,
+  pictureKey = null,
 }: {
   item: LightboxImage;
   className?: string;
   /// A smaller play mark, for a thumb a list row's height.
   small?: boolean;
+  /// The picture's path, qualified for its server, for a thumb in a chat: it
+  /// then loads while near the view ([imageCache]). Without one it is left to
+  /// the webview's lazy loading.
+  pictureKey?: string | null;
 }) {
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const loading = loadedSrc !== item.src && "animate-pulse bg-muted";
   // An error stops the pulse too, or a broken file shimmers forever.
   const done = () => setLoadedSrc(item.src);
   const first = useFirstFrame();
+  const pic = usePictureView(item.video ? null : pictureKey);
+  if (item.pending) return <span className={cn("block animate-pulse bg-muted", className)} />;
   if (!item.video) {
+    const cached = pictureKey ? cachedImage(pictureKey) : null;
+    const decoded = !!cached?.decoded && cached.src === item.src;
+    // Its box is fixed, so an undrawn thumb needs no stand-in.
+    const src = pic.drawn ? item.src : undefined;
     return (
       <img
-        src={item.src}
+        ref={pic.ref}
+        src={src}
         alt=""
-        loading="lazy"
-        decoding="async"
-        onLoad={done}
-        onError={done}
+        loading={pictureKey ? "eager" : "lazy"}
+        decoding={decoded ? "sync" : "async"}
+        onLoad={
+          src
+            ? (e) => {
+                done();
+                pic.onLoad(e);
+                if (pictureKey) rememberImage(pictureKey, src);
+              }
+            : undefined
+        }
+        onError={src ? done : undefined}
         className={cn("object-cover", loading, className)}
       />
     );
@@ -170,7 +195,9 @@ export default function ImageLightbox({
             onClick={closeOnBackdrop}
             className="flex min-h-0 w-full flex-1 items-center justify-center"
           >
-            {current.video ? (
+            {current.pending ? (
+              <div className="size-[min(60vh,60vw)] animate-pulse rounded-lg bg-white/10" />
+            ) : current.video ? (
               // Keyed so stepping away stops it rather than carrying the
               // playhead onto the next recording.
               <VideoPlayer key={current.src} src={current.src} className="max-h-[75vh] max-w-[80vw]" />

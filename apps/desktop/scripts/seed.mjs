@@ -13,6 +13,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
+import zlib from "node:zlib";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -27,6 +28,7 @@ const SCENARIOS = {
   bot: "a bot whose tasks are working, idle, done, waiting on you, asking a question, set aside and idle on subtasks, with replies",
   machines: "an unreachable machine, one turned off and a stopped Boat sandbox",
   pr: "a merge card in the bot's chat for the newest merged PR on monorepo-labs/dray, or the one --pr <number> names (needs gh)",
+  pictures: "three chats full of 2880×1800 screenshots, 30 turns each: proof shots, markdown pictures read through read_file with galleries, and a bot's chat",
   gitlab: "a merge card in the bot's chat for the newest merged MR on --gitlab <host>/<group>/<project>, or your own open one with --gitlab-mr <iid> (needs glab)",
 };
 
@@ -674,7 +676,169 @@ function seedGitlab() {
   return `gitlab: merge cards for ${mrs.map((mr) => `!${mr.iid}`).join(", ")} in Seed Bot's chat`;
 }
 
-const RUN = { projects: seedProjects, bot: seedBot, machines: seedMachines, pr: seedPr, gitlab: seedGitlab };
+
+// ── pictures ─────────────────────────────────────────────────────────────────
+
+/** A seeded PRNG (mulberry32), so a picture is the same every seed. */
+function rng(seed) {
+  return () => {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const CRC = new Int32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c; });
+function crc(buf) { let c = -1; for (const b of buf) c = CRC[(c ^ b) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; }
+function chunk(type, data) {
+  const out = Buffer.alloc(12 + data.length);
+  out.writeUInt32BE(data.length, 0); out.write(type, 4, "ascii"); data.copy(out, 8);
+  out.writeUInt32BE(crc(out.subarray(4, 8 + data.length)), 8 + data.length);
+  return out;
+}
+/**
+ * A PNG that reads like a screenshot to the decoder and the wire: 2880×1800,
+ * gradients, text-like runs and a noisy card, about 3MB. Numbered in its title
+ * bar, so a tester can tell which one is on screen.
+ */
+function screenshotPng(n, W = 2880, H = 1800) {
+  const rand = rng(n * 7919 + 1);
+  const hue = (n * 47) % 360;
+  const tint = [Math.round(128 + 100 * Math.cos(hue * Math.PI / 180)), Math.round(128 + 100 * Math.cos((hue - 120) * Math.PI / 180)), Math.round(128 + 100 * Math.cos((hue + 120) * Math.PI / 180))];
+  const px = Buffer.alloc(W * H * 3);
+  const c8 = (v) => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
+  const put = (x, y, r, g, b) => { const i = (y * W + x) * 3; px[i] = c8(r); px[i + 1] = c8(g); px[i + 2] = c8(b); };
+  // Page: a soft gradient; a dark title bar; a sidebar; a "photo" card full of noise.
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let r, g, b;
+    if (y < 110) [r, g, b] = [34, 36, 40];
+    else if (x < 520) [r, g, b] = [242, 243, 245];
+    else { const t = y / H; r = 250 - 30 * t; g = 250 - 20 * t; b = 252 - 10 * t; }
+    put(x, y, r, g, b);
+  }
+  const cx = 1700, cy = 300, cw = 1000, ch = 640;
+  for (let y = cy; y < cy + ch; y++) for (let x = cx; x < cx + cw; x++) {
+    const t = (x - cx) / cw, u = (y - cy) / ch;
+    const noise = (rand() - 0.5) * 32;
+    put(x, y, tint[0] * (1 - u) + 60 * t + noise, tint[1] * (1 - t) + 40 * u + noise, tint[2] * 0.6 + 80 * u * t + noise);
+  }
+  // Text: lines of dark dashes, words of random length.
+  for (let line = 0; line < 30; line++) {
+    const y0 = 200 + line * 50;
+    if (y0 + 18 > H) break;
+    let x = 600;
+    const end = line > 1 && line < 15 ? 1640 : 2780;
+    while (x < end) {
+      const w = 20 + Math.floor(rand() * 120);
+      if (x + w > end) break;
+      for (let y = y0; y < y0 + 18; y++) for (let xx = x; xx < x + w; xx++) put(xx, y, 60 + rand() * 30, 62 + rand() * 30, 70 + rand() * 30);
+      x += w + 14;
+    }
+  }
+  for (let i = 0; i < 14; i++) for (let y = 160 + i * 70; y < 160 + i * 70 + 22; y++) for (let x = 40; x < 40 + 200 + ((i * 53) % 220); x++) put(x, y, 120, 124, 132);
+  // Its number, big, in the title bar: a 3×5 font at 16px a cell.
+  const FONT = ["111101101101111", "010110010010111", "111001111100111", "111001111001111", "101101111001001", "111100111001111", "111100111101111", "111001001001001", "111101111101111", "111101111001111"];
+  [...String(n)].forEach((d, k) => {
+    const glyph = FONT[+d];
+    for (let gy = 0; gy < 5; gy++) for (let gx = 0; gx < 3; gx++) {
+      if (glyph[gy * 3 + gx] !== "1") continue;
+      for (let y = 15 + gy * 16; y < 15 + gy * 16 + 16; y++) for (let x = 40 + k * 64 + gx * 16; x < 40 + k * 64 + gx * 16 + 16; x++) put(x, y, 250, 250, 250);
+    }
+  });
+  // Sub filter on every row.
+  const raw = Buffer.alloc(H * (1 + W * 3));
+  for (let y = 0; y < H; y++) {
+    const o = y * (1 + W * 3); raw[o] = 1;
+    for (let i = 0; i < W * 3; i++) raw[o + 1 + i] = (px[y * W * 3 + i] - (i >= 3 ? px[y * W * 3 + i - 3] : 0)) & 255;
+  }
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw, { level: 6 })), chunk("IEND", Buffer.alloc(0))]);
+}
+const PICTURES = 30;
+const recordings = () => path.join(home, "browser", "recordings", "5eedpics");
+
+/** Writes picture `n` once, and links it under every other name it is drawn by. */
+function picture(n, ...to) {
+  const first = path.join(P.seed, "shots", `${String(n).padStart(2, "0")}.png`);
+  if (!fs.existsSync(first)) {
+    fs.mkdirSync(path.dirname(first), { recursive: true });
+    fs.writeFileSync(first, screenshotPng(n));
+  }
+  for (const file of to) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.rmSync(file, { force: true });
+    fs.linkSync(first, file);
+  }
+  return to;
+}
+
+function seedPictures() {
+  const web = REPOS.web();
+  attachProjects([web]);
+  const pad = (n) => String(n).padStart(2, "0");
+
+  // Proof shots where `dray browser` keeps them, which the webview loads itself.
+  const shotsId = sid(6, 1);
+  const shots = [];
+  for (let n = 1; n <= PICTURES; n++) {
+    const [shot] = picture(n, path.join(recordings(), `a-${pad(n)}.png`));
+    if (n % 6 === 0) {
+      const [sent] = picture(n, path.join(P.attachments(shotsId), `sent-${pad(n)}.png`));
+      shots.push({ user: `Step ${n}: here is what I see.`, images: [{ path: sent, url: null, mimeType: "image/png" }] });
+    } else {
+      shots.push({ user: `Step ${n}: check the page again.` });
+    }
+    if (n % 7 === 0) {
+      const [read] = picture(n, path.join(P.attachments(shotsId), `read-${pad(n)}.png`));
+      const callId = `toolu_5eedpic${pad(n)}`;
+      shots.push(
+        { payload: { type: "tool_call_started", callId, name: "Read", toolType: "file_read", input: { file_path: read }, rawInput: null, title: null } },
+        { payload: { type: "tool_call_completed", callId, result: { text: "", isError: false, structured: null, exitCode: null, durationMs: 40, images: [{ path: read, url: null, mimeType: "image/png" }] } } },
+      );
+    }
+    shots.push({ say: `Checked step ${n}. Screenshot: ${shot}` }, { done: true });
+  }
+
+  // Markdown pictures outside Dray's folders: refused by the asset protocol and
+  // read through read_file, the costliest route. Two turns carry a row of three.
+  const files = [];
+  for (let n = 1; n <= PICTURES; n++) {
+    const [one] = picture(n, path.join(P.seed, "files", `b-${pad(n)}.png`));
+    files.push({ user: `Render step ${n}.` });
+    if (n % 10 === 0) {
+      const row = [1, 2, 3].map((k) => picture((n + k) % PICTURES + 1, path.join(P.seed, "files", `b-${pad(n)}-${k}.png`))[0]);
+      files.push({ say: `Step ${n}, three views:\n\n${row.map((f, k) => `![view ${k + 1}](${f})`).join(" ")}\n\nAll three match.` });
+    } else {
+      files.push({ say: `Step ${n} rendered:\n\n![step ${n}](${one})\n\nLooks right.` });
+    }
+    files.push({ done: true });
+  }
+
+  const botId = sid(6, 0xb07);
+  const chatId = sid(6, 3);
+  const dir = P.botDir(botId);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "AGENTS.md"), "Tester for acme-web.\n\nYou check pages and send a screenshot of each.\n");
+  fs.writeFileSync(path.join(dir, ".gitignore"), "/CLAUDE.md\n");
+  const botPath = fs.realpathSync(dir);
+  const bots = readJson(P.bots, []).filter((b) => b.id !== botId);
+  bots.push({ id: botId, name: "Picture Bot", path: botPath, created: ago(600), avatar: { shape: "nub", hue: 200 } });
+  writeJson(P.bots, bots);
+  const chat = [];
+  for (let n = 1; n <= PICTURES; n++) {
+    const [shot] = picture(n, path.join(recordings(), `bot-${pad(n)}.png`));
+    chat.push({ user: `How does page ${n} look?` }, { say: `Page ${n} looks right. Proof: ${shot}` }, { done: true });
+  }
+
+  writeSessions([
+    session({ id: shotsId, title: "Pictures: proof shots", cwd: web, minutesAgo: 3, turns: shots }),
+    session({ id: sid(6, 2), title: "Pictures: markdown files", cwd: web, minutesAgo: 4, turns: files }),
+    session({ id: chatId, title: "Picture Bot", cwd: botPath, project: botPath, minutesAgo: 2, branch: null, turns: chat }),
+  ]);
+  return `pictures: three chats of ${PICTURES} turns, ${PICTURES} distinct 2880×1800 screenshots of about 3MB, linked under every name they are drawn by`;
+}
+
+const RUN = { projects: seedProjects, bot: seedBot, machines: seedMachines, pr: seedPr, gitlab: seedGitlab, pictures: seedPictures };
 
 // ── reset ────────────────────────────────────────────────────────────────────
 
@@ -703,6 +867,7 @@ function reset() {
   const seedProjects = path.join(P.seed, "projects");
   writeJson(P.projects, readJson(P.projects, []).filter((p) => !p.path.startsWith(fs.existsSync(seedProjects) ? fs.realpathSync(seedProjects) : seedProjects)));
   fs.rmSync(P.seed, { recursive: true, force: true });
+  fs.rmSync(recordings(), { recursive: true, force: true });
   return `reset: removed ${gone.length} session(s)${wipeAll ? ", every bot, question and machine" : " and every seeded bot, question and machine"}`;
 }
 
