@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
 import { useTheme } from "@/hooks/useTheme";
+import { DEFAULT_THEME, hasLightMode } from "@/lib/theme";
 import "../App.css";
 
 /// The idle task orb as the composer draws it beside a bot's task count, and
@@ -37,7 +38,7 @@ function inkOf(canvas: HTMLCanvasElement): string | null {
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 function Page() {
-  const { resolvedMode, setMode } = useTheme();
+  const { theme, mode, setTheme, setMode } = useTheme();
   const idle = useRef<HTMLSpanElement>(null);
   const [working, setWorking] = useState(false);
   const [rate, setRate] = useState("counting…");
@@ -52,18 +53,20 @@ function Page() {
     return () => clearInterval(timer);
   }, []);
 
-  /// Waits out a blink, flips the mode, and reads the ink 300ms on: far less
-  /// than the ~2.2s a sleeping orb waits for its next blink.
+  /// Flips the mode and reads the ink 300ms on: far less than the ~2.2s a
+  /// sleeping orb waits for its next blink. A dark-only palette has no other
+  /// mode to flip to, so the check borrows Dray's, and puts back what it moved.
   const check = async () => {
     const canvas = idle.current!.querySelector("canvas")!;
     setVerdict("checking…");
+    if (!hasLightMode(theme)) setTheme(DEFAULT_THEME);
     await wait(700);
     const before = inkOf(canvas);
-    const mode = resolvedMode;
-    setMode(mode === "dark" ? "light" : "dark");
+    setMode(document.documentElement.dataset.mode === "dark" ? "light" : "dark");
     await wait(300);
     const after = inkOf(canvas);
     setMode(mode);
+    setTheme(theme);
     const pass = before !== null && after !== null && before !== after;
     setVerdict(`${pass ? "PASS" : "FAIL"}: ink ${before} → ${after} 300ms after the mode flipped`);
   };
