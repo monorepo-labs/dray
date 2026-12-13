@@ -2,16 +2,11 @@
 # a runner whose own gh is removed first and taken off PATH, then found by the
 # same process with no restart; then each agent's Install, one step each so
 # one failing leaves the rest to answer, and its sign-in terminal's line run
-# through PowerShell. Publishes nothing. A push to this
-# branch that touches this file runs it too, until it is on main.
+# through PowerShell. Publishes nothing.
 name: Onboarding on Windows
 
 on:
   workflow_dispatch:
-  # Until this file is on main, where workflow_dispatch can first see it.
-  push:
-    branches: [worktree-brisk-khaki-inlet]
-    paths: [.github/workflows/onboarding-windows.yml]
 
 permissions:
   contents: read
