@@ -30,7 +30,8 @@ export default function AgentSignIn({
   server: ServerId;
   /// The agent to sign in; null closes the dialog.
   agent: SignInAgent | null;
-  onClose: (signedIn: boolean) => void;
+  /// `failure` is the error on screen when the reader closed it, if any.
+  onClose: (signedIn: boolean, failure?: unknown) => void;
   /// A z-index class for overlay and dialog both, raised over onboarding.
   layer?: string;
 }) {
@@ -130,7 +131,7 @@ export default function AgentSignIn({
   const device = agent !== "claude" && agent !== "antigravity";
 
   return (
-    <Dialog open={!!agent} onOpenChange={(next) => !next && onClose(false)}>
+    <Dialog open={!!agent} onOpenChange={(next) => !next && onClose(false, error ?? undefined)}>
       <DialogContent showClose className={cn("sm:max-w-100", layer)} overlayClassName={layer}>
         <DialogHeader>
           <DialogTitle>Sign in to {label}</DialogTitle>
@@ -183,7 +184,7 @@ export default function AgentSignIn({
           <FailureLine error={error} onUpdated={() => setAttempt((n) => n + 1)} />
           <div className="flex items-center justify-end gap-2">
             {device && start && !error && <Spinner className="mr-auto size-3.5 text-muted-foreground" />}
-            <Button type="button" variant="outline" onClick={() => onClose(false)}>
+            <Button type="button" variant="outline" onClick={() => onClose(false, error ?? undefined)}>
               Cancel
             </Button>
             {!device && (

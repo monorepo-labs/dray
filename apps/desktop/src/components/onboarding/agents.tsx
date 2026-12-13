@@ -180,7 +180,7 @@ export type GithubSetup = {
   act: () => void;
   /// The in-app sign-in is open.
   signingIn: boolean;
-  closeSignIn: (signedIn: boolean) => void;
+  closeSignIn: (signedIn: boolean, failure?: unknown) => void;
 };
 
 /// `gh` on this machine, installed and signed in, read the way Settings reads
@@ -230,7 +230,7 @@ export function useGithubSetup(): GithubSetup {
     });
   };
 
-  const closeSignIn = (signedIn: boolean) => {
+  const closeSignIn = (signedIn: boolean, failure?: unknown) => {
     setSigningIn(false);
     if (signedIn) {
       void read().then(() => setDoing(null));
@@ -238,7 +238,7 @@ export function useGithubSetup(): GithubSetup {
     }
     setDoing(null);
     signInStarted.current = false;
-    trackOnboarding("github_sign_in", "failed", { reason: "cancelled" });
+    trackOnboarding("github_sign_in", "failed", { reason: failure === undefined ? "cancelled" : onboardingFailure(failure) });
   };
 
   /// The install in a terminal: sudo can ask for the password there, and

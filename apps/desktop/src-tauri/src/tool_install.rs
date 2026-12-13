@@ -197,9 +197,9 @@ fn adopt_git(root: &std::path::Path) {
 fn put_first_on_path(dir: PathBuf) {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-    if dirs.contains(&dir) {
-        return;
-    }
+    // Moved, not skipped, when already listed: an older copy earlier on PATH
+    // would otherwise still win.
+    dirs.retain(|d| d != &dir);
     dirs.insert(0, dir);
     if let Ok(joined) = std::env::join_paths(dirs) {
         std::env::set_var("PATH", joined);
