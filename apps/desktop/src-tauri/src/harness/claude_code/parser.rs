@@ -105,6 +105,10 @@ pub enum ControlRequest {
     /// One JSON-RPC message for the SDK MCP server a bot is spawned with. See
     /// [no_reply](super::no_reply).
     McpMessage { message: Value },
+    /// An MCP server's `elicitation/create`, forwarded for the host to put to
+    /// the user. Answered with an elicitation result, never a permission
+    /// verdict: the CLI reads `action`, and a `behavior` reply is no answer.
+    Elicitation(ElicitationRequest),
     /// A subtype this build doesn't answer. Distinct from a parse failure: the
     /// line is understood well enough to know it needs a reply we can't give,
     /// which the read loop turns into an automatic denial so the turn proceeds.
@@ -149,6 +153,36 @@ pub struct PermissionRequest {
     /// Set when the call came from inside a subagent.
     #[serde(default)]
     pub agent_id: Option<String>,
+}
+
+/// An MCP server asking the user for input. Every field defaulted: a request
+/// that fails to parse can only be refused, and one Dray can read is one it
+/// may be able to draw.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ElicitationRequest {
+    #[serde(default)]
+    pub mcp_server_name: String,
+    /// The server's own sentence, the question itself.
+    #[serde(default)]
+    pub message: String,
+    /// `form` or `url`; absent means form, as in MCP.
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub elicitation_id: Option<String>,
+    /// The JSON Schema of what a form asks for.
+    #[serde(default)]
+    pub requested_schema: Option<Value>,
+    /// From the server's `_meta['anthropic/permissionDisplay']`, as on
+    /// `can_use_tool`.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 /// The name the CLI gives its own question-asking tool. It arrives as an
@@ -1296,6 +1330,29 @@ mod tests {
         assert!(matches!(
             request.permission_suggestions[2],
             PermissionUpdate::SetMode { .. }
+        ));
+    }
+
+    /// An MCP server's elicitation, in the SDK's documented shape. Was refused
+    /// as `Unsupported` with a permission verdict, which the CLI cannot read.
+    #[test]
+    fn parses_an_elicitation_request() {
+        let line = r#"{"type":"control_request","request_id":"e1","request":{"subtype":"elicitation","mcp_server_name":"deploys","message":"Deploy?","mode":"form","requested_schema":{"type":"object","properties":{}}}}"#;
+        let Ok(ClaudeCodeEvent::ControlRequest {
+            request: ControlRequest::Elicitation(request),
+            ..
+        }) = parse_line(line)
+        else {
+            panic!("an elicitation parses as one");
+        };
+        assert_eq!(request.mcp_server_name, "deploys");
+        assert_eq!(request.message, "Deploy?");
+        assert_eq!(request.mode.as_deref(), Some("form"));
+
+        let url = r#"{"type":"control_request","request_id":"e2","request":{"subtype":"elicitation","mcp_server_name":"s","message":"Sign in","mode":"url","url":"https://example.com","elicitation_id":"el-1"}}"#;
+        assert!(matches!(
+            parse_line(url),
+            Ok(ClaudeCodeEvent::ControlRequest { request: ControlRequest::Elicitation(_), .. })
         ));
     }
 
