@@ -42,6 +42,16 @@
   animation-duration: var(--bf-blink, 2s);
 }
 
+/* A moving face on a layer of its own, or each frame repaints the row
+   under it: the repaint that cost the orb ~1GB an hour of backing stores
+   on a Mac (DRA-159, #2140). Moving faces only, since a layer is a
+   backing store too. No `contain: paint`: a breath grows past the box. */
+.bot-face[data-motion][data-state="alive"],
+.bot-face[data-motion][data-state="working"],
+.bot-face[data-rolling] {
+  will-change: transform;
+}
+
 /* Working: the eyes squash round and fade as three dots fade in where they
    were, in 0.3s, and come back the same way when work ends. */
 .bot-face .bf-eye-l,
@@ -75,21 +85,23 @@
 }
 
 /* The dots rise one after another, a chat app's "typing…": 1.2s a round,
-   each 0.15s behind the last, dimming only a little between. */
+   each 0.15s behind the last, dimming only a little between. Only while
+   working: pulsing unseen on every idle face, they kept the window
+   repainting at rest (#2140). */
 .bot-face .bf-dot {
   transform-box: fill-box;
   transform-origin: center;
 }
 
-.bot-face[data-motion] .bf-dot {
+.bot-face[data-motion][data-state="working"] .bf-dot {
   animation: bf-dot 1.2s ease-in-out infinite;
 }
 
-.bot-face[data-motion] .bf-dot:nth-child(2) {
+.bot-face[data-motion][data-state="working"] .bf-dot:nth-child(2) {
   animation-delay: 0.15s;
 }
 
-.bot-face[data-motion] .bf-dot:nth-child(3) {
+.bot-face[data-motion][data-state="working"] .bf-dot:nth-child(3) {
   animation-delay: 0.3s;
 }
 
