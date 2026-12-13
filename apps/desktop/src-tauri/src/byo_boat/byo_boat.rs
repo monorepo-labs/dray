@@ -2770,11 +2770,16 @@ pub async fn boat_start_machine(repo: String, size: Option<String>, provider: Op
 /// the agent starting the task chooses each time. A plan refusing it says
 /// so and leaves the saved size alone.
 pub async fn start_sized_machine(repo: String, p: Account, spec: Option<&str>) -> Result<String, String> {
-    let size = match spec {
-        Some(spec) => p.provider.size_by_spec(spec)?,
-        None => p.default_size(),
-    };
-    start_machine(repo, p, size.to_string(), true).await
+    start_machine(repo, p, task_size(p.provider, spec)?.to_string(), true).await
+}
+
+/// The size a `--size` spec names on `p`, else its default. Takes no saved
+/// size, so the app's pick can never reach a CLI task.
+fn task_size(p: Provider, spec: Option<&str>) -> Result<&'static str, String> {
+    match spec {
+        Some(spec) => p.size_by_spec(spec),
+        None => Ok(p.default_size()),
+    }
 }
 
 /// A size asked for one task that the plan doesn't start, and the ones it does.
@@ -3579,6 +3584,14 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             assert_eq!(bad.verify().await.err().map(|e| e.0), Some(ConnectFailure::Rejected), "{who}");
             c.verify().await.unwrap_or_else(|e| panic!("{who}: {}", e.1));
             assert!(!c.allowed_sizes().await.is_empty(), "{who}");
+            if p == Provider::Boat {
+                let refused = create(&c, Source::Image(&boat_api::image()), "o/r task", &mint_token(), "large", true).await.unwrap_err();
+                assert_eq!(
+                    pinned_refusal(&c, "large", refused).await,
+                    "Your Boat plan doesn't start 8cpu-16gb. It starts 2cpu-4gb, 4cpu-8gb.",
+                    "a size asked for one task names the plan's sizes"
+                );
+            }
 
             let size = p.default_size();
             let from = if p == Provider::Boat { boat_api::image() } else { stock(p).to_string() };
@@ -3841,6 +3854,8 @@ BUILD FAILED in 41s\n\
     #[test]
     fn a_spec_maps_onto_each_providers_own_size() {
         assert_eq!(Provider::Boat.size_by_spec("8cpu-16gb"), Ok("large"));
+        assert_eq!(task_size(Provider::Boat, Some("8cpu-16gb")), Ok("large"));
+        assert!(task_size(Provider::E2b, Some("8cpu-16gb")).is_err());
         assert_eq!(Provider::Boat.size_by_spec("16CPU-32GB"), Ok("xlarge"));
         assert_eq!(Provider::Instabox.size_by_spec("8cpu-16gb"), Ok("8cpu-16gb"));
         assert_eq!(Provider::Agent37.size_by_spec("4cpu-16gb"), Ok("4cpu-16gb"));
@@ -3850,6 +3865,7 @@ BUILD FAILED in 41s\n\
         );
         assert_eq!(Provider::E2b.size_by_spec("8cpu-16gb").unwrap_err(), "E2B has no 8cpu-16gb machine — its sizes are 4cpu-8gb alone");
         for p in Provider::ALL {
+            assert_eq!(task_size(p, None), Ok(p.default_size()), "no --size is the provider's default: {}", p.id());
             let (_, vcpu, gb) = p.size_spec(p.default_size()).unwrap();
             assert_eq!(p.size_by_spec(&sandbox::spec_name(vcpu, gb)), Ok(p.default_size()), "{}", p.id());
         }
