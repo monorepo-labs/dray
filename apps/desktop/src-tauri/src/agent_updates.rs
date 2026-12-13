@@ -67,7 +67,19 @@ fn installer(script: &str) -> Command {
     command
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
         .creation_flags(crate::platform::CREATE_NO_WINDOW);
+    crate::platform::own_module_path(&mut command);
     command
+}
+
+/// A failed installer's reason: its newest line that says something. Colour
+/// codes come out first, since OpenCode ends on a bare `ESC[0m`, and so does
+/// PowerShell's error furniture (`At line:1`, `+ ~~~`, `+ CategoryInfo`),
+/// which follows the one line naming what went wrong.
+fn reason(text: &str) -> Option<String> {
+    text.lines()
+        .map(crate::title::readable)
+        .filter(|line| !line.is_empty() && !line.starts_with('+') && !line.starts_with("At line:"))
+        .next_back()
 }
 
 /// Why there is nothing to run, with the vendor's page where there is one: fx
@@ -143,10 +155,7 @@ pub async fn update_agent(harness: Harness) -> Result<Option<AgentUpdate>, Strin
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        // Colour codes out first: OpenCode ends on a bare `ESC[0m`, which was
-        // the whole message.
-        let said = text.lines().map(crate::title::readable).filter(|line| !line.is_empty()).last();
-        return Err(said.unwrap_or_else(|| format!("{} update failed", harness.label())));
+        return Err(reason(&text).unwrap_or_else(|| format!("{} update failed", harness.label())));
     }
     // "Updated" is read back, never assumed, so a recheck that cannot answer
     // is a failure rather than the success its silence would look like.
@@ -203,8 +212,7 @@ pub async fn install_agent(harness: Harness) -> Result<(), String> {
         .map_err(|err| format!("could not install {}: {err}", harness.label()))?;
         if !output.status.success() {
             let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-            let said = text.lines().map(str::trim).filter(|line| !line.is_empty()).last();
-            return Err(said.map_or_else(|| format!("{} install failed", harness.label()), String::from));
+            return Err(reason(&text).unwrap_or_else(|| format!("{} install failed", harness.label())));
         }
     }
     if recheck_agent(harness).await {
@@ -434,6 +442,18 @@ mod tests {
         assert_eq!(without_curl(claude, false, true), "wget -qO- https://claude.ai/install.sh | bash");
         assert_eq!(without_curl(claude, true, true), claude);
         assert_eq!(without_curl(claude, false, false), claude);
+    }
+
+    /// As Windows PowerShell 5.1 reports a script that failed under `iex`.
+    #[test]
+    fn a_powershell_failure_reads_as_its_error_line() {
+        let text = "Downloading...\r\nExpand-Archive : The term 'Expand-Archive' is not recognized as the name of a cmdlet.\r\nAt line:1 char:33\r\n+ irm https://pi.dev/install.ps1 | iex\r\n+                                 ~~~\r\n    + CategoryInfo          : ObjectNotFound: (Expand-Archive:String) [], CommandNotFoundException\r\n    + FullyQualifiedErrorId : CommandNotFoundException\r\n\r\n";
+        assert_eq!(
+            reason(text).as_deref(),
+            Some("Expand-Archive : The term 'Expand-Archive' is not recognized as the name of a cmdlet.")
+        );
+        assert_eq!(reason("failed\n\x1b[0m\n").as_deref(), Some("failed"));
+        assert_eq!(reason("\n \n"), None);
     }
 
     #[test]

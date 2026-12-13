@@ -138,6 +138,7 @@ async fn gh_installer() -> Result<(Command, bool), String> {
             .arg(scoop)
             .args(["install", "gh"])
             .creation_flags(crate::platform::CREATE_NO_WINDOW);
+        crate::platform::own_module_path(&mut command);
         return Ok((command, false));
     }
     Err(NO_INSTALLER.into())

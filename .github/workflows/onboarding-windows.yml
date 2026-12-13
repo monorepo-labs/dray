@@ -66,6 +66,8 @@ jobs:
           $u = "$env:ProgramFiles\Git\unins000.exe"
           if (Test-Path $u) { Start-Process $u -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait }
           if (Test-Path "$env:ProgramFiles\Git\bin\bash.exe") { throw "Git still installed" }
+          # choco exits non-zero over the folder the uninstaller already took.
+          exit 0
 
       - name: Install Git for Windows, and run it without a restart
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
