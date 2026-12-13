@@ -27,11 +27,12 @@ import { AddTab, ChatIcon, ItemTab } from "@/components/app/Tabs";
 import { ClaudeGlyph } from "@/components/ClaudeGlyph";
 import s from "./Hero.module.css";
 
-/// Two bots: Dray in the desktop app's default face for it (blue nub,
-/// `bots.rs`), and Ops beside it.
+/// Three bots: Dray in the desktop app's default face for it (white round,
+/// `bots.rs`), Ops, and Review, which is working.
 export const BOTS = [
-  { id: "b0000001", name: "Dray", avatar: { shape: "nub", hue: 250 } },
-  { id: "b0000002", name: "Ops", avatar: { shape: "hexagon", hue: 200 } },
+  { id: "b0000001", name: "Dray", avatar: { shape: "round", hue: 250, colour: "white" } },
+  { id: "b0000002", name: "Ops", avatar: { shape: "triangle", hue: 145, colour: "green" } },
+  { id: "b0000003", name: "Review", avatar: { shape: "boxy", hue: 185, colour: "teal" } },
 ] as const satisfies { id: string; name: string; avatar: Avatar }[];
 
 export type BotId = (typeof BOTS)[number]["id"];
@@ -190,6 +191,34 @@ function initial(): Record<BotId, BotState> {
       pending: 0,
       unread: 1,
       time: "34m",
+      dismissed: false,
+      tabs: [],
+      view: "chat",
+    },
+    b0000003: {
+      items: [
+        { kind: "time", text: "Today 11:40" },
+        { kind: "you", text: "Review #1011, the island's quieter send sound." },
+        { kind: "bot", text: "#1011 looks good. Its checks are still running." },
+        { kind: "you", text: "Review #1015 before it lands." },
+        { kind: "started", task: sid(41) },
+      ],
+      tasks: [
+        {
+          id: sid(41),
+          title: "Review #1015",
+          branch: "quiet-lime-fen",
+          changes: [],
+          todos: [{ text: "Read the diff", done: true }, { text: "Check every line has its PR", done: false }],
+          brief: "Review #1015, the 0.42 changelog, before it lands.",
+          tools: "4 tool calls",
+          working: true,
+        },
+      ],
+      // Never answered, so its row keeps typing.
+      pending: 1,
+      unread: 0,
+      time: "now",
       dismissed: false,
       tabs: [],
       view: "chat",

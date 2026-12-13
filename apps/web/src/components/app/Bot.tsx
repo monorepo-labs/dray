@@ -68,7 +68,8 @@ const DOT_CUTOUT = cutout(10, 10, 32);
 const COUNT_CUTOUT = cutout(16, 16, 32);
 
 /// A bot in the sidebar, as an inbox row: its face, its name and when it
-/// last spoke, and its last reply under them — typing dots while it works.
+/// last spoke, and its last reply under them. While it works the face's
+/// eyes turn to typing dots and the line keeps its last reply, as the app's.
 export function BotRow({
   name,
   seed,
@@ -132,30 +133,9 @@ export function BotRow({
           <span className={cx("min-w-0 flex-1 truncate text-ui text-sidebar-foreground", unread > 0 && "font-medium")}>{name}</span>
           <span className="shrink-0 text-[11px] text-muted-foreground/70 tabular-nums">{time}</span>
         </span>
-        {working ? (
-          <span className="flex h-[1lh] items-center text-ui">
-            <TypingDots />
-          </span>
-        ) : (
-          <span className="truncate text-ui text-foreground/70">{preview}</span>
-        )}
+        <span className="truncate text-ui text-foreground/70">{preview}</span>
       </span>
     </Row>
-  );
-}
-
-/// Three dots taking turns, a messenger's "typing".
-export function TypingDots() {
-  return (
-    <span role="img" aria-label="Working" className="flex items-center gap-0.5">
-      {[0, 160, 320].map((delay) => (
-        <span
-          key={delay}
-          className="size-1 rounded-full bg-muted-foreground/70 motion-safe:animate-[typing-dot_1.2s_ease-in-out_infinite]"
-          style={{ animationDelay: `${delay}ms` }}
-        />
-      ))}
-    </span>
   );
 }
 
