@@ -94,19 +94,21 @@ export default function ProofImage({
   );
 
   // Reads when it comes near, ahead of being drawn. One drawn from cache that
-  // came through `read_file` reads again behind it, since agents rewrite
-  // `/tmp/shot.png` under one name.
+  // came through `read_file` reads again behind it, once per coming near,
+  // since agents rewrite `/tmp/shot.png` under one name.
   const recheck = hit?.recheck ? hit.src : null;
+  useEffect(() => {
+    if (pic.wantsBytes && wantsBytes(path) && recheck) startRead(recheck);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startRead, pic.wantsBytes]);
+  // Reads once it wants its bytes and has none, judged again on every change
+  // to the picture: a change between this render and the effect would
+  // otherwise leave the deps as they were and the read never started.
   const mustRead = needsRead(path, reading);
   useEffect(() => {
-    if (!pic.wantsBytes || !wantsBytes(path)) return;
-    if (recheck) startRead(recheck);
-    else if (mustRead) startRead(null);
-    // Once per coming near, or once the path turns out refused while near: a
-    // read starting turns `mustRead` false, and one dropped while far clears,
-    // so the next coming near reads again.
+    if (mustRead && needsRead(path, reading)) startRead(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startRead, pic.wantsBytes, mustRead]);
+  }, [startRead, mustRead, pic.revision]);
 
   // A picture of no size learned yet draws a bare stand-in until it is near,
   // and that stand-in is still its place in the message's viewer: one never

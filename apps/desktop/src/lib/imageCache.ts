@@ -91,6 +91,9 @@ const reads = new Map<string, Promise<string | null>>();
 const expiries = new Map<string, ReturnType<typeof setTimeout>>();
 let refusedPaths: Set<string> | null = null;
 const listeners = new Map<string, Set<() => void>>();
+/// Bumped on every change `watchImage` reports, so a picture rendered before it
+/// subscribed can tell it missed one: a remount's first plan often runs first.
+const revisions = new Map<string, number>();
 let budget = IMAGE_BUDGET_BYTES;
 let planQueued = false;
 
@@ -131,6 +134,12 @@ export function isDrawn(key: string): boolean {
 /// `read_file` reads ahead of being drawn.
 export function wantsBytes(key: string): boolean {
   return drawn.has(key) || warm.has(key);
+}
+
+/// A number that moves whenever `key` changes tier or what it draws from, the
+/// snapshot `useSyncExternalStore` compares after subscribing.
+export function imageRevision(key: string): number {
+  return revisions.get(key) ?? 0;
 }
 
 /// Calls `fn` whenever `key` changes tier, or what it draws from changes.
@@ -320,6 +329,7 @@ export function clearImageCache(cap = IMAGE_BUDGET_BYTES): void {
   retired.clear();
   refusedPaths = null;
   listeners.clear();
+  revisions.clear();
   planQueued = false;
 }
 
@@ -450,6 +460,7 @@ function letGo(key: string) {
 }
 
 function notify(key: string) {
+  revisions.set(key, imageRevision(key) + 1);
   for (const fn of listeners.get(key) ?? []) fn();
 }
 

@@ -6,6 +6,7 @@ import {
   clearImageCache,
   forgetImage,
   holdImage,
+  imageRevision,
   isDrawn,
   isLiveImage,
   KEPT_FOR_MS,
@@ -218,6 +219,22 @@ describe("imageCache", () => {
     for (let i = 0; i < 1000; i++) markRefused(`/tmp/${i}.png`);
     expect(wasRefused("/tmp/first.png")).toBe(false);
     expect(wasRefused("/tmp/999.png")).toBe(true);
+  });
+
+  it("moves a picture's revision on a change made before anything watched it", async () => {
+    // A remount: rendered, then held, then planned, all before its subscription exists.
+    noteSize("/tmp/b-01.png", 10, 10);
+    const rendered = imageRevision("/tmp/b-01.png");
+    const h = holdImage("/tmp/b-01.png");
+    h.see("visible");
+    await settle();
+    expect(isDrawn("/tmp/b-01.png")).toBe(true);
+    // What `useSyncExternalStore` checks once it subscribes, and re-renders on.
+    expect(imageRevision("/tmp/b-01.png")).not.toBe(rendered);
+    const seen = imageRevision("/tmp/b-01.png");
+    h.see("far");
+    await settle();
+    expect(imageRevision("/tmp/b-01.png")).not.toBe(seen);
   });
 
   it("remembers refusals across a launch, so a near picture of known size reads ahead", async () => {

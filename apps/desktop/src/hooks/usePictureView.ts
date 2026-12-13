@@ -3,13 +3,13 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
-  useReducer,
   useRef,
+  useSyncExternalStore,
   type RefCallback,
   type SyntheticEvent,
 } from "react";
 
-import { holdImage, isDrawn, wantsBytes, watchImage, type Hold, type View } from "@/lib/imageCache";
+import { holdImage, imageRevision, isDrawn, wantsBytes, watchImage, type Hold, type View } from "@/lib/imageCache";
 import { knownSize, learnSize, noteSize, placeholderSrc, watchSizes, type Size } from "@/lib/pictureSize";
 import { carriedHeight, observePicture, PictureRootContext } from "@/lib/pictureRoot";
 
@@ -25,6 +25,8 @@ export type PictureView = {
   placeholder: string | undefined;
   /// On the real picture's `load`, which teaches its size.
   onLoad: (e: SyntheticEvent<HTMLImageElement>) => void;
+  /// Moves whenever the picture's tier, cached source or size does.
+  revision: string;
 };
 
 /// One chat picture's place in the image cache: mounted under `key` (its path,
@@ -41,16 +43,26 @@ export function usePictureView(
   { viewing = false, probe }: { viewing?: boolean; probe?: () => Promise<Size | null> } = {},
 ): PictureView {
   const root = useContext(PictureRootContext);
-  const [, bump] = useReducer((n: number) => n + 1, 0);
-  useEffect(() => {
-    if (!key) return;
-    const unwatch = watchImage(key, bump);
-    const unsize = watchSizes((changed) => changed === key && bump());
-    return () => {
-      unwatch();
-      unsize();
-    };
-  }, [key]);
+  // An external store, not a bump on notify: the hold is taken in a layout
+  // effect and its first plan can land before a passive subscription exists,
+  // leaving a picture drawn in the cache and a placeholder on screen.
+  const subscribe = useCallback(
+    (fn: () => void) => {
+      if (!key) return () => {};
+      const unwatch = watchImage(key, fn);
+      const unsize = watchSizes((changed) => changed === key && fn());
+      return () => {
+        unwatch();
+        unsize();
+      };
+    },
+    [key],
+  );
+  const revision = useSyncExternalStore(subscribe, () => {
+    if (!key) return "";
+    const known = knownSize(key);
+    return `${imageRevision(key)}:${known ? `${known.w}x${known.h}` : ""}`;
+  });
 
   const hold = useRef<Hold | null>(null);
   const place = useRef<{ view: View; distance: () => number }>({
@@ -127,5 +139,6 @@ export function usePictureView(
     wantsBytes: key ? wantsBytes(key) : true,
     placeholder: size ? placeholderSrc(size) : undefined,
     onLoad,
+    revision,
   };
 }
