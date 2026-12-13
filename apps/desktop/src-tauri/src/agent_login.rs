@@ -34,6 +34,9 @@ struct Run {
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
 
 const URL_WAIT: Duration = Duration::from_secs(30);
+
+/// A terminal's "where is the cursor" query (DSR 6).
+const CURSOR_ASK: &str = "\x1b[6n";
 const CODE_WAIT: Duration = Duration::from_secs(60);
 /// How long one [`wait`] holds before answering "not yet"; the app asks again.
 const POLL: Duration = Duration::from_secs(20);
@@ -355,8 +358,17 @@ fn start_blocking(agent: Agent, bin: &std::path::Path) -> Result<LoginStart> {
 
     let deadline = Instant::now() + URL_WAIT;
     let mut picked = false;
+    let mut answered = 0;
     loop {
         let raw = run.out.lock().unwrap().clone();
+        // Where the cursor is, as a terminal would say. Windows' ConPTY opens
+        // by asking and holds the child's output until it hears back, so gh
+        // there drew nothing at all.
+        for _ in answered..raw.matches(CURSOR_ASK).count() {
+            run.writer.write_all(b"\x1b[1;1R")?;
+            run.writer.flush()?;
+            answered += 1;
+        }
         // agy opens on a menu of sign-in methods, Google's first.
         if agent == Agent::Antigravity && !picked && plain(&raw).contains("Select login method") {
             run.writer.write_all(b"\r")?;

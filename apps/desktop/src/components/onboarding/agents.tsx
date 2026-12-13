@@ -192,13 +192,19 @@ export function useGithubSetup(): GithubSetup {
   const [signingIn, setSigningIn] = useState(false);
   const signInStarted = useRef(false);
 
-  const read = useCallback(async () => {
+  /// Reads gh again and answers what it found.
+  const read = useCallback(async (): Promise<SetupState> => {
     const found = await invoke<boolean>("recheck_gh", {}, LOCAL).catch(() => false);
-    if (!found) return setKnown("install");
+    if (!found) {
+      setKnown("install");
+      return "install";
+    }
     // A failed install finished by hand in a terminal is found here.
     setDoing((d) => (d?.state === "failed" ? null : d));
     const view = await invoke<IntegrationsView>("get_integrations", {}, LOCAL).catch(() => null);
-    setKnown(view?.github ? "ready" : "signin");
+    const next = view?.github ? "ready" : "signin";
+    setKnown(next);
+    return next;
   }, []);
 
   useEffect(() => {
@@ -253,10 +259,12 @@ export function useGithubSetup(): GithubSetup {
       setDoing({ state: "installing" });
       invoke<boolean>("install_gh", {}, LOCAL)
         .then(async (found) => {
-          await read();
+          const now = await read();
           if (found) {
             trackOnboarding("github_install", "done");
-            signIn();
+            // A gh reinstalled over a login it kept is ready as it stands.
+            if (now === "ready") setDoing(null);
+            else signIn();
           } else {
             trackOnboarding("github_install", "failed", { reason: "not_found" });
             setDoing({ state: "failed", error: "GitHub CLI installed, but Dray can't find it" });
