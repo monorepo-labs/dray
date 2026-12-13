@@ -4,6 +4,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.ProjectKey
 import com.yogesh.dray.model.SessionKey
+import com.yogesh.dray.model.ownPr
 import com.yogesh.dray.model.prStatus
 import com.yogesh.dray.model.sessionBranch
 import com.yogesh.dray.net.ConnState
@@ -171,6 +172,18 @@ fun Store.overlaid(item: SessionItem): SessionItem =
 
 /** The row a bot's Tasks list draws for `key`, held flags over it. */
 fun Store.task(key: SessionKey): SessionItem? = items[key]?.let(::overlaid)
+
+/**
+ * `key`'s PR, unless it shares its parent's: a subtask on its parent's branch answers for none
+ * ([ownPr]). A settled parent carries no row, so the subtask keeps it then.
+ */
+fun Store.taskPr(key: SessionKey, item: SessionItem): PrMark? {
+    val pr = prMark(key, item) ?: return null
+    val parentId = item.parentSessionId?.takeIf { it != item.sessionId } ?: return pr
+    val parent = SessionKey(key.server, parentId).takeIf { it in items } ?: items.keys.firstOrNull { it.id == parentId } ?: return pr
+    val held = task(parent)?.takeIf { it.archived != true } ?: return pr
+    return ownPr(pr, prMark(parent, held))
+}
 
 internal suspend fun Store.loadHeld(server: String) {
     // A server from before #1050 answers `unknown command`, and holds nothing.
@@ -369,8 +382,12 @@ fun Store.judgedStalls(server: String, botId: String, tasks: List<SessionKey>, n
     val cards = botState.stallCards[server] ?: return null
     val card = cards[botId]
     val known = card?.judged.orEmpty().toSet()
-    val local = stalls(tasks.filter { it.id !in known }, now)
+    val listed = tasks.map { it.id }.toSet()
+    val local = stalls(tasks.filter { it.id !in known }, now, listed)
+    // A subtask waits on its task, never on the reader: what a server from before that rule still sends of one is left out.
+    val parents = listed + known + card?.rows.orEmpty().map { it.item.sessionId }
     val judged = card?.rows.orEmpty().mapNotNull { r ->
+        if (r.item.parentSessionId in parents) return@mapNotNull null
         val key = tasks.firstOrNull { it.id == r.item.sessionId } ?: items.keys.firstOrNull { it.id == r.item.sessionId }
         val own = key?.let { items[it] }
         if (key != null && own != null) {
@@ -384,10 +401,14 @@ fun Store.judgedStalls(server: String, botId: String, tasks: List<SessionKey>, n
     return judged + local
 }
 
-/** The phone's own judgement, for a server too old to send one. */
-fun Store.stalls(tasks: List<SessionKey>, now: Long = System.currentTimeMillis()): List<Stall> =
+/**
+ * The phone's own judgement, for a server too old to send one. A subtask of a task in `listed`
+ * waits on that task, never on the reader, so it draws no row.
+ */
+fun Store.stalls(tasks: List<SessionKey>, now: Long = System.currentTimeMillis(), listed: Set<String> = tasks.map { it.id }.toSet()): List<Stall> =
     tasks.mapNotNull { key ->
         val item = task(key) ?: return@mapNotNull null
+        if (item.parentSessionId in listed) return@mapNotNull null
         if (item.busy || isAsking(key) || inBackground(key) || item.aside == true) return@mapNotNull null
         val touched = parseDate(item.modified) ?: return@mapNotNull null
         if (now - touched < STALL_AFTER_MS) return@mapNotNull null

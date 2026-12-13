@@ -87,6 +87,7 @@ import com.yogesh.dray.model.lessonKind
 import com.yogesh.dray.model.prStatus
 import com.yogesh.dray.model.previewLine
 import com.yogesh.dray.model.runningLabel
+import com.yogesh.dray.model.nestTasks
 import com.yogesh.dray.model.treeParent
 import com.yogesh.dray.model.verdictOf
 import com.yogesh.dray.net.ConnState
@@ -102,6 +103,7 @@ import com.yogesh.dray.store.stalls
 import com.yogesh.dray.store.dismissQuestion
 import com.yogesh.dray.store.TaskState
 import com.yogesh.dray.store.task
+import com.yogesh.dray.store.taskPr
 import com.yogesh.dray.store.taskGroups
 import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.ImageRef
@@ -1019,7 +1021,7 @@ fun BotTasksSheet(
     /** The state a task files under, the desktop's `rowState`: the PR wins over working, since merging is what the reader came for. */
     fun state(key: SessionKey, item: SessionItem): TaskState {
         if (store.isAsking(key)) return TaskState.Asking
-        val pr = store.prMark(key, item)
+        val pr = store.taskPr(key, item)
         if (pr != null && pr.state == "OPEN" && !pr.isDraft) {
             if (verdictOf(pr) == BotVerdict.Ready) return TaskState.Ready
             if (prStatus(pr) in setOf("checksRunning", "needsReview", "unknown")) return TaskState.Soon
@@ -1028,7 +1030,12 @@ fun BotTasksSheet(
         return TaskState.Idle
     }
 
-    val groups = taskGroups(tasks.mapNotNull { k -> store.task(k)?.let { k to it } }, ::state)
+    val live = store.items.values.filter { it.archived != true }.map { it.sessionId }.toSet()
+    val held = tasks.mapNotNull { k -> store.task(k)?.let { k to it } }
+    // Each listed task's subtasks sit under it rather than filing on their own.
+    val nested = nestTasks(held, { it.first.id }, { treeParent(it.second, live) })
+        .let { (top, kids) -> top to kids.mapValues { e -> e.value.map { it.first } } }
+    val groups = taskGroups(nested.first, ::state)
 
     val routines = rememberBotRoutines(server, bot.id)
     var openRoutine by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1079,22 +1086,19 @@ fun BotTasksSheet(
                 Modifier.fillMaxWidth().padding(vertical = 32.dp).wrapContentWidth().widthIn(max = 280.dp),
                 style = Dray.Font.subhead.copy(color = Dray.secondary), textAlign = TextAlign.Center,
             )
-            // A task another listed task started is its subtask, flat in the list: its mark opens the one above it.
-            val kids = store.kids()
-            val byId = tasks.associateBy { it.id }
-            val live = store.items.values.filter { it.archived != true }.map { it.sessionId }.toSet()
-            fun parentOf(k: SessionKey) = store.task(k)?.let { treeParent(it, live) }?.let(byId::get)
+            // A subtask follows its parent wherever the parent files, one step in, on rails. `guides` says,
+            // per level above, whether that line carries on below.
+            @Composable
+            fun draw(k: SessionKey, depth: Int, guides: List<Boolean>, seen: Set<String>) {
+                val under = nested.second[k.id].orEmpty().filter { it.id !in seen }
+                TaskRow(server, k, depth, guides, opens = under.isNotEmpty()) { dismiss(); open(k) }
+                under.forEachIndexed { i, kid -> draw(kid, depth + 1, guides + (i < under.lastIndex), seen + kid.id) }
+            }
             // The desktop Tasks tab's break between groups, each under its label.
             groups.forEachIndexed { i, group ->
                 if (i > 0) Spacer(Modifier.height(16.dp))
                 group.state.label?.let { TaskGroupLabel(it, group.rows.size) }
-                for (k in group.rows) {
-                    val parent = parentOf(k)
-                    TaskRow(
-                        server, k, kidsWorking = kids[k.id]?.working == true,
-                        parent = parent?.let { p -> (store.task(p)?.title ?: "") to { dismiss(); open(p) } },
-                    ) { dismiss(); open(k) }
-                }
+                for (k in group.rows) draw(k, 0, emptyList(), setOf(k.id))
             }
             // The desktop More tab's order: Library, attachments, routines.
             BotLibrary(library, opener::open)
@@ -1116,30 +1120,39 @@ private fun TaskGroupLabel(label: String, count: Int) {
 @Composable
 private fun TaskRow(
     server: String, key: SessionKey,
-    /** One of its own subtasks is mid-turn: the asterisk spins on the right. */
-    kidsWorking: Boolean,
-    /** The listed task that started it, by title, and the way to it: a subtask carries the asterisk for a face. */
-    parent: Pair<String, () -> Unit>?,
+    /** How far under a listed task this subtask sits; 0 for a task. */
+    depth: Int,
+    /** Per level above, whether that ancestor's line carries on below this row. The last is the parent's. */
+    guides: List<Boolean>,
+    /** Subtasks of its own follow it. */
+    opens: Boolean,
     onClick: () -> Unit,
 ) {
     val store = LocalStore.current
     val item = store.task(key) ?: return
-    val asking = store.isAsking(key)
-    val pr = store.prMark(key, item)
-    val working = item.busy && !asking
+    val sub = depth > 0
+    // A subtask waits on its parent, not the reader: it never draws as asking.
+    val asking = !sub && store.isAsking(key)
+    val pr = store.taskPr(key, item)
+    val working = item.busy && !store.isAsking(key)
     val background = store.inBackground(key) && !asking
+    // A subtask says only whether it is working, and keeps no room for the orb while it is not.
+    val faced = !sub || working
+    // A subtask a step shorter than its task.
+    val height = if (sub) 40.dp else 48.dp
     Row(
-        Modifier.fillMaxWidth().height(48.dp).alpha(if (item.aside == true) 0.3f else 1f).clip(RoundedCornerShape(Dray.Radius.md))
-            .clickable(onClick = onClick).padding(horizontal = 12.dp),
+        Modifier.fillMaxWidth().height(height)
+            .lineageRails(depth, guides, opens, mid = height / 2, clear = if (faced) 13.dp else 8.dp)
+            .alpha(if (item.aside == true) 0.3f else 1f).clip(RoundedCornerShape(Dray.Radius.md))
+            .clickable(onClick = onClick)
+            .padding(start = if (sub) Rails.x + Rails.step * (depth - 1) + Rails.elbow else 12.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+        if (faced) Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
             when {
                 working -> Orb(OrbKind.Working)
                 background -> Orb(OrbKind.Background)
-                // A subtask has no face of its own: the mark takes the face's place.
-                parent != null -> SubtaskMark(parent.first, openParent = parent.second)
                 else -> BotFace(key.id, size = 22.dp, look = BotFaces.faceOf(asking = asking, unread = item.status == "completed"))
             }
         }
@@ -1147,9 +1160,6 @@ private fun TaskRow(
             item.title.ifEmpty { "Untitled" }, Modifier.weight(1f),
             style = Dray.Font.body.copy(color = if (asking) Dray.accent else Dray.text), maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        // The orb holds the face's place while a subtask runs, so the mark moves here and the row still reads as one.
-        if (parent != null && (working || background)) SubtaskMark(parent.first, openParent = parent.second)
-        if (kidsWorking) SubtaskSpinner()
         // Asked of the bot's server, not `key`: a machine paired directly and shared too can hand the shared copy of a task that runs right here.
         if (store.items[SessionKey(server, key.id)] == null) Icon(Icons.Outlined.Dns, "Runs on ${store.name(key.server)}", Modifier.size(12.dp), tint = Dray.secondary)
         pr?.let {

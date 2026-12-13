@@ -1,5 +1,6 @@
 package com.yogesh.dray.model
 
+import com.yogesh.dray.wire.PrMark
 import com.yogesh.dray.wire.SessionItem
 
 // crew.ts's `kidsByParent` and `treeParent` (#2005), restated: a task another task started is its subtask.
@@ -42,3 +43,25 @@ fun kidsByParent(list: Collection<Entry>, asking: (SessionKey) -> Boolean, only:
 /** A session's direct unsettled subtasks, newest started first: the Subtasks card's rows. */
 fun subtasksOf(list: Collection<Entry>, parent: String): List<Entry> =
     children(list).filter { it.second == parent }.map { it.first }.sortedByDescending { it.item.created ?: it.item.modified }
+
+/**
+ * The PR a task answers for, crew.ts's `ownPr`: none for a subtask on its parent's branch, whose PR
+ * the parent's row carries, so no second mark, Merge or card. Matched by the PR itself.
+ */
+fun ownPr(pr: PrMark?, parentPr: PrMark?): PrMark? =
+    if (pr != null && parentPr != null && pr.url == parentPr.url && pr.number == parentPr.number) null else pr
+
+/**
+ * A bot's Tasks list with each subtask under its parent, TasksPanel.tsx's `nestRows`: `top` in the
+ * given order, `kids` by parent id. A subtask whose parent is not listed files as a task.
+ */
+fun <T> nestTasks(tasks: List<T>, id: (T) -> String, parent: (T) -> String?): Pair<List<T>, Map<String, List<T>>> {
+    val listed = tasks.map(id).toSet()
+    val top = mutableListOf<T>()
+    val kids = mutableMapOf<String, MutableList<T>>()
+    for (t in tasks) {
+        val p = parent(t)?.takeIf { it in listed && it != id(t) }
+        if (p == null) top += t else kids.getOrPut(p) { mutableListOf() } += t
+    }
+    return top to kids
+}
