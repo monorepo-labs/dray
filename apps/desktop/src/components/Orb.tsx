@@ -64,7 +64,15 @@ export default function Orb({
       else orb.pause();
     });
     io.observe(svg);
+    // A sleeping orb would keep the old theme's ink until its next blink.
+    const wake = () => {
+      if (!shown) return;
+      clearTimeout(timer);
+      orb.play();
+    };
+    sleepers.add(wake);
     return () => {
+      sleepers.delete(wake);
       clearTimeout(timer);
       io.disconnect();
       orb.destroy();
@@ -88,12 +96,18 @@ const GAP_MS = 45;
 
 let themeEpoch = 0;
 let themeWatch: MutationObserver | null = null;
+const sleepers = new Set<() => void>();
 
 /// Counts theme changes, which `applyTheme` stamps on the root element, so an
-/// orb knows when its ink may have moved. Returns the current count.
+/// orb knows when its ink may have moved, and redraws the ones on screen.
+/// Returns the current count.
 function watchTheme(): number {
   if (!themeWatch) {
-    themeWatch = new MutationObserver(() => themeEpoch++);
+    themeWatch = new MutationObserver((records) => {
+      themeEpoch++;
+      // `style` alone is a tab drag writing its variables every frame, not a theme.
+      if (records.some((r) => r.attributeName !== "style")) for (const wake of sleepers) wake();
+    });
     themeWatch.observe(document.documentElement, { attributes: true });
   }
   return themeEpoch;
