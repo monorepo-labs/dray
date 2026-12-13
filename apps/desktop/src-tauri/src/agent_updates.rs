@@ -32,7 +32,7 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(300);
 fn installer(script: &str) -> Command {
     let script = without_curl(script, has_tool("curl"), has_tool("wget"));
     let mut command = Command::new("/bin/sh");
-    command.args(["-c", &script]);
+    command.args(["-c", &script]).stdin(Stdio::null());
     command
 }
 
@@ -66,6 +66,9 @@ fn installer(script: &str) -> Command {
     let mut command = Command::new("powershell");
     command
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        // A pipe, closed at once, rather than NUL, which .NET takes for a
+        // console: pi's script then asks, and -NonInteractive refuses.
+        .stdin(Stdio::piped())
         .creation_flags(crate::platform::CREATE_NO_WINDOW);
     crate::platform::own_module_path(&mut command);
     command
@@ -203,9 +206,16 @@ pub async fn install_agent(harness: Harness) -> Result<(), String> {
                 _ => format!("{} needs curl, and installing it failed: {err}", harness.label()),
             })?;
         }
+        // pi's install.ps1 installs Node.js only when it can ask.
+        #[cfg(windows)]
+        if harness == Harness::Pi {
+            crate::tool_install::ensure_node()
+                .await
+                .map_err(|err| format!("pi needs Node.js, and installing it failed: {err}"))?;
+        }
         let output = tokio::time::timeout(
             UPDATE_TIMEOUT,
-            installer(script).stdin(Stdio::null()).kill_on_drop(true).output(),
+            installer(script).kill_on_drop(true).output(),
         )
         .await
         .map_err(|_| format!("{} install took too long", harness.label()))?

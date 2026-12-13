@@ -184,19 +184,67 @@ pub async fn ensure_git() -> Result<bool, String> {
 }
 
 /// Puts `<root>\cmd` at the front of this process's `PATH`, where every bare
-/// `Command::new("git")` here looks. Safe on Windows, where std takes its own
-/// lock around every environment read and write.
+/// `Command::new("git")` here looks.
 #[cfg(windows)]
 fn adopt_git(root: &std::path::Path) {
-    let cmd = root.join("cmd");
+    put_first_on_path(root.join("cmd"));
+}
+
+/// `dir` at the front of this process's `PATH`, for its children to find a
+/// tool installed since it started. Safe on Windows, where std takes its own
+/// lock around every environment read and write.
+#[cfg(windows)]
+fn put_first_on_path(dir: PathBuf) {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-    if dirs.contains(&cmd) {
+    if dirs.contains(&dir) {
         return;
     }
-    dirs.insert(0, cmd);
+    dirs.insert(0, dir);
     if let Ok(joined) = std::env::join_paths(dirs) {
         std::env::set_var("PATH", joined);
+    }
+}
+
+/// Makes sure a Node.js pi can install on is here: the one on `PATH` where it
+/// is 22.19 or newer, else Node's LTS by winget, its folder then put on this
+/// process's `PATH` for the installer to find. pi's `install.ps1` installs Node
+/// itself only when it can ask.
+#[cfg(windows)]
+pub async fn ensure_node() -> Result<(), String> {
+    if node_new_enough().await {
+        return Ok(());
+    }
+    let winget = winget().ok_or(NO_INSTALLER)?;
+    let ran = run(winget_install(winget, "OpenJS.NodeJS.LTS"), false, "Node.js").await;
+    if let Some(dir) = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("nodejs")) {
+        if dir.join("node.exe").is_file() {
+            put_first_on_path(dir);
+        }
+    }
+    if node_new_enough().await {
+        return Ok(());
+    }
+    ran.and(Err("Node.js installed, but Dray can't find it".into()))
+}
+
+#[cfg(windows)]
+async fn node_new_enough() -> bool {
+    let mut command = Command::new("node");
+    command.arg("--version").stdin(Stdio::null()).creation_flags(crate::platform::CREATE_NO_WINDOW);
+    match tokio::time::timeout(Duration::from_secs(10), command.output()).await {
+        Ok(Ok(out)) if out.status.success() => node_fits_pi(&String::from_utf8_lossy(&out.stdout)),
+        _ => false,
+    }
+}
+
+/// Whether `node --version`'s answer is 22.19 or newer, pi's floor.
+#[cfg(any(windows, test))]
+fn node_fits_pi(version: &str) -> bool {
+    let mut parts = version.trim().trim_start_matches('v').split('.').map(|p| p.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) >= (22, 19),
+        _ => false,
     }
 }
 
@@ -345,6 +393,15 @@ mod tests {
 
     /// Each package manager gets its own route, apt and dnf by GitHub's repo,
     /// and a machine with none gets nothing to run rather than a guess.
+    #[test]
+    fn node_fits_pi_from_22_19() {
+        assert!(node_fits_pi("v22.19.0\r\n"));
+        assert!(node_fits_pi("v24.1.0"));
+        assert!(!node_fits_pi("v22.18.1"));
+        assert!(!node_fits_pi("v20.19.0"));
+        assert!(!node_fits_pi(""));
+    }
+
     #[test]
     fn gh_has_a_route_per_package_manager() {
         let gh = |name: &'static str| gh_script(&move |n: &str| n == name);

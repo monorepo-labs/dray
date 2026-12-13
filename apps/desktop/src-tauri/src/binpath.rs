@@ -648,6 +648,8 @@ fn known_dirs() -> Vec<PathBuf> {
         std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("chocolatey").join("bin")),
         // OpenCode 2's own installer, which Dray's Windows install copies.
         Some(home.join(".opencode").join("bin")),
+        // pi's own installer.
+        Some(home.join(".pi").join("agent").join("bin")),
     ]
     .into_iter()
     .flatten()
@@ -696,6 +698,9 @@ fn known_dirs() -> Vec<PathBuf> {
         home.join(".npm-global/bin"),
         // OpenCode's own installer, which adds it to `PATH` from `.zshrc` alone.
         home.join(".opencode/bin"),
+        // pi's own installer, where no home bin folder is on `PATH` yet, as on
+        // a new Linux account whose `~/.local/bin` does not exist.
+        home.join(".pi/agent/bin"),
         // Managers whose shims run on their own, found by absolute path. asdf's
         // and mise's do not — one is a script calling `asdf`, the other refuses
         // a tool pinned in no config — so those are globbed by install below.

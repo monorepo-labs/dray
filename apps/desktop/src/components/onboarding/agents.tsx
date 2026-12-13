@@ -24,7 +24,10 @@ const IN_APP_SIGN_IN = !IS_MAC;
 /// fx runs on macOS and Linux alone, so a Windows reader is never offered it.
 const HARNESSES = HARNESS_ORDER.filter((h) => !(IS_WINDOWS && h === "fx"));
 
-const NEEDS_GIT = "Claude Code needs Git for Windows";
+/// Agents whose shell is Git Bash on Windows: Claude Code runs under it, pi's
+/// bash tool needs it.
+const ON_GIT_BASH: Harness[] = ["claude_code", "pi"];
+const NEEDS_GIT = " needs Git for Windows: ";
 
 export type AgentSetup = {
   rows: SetupRow[];
@@ -138,17 +141,17 @@ export function useAgentSetup(): AgentSetup {
     void invoke("install_agent_in_terminal", { harness }, LOCAL).catch(() => {});
   };
 
-  /// Git for Windows ahead of Claude Code, which runs under its Git Bash.
-  /// False where it is still missing, the card then failed.
+  /// Git for Windows ahead of an agent on its Git Bash. False where it is
+  /// still missing, the card then failed.
   const gitFirst = async (harness: Harness): Promise<boolean> => {
-    if (!IS_WINDOWS || harness !== "claude_code") return true;
+    if (!IS_WINDOWS || !ON_GIT_BASH.includes(harness)) return true;
     mark(harness, "installing");
     try {
       if (await invoke<boolean>("ensure_git", {}, LOCAL)) trackOnboarding("git_install", "done");
       return true;
     } catch (err) {
       trackOnboarding("git_install", "failed", { reason: onboardingFailure(err) });
-      mark(harness, "failed", `${NEEDS_GIT}: ${err}`);
+      mark(harness, "failed", `${AGENT_LABELS[harness]}${NEEDS_GIT}${err}`);
       return false;
     }
   };
@@ -175,8 +178,8 @@ export function useAgentSetup(): AgentSetup {
     const row = rows.find((r) => r.harness === harness);
     if (!row) return;
     const installed = agents?.find((a) => a.harness === harness)?.installed;
-    // A Git install that failed is tried again, not handed to Claude's own.
-    const gitFailed = row.state === "failed" && row.error?.startsWith(NEEDS_GIT);
+    // A Git install that failed is tried again, not handed to the agent's own.
+    const gitFailed = row.state === "failed" && !!row.error?.includes(NEEDS_GIT);
     if (row.state === "signin" || row.state === "signing" || (gitFailed && installed))
       void gitFirst(harness).then((ok) => (ok ? signIn(harness) : undefined));
     else if (gitFailed) void install(harness);

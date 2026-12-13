@@ -85,10 +85,13 @@ jobs:
         env: { DRAY_LIVE_AGENT: codex }
         run: cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
 
-      - name: Install pi
+      - name: Install pi, Node.js first
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env: { DRAY_LIVE_AGENT: pi }
-        run: cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
+        run: |
+          # The runner's Node off PATH, so Dray's winget route for it runs.
+          $env:Path = ($env:Path -split ';' | Where-Object { $_ -notmatch 'nodejs' }) -join ';'
+          cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
 
       - name: Install Grok Build
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
