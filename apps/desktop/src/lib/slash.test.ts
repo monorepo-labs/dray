@@ -5,8 +5,10 @@ import {
   commandSource,
   filterCommands,
   groupCommands,
+  inlineCommands,
   parseSlashCommand,
-  slashQuery,
+  slashSpan,
+  usedInline,
 } from "./slash";
 import type { SlashCommand } from "@/types/events";
 
@@ -18,35 +20,89 @@ function command(
   return { name, description, argumentHint: "", aliases };
 }
 
-describe("slashQuery", () => {
+describe("slashSpan", () => {
+  const query = (text: string, caret: number) => slashSpan(text, caret)?.query ?? null;
+
   it("opens on a leading slash and tracks what follows it", () => {
-    expect(slashQuery("/", 1)).toBe("");
-    expect(slashQuery("/rev", 4)).toBe("rev");
+    expect(query("/", 1)).toBe("");
+    expect(query("/rev", 4)).toBe("rev");
+    expect(slashSpan("/rev", 4)).toEqual({ start: 0, end: 4, query: "rev" });
   });
 
-  /// A slash inside prose is a path or a date, not a command. Firing there
+  it("opens on a slash after a space, between two words or at the end", () => {
+    expect(slashSpan("run /rev", 8)).toEqual({ start: 4, end: 8, query: "rev" });
+    expect(slashSpan("run /rev on this", 8)).toEqual({ start: 4, end: 8, query: "rev" });
+    expect(query("run /", 5)).toBe("");
+  });
+
+  it("opens on a slash at the start of a new line", () => {
+    expect(slashSpan("first line\n/rev", 15)).toEqual({ start: 11, end: 15, query: "rev" });
+  });
+
+  /// A slash inside a word is a URL, a path, a fraction or a date. Firing there
   /// would put a picker over most sentences that mention a file.
-  it("stays shut for a slash that isn't leading", () => {
-    expect(slashQuery("look at src/lib", 15)).toBeNull();
-    expect(slashQuery("on 12/08", 8)).toBeNull();
+  it("stays shut for a slash inside a word", () => {
+    expect(query("see https://drayhq.com/docs", 27)).toBeNull();
+    expect(query("see https://drayhq.com/", 23)).toBeNull();
+    expect(query("look at src/lib", 15)).toBeNull();
+    expect(query("look at src/", 12)).toBeNull();
+    expect(query("open ~/x/y", 10)).toBeNull();
+    expect(query("about 1/2", 9)).toBeNull();
+    expect(query("on 12/08", 8)).toBeNull();
+  });
+
+  /// A word opening with a slash is still a path once it holds a second one.
+  it("stays shut for an absolute path", () => {
+    expect(query("look at /usr/bin", 16)).toBeNull();
+    expect(query("/usr/bin", 8)).toBeNull();
   });
 
   /// The command is settled once a space is typed, so the picker gets out of
   /// the way of the arguments.
   it("closes once the caret moves into the arguments", () => {
-    expect(slashQuery("/review the diff", 16)).toBeNull();
-    expect(slashQuery("/review ", 8)).toBeNull();
+    expect(query("/review the diff", 16)).toBeNull();
+    expect(query("/review ", 8)).toBeNull();
+    expect(query("run /review ", 12)).toBeNull();
   });
 
   /// Backspacing into the name to fix it has to reopen the picker, which is
   /// what makes this caret-based rather than "the text has no space in it".
   it("reopens when the caret goes back into the name", () => {
-    expect(slashQuery("/review the diff", 7)).toBe("review");
-    expect(slashQuery("/review the diff", 4)).toBe("review");
+    expect(query("/review the diff", 7)).toBe("review");
+    expect(query("/review the diff", 4)).toBe("review");
+    expect(query("run /review the diff", 7)).toBe("review");
   });
 
-  it("ignores a caret sitting on the slash itself", () => {
-    expect(slashQuery("/rev", 0)).toBeNull();
+  it("ignores a caret sitting before the slash", () => {
+    expect(query("/rev", 0)).toBeNull();
+    expect(query("run /rev", 4)).toBeNull();
+  });
+});
+
+describe("inlineCommands", () => {
+  const commands = [
+    command("compact", "Free up context"),
+    command("dataviz", "Chart guidance"),
+    command("kiwi", "Prints a code (project)"),
+    command("caveman", "Talk less (user)"),
+    command("railway:deploy", "Deploy to Railway"),
+  ];
+
+  /// The Skill tool runs installed skills and commands, not Claude Code's own
+  /// built-ins, and the wire cannot tell its bundled skills from those.
+  it("offers Claude Code's installed commands and none of its own", () => {
+    expect(inlineCommands(commands, "claude_code").map((c) => c.name)).toEqual([
+      "kiwi",
+      "caveman",
+      "railway:deploy",
+    ]);
+  });
+
+  /// Every other agent expands only a leading command.
+  it("offers nothing on an agent that only expands a leading command", () => {
+    expect(inlineCommands(commands, "pi")).toEqual([]);
+    expect(inlineCommands(commands, "codex")).toEqual([]);
+    expect(inlineCommands(commands, undefined)).toEqual([]);
   });
 });
 
@@ -177,22 +233,70 @@ describe("groupCommands", () => {
   });
 });
 
+describe("filterCommands prefixOnly", () => {
+  const commands = [
+    command("signin-flow", "Walk the login page"),
+    command("railway:login", "Log in to Railway"),
+    command("log", "Show the log"),
+  ];
+
+  /// Mid-text `/login` is as likely a route: only a name starting with what was
+  /// typed may take Enter from the send.
+  it("keeps name prefixes and drops description and substring matches", () => {
+    expect(filterCommands(commands, "login").map((c) => c.name)).toEqual([
+      "railway:login",
+      "signin-flow",
+    ]);
+    expect(filterCommands(commands, "login", true).map((c) => c.name)).toEqual(["railway:login"]);
+    expect(filterCommands(commands, "api", true)).toEqual([]);
+  });
+});
+
+describe("usedInline", () => {
+  const commands = [command("kiwi"), command("caveman")];
+
+  it("finds the offered commands used past the start, and nothing else", () => {
+    expect(usedInline("check /kiwi then\n/caveman and /usr/bin", commands)).toEqual([
+      "kiwi",
+      "caveman",
+    ]);
+    expect(usedInline("/kiwi at the start", commands)).toEqual([]);
+    expect(usedInline("see https://x.com/kiwi", commands)).toEqual([]);
+  });
+});
+
 describe("applyCommand", () => {
+  const apply = (text: string, caret: number, name: string) =>
+    applyCommand(text, slashSpan(text, caret)!, name);
+
   it("completes a half-typed name and leaves the caret past a space", () => {
-    expect(applyCommand("/comp", "compact")).toEqual({ text: "/compact ", caret: 9 });
+    expect(apply("/comp", 5, "compact")).toEqual({ text: "/compact ", caret: 9 });
   });
 
   /// Picking a different command from inside a line that already has arguments
   /// must not eat them.
   it("keeps arguments already typed", () => {
-    expect(applyCommand("/rev the diff", "review")).toEqual({
+    expect(apply("/rev the diff", 4, "review")).toEqual({
       text: "/review the diff",
       caret: 8,
     });
   });
 
   it("completes a bare slash", () => {
-    expect(applyCommand("/", "usage")).toEqual({ text: "/usage ", caret: 7 });
+    expect(apply("/", 1, "usage")).toEqual({ text: "/usage ", caret: 7 });
+  });
+
+  /// A pick mid-sentence replaces its own token and nothing on either side.
+  it("lands a pick mid-sentence and keeps the text around it", () => {
+    expect(apply("check this with /ki then ship", 19, "kiwi")).toEqual({
+      text: "check this with /kiwi then ship",
+      caret: 22,
+    });
+    expect(apply("check this with /", 17, "kiwi")).toEqual({
+      text: "check this with /kiwi ",
+      caret: 22,
+    });
+    expect(apply("one\n/ki", 7, "kiwi")).toEqual({ text: "one\n/kiwi ", caret: 10 });
   });
 });
 
