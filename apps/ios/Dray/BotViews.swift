@@ -919,7 +919,8 @@ extension Store {
         guard let botId, serverState[server] == .connected, let cards = stallCards[server] else { return nil }
         let card = cards[botId]
         let known = Set(card?.judged ?? [])
-        let local = stalls(tasks.filter { !known.contains($0.id) }, now: now)
+        // Parents are looked for among every task, since a parent the server judged is not in the narrowed list.
+        let local = stalls(tasks.filter { !known.contains($0.id) }, now: now, among: tasks)
         // A subtask waits on its task, never on the reader: what a server from before
         // that rule (#2158) still sends of one is left out.
         let ids = Set(tasks.map(\.id)).union(known).union((card?.rows ?? []).map(\.item.sessionId))
@@ -941,9 +942,10 @@ extension Store {
 
     // ponytail: a ready PR's five minutes count from the task's last move, not from
     // when it turned ready as the desktop tracks; a PR that goes green late shows sooner.
-    func stalls(_ tasks: [SessionKey], now: Date = .now) -> [Stall] {
+    /// `among`: the bot's tasks a subtask's parent is looked for in, `tasks` unless given.
+    func stalls(_ tasks: [SessionKey], now: Date = .now, among: [SessionKey]? = nil) -> [Stall] {
         // A task's subtask waits on that task, which holds its report: never on the reader.
-        let ids = Set(tasks.map(\.id))
+        let ids = Set((among ?? tasks).map(\.id))
         return tasks.compactMap { key -> Stall? in
             guard let item = task(key), !(item.parentSessionId.map(ids.contains) ?? false), !item.busy, !isAsking(key), !inBackground(key), item.aside != true,
                   let touched = parseDate(item.modified), now.timeIntervalSince(touched) >= stallAfter else { return nil }
