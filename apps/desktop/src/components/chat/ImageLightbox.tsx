@@ -24,13 +24,10 @@ export type LightboxImage = { src: string; name: string; video?: boolean; pendin
 export function Thumb({
   item,
   className,
-  small = false,
   pictureKey = null,
 }: {
   item: LightboxImage;
   className?: string;
-  /// A smaller play mark, for a thumb a list row's height.
-  small?: boolean;
   /// The picture's path, qualified for its server, for a thumb in a chat: it
   /// then loads while near the view ([imageCache]). Without one it is left to
   /// the webview's lazy loading.
@@ -83,13 +80,8 @@ export function Thumb({
         className="size-full object-cover"
       />
       <span className="absolute inset-0 flex items-center justify-center">
-        <span
-          className={cn(
-            "flex items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm",
-            small ? "size-4" : "size-6",
-          )}
-        >
-          <Play className={cn("translate-x-px fill-current", small ? "size-2" : "size-3")} />
+        <span className="flex size-6 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm">
+          <Play className="size-3 translate-x-px fill-current" />
         </span>
       </span>
     </span>

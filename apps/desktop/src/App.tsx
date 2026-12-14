@@ -4883,6 +4883,7 @@ function App() {
             </TabBody>
             <TabBody active={activeTab === "more"}>
               <MorePanel
+                shown={panelShown && activeTab === "more"}
                 todos={sessionTodos}
                 live={busy}
                 attachments={attachmentLogs}
