@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import m from "./motion.module.css";
 import { PlayWhenVisible } from "./PlayWhenVisible";
-import { Section, Title } from "./Section";
+import { CARD, CARD_BODY, CARD_TITLE, Section, TITLE_TYPE } from "./Section";
 
 /// Inline timing for a `motion.module.css` class, as fractions of one loop.
 const at = (s: number, l = 0.06) => ({ "--s": s, "--l": l }) as CSSProperties;
@@ -48,16 +48,6 @@ type Layout = {
   label?: string;
 };
 
-/// Paper's frame as drawn: one bus, the machines in a row beneath it.
-const WIDE: Layout = {
-  id: "everywhere",
-  viewBox: "240 270 960 520",
-  className: "w-full",
-  place: { macbook: [0, 0, 280], mini: [0, 0, 280], server: [0, 0, 280], mobile: [0, 0, 280] },
-  bus: "M390 280H1155",
-  bands: [[240, 280, 960, 460]],
-};
-
 /// The comparison pages' cards: two crops of the same drawing, the laptop with
 /// the phones moved up beside it, and the Mac mini and server as drawn.
 const CROPS = {
@@ -99,7 +89,7 @@ function Led({ cx, cy, s }: { cx: number; cy: number; s: number }) {
 
 /// The terrain, darkened toward the top as in Paper. Each ridge's pulse is drawn
 /// before the next ridge, so a nearer ridge hides it as it hides the line.
-function Ridges({ id }: { id: string }) {
+function Ridges({ id, top = 0 }: { id: string; top?: number }) {
   return (
     <>
       {RIDGES.map((d, i) => (
@@ -120,8 +110,8 @@ function Ridges({ id }: { id: string }) {
           ))}
         </g>
       ))}
-      <rect width="960" height="460" fill={`url(#${id}-shade)`} />
-      <rect width="960" height="460" fill={`url(#${id}-lift)`} />
+      <rect y={top} width="960" height={460 - top} fill={`url(#${id}-shade)`} />
+      <rect y={top} width="960" height={460 - top} fill={`url(#${id}-lift)`} />
     </>
   );
 }
@@ -298,24 +288,118 @@ function Machines({ layout: { id, viewBox, className, place, bus, bands, show, l
   );
 }
 
-const REST =
-  "Start a task on your MacBook, run it on the Mac mini or a Linux server, and keep it going when you close the lid.";
+// `art` and `size` are the phone card's drawing, Paper's Everywhere / P1 phone.
+const COLUMNS = [
+  { title: "Your laptop", line: "Right where you work.", logos: ["apple:macOS", "linux:Linux", "windows:Windows"], art: "laptop", size: [240, 150] },
+  { title: "Remote Server", line: "A VPS, or a machine of your own.", logos: ["linux:Linux", "apple:macOS"], art: "server-stack", size: [136, 154] },
+  { title: "Any Sandbox", line: "A fresh one for every task.", logos: ["boat:Boat", "e2b:E2B", "instabox:Instabox", "agent37:Agent37"], art: "sandbox-cubes", size: [160, 148] },
+];
 
-/// "Run Dray on all your machines": the headline over the machines, a task
-/// travelling between them. Phones get the headline's grey rest under them.
+// Agent37's mark is black and white, so it flips with the theme; the others keep their brand colour.
+const THEMED_LOGOS = new Set(["agent37"]);
+
+// Paper's Everywhere / P1, in the panel's own 960×400: where each drop meets
+// the line, where it stops 12px above its object, and the object on the floor.
+const SPOTS = [
+  { x: 160, to: 189.6, art: "laptop", box: [40, 210, 240, 150] },
+  { x: 480, to: 195, art: "server-stack", box: [412, 206, 136, 154] },
+  { x: 800, to: 174, art: "sandbox-cubes", box: [706, 184, 188, 174] },
+];
+
+/// "Run tasks anywhere": a laptop, a server and a sandbox under one line,
+/// each named in a column below it. Phones get a card per machine instead.
 export function Everywhere() {
   return (
-    <Section id="everywhere" className="pt-20 pb-8">
-      <Title lead="Run Dray on all your machines.">
-        <span className="max-sm:hidden">{REST}</span>
-      </Title>
-      <PlayWhenVisible className="mt-12 lg:mt-20">
-        <Machines layout={WIDE} />
+    <Section id="everywhere" className="py-20">
+      <h2 className={`max-w-[756px] text-white light:text-[#0A0A0A] lg:ml-[102px] ${TITLE_TYPE}`}>
+        Run tasks anywhere. Your laptop, your server, your sandbox.
+      </h2>
+      <PlayWhenVisible className="mt-12 max-sm:hidden lg:mt-20">
+        <svg
+          data-art="everywhere"
+          viewBox="0 0 960 400"
+          className={`h-auto w-full overflow-visible ${m.timeline}`}
+          style={{ "--dur": "10s" } as CSSProperties}
+          role="img"
+          aria-label="A laptop, a server and a stack of sandboxes, each wired to one line."
+        >
+          <defs>
+            <linearGradient id="everywhere-shade" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#000000" />
+              <stop offset="0.5" stopColor="#000000" stopOpacity="0.8" />
+              <stop offset="1" stopColor="#000000" stopOpacity="0" />
+            </linearGradient>
+            <linearGradient id="everywhere-lift" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#FFFFFF" stopOpacity="0.1" />
+              <stop offset="0.8033" stopColor="#FFFFFF" stopOpacity="0.1" />
+              <stop offset="1" stopColor="#FFFFFF" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {/* Its own viewport, so the ridges' overhang is clipped while the nodes still sit over the edge.
+              The terrain's top 60 is cut, keeping its floor. */}
+          <svg width="960" height="400" viewBox="0 60 960 400">
+            <Ridges id="everywhere" top={60} />
+          </svg>
+          <path d="M160 0H800" fill="none" stroke="#FFFFFF4D" strokeWidth="1.5" />
+          {SPOTS.map(({ x, to, art, box: [bx, by, w, h] }) => (
+            <g key={art}>
+              <path d={`M${x} 0V${to}`} fill="none" stroke="#FFFFFF4D" strokeWidth="1.5" />
+              <rect x={x - 5} y="-5" width="10" height="10" fill="#1612F8" />
+              <image href={`/everywhere/${art}.svg`} x={bx} y={by} width={w} height={h} className="light:hidden" />
+              <image href={`/everywhere/${art}-light.svg`} x={bx} y={by} width={w} height={h} className="hidden light:inline" />
+            </g>
+          ))}
+        </svg>
       </PlayWhenVisible>
-      <p className="mt-10 font-inter text-[22px] leading-[28px] font-light tracking-[-0.02em] text-balance text-[#7C7C7C] sm:hidden light:text-[#8A8A8A]">
-        {REST}
-      </p>
+      <div className="mt-8 grid grid-cols-3 max-sm:hidden">
+        {COLUMNS.map((c) => (
+          <div key={c.title} className="mx-auto flex w-full max-w-[280px] flex-col items-center text-center">
+            <h3 className="text-[16px] leading-6 text-white light:text-[#0A0A0A]">{c.title}</h3>
+            <p className="mt-1 text-[14px] leading-5 text-[#7C7C7C] light:text-[#71717A]">{c.line}</p>
+            <Logos logos={c.logos} className="mt-4 justify-center" />
+          </div>
+        ))}
+      </div>
+      <div className="mt-12 grid gap-[2px] sm:hidden">
+        {COLUMNS.map(({ title, line, logos, art, size: [w, h] }) => (
+          <div key={title} className={`flex flex-col ${CARD}`}>
+            <div aria-hidden className="flex h-[246px] items-center justify-center px-6">
+              <img src={`/everywhere/${art}.svg`} alt="" width={w} height={h} className="light:hidden" />
+              <img src={`/everywhere/${art}-light.svg`} alt="" width={w} height={h} className="hidden light:block" />
+            </div>
+            <div className="flex flex-col gap-2 px-6 pt-2 pb-6">
+              <h3 className={CARD_TITLE}>{title}</h3>
+              <p className={CARD_BODY}>{line}</p>
+              <Logos logos={logos} className="pt-2" />
+            </div>
+          </div>
+        ))}
+      </div>
     </Section>
+  );
+}
+
+/// A machine's platforms or providers, each by its mark.
+function Logos({ logos, className }: { logos: string[]; className: string }) {
+  return (
+    <ul className={`flex flex-wrap gap-x-3 gap-y-2 ${className}`}>
+      {logos.map((l) => {
+        const [icon, name] = l.split(":");
+        return (
+          <li key={name} className="flex items-center gap-1.5 text-[12px] leading-4 text-[#A1A1A1] light:text-[#6B6B6B]">
+            {THEMED_LOGOS.has(icon) ? (
+              <>
+                <img src={`/everywhere/logo-${icon}.svg`} alt="" width={16} height={16} className="size-4 light:hidden" />
+                <img src={`/everywhere/logo-${icon}-light.svg`} alt="" width={16} height={16} className="hidden size-4 light:block" />
+              </>
+            ) : (
+              <img src={`/everywhere/logo-${icon}.svg`} alt="" width={16} height={16} className="size-4" />
+            )}
+            {name}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
