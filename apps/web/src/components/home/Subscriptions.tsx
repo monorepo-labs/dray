@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Plus } from "lucide-react";
 import { AntigravityGlyph } from "@/components/AntigravityGlyph";
 import { ClaudeGlyph } from "@/components/ClaudeGlyph";
 import { FxGlyph } from "@/components/FxGlyph";
@@ -35,6 +36,11 @@ export function Subscriptions() {
             <span className={CARD_TEXT}>{name}</span>
           </div>
         ))}
+        {/* Fills the second row's last slot, so the grid ends square. */}
+        <div className={`flex h-[132px] flex-col justify-between p-6 sm:h-[180px] ${CARD}`}>
+          <Plus strokeWidth={1.5} className="size-10 text-[#5A5A5A] light:text-[#A1A1A1]" />
+          <span className={`${CARD_TEXT} !text-[#7C7C7C]`}>More coming</span>
+        </div>
       </div>
     </Section>
   );
