@@ -97,7 +97,8 @@ impl Agent {
             // Claude's subscription login: the link, then a code to paste.
             Agent::Claude => &["auth", "login"],
             Agent::Codex => &["login", "--device-auth"],
-            Agent::Gh => &["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"],
+            // `workflow` beyond gh's defaults, or GitHub refuses an agent's push to CI files.
+            Agent::Gh => &["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--scopes", "workflow"],
             Agent::Grok => &["login", "--device-auth"],
             // Vercel AI Gateway, fx's own default.
             Agent::Fx => &["login", "vercel"],
@@ -500,6 +501,14 @@ mod tests {
         let t = Instant::now();
         let err = finish_blocking("not-a-real-code#state").unwrap_err().to_string();
         eprintln!("refused in {:?}: {err}", t.elapsed());
+    }
+
+    /// gh's default scopes leave out `workflow`, and without it GitHub
+    /// refuses an agent's push to CI files.
+    #[test]
+    fn the_gh_sign_in_asks_for_workflow() {
+        assert!(Agent::Gh.args().windows(2).any(|w| w == ["--scopes", "workflow"]));
+        assert!(Agent::Gh.args().contains(&"--web"));
     }
 
     /// The Cloud page reads who gh is before the reader signs in, which holds

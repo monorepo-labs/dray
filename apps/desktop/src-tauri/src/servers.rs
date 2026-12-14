@@ -2628,7 +2628,9 @@ pub async fn run_gh_login(server: Option<String>) -> Result<(), String> {
 /// the device code and whether git should use the token, which agents pushing
 /// from a server want. A headless server cannot open the browser itself; gh
 /// says so and prints the URL, which Terminal on this Mac makes clickable.
-const GH_LOGIN: &str = "gh auth login --hostname github.com --git-protocol https --web";
+/// `workflow` beyond gh's defaults, or GitHub refuses an agent's push to CI
+/// files.
+const GH_LOGIN: &str = "gh auth login --hostname github.com --git-protocol https --web --scopes workflow";
 
 async fn run_on_server(server: &str, command: &str) -> Result<(), String> {
     let target = conns()
@@ -3471,6 +3473,14 @@ pub async fn carry_bot(from: String, to: String, path: String) -> Result<String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Settings' gh sign-in asks for `workflow`, or an agent's push to CI
+    /// files is refused.
+    #[test]
+    fn the_gh_sign_in_asks_for_workflow() {
+        assert!(GH_LOGIN.starts_with("gh auth login "));
+        assert!(GH_LOGIN.contains(" --web --scopes workflow"), "{GH_LOGIN}");
+    }
 
     /// A relayed machine's id keys its kept rows on disk and its paths as
     /// `dray://<id>/…`, so it must be the same every run and safe in both.
