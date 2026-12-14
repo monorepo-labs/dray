@@ -34,6 +34,13 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.48.1 · 2026-12-14
+
+### Fixed
+
+- On Windows without winget, setup installs Git, gh and Node.js from their
+  own official installers instead of stopping at "Install by hand".
+
 ## 0.48.0 · 2026-12-13 · notify
 
 ### New
