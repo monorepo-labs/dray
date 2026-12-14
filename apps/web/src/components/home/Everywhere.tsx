@@ -294,12 +294,15 @@ const COLUMNS = [
   { title: "Any Sandbox", line: "A fresh one for every task.", logos: ["boat:Boat", "e2b:E2B", "instabox:Instabox", "agent37:Agent37"] },
 ];
 
-// Paper's Everywhere / P1, in the panel's own 960×460: where each drop meets
+// Agent37's mark is black and white, so it flips with the theme; the others keep their brand colour.
+const THEMED_LOGOS = new Set(["agent37"]);
+
+// Paper's Everywhere / P1, in the panel's own 960×400: where each drop meets
 // the line, where it stops 12px above its object, and the object on the floor.
 const SPOTS = [
-  { x: 160, to: 249.6, art: "laptop", box: [40, 270, 240, 150] },
-  { x: 480, to: 255, art: "server-stack", box: [412, 266, 136, 154] },
-  { x: 800, to: 234, art: "sandbox-cubes", box: [706, 244, 188, 174] },
+  { x: 160, to: 189.6, art: "laptop", box: [40, 210, 240, 150] },
+  { x: 480, to: 195, art: "server-stack", box: [412, 206, 136, 154] },
+  { x: 800, to: 174, art: "sandbox-cubes", box: [706, 184, 188, 174] },
 ];
 
 /// "Run tasks anywhere": a laptop, a server and a sandbox under one line,
@@ -312,7 +315,7 @@ export function Everywhere() {
       </h2>
       <svg
         data-art="everywhere"
-        viewBox="0 0 960 460"
+        viewBox="0 0 960 400"
         className="mt-12 h-auto w-full overflow-visible lg:mt-20"
         role="img"
         aria-label="A laptop, a server and a stack of sandboxes, each wired to one line."
@@ -330,20 +333,21 @@ export function Everywhere() {
           </linearGradient>
         </defs>
         {/* Its own viewport, so the ridges' overhang is clipped while the nodes still sit over the edge.
-            Still, as in Paper's frame: no pulses here. */}
-        <svg width="960" height="460">
+            The terrain's top 60 is cut, keeping its floor. Still, as in Paper's frame: no pulses here. */}
+        <svg width="960" height="400" viewBox="0 60 960 400">
           {RIDGES.map((d, i) => (
             <path key={i} d={d} fill="#000000" stroke="#FFFFFF0F" />
           ))}
-          <rect width="960" height="460" fill="url(#everywhere-shade)" />
-          <rect width="960" height="460" fill="url(#everywhere-lift)" />
+          <rect y="60" width="960" height="400" fill="url(#everywhere-shade)" />
+          <rect y="60" width="960" height="400" fill="url(#everywhere-lift)" />
         </svg>
         <path d="M160 0H800" fill="none" stroke="#FFFFFF4D" strokeWidth="1.5" />
         {SPOTS.map(({ x, to, art, box: [bx, by, w, h] }) => (
           <g key={art}>
             <path d={`M${x} 0V${to}`} fill="none" stroke="#FFFFFF4D" strokeWidth="1.5" />
             <rect x={x - 5} y="-5" width="10" height="10" fill="#1612F8" />
-            <image href={`/everywhere/${art}.svg`} x={bx} y={by} width={w} height={h} />
+            <image href={`/everywhere/${art}.svg`} x={bx} y={by} width={w} height={h} className="light:hidden" />
+            <image href={`/everywhere/${art}-light.svg`} x={bx} y={by} width={w} height={h} className="hidden light:inline" />
           </g>
         ))}
       </svg>
@@ -357,7 +361,14 @@ export function Everywhere() {
                 const [icon, name] = l.split(":");
                 return (
                   <li key={name} className="flex items-center gap-1.5 text-[12px] leading-4 text-[#A1A1A1] light:text-[#6B6B6B]">
-                    <img src={`/everywhere/logo-${icon}.svg`} alt="" width={16} height={16} className="size-4" />
+                    {THEMED_LOGOS.has(icon) ? (
+                      <>
+                        <img src={`/everywhere/logo-${icon}.svg`} alt="" width={16} height={16} className="size-4 light:hidden" />
+                        <img src={`/everywhere/logo-${icon}-light.svg`} alt="" width={16} height={16} className="hidden size-4 light:block" />
+                      </>
+                    ) : (
+                      <img src={`/everywhere/logo-${icon}.svg`} alt="" width={16} height={16} className="size-4" />
+                    )}
                     {name}
                   </li>
                 );
