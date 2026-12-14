@@ -90,6 +90,9 @@ function cover(canvas: HTMLCanvasElement, source: CanvasImageSource, w: number, 
   sctx.imageSmoothingQuality = "high";
   sctx.drawImage(source, x, y, side, side, 0, 0, SCRATCH, SCRATCH);
   let at = SCRATCH;
+  // Each pass replaces what it lands on, or a transparent picture shows the
+  // larger pass under it.
+  sctx.globalCompositeOperation = "copy";
   for (; at / 2 >= canvas.width; at /= 2) sctx.drawImage(scratch, 0, 0, at, at, 0, 0, at / 2, at / 2);
   ctx.drawImage(scratch, 0, 0, at, at, 0, 0, canvas.width, canvas.height);
   scratch.width = scratch.height = 0;
