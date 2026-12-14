@@ -504,8 +504,8 @@ export function highlightSegments(text: string, inline?: ReadonlySet<string>): S
   let plainFrom = 0;
   let i = 0;
 
-  // The command is matched only at the start, by the same parse the transcript
-  // and the picker use — a slash mid-sentence is a path separator.
+  // Any command is matched at the start, by the same parse the transcript and
+  // the picker use. Mid-text, only a name in `inline` is one (see below).
   const command = parseSlashCommand(text);
   if (command) {
     segments.push({ kind: "command", text: `/${command.name}` });
