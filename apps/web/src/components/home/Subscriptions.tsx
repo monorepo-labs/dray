@@ -18,14 +18,14 @@ export const AGENTS: [string, ReactNode][] = [
   ["Antigravity", <AntigravityGlyph key="antigravity" className="size-10" />],
 ];
 
-/// The agents a reader already pays for: a title, one row of logo cards, and
+/// The agents a reader already pays for: a title, two rows of logo cards, and
 /// the blue pixel field spilling off the row's corner.
 export function Subscriptions() {
   return (
     <Section id="subscriptions" className="py-20">
       <PixelField viewBox="0 0 480 300" className="pointer-events-none absolute top-0 left-[720px] h-[300px] w-[480px] max-lg:hidden" />
       <Title lead="Bring your own agent subscription." />
-      <div className={`relative grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 ${GRID}`}>
+      <div className={`relative grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 ${GRID}`}>
         {AGENTS.map(([name, glyph]) => (
           <div
             key={name}
