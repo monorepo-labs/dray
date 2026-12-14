@@ -2,7 +2,7 @@ import SwiftUI
 import ThinkingOrbs
 
 /// Six arms from the centre, the first pointing up, clockwise, on the desktop's
-/// 16-point box. `from` leaves a hole in the middle, which the spinner wants.
+/// 16-point box, `from` out from it: the spinner leaves a hole in the middle.
 private struct Arms: Shape {
     var from: CGFloat = 0
     var only: Int? = nil
@@ -17,17 +17,6 @@ private struct Arms: Shape {
             p.addLine(to: at(6))
         }
         return p
-    }
-}
-
-/// The subtask mark: a task some other task started. The desktop's `SubtaskIcon`.
-struct SubtaskGlyph: View {
-    var size: CGFloat = 16
-
-    var body: some View {
-        Arms().stroke(style: StrokeStyle(lineWidth: 1.25 * size / 16, lineCap: .round))
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
     }
 }
 
@@ -58,25 +47,11 @@ struct SubtaskSpinner: View {
     }
 }
 
-/// A subtask's mark as a way up: a tap opens the task that started it.
-struct SubtaskMark: View {
-    let parentTitle: String
-    let open: () -> Void
-
-    var body: some View {
-        Button(action: open) {
-            SubtaskGlyph().foregroundStyle(Theme.secondary).frame(width: 22, height: 22).contentShape(.rect)
-        }
-        .buttonStyle(RowButtonStyle())
-        .accessibilityLabel("Subtask of \(parentTitle.isEmpty ? "Untitled" : parentTitle)")
-    }
-}
-
 /// Rows drawn before "Show N more", as Waiting on you caps its own.
 private let subtaskRowsShown = 2
 
 /// Above a task's dock while it has unsettled subtasks, in Waiting on you's shape:
-/// a row per direct subtask, the orb in the face's place while one works, the mark
+/// a row per direct subtask, the orb in the face's place while one works, nothing
 /// otherwise. A tap opens it. The desktop's `Subtasks`.
 struct SubtasksCard: View {
     @Environment(Store.self) private var store
@@ -136,10 +111,9 @@ struct SubtasksCard: View {
             openTask?(key)
         } label: {
             HStack(spacing: Theme.Space.m) {
-                Group {
+                // A subtask waits on its task, so idle it shows nothing in the orb's place.
+                ZStack {
                     if item?.busy == true && !asking { Orb(.working, size: 24, label: "Working") }
-                    else if store.inBackground(key) && !asking { Orb(.background, size: 24, label: "Background tasks running") }
-                    else { SubtaskGlyph(size: 20).foregroundStyle(Theme.secondary) }
                 }
                 .frame(width: 24, height: 24)
                 Text(item.map { $0.title.isEmpty ? "Untitled" : $0.title } ?? "Untitled")

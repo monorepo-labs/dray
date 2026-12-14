@@ -177,7 +177,8 @@ extension BotFace {
         p.breathe = Self.frames(cycle, [(0, 1), (0.15, 1), (0.42, peak), (0.5, peak), (0.77, 1), (1, 1)])
         p.glance = Self.frames(cycle, [(0, 0), (0.3, 0), (0.38, -6 * reach), (0.55, -6 * reach), (0.62, 4 * reach), (0.72, 4 * reach), (0.82, 0), (1, 0)])
         p.blink = Self.frames((t / (2 / speed)).truncatingRemainder(dividingBy: 1), [(0, 1), (0.4, 1), (0.455, 0.12), (0.47, 0.12), (0.545, 1), (1, 1)])
-        for i in 0..<3 {
+        // Only a working face shows its dots; an idle one's moved unseen (#2142).
+        for i in 0..<3 where working {
             // A chat app's "typing…": 1.2s a round, each 0.15s behind the last.
             let d = ((t - 0.15 * Double(i)) / 1.2).truncatingRemainder(dividingBy: 1)
             let d1 = d < 0 ? d + 1 : d

@@ -1,40 +1,43 @@
 import XCTest
 
-/// A bot's task that started subtasks (#2005's port): the Tasks sheet marks each subtask
-/// with the asterisk, or the orb while it works, and spins one on the parent while a
-/// subtask works; the mark opens the parent, whose chat carries the Subtasks card.
-/// Against a live server holding a session "Tidy the docs" with a hidden working
-/// subtask, and a bot "Builder" whose task "Ship the README" started
-/// "Long check" (working) and "Quick check" (idle):
-///   TEST_RUNNER_DRAY_SUBTASKS_URL=ws://127.0.0.1:47120 TEST_RUNNER_DRAY_TOKEN=2005…
+/// A bot's subtasks (#2158's port, #2175): they sit under their parent in the Tasks
+/// sheet, with the orb while working and nothing otherwise, never reach Waiting on
+/// you, and one on its parent's branch draws no PR of its own. The parent's chat
+/// carries the Subtasks card, and the reader's long prompt stops at three lines.
+/// Against `scripts/subtasks_seed.py`'s server behind its proxy, with a turn running
+/// in "Fix the export API timeout" (`dray session send` a `sleep 240`):
+///   TEST_RUNNER_DRAY_SUBTASKS_URL=ws://127.0.0.1:7461 TEST_RUNNER_DRAY_TOKEN=…
 final class SubtasksTests: XCTestCase {
     private var env: [String: String] { ProcessInfo.processInfo.environment }
 
-    func testMarksAndCard() throws {
+    func testNestedAndOffTheCard() throws {
         let app = try paired()
-        // A list row whose hidden subtask works spins the mark; it has no row to nest under it.
-        XCTAssertTrue(app.staticTexts["Tidy the docs"].waitForExistence(timeout: 15), "no list row")
-        XCTAssertTrue(app.descendants(matching: .any)["Subtasks working"].exists, "no spinner on the list row")
-        snap(app, "0-list")
+        app.staticTexts["Developer"].tap()
+        XCTAssertTrue(app.staticTexts["Waiting on you"].waitForExistence(timeout: 20), "no Waiting on you card")
+        XCTAssertTrue(row(app, "Build the export page").exists, "the parent is not on the card")
+        XCTAssertFalse(row(app, "Test the export page").exists, "a subtask reached Waiting on you")
+        snap(app, "1-card")
 
-        app.staticTexts["Builder"].tap()
-        XCTAssertTrue(app.buttons["Tasks"].waitForExistence(timeout: 15), "the bot's chat did not open")
         app.buttons["Tasks"].tap()
-        XCTAssertTrue(app.buttons["Subtask of Ship the README"].firstMatch.waitForExistence(timeout: 10), "no subtask mark")
-        XCTAssertTrue(app.descendants(matching: .any)["Subtasks working"].exists, "no spinner on the parent")
-        snap(app, "1-tasks")
+        let tester = app.buttons.matching(identifier: "botTask").matching(NSPredicate(format: "label CONTAINS 'Test the export page'")).firstMatch
+        XCTAssertTrue(tester.waitForExistence(timeout: 10), "no subtask row")
+        // The parent's #1990 alone: the subtask on its branch shares it. One on its own branch keeps #1879.
+        XCTAssertTrue(app.staticTexts["#1879"].waitForExistence(timeout: 10), "a subtask's own PR did not draw")
+        XCTAssertEqual(app.staticTexts.matching(identifier: "#1990").count, 1, "a shared PR drew twice")
+        XCTAssertFalse(app.buttons["Subtask of Build the export page"].exists, "the subtask still draws the asterisk")
+        snap(app, "2-tasks")
 
-        // The mark opens the parent, not the subtask whose row it sits on.
-        app.buttons["Subtask of Ship the README"].firstMatch.tap()
+        app.buttons.matching(identifier: "botTask").matching(NSPredicate(format: "label BEGINSWITH 'Build the export page'")).firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Subtasks"].waitForExistence(timeout: 10), "the parent drew no Subtasks card")
-        XCTAssertEqual(app.buttons.matching(identifier: "subtaskRow").count, 2, "the card does not list both subtasks")
-        snap(app, "2-card")
+        XCTAssertTrue(app.buttons["Show more"].firstMatch.waitForExistence(timeout: 10), "the long prompt is not clamped")
+        snap(app, "3-clamped")
+        app.buttons["Show more"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Show less"].waitForExistence(timeout: 3), "Show more did not open the prompt")
+        snap(app, "4-opened")
+    }
 
-        app.buttons.matching(identifier: "subtaskRow").matching(NSPredicate(format: "label CONTAINS 'Quick check'")).firstMatch.tap()
-        // The parent's card goes with it: a task with no subtasks draws none.
-        XCTAssertTrue(app.staticTexts["Subtasks"].waitForNonExistence(timeout: 5), "a card row did not open its subtask")
-        XCTAssertTrue(app.staticTexts["Reply ok. Do nothing else."].waitForExistence(timeout: 10), "not the subtask's chat")
-        snap(app, "3-subtask")
+    private func row(_ app: XCUIApplication, _ title: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
     }
 
     /// Pairs the server through a link, leaving the list up.
@@ -43,12 +46,12 @@ final class SubtasksTests: XCTestCase {
         var link = URLComponents(string: "dray://connect")!
         link.queryItems = [.init(name: "url", value: url), .init(name: "token", value: token), .init(name: "name", value: "Test Mac")]
         let app = XCUIApplication()
-        app.launchArguments = ["-servers", ""]
+        app.launchArguments = ["-servers", "", "-bot.dismissedStalls", ""]
         app.launch()
         app.open(link.url!)
         XCTAssertTrue(app.buttons["Add"].waitForExistence(timeout: 10), "the link opened no add sheet")
         app.buttons["Add"].tap()
-        XCTAssertTrue(app.staticTexts["Builder"].waitForExistence(timeout: 15), "no bot row after pairing")
+        XCTAssertTrue(app.staticTexts["Developer"].waitForExistence(timeout: 15), "no bot row after pairing")
         return app
     }
 

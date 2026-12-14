@@ -337,9 +337,9 @@ func buildTurns(_ events: [AgentEvent], busy: Bool) -> [Turn] {
     return turns
 }
 
-/// Lines a bubble shows before Show more: the desktop's twenty took half a phone screen, as on
-/// Android (#1597). Still longer than a prompt typed on a phone runs, so only a paste collapses.
-let promptLines = 12
+/// Lines the reader's own bubble shows before Show more, the desktop's three (#2157): they
+/// already know what they wrote, so three lines say which message it was.
+let promptLines = 3
 
 /// The desktop's `clampLines`: one line for a message another agent sent, which is read through
 /// the reply it prompts. A routine is the reader's own prompt on a clock, so it keeps theirs.
