@@ -5,6 +5,11 @@ const GIVE_UP_MS = 8000;
 /// recording's lands at ~0.095s, and a seek to just past zero draws nothing there.
 const FIRST_FRAME = 0.1;
 
+/// The step between a picture and its thumbnail, in px. No larger: measured in
+/// WebKitGTK, drawing a picture into a 2D canvas over 128px a side keeps about
+/// 10MB per picture after the canvas is gone, which a 128px one does not.
+const SCRATCH = 128;
+
 /// The thumbnail being drawn, so the one after it waits: each holds its
 /// picture's full-size decode until it is drawn, and one at a time keeps that
 /// to a single picture's worth however long the list.
@@ -64,12 +69,30 @@ async function drawFrame(canvas: HTMLCanvasElement, src: string, signal: AbortSi
 }
 
 /// Fills the canvas with the middle square of a `w`×`h` source, as `object-cover` would.
+///
+/// Through a `SCRATCH` square, halved down from there: one draw straight to a
+/// list row's size samples a few source pixels per target pixel, which turns a
+/// page of text into speckle.
 function cover(canvas: HTMLCanvasElement, source: CanvasImageSource, w: number, h: number): boolean {
   const ctx = canvas.getContext("2d");
   if (!ctx || !w || !h) return false;
   const side = Math.min(w, h);
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(source, (w - side) / 2, (h - side) / 2, side, side, 0, 0, canvas.width, canvas.height);
+  const x = (w - side) / 2;
+  const y = (h - side) / 2;
+  const scratch = document.createElement("canvas");
+  const sctx = scratch.getContext("2d");
+  if (!sctx || side <= SCRATCH || canvas.width >= SCRATCH) {
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(source, x, y, side, side, 0, 0, canvas.width, canvas.height);
+    return true;
+  }
+  scratch.width = scratch.height = SCRATCH;
+  sctx.imageSmoothingQuality = "high";
+  sctx.drawImage(source, x, y, side, side, 0, 0, SCRATCH, SCRATCH);
+  let at = SCRATCH;
+  for (; at / 2 >= canvas.width; at /= 2) sctx.drawImage(scratch, 0, 0, at, at, 0, 0, at / 2, at / 2);
+  ctx.drawImage(scratch, 0, 0, at, at, 0, 0, canvas.width, canvas.height);
+  scratch.width = scratch.height = 0;
   return true;
 }
 
