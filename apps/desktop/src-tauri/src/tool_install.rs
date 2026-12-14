@@ -158,6 +158,11 @@ fn scoop() -> Option<PathBuf> {
 /// inherited from before the App Installer arrived can lack it.
 #[cfg(windows)]
 fn winget() -> Option<PathBuf> {
+    // TEMPORARY: the no-winget run on main's workflow. Reverted before review.
+    #[cfg(test)]
+    if std::env::var_os("CI").is_some() {
+        return None;
+    }
     let on_path = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).map(|dir| dir.join("winget.exe")).collect::<Vec<_>>())
         .unwrap_or_default();
