@@ -2,8 +2,10 @@ package com.yogesh.dray
 
 import com.yogesh.dray.store.Server
 import com.yogesh.dray.store.Via
+import com.yogesh.dray.store.drawnShares
 import com.yogesh.dray.store.drawsShares
 import com.yogesh.dray.store.twinOf
+import com.yogesh.dray.wire.Sharing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -45,6 +47,14 @@ class SharedTwinTest {
         assertNull(twinOf(Via("MAC", "x"), "mac-id", listOf(mac, vps), emptySet()) { ids[it] })
         val copy = Server("COPY", "Mac", vps.url, via = Via("OTHER", "mac"))
         assertNull(twinOf(macViaVps, "mac-id", listOf(copy, vps), emptySet()) { if (it == "COPY") "mac-id" else ids[it] })
+    }
+
+    /** Removing Mac while bot-vps is off: no copy can take its push handle over, so it must unregister. */
+    @Test fun anOffSharersKeptListOffersNoCopy() {
+        val shared = mapOf("VPS" to listOf(Sharing.Machine("mac", "Mac")))
+        assertEquals(listOf(macViaVps), drawnShares(shared, listOf(mac, vps)))
+        assertEquals(emptyList<Via>(), drawnShares(shared, listOf(mac, vps.copy(on = false))))
+        assertEquals(emptyList<Via>(), drawnShares(shared, listOf(mac)))
     }
 
     @Test fun anOffServerDrawsNoShares() {

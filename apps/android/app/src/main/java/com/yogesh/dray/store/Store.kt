@@ -123,6 +123,10 @@ internal fun twinOf(via: Via, identity: String?, servers: List<Server>, unreacha
 /** Whether a server's share list draws rows: an off server's is kept for when it comes back, and draws nothing meanwhile (#2177). */
 internal fun drawsShares(parent: Server): Boolean = parent.via == null && parent.on
 
+/** Every machine shared by a server that draws its shares: an off server's kept list offers no copy to come back. */
+internal fun drawnShares(shared: Map<String, List<Sharing.Machine>>, servers: List<Server>): List<Via> =
+    shared.filterKeys { p -> servers.any { it.id == p && drawsShares(it) } }.flatMap { (p, ms) -> ms.map { Via(p, it.id) } }
+
 /** One address however it was typed: `http`, a missing scheme, case or a trailing slash. */
 private fun address(url: String) = (socketUrl(url) ?: url).lowercase().trim('/')
 
@@ -344,7 +348,7 @@ class Store(private val context: Context) {
     fun removeServer(s: Server) {
         // A copy coming back in its place takes the push handle over on that same server; unregistering
         // would race its registering, and the server drops a handle whatever tag it was given under.
-        val heldFor = shared.flatMap { (p, ms) -> ms.map { Via(p, it.id) } }.filter { twin(it) == s.id }
+        val heldFor = drawnShares(shared, servers).filter { twin(it) == s.id }
         if (heldFor.isEmpty()) onRemoving(s)
         for (gone in servers.filter { it.via?.parent == s.id }) onRemoving(gone)
         forget(s.id)
