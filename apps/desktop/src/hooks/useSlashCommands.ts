@@ -33,7 +33,7 @@ function subscribe(listener: () => void) {
 export function useKnownSlashCommands(cwd: string | null, harness: Harness): SlashCommand[] {
   return useSyncExternalStore(subscribe, () => {
     if (!cwd) return NONE;
-    const project = cwd.replace(/\/\.claude\/worktrees\/[^/]+\/?$/, "");
+    const project = cwd.replace(/[\\/]\.claude[\\/]worktrees[\\/][^\\/]+[\\/]?$/, "");
     return cache.get(keyOf(harness, cwd)) ?? cache.get(keyOf(harness, project)) ?? NONE;
   });
 }

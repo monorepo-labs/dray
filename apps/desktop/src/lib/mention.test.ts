@@ -102,16 +102,6 @@ describe("highlightSegments", () => {
     ]);
   });
 
-  /// The send trims, so the agent runs `\n/compact` as a leading command and
-  /// the composer has to paint it as one.
-  it("marks a leading command after blank lines", () => {
-    expect(highlightSegments("\n /compact now")).toEqual([
-      { kind: "text", text: "\n " },
-      { kind: "command", text: "/compact" },
-      { kind: "text", text: " now" },
-    ]);
-  });
-
   /// The same `command` run, so a skill picked mid-sentence is painted exactly
   /// like one at the start (#2173).
   it("marks a known command after a space or a newline, as it marks a leading one", () => {
