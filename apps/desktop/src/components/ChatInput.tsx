@@ -69,6 +69,7 @@ import {
   filterCommands,
   groupCommands,
   inlineCommands,
+  inlineNames,
   parseSlashCommand,
   slashSpan,
   usedInline,
@@ -252,6 +253,8 @@ const WORDMARK_MASK = {
 /// fx, which publishes none at all, and for a Codex session with no skills
 /// installed, and the reader's question — is this list empty or is the app
 /// broken — has the same answer both times.
+// One array for "none passed", so the memos keyed on `commands` hold.
+const NO_COMMANDS: SlashCommand[] = [];
 const NO_COMMANDS_NOTE = "This agent publishes no slash commands";
 
 /// What the `&` picker says instead of nothing. Says *other* out loud, since
@@ -263,7 +266,7 @@ const NO_BOTS_NOTE = "No other bots";
 
 export default function ChatInput({
   onSend,
-  commands = [],
+  commands = NO_COMMANDS,
   commandsLoading = false,
   harness,
   cwd = null,
@@ -394,6 +397,7 @@ export default function ChatInput({
   // What comes before is what decides, not the offset: the send trims, so a
   // `/` after only blank lines still reaches the agent as a leading command.
   const midText = slash !== null && message.slice(0, slash.start).trim() !== "";
+  const inlineSet = useMemo(() => inlineNames(commands, harness), [commands, harness]);
   const offered = useMemo(
     () => (midText ? inlineCommands(commands, harness) : commands),
     [midText, commands, harness],
@@ -871,7 +875,7 @@ export default function ChatInput({
     // typed by hand counts the same as one picked.
     const command = parseSlashCommand(trimmed);
     if (command) recordCommand(command.name);
-    for (const name of usedInline(trimmed, inlineCommands(commands, harness))) recordCommand(name);
+    for (const name of usedInline(trimmed, inlineSet)) recordCommand(name);
 
     onSend(trimmed, attachments);
     setMessage("");
@@ -1156,6 +1160,7 @@ export default function ChatInput({
                     registerComposer(el);
                   }}
                   value={message}
+                  inlineCommands={inlineSet}
                   caret={caret}
                   onChange={(next, at) => {
                     setMessage(next);

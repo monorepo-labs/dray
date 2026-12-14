@@ -91,10 +91,15 @@ function score(command: SlashCommand, query: string): number | null {
   return null;
 }
 
-/// The commands of `commands` used past the start of `text`, so a mid-text
-/// pick counts as recently used the way a leading one does.
-export function usedInline(text: string, commands: SlashCommand[]): string[] {
-  const names = new Set(commands.map((c) => c.name));
+/// The names of [`inlineCommands`], which is what the highlighter and
+/// [`usedInline`] look a mid-text `/name` up in.
+export function inlineNames(commands: SlashCommand[], harness?: Harness): ReadonlySet<string> {
+  return new Set(inlineCommands(commands, harness).map((c) => c.name));
+}
+
+/// The commands of `names` used past the start of `text`, so a mid-text pick
+/// counts as recently used the way a leading one does.
+export function usedInline(text: string, names: ReadonlySet<string>): string[] {
   return [...text.matchAll(/\s\/(\S+)/g)].map((m) => m[1]).filter((name) => names.has(name));
 }
 

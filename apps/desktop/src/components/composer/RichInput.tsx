@@ -104,6 +104,8 @@ type Props = {
   /// Handed the element as well as held, so dictation can hand focus back from
   /// `App`, which has no route to it.
   innerRef?: (el: HTMLDivElement | null) => void;
+  /// The commands a `/` mid-text may be, so they paint like a leading one.
+  inlineCommands?: ReadonlySet<string>;
 };
 
 /// The composer's text box: a `contenteditable` whose placed tags are atomic
@@ -129,6 +131,7 @@ type Props = {
 /// in the value nobody typed and left the caret a line above the text.
 export default function RichInput({
   value,
+  inlineCommands,
   caret,
   onChange,
   onCaretChange,
@@ -196,7 +199,7 @@ export default function RichInput({
     const target = asked || !edit ? caret : edit.start + edit.text.length;
 
     // A blurred box has no run being edited, so everything that can chip does.
-    const placed = placeSegments(highlightSegments(value), focused.current ? target : null);
+    const placed = placeSegments(highlightSegments(value, inlineCommands), focused.current ? target : null);
     const next = chipSignature(placed);
 
     // Rebuilt where the chips moved, where the value arrived from outside, or
@@ -219,7 +222,7 @@ export default function RichInput({
 
     // Said back, so the pickers are reading the caret the box actually has.
     if (target !== caret) onCaretChange(target);
-  }, [value, caret, blurs, onCaretChange]);
+  }, [value, caret, blurs, onCaretChange, inlineCommands]);
 
   // A contenteditable has no `onSelect`, and the caret moves for reasons no
   // element-level handler sees — arrow keys, a drag, the OS putting it back. The

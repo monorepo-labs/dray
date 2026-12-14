@@ -27,6 +27,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { ChatSessionContext } from "@/hooks/useChatSession";
+import { useSlashCommands } from "@/hooks/useSlashCommands";
+import { inlineNames } from "@/lib/slash";
 import { useHotkey } from "@/hooks/useHotkey";
 import type { ApiRetryState, QueuedPrompt, Working } from "@/hooks/useSessions";
 import { useStreamingBlock, useStreamingKind } from "@/hooks/useStreamingBlock";
@@ -837,9 +839,16 @@ export default function Chat({
   // every message reads this context, and a fresh value re-renders all of them
   // through `Markdown`'s memo.
   const cwd = session?.cwd;
+  const harness = session?.harness;
+  // Only Claude Code runs a mid-text command, so no other agent is probed.
+  const { commands } = useSlashCommands(
+    harness === "claude_code" ? (cwd ?? null) : null,
+    harness ?? "claude_code",
+  );
+  const inlineCommands = useMemo(() => inlineNames(commands, harness), [commands, harness]);
   const chatSession = useMemo(
-    () => ({ cwd: cwd ?? null, sessionId }),
-    [cwd, sessionId],
+    () => ({ cwd: cwd ?? null, sessionId, inlineCommands }),
+    [cwd, sessionId, inlineCommands],
   );
 
   // The shell hands these down as fresh arrows on every render, which would

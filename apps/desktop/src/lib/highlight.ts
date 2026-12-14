@@ -493,7 +493,11 @@ function hrefEnd(text: string, from: number): number {
 /// The runs of `text` in order. Concatenating them returns `text` exactly —
 /// which is what lets the composer build its editor from them and read the same
 /// string back.
-export function highlightSegments(text: string): Segment[] {
+///
+/// `inline` names the commands a `/` after whitespace may be, from
+/// `inlineCommands`: without the list a mid-text `/login` route and a `/pirate`
+/// skill look the same, and only the list says which the agent will run.
+export function highlightSegments(text: string, inline?: ReadonlySet<string>): Segment[] {
   const segments: Segment[] = [];
   // Per call, not module-level: it describes this string and nothing else.
   const exhausted: Exhausted = new Map();
@@ -521,6 +525,17 @@ export function highlightSegments(text: string): Segment[] {
       plainFrom = i + url.text.length;
       i = plainFrom - 1;
       continue;
+    }
+    if (opener === "/" && inline?.size && i > 0 && SPACE.test(text[i - 1])) {
+      let end = i + 1;
+      while (end < text.length && !SPACE.test(text[end])) end += 1;
+      if (inline.has(text.slice(i + 1, end))) {
+        if (i > plainFrom) segments.push({ kind: "text", text: text.slice(plainFrom, i) });
+        segments.push({ kind: "command", text: text.slice(i, end) });
+        plainFrom = end;
+        i = end - 1;
+        continue;
+      }
     }
     if (MARK_OPENERS.has(opener)) {
       const mark = inlineAt(text, i, exhausted);

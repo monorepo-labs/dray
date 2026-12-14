@@ -11,6 +11,11 @@ import type { Harness, SlashCommand } from "@/types/events";
 /// The harness is half the key because it is half the answer: each publishes its
 /// own commands, and pi has never heard of Claude Code's.
 const cache = new Map<string, SlashCommand[]>();
+/// A probe already out, so the composer and a transcript asking for one key at
+/// once spawn one child between them.
+const inflight = new Map<string, Promise<SlashCommand[]>>();
+/// Stable, so a caller memoizing on the list isn't handed a new one per render.
+const NONE: SlashCommand[] = [];
 
 /// A landed answer and what it is an answer *to*. The key travels with it
 /// because an answer to a question nobody is asking any more is not an answer:
@@ -48,7 +53,15 @@ export function useSlashCommands(
     // on top of this one's.
     let cancelled = false;
 
-    invoke<SlashCommand[]>("list_slash_commands", { cwd, harness })
+    let request = inflight.get(key);
+    if (!request) {
+      request = invoke<SlashCommand[]>("list_slash_commands", { cwd, harness }).finally(() =>
+        inflight.delete(key),
+      );
+      inflight.set(key, request);
+    }
+
+    request
       .then((list) => {
         cache.set(key, list);
         if (!cancelled) setAnswer({ key, commands: list });
@@ -67,5 +80,5 @@ export function useSlashCommands(
     };
   }, [cwd, harness, key]);
 
-  return { commands: current?.commands ?? [], loading: key !== null && current === null };
+  return { commands: current?.commands ?? NONE, loading: key !== null && current === null };
 }

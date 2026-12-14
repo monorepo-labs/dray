@@ -253,7 +253,7 @@ describe("filterCommands prefixOnly", () => {
 });
 
 describe("usedInline", () => {
-  const commands = [command("kiwi"), command("caveman")];
+  const commands = new Set(["kiwi", "caveman"]);
 
   it("finds the offered commands used past the start, and nothing else", () => {
     expect(usedInline("check /kiwi then\n/caveman and /usr/bin", commands)).toEqual([
