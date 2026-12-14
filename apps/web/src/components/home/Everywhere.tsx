@@ -306,7 +306,7 @@ const SPOTS = [
 /// each named in a column below it. Phones stack the columns.
 export function Everywhere() {
   return (
-    <Section id="everywhere" className="pt-20 pb-[68px]">
+    <Section id="everywhere" className="py-20">
       <h2 className={`max-w-[756px] text-white light:text-[#0A0A0A] lg:ml-[102px] ${TITLE_TYPE}`}>
         Run tasks anywhere. Your laptop, your server, your sandbox.
       </h2>
