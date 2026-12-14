@@ -870,7 +870,7 @@ struct Agent {
 const AGENTS: [Agent; 8] = [
     Agent { id: "claude", label: "Claude", bin: "claude", harness: Some(Harness::ClaudeCode), paste: true, login: "claude setup-token" },
     Agent { id: "codex", label: "Codex", bin: "codex", harness: Some(Harness::Codex), paste: false, login: "codex login --device-auth" },
-    Agent { id: "gh", label: "GitHub", bin: "gh", harness: None, paste: false, login: "gh auth login" },
+    Agent { id: "gh", label: "GitHub", bin: "gh", harness: None, paste: false, login: "gh auth login -h github.com -p https -w -s workflow" },
     Agent { id: "grok", label: "Grok", bin: "grok", harness: Some(Harness::Grok), paste: false, login: "grok login --device-auth" },
     Agent { id: "fx", label: "fx", bin: "fx", harness: Some(Harness::Fx), paste: false, login: "fx login vercel" },
     Agent { id: "pi", label: "pi", bin: "pi", harness: Some(Harness::Pi), paste: false, login: "pi auth login openai-codex" },
@@ -3474,6 +3474,18 @@ mod tests {
             assert!(LOGIN_SH.contains(&format!("\n  {}) cmd=", agent.id)), "login.sh signs in {}", agent.id);
         }
         assert!(agent_of("gemini").is_err());
+    }
+
+    /// `stop_login` ends a login by its command line, so each must be the
+    /// one login.sh runs; gh's asks for `workflow`, or an agent's push to CI
+    /// files is refused.
+    #[test]
+    fn each_login_is_the_one_login_sh_runs_and_gh_asks_for_workflow() {
+        for agent in &AGENTS {
+            assert!(LOGIN_SH.contains(&format!("\n  {}) cmd='{}", agent.id, agent.login)), "login.sh runs {}", agent.login);
+        }
+        let gh = agent_of("gh").unwrap().login;
+        assert!(gh.ends_with(" -w -s workflow"), "{gh}");
     }
 
     /// Claude's terminal reads Enter as a carriage return, and draws the
