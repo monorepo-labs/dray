@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import m from "./motion.module.css";
 import { PlayWhenVisible } from "./PlayWhenVisible";
-import { Section, Title } from "./Section";
+import { Section, TITLE_TYPE } from "./Section";
 
 /// Inline timing for a `motion.module.css` class, as fractions of one loop.
 const at = (s: number, l = 0.06) => ({ "--s": s, "--l": l }) as CSSProperties;
@@ -46,16 +46,6 @@ type Layout = {
   /// The machines drawn, all of them when absent, and what a reader is told is there.
   show?: Place[];
   label?: string;
-};
-
-/// Paper's frame as drawn: one bus, the machines in a row beneath it.
-const WIDE: Layout = {
-  id: "everywhere",
-  viewBox: "240 270 960 520",
-  className: "w-full",
-  place: { macbook: [0, 0, 280], mini: [0, 0, 280], server: [0, 0, 280], mobile: [0, 0, 280] },
-  bus: "M390 280H1155",
-  bands: [[240, 280, 960, 460]],
 };
 
 /// The comparison pages' cards: two crops of the same drawing, the laptop with
@@ -298,23 +288,82 @@ function Machines({ layout: { id, viewBox, className, place, bus, bands, show, l
   );
 }
 
-const REST =
-  "Start a task on your MacBook, run it on the Mac mini or a Linux server, and keep it going when you close the lid.";
+const COLUMNS = [
+  { title: "Your laptop", line: "Right where you work.", logos: ["apple:macOS", "linux:Linux", "windows:Windows"] },
+  { title: "Remote Server", line: "A VPS, or a machine of your own.", logos: ["linux:Linux", "apple:macOS"] },
+  { title: "Any Sandbox", line: "A fresh one for every task.", logos: ["boat:Boat", "e2b:E2B", "instabox:Instabox", "agent37:Agent37"] },
+];
 
-/// "Run Dray on all your machines": the headline over the machines, a task
-/// travelling between them. Phones get the headline's grey rest under them.
+// Paper's Everywhere / P1, in the panel's own 960×460: where each drop meets
+// the line, where it stops 12px above its object, and the object on the floor.
+const SPOTS = [
+  { x: 160, to: 249.6, art: "laptop", box: [40, 270, 240, 150] },
+  { x: 480, to: 255, art: "server-stack", box: [412, 266, 136, 154] },
+  { x: 800, to: 234, art: "sandbox-cubes", box: [706, 244, 188, 174] },
+];
+
+/// "Run tasks anywhere": a laptop, a server and a sandbox under one line,
+/// each named in a column below it. Phones stack the columns.
 export function Everywhere() {
   return (
     <Section id="everywhere" className="pt-20 pb-8">
-      <Title lead="Run Dray on all your machines.">
-        <span className="max-sm:hidden">{REST}</span>
-      </Title>
+      <h2 className={`max-w-[756px] text-white light:text-[#0A0A0A] lg:ml-[102px] ${TITLE_TYPE}`}>
+        Run tasks anywhere. Your laptop, your server, your sandbox.
+      </h2>
       <PlayWhenVisible className="mt-12 lg:mt-20">
-        <Machines layout={WIDE} />
+        <svg
+          data-art="everywhere"
+          viewBox="0 0 960 460"
+          className={`h-auto w-full overflow-visible ${m.timeline}`}
+          style={{ "--dur": "10s" } as CSSProperties}
+          role="img"
+          aria-label="A laptop, a server and a stack of sandboxes, each wired to one line."
+        >
+          <defs>
+            <linearGradient id="everywhere-shade" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#000000" />
+              <stop offset="0.5" stopColor="#000000" stopOpacity="0.8" />
+              <stop offset="1" stopColor="#000000" stopOpacity="0" />
+            </linearGradient>
+            <linearGradient id="everywhere-lift" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor="#FFFFFF" stopOpacity="0.1" />
+              <stop offset="0.8033" stopColor="#FFFFFF" stopOpacity="0.1" />
+              <stop offset="1" stopColor="#FFFFFF" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {/* Its own viewport, so the ridges' overhang is clipped while the nodes still sit over the edge. */}
+          <svg width="960" height="460">
+            <Ridges id="everywhere" />
+          </svg>
+          <path d="M160 0H800" fill="none" stroke="#FFFFFF4D" strokeWidth="1.5" />
+          {SPOTS.map(({ x, to, art, box: [bx, by, w, h] }) => (
+            <g key={art}>
+              <path d={`M${x} 0V${to}`} fill="none" stroke="#FFFFFF4D" strokeWidth="1.5" />
+              <rect x={x - 5} y="-5" width="10" height="10" fill="#1612F8" />
+              <image href={`/everywhere/${art}.svg`} x={bx} y={by} width={w} height={h} />
+            </g>
+          ))}
+        </svg>
       </PlayWhenVisible>
-      <p className="mt-10 font-inter text-[22px] leading-[28px] font-light tracking-[-0.02em] text-balance text-[#7C7C7C] sm:hidden light:text-[#8A8A8A]">
-        {REST}
-      </p>
+      <div className="mt-8 grid gap-10 sm:grid-cols-3 sm:gap-0">
+        {COLUMNS.map((c) => (
+          <div key={c.title} className="mx-auto flex w-full max-w-[280px] flex-col items-center text-center">
+            <h3 className="text-[16px] leading-6 text-white light:text-[#0A0A0A]">{c.title}</h3>
+            <p className="mt-1 text-[14px] leading-5 text-[#7C7C7C] light:text-[#71717A]">{c.line}</p>
+            <ul className="mt-4 flex flex-wrap justify-center gap-x-3 gap-y-2">
+              {c.logos.map((l) => {
+                const [icon, name] = l.split(":");
+                return (
+                  <li key={name} className="flex items-center gap-1.5 text-[12px] leading-4 text-[#A1A1A1] light:text-[#6B6B6B]">
+                    <img src={`/everywhere/logo-${icon}.svg`} alt="" width={16} height={16} className="size-4" />
+                    {name}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
+      </div>
     </Section>
   );
 }
