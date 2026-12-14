@@ -1,55 +1,55 @@
 {
-  "version": "0.48.0",
-  "notes": "### New\n\n- When an MCP server asks Claude Code to confirm something, Dray shows\n  Accept and Decline instead of refusing it.\n- On Windows and Linux, setup installs gh, Git, Node and your agents for\n  you, and each agent signs in from your own terminal.\n- `dray session new --size 8cpu-16gb` picks a bigger sandbox machine for\n  one task, for builds that run out of memory on the default size.\n\n### Improved\n\n- Your own messages stop at three lines, with the rest behind Show more.\n  In task chats they take the same fill as in a bot's chat.\n- A bot's Tasks tab nests subtasks under the task that started them.\n  Subtasks no longer appear in Waiting on you.\n- Chats full of screenshots use less memory: pictures far off screen wait\n  as placeholders until you scroll near them.\n- Bot faces and the idle orb stop redrawing a chat at rest.\n- The setup song plays quieter.\n\n### Fixed\n\n- A subtask working on its parent's branch no longer shows a second PR\n  mark or Merge button, or posts its parent's merge card.",
-  "pub_date": "2026-12-13T13:11:07.253Z",
+  "version": "0.48.1",
+  "notes": "### Fixed\n\n- On Windows without winget, setup installs Git, gh and Node.js from their\n  own official installers instead of stopping at \"Install by hand\".",
+  "pub_date": "2026-12-14T05:56:17.252Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVW9RWWZDa0NNRnpjcWhKYUxreXlVaVo3UkU3Z0ZKalZNdjNxUEViVk44TkRBQmV6bHFNVFN0WVhQNWpaQkt2N3EzQlR5eFB6TWFiYUJDM1FoSVp2RHdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTY3NDY0CWZpbGU6RHJheS5hcHAudGFyLmd6CXZlcnNpb246MC40OC4wCmhZRWNXNk9iYmc4ajBWdEdtdWxNcHVaUWkrbWMyMkxrQVQ4OU1vblNsUzNEeHhTdTgrSGk2SVNqMTlOeHZyUGRveGthbHZ5Sloyc1g0YWRSKzRPUkFRPT0K",
-      "url": "https://downloads.drayhq.com/v0.48.0/Dray_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVWg4QzZYcW1za3JGbGZrdFV3VjIzYklTK2EvOG82ZnhqL3ZiQ3A0TlpkNi81eXlZTjNhbXhsK01DandCU2dVdjBaTHk3RXBsaUxhNFluNGdtRGdRMFFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI3Nzc0CWZpbGU6RHJheS5hcHAudGFyLmd6CXZlcnNpb246MC40OC4xCjc0VTlzOVErOGZ5SWR1RTJLaURNY3A1UXpwNEZjYlZLc3ZSSnZONzFBc2RMcG1XVk9RdmRVbTl3eWc1MG1ybmxyYXRCdXlEcU8zY2Y2aVJQa2gzakRBPT0K",
+      "url": "https://downloads.drayhq.com/v0.48.1/Dray_universal.app.tar.gz"
     },
     "darwin-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVW9RWWZDa0NNRnpjcWhKYUxreXlVaVo3UkU3Z0ZKalZNdjNxUEViVk44TkRBQmV6bHFNVFN0WVhQNWpaQkt2N3EzQlR5eFB6TWFiYUJDM1FoSVp2RHdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTY3NDY0CWZpbGU6RHJheS5hcHAudGFyLmd6CXZlcnNpb246MC40OC4wCmhZRWNXNk9iYmc4ajBWdEdtdWxNcHVaUWkrbWMyMkxrQVQ4OU1vblNsUzNEeHhTdTgrSGk2SVNqMTlOeHZyUGRveGthbHZ5Sloyc1g0YWRSKzRPUkFRPT0K",
-      "url": "https://downloads.drayhq.com/v0.48.0/Dray_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVWg4QzZYcW1za3JGbGZrdFV3VjIzYklTK2EvOG82ZnhqL3ZiQ3A0TlpkNi81eXlZTjNhbXhsK01DandCU2dVdjBaTHk3RXBsaUxhNFluNGdtRGdRMFFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI3Nzc0CWZpbGU6RHJheS5hcHAudGFyLmd6CXZlcnNpb246MC40OC4xCjc0VTlzOVErOGZ5SWR1RTJLaURNY3A1UXpwNEZjYlZLc3ZSSnZONzFBc2RMcG1XVk9RdmRVbTl3eWc1MG1ybmxyYXRCdXlEcU8zY2Y2aVJQa2gzakRBPT0K",
+      "url": "https://downloads.drayhq.com/v0.48.1/Dray_universal.app.tar.gz"
     },
     "darwin-aarch64-app": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVW9RWWZDa0NNRnpjcWhKYUxreXlVaVo3UkU3Z0ZKalZNdjNxUEViVk44TkRBQmV6bHFNVFN0WVhQNWpaQkt2N3EzQlR5eFB6TWFiYUJDM1FoSVp2RHdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTY3NDY0CWZpbGU6RHJheS5hcHAudGFyLmd6CXZlcnNpb246MC40OC4wCmhZRWNXNk9iYmc4ajBWdEdtdWxNcHVaUWkrbWMyMkxrQVQ4OU1vblNsUzNEeHhTdTgrSGk2SVNqMTlOeHZyUGRveGthbHZ5Sloyc1g0YWRSKzRPUkFRPT0K",
-      "url": "https://downloads.drayhq.com/v0.48.0/Dray_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVWg4QzZYcW1za3JGbGZrdFV3VjIzYklTK2EvOG82ZnhqL3ZiQ3A0TlpkNi81eXlZTjNhbXhsK01DandCU2dVdjBaTHk3RXBsaUxhNFluNGdtRGdRMFFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI3Nzc0CWZpbGU6RHJheS5hcHAudGFyLmd6CXZlcnNpb246MC40OC4xCjc0VTlzOVErOGZ5SWR1RTJLaURNY3A1UXpwNEZjYlZLc3ZSSnZONzFBc2RMcG1XVk9RdmRVbTl3eWc1MG1ybmxyYXRCdXlEcU8zY2Y2aVJQa2gzakRBPT0K",
+      "url": "https://downloads.drayhq.com/v0.48.1/Dray_universal.app.tar.gz"
     },
     "darwin-x86_64-app": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVW9RWWZDa0NNRnpjcWhKYUxreXlVaVo3UkU3Z0ZKalZNdjNxUEViVk44TkRBQmV6bHFNVFN0WVhQNWpaQkt2N3EzQlR5eFB6TWFiYUJDM1FoSVp2RHdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTY3NDY0CWZpbGU6RHJheS5hcHAudGFyLmd6CXZlcnNpb246MC40OC4wCmhZRWNXNk9iYmc4ajBWdEdtdWxNcHVaUWkrbWMyMkxrQVQ4OU1vblNsUzNEeHhTdTgrSGk2SVNqMTlOeHZyUGRveGthbHZ5Sloyc1g0YWRSKzRPUkFRPT0K",
-      "url": "https://downloads.drayhq.com/v0.48.0/Dray_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVWg4QzZYcW1za3JGbGZrdFV3VjIzYklTK2EvOG82ZnhqL3ZiQ3A0TlpkNi81eXlZTjNhbXhsK01DandCU2dVdjBaTHk3RXBsaUxhNFluNGdtRGdRMFFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI3Nzc0CWZpbGU6RHJheS5hcHAudGFyLmd6CXZlcnNpb246MC40OC4xCjc0VTlzOVErOGZ5SWR1RTJLaURNY3A1UXpwNEZjYlZLc3ZSSnZONzFBc2RMcG1XVk9RdmRVbTl3eWc1MG1ybmxyYXRCdXlEcU8zY2Y2aVJQa2gzakRBPT0K",
+      "url": "https://downloads.drayhq.com/v0.48.1/Dray_universal.app.tar.gz"
     },
     "linux-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVXZnRERIOXZKNHpqWCtZUkpIWVZZODZUeDBsQVRyaEJUdmdrdURxQndpZ2Q4R0U1Y3pFeTdIZ3JIcGpaK2dFUUpTdUxUeHZWcDlIY2ZzVWIvZVk0bmdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTY2ODk4CWZpbGU6RHJheV8wLjQ4LjBfYWFyY2g2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuNDguMApmckdLRjlBU0RaOFJpZmlIWTlta1RGT1UrVUZzSzN6WnlBdXB2Q2lCSTVHOWVlZFJxeW1HRjhmaE96cnV4dkh3ZjZwZExzemYrT2hjWUtxK200WTFDUT09Cg==",
-      "url": "https://downloads.drayhq.com/v0.48.0/Dray_0.48.0_aarch64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVXBqaENiRjhrZEc0eE5aTVY3ektSdDFLV21TS1NoOXc2Zzd6amRPRVpUTzAyRXhvMVI4dk84aWdEc3ovYTFFMnNDZGdzUC9YWncxWGVBOHpCTkIxMFFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI3MzQ1CWZpbGU6RHJheV8wLjQ4LjFfYWFyY2g2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuNDguMQo0L0VRenNBRnF1OGJnRHFsejg0T0JJUUk4dUxnTXUzdXNEZEd5YUNGdzRITzZNYk1Na1RwbTR3cnI3NHA0THgxb1FrdHA1N3MwenpvZWdud0dmODNEdz09Cg==",
+      "url": "https://downloads.drayhq.com/v0.48.1/Dray_0.48.1_aarch64.AppImage"
     },
     "linux-aarch64-appimage": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVXZnRERIOXZKNHpqWCtZUkpIWVZZODZUeDBsQVRyaEJUdmdrdURxQndpZ2Q4R0U1Y3pFeTdIZ3JIcGpaK2dFUUpTdUxUeHZWcDlIY2ZzVWIvZVk0bmdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTY2ODk4CWZpbGU6RHJheV8wLjQ4LjBfYWFyY2g2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuNDguMApmckdLRjlBU0RaOFJpZmlIWTlta1RGT1UrVUZzSzN6WnlBdXB2Q2lCSTVHOWVlZFJxeW1HRjhmaE96cnV4dkh3ZjZwZExzemYrT2hjWUtxK200WTFDUT09Cg==",
-      "url": "https://downloads.drayhq.com/v0.48.0/Dray_0.48.0_aarch64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVXBqaENiRjhrZEc0eE5aTVY3ektSdDFLV21TS1NoOXc2Zzd6amRPRVpUTzAyRXhvMVI4dk84aWdEc3ovYTFFMnNDZGdzUC9YWncxWGVBOHpCTkIxMFFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI3MzQ1CWZpbGU6RHJheV8wLjQ4LjFfYWFyY2g2NC5BcHBJbWFnZQl2ZXJzaW9uOjAuNDguMQo0L0VRenNBRnF1OGJnRHFsejg0T0JJUUk4dUxnTXUzdXNEZEd5YUNGdzRITzZNYk1Na1RwbTR3cnI3NHA0THgxb1FrdHA1N3MwenpvZWdud0dmODNEdz09Cg==",
+      "url": "https://downloads.drayhq.com/v0.48.1/Dray_0.48.1_aarch64.AppImage"
     },
     "linux-aarch64-deb": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVWlybk8wQW9LS0IzSTEyOTJRN3lGNFJBaHZKRFltSWNhUW9GaEVERzl4UUU5ZE9LRGdPTzhRczdXVCsxMGhEY3QyVk9GTE5KQ09pR3dPNFZmNzh0U0FvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTY2ODk4CWZpbGU6RHJheV8wLjQ4LjBfYXJtNjQuZGViCXZlcnNpb246MC40OC4wCitGNzhDR2dSYWJNUmJaTFFqTFQyK1B4cDk1cGR4SVVqbWNpMHhsL3huRjBOcTFlcUd4Qm5KWjhRZUlWYkJRQ3lWUkp5UTlNaHl6RkxWK3pJRFl4WEN3PT0K",
-      "url": "https://downloads.drayhq.com/v0.48.0/Dray_0.48.0_arm64.deb"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVXY4SlE3M2lSN1N5MDVpbzRzUUV4d1liQ3ZTbHljbFZMcnVESmNSOEpBQzR6QktoUXhEZWpjVmNWN3Z2MG9uMG1sTlFqS0Jvcnh2ZTJZdmltT3ZTQ2c0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI3MzQ2CWZpbGU6RHJheV8wLjQ4LjFfYXJtNjQuZGViCXZlcnNpb246MC40OC4xCnZHMHB5bC9wWURxMmwxaklGYlV6UDhjUGNoVE1DaFduai9CSGUwcUZFU2FDUGNabStsWkxLYVpWdXVzRzUrVERpSldsRG54WGdKQnZTU2FjUG4rMEFBPT0K",
+      "url": "https://downloads.drayhq.com/v0.48.1/Dray_0.48.1_arm64.deb"
     },
     "linux-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVWpGVVJEcWhnQUlrWDIxVmF0RWZYWEh6TjV6SFl5SEhySDAzdTNzVWZTU0J0RUFOS2tEdEtRd2hHZUtZenpvMjFNcFdNT3FDb3IwNXJWL0FVZWVqTWdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTY3MTc5CWZpbGU6RHJheV8wLjQ4LjBfYW1kNjQuQXBwSW1hZ2UJdmVyc2lvbjowLjQ4LjAKUXNMUFhyWkhxV1V5WEl4ekd0NmREeml1RXFmaGNTUVJoUVY1RklGZFZlK3hnZmIycGNzK2ZHaFpWNVRWYWZZSEk3YkVSc3F6dzl0STZ2N1FCa0p2QlE9PQo=",
-      "url": "https://downloads.drayhq.com/v0.48.0/Dray_0.48.0_amd64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVXEyd2lnOUhaTVJoamszZkNXWDRKV3RZYjJRUTJtUEFmd3ltcWppbzhINUdRQ0dsUzFLUnFLVzMvL1RYZHA3S3lsZnUzelRZaGlVajFqdmNFRlBrY0FzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI4Mjg0CWZpbGU6RHJheV8wLjQ4LjFfYW1kNjQuQXBwSW1hZ2UJdmVyc2lvbjowLjQ4LjEKQzV4RGg4dzYweS9CNFNFelI1YkdzU0ltYVp2RFZidXZEZmVRWmdaY0s2WFVGN0pDclJESHkyVG1UL25yYzJiMFdpN1Fua3VXUVJaMVE2SDVNclQ4QVE9PQo=",
+      "url": "https://downloads.drayhq.com/v0.48.1/Dray_0.48.1_amd64.AppImage"
     },
     "linux-x86_64-appimage": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVWpGVVJEcWhnQUlrWDIxVmF0RWZYWEh6TjV6SFl5SEhySDAzdTNzVWZTU0J0RUFOS2tEdEtRd2hHZUtZenpvMjFNcFdNT3FDb3IwNXJWL0FVZWVqTWdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTY3MTc5CWZpbGU6RHJheV8wLjQ4LjBfYW1kNjQuQXBwSW1hZ2UJdmVyc2lvbjowLjQ4LjAKUXNMUFhyWkhxV1V5WEl4ekd0NmREeml1RXFmaGNTUVJoUVY1RklGZFZlK3hnZmIycGNzK2ZHaFpWNVRWYWZZSEk3YkVSc3F6dzl0STZ2N1FCa0p2QlE9PQo=",
-      "url": "https://downloads.drayhq.com/v0.48.0/Dray_0.48.0_amd64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVXEyd2lnOUhaTVJoamszZkNXWDRKV3RZYjJRUTJtUEFmd3ltcWppbzhINUdRQ0dsUzFLUnFLVzMvL1RYZHA3S3lsZnUzelRZaGlVajFqdmNFRlBrY0FzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI4Mjg0CWZpbGU6RHJheV8wLjQ4LjFfYW1kNjQuQXBwSW1hZ2UJdmVyc2lvbjowLjQ4LjEKQzV4RGg4dzYweS9CNFNFelI1YkdzU0ltYVp2RFZidXZEZmVRWmdaY0s2WFVGN0pDclJESHkyVG1UL25yYzJiMFdpN1Fua3VXUVJaMVE2SDVNclQ4QVE9PQo=",
+      "url": "https://downloads.drayhq.com/v0.48.1/Dray_0.48.1_amd64.AppImage"
     },
     "linux-x86_64-deb": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVXZNaWhVVEp0TVg2SjBBMWZMWFBzOVRFc2tkWXlNTjFVeXU5Q3J3eHpEVGRnVG9SYnlDQTFPc1pzbkFZcDBEdEk2MER0dzBuTUNLSTJpbzlWOThydHcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTY3MTc5CWZpbGU6RHJheV8wLjQ4LjBfYW1kNjQuZGViCXZlcnNpb246MC40OC4wCmdBTFcrRmhMUlMzdUgzdm1Ma0V5NlJ0TGE4cnRRcUlKWGFGbWY0U25tVFk4bVJRMWNIamdCY1d3ek5vZG82WEIyS3I0Zy9vd3NYWW9aOW9lZS9lbURnPT0K",
-      "url": "https://downloads.drayhq.com/v0.48.0/Dray_0.48.0_amd64.deb"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVWpORFVRV3ljdlh2dDFZZnNxRkptd0diSC9Pb1h2VjQ5d0hQa25QMWhWcFpOREhEdlhNVlNVa1dkT0JIZk51WlZqQ0psS3BGSzNUelJhZk16eWEzcGdVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI4Mjg0CWZpbGU6RHJheV8wLjQ4LjFfYW1kNjQuZGViCXZlcnNpb246MC40OC4xClh5S2tSRWRocU4raERtRVhoTTNreVdGMC9UR3NvT2Jzb0VtU25RTzc3aWJWeWtRMjdGSjlyaG1LY0ZzLzgrdXByNGNtS3dCWHFoRHluYnRZZnB1L0FRPT0K",
+      "url": "https://downloads.drayhq.com/v0.48.1/Dray_0.48.1_amd64.deb"
     },
     "windows-x86_64-msi": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVWhEZVh2Z2ZkK0lsWkRTR3BXNDJtRnp3M0FjdHd6OUtDRndadDc0SGRMaVM2YThyRjgzSUtub2I1b2dHODFWRUY1SDhYUW1Wa2FqN0VNMnpwbGxRdVFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTY3NTg3CWZpbGU6RHJheV8wLjQ4LjBfeDY0X2VuLVVTLm1zaQl2ZXJzaW9uOjAuNDguMApWY29ycjJTWjZCWndaY1hVV3FVZUordUx0WEp5QVUzNkFqT1VuQXNWdWlialJ3bW1RLzhjMFRJbVZuQ0FBcFY3dVZqSW56QmpMTzdFRWRGaXE3d2FDZz09Cg==",
-      "url": "https://downloads.drayhq.com/v0.48.0/Dray_0.48.0_x64_en-US.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVWhnU0FNS3BEcEZ6MUlCU1l5ZlRzcWEyaWZaaWEzVWhqeVhFOWtkYmFQdW5vK3VwcytZdVpWR1NBYkppTm1ZTUpUTWVtTHY3ZHlwdGNJZVJ1eEovTEFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI3NDAzCWZpbGU6RHJheV8wLjQ4LjFfeDY0X2VuLVVTLm1zaQl2ZXJzaW9uOjAuNDguMQpJZStSaEVPMThmV0ExaEtQVGFRNWxNODdQMHR1RnRTS3V4WkMxcWhwbjU0WDNUZ0ZYYVNIcUNUeG9jcTA4MVprS3NMemNVb1B1YXkzRFRBUlNjdXhCUT09Cg==",
+      "url": "https://downloads.drayhq.com/v0.48.1/Dray_0.48.1_x64_en-US.msi"
     },
     "windows-x86_64-nsis": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVXZaN0FRZVphLy9ZZVJ0NzhUL3hMZFJWUWRZaUxvSC9vYk1RdFRZOTdiQVVRdUpKTkg4elZIVTQvcXA0NFZTRG1iUWRRbDFGRThCOVE0OWwxOGVyd1E0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTY3NTg3CWZpbGU6RHJheV8wLjQ4LjBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuNDguMAoxVlhpQTRMYUxQZ1F2Y1h6V1BFczNWcUJ5VG1MZkJnc29CcFAzK1NLQjR1NlBvMUw4Z3Q0eGxJdVpnMTRuVHRZdnU3dUxxQlVKL0JtcmM1Z0dDdFVDUT09Cg==",
-      "url": "https://downloads.drayhq.com/v0.48.0/Dray_0.48.0_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRcVZJUXEzQlQwVXA0Y0tPUUkzYWF4Z05PS2FBZmszUWU2a2pnNDR3VGtOSXY3YXBpM1haTlpjNVFIdGxPNUNwMVhKUWluU0YzYjQxM3h0aWlGVXlXOWdvSFgzTkZrZGdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjI3NDAzCWZpbGU6RHJheV8wLjQ4LjFfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuNDguMQpWZzI0alhjdndzSHdnaERzWHQvM0ZFTW82SVJZMThtYjEvRVNIZnVQcFZyY0ZDZWtmMWZoWTFOVGw0bXg3TmVQRmV6MzFwY1g2WVVNaHY5ZXNHTkVCUT09Cg==",
+      "url": "https://downloads.drayhq.com/v0.48.1/Dray_0.48.1_x64-setup.exe"
     }
   }
 }
