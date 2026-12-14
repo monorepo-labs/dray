@@ -2,7 +2,8 @@
 # a runner whose own gh is removed first and taken off PATH, then found by the
 # same process with no restart; then each agent's Install, one step each so
 # one failing leaves the rest to answer, and its sign-in terminal's line run
-# through PowerShell. Publishes nothing.
+# through PowerShell. A second job does gh, Git and Node.js again with winget
+# removed, from their own installers. Publishes nothing.
 name: Onboarding on Windows
 
 on:
@@ -109,3 +110,88 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env: { DRAY_LIVE_AGENT: fx }
         run: cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
+
+  # gh, Git and Node.js on a Windows with no winget: gh and Git from their own
+  # GitHub releases, Node from nodejs.org, then Claude Code and pi on them.
+  installs-without-winget:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/desktop/src-tauri
+    env:
+      DRAY_LIVE_NO_WINGET: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+
+      - name: Put Visual Studio's Ninja on PATH
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Build the tests
+        id: build
+        run: cargo test --no-default-features --features serve --lib --no-run
+
+      - name: Remove the runner's gh and Git
+        if: ${{ steps.build.outcome == 'success' }}
+        run: |
+          choco uninstall gh -y --no-progress 2>&1 | Select-Object -Last 3
+          winget uninstall --id GitHub.cli --exact --silent --disable-interactivity --accept-source-agreements 2>&1 | Select-Object -Last 3
+          $left = @("$env:ProgramFiles\GitHub CLI\gh.exe", "C:\ProgramData\chocolatey\bin\gh.exe") | Where-Object { Test-Path $_ }
+          if ($left) { throw "gh still at $left" }
+          choco uninstall git git.install -y --no-progress 2>&1 | Select-Object -Last 3
+          $u = "$env:ProgramFiles\Git\unins000.exe"
+          if (Test-Path $u) { Start-Process $u -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait }
+          if (Test-Path "$env:ProgramFiles\Git\bin\bash.exe") { throw "Git still installed" }
+          exit 0
+
+      - name: Remove winget
+        if: ${{ steps.build.outcome == 'success' }}
+        run: |
+          Get-Command winget -All -ErrorAction SilentlyContinue | Format-List Source
+          Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WindowsApps" -Filter winget.exe -Force -ErrorAction SilentlyContinue | Remove-Item -Force
+          $env:Path = ($env:Path -split ';' | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'winget.exe')) }) -join ';'
+          if (Get-Command winget -ErrorAction SilentlyContinue) { throw "winget still found" }
+          # Each step starts from the runner's PATH again, so later ones take this.
+          "DRAY_PATH_NO_WINGET=$env:Path" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Install gh from its release, and find it without a restart
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          $env:Path = ($env:DRAY_PATH_NO_WINGET -split ';' | Where-Object { $_ -notmatch 'GitHub CLI|chocolatey' }) -join ';'
+          cargo test --no-default-features --features serve --lib tool_install::tests::live_gh_install_is_found_without_a_restart -- --ignored --exact --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Programs\GitHub CLI\gh.exe")) { throw "gh did not install for this user alone" }
+
+      - name: Install Git from its release, and run it without a restart
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          $env:Path = ($env:DRAY_PATH_NO_WINGET -split ';' | Where-Object { $_ -notmatch '\\Git\\' }) -join ';'
+          cargo test --no-default-features --features serve --lib tool_install::tests::live_git_install_is_found_without_a_restart -- --ignored --exact --nocapture
+
+      - name: Install Claude Code on that Git
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env: { DRAY_LIVE_AGENT: claude_code }
+        run: |
+          $env:Path = $env:DRAY_PATH_NO_WINGET
+          cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
+
+      - name: Remove the runner's Node.js
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          Get-CimInstance Win32_Product -Filter "Name like 'Node.js%'" | ForEach-Object { Start-Process msiexec.exe -ArgumentList '/x',$_.IdentifyingNumber,'/qn','/norestart' -Wait }
+          Remove-Item -Recurse -Force "$env:ProgramFiles\nodejs" -ErrorAction SilentlyContinue
+          if (Test-Path "$env:ProgramFiles\nodejs\node.exe") { throw "Node still installed" }
+
+      - name: Install pi, Node.js from nodejs.org first
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env: { DRAY_LIVE_AGENT: pi }
+        run: |
+          $env:Path = ($env:DRAY_PATH_NO_WINGET -split ';' | Where-Object { $_ -notmatch 'nodejs' }) -join ';'
+          cargo test --no-default-features --features serve --lib agent_updates::tests::live_install_is_found_and_runs -- --ignored --exact --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:ProgramFiles\nodejs\node.exe" --version
