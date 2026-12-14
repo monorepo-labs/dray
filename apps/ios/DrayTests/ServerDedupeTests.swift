@@ -6,14 +6,17 @@ import XCTest
 @MainActor
 final class ServerDedupeTests: XCTestCase {
     private var held: Data?
+    private var heldIdentities: Data?
     private var made: [UUID] = []
 
     override func setUp() async throws {
         held = UserDefaults.standard.data(forKey: "servers")
+        heldIdentities = UserDefaults.standard.data(forKey: "sharedIdentities")
     }
 
     override func tearDown() async throws {
         UserDefaults.standard.set(held, forKey: "servers")
+        UserDefaults.standard.set(heldIdentities, forKey: "sharedIdentities")
         for id in made { Keychain.delete(id.uuidString) }
     }
 
@@ -76,5 +79,26 @@ final class ServerDedupeTests: XCTestCase {
         store.addServer(name: "Again", url: "wss://NEW.example/", token: String(repeating: "e", count: 64))
         XCTAssertEqual(store.servers.count, 1, "the same address under another token")
         XCTAssertEqual(Keychain.get(s.id.uuidString), String(repeating: "e", count: 64))
+    }
+
+    /// Off holds on every route (#2177): a machine paired directly and switched off stays
+    /// away when another server shares it, and an off server's shares draw nothing.
+    func testOffHoldsAcrossShares() {
+        let macToken = String(repeating: "f", count: 64)
+        let mac = Server(id: UUID(), name: "Mac", url: "ws://10.0.0.9:7777", on: false)
+        let vps = Server(id: UUID(), name: "bot-vps", url: "ws://10.0.0.8:7777")
+        save([(mac, macToken), (vps, String(repeating: "9", count: 64))])
+        let known = [Via(parent: vps.id, machine: "mac"): serverId(token: macToken)]
+        UserDefaults.standard.set(try! JSONEncoder().encode(known), forKey: "sharedIdentities")
+
+        let store = Store()
+        store.share(vps.id, [.init(id: "mac", name: "Mac"), .init(id: "box", name: "Box")])
+        XCTAssertEqual(store.servers.compactMap(\.via?.machine), ["box"], "the off Mac is not drawn through bot-vps")
+        store.share(mac.id, [.init(id: "review", name: "App Review")])
+        XCTAssertFalse(store.servers.contains { $0.via?.parent == mac.id }, "the off Mac shares nothing")
+
+        store.setServerOn(mac.id, true)
+        store.share(mac.id, [.init(id: "review", name: "App Review")])
+        XCTAssertTrue(store.servers.contains { $0.via?.machine == "review" }, "back on, its shares return")
     }
 }

@@ -560,8 +560,9 @@ final class Store {
 
     /// Brings `parent`'s relayed servers in line with what it shares. The Island
     /// follows the app's links instead, which already name these machines.
-    private func share(_ parent: UUID, _ machines: [Sharing.Machine]) {
-        guard home == nil, let p = servers.first(where: { $0.id == parent }), p.via == nil else { return }
+    func share(_ parent: UUID, _ machines: [Sharing.Machine]) {
+        // An off server's list is kept for when it comes back, and draws nothing meanwhile (#2177).
+        guard home == nil, let p = servers.first(where: { $0.id == parent }), p.via == nil, p.on else { return }
         shared[parent] = machines
         let twins = directTwins()
         for s in servers where s.via?.parent == parent && !machines.contains(where: { $0.id == s.via?.machine }) { forget(s.id) }
@@ -583,10 +584,11 @@ final class Store {
         if copies != covered { covered = copies }
     }
 
-    /// The servers this phone pairs directly and has on, by the `identity` their welcome carries.
+    /// The servers this phone pairs directly, on or off, by the `identity` their welcome carries:
+    /// one turned off stays a twin, so its copy through another server stays away too (#2177).
     private func directTwins() -> [String: UUID] {
         var twins: [String: UUID] = [:]
-        for s in servers where s.via == nil && s.on {
+        for s in servers where s.via == nil {
             if let token = Keychain.get(s.id.uuidString) { twins[serverId(token: token)] = s.id }
         }
         return twins
@@ -594,14 +596,15 @@ final class Store {
 
     /// A shared machine this phone also pairs directly draws once, the direct way, while that
     /// way works (#1404). A copy on screen goes only once its twin is connected, so a
-    /// reconnect never takes away a chat the reader is in.
+    /// reconnect never takes away a chat the reader is in. A twin switched off takes its copy with it.
     private func twinUp(_ via: Via, _ twins: [String: UUID]) -> Bool {
         guard let twin = identities[via].flatMap({ twins[$0] }) else { return false }
-        return serverState[twin] == .connected
+        return serverState[twin] == .connected || servers.first { $0.id == twin }?.on == false
     }
 
     /// A copy not on screen stays off while its twin is still coming up, or the sharer is
     /// down too and the copy could do no better: so a launch draws no duplicate, even for a moment.
+    /// A twin switched off is never lost, so its copy stays off as long as it does.
     private func holdBack(_ via: Via, _ twins: [String: UUID]) -> Bool {
         guard let twin = identities[via].flatMap({ twins[$0] }) else { return false }
         return !lost.contains(twin) || lost.contains(via.parent)
