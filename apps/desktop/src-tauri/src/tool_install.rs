@@ -3,7 +3,8 @@
 //! Windows, GitHub's own apt or rpm repo or the distro's package on Linux),
 //! Git for Windows (winget), which Claude Code needs there, and curl on a
 //! Linux that has none, which pi's and OpenCode's installers need. A Windows
-//! with no winget gets Git and `gh` from their own latest GitHub release.
+//! with no winget gets Git and `gh` from their own latest GitHub release,
+//! and Node.js, which pi needs there, from nodejs.org.
 //!
 //! Callers look for the tool again afterwards rather than trusting the exit
 //! code: winget answers non-zero for a package it already has, and a package
@@ -172,9 +173,9 @@ fn winget() -> Option<PathBuf> {
 
 /// Makes sure Git for Windows is here, installing it with winget where it is
 /// not, or from its own release where winget is missing, and puts its `cmd`
-/// folder on this process's `PATH` so Dray's own
-/// `git` calls find it without a restart. Claude Code needs its Git Bash; an
-/// agent's children get its folders from [`crate::binpath`]'s known dirs.
+/// folder on this process's `PATH` so Dray's own `git` calls find it without
+/// a restart. Claude Code needs its Git Bash; an agent's children get its
+/// folders from [`crate::binpath`]'s known dirs.
 /// `Ok(true)` where it installed Git just now.
 #[cfg(windows)]
 pub async fn ensure_git() -> Result<bool, String> {
@@ -266,13 +267,49 @@ fn gh_asset<'a>(assets: &'a [Asset], arch: &str) -> Option<&'a Asset> {
     assets.iter().find(|a| a.name.starts_with("gh_") && a.name.ends_with(suffix))
 }
 
-/// Git's Inno Setup run silently for this user alone: no UAC prompt, and it
-/// lands in `%LOCALAPPDATA%\Programs\Git`, where [`crate::binpath`] looks.
+/// One release in nodejs.org's `index.json`. `lts` is `false`, or the line's
+/// codename.
+#[derive(serde::Deserialize)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct NodeRelease {
+    version: String,
+    #[serde(default)]
+    lts: serde_json::Value,
+}
+
+/// The newest LTS version, as `v24.12.0`. The index lists newest first.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn node_lts(index: &[NodeRelease]) -> Option<&str> {
+    index.iter().find(|r| r.lts.is_string()).map(|r| r.version.as_str())
+}
+
+/// Node's MSI name for `version` on this CPU.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn node_msi_name(version: &str, arch: &str) -> Option<String> {
+    let cpu = match arch {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        _ => return None,
+    };
+    Some(format!("node-{version}-{cpu}.msi"))
+}
+
+/// `name`'s hash in a `SHASUMS256.txt`: one `<hex>  <name>` per line.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn sha256_listed<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
+    sums.lines().find_map(|line| {
+        let (hash, file) = line.split_once(char::is_whitespace)?;
+        (file.trim() == name && hash.len() == 64).then_some(hash)
+    })
+}
+
+/// Git's Inno Setup run silently. It installs for every user and raises UAC
+/// itself where it needs to, as winget's does: it ignores `/CURRENTUSER`.
 #[cfg(windows)]
 fn git_setup(exe: &std::path::Path) -> Command {
     let mut command = Command::new(exe);
     command
-        .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL", "/SP-", "/CURRENTUSER"])
+        .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL", "/SP-"])
         .creation_flags(crate::platform::CREATE_NO_WINDOW);
     command
 }
@@ -291,9 +328,36 @@ fn gh_msi(msi: &std::path::Path) -> Command {
     command
 }
 
+/// Node.js's MSI, run with no UI by an elevated msiexec: it installs only for
+/// every user, so it needs the UAC prompt winget's Node package raises too.
+/// A prompt turned down answers [`CANCELLED`].
+#[cfg(windows)]
+fn node_msi(msi: &std::path::Path) -> Command {
+    let mut command = Command::new("powershell");
+    command
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"])
+        .arg(concat!(
+            "try{$p=Start-Process msiexec.exe -ArgumentList '/i',('\"'+$env:DRAY_MSI+'\"'),'/qn','/norestart' -Verb RunAs -Wait -PassThru}",
+            "catch{Write-Output 'cancelled';exit 1};",
+            "if($p.ExitCode -notin 0,3010){Write-Output \"Node.js installer exited $($p.ExitCode)\";exit 1}",
+        ))
+        .env("DRAY_MSI", msi)
+        .creation_flags(crate::platform::CREATE_NO_WINDOW);
+    crate::platform::own_module_path(&mut command);
+    command
+}
+
+/// An installer to fetch: where, its size, and the sha256 its maker publishes.
+#[cfg(windows)]
+struct Download {
+    url: String,
+    size: u64,
+    sha256: String,
+}
+
 /// Installs `what` from the latest release of GitHub's `repo`, for a Windows
-/// with no winget: the installer `pick` names for this CPU, checked against
-/// the sha256 GitHub publishes for it, then run by `command`.
+/// with no winget: the installer `pick` names for this CPU, then run by
+/// `command`.
 #[cfg(windows)]
 async fn install_from_release(
     repo: &str,
@@ -302,6 +366,18 @@ async fn install_from_release(
     file_name: &str,
     command: fn(&std::path::Path) -> Command,
 ) -> Result<(), String> {
+    let download = release_download(repo, what, pick).await?;
+    install_downloaded(what, download, file_name, command).await
+}
+
+/// The asset `pick` names in `repo`'s latest release, with the sha256 GitHub
+/// publishes for it.
+#[cfg(windows)]
+async fn release_download(
+    repo: &str,
+    what: &str,
+    pick: for<'a> fn(&'a [Asset], &str) -> Option<&'a Asset>,
+) -> Result<Download, String> {
     let lookup = async {
         crate::http()
             .get(format!("https://api.github.com/repos/{repo}/releases/latest"))
@@ -320,13 +396,55 @@ async fn install_from_release(
         .as_deref()
         .and_then(|d| d.strip_prefix("sha256:"))
         .ok_or_else(|| format!("the {what} installer has no published checksum"))?;
-    // A fixed name in a fresh folder: the asset's own name is the API's text.
+    Ok(Download { url: asset.browser_download_url.clone(), size: asset.size, sha256: sha256.to_string() })
+}
+
+/// Node.js's newest LTS MSI for this CPU off nodejs.org's own index, its
+/// sha256 from that release's `SHASUMS256.txt` and its size from a HEAD.
+#[cfg(windows)]
+async fn node_download() -> Result<Download, String> {
+    const DIST: &str = "https://nodejs.org/dist";
+    let failed = |err: reqwest::Error| format!("could not look up the Node.js installer: {err}");
+    let get = |url: String| crate::http().get(url).timeout(Duration::from_secs(30));
+    let index: Vec<NodeRelease> =
+        get(format!("{DIST}/index.json")).send().await.and_then(|r| r.error_for_status()).map_err(failed)?.json().await.map_err(failed)?;
+    let version = node_lts(&index).ok_or("no Node.js LTS release listed")?;
+    let name = node_msi_name(version, std::env::consts::ARCH).ok_or("no Node.js installer for this PC")?;
+    let sums = get(format!("{DIST}/{version}/SHASUMS256.txt"))
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(failed)?
+        .text()
+        .await
+        .map_err(failed)?;
+    let sha256 = sha256_listed(&sums, &name).ok_or("the Node.js installer has no published checksum")?.to_string();
+    let url = format!("{DIST}/{version}/{name}");
+    let head = crate::http().head(&url).timeout(Duration::from_secs(30)).send().await.and_then(|r| r.error_for_status()).map_err(failed)?;
+    let size = head
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .ok_or("the Node.js installer's size is unknown")?;
+    Ok(Download { url, size, sha256 })
+}
+
+/// Fetches `download` into a fresh folder under `file_name`, refusing it
+/// unless size and sha256 match, runs `command` on it, and clears it away.
+#[cfg(windows)]
+async fn install_downloaded(
+    what: &str,
+    download: Download,
+    file_name: &str,
+    command: fn(&std::path::Path) -> Command,
+) -> Result<(), String> {
+    // A fixed name, not the listing's: that is text from the network.
     let dir = std::env::temp_dir().join(format!("dray-install-{}", uuid::Uuid::new_v4()));
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|err| format!("could not download the {what} installer: {err}"))?;
     let file = dir.join(file_name);
-    let fetched = crate::download::download_verified(&asset.browser_download_url, &file, asset.size, sha256, || false, |_| {});
+    let fetched = crate::download::download_verified(&download.url, &file, download.size, &download.sha256, || false, |_| {});
     let result = match tokio::time::timeout(TIMEOUT, fetched).await {
         Ok(Ok(())) => run(command(&file), false, what).await,
         Ok(Err(err)) => Err(format!("could not download the {what} installer: {err:#}")),
@@ -337,16 +455,22 @@ async fn install_from_release(
 }
 
 /// Makes sure a Node.js pi can install on is here: the one on `PATH` where it
-/// is 22.19 or newer, else Node's LTS by winget, its folder then put on this
-/// process's `PATH` for the installer to find. pi's `install.ps1` installs Node
-/// itself only when it can ask.
+/// is 22.19 or newer, else Node's LTS by winget, or by its MSI from nodejs.org
+/// with no winget, its folder then put on this process's `PATH` for the
+/// installer to find. pi's `install.ps1` installs Node itself only when it can
+/// ask.
 #[cfg(windows)]
 pub async fn ensure_node() -> Result<(), String> {
     if node_new_enough().await {
         return Ok(());
     }
-    let winget = winget().ok_or(NO_INSTALLER)?;
-    let ran = run(winget_install(winget, "OpenJS.NodeJS.LTS"), false, "Node.js").await;
+    let ran = match winget() {
+        Some(winget) => run(winget_install(winget, "OpenJS.NodeJS.LTS"), false, "Node.js").await,
+        None => match node_download().await {
+            Ok(download) => install_downloaded("Node.js", download, "node.msi", node_msi).await,
+            Err(err) => Err(err),
+        },
+    };
     if let Some(dir) = std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("nodejs")) {
         if dir.join("node.exe").is_file() {
             put_first_on_path(dir);
@@ -566,6 +690,28 @@ mod tests {
         assert_eq!(name(gh_asset(&gh, "x86_64")).as_deref(), Some("gh_2.83.0_windows_amd64.msi"));
         assert_eq!(name(gh_asset(&gh, "aarch64")).as_deref(), Some("gh_2.83.0_windows_arm64.msi"));
         assert_eq!(name(gh_asset(&gh, "x86")), None);
+    }
+
+    /// Node's newest LTS out of nodejs.org's index, its MSI for this CPU, and
+    /// that file's line in the release's `SHASUMS256.txt`, never a near name.
+    #[test]
+    fn node_lts_msi_and_its_checksum() {
+        let index: Vec<NodeRelease> = serde_json::from_str(
+            r#"[{"version":"v25.2.1","lts":false,"files":["win-x64-msi"]},
+                {"version":"v24.12.0","lts":"Krypton"},
+                {"version":"v22.21.1","lts":"Jod"}]"#,
+        )
+        .unwrap();
+        assert_eq!(node_lts(&index), Some("v24.12.0"));
+        assert_eq!(node_lts(&index[..1]), None);
+        assert_eq!(node_msi_name("v24.12.0", "x86_64").as_deref(), Some("node-v24.12.0-x64.msi"));
+        assert_eq!(node_msi_name("v24.12.0", "aarch64").as_deref(), Some("node-v24.12.0-arm64.msi"));
+        assert_eq!(node_msi_name("v24.12.0", "x86"), None);
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let sums = format!("{a}  node-v24.12.0-x64.msi.sig\n{b}  node-v24.12.0-x64.msi\n");
+        assert_eq!(sha256_listed(&sums, "node-v24.12.0-x64.msi"), Some(b.as_str()));
+        assert_eq!(sha256_listed(&sums, "node-v24.12.0-arm64.msi"), None);
     }
 
     #[test]
