@@ -306,45 +306,47 @@ const SPOTS = [
 /// each named in a column below it. Phones stack the columns.
 export function Everywhere() {
   return (
-    <Section id="everywhere" className="pt-20 pb-8">
+    <Section id="everywhere" className="pt-20 pb-[68px]">
       <h2 className={`max-w-[756px] text-white light:text-[#0A0A0A] lg:ml-[102px] ${TITLE_TYPE}`}>
         Run tasks anywhere. Your laptop, your server, your sandbox.
       </h2>
-      <PlayWhenVisible className="mt-12 lg:mt-20">
-        <svg
-          data-art="everywhere"
-          viewBox="0 0 960 460"
-          className={`h-auto w-full overflow-visible ${m.timeline}`}
-          style={{ "--dur": "10s" } as CSSProperties}
-          role="img"
-          aria-label="A laptop, a server and a stack of sandboxes, each wired to one line."
-        >
-          <defs>
-            <linearGradient id="everywhere-shade" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor="#000000" />
-              <stop offset="0.5" stopColor="#000000" stopOpacity="0.8" />
-              <stop offset="1" stopColor="#000000" stopOpacity="0" />
-            </linearGradient>
-            <linearGradient id="everywhere-lift" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor="#FFFFFF" stopOpacity="0.1" />
-              <stop offset="0.8033" stopColor="#FFFFFF" stopOpacity="0.1" />
-              <stop offset="1" stopColor="#FFFFFF" stopOpacity="0" />
-            </linearGradient>
-          </defs>
-          {/* Its own viewport, so the ridges' overhang is clipped while the nodes still sit over the edge. */}
-          <svg width="960" height="460">
-            <Ridges id="everywhere" />
-          </svg>
-          <path d="M160 0H800" fill="none" stroke="#FFFFFF4D" strokeWidth="1.5" />
-          {SPOTS.map(({ x, to, art, box: [bx, by, w, h] }) => (
-            <g key={art}>
-              <path d={`M${x} 0V${to}`} fill="none" stroke="#FFFFFF4D" strokeWidth="1.5" />
-              <rect x={x - 5} y="-5" width="10" height="10" fill="#1612F8" />
-              <image href={`/everywhere/${art}.svg`} x={bx} y={by} width={w} height={h} />
-            </g>
+      <svg
+        data-art="everywhere"
+        viewBox="0 0 960 460"
+        className="mt-12 h-auto w-full overflow-visible lg:mt-20"
+        role="img"
+        aria-label="A laptop, a server and a stack of sandboxes, each wired to one line."
+      >
+        <defs>
+          <linearGradient id="everywhere-shade" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#000000" />
+            <stop offset="0.5" stopColor="#000000" stopOpacity="0.8" />
+            <stop offset="1" stopColor="#000000" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id="everywhere-lift" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#FFFFFF" stopOpacity="0.1" />
+            <stop offset="0.8033" stopColor="#FFFFFF" stopOpacity="0.1" />
+            <stop offset="1" stopColor="#FFFFFF" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        {/* Its own viewport, so the ridges' overhang is clipped while the nodes still sit over the edge.
+            Still, as in Paper's frame: no pulses here. */}
+        <svg width="960" height="460">
+          {RIDGES.map((d, i) => (
+            <path key={i} d={d} fill="#000000" stroke="#FFFFFF0F" />
           ))}
+          <rect width="960" height="460" fill="url(#everywhere-shade)" />
+          <rect width="960" height="460" fill="url(#everywhere-lift)" />
         </svg>
-      </PlayWhenVisible>
+        <path d="M160 0H800" fill="none" stroke="#FFFFFF4D" strokeWidth="1.5" />
+        {SPOTS.map(({ x, to, art, box: [bx, by, w, h] }) => (
+          <g key={art}>
+            <path d={`M${x} 0V${to}`} fill="none" stroke="#FFFFFF4D" strokeWidth="1.5" />
+            <rect x={x - 5} y="-5" width="10" height="10" fill="#1612F8" />
+            <image href={`/everywhere/${art}.svg`} x={bx} y={by} width={w} height={h} />
+          </g>
+        ))}
+      </svg>
       <div className="mt-8 grid gap-10 sm:grid-cols-3 sm:gap-0">
         {COLUMNS.map((c) => (
           <div key={c.title} className="mx-auto flex w-full max-w-[280px] flex-col items-center text-center">
