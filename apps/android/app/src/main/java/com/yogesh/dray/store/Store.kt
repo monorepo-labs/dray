@@ -108,6 +108,25 @@ private fun relayedId(parent: String, machine: String): String {
 fun serverId(token: String): String =
     MessageDigest.getInstance("SHA-256").digest("dray-server\u0000$token".toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 
+/**
+ * The paired server a shared machine is held back for (#1404): one paired directly, holding the
+ * token the copy's welcome hashes, and not failing. One switched off still counts, so its copy
+ * through another server stays away too (#2177); a server down but on lets its copy back.
+ */
+internal fun twinOf(via: Via, identity: String?, servers: List<Server>, unreachable: Set<String>, directId: (String) -> String?): String? {
+    if (identity == null) return null
+    return servers.firstOrNull {
+        it.via == null && it.id != via.parent && (!it.on || it.id !in unreachable) && directId(it.id) == identity
+    }?.id
+}
+
+/** Whether a server's share list draws rows: an off server's is kept for when it comes back, and draws nothing meanwhile (#2177). */
+internal fun drawsShares(parent: Server): Boolean = parent.via == null && parent.on
+
+/** Every machine shared by a server that draws its shares: an off server's kept list offers no copy to come back. */
+internal fun drawnShares(shared: Map<String, List<Sharing.Machine>>, servers: List<Server>): List<Via> =
+    shared.filterKeys { p -> servers.any { it.id == p && drawsShares(it) } }.flatMap { (p, ms) -> ms.map { Via(p, it.id) } }
+
 /** One address however it was typed: `http`, a missing scheme, case or a trailing slash. */
 private fun address(url: String) = (socketUrl(url) ?: url).lowercase().trim('/')
 
@@ -280,11 +299,7 @@ class Store(private val context: Context) {
 
     private fun directId(id: String): String? = directIds[id] ?: secrets.get(id)?.let(::serverId)?.also { directIds[id] = it }
 
-    /** The paired server a shared machine is held back for: on, not failing, and holding the token its welcome hashes. */
-    private fun twin(via: Via): String? {
-        val identity = copyIds[via.key] ?: return null
-        return servers.firstOrNull { it.via == null && it.id != via.parent && it.on && it.id !in unreachable && directId(it.id) == identity }?.id
-    }
+    private fun twin(via: Via): String? = twinOf(via, copyIds[via.key], servers, unreachable, ::directId)
 
     /** Brings every share back in line after a paired server came, went or changed state. */
     private fun reshare() {
@@ -333,7 +348,7 @@ class Store(private val context: Context) {
     fun removeServer(s: Server) {
         // A copy coming back in its place takes the push handle over on that same server; unregistering
         // would race its registering, and the server drops a handle whatever tag it was given under.
-        val heldFor = shared.flatMap { (p, ms) -> ms.map { Via(p, it.id) } }.filter { twin(it) == s.id }
+        val heldFor = drawnShares(shared, servers).filter { twin(it) == s.id }
         if (heldFor.isEmpty()) onRemoving(s)
         for (gone in servers.filter { it.via?.parent == s.id }) onRemoving(gone)
         forget(s.id)
@@ -380,6 +395,8 @@ class Store(private val context: Context) {
         drop(id)
         transcripts.keys.filter { it.server in gone }.forEach { transcripts.remove(it) }
         servers = servers.filter { it.id != id }
+        // Off keeps its list for when it comes back (#2177); only removing a server forgets it.
+        shared.remove(id)
         gone.forEach { cache.forget(it) }
         keepWakeRoute(id, null)
     }
@@ -409,7 +426,6 @@ class Store(private val context: Context) {
         lost = lost - id
         downSince.remove(id)
         unreachable.remove(id)
-        shared.remove(id)
     }
 
     /**
@@ -495,11 +511,12 @@ class Store(private val context: Context) {
     /**
      * Brings `parent`'s relayed servers in line with what it shares, bar a machine the phone also
      * pairs directly (#1404): that copy is held back while the direct way works, which it does
-     * with the Mac off too.
+     * with the Mac off too, and while the direct one is switched off (#2177).
      */
     private fun share(parent: String, machines: List<Sharing.Machine>) {
         val p = servers.firstOrNull { it.id == parent && it.via == null } ?: return
         shared[parent] = machines
+        if (!drawsShares(p)) return
         for (s in servers.filter { it.via?.parent == parent }) {
             val via = s.via ?: continue
             if (machines.none { it.id == via.machine }) forget(s.id) else twin(via)?.let { hold(s, it) }
