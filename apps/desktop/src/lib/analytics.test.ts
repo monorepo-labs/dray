@@ -2,7 +2,30 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/transport", () => ({ invoke: vi.fn(), LOCAL: "local" }));
 
-import { onboardingFailure } from "./analytics";
+import { invoke } from "@/lib/transport";
+
+import { onboardingFailure, trackOnboarding } from "./analytics";
+
+describe("trackOnboarding", () => {
+  it("reports a failure pressed again once, and every distinct one", () => {
+    const calls = vi.mocked(invoke);
+    calls.mockResolvedValue(undefined);
+    for (let i = 0; i < 29; i++) trackOnboarding("git_install", "failed", { reason: "no_installer" });
+    trackOnboarding("git_install", "failed", { reason: "error" });
+    trackOnboarding("agent_install", "failed", { harness: "pi", reason: "error" });
+    trackOnboarding("agent_install", "failed", { harness: "codex", reason: "error" });
+    trackOnboarding("git_install", "shown");
+    trackOnboarding("git_install", "shown");
+    expect(calls.mock.calls.map(([, args]) => args)).toEqual([
+      { step: "git_install", outcome: "failed", detail: { reason: "no_installer" } },
+      { step: "git_install", outcome: "failed", detail: { reason: "error" } },
+      { step: "agent_install", outcome: "failed", detail: { harness: "pi", reason: "error" } },
+      { step: "agent_install", outcome: "failed", detail: { harness: "codex", reason: "error" } },
+      { step: "git_install", outcome: "shown", detail: null },
+      { step: "git_install", outcome: "shown", detail: null },
+    ]);
+  });
+});
 
 describe("onboardingFailure", () => {
   it("names each sentinel and phrase the installers answer with, and nothing else", () => {

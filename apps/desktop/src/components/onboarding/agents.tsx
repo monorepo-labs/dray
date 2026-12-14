@@ -157,12 +157,16 @@ export function useAgentSetup(): AgentSetup {
     const row = rows.find((r) => r.harness === harness);
     if (!row) return;
     const installed = agents?.find((a) => a.harness === harness)?.installed;
-    // A Git install that failed is tried again, not handed to the agent's own,
-    // and an installed agent's failure was its sign-in's.
+    // A failed Git install goes to Git's page and back to the card's own action,
+    // which finds a Git installed by hand: run again here, it failed the same
+    // way at once and the card never moved. An installed agent's failure was
+    // its sign-in's.
     const gitFailed = row.state === "failed" && !!row.error?.includes(NEEDS_GIT);
-    if (row.state === "signin" || row.state === "signing" || (row.state === "failed" && installed))
+    if (gitFailed) {
+      mark(harness, null);
+      void openUrl(GIT_PAGE);
+    } else if (row.state === "signin" || row.state === "signing" || (row.state === "failed" && installed))
       void gitFirst(harness).then((ok) => (ok ? signIn(harness) : undefined));
-    else if (gitFailed) void install(harness);
     else if (row.state === "failed" || (row.state === "install" && inTerminal.current.has(harness))) inTerminalInstall(harness);
     else if (row.state === "install") void install(harness);
   };
@@ -289,3 +293,4 @@ export function useGithubSetup(): GithubSetup {
 }
 
 const GH_PAGE = "https://cli.github.com";
+const GIT_PAGE = "https://git-scm.com/downloads/win";
