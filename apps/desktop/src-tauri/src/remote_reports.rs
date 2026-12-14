@@ -314,7 +314,10 @@ mod collect {
     use std::{
         collections::HashMap,
         path::Path,
-        sync::{LazyLock, Mutex},
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            LazyLock, Mutex,
+        },
         time::{Duration, Instant},
     };
 
@@ -370,14 +373,20 @@ mod collect {
     pub async fn track(machine: &str, child: &str, parent: &str) -> anyhow::Result<()> {
         let _guard = TRACKED.lock().await;
         let mut list = load().await;
-        let first = !list.iter().any(|r| r.machine == machine);
+        let before = sharing(&list);
         list.push(Remote { machine: machine.into(), child: child.into(), parent: parent.into(), paused: false });
         store::write_atomic(&tracked_path().await?, serde_json::to_string_pretty(&list)?).await?;
         // A machine holding a bot's task is relayed to clients (#1660).
-        if first {
+        if sharing(&list) != before {
             tokio::spawn(machines::announce_sharing());
         }
         Ok(())
+    }
+
+    /// The machines `list` shares with clients: those holding an unsettled
+    /// task. Paused rows alone keep no machine shared.
+    fn sharing(list: &[Remote]) -> std::collections::HashSet<String> {
+        list.iter().filter(|r| !r.paused).map(|r| r.machine.clone()).collect()
     }
 
     /// Moves the tasks tracked under `from`, a bot's task about to be deleted,
@@ -410,7 +419,7 @@ mod collect {
 
     /// Every machine an unsettled task here is tracked on, by id.
     pub async fn tracked_machines() -> std::collections::HashSet<String> {
-        load().await.into_iter().filter(|r| !r.paused).map(|r| r.machine).collect()
+        sharing(&load().await)
     }
 
     /// The machine a bot's task here was started on, for a verb that must
@@ -424,16 +433,37 @@ mod collect {
         load().await.into_iter().filter(|r| !r.paused && parents.contains(&r.parent)).map(|r| r.child).collect()
     }
 
+    /// Counts every [`unpause`]; a poll notes it before asking.
+    static WAKES: AtomicU64 = AtomicU64::new(0);
+    /// The count at each task's latest [`unpause`].
+    static WOKEN: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+
     /// Asks after `child` on the next round again, for an unsettle sent from
     /// here, rather than at the slower pace of a settled task.
     pub async fn unpause(child: &str) {
+        if machine_of(child).await.is_none() {
+            return;
+        }
+        let wake = WAKES.fetch_add(1, Ordering::SeqCst) + 1;
+        WOKEN.lock().unwrap().insert(child.to_string(), wake);
         mark_paused(&[child.to_string()], &[]).await;
+    }
+
+    /// The tasks an answer to a poll begun at wake count `asked` may pause:
+    /// a task woken since was unsettled after the answer was read, and
+    /// pausing it again would leave it on the slow pace while it works.
+    /// Forgets wakes the answer is newer than.
+    fn pausable(paused: Vec<String>, children: &[String], asked: u64) -> Vec<String> {
+        let mut woken = WOKEN.lock().unwrap();
+        woken.retain(|c, at| !children.contains(c) || *at > asked);
+        paused.into_iter().filter(|c| !woken.contains_key(c)).collect()
     }
 
     /// Sets `paused` on each of `children` by whether `paused` names it.
     async fn mark_paused(children: &[String], paused: &[String]) {
         let _guard = TRACKED.lock().await;
         let mut list = load().await;
+        let before = sharing(&list);
         let mut changed = false;
         for r in list.iter_mut().filter(|r| children.contains(&r.child)) {
             let now = paused.contains(&r.child);
@@ -447,8 +477,9 @@ mod collect {
         if let Err(e) = store::write_atomic(&path, serde_json::to_string_pretty(&list).unwrap_or_default()).await {
             eprintln!("[remote reports err] {e:#}");
         }
-        // A settled task no longer holds its machine shared (#1660).
-        tokio::spawn(machines::announce_sharing());
+        if sharing(&list) != before {
+            tokio::spawn(machines::announce_sharing());
+        }
     }
 
     /// The session here a bot's task on another machine is tracked under.
@@ -462,13 +493,13 @@ mod collect {
         }
         let _guard = TRACKED.lock().await;
         let mut list = load().await;
-        let before: std::collections::HashSet<String> = list.iter().map(|r| r.machine.clone()).collect();
+        let before = sharing(&list).len();
         list.retain(|r| !children.contains(&r.child));
         let Ok(path) = tracked_path().await else { return };
         if let Err(e) = store::write_atomic(&path, serde_json::to_string_pretty(&list).unwrap_or_default()).await {
             eprintln!("[remote reports err] {e:#}");
         }
-        if list.iter().map(|r| &r.machine).collect::<std::collections::HashSet<_>>().len() != before.len() {
+        if sharing(&list).len() != before {
             tokio::spawn(machines::announce_sharing());
         }
     }
@@ -566,6 +597,7 @@ mod collect {
             }
         }
         let children: Vec<String> = open.iter().map(|(r, _)| r.child.clone()).collect();
+        let asked = WAKES.load(Ordering::SeqCst);
         let taken = match ask(saved, &children, &[], &closed).await {
             Ok(taken) => taken,
             // A server from before #958 keeps no reports to collect.
@@ -604,7 +636,7 @@ mod collect {
         // machine's is not its to close.
         let gone: Vec<String> = taken.gone.into_iter().filter(|c| children.contains(c)).collect();
         untrack(&gone).await;
-        mark_paused(&children, &taken.paused).await;
+        mark_paused(&children, &pausable(taken.paused, &children, asked)).await;
         let mut by_child: HashMap<String, Vec<Report>> = HashMap::new();
         for report in taken.reports {
             by_child.entry(report.child.clone()).or_default().push(report);
@@ -657,6 +689,42 @@ mod collect {
             }
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn row(machine: &str, child: &str, paused: bool) -> Remote {
+            Remote { machine: machine.into(), child: child.into(), parent: "chat".into(), paused }
+        }
+
+        /// A machine whose tasks are all settled is shared no more, so a new
+        /// task there must announce it again.
+        #[test]
+        fn only_unsettled_tasks_share_their_machine() {
+            let mut list = vec![row("mac", "a", true), row("vps", "b", false)];
+            assert_eq!(sharing(&list), ["vps".to_string()].into());
+            let before = sharing(&list);
+            list.push(row("mac", "c", false));
+            assert!(!before.contains("mac") && sharing(&list).contains("mac"));
+        }
+
+        /// An answer read before a task was unsettled from here must not
+        /// pause it again; one read after that wake may.
+        #[test]
+        fn an_answer_older_than_a_wake_does_not_pause_it() {
+            let (a, b) = ("wake-test-a".to_string(), "wake-test-b".to_string());
+            let asked = WAKES.load(Ordering::SeqCst);
+            let wake = WAKES.fetch_add(1, Ordering::SeqCst) + 1;
+            WOKEN.lock().unwrap().insert(a.clone(), wake);
+            let children = [a.clone(), b.clone()];
+            assert_eq!(pausable(vec![a.clone(), b.clone()], &children, asked), [b.clone()]);
+            // The next poll begins after the wake, so its answer stands.
+            let asked = WAKES.load(Ordering::SeqCst);
+            assert_eq!(pausable(vec![a.clone()], &children, asked), [a.clone()]);
+            assert!(!WOKEN.lock().unwrap().contains_key(&a));
+        }
     }
 
     async fn ask(saved: &machines::Saved, children: &[String], ack: &[String], forget: &[String]) -> Result<Taken, String> {
