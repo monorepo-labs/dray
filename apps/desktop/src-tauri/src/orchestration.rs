@@ -755,6 +755,11 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
         Request::SendToBot(send) if send.ask => Some(send.bot.clone()),
         _ => None,
     };
+    let wakes = match &request {
+        Request::SettleSession(settle) if !settle.settled => Some(settle.session_id.clone()),
+        Request::SendMessage(send) => Some(send.session_id.clone()),
+        _ => None,
+    };
     let mut forward = elsewhere::prepare(request).await?;
     // Named, so the answer the bot's server keeps for it is collected here
     // (#1463). With no sender the far side refuses it, as a local ask is.
@@ -790,6 +795,11 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
         }
     }
     let response = response?;
+    // A settled task tracked here is asked after slowly; unsettled from here,
+    // its next report is collected at the usual pace.
+    if let Some(id) = &wakes {
+        crate::remote_reports::unpause(id).await;
+    }
     // Ours to count: the hello told that machine to leave it to us, where
     // this build reports. Spawned, since the row is one more call there.
     if let (true, Response::Created { session, .. }) = (starts, &response) {
