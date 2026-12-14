@@ -46,10 +46,19 @@ export type OnboardingDetail = {
   gh?: "missing" | "signed_out" | "ready";
 };
 
-/// Reports an onboarding step shown, done or failed. Always to this machine's
-/// own server, which is the one onboarding sets up. Swallows failures like
-/// [`trackFeature`].
+/// Failures already reported this run. A reader pressing a card again over
+/// the same failure is one failure, not one per press.
+const reportedFailures = new Set<string>();
+
+/// Reports an onboarding step shown, done or failed, each distinct failure
+/// once per run. Always to this machine's own server, which is the one
+/// onboarding sets up. Swallows failures like [`trackFeature`].
 export function trackOnboarding(step: OnboardingStep, outcome: "shown" | "done" | "failed", detail?: OnboardingDetail) {
+  if (outcome === "failed") {
+    const key = `${step}/${detail?.harness ?? ""}/${detail?.reason ?? "error"}`;
+    if (reportedFailures.has(key)) return;
+    reportedFailures.add(key);
+  }
   void invoke("track_onboarding", { step, outcome, detail: detail ?? null }, LOCAL).catch(() => {});
 }
 
