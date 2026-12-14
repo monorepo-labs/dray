@@ -580,6 +580,13 @@ final class Store {
             servers.insert(s, at: after + 1)
             start(s)
         }
+        cover()
+    }
+
+    /// `covered` from the copies on screen now. Also run after every reshare: switching a server
+    /// off drops its copies with no `share` of its own, which would leave their twins hidden.
+    private func cover() {
+        let twins = directTwins()
         let copies = Set(servers.compactMap { $0.via.flatMap { identities[$0] }.flatMap { twins[$0] } })
         if copies != covered { covered = copies }
     }
@@ -618,6 +625,7 @@ final class Store {
         Task {
             resharing = false
             for (parent, machines) in shared { share(parent, machines) }
+            cover()
         }
     }
 
