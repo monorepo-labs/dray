@@ -432,19 +432,6 @@ mod tests {
     async fn live_install_is_found_and_runs() {
         let name = std::env::var("DRAY_LIVE_AGENT").expect("DRAY_LIVE_AGENT names the agent");
         let harness: Harness = serde_json::from_value(serde_json::json!(name)).unwrap();
-        // TEMPORARY: take the runner's Node away so nodejs.org's MSI installs it.
-        #[cfg(windows)]
-        if harness == Harness::Pi && std::env::var_os("CI").is_some() {
-            let script = concat!(
-                "Get-CimInstance Win32_Product -Filter \"Name like 'Node.js%'\" | ForEach-Object { ",
-                "Start-Process msiexec.exe -ArgumentList '/x',$_.IdentifyingNumber,'/qn','/norestart' -Wait };",
-                "Remove-Item -Recurse -Force \"$env:ProgramFiles\\nodejs\" -ErrorAction SilentlyContinue;",
-                "if (Test-Path \"$env:ProgramFiles\\nodejs\\node.exe\") { throw 'Node still installed' }",
-            );
-            let removed = std::process::Command::new("powershell").args(["-NoProfile", "-Command", script]).status().unwrap();
-            assert!(removed.success(), "could not remove the runner's Node");
-            println!("runner's Node removed");
-        }
         let before = binpath::agent_installed(harness).await;
         let result = install_agent(harness).await;
         if !harness.runs_here() {
@@ -460,12 +447,6 @@ mod tests {
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{name} --version: {said} {}", String::from_utf8_lossy(&out.stderr));
         println!("{name}: installed before: {before}; at {}; {}", bin.display(), said.trim());
-        #[cfg(windows)]
-        if harness == Harness::Pi {
-            let node = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap()).join("nodejs").join("node.exe");
-            let out = std::process::Command::new(&node).arg("--version").output().unwrap();
-            println!("Node at {}: {}", node.display(), String::from_utf8_lossy(&out.stdout).trim());
-        }
 
         // The sign-in terminal's own line, from this process's `PATH`, which
         // predates the install: PowerShell on Windows, never Git Bash.
