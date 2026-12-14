@@ -249,12 +249,13 @@ const WORDMARK_MASK = {
   WebkitMaskPosition: "left",
 } as const;
 
+// One array for "none passed", so the memos keyed on `commands` hold.
+const NO_COMMANDS: SlashCommand[] = [];
+
 /// What the `/` picker says instead of nothing. Names no agent: it is drawn for
 /// fx, which publishes none at all, and for a Codex session with no skills
 /// installed, and the reader's question — is this list empty or is the app
 /// broken — has the same answer both times.
-// One array for "none passed", so the memos keyed on `commands` hold.
-const NO_COMMANDS: SlashCommand[] = [];
 const NO_COMMANDS_NOTE = "This agent publishes no slash commands";
 
 /// What the `&` picker says instead of nothing. Says *other* out loud, since

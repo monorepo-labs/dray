@@ -27,7 +27,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { ChatSessionContext } from "@/hooks/useChatSession";
-import { useSlashCommands } from "@/hooks/useSlashCommands";
+import { useKnownSlashCommands } from "@/hooks/useSlashCommands";
 import { inlineNames } from "@/lib/slash";
 import { useHotkey } from "@/hooks/useHotkey";
 import type { ApiRetryState, QueuedPrompt, Working } from "@/hooks/useSessions";
@@ -840,8 +840,8 @@ export default function Chat({
   // through `Markdown`'s memo.
   const cwd = session?.cwd;
   const harness = session?.harness;
-  // Only Claude Code runs a mid-text command, so no other agent is probed.
-  const { commands } = useSlashCommands(
+  // Only Claude Code runs a mid-text command, so no other agent is looked up.
+  const commands = useKnownSlashCommands(
     harness === "claude_code" ? (cwd ?? null) : null,
     harness ?? "claude_code",
   );

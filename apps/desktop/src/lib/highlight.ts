@@ -504,12 +504,14 @@ export function highlightSegments(text: string, inline?: ReadonlySet<string>): S
   let plainFrom = 0;
   let i = 0;
 
-  // The command is matched only at the start, by the same parse the transcript
-  // and the picker use — a slash mid-sentence is a path separator.
-  const command = parseSlashCommand(text);
+  // The command is matched at the start, by the same parse the transcript and
+  // the picker use. Blank lines before it don't count: the send trims them.
+  const lead = text.length - text.trimStart().length;
+  const command = parseSlashCommand(text.slice(lead));
   if (command) {
+    if (lead) segments.push({ kind: "text", text: text.slice(0, lead) });
     segments.push({ kind: "command", text: `/${command.name}` });
-    i = command.name.length + 1;
+    i = lead + command.name.length + 1;
     plainFrom = i;
   }
 
