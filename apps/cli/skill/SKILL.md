@@ -827,6 +827,7 @@ when its result should come back.
 ```bash
 dray sandbox ls                                   # every account, the sign-ins its bases carry, every base
 dray sandbox connect boat --key-file "$file"      # the provider's API key, from a `dray secret request` file
+dray sandbox connect instabox --key-file "$file"  # boat, instabox, agent37 or e2b: every provider the app has
 dray sandbox connect boat --add --key-file "$file"  # another account on the same provider
 dray sandbox base ls --account boat-1a2b3c4d      # any verb, on one account where the server holds several
 dray sandbox signin add gh                        # sign GitHub in on the sign-ins sandbox; claude, codex… likewise
@@ -871,8 +872,10 @@ own install; a wrong command in that app's `--build` — and building again,
 which starts from the base there is (`--fresh` starts from the sign-ins). Turn
 an app `--off` only where it cannot build on Linux at all, and say so.
 
-**A server can hold several accounts**, two on one provider included, and each
-has its own sign-ins and bases. `ls` names each as the app does — `Boat`, or
+**Every provider Settings → Sandboxes offers works here**: Boat, Instabox,
+Agent37 and E2B. `ls` lists the ones not connected yet; connect the one the
+user named. **A server can hold several accounts**, two on one provider
+included, and each has its own sign-ins and bases. `ls` names each as the app does — `Boat`, or
 `Boat · Dray 2` where two share a provider, with its id beside it. With one
 account, every verb acts on it. With several, a verb refuses until `--account`
 names one: its id, its name (`"Dray 2"`) or its label. Pass `connect --add`

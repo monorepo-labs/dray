@@ -12,11 +12,6 @@ use super::sandbox::{Account, Provider};
 use super::{BaseApp, BaseSetup, BoatAccount, BoatBase, EnvSave, SetupSave};
 use crate::cloud_setup::DetectedSetup;
 
-/// The providers `dray sandbox connect` takes; a verb naming another is
-/// refused by name. Accounts on the others, connected in the app, are still
-/// listed and named.
-const PROVIDERS: [Provider; 1] = [Provider::Boat];
-
 /// Answers one `dray sandbox` verb.
 pub async fn answer(call: SandboxCall) -> Response {
     match run(call.verb, call.account).await {
@@ -36,6 +31,11 @@ async fn run(request: SandboxRequest, named: Option<String>) -> Result<Value, St
     // Every verb but these three acts on one account, named or the only one.
     let id = match &request {
         SandboxRequest::Status | SandboxRequest::Connect { .. } | SandboxRequest::Disconnect { .. } => None,
+        // With nothing held these would act on Boat and say to connect Boat,
+        // which reads as the only provider there is.
+        SandboxRequest::SignInStart { .. } | SandboxRequest::Build { .. } if named.is_none() && super::conns().await.is_empty() => {
+            return Err(format!("No sandbox account is connected here. `dray sandbox connect <provider>` connects one: {}.", provider_ids()));
+        }
         _ => Some(account_for(named, None).await?.id()),
     };
     match request {
@@ -97,11 +97,17 @@ async fn log(repo: &str, app: Option<String>, id: &Option<String>) -> Result<Val
     Ok(json!({ "step": name, "log": key, "text": text }))
 }
 
+/// Any provider Settings › Sandboxes connects, by its id or its name.
 fn provider_of(name: &str) -> Result<Provider, String> {
-    PROVIDERS
+    let name = name.trim();
+    Provider::ALL
         .into_iter()
-        .find(|p| p.id().eq_ignore_ascii_case(name))
-        .ok_or_else(|| format!("no sandbox provider {name}. One is supported: boat."))
+        .find(|p| p.id().eq_ignore_ascii_case(name) || p.label().eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("no sandbox provider {name}. There are {}.", provider_ids()))
+}
+
+fn provider_ids() -> String {
+    Provider::ALL.map(Provider::id).join(", ")
 }
 
 /// One account this server holds, named as Settings names it.
@@ -313,13 +319,13 @@ async fn status(named: Option<&str>) -> Result<Value, String> {
         }
     };
     let mut accounts = Vec::new();
-    let mut top = (Value::Null, Vec::new(), BoatAccount::default());
+    let mut top = (Value::Null, Vec::new());
     for n in &all {
         let id = Some(n.account.id());
         let sign_ins = super::boat_sign_ins(id.clone()).await.ok();
         let bases: Vec<Value> = super::boat_bases(id).await?.iter().map(summary).collect();
         if chosen == Some(n.account) {
-            top = (data(&sign_ins), bases.clone(), n.checked.clone());
+            top = (data(&sign_ins), bases.clone());
         }
         accounts.push(json!({
             "id": n.account.id(),
@@ -332,9 +338,19 @@ async fn status(named: Option<&str>) -> Result<Value, String> {
             "bases": bases,
         }));
     }
-    let boat = if chosen.is_some_and(|a| a.provider == Provider::Boat) { top.2 } else { BoatAccount::default() };
+    // Every provider, as the app's Add sandbox lists them: a CLI from before
+    // several accounts prints one line each, connected where any account is.
+    let providers: Vec<Value> = Provider::ALL
+        .into_iter()
+        .map(|p| {
+            let on: Vec<&Named> = all.iter().filter(|n| n.account.provider == p).collect();
+            let shown = on.iter().find(|n| Some(n.account) == chosen).or(on.first());
+            let account = shown.map(|n| n.checked.clone()).unwrap_or_default();
+            json!({ "id": p.id(), "name": p.label(), "account": account })
+        })
+        .collect();
     Ok(json!({
-        "providers": [{ "id": Provider::Boat.id(), "name": Provider::Boat.label(), "account": boat }],
+        "providers": providers,
         "account": chosen.map(Account::id),
         "accounts": accounts,
         "signIns": top.0,
@@ -541,6 +557,18 @@ mod tests {
         let got: Vec<(&str, &str)> = all.iter().map(|n| (n.name.as_str(), n.label.as_str())).collect();
         assert_eq!(got, [("Dray", "Boat · Dray"), ("Dray 2", "Boat · Dray 2"), ("yogesh", "Boat · yogesh"), ("yogesh", "E2B")]);
         assert_eq!(listing(&all.iter().take(2).collect::<Vec<_>>()), "Boat · Dray (boat) and Boat · Dray 2 (boat-00000007)");
+    }
+
+    /// The CLI's help names providers off `dray_proto`, which it compiles
+    /// without this crate, so the two lists must stay one.
+    #[test]
+    fn the_cli_names_every_provider() {
+        let ours: Vec<(&str, &str)> = Provider::ALL.iter().map(|p| (p.id(), p.label())).collect();
+        let cli: Vec<(&str, &str)> = dray_proto::SANDBOX_PROVIDERS.iter().map(|p| (p.id, p.name)).collect();
+        assert_eq!(ours, cli);
+        assert_eq!(provider_of("Instabox").ok(), Some(Provider::Instabox));
+        assert_eq!(provider_of(" e2b ").ok(), Some(Provider::E2b));
+        assert!(provider_of("daytona").unwrap_err().contains("boat, instabox, agent37, e2b"));
     }
 
     /// One account is the account, whichever slot it holds; several are

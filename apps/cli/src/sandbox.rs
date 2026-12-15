@@ -31,6 +31,7 @@ pub enum SandboxCommand {
     /// Connect a provider with its API key. The key is read from --key-file or
     /// stdin, never an argument: ask the user for it with `dray secret request`.
     #[command(after_help = "dray sandbox connect boat --key-file \"$path\"\n\
+                            dray sandbox connect instabox --key-file \"$path\"\n\
                             dray sandbox connect boat --add --key-file \"$path\"\n\
                             dray sandbox connect boat --account boat-1a2b3c4d --key-file \"$path\"")]
     Connect(Connect),
@@ -47,13 +48,13 @@ pub enum SandboxCommand {
 
 #[derive(Args)]
 pub struct Provider {
-    /// The provider: boat.
+    #[arg(help = provider_help())]
     provider: String,
 }
 
 #[derive(Args)]
 pub struct Connect {
-    /// The provider: boat.
+    #[arg(help = provider_help())]
     provider: String,
     /// A file holding the key, such as the one `dray secret request` saves.
     /// Without it the key is read from stdin.
@@ -217,6 +218,17 @@ pub struct Wait {
     max_minutes: Option<u64>,
 }
 
+/// "The provider: boat, instabox, agent37 or e2b", off the list the app's
+/// own is pinned to, so a provider the app gains is named here too.
+fn provider_help() -> String {
+    let ids: Vec<&str> = dray_proto::SANDBOX_PROVIDERS.iter().map(|p| p.id).collect();
+    match ids.split_last() {
+        Some((last, [])) => format!("The provider: {last}"),
+        Some((last, rest)) => format!("The provider: {} or {last}", rest.join(", ")),
+        None => "The provider".into(),
+    }
+}
+
 /// `dray sandbox …`.
 pub fn run(sandbox: Sandbox) -> Result<(), String> {
     let on = On(sandbox.account.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()));
@@ -225,6 +237,9 @@ pub fn run(sandbox: Sandbox) -> Result<(), String> {
             let status = on.ask(SandboxRequest::Status)?;
             if status["accounts"].is_array() {
                 print_accounts(&status, on.0.is_some(), |a| [sign_in_lines(&a["signIns"], &a.hint), base_lines(&a["bases"], &a.hint)].concat());
+                if on.0.is_none() && !none_held(&status) {
+                    print_unconnected(&status);
+                }
                 return Ok(());
             }
             print_providers(&status);
@@ -255,9 +270,11 @@ pub fn run(sandbox: Sandbox) -> Result<(), String> {
         }
         SandboxCommand::Signin(SigninCommand::Ls) => {
             let status = on.ask(SandboxRequest::Status)?;
-            match accounts_shown(&status, on.0.is_some()) {
-                Some(_) => print_accounts(&status, on.0.is_some(), |a| sign_in_lines(&a["signIns"], &a.hint)),
-                None => print_lines(sign_in_lines(&status["signIns"], &on.flag())),
+            // Under the account they belong to, as the app draws them: a lone
+            // Instabox's read as Boat's when they stood alone.
+            match status["accounts"].is_array() {
+                true => print_accounts(&status, on.0.is_some(), |a| sign_in_lines(&a["signIns"], &a.hint)),
+                false => print_lines(sign_in_lines(&status["signIns"], &on.flag())),
             }
             Ok(())
         }
@@ -324,9 +341,9 @@ fn base(on: &On, command: BaseCommand) -> Result<(), String> {
     match command {
         BaseCommand::Ls => {
             let status = on.ask(SandboxRequest::Status)?;
-            match accounts_shown(&status, on.0.is_some()) {
-                Some(_) => print_accounts(&status, on.0.is_some(), |a| base_lines(&a["bases"], &a.hint)),
-                None => print_lines(base_lines(&status["bases"], &on.flag())),
+            match status["accounts"].is_array() {
+                true => print_accounts(&status, on.0.is_some(), |a| base_lines(&a["bases"], &a.hint)),
+                false => print_lines(base_lines(&status["bases"], &on.flag())),
             }
             Ok(())
         }
@@ -665,17 +682,46 @@ fn accounts_shown(status: &Value, named: bool) -> Option<Vec<Shown<'_>>> {
     )
 }
 
+/// A server holding no account at all, rather than one from before accounts.
+fn none_held(status: &Value) -> bool {
+    status["accounts"].as_array().is_some_and(Vec::is_empty)
+}
+
+/// The providers the server holds no account on, as (id, name): what the
+/// app's Add sandbox menu offers beside the accounts.
+fn unconnected(status: &Value) -> Vec<(String, String)> {
+    let held: Vec<String> = status["accounts"].as_array().into_iter().flatten().filter_map(|a| text(&a["provider"])).collect();
+    status["providers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((text(&p["id"])?, text(&p["name"])?)))
+        .filter(|(id, _)| !held.contains(id))
+        .collect()
+}
+
+/// A line per provider where none is connected, as the app draws a row
+/// each; else one line after the accounts naming the rest.
+fn print_unconnected(status: &Value) {
+    let rest = unconnected(status);
+    if rest.is_empty() {
+        return;
+    }
+    if none_held(status) {
+        rest.iter().for_each(|(id, name)| println!("{name}  not connected — `dray sandbox connect {id}`"));
+        return;
+    }
+    let names: Vec<&str> = rest.iter().map(|(_, name)| name.as_str()).collect();
+    println!("\nNot connected: {}. `dray sandbox connect <provider>` connects one.", names.join(", "));
+}
+
 /// Each account under its label, as the app names it, with `each`'s lines
-/// for it, indented under it where there are several; a provider with none
-/// says how to connect it.
+/// for it, indented under it where there are several.
 fn print_accounts(status: &Value, named: bool, each: impl Fn(&Shown) -> Vec<String>) {
     let all = status["accounts"].as_array().cloned().unwrap_or_default();
-    if !named && !all.iter().any(|a| text(&a["provider"]).as_deref() == Some("boat")) {
-        println!("Boat  not connected — `dray sandbox connect boat`");
-        if all.is_empty() {
-            return;
-        }
-        println!();
+    if all.is_empty() {
+        print_unconnected(status);
+        return;
     }
     let shown = match accounts_shown(status, named) {
         Some(shown) => shown,
