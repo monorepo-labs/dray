@@ -1113,10 +1113,36 @@ fn title_from_prompt(prompt: &str) -> String {
 pub async fn append_session_index_item(session: SessionIndexItem) -> Result<()> {
     let _guard = INDEX_LOCK.lock().await;
 
+    if crate::cloud_machine::is_task_machine().await {
+        note_worked_in(&session.cwd).await?;
+    }
     let mut sessions = read_index().await?;
     sessions.push(session);
 
     write_session_index(sessions).await
+}
+
+/// Every folder a session was recorded in on a task machine, one per line.
+/// Outlives the row: a checkout a deleted session ran in may still hold its
+/// uncommitted work, which `session::checkout_free` must never take for what
+/// the base left.
+const WORKED_IN: &str = "worked-in";
+
+async fn note_worked_in(cwd: &str) -> Result<()> {
+    let path = get_home_app_dir().await?.join(WORKED_IN);
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(&path).await?;
+    file.write_all(format!("{cwd}\n").as_bytes()).await?;
+    Ok(())
+}
+
+/// The folders [`note_worked_in`] recorded, as written.
+pub async fn worked_in() -> Result<Vec<String>> {
+    let text = match fs::read_to_string(get_home_app_dir().await?.join(WORKED_IN)).await {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
 }
 
 /// Records the settable per-session fields, writing only when one changed —

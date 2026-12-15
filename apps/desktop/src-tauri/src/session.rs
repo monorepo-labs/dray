@@ -373,23 +373,35 @@ static IN_PLACE: Mutex<()> = Mutex::const_new(());
 /// a base's build rewrites tracked files (`next build` its `next-env.d.ts`,
 /// cargo a lockfile), which read as uncommitted and sent every task to a
 /// worktree. Those are put back first: nobody's work, and git has them.
+/// "Ever" is the task machine's own record, never the index, whose rows go
+/// with a deleted session while its edits stay.
 async fn checkout_free(cwd: &str) -> bool {
     let Ok(items) = crate::store::read_index().await else {
         return false;
     };
     let root = canonical(cwd);
     let trees = git::worktrees_dir(&root);
-    let in_checkout = |i: &&SessionIndexItem| {
-        let at = canonical(&i.cwd);
+    let in_checkout = |path: &str| {
+        let at = canonical(path);
         at.starts_with(&root) && !at.starts_with(&trees)
     };
-    if items.iter().filter(|i| !i.archived).any(|i| in_checkout(&i)) {
+    if items.iter().filter(|i| !i.archived).any(|i| in_checkout(&i.cwd)) {
         return false;
     }
     if git::is_clean(cwd).await {
         return true;
     }
-    if items.iter().any(|i| in_checkout(&i)) || !crate::cloud_machine::is_task_machine().await {
+    if !crate::cloud_machine::is_task_machine().await {
+        return false;
+    }
+    let worked = match crate::store::worked_in().await {
+        Ok(worked) => worked,
+        Err(e) => {
+            eprintln!("[in place] couldn't read which folders sessions ran in: {e:#}");
+            return false;
+        }
+    };
+    if items.iter().map(|i| i.cwd.as_str()).chain(worked.iter().map(String::as_str)).any(in_checkout) {
         return false;
     }
     if let Err(e) = git::restore_tracked(cwd).await {
