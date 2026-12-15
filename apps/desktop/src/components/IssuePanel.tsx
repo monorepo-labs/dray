@@ -134,7 +134,8 @@ export default function IssuePanel({
 
       {issues.map((issue, i) => (
         <IssueRow
-          key={issue.id}
+          // A card's pick carries no id, being no link.
+          key={issue.id || issue.identifier}
           issue={issue}
           detail={details[issue.identifier] ?? null}
           loading={loading}
@@ -143,7 +144,7 @@ export default function IssuePanel({
           // which is the one it was started against.
           defaultOpen={i === 0}
           collapsible={issues.length > 1}
-          onUnlink={sessionId ? () => onUnlink(sessionId, issue.id) : undefined}
+          onUnlink={sessionId && issue.id ? () => onUnlink(sessionId, issue.id) : undefined}
         />
       ))}
     </div>

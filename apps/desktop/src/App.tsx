@@ -215,6 +215,7 @@ import { localTurnRunning, useUpdater } from "@/hooks/useUpdater";
 import { appendToDraft, onDraftWrite, readDraft, replaceInDraft, writeDraft } from "@/hooks/useDraft";
 import { draftKey, useDrafts } from "@/hooks/useDrafts";
 import { setIssueOpener } from "@/lib/issue";
+import { setCardIssueOpener } from "@/lib/issueCard";
 import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
 import { baseFixPrompt, type BaseFix } from "@/lib/baseFix";
 import { readIssueTracker, setIssueRepo, setIssueTracker } from "@/lib/issueTracker";
@@ -1235,6 +1236,17 @@ function App() {
     [setPanelTab, setPanelOpen],
   );
 
+  // The issue a chat's issue card last opened, per row like the tab pick. It
+  // joins the row's links in the Issue tab without becoming one.
+  const [cardIssues, setCardIssues] = useState<Record<string, { issue: IssueRef; click: number }>>({});
+  useEffect(() => {
+    setCardIssueOpener((sessionId, issue) => {
+      setCardIssues((prev) => ({ ...prev, [rowOf(sessionId)]: { issue, click: Date.now() } }));
+      showPanel("issue", sessionId);
+    });
+    return () => setCardIssueOpener(null);
+  }, [rowOf, showPanel]);
+
   /// Whether the right pane is actually on screen, as against whether the
   /// reader has asked for it.
   ///
@@ -2115,9 +2127,19 @@ function App() {
   // Straight off the index entry, which is where a link lives — so the tab is
   // there the moment a prompt tags one, with no read to wait on.
   const sessionIssues = selectedSession?.issues ?? [];
-  const hasIssueTab = sessionIssues.length > 0;
+  const cardPick = selectedSessionId ? cardIssues[rowOf(selectedSessionId)] : undefined;
+  const cardIssue = cardPick?.issue;
+  // A card's pick leads, so it is the row drawn open; its link stands in where
+  // the session already has one, which keeps that row's unlink.
+  const panelIssues = cardIssue
+    ? [
+        sessionIssues.find((i) => i.identifier === cardIssue.identifier) ?? cardIssue,
+        ...sessionIssues.filter((i) => i.identifier !== cardIssue.identifier),
+      ]
+    : sessionIssues;
+  const hasIssueTab = panelIssues.length > 0;
 
-  const issueData = useSessionIssues(sessionIssues, panelShown && activeTabIsIssue);
+  const issueData = useSessionIssues(panelIssues, panelShown && activeTabIsIssue);
 
   // Read here rather than in the panel, for the PR tab's reason: the row has to
   // know whether the tab exists before that tab has ever been drawn.
@@ -4953,8 +4975,11 @@ function App() {
             <TabBody active={hasIssueTab && activeTab === "issue"}>
               <MountOnce when={panelShown && hasIssueTab && activeTab === "issue"}>
               <IssuePanel
+                // Keyed by the click, so the picked row opens even where the
+                // reader had collapsed it.
+                key={cardPick?.click}
                 sessionId={selectedSessionId}
-                issues={sessionIssues}
+                issues={panelIssues}
                 onUnlink={unlinkIssue}
                 {...issueData}
               />
