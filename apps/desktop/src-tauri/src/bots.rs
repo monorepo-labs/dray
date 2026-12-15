@@ -129,8 +129,13 @@ pub async fn list_bots() -> Result<Vec<Bot>, Fail> {
         eprintln!("[dray bot] {e:#}");
     }
     let mut bots = read_list().await?;
+    let next = NEXT_GREETING.lock().unwrap().clone();
     for bot in &mut bots {
-        if bot.welcome.is_some() {
+        // An empty chat draws this, so onboarding's words show there before
+        // anything is sent, not only once the first send makes the chat.
+        if let Some((_, messages)) = next.as_ref().filter(|(id, _)| *id == bot.id) {
+            bot.greeting = messages.clone();
+        } else if bot.welcome.is_some() {
             bot.greeting = greeting(bot, &name_for(bot).await);
         }
         bot.auto_merge = auto_merge::state(bot).await;
@@ -343,8 +348,9 @@ static NEXT_GREETING: std::sync::Mutex<Option<(String, Vec<String>)>> = std::syn
 /// Has bot `id`'s next new chat open on `messages`, as onboarding's first-task
 /// page worded them, rather than its usual greeting.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn greet_next(id: String, messages: Vec<String>) {
+pub async fn greet_next(id: String, messages: Vec<String>, sink: Sink) {
     *NEXT_GREETING.lock().unwrap() = Some((id, messages));
+    sink.emit(BOTS_CHANGED, ()).ok();
 }
 
 /// Marks `session_id` for `bot`'s greeting, and hands the agent the same
