@@ -9,14 +9,16 @@ import type { BranchList } from "@/types/events";
 import "../App.css";
 
 /// Long branch and worktree names cut short, and shown whole on hover only
-/// where they are (#2080): the new-task branch picker, and the titlebar's
-/// branch button with a long name and a short one.
+/// where they are (#2080): the new-task branch picker, whose rows wrap to two
+/// lines first, and the titlebar's branch button with a long name and a
+/// short one.
 
 const BRANCHES: BranchList = {
   current: "main",
   branches: ["main", "fix"],
   remoteBranches: [
     "feat/gpu-pipeline-shader-cache-warmup-on-first-frame",
+    "fix/compositor-drops-frames-when-the-window-moves-between-displays-with-different-scale-factors",
     "chore/composer-toolbar-spacing-and-focus-ring-cleanup",
     "docs/system-prompt-background-bash-must-end",
     "fix/renderer-edge-case-on-hidpi-displays",

@@ -80,7 +80,7 @@ export default function WorktreeBranchSelector({
         >
           {defaultBranch && (
             <DropdownMenuRadioItem value="" className="text-ui">
-              <TruncatedText text={defaultBranch} side="right" />
+              <TruncatedText text={defaultBranch} lines={2} side="right" />
               <span className="ml-auto pl-3 text-muted-foreground/60">latest</span>
             </DropdownMenuRadioItem>
           )}
@@ -90,7 +90,7 @@ export default function WorktreeBranchSelector({
           )}
           {local.map((b) => (
             <DropdownMenuRadioItem key={`l:${b}`} value={b} className="text-ui">
-              <TruncatedText text={b} side="right" />
+              <TruncatedText text={b} lines={2} side="right" />
             </DropdownMenuRadioItem>
           ))}
           {!searching && remote.length > 0 && (
@@ -98,7 +98,7 @@ export default function WorktreeBranchSelector({
           )}
           {remote.map((b) => (
             <DropdownMenuRadioItem key={`r:${b}`} value={b} className="text-ui">
-              <TruncatedText text={b} side="right" />
+              <TruncatedText text={b} lines={2} side="right" />
               {searching && <span className="ml-auto pl-3 text-muted-foreground/60">remote</span>}
             </DropdownMenuRadioItem>
           ))}
