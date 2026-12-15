@@ -65,7 +65,7 @@ export function BotOnboarding() {
 
 /// The black page both halves draw on, over everything (the gate is 1000).
 /// `held` keeps keys and focus off the app mounted under it.
-function Page({ tiles, held = false, mute = true, children }: { tiles: boolean; held?: boolean; mute?: boolean; children: ReactNode }) {
+export function Page({ tiles, held = false, mute = true, children }: { tiles: boolean; held?: boolean; mute?: boolean; children: ReactNode }) {
   const root = useRef<HTMLDivElement>(null);
   useHeldKeys(held ? root : null);
   return (
@@ -351,7 +351,7 @@ function offered(list: Model[], starred: ModelId[], current: ModelId, provider: 
 /// An agent and `gh`, both required: nothing in Dray runs without an agent, and
 /// pull requests, issues and the bot's view of GitHub all go through `gh`. So
 /// there is no skip; once both are ready the flow moves on by itself.
-function Setup({ agents, github, onNext }: { agents: AgentSetup; github: GithubSetup; onNext: () => void }) {
+export function Setup({ agents, github, onNext }: { agents: AgentSetup; github: GithubSetup; onNext: () => void }) {
   const shown = useStagger([...agents.rows.map((r) => r.state), github.state]);
   const ghState = shown[shown.length - 1];
   // What the machine had when setup first answered: why a reader stalls here
