@@ -102,6 +102,30 @@ describe("highlightSegments", () => {
     ]);
   });
 
+  /// The same `command` run, so a skill picked mid-sentence is painted exactly
+  /// like one at the start (#2173).
+  it("marks a known command after a space or a newline, as it marks a leading one", () => {
+    const inline = new Set(["pirate"]);
+    expect(highlightSegments("Greet the team /pirate and\n/pirate again", inline)).toEqual([
+      { kind: "text", text: "Greet the team " },
+      { kind: "command", text: "/pirate" },
+      { kind: "text", text: " and\n" },
+      { kind: "command", text: "/pirate" },
+      { kind: "text", text: " again" },
+    ]);
+  });
+
+  /// Only the list says which `/word` the agent will run, so a route, a path,
+  /// an unknown name or a slash inside a word stays prose.
+  it("leaves a mid-text slash plain unless it names a known command", () => {
+    const inline = new Set(["pirate"]);
+    for (const text of ["fix /login now", "open /usr/bin", "src/pirate", "a /pirate, b", "use /pirate"]) {
+      const marked = highlightSegments(text, text === "use /pirate" ? undefined : inline);
+      expect(marked.filter((s) => s.kind === "command")).toEqual([]);
+      expect(marked.map((s) => s.text).join("")).toBe(text);
+    }
+  });
+
   it("marks every mention in the line", () => {
     expect(highlightSegments("diff @a/one.ts against @b/two.ts now")).toEqual([
       { kind: "text", text: "diff " },

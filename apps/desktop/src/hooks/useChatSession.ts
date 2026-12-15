@@ -26,6 +26,9 @@ export const ChatSessionContext = createContext<{
   /// The machine the paths name, where `sessionId` cannot say: a Files pick's
   /// store key is no session, and its file says which server it is on itself.
   server?: ServerId;
+  /// The commands a `/` mid-text may be, so a sent message colours them as the
+  /// composer did ([inlineNames]).
+  inlineCommands?: ReadonlySet<string>;
 }>({ cwd: null, sessionId: null });
 
 /// The server a path drawn here belongs to.

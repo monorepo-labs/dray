@@ -4,6 +4,7 @@ import type { CSSProperties } from "react";
 import ClampedBody from "@/components/chat/ClampedBody";
 import ImageRow from "@/components/chat/ImageRow";
 import { inlineMark } from "@/components/chat/InlineMark";
+import { useChatSession } from "@/hooks/useChatSession";
 import { useHotkey } from "@/hooks/useHotkey";
 import { useChord } from "@/hooks/useShortcuts";
 import { imagesOf, type QueuedPrompt } from "@/hooks/useSessions";
@@ -41,6 +42,7 @@ export default function QueuedMessages({
   onSendNow?: () => void;
   active?: boolean;
 }) {
+  const { inlineCommands } = useChatSession();
   // Above the early return, since a hook cannot be conditional — and bound to
   // the prop rather than to fx by name, so the chord exists exactly where the
   // button does: on a harness that has one, with something held to send.
@@ -91,7 +93,7 @@ export default function QueuedMessages({
                       `ClampedBody` for why a held prompt cannot be bounded
                       differently to the delivered one. */}
                   <ClampedBody lines={clampLines(message.from)}>
-                    {highlightSegments(body).map((segment, s) => {
+                    {highlightSegments(body, inlineCommands).map((segment, s) => {
                       // Same marks the delivered bubble draws — see `inlineMark`
                       // for why a queued prompt cannot read differently.
                       const mark = inlineMark(segment, s);
