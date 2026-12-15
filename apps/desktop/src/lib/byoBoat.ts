@@ -386,7 +386,7 @@ const PLANS: Record<string, string> = { prolite: "Pro Lite", promax: "Pro Max", 
 export function signedInDetail(signed: SignedIn | null | undefined): string {
   if (!signed) return "Not signed in";
   const plan = signed.plan && (PLANS[signed.plan] ?? signed.plan[0].toUpperCase() + signed.plan.slice(1).replace(/_/g, " "));
-  return [plan, signed.who].filter(Boolean).join(" · ") || "Signed in";
+  return [signed.method, plan, signed.who].filter(Boolean).join(" · ") || "Signed in";
 }
 
 const apis = new Map<SandboxId, ReturnType<typeof makeApi>>();
@@ -406,6 +406,8 @@ function makeApi(p: SandboxId) {
     disconnect: (server: ServerId) => call<null>(p, "boat_disconnect", {}, server),
     signIns: (server: ServerId) => call<SignIns>(p, "boat_sign_ins", {}, server),
     signInStart: (server: ServerId, agent: BoatAgent) => call<SignInProgress>(p, "boat_sign_in_start", { agent }, server),
+    signInKey: (server: ServerId, agent: BoatAgent, auth: string, keyProvider: string | null, key: string) =>
+      call<SignInProgress>(p, "boat_sign_in_key", { agent, auth, keyProvider, key }, server),
     signInProgress: (server: ServerId) => call<SignInProgress | null>(p, "boat_sign_in_progress", {}, server),
     signInCode: (server: ServerId, code: string) => call<null>(p, "boat_sign_in_code", { code }, server),
     signInCancel: (server: ServerId) => call<null>(p, "boat_sign_in_cancel", {}, server),

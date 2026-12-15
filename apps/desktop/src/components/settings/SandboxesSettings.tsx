@@ -9,6 +9,7 @@ import SandboxIcon from "@/components/SandboxIcon";
 import AddAgentMenu, { MORE_AGENTS } from "@/components/settings/AddAgentMenu";
 import { AppRow, Field, Heading, MachineSizeRow, MASK, PasteEnv } from "@/components/settings/CloudSettings";
 import { useOwnSettingsTitle } from "@/components/settings/headerAction";
+import { keyReady, NO_KEY, SignInChoice, useSignInChoices, type KeyPick } from "@/components/settings/SignInMethod";
 import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { FailureLine, ServerUpdateLine } from "@/components/ServerUpdateLine";
@@ -960,7 +961,9 @@ function ServerMark({ server }: { server: ServerId }) {
 /// One agent's sign-in on the reader's sandbox: the step it is on while the
 /// sandbox is made, woken and the agent installed, then its page, its code
 /// where it shows one, and for Claude the code its page gives back. Paper:
-/// "Cloud for bots, Sandboxes", S11 to S15.
+/// "Cloud for bots, Sandboxes", S11 to S15. Where the agent takes an API key,
+/// the Agents page's choice of method comes first; a key is stored on the
+/// sandbox and followed through the same steps.
 function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: BoatAgent; onClose: () => void }) {
   const { api, label } = useSandbox();
   const look = lookOf(agent);
@@ -969,12 +972,22 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
   const [error, setError] = useState<unknown>(null);
   const [code, setCode] = useState("");
   const [copied, copy] = useCopied();
+  const choices = useSignInChoices(agent);
+  const [pick, setPick] = useState<KeyPick>(NO_KEY);
+  const keyed = !!pick.method;
+  // Whether the key went off: the progress drawn is then the key's.
+  const [sent, setSent] = useState(false);
 
   useEffect(() => {
     let live = true;
     setProgress(null);
     setError(null);
     setCode("");
+    // Picking the key ends a login already under way: one sign-in at a time.
+    if (keyed) {
+      void api.signInCancel(server).catch(() => {});
+      return;
+    }
     api.signInStart(server, agent).then(
       (p) => live && setProgress(p),
       (e) => live && setError(e),
@@ -982,7 +995,21 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
     return () => {
       live = false;
     };
-  }, [server, agent, attempt]);
+  }, [server, agent, attempt, keyed]);
+
+  const saveKey = (e: FormEvent) => {
+    e.preventDefault();
+    if (!pick.method || !keyReady(choices, pick)) return;
+    setError(null);
+    setSent(true);
+    api.signInKey(server, agent, pick.method.id, pick.provider, pick.key.trim()).then(setProgress, setError);
+  };
+  // A failed key goes back to its form, the key still in it.
+  const retryKey = () => {
+    setSent(false);
+    setProgress(null);
+    setError(null);
+  };
 
   // Each answer arms the next ask; the server asks the sandbox at most every
   // 3 seconds while the reader is at the page.
@@ -1046,8 +1073,18 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
           </DialogTitle>
         </DialogHeader>
         <div className="flex flex-col gap-3">
-          {!progress && !error && <StepLine state="running" label="Starting sign-in" />}
-          {atPage && progress?.url && (
+          {!sent && (
+            <form onSubmit={saveKey} className="flex flex-col gap-3">
+              <SignInChoice choices={choices} pick={pick} onPick={setPick} />
+              {keyed && (
+                <Button type="submit" className="self-end" disabled={!keyReady(choices, pick)}>
+                  Save
+                </Button>
+              )}
+            </form>
+          )}
+          {!keyed && !progress && !error && <StepLine state="running" label="Starting sign-in" />}
+          {!keyed && atPage && progress?.url && (
             <>
               <Button disabled={checking} onClick={() => void openUrl(progress.url!).catch(console.error)}>
                 Open sign-in page
@@ -1096,7 +1133,7 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
           {error !== null && <FailureLine error={error} />}
           {(state === "failed" || (error !== null && !(error instanceof ServerTooOld))) && (
             <div className="flex justify-end">
-              <Button variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+              <Button variant="outline" size="sm" onClick={() => (keyed ? retryKey() : setAttempt((n) => n + 1))}>
                 Try again
               </Button>
             </div>

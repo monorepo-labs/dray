@@ -656,6 +656,11 @@ pub struct SignedIn {
     #[serde(default)]
     pub plan: Option<String>,
     pub at: String,
+    /// The method's label where it was a pasted key ("Anthropic API key"),
+    /// none for the agent's own login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub method: Option<String>,
 }
 
 /// Codex's account as its own app-server reports it, `account/read` without
@@ -1103,6 +1108,150 @@ pub async fn boat_sign_in_start(agent: String, provider: Option<String>) -> Resu
     Ok(first)
 }
 
+/// Stores a pasted API key on the sign-ins sandbox where each agent reads one,
+/// the key riding the environment alone, never a command line or the output:
+/// Claude's in `claude.env` in place of a setup token, which the server's unit
+/// reads; Codex's through `codex login --with-api-key` on stdin; pi's in its
+/// own `auth.json`. Exit 3 is the agent refusing it.
+const KEY_SH: &str = r#"set -u
+export PATH="$HOME/.local/bin:$HOME/.pi/bin:$PATH"
+case $DRAY_AGENT in
+  claude)
+    mkdir -p "$HOME/.config/dray" "$HOME/.config/systemd/user/dray.service.d" || exit 1
+    # Made anew, so it is owner-only whatever mode the old one had.
+    rm -f "$HOME/.config/dray/claude.env"
+    (umask 077; printf 'ANTHROPIC_API_KEY=%s\n' "$DRAY_KEY" >"$HOME/.config/dray/claude.env") || exit 1
+    printf '[Service]\nEnvironmentFile=-%%h/.config/dray/claude.env\n' \
+      >"$HOME/.config/systemd/user/dray.service.d/claude-login.conf" || exit 1 ;;
+  codex)
+    printf '%s' "$DRAY_KEY" | codex login --with-api-key >/dev/null 2>&1 || exit 3 ;;
+  pi)
+    mkdir -p "$HOME/.pi/agent" || exit 1
+    python3 -c '
+import json, os
+p = os.path.expanduser("~/.pi/agent/auth.json")
+try:
+    auth = json.load(open(p))
+except FileNotFoundError:
+    auth = {}
+auth[os.environ["DRAY_PROVIDER"]] = {"type": "api_key", "key": os.environ["DRAY_KEY"]}
+t = p + ".dray"
+with os.fdopen(os.open(t, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+    json.dump(auth, f, indent=2)
+os.replace(t, p)' >/dev/null 2>&1 || exit 1 ;;
+  *) exit 2 ;;
+esac
+echo stored"#;
+
+/// Whether `key` can be handed to `agent` on a sandbox. Claude's lands in an
+/// env file a shell sources, so it is held to what Anthropic's keys are made of.
+fn key_shape_ok(agent: &str, key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 4096
+        && if agent == "claude" {
+            key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        } else {
+            key.chars().all(|c| c.is_ascii_graphic())
+        }
+}
+
+/// Signs `agent` in on the sign-ins sandbox with a pasted API key instead of
+/// its own login. Answers at once like [`boat_sign_in_start`], and the dialog
+/// follows it the same way. `auth` and `key_provider` must be what
+/// [`crate::accounts::sign_in_choices`] offers.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_sign_in_key(
+    agent: String,
+    auth: String,
+    key_provider: Option<String>,
+    key: String,
+    provider: Option<String>,
+) -> Result<SignInProgress, String> {
+    let p = Account::from_arg(provider)?;
+    let found = agent_of(&agent)?;
+    let harness = found.harness.ok_or("GitHub takes no key here.")?;
+    let choices = crate::accounts::sign_in_choices(harness);
+    let option = choices
+        .options
+        .into_iter()
+        .find(|o| o.needs_key && o.id == auth)
+        .ok_or_else(|| format!("{} takes no key here.", found.label))?;
+    let key_provider = key_provider.filter(|k| !k.is_empty());
+    if !choices.providers.is_empty() && !key_provider.as_deref().is_some_and(|k| choices.providers.iter().any(|c| c.id == k)) {
+        return Err("Pick a provider first.".into());
+    }
+    let key = key.trim().to_string();
+    if key.is_empty() {
+        return Err("Paste a key first.".into());
+    }
+    if !key_shape_ok(found.id, &key) {
+        return Err("That doesn't look like an API key.".into());
+    }
+    let c = conn(p).await?;
+    let first = SignInProgress {
+        agent: agent.clone(),
+        step: "Saving key".into(),
+        state: SignInState::Working,
+        url: None,
+        code: None,
+        paste: false,
+        error: None,
+    };
+    let generation = {
+        let slot = PROGRESS.of(p);
+        let mut held = slot.lock().unwrap();
+        held.0 += 1;
+        held.1 = Some(first.clone());
+        held.0
+    };
+    *ASKED.of(p).lock().unwrap() = None;
+    tokio::spawn(async move {
+        let _one = OPENING.of(p).lock_owned().await;
+        let step = |label: &str| {
+            advance(p, generation, |p| p.step = label.to_string());
+        };
+        let live = || live_generation(p) == generation;
+        let stored: Result<(), String> = async {
+            let id = home_up(&c, &step).await?;
+            ensure_installed(&c, &id, found, &step).await?;
+            if !live() {
+                return Err(CANCELLED.into());
+            }
+            step("Saving key");
+            let env = json!({ "DRAY_AGENT": found.id, "DRAY_KEY": key, "DRAY_PROVIDER": key_provider.unwrap_or_default() });
+            let ran = exec(&c, &id, KEY_SH, env, 120).await?;
+            if ran.exit == 3 {
+                return Err(format!("{} refused the key.", found.label));
+            }
+            if !ran.stdout.contains("stored") {
+                return Err("Couldn't save the key on the sandbox.".into());
+            }
+            let signed = SignedIn { who: None, plan: None, at: now_rfc3339(), method: Some(option.label) };
+            note_signed_in(&c, found.id, signed).await
+        }
+        .await;
+        match stored {
+            Ok(()) => {
+                advance(p, generation, |p| {
+                    p.state = SignInState::Done;
+                    p.step = "Signed in".into();
+                });
+            }
+            Err(e) if e == CANCELLED => {}
+            Err(e) => {
+                advance(p, generation, |p| {
+                    p.state = SignInState::Failed;
+                    p.error = Some(e);
+                });
+            }
+        }
+        if let Some(id) = read_home(p).await.sandbox {
+            rest_home(&c, &id).await;
+        }
+    });
+    Ok(first)
+}
+
 /// The sign-in under way here, none where there is none. While it waits on
 /// the reader, the sandbox is asked how it stands at most every 3 seconds.
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -1149,7 +1298,6 @@ enum Settled {
 /// Where `agent`'s login on the home sandbox stands. A finished one is
 /// noted, and the sandbox stopped once no sign-in is left running on it.
 async fn settle(c: &Conn, id: &str, agent: &str) -> Result<Settled, String> {
-    let p = c.account;
     let script = "d=\"$HOME/.cache/dray-login/$DRAY_AGENT\"; cat \"$d/status\" 2>/dev/null || echo waiting; echo; head -c 300 \"$d/error\" 2>/dev/null; true";
     let ran = exec(c, id, script, json!({ "DRAY_AGENT": agent }), 30).await?;
     let mut lines = ran.stdout.lines();
@@ -1163,20 +1311,26 @@ async fn settle(c: &Conn, id: &str, agent: &str) -> Result<Settled, String> {
     };
     if matches!(settled, Settled::Done) {
         let (who, plan) = signed_in_as(c, id, agent).await;
-        let signed = Some(SignedIn { who, plan, at: now_rfc3339() });
-        edit_home(p, |h| *h.signed_in.slot(agent) = signed).await?;
-        // A building base takes it once its build ends.
-        edit_bases(p, |bases| {
-            for b in bases.iter_mut().filter(|b| b.ready() || b.status == BaseStatus::Building) {
-                b.logins_due = true;
-            }
-        })
-        .await?;
-        let c = c.clone();
-        tokio::spawn(async move { copy_logins_due(&c).await });
+        note_signed_in(c, agent, SignedIn { who, plan, at: now_rfc3339(), method: None }).await?;
     }
     rest_home(c, id).await;
     Ok(settled)
+}
+
+/// Records `agent` signed in on the sign-ins sandbox and has every base take
+/// the login: a building one once its build ends.
+async fn note_signed_in(c: &Conn, agent: &str, signed: SignedIn) -> Result<(), String> {
+    let p = c.account;
+    edit_home(p, |h| *h.signed_in.slot(agent) = Some(signed)).await?;
+    edit_bases(p, |bases| {
+        for b in bases.iter_mut().filter(|b| b.ready() || b.status == BaseStatus::Building) {
+            b.logins_due = true;
+        }
+    })
+    .await?;
+    let c = c.clone();
+    tokio::spawn(async move { copy_logins_due(&c).await });
+    Ok(())
 }
 
 /// Every login file an agent or GitHub writes on the sign-ins sandbox, under
@@ -3447,7 +3601,7 @@ mod tests {
 
     #[test]
     fn a_base_waits_on_github_and_one_agent() {
-        let signed = || Some(SignedIn { who: None, plan: None, at: "2026-12-08T00:00:00Z".into() });
+        let signed = || Some(SignedIn { who: None, plan: None, at: "2026-12-08T00:00:00Z".into(), method: None });
         let mut s = SignIns::default();
         assert!(!s.ready_for_bases());
         s.github = signed();
@@ -3462,7 +3616,7 @@ mod tests {
     fn every_agent_has_its_own_slot_and_a_linux_installer() {
         for agent in &AGENTS {
             let mut s = SignIns::default();
-            *s.slot(agent.id) = Some(SignedIn { who: None, plan: None, at: String::new() });
+            *s.slot(agent.id) = Some(SignedIn { who: None, plan: None, at: String::new(), method: None });
             let filled = [&s.claude, &s.codex, &s.github, &s.grok, &s.fx, &s.pi, &s.opencode, &s.antigravity]
                 .iter()
                 .filter(|a| a.is_some())
@@ -3570,6 +3724,55 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         std::fs::create_dir_all(&empty).unwrap();
         assert_eq!(run(&empty, LOGINS_OUT_SH, &[("DRAY_FILES", LOGIN_FILES), ("DRAY_SEAL", &key)]), (0, "none".into()));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A pasted key lands where the agent reads it and is never printed:
+    /// Claude's in place of a setup token, pi's beside the logins it already
+    /// holds, both owner-only.
+    #[test]
+    fn a_pasted_key_lands_where_each_agent_reads_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("dray-key-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(home.join(".config/dray")).unwrap();
+        std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
+        std::fs::write(home.join(".config/dray/claude.env"), "CLAUDE_CODE_OAUTH_TOKEN=old\n").unwrap();
+        std::fs::write(home.join(".pi/agent/auth.json"), r#"{"openai-codex":{"type":"oauth"}}"#).unwrap();
+        let run = |env: &[(&str, &str)]| {
+            let out = std::process::Command::new("bash")
+                .args(["-c", KEY_SH])
+                .env("HOME", &home)
+                .envs(env.iter().copied())
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let said = run(&[("DRAY_AGENT", "claude"), ("DRAY_KEY", "sk-ant-api03-abc_DEF-1"), ("DRAY_PROVIDER", "")]);
+        assert_eq!(said, "stored");
+        let env = home.join(".config/dray/claude.env");
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), "ANTHROPIC_API_KEY=sk-ant-api03-abc_DEF-1\n");
+        assert_eq!(std::fs::metadata(&env).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(home.join(".config/systemd/user/dray.service.d/claude-login.conf").exists());
+
+        let said = run(&[("DRAY_AGENT", "pi"), ("DRAY_KEY", "sk-or-xyz"), ("DRAY_PROVIDER", "openrouter")]);
+        assert_eq!(said, "stored");
+        let auth = home.join(".pi/agent/auth.json");
+        let held: Value = serde_json::from_str(&std::fs::read_to_string(&auth).unwrap()).unwrap();
+        assert_eq!(held["openrouter"], json!({ "type": "api_key", "key": "sk-or-xyz" }));
+        assert_eq!(held["openai-codex"]["type"], "oauth");
+        assert_eq!(std::fs::metadata(&auth).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Claude's key is sourced by a shell, so only what Anthropic's keys are
+    /// made of gets through.
+    #[test]
+    fn a_key_is_held_to_its_agents_shape() {
+        assert!(key_shape_ok("claude", "sk-ant-api03-abc_DEF-1"));
+        assert!(!key_shape_ok("claude", "sk-ant $(rm -rf ~)"));
+        assert!(!key_shape_ok("claude", "a\nb"));
+        assert!(key_shape_ok("pi", "key:with/slashes+="));
+        assert!(!key_shape_ok("codex", "two words"));
+        assert!(!key_shape_ok("codex", ""));
     }
 
     /// Every provider answers the seam the same way, against a fake shaped as

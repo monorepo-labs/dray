@@ -17,7 +17,7 @@ import type { Bot } from "@/types/events";
 import BotTiles from "./BotTiles";
 import MuteButton from "./MuteButton";
 import Welcome, { MUSIC_UP_AT } from "./Welcome";
-import { type AgentSetup, type GithubSetup, type SetupState, useAgentSetup, useGithubSetup } from "./agents";
+import { type AgentSetup, AgentMethodDialog, type GithubSetup, type SetupState, useAgentSetup, useGithubSetup } from "./agents";
 import { askToOpenDrayBot, finishOnboarding, useOnboarding } from "./state";
 import { startOnboardingMusic } from "./welcomeSounds";
 import "./onboarding.css";
@@ -159,6 +159,7 @@ function Setup({ agents, github, onNext }: { agents: AgentSetup; github: GithubS
         onClose={github.closeSignIn}
         layer="z-[1020]"
       />
+      <AgentMethodDialog setup={agents} layer="z-[1020]" />
     </main>
   );
 }

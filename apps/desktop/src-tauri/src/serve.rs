@@ -2626,6 +2626,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         agent_accounts(cwd: String) => ok(crate::accounts::agent_accounts(cwd).await);
         agent_auth_options(harness: Harness, provider: Option<String>) =>
             ok(crate::accounts::agent_auth_options(harness, provider).await);
+        agent_sign_in_choices(harness: Harness) => ok(crate::accounts::agent_sign_in_choices(harness).await);
         add_agent_account(harness: Harness, provider: Option<String>, auth: String, key: Option<String>) =>
             crate::accounts::add_agent_account(harness, provider, auth, key).await;
         sign_out_agent(harness: Harness, provider: Option<String>) =>
@@ -2759,6 +2760,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_sign_in_state(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_state(agent, provider).await;
         boat_sign_in_cancel(provider: Option<String>) => crate::byo_boat::boat_sign_in_cancel(provider).await;
         boat_sign_in_start(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_start(agent, provider).await;
+        boat_sign_in_key(agent: String, auth: String, key_provider: Option<String>, key: String, provider: Option<String>) =>
+            crate::byo_boat::boat_sign_in_key(agent, auth, key_provider, key, provider).await;
         boat_sign_in_progress(provider: Option<String>) => crate::byo_boat::boat_sign_in_progress(provider).await;
         boat_github_repos(provider: Option<String>) => crate::byo_boat::boat_github_repos(provider).await;
         boat_bases(provider: Option<String>) => crate::byo_boat::boat_bases(provider).await;
