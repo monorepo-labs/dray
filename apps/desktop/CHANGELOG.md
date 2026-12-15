@@ -34,6 +34,30 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.49.1 · 2026-12-16
+
+### Improved
+
+- The `/` menu opens after a space anywhere in your message, not only at
+  the start. Mid-message it lists the skills and commands Claude Code can
+  run there.
+- Picking Terminal always opens a new tab. Agents use an idle terminal, or
+  open a new one, and never type into a busy one. Settling a task closes
+  all of its terminals.
+- Long branch and worktree names show in full on hover, in the new-task
+  branch picker and the titlebar.
+- `dray sandbox` connects Instabox, Agent37 and E2B as well as Boat, and
+  lists every account.
+- Onboarding's bot faces slide steadily from one to the next, without a
+  blink on each switch.
+
+### Fixed
+
+- A command picked after blank lines in the composer is coloured like one
+  at the start.
+- Tasks on a Boat sandbox branch in the base's checkout again instead of
+  each getting a worktree and a fresh build.
+
 ## 0.49.0 · 2026-12-15 · notify
 
 ### New
