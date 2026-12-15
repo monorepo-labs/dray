@@ -18,7 +18,7 @@ export function StepBody({ children }: { children: ReactNode }) {
 
 export function Headline({ lead, rest }: { lead: ReactNode; rest: ReactNode }) {
   return (
-    <h1 className="h-10 text-[36px] leading-10 font-light tracking-[-0.03em] whitespace-pre">
+    <h1 className="h-10 max-w-[calc(100vw-48px)] min-w-0 truncate text-[clamp(24px,3.6vw,36px)] leading-10 font-light tracking-[-0.03em]">
       {lead} <span className="text-white/40">{rest}</span>
     </h1>
   );

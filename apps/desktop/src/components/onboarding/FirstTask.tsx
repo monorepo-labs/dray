@@ -79,10 +79,12 @@ async function readRows(repo: Repo, now: number): Promise<{ issues: Row[]; prs: 
         invoke<PrSearch>("pr_search", { owner: null, org: null, filter: "author" }, LOCAL).catch(() => null),
       ])
     : [[] as Issue[], null];
+  // One line, as R4 · 6 draws the reader's bubble. `owner/repo#N` because two
+  // owners can share a repo name, and the checkout where there is one.
+  const at = repo.path ? ` (checked out at ${repo.path})` : "";
   const issueRows = issues.slice(0, 3).map((i) => {
     const number = i.identifier.slice(i.identifier.lastIndexOf("#"));
-    // One line, as R4 · 6 draws the reader's bubble; the greeting names the project.
-    return { lead: number, title: i.title, meta: compactAge(i.createdAt, now), prompt: `Start on ${number}: ${i.title}` };
+    return { lead: number, title: i.title, meta: compactAge(i.createdAt, now), prompt: `Start on ${repo.slug}${number}${at}: ${i.title}` };
   });
   const prRows = (search?.prs ?? [])
     .filter((p) => p.repo.toLowerCase() === repo.slug?.toLowerCase() && p.mark.state === "OPEN")
@@ -99,7 +101,7 @@ async function readRows(repo: Repo, now: number): Promise<{ issues: Row[]; prs: 
               : [mark.reviewDecision === "REVIEW_REQUIRED" && "review asked", mark.listing && compactAge(mark.listing.updatedAt, now)]
                   .filter(Boolean)
                   .join(" ");
-      return { lead: `#${mark.number}`, title, meta, prompt: `Pick up #${mark.number}: ${title}` };
+      return { lead: `#${mark.number}`, title, meta, prompt: `Pick up ${repo.slug}#${mark.number}${at}: ${title}` };
     });
   if (issueRows.length || prRows.length || !repo.path) return { issues: issueRows, prs: prRows, ideas: [] };
   const found = await invoke<WorkSuggestion[]>("work_suggestions", { cwd: repo.path }, LOCAL).catch(() => [] as WorkSuggestion[]);
@@ -202,9 +204,9 @@ export function FirstTask({
   return (
     <>
       <div className="ob-in flex flex-col items-center pt-16">
-        <div className="relative flex h-10 w-[960px] items-center gap-4">
+        <div className="relative flex h-10 w-[min(960px,calc(100%-48px))] items-center gap-4">
           <Face avatar={avatar} size={40} />
-          <h1 className="text-[36px] leading-10 font-light tracking-[-0.03em] whitespace-pre">
+          <h1 className="min-w-0 truncate text-[clamp(24px,3.6vw,36px)] leading-10 font-light tracking-[-0.03em]">
             {repo ? (
               <>
                 You were working on{" "}
@@ -244,7 +246,7 @@ export function FirstTask({
             </div>
           )}
         </div>
-        <div className="mt-12 flex w-[960px] flex-col">
+        <div className="mt-12 flex w-[min(960px,calc(100%-48px))] flex-col">
           {!rows && <p className="ob-in pl-16 text-[15px] leading-5 text-white/30">Looking{repo ? ` at ${repo.name}` : ""}…</p>}
           {rows && (
             <div className="ob-in flex flex-col">

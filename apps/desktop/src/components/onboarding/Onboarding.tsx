@@ -204,7 +204,7 @@ export function BotFlow({ onStart, start = "face" }: { onStart: (ask: DrayBotAsk
   const botName = bot?.name ?? name;
   return (
     <Page tiles held>
-      <main key={step} className="relative min-h-0 flex-1">
+      <main key={step} className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
         {step === "face" && <FaceStep name={reader} avatar={avatar} onChange={setAvatar} onDone={() => setStep("colour")} />}
         {step === "colour" && <ColourStep avatar={avatar} onChange={setAvatar} onDone={() => setStep("name")} />}
         {step === "name" && (
@@ -227,6 +227,7 @@ export function BotFlow({ onStart, start = "face" }: { onStart: (ask: DrayBotAsk
             choice={harness.choice}
             onChange={harness.pick}
             onDone={() => {
+              if (harness.busy) return;
               setAgent({ harness: harness.choice!.harness, model: harness.choice!.model });
               setStep("task");
             }}
@@ -261,6 +262,8 @@ function useHarnessChoice(ready: Harness[]) {
   const [harness, setHarness] = useState<Harness | null>(null);
   const [picks, setPicks] = useState<Partial<Record<Harness, ModelId>>>({});
   const [fxProvider, setFxProvider] = useState<string | null>(null);
+  const [fxBusy, setFxBusy] = useState(false);
+  const fxSwitch = useRef(0);
   const { agents: agentAccounts } = useAgentAccounts("", LOCAL);
   const read =(h: Harness, then?: (list: Model[], starred: ModelId[]) => void) =>
     invoke<Model[]>("list_models", { harness: h }, LOCAL)
@@ -302,12 +305,25 @@ function useHarnessChoice(ready: Harness[]) {
     // A new provider takes the first model its shortlist offers.
     const first = (list: Model[], starred: ModelId[]) => offered(list, starred, UNSET_MODEL, provider)[0]?.id ?? UNSET_MODEL;
     if (h !== "fx") return setPicks((was) => ({ ...was, [h]: first(lists[h] ?? [], stars[h] ?? []) }));
+    // Each switch numbered: a slower earlier one must not land over a later
+    // pick, and Done waits for the current one's model.
+    const seq = ++fxSwitch.current;
+    const current = () => seq === fxSwitch.current;
     setFxProvider(provider);
+    setFxBusy(true);
     void invoke("set_fx_provider", { provider }, LOCAL)
-      .then(() => read("fx", (list, starred) => setPicks((was) => ({ ...was, fx: first(list, starred) }))))
-      .catch(() => setFxProvider(null));
+      .then(async () => {
+        const list = await invoke<Model[]>("list_models", { harness: "fx" }, LOCAL).catch(() => [] as Model[]);
+        if (!current()) return;
+        const starred = seedShortlist("fx", list);
+        setLists((was) => ({ ...was, fx: list }));
+        setStars((was) => ({ ...was, fx: starred }));
+        setPicks((was) => ({ ...was, fx: first(list, starred) }));
+      })
+      .catch(() => current() && setFxProvider(null))
+      .finally(() => current() && setFxBusy(false));
   };
-  return { choice, pick };
+  return { choice, pick, busy: fxBusy && harness === "fx" };
 }
 
 /// Subscriptions a provider segment names by product, as R3 · 4c and 4d do.
