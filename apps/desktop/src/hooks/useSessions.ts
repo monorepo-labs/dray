@@ -1792,7 +1792,10 @@ const applyIndexItem = (updated: SessionIndexItem) => {
   // any note a card drawing it from elsewhere left.
   noteSession(sessionId, serverOfPath(updated.cwd));
   // Settled from anywhere, the CLI included: its machine may be done with.
-  if (updated.archived) void retireIfDone(serverOfPath(updated.cwd));
+  if (updated.archived) {
+    void retireIfDone(serverOfPath(updated.cwd));
+    closeElsewhere(sessionId);
+  }
   indexWrites.set(sessionId, (indexWrites.get(sessionId) ?? 0) + 1);
   setSessionIndexItems((prev) => {
     // The ref, not the closure: this runs after the write, and the reader can
@@ -1963,7 +1966,9 @@ const setSessionFlags = async (
   // Its machine is deleted with it, so a stopped one is not woken just to
   // write a flag it is about to lose.
   if (flags.archived && machine && !serverConnected(machine) && (await othersLive(sessionId, machine)) === false) {
-    return retireCloudMachine(machine);
+    const retired = await retireCloudMachine(machine);
+    if (retired) closeElsewhere(sessionId);
+    return retired;
   }
   try {
     // An older held flag is superseded, and must not land after this write.
@@ -1983,7 +1988,6 @@ const setSessionFlags = async (
     // not happen like any other.
     if (!updated) return false;
     applyIndexItem(updated);
-    if (flags.archived) closeElsewhere(sessionId);
     // A hidden child is drawn in this session's crew alone, so it goes where
     // the parent goes — or stays, a bot's task's sub-task being adopted. The
     // server walked the whole tree and decided; this list holds one side of
