@@ -97,13 +97,13 @@ struct BotFace: View {
     /// A glossy face's eyes are dark in the dark theme, and light in the light one
     /// bar on white and yellow; a flat one's are dark, light in the light theme
     /// bar on yellow, as the desktop's `bf-ink`.
-    private func eyeFill(_ name: String?, gloss: Bool, dark: Bool) -> AnyShapeStyle {
+    func eyeFill(_ name: String?, gloss: Bool, dark: Bool) -> AnyShapeStyle {
         let light = AnyShapeStyle(LinearGradient(colors: [.white.opacity(0.95), .white.opacity(0.72)], startPoint: .top, endPoint: .bottom))
         if gloss { return dark || name == "white" || name == "yellow" ? AnyShapeStyle(Self.hex(0x1D2440)) : light }
         return !dark && name != "yellow" ? AnyShapeStyle(Color.white.opacity(0.92)) : AnyShapeStyle(Self.hex(0x202020))
     }
 
-    private func paintBody(_ ctx: GraphicsContext, _ path: Path, _ face: BotAvatar, k: CGFloat, dark: Bool) {
+    func paintBody(_ ctx: GraphicsContext, _ path: Path, _ face: BotAvatar, k: CGFloat, dark: Bool) {
         guard finish == .gradient else {
             // Flat white turns black on a light sheet, and keeps a hairline on a dark one.
             let white = face.named?.name == "white"
