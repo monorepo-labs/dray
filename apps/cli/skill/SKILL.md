@@ -46,6 +46,7 @@ Options:
 |---|---|
 | `--project <path>` | Repo to run in. Defaults to the current session's, or the repo you are in. With `--no-worktree`, any folder. |
 | `--no-worktree` | Run in the `--project` folder as it is, with no worktree or branch — see *Work outside a worktree*. |
+| `--no-project` | Run in a fresh scratch folder with no project, repo or worktree — see *Work that belongs to no project*. |
 | `--model <alias>` | `opus`, `sonnet`, `fable`, `haiku` on Claude Code; a `provider/model` id on pi. Defaults to the current session's model — see *Model and effort*. |
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra`. Defaults to the current session's — see *Model and effort*. |
 | `--harness <name>` | `claude_code`, `codex`, `pi`, `fx` or `grok`. Defaults to the current session's. |
@@ -55,7 +56,7 @@ Options:
 | `--fast` | Run at the agent's faster tier, which spends more usage. Inherits this session's when the harness is the same — see *Fast mode*. |
 | `--permission-mode <mode>` | `auto`, `manual` (ask every time), `plan` or `bypassPermissions`. Defaults to the current session's; a bot's tasks start on `auto`. Never looser than your own stance: a looser ask is lowered, and the output says so. Pass it only when the user asked for a stance. |
 | `--hidden` | Keep the session out of the sidebar — see *Hidden sessions*. |
-| `--size <size>` | With `--machine cloud`: the Cloud machine's size by its spec, `2cpu-4gb`, `4cpu-8gb`, `8cpu-16gb` or `16cpu-32gb`. Defaults to the size the user set for bots in Settings › Cloud, else `4cpu-8gb`. Pass it when the user named one or the work needs it. |
+| `--size <spec>` | With `--machine boat` (or `instabox`, `agent37`, `e2b`): the sandbox's size by its spec. Boat: `2cpu-4gb`, `4cpu-8gb`, `8cpu-16gb` (twice the rate) or `16cpu-32gb` (larger plans). Instabox has Boat's four, Agent37 `2cpu-4gb`, `4cpu-8gb`, `4cpu-16gb`, `4cpu-32gb` and `8cpu-64gb`, E2B `4cpu-8gb` alone. A size the provider lacks or the plan doesn't start is refused, naming the ones it does. Defaults to the provider's default, `4cpu-8gb`. Pass `8cpu-16gb` for a big repo whose build runs out of memory on the default, or when the user named a size. |
 
 ### Fast mode
 
@@ -217,6 +218,18 @@ own checkout, or a folder that is no repo at all. It is for work that changes no
 repo's files — setting up a machine, infra, research. **Never for editing a
 repo**: the session shares that checkout with the user and every other session
 in it. It takes no `--base`.
+
+### Work that belongs to no project
+
+```bash
+dray session new --no-project "Compare three hosted Postgres providers on price and limits"
+```
+
+`--no-project` runs the session in a fresh scratch folder of its own on the
+machine that runs it, with no repo, branch or worktree. For research, planning,
+drafting and questions that belong to no repo. It takes no `--project`,
+`--base` or `--no-worktree`. The sidebar lists it under **No project**, and
+settling it leaves the folder on disk.
 
 `'~'` is the home folder of the machine that runs it. Quoted, so with
 `--machine` the shell leaves it for that machine to expand; unquoted, it is this
@@ -579,10 +592,11 @@ message repeated within one exchange, or 20 messages between two bots in 5
 minutes. The refused send fails with the reason; tell the user what is still
 open rather than trying another way.
 
-Shapes: round, organic, boxy, capsule, nub, cloud, hexagon, sun, triangle.
-Colours: red, orange, amber, green, teal, blue, purple, pink, or a hue in
-degrees. Make, rename or delete a bot only when the user asks: the list is
-theirs, and `rm` deletes the bot's instructions and memory with it.
+Shapes: round, boxy, capsule, nub, cloud, hexagon, triangle, clover, ghost,
+brain. Colours: white, brown, red, orange, amber, yellow, green, teal, blue,
+purple, pink, grey, or a hue in degrees. Make, rename or delete a bot only
+when the user asks: the list is theirs, and `rm` deletes the bot's
+instructions and memory with it.
 
 ### Routines
 
@@ -706,6 +720,32 @@ only they can answer. Say so rather than retrying.
 they cause. A local dev server is the usual page — start it in the background
 first, then open it. `--json` on any verb answers as JSON for scripting.
 
+## Driving the terminal
+
+A session has terminal tabs, "Terminal", "Terminal 2" and so on, each a shell
+in its own directory on its own machine, which the user sees and types in too.
+Without `--tab` a verb uses the first **idle** terminal (a shell at its
+prompt), or opens a new tab where every one runs something, so it never types
+into the user's dev server. Each verb prints the tab it used on stderr, as
+`[Terminal 2]`.
+
+```bash
+dray terminal run "pnpm test"     # types it, presses Enter, prints the output once it goes quiet
+dray terminal read                # the screen as the user sees it
+dray terminal read --lines 200    # the last 200 lines, scrollback included
+dray terminal type "y" --enter    # answer a prompt
+dray terminal list                # every tab, idle or what runs in it
+dray terminal read --tab "Terminal 2"          # a busy one's output, a dev server's log
+dray terminal press ctrl-c --tab "Terminal 2"  # stop what runs there
+dray terminal wait --tab "Terminal 2" --text "ready" --timeout 60
+```
+
+`--tab` names a terminal busy or not; only use it on a busy one when you mean
+to. Something you started and come back to is busy now, so name its tab:
+`run` waits 30s at most (`--timeout`), and one still going says which tab to
+`read --tab` again. Run your own commands in your own shell: the terminal is
+for when the user asks you to work in it, or to read what they ran there.
+
 ## Sharing a dev server
 
 ```bash
@@ -785,8 +825,10 @@ when its result should come back.
 ## Sandboxes and project bases
 
 ```bash
-dray sandbox ls                                   # providers, the sign-ins bases carry, every base
+dray sandbox ls                                   # every account, the sign-ins its bases carry, every base
 dray sandbox connect boat --key-file "$file"      # the provider's API key, from a `dray secret request` file
+dray sandbox connect boat --add --key-file "$file"  # another account on the same provider
+dray sandbox base ls --account boat-1a2b3c4d      # any verb, on one account where the server holds several
 dray sandbox signin add gh                        # sign GitHub in on the sign-ins sandbox; claude, codex… likewise
 dray sandbox signin code --file "$file"           # the code the sign-in page showed the user
 dray sandbox base detect acme/app --save          # read the setup off a checkout here, else GitHub, and save it
@@ -796,6 +838,7 @@ dray sandbox base set acme/app --app apps/api --build "cargo build" --on
 dray sandbox base set acme/app --env-file "$file" # env vars from a dotenv file, `-` for stdin
 dray sandbox base build acme/app --no-wait        # start a build; `wait` follows it
 dray sandbox base wait acme/app --max-minutes 1   # follow it, a line per step, then how each app did
+dray sandbox base log acme/app --app apps/api    # the whole output of a failed step; no --app for Install's
 dray sandbox base rm acme/app                     # delete the base and its snapshot
 ```
 
@@ -819,12 +862,22 @@ and where it says the page hands back a code, ask for that code the same way.
 **A build takes from minutes to most of an hour**, longer than a shell call may
 run. Start it with `--no-wait` and follow it with `base wait --max-minutes 1`,
 again until it ends, or run the waiting form in the background. A build ends
-ready even when some apps fail: each failed app is printed with its error, and
-the rest of the base is saved. **Fixing one** is reading that error, changing
+ready even when some apps fail: each failed app is printed with the lines of
+its output that name the error, and the rest of the base is saved. Those lines
+are a pick; where they don't say enough, `base log` prints the step's whole
+output. A base build runs no app's tests. **Fixing one** is reading that error, changing
 the setup — a missing system package goes in `--install`, before the project's
 own install; a wrong command in that app's `--build` — and building again,
 which starts from the base there is (`--fresh` starts from the sign-ins). Turn
 an app `--off` only where it cannot build on Linux at all, and say so.
+
+**A server can hold several accounts**, two on one provider included, and each
+has its own sign-ins and bases. `ls` names each as the app does — `Boat`, or
+`Boat · Dray 2` where two share a provider, with its id beside it. With one
+account, every verb acts on it. With several, a verb refuses until `--account`
+names one: its id, its name (`"Dray 2"`) or its label. Pass `connect --add`
+only where the user asked for another account; without it `connect` replaces
+the key of the account it acts on.
 
 The provider's key and the bases live on the server that holds the key; where
 that is another machine, add `--machine <name>`. A server too old for these

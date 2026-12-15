@@ -3,9 +3,12 @@ package com.yogesh.dray.wire
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
-/** A Blobatar face: a shape name and hue degrees. iOS's `BotAvatar`. */
+/**
+ * A bot's face: a shape name, hue degrees and, from #2034, a colour name. The hue stays beside the
+ * name since it is what an older build draws.
+ */
 @Serializable
-data class BotAvatar(val shape: String, val hue: Double)
+data class BotAvatar(val shape: String, val hue: Double, val colour: String? = null)
 
 /** The bot's own face pick; absent for a bot made before there was one, which draws the face its id seeds. */
 val Bot.face: BotAvatar? get() = decodeOrNull<BotAvatar>(avatar)

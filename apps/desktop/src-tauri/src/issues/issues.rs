@@ -341,6 +341,10 @@ pub enum IssueScope {
     Assigned,
     Created,
     All,
+    /// Assigned, filed, mentioned or commented on: GitHub's `involves:@me`, the
+    /// question the pull requests page asks. GitHub alone; Linear reads it as
+    /// [`Assigned`](Self::Assigned).
+    Involved,
 }
 
 /// What the issues page can narrow to, and what the picker asks with.
@@ -578,6 +582,15 @@ async fn delete_key() -> Result<(), String> {
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub(crate) async fn credential(name: &str) -> Option<String> {
     read_credentials().await.remove(name).filter(|v| !v.trim().is_empty())
+}
+
+/// Every credential holding a value, by name and value, for a caller that
+/// keeps several of one kind (sandbox accounts).
+pub(crate) async fn credentials_named(keep: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> =
+        read_credentials().await.into_iter().filter(|(name, value)| keep(name) && !value.trim().is_empty()).collect();
+    found.sort();
+    found
 }
 
 /// Stores `value` under `name`, or removes the entry for `None`.
@@ -1076,12 +1089,12 @@ pub async fn list_issues(query: IssueQuery, limit: usize) -> Result<Vec<Issue>, 
 
             linear::list_issues(&key, &query, limit).await
         }
-        // A number is only addressable within a repository, so there is no
-        // workspace-wide read to fall back to — and reading every attached
-        // project would be one `gh` spawn per repo for a list nobody asked for.
+        // No repository is every repository: one search, the way the pull
+        // requests page reads, so a machine with no project attached still
+        // lists the reader's issues (#2048).
         IssueTracker::Github => match query.team_id.as_deref().filter(|id| !id.is_empty()) {
             Some(repo) => github::list_issues(repo, &query, limit).await,
-            None => Err(IssueUnavailable::Other("Pick a repository".into())),
+            None => github::search_issues(&query, limit).await,
         },
         IssueTracker::Gitlab => Err(IssueUnavailable::Other("GitLab issues are not listed here".into())),
     }

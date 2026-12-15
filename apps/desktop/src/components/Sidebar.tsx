@@ -17,12 +17,13 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
+import LineageRails from "@/components/LineageRails";
 import { SubtaskSpinner } from "@/components/SubtaskIcons";
 import type { Kids } from "@/lib/crew";
 import Orb from "@/components/Orb";
-import BotAvatar from "@/components/BotAvatar";
-import { TypingDots } from "@/components/chat/BotTranscript";
-import { botAt, greetingOf, moveBot, previewLine, type BotEntry } from "@/lib/bots";
+import BotAvatar, { faceOf } from "@/components/BotAvatar";
+import { setFaceFinish, useFaceFinish } from "@/lib/faceFinish";
+import { botAt, botBadge, greetingOf, moveBot, previewLine, type BotEntry } from "@/lib/bots";
 
 import PrStateIcon, { ChecksRunningIcon, prStateLabel } from "@/components/PrStateIcon";
 import UpdateRow from "@/components/UpdateRow";
@@ -67,6 +68,7 @@ import { basename, isToday, relativeTime } from "@/lib/format";
 import { groupName, members, type SplitGroup } from "@/lib/groups";
 import { sessionBranch } from "@/lib/pr";
 import { checkoutsOf, groupProjects, keyOfPath, leadPath, soleServer } from "@/lib/projectGroups";
+import { NO_PROJECT_KEY, NO_PROJECT_LABEL } from "@/lib/scratch";
 import { offlineLine, projectLabel, serverName, shownOffline, useServers } from "@/lib/servers";
 import { LOCAL, serverOfPath } from "@/lib/transport";
 import { useResizable } from "@/components/ResizeHandle";
@@ -1052,14 +1054,23 @@ function devBadgeLabel(branch: string | null): string {
 /// not beside the app's name, and the orange it wore made the corner's quietest
 /// fact its loudest. One line — a long branch truncates rather than pushing the
 /// row, with `title` restoring it.
+///
+/// Beside it, a dev build switch for the bot faces' finish, flat or gradient,
+/// so a look can be judged in the running app before anyone picks one.
 function DevBadge() {
+  const finish = useFaceFinish();
   return (
-    <div
-      data-rail-hide
-      title={__DEV_BRANCH__ ?? undefined}
-      className="shrink-0 truncate px-3.5 pb-2 font-mono text-[10px] leading-none text-muted-foreground/60"
-    >
-      {devBadgeLabel(__DEV_BRANCH__)}
+    <div data-rail-hide data-dev-badge className="flex shrink-0 items-center gap-2 px-3.5 pb-2 font-mono text-[10px] leading-none text-muted-foreground/60">
+      <span title={__DEV_BRANCH__ ?? undefined} className="min-w-0 truncate">
+        {devBadgeLabel(__DEV_BRANCH__)}
+      </span>
+      <button
+        type="button"
+        onClick={() => setFaceFinish(finish === "flat" ? "gradient" : "flat")}
+        className="shrink-0 cursor-pointer underline-offset-2 hover:text-muted-foreground hover:underline"
+      >
+        Faces: {finish}
+      </button>
     </div>
   );
 }
@@ -1343,7 +1354,7 @@ export default function Sidebar({
   const projectName = useMemo(() => {
     const named = new Map(projects.map((p) => [p.path, p.name]));
     return (path: string) =>
-      named.get(path) ?? basename(path);
+      path === NO_PROJECT_KEY ? NO_PROJECT_LABEL : (named.get(path) ?? basename(path));
   }, [projects]);
 
   // A filtered list that comes up empty is a different fact from an empty app,
@@ -2119,9 +2130,8 @@ function BotRow({
   onEdit: () => void;
 }) {
   const digit = useJumpDigit(sessionId ?? "");
-  const [hovered, setHovered] = useState(false);
-  const badge = asking ? "asking" : unread ? "unread" : null;
-  const mask = badge === "asking" ? DOT_CUTOUT : badge === "unread" ? COUNT_CUTOUT : undefined;
+  const badge = botBadge(asking, unread, preview?.replies);
+  const mask = !badge ? undefined : badge.kind === "count" ? COUNT_CUTOUT : DOT_CUTOUT;
   // Before its first chat, Dray Bot's greeting is what its chat opens on.
   // A server that words the line sends it plain: cleaning it again would eat
   // the reader's own `*`. An older one sends the raw reply.
@@ -2141,14 +2151,8 @@ function BotRow({
         <button
           type="button"
           onClick={onOpen}
-          onPointerEnter={(e) => {
-            setHovered(true);
-            prefetch.onPointerEnter(e);
-          }}
-          onPointerLeave={() => {
-            setHovered(false);
-            prefetch.onPointerLeave();
-          }}
+          onPointerEnter={prefetch.onPointerEnter}
+          onPointerLeave={prefetch.onPointerLeave}
           onPointerDown={(e) => {
             prefetch.onPointerDown();
             onDragStart?.(e);
@@ -2181,24 +2185,32 @@ function BotRow({
                   : undefined
               }
             >
-              <BotAvatar seed={bot.id} avatar={bot.avatar} follow={hovered} className="block size-8 scale-[1.18]" />
+              <BotAvatar
+                seed={bot.id}
+                avatar={bot.avatar}
+                {...faceOf({ busy: status === "in_progress", asking, unread })}
+                className="block size-8"
+              />
             </span>
-            {badge === "asking" && (
+            {badge?.kind === "asking" && (
               <span
                 role="img"
                 aria-label="Waiting for you"
                 className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-accent-command"
               />
             )}
-            {badge === "unread" && (
+            {(badge?.kind === "count" || badge?.kind === "unread") && (
               <span
                 role="img"
-                aria-label={`${preview?.replies || 1} unread`}
+                aria-label={badge.kind === "count" ? `${badge.replies} unread` : "Unread"}
                 // One colour for every bot: in the face's own hue it read as part of the face.
                 // Dray theme: green in light; red in dark, deeper than its own red, which is too pale under white text.
-                className="absolute -right-0.5 -bottom-0.5 flex size-4 items-center justify-center rounded-full bg-foreground text-[10px] leading-none font-semibold text-background tabular-nums [[data-theme=default][data-mode=light]_&]:bg-accent-add [[data-theme=default][data-mode=dark]_&]:bg-[oklch(0.55_0.2_25)] [[data-theme=default]_&]:text-white"
+                className={cn(
+                  "absolute -right-0.5 -bottom-0.5 flex items-center justify-center rounded-full bg-foreground text-[10px] leading-none font-semibold text-background tabular-nums [[data-theme=default][data-mode=light]_&]:bg-accent-add [[data-theme=default][data-mode=dark]_&]:bg-[oklch(0.55_0.2_25)] [[data-theme=default]_&]:text-white",
+                  badge.kind === "count" ? "size-4" : "size-2.5",
+                )}
               >
-                {preview?.replies || ""}
+                {badge.kind === "count" && badge.replies}
               </span>
             )}
             {iconOnly && digit && (
@@ -2233,14 +2245,8 @@ function BotRow({
                   taller than the time, and swapping them moved the whole row. */}
               {digit && <Kbd className="absolute top-1/2 right-0 -translate-y-1/2">{digit}</Kbd>}
             </span>
-            {/* A messenger's typing dots stand in for the last message while it works. */}
-            {status === "in_progress" && !asking ? (
-              <span className="flex h-[1lh] items-center text-ui">
-                <TypingDots small />
-              </span>
-            ) : (
-              glimpse && <span className="truncate text-ui text-foreground/70">{glimpse}</span>
-            )}
+            {/* The face's typing-dot eyes say it works; the line keeps its last message. */}
+            {glimpse && <span className="truncate text-ui text-foreground/70">{glimpse}</span>}
           </span>}
         </button>
         </TooltipTrigger>
@@ -3369,7 +3375,6 @@ function SessionRow({
   // The rail this row elbows onto is its parent's, one step to the left of the
   // one it opens for its own children.
   const ownRail = RAIL_X + (depth - 1) * STEP;
-  const parentCarriesOn = guides[depth - 1] ?? false;
   // The trailing slot is drawing a spinner or an orb rather than a timestamp.
   // An offline row's mark stays under the cursor like the orb does, since its
   // tooltip is the only place the reason is said.
@@ -3477,63 +3482,7 @@ function SessionRow({
           )}
         </span>
 
-        {/* The lineage, drawn as rails: this row elbows onto its parent's, and
-            an ancestor's carries straight through to the last row of its
-            subtree. Aria-hidden and never a target — it is a picture of the
-            list's own shape, and a screen reader reads the rows in the order
-            they are drawn anyway.
-
-            Every piece sits on its own pixel and no two overlap.
-            `--sidebar-border` is white at 8%, so two segments sharing a column
-            stack to ~15% and read as a bright patch halfway down the rail. */}
-
-        {/* One pass-through per ancestor above this row's own parent whose line
-            is still open, each on its own column. */}
-        {guides.slice(0, -1).map(
-          (open, level) =>
-            open && (
-              <span
-                key={level}
-                aria-hidden
-                className="pointer-events-none absolute top-0 -bottom-px w-px bg-sidebar-border"
-                style={{ left: RAIL_X + level * STEP }}
-              />
-            ),
-        )}
-
-        {depth > 0 && (
-          <>
-            {/* Stops at the elbow unless the parent's rail carries on below —
-                never a full-height line with the corner drawn over half of it.
-                Rows sit in a `gap-px` column, so a piece that carries on has to
-                reach 1px past its own bottom edge or the rail reads dashed. */}
-            <span
-              aria-hidden
-              className="pointer-events-none absolute top-0 w-px bg-sidebar-border"
-              style={{
-                left: ownRail,
-                height: parentCarriesOn ? "calc(100% + 1px)" : "50%",
-              }}
-            />
-            {/* Square corner, started one pixel clear of the vertical's own
-                column. */}
-            <span
-              aria-hidden
-              className="pointer-events-none absolute h-px bg-sidebar-border"
-              style={{ left: ownRail + 1, top: "50%", width: ELBOW - 5 }}
-            />
-          </>
-        )}
-
-        {/* The rail this row opens for the rows under it, from its own centre
-            down. Without it a parent's line would start a row late. */}
-        {opens && (
-          <span
-            aria-hidden
-            className="pointer-events-none absolute -bottom-px w-px bg-sidebar-border"
-            style={{ left: RAIL_X + depth * STEP, top: "50%" }}
-          />
-        )}
+        <LineageRails depth={depth} guides={guides} opens={opens} railX={RAIL_X} step={STEP} elbow={ELBOW} on="frame" />
 
         {/* A fixed slot rather than padding, so every row at a level starts its
             title on the same column whatever else the row is carrying. */}

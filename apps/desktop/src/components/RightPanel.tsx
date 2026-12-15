@@ -432,6 +432,33 @@ function TabCount({ n }: { n: number | undefined }) {
   return n === undefined ? null : <span className="ml-1.5 text-muted-foreground tabular-nums">{n}</span>;
 }
 
+/// Re-reads what the pane shows. In the strip, or inside a view where the pane
+/// has no strip, as in a bot's.
+export function RefreshButton({ onRefresh, loading }: { onRefresh: () => void; loading: boolean }) {
+  return (
+    // A real tooltip rather than the `title` this used to carry: the chord has
+    // to be shown somewhere, and the app puts shortcuts in tooltips everywhere
+    // else.
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="text-muted-foreground/60 hover:text-muted-foreground"
+          onClick={onRefresh}
+          aria-label="Refresh"
+        >
+          <RefreshCw className={cn("size-3", loading && "animate-spin")} />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="left">
+        Refresh
+        <ShortcutKeys ids={["panel.refresh"]} />
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 /// The buttons at the pane's far end — the reader's own action, Open, Refresh.
 /// Shared by the pane's own strip and the titlebar, which draws them when the
 /// pane has none.
@@ -458,28 +485,7 @@ export function PanelActions({
         would have slid on that one tab; with them anchored to the tabs
         there is nothing left to hold still, and an empty box on the far
         edge is a slot for a button the reader is not waiting for. */}
-    {refresh && (
-      // A real tooltip rather than the `title` this used to carry: the
-      // chord has to be shown somewhere, and the app puts shortcuts in
-      // tooltips everywhere else.
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="text-muted-foreground/60 hover:text-muted-foreground"
-            onClick={refresh.onRefresh}
-            aria-label="Refresh"
-          >
-            <RefreshCw className={cn("size-3", refresh.loading && "animate-spin")} />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent side="left">
-          Refresh
-          <ShortcutKeys ids={["panel.refresh"]} />
-        </TooltipContent>
-      </Tooltip>
-    )}
+    {refresh && <RefreshButton {...refresh} />}
 
     {/* After Refresh, and outside the tab row's own logic: it acts on the
         session rather than on whatever tab is open. */}

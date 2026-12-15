@@ -1,22 +1,20 @@
 import { Check, ChevronDown } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { BoatIcon, FolderIcon } from "@/components/DrayIcons";
+import { FolderIcon } from "@/components/DrayIcons";
+import SandboxIcon from "@/components/SandboxIcon";
 import { useOwnSettingsTitle } from "@/components/settings/headerAction";
 import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, SettingsCard } from "@/components/settings/SettingsCard";
 import { ServerUpdateLine } from "@/components/ServerUpdateLine";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { boatApi } from "@/lib/byoBoat";
+import { PROVIDERS, providerLabel, sandboxApi, type SandboxProvider } from "@/lib/byoBoat";
 import { githubSlug } from "@/lib/cloud";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, SINCE } from "@/lib/serverUpdate";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import type { Project } from "@/types/events";
-
-/// `runsOn`'s word for a fresh sandbox on the reader's Boat (`RUNS_ON_BOAT`).
-const BOAT = "boat";
 
 /// Settings › Projects (#1861): where each project's bot tasks start. The
 /// composer and the phone keep their own last pick.
@@ -30,7 +28,7 @@ export default function ProjectsSettings({
   useOwnSettingsTitle(true);
   const servers = useServers();
   const machines = servers.filter((s) => s.id !== LOCAL && !s.cloud && !s.via);
-  const boats = useBoatServers(projects);
+  const held = useSandboxServers(projects);
   // A machine whose release predates bot tasks there is asked to update.
   const old = (id: string | null) => olderThan(machines.find((m) => m.id === id), SINCE.botTasks);
 
@@ -50,7 +48,11 @@ export default function ProjectsSettings({
             const options: { id: string | null; label: string; icon: ReactNode }[] = [
               { id: null, label: serverName(server), icon: <ServerGlyph server={server} /> },
               ...(server === LOCAL ? machines.map((m) => ({ id: m.id, label: m.name, icon: <KindIcon kind={m.kind} /> })) : []),
-              ...(boats.has(server) || project.runsOn === BOAT ? [{ id: BOAT, label: "Boat", icon: <BoatIcon /> }] : []),
+              ...PROVIDERS.filter((p) => held.get(server)?.includes(p) || project.runsOn === p).map((p) => ({
+                id: p,
+                label: providerLabel(p),
+                icon: <SandboxIcon provider={p} />,
+              })),
             ];
             const picked = options.find((o) => o.id === (project.runsOn ?? null)) ?? {
               id: project.runsOn ?? null,
@@ -103,20 +105,24 @@ function ServerGlyph({ server }: { server: ServerId }) {
   return server === LOCAL ? <LaptopIcon /> : <KindIcon kind={kind} />;
 }
 
-/// The servers among the projects' own holding a Boat key, which are the ones
-/// whose bots can start a task on Boat.
-function useBoatServers(projects: Project[]): Set<ServerId> {
-  const [boats, setBoats] = useState<Set<ServerId>>(new Set());
+/// The providers whose key each of the projects' own servers holds: the ones
+/// its bots can start a task on.
+function useSandboxServers(projects: Project[]): Map<ServerId, SandboxProvider[]> {
+  const [held, setHeld] = useState<Map<ServerId, SandboxProvider[]>>(new Map());
   const ids = [...new Set(projects.map((p) => serverOfPath(p.path)))].sort().join("\n");
   useEffect(() => {
     let live = true;
     const list = ids ? ids.split("\n") : [];
-    void Promise.all(list.map((id) => boatApi.account(id).then((a) => (a.connected ? id : null), () => null))).then((found) => {
-      if (live) setBoats(new Set(found.filter((id): id is string => !!id)));
+    const ask = (id: ServerId) =>
+      Promise.all(PROVIDERS.map((p) => sandboxApi(p).account(id).then((a) => (a.connected ? p : null), () => null))).then(
+        (found) => [id, found.filter((p): p is SandboxProvider => !!p)] as const,
+      );
+    void Promise.all(list.map(ask)).then((found) => {
+      if (live) setHeld(new Map(found));
     });
     return () => {
       live = false;
     };
   }, [ids]);
-  return boats;
+  return held;
 }

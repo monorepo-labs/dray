@@ -1,0 +1,4 @@
+[build]
+# The app's own target dir, so the core's dependencies are built once for both.
+target-dir = "../../apps/desktop/src-tauri/target"
+jobs = 2

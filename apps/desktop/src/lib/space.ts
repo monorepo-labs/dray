@@ -1,3 +1,4 @@
+import { isScratchPath } from "@/lib/scratch";
 import { splitPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
@@ -96,8 +97,11 @@ export function sessionInSpace(
   space: string | null,
   projectPath: string,
 ): boolean {
+  // A task with no project has no space to be filed under, so every space
+  // shows it — the one it was started from included.
   return (
     space === null ||
+    isScratchPath(projectPath) ||
     projects.some((p) => p.path === projectPath && p.space === space)
   );
 }

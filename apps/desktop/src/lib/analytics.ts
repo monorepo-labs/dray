@@ -1,4 +1,5 @@
-import { invoke } from "@/lib/transport";
+import { invoke, LOCAL } from "@/lib/transport";
+import type { Harness } from "@/types/events";
 
 /// Reports a feature the frontend owns, for the handful whose only chokepoint
 /// is a click handler — the backend reports its own.
@@ -23,6 +24,72 @@ export type GateReason = "first_launch" | "settings" | "required" | "signed_out"
 /// [`trackFeature`].
 export function trackSignInGate(step: "shown" | "skipped", reason: GateReason) {
   void invoke("track_sign_in_gate", { step, reason }).catch(() => {});
+}
+
+export type OnboardingStep =
+  | "welcome"
+  | "setup"
+  | "agent_install"
+  | "agent_sign_in"
+  | "git_install"
+  | "github_install"
+  | "github_sign_in"
+  | "bot";
+
+export type OnboardingFailure =
+  | "cancelled"
+  | "timed_out"
+  | "stalled"
+  | "not_found"
+  | "no_installer"
+  | "no_privilege"
+  | "unsupported"
+  | "error";
+
+export type OnboardingDetail = {
+  harness?: Harness;
+  reason?: OnboardingFailure;
+  /// The error's own text. The server scrubs it of paths, names and tokens
+  /// before it leaves, and sends it on a failure alone.
+  error?: string;
+  agentsInstalled?: number;
+  agentsSignedIn?: number;
+  gh?: "missing" | "signed_out" | "ready";
+};
+
+/// Failures already reported this run. A reader pressing a card again over
+/// the same failure is one failure, not one per press.
+const reportedFailures = new Set<string>();
+
+/// Reports an onboarding step shown, done or failed, each distinct failure
+/// once per run. Always to this machine's own server, which is the one
+/// onboarding sets up. Swallows failures like [`trackFeature`].
+export function trackOnboarding(step: OnboardingStep, outcome: "shown" | "done" | "failed", detail?: OnboardingDetail) {
+  if (outcome === "failed") {
+    const key = `${step}/${detail?.harness ?? ""}/${detail?.reason ?? "error"}`;
+    if (reportedFailures.has(key)) return;
+    reportedFailures.add(key);
+  }
+  void invoke("track_onboarding", { step, outcome, detail: detail ?? null }, LOCAL).catch(() => {});
+}
+
+/// A failed step's detail: the closed reason its error stands for, and the
+/// error itself for the server to scrub.
+export function failureOf(error: unknown): { reason: OnboardingFailure; error: string } {
+  return { reason: onboardingFailure(error), error: String(error) };
+}
+
+/// The closed reason an install's error stands for.
+export function onboardingFailure(error: unknown): OnboardingFailure {
+  const text = String(error);
+  if (text === "no-brew" || text === "no-installer") return "no_installer";
+  if (text === "no-privilege") return "no_privilege";
+  if (text === "cancelled") return "cancelled";
+  if (text.includes("took too long")) return "timed_out";
+  if (text.includes("install stalled")) return "stalled";
+  if (text.includes("can't find it")) return "not_found";
+  if (text.includes("runs on macOS and Linux only")) return "unsupported";
+  return "error";
 }
 
 /// Reports a render error by **where** it broke, never by what it said.

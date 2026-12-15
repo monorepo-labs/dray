@@ -103,6 +103,13 @@ data class IssueUnavailable(val kind: String, val detail: String? = null) {
         }
     }
 
+    /**
+     * A server from before #2048 refusing a GitHub list with no repository: `involved` is a scope
+     * it cannot spell, and a missing `teamId` it answers "Pick a repository".
+     */
+    val olderServer: Boolean
+        get() = kind == "other" && detail != null && (detail == "Pick a repository" || "unknown variant `involved`" in detail)
+
     companion object {
         fun from(error: Throwable): IssueUnavailable {
             val text = error.message ?: "Failed"

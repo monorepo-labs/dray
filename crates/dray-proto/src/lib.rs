@@ -70,8 +70,14 @@ pub mod login;
 /// `dray ask`, the questions an agent files for the reader (#1937). v39
 /// added `dray bot memory`, for v30's reason. v40 added `dray session
 /// message`, the text of a message a reply names by id (#2020). v41 added
-/// `dray sandbox`, for v30's reason.
-pub const PROTOCOL_VERSION: u32 = 41;
+/// `dray sandbox`, for v30's reason, and v42 `dray terminal`. v43 added
+/// `dray sandbox base log`, which a v41 server reads as a broken CLI. v44
+/// added `account` on a sandbox verb and `add` on its connect: an older
+/// server ignores both and acts on its first account, which answers like
+/// success. v45 added `tab` on a terminal step and `dray terminal list`: an
+/// older server ignores the tab and acts on its one terminal, so a Ctrl-C
+/// meant for "Terminal 2" lands in another one and answers like success.
+pub const PROTOCOL_VERSION: u32 = 45;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -149,7 +155,8 @@ impl Request {
             | Request::ListShares(_) => 10,
             Request::SetRemoteAccess(set) if set.tailscale.is_some() => 33,
             Request::SetRemoteAccess(_) => 11,
-            Request::OnMachine(_) => 12,
+            // An older server here would drop what it cannot spell before forwarding.
+            Request::OnMachine(on) => on.request.version().max(12),
             Request::AddVideo(_) => 13,
             Request::ShareMachines(_) => 14,
             Request::PairAssistant(_) | Request::ListAssistants | Request::RevokeAssistant(_) => 15,
@@ -186,7 +193,12 @@ impl Request {
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
             Request::BotMemory(_) => 39,
             Request::ReadMessage(_) => 40,
+            Request::Sandbox(call) if call.account.is_some() => 44,
+            Request::Sandbox(SandboxCall { verb: SandboxRequest::Connect { add: true, .. }, .. }) => 44,
+            Request::Sandbox(SandboxCall { verb: SandboxRequest::Log { .. }, .. }) => 43,
             Request::Sandbox(_) => 41,
+            Request::Terminal(step) if step.tab.is_some() || matches!(step.action, TerminalAction::List) => 45,
+            Request::Terminal(_) => 42,
         }
     }
 }
@@ -287,7 +299,9 @@ pub enum Request {
     /// `dray sandbox`: what Settings › Sandboxes does — the provider's key,
     /// the sign-ins a base carries, and each project's base — so an agent can
     /// set one up as a person would (#2015).
-    Sandbox(SandboxRequest),
+    Sandbox(SandboxCall),
+    /// `dray terminal`: reads and drives the session's terminal (#1988).
+    Terminal(TerminalRequest),
 }
 
 /// A message in a session's chat, by the id a reply names.
@@ -296,6 +310,69 @@ pub enum Request {
 pub struct MessageRef {
     pub session_id: String,
     pub id: String,
+}
+
+/// A step on one of a session's terminals. Like the browser, the session is
+/// the address: an agent reaches its own terminals alone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalRequest {
+    pub session_id: String,
+    pub action: TerminalAction,
+    /// The tab by name, "Terminal 2", busy or not. None: the first idle one,
+    /// or a new one where every one runs something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum TerminalAction {
+    /// The screen as drawn, or the last `lines` of scrollback and screen.
+    Read {
+        #[serde(default)]
+        lines: Option<usize>,
+    },
+    /// Keystrokes, then Enter where `enter`.
+    Type {
+        text: String,
+        #[serde(default)]
+        enter: bool,
+    },
+    /// One named key: enter, tab, esc, an arrow, ctrl-c.
+    Press { key: String },
+    /// Types a command and Enter, then answers its output once it goes quiet.
+    Run {
+        command: String,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    /// Waits for `text` on screen, or for new output to go quiet.
+    Wait {
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    /// Every terminal the session has, and whether each is idle or what runs in it.
+    List,
+}
+
+/// One `dray sandbox` verb and the account it acts on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxCall {
+    #[serde(flatten)]
+    pub verb: SandboxRequest,
+    /// An account by its id, its name or its label as the app draws them;
+    /// none is the only one the server holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+impl From<SandboxRequest> for SandboxCall {
+    fn from(verb: SandboxRequest) -> Self {
+        SandboxCall { verb, account: None }
+    }
 }
 
 /// One `dray sandbox` verb. Answered with [`Response::Sandbox`], whose data is
@@ -307,8 +384,13 @@ pub enum SandboxRequest {
     /// every base in a line.
     Status,
     /// The key travels in the request, never argv: the CLI reads it from a
-    /// file or stdin.
-    Connect { provider: String, key: String },
+    /// file or stdin. `add` keeps it as another account on the provider.
+    Connect {
+        provider: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        add: bool,
+    },
     Disconnect { provider: String },
     SignInStart { agent: String },
     SignInProgress,
@@ -327,6 +409,13 @@ pub enum SandboxRequest {
     Build { repo: String, fresh: bool },
     Cancel { repo: String },
     Remove { repo: String },
+    /// The full output a step of the last build failed with: `app` names a
+    /// failed app by its path, none the first failed step.
+    Log {
+        repo: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
+    },
 }
 
 /// What `dray sandbox base set` changes; anything `None` stays.
@@ -748,12 +837,17 @@ pub struct React {
 #[serde(rename_all = "camelCase")]
 pub struct CreateBot {
     pub name: String,
-    /// One of the app's Blobatar shape names: `round`, `cloud`, `sun`…
+    /// One of the app's shape names: `round`, `cloud`, `ghost`…
     #[serde(default)]
     pub shape: Option<String>,
-    /// Hue in degrees, 0–360.
+    /// Hue in degrees, 0–360: a colour with no name, and what an app from
+    /// before colour names draws a named one with.
     #[serde(default)]
     pub hue: Option<f64>,
+    /// One of the app's colour names, which wins over `hue`. No bump: an older
+    /// app ignores it and draws the hue sent beside it, which the caller sees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
 }
 
 /// A bot by its name, matched without regard to case, or by its id.
@@ -803,6 +897,8 @@ pub struct BotSummary {
     pub shape: Option<String>,
     #[serde(default)]
     pub hue: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
     /// The first line of its `AGENTS.md`: what it is for, as other bots read it.
     /// Filled by `dray bot ls` alone, like the two below.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1386,14 +1482,21 @@ pub struct CreateSession {
     /// worktree, which [`SessionSummary::worktree_name`] shows the CLI.
     #[serde(default)]
     pub no_worktree: bool,
+    /// Run in a fresh scratch folder of the machine's own, with no project,
+    /// repo or worktree (#1853). For research, planning and drafting.
+    ///
+    /// No protocol bump, as with `no_worktree`: an old app ignores it and runs
+    /// in the caller's project, which [`SessionSummary::cwd`] shows the CLI.
+    #[serde(default)]
+    pub no_project: bool,
     /// `auto`, `manual`, `plan` or `bypassPermissions`. `None` inherits the
     /// parent's stance, except under a bot, whose tasks start on Auto whatever
     /// its chat runs on. A string, since the CLI has no use for the enum.
     #[serde(default)]
     pub permission_mode: Option<String>,
-    /// A Dray Cloud machine's size by its spec (`4cpu-8gb`), with `--machine
-    /// cloud` alone. `None` takes the size Settings › Cloud keeps for bots,
-    /// else the site's default.
+    /// A machine's size by its spec (`8cpu-16gb`), with `--machine cloud` or
+    /// a sandbox provider (`boat`) alone. `None` takes the provider's
+    /// default on a sandbox, Settings › Cloud's bot size on Cloud.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
 }
@@ -1521,6 +1624,13 @@ pub enum Response {
     /// What a browser action answers: `output` as text for the agent to
     /// read, `data` the same answer for `--json`.
     Browser { output: String, data: serde_json::Value },
+    /// What a terminal step answers: the screen or a command's output.
+    /// `tab` names the terminal it acted on; an older server sends none.
+    Terminal {
+        output: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+    },
     /// Where a video landed, the path the chat plays.
     Video { path: String },
     /// The pull request a merge card was posted for, and the task's title.
@@ -1884,6 +1994,29 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
+/// The folder under a Dray home that holds every task with no project (#1853).
+pub const SCRATCH_DIR: &str = "scratch";
+
+/// Whether `path` is a task's scratch folder: `scratch/<YYYY-MM-DD>-…-<6 hex>`.
+/// Nothing on the index marks a projectless task, so this is how every reader
+/// knows one; `isScratchPath` in the app's `scratch.ts` is the same rule.
+pub fn is_scratch_path(path: &str) -> bool {
+    let mut parts = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
+    let (Some(name), Some(parent)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let bytes = name.as_bytes();
+    let dated = bytes.len() >= 17
+        && bytes[..11].iter().enumerate().all(|(i, b)| match i {
+            4 | 7 | 10 => *b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+    dated && parent == SCRATCH_DIR && {
+        let tail = &bytes[bytes.len() - 7..];
+        tail[0] == b'-' && tail[1..].iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+}
+
 /// How each package manager installs git, the first one found winning. The
 /// app shows the same line to copy where `dray setup` would print it, so the
 /// two are one table.
@@ -1899,6 +2032,18 @@ pub const GIT_INSTALLS: [(&str, &str); 6] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_scratch_folder_reads_as_one() {
+        assert!(is_scratch_path("/Users/me/.dray/scratch/2026-12-07-notes-a1b2c3"));
+        assert!(is_scratch_path("/Users/me/.dray/scratch/2026-12-07-a1b2c3/"));
+        assert!(is_scratch_path(r"C:\Users\me\.dray\scratch\2026-12-07-notes-a1b2c3"));
+        assert!(!is_scratch_path("/Users/me/.dray/scratch"));
+        assert!(!is_scratch_path("/Users/me/code/scratch/notes"));
+        assert!(!is_scratch_path("/Users/me/code/2026-12-07-notes-a1b2c3"));
+        assert!(!is_scratch_path("/Users/me/.dray/scratch/2026-12-07-notes-a1b2cz"));
+        assert!(!is_scratch_path("/Users/me/.dray/scratch/2026-12-07-notes-a1b2c3/sub"));
+    }
 
     #[test]
     fn pair_link_encodes_every_part() {
@@ -2028,6 +2173,11 @@ mod tests {
             request: Box::new(Request::ListSessions(Default::default())),
         });
         assert_eq!(Envelope::new(elsewhere.clone()).v, 12);
+        let forwarded = Request::OnMachine(OnMachine {
+            machine: "vps".into(),
+            request: Box::new(Request::Sandbox(SandboxCall { verb: SandboxRequest::Status, account: Some("boat".into()) })),
+        });
+        assert_eq!(Envelope::new(forwarded).v, 44, "a forwarded request carries its own version");
         let video = Request::AddVideo(AddVideo { session_id: "s".into(), path: "/v.mov".into(), name: None });
         assert_eq!(Envelope::new(video.clone()).v, 13);
         let sharing = Request::ShareMachines(Default::default());
@@ -2124,8 +2274,28 @@ mod tests {
         assert_eq!(Envelope::new(memory.clone()).v, 39);
         let message = Request::ReadMessage(Default::default());
         assert_eq!(Envelope::new(message.clone()).v, 40);
-        let sandbox = Request::Sandbox(SandboxRequest::Status);
+        let sandbox = Request::Sandbox(SandboxRequest::Status.into());
         assert_eq!(Envelope::new(sandbox.clone()).v, 41);
+        let terminal = Request::Terminal(TerminalRequest {
+            session_id: "s".into(),
+            action: TerminalAction::Read { lines: None },
+            tab: None,
+        });
+        assert_eq!(Envelope::new(terminal.clone()).v, 42);
+        let tabbed = Request::Terminal(TerminalRequest {
+            session_id: "s".into(),
+            action: TerminalAction::Press { key: "ctrl-c".into() },
+            tab: Some("Terminal 2".into()),
+        });
+        assert_eq!(Envelope::new(tabbed.clone()).v, 45);
+        let listed = Request::Terminal(TerminalRequest { session_id: "s".into(), action: TerminalAction::List, tab: None });
+        assert_eq!(Envelope::new(listed.clone()).v, 45);
+        let log = Request::Sandbox(SandboxRequest::Log { repo: "o/r".into(), app: None }.into());
+        assert_eq!(Envelope::new(log.clone()).v, 43);
+        let account = Request::Sandbox(SandboxCall { verb: SandboxRequest::Status, account: Some("boat".into()) });
+        assert_eq!(Envelope::new(account.clone()).v, 44);
+        let add = Request::Sandbox(SandboxRequest::Connect { provider: "boat".into(), key: "k".into(), add: true }.into());
+        assert_eq!(Envelope::new(add.clone()).v, 44);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2146,7 +2316,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox])
+            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));
@@ -2156,15 +2326,29 @@ mod tests {
     /// A verb inside the `cmd`-tagged request rides beside it, unit or not.
     #[test]
     fn sandbox_verbs_round_trip() {
-        let line = encode_line(&Envelope::new(Request::Sandbox(SandboxRequest::Status))).unwrap();
+        let line = encode_line(&Envelope::new(Request::Sandbox(SandboxRequest::Status.into()))).unwrap();
         assert_eq!(line.trim(), r#"{"v":41,"cmd":"sandbox","verb":"status"}"#);
-        let set = Request::Sandbox(SandboxRequest::Set {
-            repo: "o/r".into(),
-            change: SandboxSetupChange { install: Some("make".into()), ..Default::default() },
+        let set = Request::Sandbox(SandboxCall {
+            verb: SandboxRequest::Set {
+                repo: "o/r".into(),
+                change: SandboxSetupChange { install: Some("make".into()), ..Default::default() },
+            },
+            account: Some("Dray 2".into()),
         });
         let back: Envelope = serde_json::from_str(&encode_line(&Envelope::new(set)).unwrap()).unwrap();
-        let Request::Sandbox(SandboxRequest::Set { repo, change }) = back.request else { panic!("{back:?}") };
-        assert_eq!((repo.as_str(), change.install.as_deref()), ("o/r", Some("make")));
+        let Request::Sandbox(SandboxCall { verb: SandboxRequest::Set { repo, change }, account }) = back.request else {
+            panic!("{back:?}")
+        };
+        assert_eq!((repo.as_str(), change.install.as_deref(), account.as_deref()), ("o/r", Some("make"), Some("Dray 2")));
+        // A v41 CLI's line, with no account, still reads, and so does a unit verb carrying one.
+        let old: Envelope = serde_json::from_str(r#"{"v":41,"cmd":"sandbox","verb":"connect","provider":"boat","key":"k"}"#).unwrap();
+        let Request::Sandbox(SandboxCall { verb: SandboxRequest::Connect { add: false, .. }, account: None }) = old.request else {
+            panic!("{old:?}")
+        };
+        let unit: Envelope = serde_json::from_str(r#"{"v":44,"cmd":"sandbox","verb":"sign_in_cancel","account":"boat"}"#).unwrap();
+        let Request::Sandbox(SandboxCall { verb: SandboxRequest::SignInCancel, account: Some(_) }) = unit.request else {
+            panic!("{unit:?}")
+        };
     }
 
     /// A unit variant inside a flattened, internally tagged enum: the one shape

@@ -642,10 +642,36 @@ fn known_dirs() -> Vec<PathBuf> {
         // the default install.
         git_bin().or_else(|| std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("Git").join("bin"))),
         std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("GitHub CLI")),
+        // gh's MSI installed for one user, scoop's shims, Chocolatey's.
+        std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Programs").join("GitHub CLI")),
+        Some(home.join("scoop").join("shims")),
+        std::env::var_os("ProgramData").map(|p| PathBuf::from(p).join("chocolatey").join("bin")),
+        // OpenCode 2's own installer, which Dray's Windows install copies.
+        Some(home.join(".opencode").join("bin")),
+        // pi's own installer.
+        Some(home.join(".pi").join("agent").join("bin")),
     ]
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// Git for Windows' root, the folder holding `bin\bash.exe`: beside a
+/// `git.exe` on `PATH`, or at either install's default, machine-wide or per
+/// user. Asked fresh each time, since onboarding installs it mid-run.
+#[cfg(windows)]
+pub fn git_for_windows() -> Option<PathBuf> {
+    // The first `git.exe` on `PATH` may be `mingw64\bin`'s, two levels down.
+    let beside_path = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).filter(|dir| dir.join("git.exe").is_file()).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|dir| dir.ancestors().skip(1).take(2).map(Path::to_path_buf).collect::<Vec<_>>());
+    let defaults = [
+        std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("Git")),
+        std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Programs").join("Git")),
+    ];
+    defaults.into_iter().flatten().chain(beside_path).find(|root| root.join("bin").join("bash.exe").is_file())
 }
 
 /// `<Git>\bin` for the `git.exe` on the inherited `PATH`, which Git for
@@ -665,13 +691,16 @@ fn known_dirs() -> Vec<PathBuf> {
         return Vec::new();
     };
 
-    vec![
+    let mut dirs = vec![
         home.join(".local/bin"),
         home.join(".claude/local"),
         home.join(".bun/bin"),
         home.join(".npm-global/bin"),
         // OpenCode's own installer, which adds it to `PATH` from `.zshrc` alone.
         home.join(".opencode/bin"),
+        // pi's own installer, where no home bin folder is on `PATH` yet, as on
+        // a new Linux account whose `~/.local/bin` does not exist.
+        home.join(".pi/agent/bin"),
         // Managers whose shims run on their own, found by absolute path. asdf's
         // and mise's do not — one is a script calling `asdf`, the other refuses
         // a tool pinned in no config — so those are globbed by install below.
@@ -693,7 +722,18 @@ fn known_dirs() -> Vec<PathBuf> {
             .join("bin"),
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
-    ]
+    ];
+    // Where Linux package managers put `gh` and friends: an AppImage's `PATH`
+    // starts with its own `usr/bin`, and a `.desktop` launch may lack the
+    // snap and Linuxbrew dirs a login shell adds.
+    #[cfg(target_os = "linux")]
+    dirs.extend([
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/snap/bin"),
+        PathBuf::from("/home/linuxbrew/.linuxbrew/bin"),
+        home.join(".linuxbrew/bin"),
+    ]);
+    dirs
 }
 
 /// The directory each resolved CLI sits in, for the child's `PATH`.

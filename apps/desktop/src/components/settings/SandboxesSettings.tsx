@@ -1,13 +1,15 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowUpFromLine, ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Copy, Eye, EyeOff, Lock, Minimize2, MoreHorizontal, Plus, Repeat, Search, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
-import { BoatIcon, CheckIcon, FolderIcon } from "@/components/DrayIcons";
+import { CheckIcon, FolderIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
+import SandboxIcon from "@/components/SandboxIcon";
 import AddAgentMenu, { MORE_AGENTS } from "@/components/settings/AddAgentMenu";
 import { AppRow, Field, Heading, MachineSizeRow, MASK, PasteEnv } from "@/components/settings/CloudSettings";
 import { useOwnSettingsTitle } from "@/components/settings/headerAction";
+import { keyReady, NO_KEY, SignInChoice, useSignInChoices, type KeyPick } from "@/components/settings/SignInMethod";
 import { KindIcon, LaptopIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { FailureLine, ServerUpdateLine } from "@/components/ServerUpdateLine";
@@ -29,7 +31,17 @@ import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { useCopied } from "@/hooks/useCopied";
 import {
-  boatApi,
+  PROVIDERS,
+  providerLabel,
+  providerOf,
+  addSandbox,
+  refreshSandboxes,
+  sandboxApi,
+  sandboxNames,
+  useSandboxAccounts,
+  useSandboxesRead,
+  type SandboxId,
+  type SandboxProvider,
   boatKeyServer,
   boatServer,
   autoLabel,
@@ -68,9 +80,24 @@ import type {
   UpdateChannel,
 } from "@/types/events";
 
-/// Settings › Sandboxes (#1861): the reader's own Boat account, its sign-ins
-/// and each project's base, on the server holding the key. Paper: "Cloud for
-/// bots, Sandboxes", S1 to S8.
+/// The account a block of the page, and every dialog it opens, is about.
+const SandboxContext = createContext<SandboxId>("boat");
+
+function useSandbox() {
+  const id = useContext(SandboxContext);
+  const provider = providerOf(id);
+  return { id, provider, api: sandboxApi(id), label: providerLabel(provider) };
+}
+
+/// Where a repo's base is edited or watched: on which account, and which repo.
+type At = { account: SandboxId; repo: string };
+
+/// Settings › Sandboxes (#1861): each sandbox account the reader brings —
+/// Boat, Instabox, Agent37, E2B, several on one provider where they have
+/// several — with its sign-ins and each project's base, on the server holding
+/// its key. Until one is connected Boat draws its block and the rest a row
+/// each under More sandboxes; after, each account draws its own and Add
+/// sandbox connects another. Paper: "Cloud for bots, Sandboxes", S1 to S8.
 export default function SandboxesSettings({
   projects,
   channel,
@@ -81,42 +108,134 @@ export default function SandboxesSettings({
   /// Starts a task that mends a base for one of its failed apps.
   onFix?: (fix: BaseFix) => Promise<void>;
 }) {
-  const [server, setServer] = useState<ServerId>(boatServer);
-  const [editing, setEditing] = useState<string | null>(null);
-  const [watching, setWatching] = useState<string | null>(null);
+  const accounts = useSandboxAccounts();
+  const read = useSandboxesRead();
+  // A server picked here for an account, ahead of the one found holding it.
+  const [picked, setPicked] = useState<Record<SandboxId, ServerId>>({});
+  const [editing, setEditing] = useState<At | null>(null);
+  const [watching, setWatching] = useState<At | null>(null);
+  const [adding, setAdding] = useState<SandboxProvider | null>(null);
+  useOwnSettingsTitle(true);
+  const serverOf = (id: SandboxId) => picked[id] ?? accounts.find((a) => a.id === id)?.key ?? boatServer(id);
+  const onServer = (id: SandboxId) => (next: ServerId) => {
+    setBoatServer(next, id);
+    setPicked((all) => ({ ...all, [id]: next }));
+  };
   if (editing) {
     return (
-      <BasePage
-        server={server}
-        repo={editing}
-        checkout={projects.find((p) => sameRepo(githubSlug(p.remote) ?? "", editing)) ?? null}
-        onFix={onFix}
-        onBack={() => setEditing(null)}
-        onBuilding={() => {
-          setWatching(editing);
-          setEditing(null);
-        }}
-      />
+      <SandboxContext.Provider value={editing.account}>
+        <BasePage
+          server={serverOf(editing.account)}
+          repo={editing.repo}
+          checkout={projects.find((p) => sameRepo(githubSlug(p.remote) ?? "", editing.repo)) ?? null}
+          onFix={onFix}
+          onBack={() => setEditing(null)}
+          onBuilding={() => {
+            setWatching(editing);
+            setEditing(null);
+          }}
+        />
+      </SandboxContext.Provider>
     );
   }
+  const names = sandboxNames(accounts);
+  const shown: SandboxId[] = accounts.length ? accounts.map((a) => a.id) : ["boat"];
+  const more = accounts.length || !read ? [] : PROVIDERS.filter((p) => p !== "boat");
   return (
-    <Overview
-      server={server}
-      onServer={(next) => {
-        setBoatServer(next);
-        setServer(next);
-      }}
-      projects={projects}
-      channel={channel}
-      watching={watching}
-      onWatch={setWatching}
-      onEdit={setEditing}
-    />
+    <>
+      <div className="flex flex-col gap-1">
+        <div className="flex items-center gap-2">
+          <h1 className="flex-1 text-lg font-medium tracking-[-0.01em]">Sandboxes</h1>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="sm">
+                <Plus />
+                Add sandbox
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-44">
+              {PROVIDERS.map((p) => (
+                <DropdownMenuItem key={p} className="gap-2 text-ui [&>svg]:size-3.5" onSelect={() => setAdding(p)}>
+                  <SandboxIcon provider={p} />
+                  {providerLabel(p)}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        <p className="text-ui text-muted-foreground">Run tasks in the cloud, so they keep going while your Mac is off.</p>
+      </div>
+      {shown.map((id) => (
+        <SandboxContext.Provider key={id} value={id}>
+          <Overview
+            server={serverOf(id)}
+            name={names[id] ?? providerLabel(providerOf(id))}
+            onServer={onServer(id)}
+            projects={projects}
+            channel={channel}
+            watching={watching?.account === id ? watching.repo : null}
+            onWatch={(repo) => setWatching(repo ? { account: id, repo } : null)}
+            onEdit={(repo) => setEditing({ account: id, repo })}
+          />
+        </SandboxContext.Provider>
+      ))}
+      {more.length > 0 && (
+        <SettingsSection title="More sandboxes">
+          <SettingsCard>
+            {more.map((p) => (
+              <SandboxContext.Provider key={p} value={p}>
+                <ConnectRow server={serverOf(p)} onServer={onServer(p)} />
+              </SandboxContext.Provider>
+            ))}
+          </SettingsCard>
+        </SettingsSection>
+      )}
+      {adding && (
+        <SandboxContext.Provider value={adding}>
+          <ConnectDialog
+            open
+            add
+            server={LOCAL}
+            onClose={() => setAdding(null)}
+            onConnected={(next, id) => {
+              onServer(id)(next);
+              setAdding(null);
+            }}
+          />
+        </SandboxContext.Provider>
+      )}
+    </>
+  );
+}
+
+/// A provider not connected yet: its row and Connect, as Boat's own.
+function ConnectRow({ server, onServer }: { server: ServerId; onServer: (server: ServerId) => void }) {
+  const { provider, label } = useSandbox();
+  const [connecting, setConnecting] = useState(false);
+  return (
+    <>
+      <CardRow icon={<IconTile><SandboxIcon provider={provider} /></IconTile>} title={label}>
+        <Button size="sm" variant="outline" onClick={() => setConnecting(true)}>
+          Connect
+        </Button>
+      </CardRow>
+      <ConnectDialog
+        open={connecting}
+        server={server}
+        onClose={() => setConnecting(false)}
+        onConnected={(next) => {
+          setConnecting(false);
+          onServer(next);
+          void refreshSandboxes();
+        }}
+      />
+    </>
   );
 }
 
 function Overview({
   server,
+  name,
   onServer,
   projects,
   channel,
@@ -125,6 +244,8 @@ function Overview({
   onEdit,
 }: {
   server: ServerId;
+  /// The account's own name: its org, or who the key is.
+  name: string;
   onServer: (server: ServerId) => void;
   projects: Project[];
   channel: UpdateChannel;
@@ -132,7 +253,7 @@ function Overview({
   onWatch: (repo: string | null) => void;
   onEdit: (repo: string) => void;
 }) {
-  useOwnSettingsTitle(true);
+  const { id, provider, api, label } = useSandbox();
   const [account, setAccount] = useState<BoatAccount | null>(null);
   const [signIns, setSignIns] = useState<SignIns | null>(null);
   const [bases, setBases] = useState<BoatBase[]>([]);
@@ -144,35 +265,34 @@ function Overview({
   const [signing, setSigning] = useState<BoatAgent | null>(null);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  // Older than Boat, by its release or by its answer: asked to update, and
-  // read again once it comes back on another release.
+  // Older than the provider, by its release or by its answer: asked to
+  // update, and read again once it comes back on another release.
   const release = useServers().find((s) => s.id === server)?.release;
   const [refused, setRefused] = useState(false);
-  const tooOld = refused || olderThan({ id: server, release: release ?? null }, SINCE.boat);
+  const tooOld = refused || olderThan({ id: server, release: release ?? null }, since(id));
   const upkeep = !olderThan({ id: server, release: release ?? null }, SINCE.boatUpkeep);
 
   const follow = useRef(onServer);
   follow.current = onServer;
   const read = useCallback(async () => {
-    const next = await boatApi.account(server).catch((e) => {
+    const next = await api.account(server).catch((e) => {
       setRefused(e instanceof ServerTooOld);
       return null;
     });
     if (next) setRefused(false);
-    const found = await refreshBoatAccount();
     // No key here but one on another server: show that one, as the composer
-    // starts its Boat tasks there.
-    if (next && !next.connected && found.connected && boatKeyServer() !== server) {
-      follow.current(boatKeyServer());
+    // starts its tasks there. A removed key leaves the list here too.
+    if (next && !next.connected && (await refreshBoatAccount(id)).connected && boatKeyServer(id) !== server) {
+      follow.current(boatKeyServer(id));
       return;
     }
     setAccount(next);
     if (!next?.connected) return;
-    setSignIns(await boatApi.signIns(server).catch(() => null));
-    setBases(await boatApi.bases(server).catch(() => []));
-    setHome(await boatApi.home(server).catch(() => null));
-    setSizes(await boatApi.sizes(server).catch(() => null));
-  }, [server]);
+    setSignIns(await api.signIns(server).catch(() => null));
+    setBases(await api.bases(server).catch(() => []));
+    setHome(await api.home(server).catch(() => null));
+    setSizes(await api.sizes(server).catch(() => null));
+  }, [server, id, api]);
   useEffect(() => void read(), [read, release]);
 
   useEffect(() => {
@@ -186,10 +306,10 @@ function Overview({
   // A build this page did not start (the CLI, an agent, an auto rebuild)
   // is news from the server; the rest of the page stays as it was read.
   useBasesChanged(server, () => {
-    if (account?.connected) void boatApi.bases(server).then(setBases, () => {});
+    if (account?.connected) void api.bases(server).then(setBases, () => {});
   });
 
-  // A build moves on at Boat; its row and dialog follow it.
+  // A build moves on at the provider; its row and dialog follow it.
   const building = bases.some((b) => b.status === "building") || !!home?.updating;
   // An auto rebuild starts on the server unasked, so a page with one set
   // looks again now and then to catch it.
@@ -207,9 +327,9 @@ function Overview({
   const pickSize = (size: string) => {
     setSizes((now) => now && { ...now, picked: size });
     setError(null);
-    void boatApi
+    void api
       .setSize(server, size)
-      .then(() => refreshBoatSizes())
+      .then(() => refreshBoatSizes(id))
       .catch(setError);
   };
 
@@ -232,8 +352,8 @@ function Overview({
     upkeep && !!base && (!!base.snapshot || !!base.kept) && base.status !== "building" && drayBehind(base.dray, latest);
   const behindBases = bases.filter(offerUpdate);
   const homeBehind = !!home?.exists && !home.updating && drayBehind(home.dray, latest);
-  const updateBase = (repo: string) => latest && act(boatApi.updateDray(server, repo, channel, latest));
-  const updateHome = () => latest && act(boatApi.updateHomeDray(server, channel, latest));
+  const updateBase = (repo: string) => latest && act(api.updateDray(server, repo, channel, latest));
+  const updateHome = () => latest && act(api.updateHomeDray(server, channel, latest));
   const updateAll = () => {
     for (const base of behindBases) void updateBase(base.repo);
     if (homeBehind) void updateHome();
@@ -242,16 +362,11 @@ function Overview({
 
   return (
     <>
-      <div className="flex flex-col gap-1">
-        <h1 className="text-lg font-medium tracking-[-0.01em]">Sandboxes</h1>
-        <p className="text-ui text-muted-foreground">Run tasks in the cloud, so they keep going while your Mac is off.</p>
-      </div>
-
       <SettingsCard>
         {tooOld ? (
           <CardRow
-            icon={<IconTile><BoatIcon /></IconTile>}
-            title="Boat"
+            icon={<IconTile><SandboxIcon provider={provider} /></IconTile>}
+            title={label}
             below={<ServerUpdateLine server={server} />}
           >
             <Button size="sm" variant="outline" onClick={() => setConnecting(true)}>
@@ -259,28 +374,30 @@ function Overview({
             </Button>
           </CardRow>
         ) : account === null ? (
-          <CardRow icon={<IconTile><BoatIcon /></IconTile>} title="Boat">
+          <CardRow icon={<IconTile><SandboxIcon provider={provider} /></IconTile>} title={label}>
             <Spinner />
           </CardRow>
         ) : account.connected ? (
           <CardRow
             icon={
               <IconTile status={account.error ? "disconnected" : "connected"}>
-                <BoatIcon />
+                <SandboxIcon provider={provider} />
               </IconTile>
             }
-            title="Boat"
+            title={name}
             detail={
               account.error ? (
                 <span className="text-destructive">{account.error}</span>
               ) : (
-                [account.login, `key on ${serverName(server)}`].filter(Boolean).join(" · ")
+                [name !== label && label, account.login !== name && account.login, `key on ${serverName(server)}`]
+                  .filter(Boolean)
+                  .join(" · ")
               )
             }
           >
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon-sm" aria-label="Boat">
+                <Button variant="ghost" size="icon-sm" aria-label={name}>
                   <MoreHorizontal />
                 </Button>
               </DropdownMenuTrigger>
@@ -288,14 +405,14 @@ function Overview({
                 <DropdownMenuItem className="text-ui" onSelect={() => setConnecting(true)}>
                   Replace key
                 </DropdownMenuItem>
-                <DropdownMenuItem className="text-ui" onSelect={() => void act(boatApi.disconnect(server))}>
+                <DropdownMenuItem className="text-ui" onSelect={() => void act(api.disconnect(server))}>
                   Remove
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </CardRow>
         ) : (
-          <CardRow icon={<IconTile><BoatIcon /></IconTile>} title="Boat">
+          <CardRow icon={<IconTile><SandboxIcon provider={provider} /></IconTile>} title={label}>
             <Button size="sm" onClick={() => setConnecting(true)}>
               Connect
             </Button>
@@ -369,13 +486,13 @@ function Overview({
                     onWatch={() => onWatch(repo)}
                     onRebuild={() => {
                       onWatch(repo);
-                      void act(boatApi.build(server, repo, true));
+                      void act(api.build(server, repo, true));
                     }}
                     onUpdate={() => void updateBase(repo)}
                     onAuto={(local) => {
                       const auto = local && autoToUtc(local);
                       setBases((all) => all.map((b) => (sameRepo(b.repo, repo) ? { ...b, auto } : b)));
-                      void act(boatApi.setAuto(server, repo, auto));
+                      void act(api.setAuto(server, repo, auto));
                     }}
                   />
                 );
@@ -401,12 +518,6 @@ function Overview({
         </>
       )}
 
-      <SettingsSection title="More sandboxes">
-        <SettingsCard>
-          <SoonRow name="Instabox" icon={<CubeIcon />} />
-          <SoonRow name="Agent 37" icon={<TerminalIcon />} />
-        </SettingsCard>
-      </SettingsSection>
       <FailureLine error={error ?? home?.error} className="px-1" />
 
       <ConnectDialog
@@ -417,6 +528,7 @@ function Overview({
           setConnecting(false);
           onServer(next);
           void read();
+          void refreshSandboxes();
         }}
       />
       {signing && (
@@ -442,9 +554,10 @@ function Overview({
       )}
       {watched && (watched.status === "building" || watched.status === "failed") && (
         <BuildDialog
+          server={server}
           base={watched}
           name={projectName(projects, watched.repo)}
-          onCancel={() => void act(boatApi.cancel(server, watched.repo)).then(() => onWatch(null))}
+          onCancel={() => void act(api.cancel(server, watched.repo)).then(() => onWatch(null))}
           onClose={() => onWatch(null)}
         />
       )}
@@ -521,8 +634,10 @@ function BaseRow({
   const built = ready || (building && !!base?.builtAt);
   const auto = base?.auto ? autoToLocal(base.auto) : null;
   const failedApps = base?.failedApps?.length ?? 0;
+  // A cancel puts the base back as it was, so the row says it happened.
+  const cancelled = !building && base?.status !== "failed" && !!base?.cancelledAt;
   const detail = building ? (
-    base?.job === "updateDray" ? "Updating" : "Building"
+    base?.job === "updateDray" || base?.job === "signIns" ? "Updating" : "Building"
   ) : base?.status === "failed" ? (
     <button type="button" className="cursor-pointer text-destructive" onClick={onWatch}>
       Failed
@@ -530,6 +645,12 @@ function BaseRow({
   ) : ready && base?.builtAt ? (
     <span className="flex items-center gap-1">
       Ready · {shortDate(base.builtAt)}
+      {cancelled && (
+        <>
+          <span>·</span>
+          <span>Build cancelled</span>
+        </>
+      )}
       {failedApps > 0 && (
         <>
           <span>·</span>
@@ -544,6 +665,8 @@ function BaseRow({
         </>
       )}
     </span>
+  ) : cancelled ? (
+    "Build cancelled"
   ) : null;
   return (
     <CardRow icon={<IconTile><FolderIcon /></IconTile>} title={name} detail={detail}>
@@ -679,54 +802,44 @@ function UpdateChip({ label, onClick }: { label: string; onClick: () => void }) 
   );
 }
 
-function SoonRow({ name, icon }: { name: string; icon: ReactNode }) {
-  return (
-    <CardRow icon={<IconTile dim>{icon}</IconTile>} title={name} dim>
-      <span className="flex h-5 items-center rounded-md bg-(--veil-raised) px-1.5 text-xs font-medium text-muted-foreground">Soon</span>
-    </CardRow>
-  );
-}
+/// The release a server needs for account `id`: Boat's first, the other
+/// providers' since each call took a provider, a second account on one
+/// since calls took an account.
+const since = (id: SandboxId) => (id === "boat" ? SINCE.boat : id.includes("-") ? SINCE.sandboxAccounts : SINCE.sandboxes);
 
-function CubeIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden>
-      <path d="M12 2 21 6.5v11L12 22l-9-4.5v-11z" fill="currentColor" />
-      <path d="M3.5 7 12 11.3 20.5 7M12 11.3V21.5" fill="none" stroke="var(--card)" strokeWidth="1.6" />
-    </svg>
-  );
-}
+/// Where each provider makes an API key.
+const KEYS: Record<SandboxProvider, string> = {
+  boat: "https://boat.dev/dashboard?tab=api-keys",
+  instabox: "https://dashboard.instabox.sh/api-keys",
+  agent37: "https://www.agent37.com/dashboard",
+  e2b: "https://e2b.dev/dashboard?tab=keys",
+};
 
-function TerminalIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden>
-      <rect x="3" y="3" width="18" height="18" rx="5" fill="currentColor" />
-      <path d="m8 9 3 3-3 3M13 15h3" fill="none" stroke="var(--card)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-const BOAT_KEYS = "https://boat.dev/dashboard?tab=api-keys";
-
-/// Connecting Boat: open Boat to make a key, or paste one, kept on the server
+/// Connecting a provider: open it to make a key, or paste one, kept on the server
 /// picked — This Mac, or one a bot lives on.
 function ConnectDialog({
   open,
   server,
   onClose,
   onConnected,
+  add = false,
 }: {
   open: boolean;
   server: ServerId;
   onClose: () => void;
-  onConnected: (server: ServerId) => void;
+  /// With the id of the account the key went to.
+  onConnected: (server: ServerId, id: SandboxId) => void;
+  /// A new account on the provider, whose id the server picks.
+  add?: boolean;
 }) {
+  const { id: account, provider, api, label } = useSandbox();
   const servers = useServers().filter((s) => !s.cloud && !s.via && s.status === "connected");
   const [step, setStep] = useState<"choose" | "key">("choose");
   const [key, setKey] = useState("");
   const [on, setOn] = useState<ServerId>(server);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const old = (id: ServerId) => olderThan(servers.find((s) => s.id === id), SINCE.boat);
+  const old = (id: ServerId) => olderThan(servers.find((s) => s.id === id), add ? SINCE.sandboxAccounts : since(account));
   const tooOld = old(on) || (error instanceof ServerTooOld && error.server === on);
   // Back on a newer release, the refusal no longer holds.
   const onRelease = servers.find((s) => s.id === on)?.release;
@@ -744,9 +857,8 @@ function ConnectDialog({
     if (!key.trim()) return;
     setBusy(true);
     setError(null);
-    boatApi
-      .connect(on, key)
-      .then(() => onConnected(on), setError)
+    (add ? addSandbox(provider, on, key) : api.connect(on, key).then(() => account))
+      .then((id) => onConnected(on, id), setError)
       .finally(() => setBusy(false));
   };
 
@@ -754,20 +866,20 @@ function ConnectDialog({
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       {step === "choose" ? (
         <DialogContent className="sm:max-w-100">
-          <DialogTitle className="sr-only">Connect Boat</DialogTitle>
+          <DialogTitle className="sr-only">Connect {label}</DialogTitle>
           <div className="flex flex-col items-center gap-5 px-3 pt-6 pb-3">
             <span className="flex size-14 items-center justify-center rounded-2xl bg-(--veil-raised) [&>svg]:size-7">
-              <BoatIcon />
+              <SandboxIcon provider={provider} />
             </span>
-            <p className="text-lg font-medium tracking-[-0.01em]">Connect Boat</p>
+            <p className="text-lg font-medium tracking-[-0.01em]">Connect {label}</p>
             <div className="flex w-60 flex-col gap-2">
               <Button
                 onClick={() => {
-                  void openUrl(BOAT_KEYS).catch(console.error);
+                  void openUrl(KEYS[provider]).catch(console.error);
                   setStep("key");
                 }}
               >
-                Open Boat
+                Open {label}
                 <ArrowUpRight />
               </Button>
               <Button variant="ghost" onClick={() => setStep("key")}>
@@ -780,8 +892,8 @@ function ConnectDialog({
         <DialogContent className="sm:max-w-110">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 [&>svg]:size-4">
-              <BoatIcon />
-              Connect Boat
+              <SandboxIcon provider={provider} />
+              Connect {label}
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={submit} className="flex flex-col gap-4">
@@ -846,31 +958,66 @@ function ServerMark({ server }: { server: ServerId }) {
   return server === LOCAL ? <LaptopIcon className="size-3.5" /> : <KindIcon kind={kind} className="size-3.5" />;
 }
 
-/// One agent's sign-in on the reader's Boat: the step it is on while the
+/// One agent's sign-in on the reader's sandbox: the step it is on while the
 /// sandbox is made, woken and the agent installed, then its page, its code
 /// where it shows one, and for Claude the code its page gives back. Paper:
-/// "Cloud for bots, Sandboxes", S11 to S15.
+/// "Cloud for bots, Sandboxes", S11 to S15. Where the agent takes an API key,
+/// the Agents page's choice of method comes first; a key is stored on the
+/// sandbox and followed through the same steps.
 function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: BoatAgent; onClose: () => void }) {
+  const { api, label } = useSandbox();
   const look = lookOf(agent);
   const [attempt, setAttempt] = useState(0);
   const [progress, setProgress] = useState<SignInProgress | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [code, setCode] = useState("");
   const [copied, copy] = useCopied();
+  const choices = useSignInChoices(agent);
+  const [pick, setPick] = useState<KeyPick>(NO_KEY);
+  const keyed = !!pick.method;
+  // Whether the key went off: the progress drawn is then the key's.
+  const [sent, setSent] = useState(false);
+  const [ending, setEnding] = useState(false);
 
   useEffect(() => {
     let live = true;
     setProgress(null);
     setError(null);
     setCode("");
-    boatApi.signInStart(server, agent).then(
+    // Picking the key ends a login already under way, and Save waits for
+    // that: a cancel landing after the key started would end the key's run.
+    if (keyed) {
+      setEnding(true);
+      void api
+        .signInCancel(server)
+        .catch(() => {})
+        .finally(() => live && setEnding(false));
+      return () => {
+        live = false;
+      };
+    }
+    api.signInStart(server, agent).then(
       (p) => live && setProgress(p),
       (e) => live && setError(e),
     );
     return () => {
       live = false;
     };
-  }, [server, agent, attempt]);
+  }, [server, agent, attempt, keyed]);
+
+  const saveKey = (e: FormEvent) => {
+    e.preventDefault();
+    if (!pick.method || !keyReady(choices, pick) || ending) return;
+    setError(null);
+    setSent(true);
+    api.signInKey(server, agent, pick.method.id, pick.provider, pick.key.trim()).then(setProgress, setError);
+  };
+  // A failed key goes back to its form, the key still in it.
+  const retryKey = () => {
+    setSent(false);
+    setProgress(null);
+    setError(null);
+  };
 
   // Each answer arms the next ask; the server asks the sandbox at most every
   // 3 seconds while the reader is at the page.
@@ -880,7 +1027,7 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
     let live = true;
     const timer = setTimeout(
       () =>
-        void boatApi.signInProgress(server).then(
+        void api.signInProgress(server).then(
           (next) => {
             if (!live) return;
             if (next?.agent === agent) setProgress(next);
@@ -907,7 +1054,7 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
   const checking = state === "checking";
   const close = () => {
     if (checking) return;
-    if (!error && state !== "done" && state !== "failed") void boatApi.signInCancel(server).catch(() => {});
+    if (!error && state !== "done" && state !== "failed") void api.signInCancel(server).catch(() => {});
     onClose();
   };
 
@@ -917,7 +1064,7 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
     setProgress({ ...progress, state: "checking", step: "Checking code", error: null });
     // The server moves the progress on to its answer, which the next read
     // brings; a refusal arrives there in Claude's words.
-    void boatApi.signInCode(server, code).catch(() => {});
+    void api.signInCode(server, code).catch(() => {});
   };
 
   const atPage = !!progress?.url && (state === "waiting" || checking);
@@ -930,12 +1077,23 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 [&>svg]:size-4">
             {look.icon}
-            {look.label} on Boat
+            {look.label} on {label}
           </DialogTitle>
         </DialogHeader>
         <div className="flex flex-col gap-3">
-          {!progress && !error && <StepLine state="running" label="Starting sign-in" />}
-          {atPage && progress?.url && (
+          {!sent && (
+            <form onSubmit={saveKey} className="flex flex-col gap-3">
+              <SignInChoice choices={choices} pick={pick} onPick={setPick} />
+              {keyed && (
+                <Button type="submit" className="self-end" disabled={!keyReady(choices, pick) || ending}>
+                  {ending && <Spinner className="size-3.5" />}
+                  Save
+                </Button>
+              )}
+            </form>
+          )}
+          {!keyed && !progress && !error && <StepLine state="running" label="Starting sign-in" />}
+          {!keyed && atPage && progress?.url && (
             <>
               <Button disabled={checking} onClick={() => void openUrl(progress.url!).catch(console.error)}>
                 Open sign-in page
@@ -984,7 +1142,7 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
           {error !== null && <FailureLine error={error} />}
           {(state === "failed" || (error !== null && !(error instanceof ServerTooOld))) && (
             <div className="flex justify-end">
-              <Button variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
+              <Button variant="outline" size="sm" onClick={() => (keyed ? retryKey() : setAttempt((n) => n + 1))}>
                 Try again
               </Button>
             </div>
@@ -1005,7 +1163,7 @@ function StepLine({ state, label, dim = false }: { state: BuildStep["state"]; la
   );
 }
 
-/// Picks a repo the reader's GitHub account reaches, as signed in on Boat,
+/// Picks a repo the reader's GitHub account reaches, as signed in there,
 /// to set up a base for: any repo, not only one Dray has a checkout of.
 /// Paper: "Cloud for bots, Sandboxes", S17.
 function RepoDialog({
@@ -1019,6 +1177,7 @@ function RepoDialog({
   onClose: () => void;
   onPick: (repo: string) => void;
 }) {
+  const { api } = useSandbox();
   const [repos, setRepos] = useState<GithubRepo[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [query, setQuery] = useState("");
@@ -1026,7 +1185,7 @@ function RepoDialog({
 
   useEffect(() => {
     let live = true;
-    boatApi.githubRepos(server).then(
+    api.githubRepos(server).then(
       (list) => live && setRepos(list),
       (e) => live && setError(e),
     );
@@ -1117,19 +1276,86 @@ function StepMark({ state }: { state: BuildStep["state"] }) {
   );
 }
 
+/// The error a failed step carries in its detail. A server before steps
+/// carried theirs left the install command or the app's path there, which is
+/// no error, so it counts only where the build's or an app's error matches.
+function stepError(base: BoatBase, step: BuildStep): string | null {
+  if (step.state !== "failed" || !step.detail) return null;
+  const said = step.log || step.detail === base.error || base.failedApps?.some((f) => f.error === step.detail);
+  return said ? step.detail : null;
+}
+
+/// A failed step's whole output, as the server kept it, scrolled to its end,
+/// where build tools say why they stopped.
+function LogDialog({ server, repo, step, title, onClose }: { server: ServerId; repo: string; step: string; title: string; onClose: () => void }) {
+  const { api } = useSandbox();
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [copied, copy] = useCopied();
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let live = true;
+    api.log(server, repo, step).then(
+      (log) => live && setText(log),
+      (e) => live && setError(e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, server, repo, step]);
+  useEffect(() => {
+    if (text !== null && box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [text]);
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent showClose className="sm:max-w-180">
+        <DialogHeader>
+          <DialogTitle className="pr-8">{title}</DialogTitle>
+        </DialogHeader>
+        {text === null && !error && <StepLine state="running" label="Reading log" dim />}
+        <FailureLine error={error} />
+        {text !== null && (
+          <div
+            ref={box}
+            className="max-h-[60vh] min-h-24 overflow-auto rounded-lg bg-(--veil-raised) px-3 py-2 text-xs break-words whitespace-pre-wrap select-text"
+          >
+            {text || "Empty"}
+          </div>
+        )}
+        <div className="flex justify-end gap-2">
+          {text && (
+            <Button variant="outline" size="sm" onClick={() => void copy(text)}>
+              {copied ? <Check /> : <Copy />}
+              {copied ? "Copied" : "Copy"}
+            </Button>
+          )}
+          <Button variant="outline" size="sm" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /// A base building, step by step, over the Sandboxes page.
 function BuildDialog({
+  server,
   base,
   name,
   onCancel,
   onClose,
 }: {
+  server: ServerId;
   base: BoatBase;
   name: string;
   onCancel: () => void;
   onClose: () => void;
 }) {
+  const { provider, label } = useSandbox();
   const failed = base.status === "failed";
+  const [reading, setReading] = useState<BuildStep | null>(null);
+  const stepErrors = base.steps.map((step) => stepError(base, step));
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-120" showClose={failed}>
@@ -1138,29 +1364,41 @@ function BuildDialog({
             <FolderIcon />
             <span className="flex-1">{name} base</span>
             <span className="flex h-5 items-center gap-1 rounded-md bg-(--veil-raised) px-1.5 text-xs font-medium text-muted-foreground [&>svg]:size-3">
-              <BoatIcon />
-              Boat
+              <SandboxIcon provider={provider} />
+              {label}
             </span>
           </DialogTitle>
         </DialogHeader>
         <SettingsCard className="min-w-0 bg-(--veil-raised)">
           {base.steps.map((step, i) => (
-            <div key={i} className="flex h-10 items-center gap-3 px-3">
-              <StepMark state={step.state} />
-              <span className={cn("flex-1 text-ui font-medium whitespace-nowrap", step.state === "waiting" && "text-muted-foreground")}>
-                {step.name}
-              </span>
-              {/* Install's detail is the whole command, a line of cargo fetches long on a repo with many crates. */}
-              {step.detail && (
-                <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground [&>svg]:size-3 [&>svg]:shrink-0">
-                  {step.detail === "From Boat" && <BoatIcon />}
-                  <span className="truncate">{step.detail}</span>
+            <div key={i}>
+              <div className="flex h-10 items-center gap-3 px-3">
+                <StepMark state={step.state} />
+                <span className={cn("flex-1 text-ui font-medium whitespace-nowrap", step.state === "waiting" && "text-muted-foreground")}>
+                  {step.name}
                 </span>
+                {/* Install's detail is the whole command, a line of cargo fetches long on a repo with many crates. */}
+                {step.detail && !stepErrors[i] && (
+                  <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground [&>svg]:size-3 [&>svg]:shrink-0">
+                    {step.detail === `From ${label}` && <SandboxIcon provider={provider} />}
+                    <span className="truncate">{step.detail}</span>
+                  </span>
+                )}
+                {step.log && (
+                  <Button variant="outline" size="sm" onClick={() => setReading(step)}>
+                    Log
+                  </Button>
+                )}
+              </div>
+              {stepErrors[i] && (
+                <p className="-mt-1 max-h-40 overflow-auto pr-3 pb-2.5 pl-10 text-xs break-words whitespace-pre-wrap text-destructive select-text">
+                  {stepErrors[i]}
+                </p>
               )}
             </div>
           ))}
         </SettingsCard>
-        {failed && base.error && <p className="text-ui break-words text-destructive">{base.error}</p>}
+        {failed && base.error && !stepErrors.includes(base.error) && <p className="text-ui break-words text-destructive">{base.error}</p>}
         <div className="flex justify-end gap-2">
           {failed ? (
             <Button variant="outline" size="sm" onClick={onClose}>
@@ -1179,6 +1417,9 @@ function BuildDialog({
           )}
         </div>
       </DialogContent>
+      {reading?.log && (
+        <LogDialog server={server} repo={base.repo} step={reading.log} title={`${reading.name} log`} onClose={() => setReading(null)} />
+      )}
     </Dialog>
   );
 }
@@ -1212,13 +1453,15 @@ function BasePage({
   onBack: () => void;
   onBuilding: () => void;
 }) {
+  const { api, label } = useSandbox();
   useOwnSettingsTitle(true);
   const machineName = useServers().find((s) => s.id === server)?.name ?? null;
   const [fixing, setFixing] = useState<string | null>(null);
+  const [reading, setReading] = useState<{ step: string; title: string } | null>(null);
   // The base alone, never the setup being edited: a build's failed apps and
   // status move under the page.
   useBasesChanged(server, () => {
-    void boatApi.bases(server).then((all) => setBase(all.find((b) => sameRepo(b.repo, repo)) ?? null), () => {});
+    void api.bases(server).then((all) => setBase(all.find((b) => sameRepo(b.repo, repo)) ?? null), () => {});
   });
   const [base, setBase] = useState<BoatBase | null | undefined>(undefined);
   const [setup, setSetup] = useState<ProjectSave>(() => withDetected(null, null).setup);
@@ -1234,7 +1477,7 @@ function BasePage({
 
   useEffect(() => {
     let live = true;
-    boatApi.bases(server).then(
+    api.bases(server).then(
       (all) => {
         if (!live) return;
         const found = all.find((b) => sameRepo(b.repo, repo)) ?? null;
@@ -1296,7 +1539,7 @@ function BasePage({
   const reveal = async (name: string) => {
     let values = revealed;
     if (!values) {
-      values = await boatApi.reveal(server, repo).catch(() => ({}));
+      values = await api.reveal(server, repo).catch(() => ({}));
       setRevealed(values);
     }
     setShown((s) => {
@@ -1308,7 +1551,7 @@ function BasePage({
   };
 
   const save = () =>
-    boatApi.saveSetup(server, repo, {
+    api.saveSetup(server, repo, {
       branch: setup.branch.trim(),
       runtime: setup.runtime,
       install: setup.install,
@@ -1326,11 +1569,11 @@ function BasePage({
 
   const hasBase = !!base && (!!base.snapshot || !!base.kept);
   // The task runs on This Mac and reaches the base's server by name.
-  const fix = (app: CloudApp, error: string) => {
+  const fix = (app: CloudApp, error: string, log: boolean) => {
     if (!onFix) return;
     setFixing(app.path);
     setError(null);
-    onFix({ repo, app: { name: app.name, path: app.path, build: app.build }, error, machine: server === LOCAL ? null : machineName })
+    onFix({ repo, app: { name: app.name, path: app.path, build: app.build }, error, log, machine: server === LOCAL ? null : machineName })
       .catch(setError)
       .finally(() => setFixing(null));
   };
@@ -1350,7 +1593,7 @@ function BasePage({
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <h1 className="truncate text-lg font-semibold">{checkout?.name ?? repoName(repo)}</h1>
             <span className="truncate text-ui text-muted-foreground">
-              {[repo, setup.branch.trim(), "Boat"].filter(Boolean).join(" · ")}
+              {[repo, setup.branch.trim(), label].filter(Boolean).join(" · ")}
             </span>
           </div>
           <Button variant="outline" disabled={busy || base === undefined} onClick={() => run(save, onBack)}>
@@ -1358,7 +1601,7 @@ function BasePage({
           </Button>
           <Button
             disabled={busy || base === undefined}
-            onClick={() => run(() => save().then(() => boatApi.build(server, repo, from === "current")), onBuilding)}
+            onClick={() => run(() => save().then(() => api.build(server, repo, from === "current")), onBuilding)}
           >
             Build base
           </Button>
@@ -1502,12 +1745,16 @@ function BasePage({
                 open={openApps.has(app.path)}
                 detected={detected}
                 failed={base?.failedApps?.find((f) => f.path === app.path)?.error ?? null}
+                onLog={(() => {
+                  const log = base?.failedApps?.find((f) => f.path === app.path)?.log;
+                  return log ? () => setReading({ step: log, title: `Build ${app.name} log` }) : undefined;
+                })()}
                 fixing={fixing === app.path}
                 onFix={
                   onFix &&
                   (() => {
                     const failed = base?.failedApps?.find((f) => f.path === app.path);
-                    if (failed) fix(app, failed.error);
+                    if (failed) fix(app, failed.error, !!failed.log);
                   })
                 }
                 onToggleOpen={() =>
@@ -1527,6 +1774,7 @@ function BasePage({
         </SettingsCard>
       </section>
 
+      {reading && <LogDialog server={server} repo={repo} step={reading.step} title={reading.title} onClose={() => setReading(null)} />}
       <PasteEnv
         open={pasting}
         onClose={() => setPasting(false)}

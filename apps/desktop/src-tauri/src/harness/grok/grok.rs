@@ -42,7 +42,7 @@ use crate::events::{AgentEventPayload, ApprovalPolicy};
 use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
 use crate::attachments::PreparedImage;
-use crate::harness::{read_stderr, record_failure, Harness::Grok};
+use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Grok};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
 use crate::store::next_seq_by_session_id;
@@ -1010,10 +1010,10 @@ async fn read_stdout(
                 Incoming::Request { id, method, params } => {
                     if let Err(err) = raise_request(&handles, &mut mapper, id, &method, params).await
                     {
-                        record_failure(
+                        record_unsupported_request(
                             Grok,
                             &handles.session_id,
-                            "unsupported_request",
+                            &method,
                             &err.to_string(),
                             &line,
                         )

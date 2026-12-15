@@ -102,8 +102,11 @@ export function serverCard(
 ): Stall[] {
   const held = new Map(rows.map((r) => [r.item.sessionId, r]));
   const away = new Set(flags.filter((h) => h.aside || h.archived).map((h) => h.sessionId));
+  // A subtask waits on its task, never on the reader: what a server from
+  // before that rule still sends of one is left out.
+  const tasks = new Set([...held.keys(), ...(card?.judged ?? []), ...(card?.rows ?? []).map((r) => r.item.sessionId)]);
   return (card?.rows ?? []).flatMap((r): Stall[] => {
-    if (away.has(r.item.sessionId)) return [];
+    if (away.has(r.item.sessionId) || tasks.has(r.item.parentSessionId ?? "")) return [];
     const own = held.get(r.item.sessionId);
     if (own && (own.item.modified !== r.item.modified || own.item.aside || own.busy || own.asking)) return [];
     const row = own ?? farRow(r, server);

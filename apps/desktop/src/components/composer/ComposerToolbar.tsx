@@ -16,9 +16,10 @@ import WorktreeToggle from "@/components/composer/WorktreeToggle";
 import { Button } from "@/components/ui/button";
 import type { ServerId } from "@/lib/transport";
 import ShortcutKeys from "@/components/ShortcutKeys";
-import { onBoat, useBoatAccount, useBoatPicks } from "@/lib/byoBoat";
+import { onBoat, useBoatPicks, useSandboxAccounts } from "@/lib/byoBoat";
 import { onCloud, useCloud } from "@/lib/cloud";
 import { lockedMidTurn } from "@/lib/liveControls";
+import { isNoProjectPick } from "@/lib/scratch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type {
   ApprovalPolicy,
@@ -154,7 +155,7 @@ export default function ComposerToolbar({
   useCloud();
   // Placement picks the checkout, so a branch checked out here would be one
   // the task never runs on.
-  useBoatAccount();
+  useSandboxAccounts();
   useBoatPicks();
   const cloud = onCloud(projects, projectPath) || onBoat(projects, projectPath);
   return (
@@ -206,12 +207,13 @@ export default function ComposerToolbar({
             value={projectPath}
             onSelect={onSelectProject}
             onAttached={onAttachProject}
+            noProject
           />
           <MachineSelector projects={projects} value={projectPath} onSelect={onSelectProject} />
 
           {/* Both describe a repo, so neither means anything until one is
               picked — and a worktree has nothing to fork from. */}
-          {projectPath && (
+          {projectPath && !isNoProjectPick(projectPath) && (
             <>
               {/* A cloud task always runs in a worktree, so there is nothing to toggle. */}
               {!cloud && <WorktreeToggle on={useWorktree} onToggle={onToggleWorktree} />}

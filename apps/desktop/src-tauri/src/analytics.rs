@@ -326,6 +326,230 @@ pub fn track_sign_in_gate(step: GateStep, reason: GateReason) {
     track(event, json!({ "reason": reason }));
 }
 
+/// A step of onboarding (#1421, #2154): its three pages, and the four things
+/// its setup page does.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingStep {
+    Welcome,
+    Setup,
+    AgentInstall,
+    AgentSignIn,
+    /// Git for Windows, ahead of Claude Code there.
+    GitInstall,
+    GithubInstall,
+    GithubSignIn,
+    Bot,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingOutcome {
+    Shown,
+    Done,
+    Failed,
+}
+
+/// Why an onboarding step failed, as a closed set. The error's own words ride
+/// beside it only through [`scrub_error`].
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingFailure {
+    /// The reader closed the sign-in, or turned down the privilege prompt.
+    Cancelled,
+    TimedOut,
+    /// An installer that downloaded nothing for minutes, and was stopped.
+    Stalled,
+    /// It installed, and Dray still can't find it.
+    NotFound,
+    /// Nothing here to install with: no Homebrew, winget or package manager.
+    NoInstaller,
+    /// Linux: no way to ask for the root password in the app.
+    NoPrivilege,
+    /// fx on Windows.
+    Unsupported,
+    Error,
+}
+
+/// What the setup page found for `gh` once it had looked.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum GhFound {
+    Missing,
+    SignedOut,
+    Ready,
+}
+
+/// The rest of an onboarding event, each part only where it applies: the
+/// agent an install or sign-in is for, why a step failed and the error it
+/// failed with, and on the setup page's `shown` what the machine already had.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnboardingDetail {
+    #[serde(default)]
+    harness: Option<Harness>,
+    #[serde(default)]
+    reason: Option<OnboardingFailure>,
+    /// The error as the step saw it. Never sent as it is: [`scrub_error`].
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    agents_installed: Option<u8>,
+    #[serde(default)]
+    agents_signed_in: Option<u8>,
+    #[serde(default)]
+    gh: Option<GhFound>,
+}
+
+/// Reports an onboarding step shown, done or failed. Only the webview knows
+/// the pages and what the reader pressed; `os` rides every event already.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub fn track_onboarding(step: OnboardingStep, outcome: OnboardingOutcome, detail: Option<OnboardingDetail>) {
+    let (event, props) = onboarding_event(step, outcome, detail.unwrap_or_default());
+    track(event, props);
+}
+
+fn onboarding_event(step: OnboardingStep, outcome: OnboardingOutcome, detail: OnboardingDetail) -> (&'static str, Value) {
+    let event = match outcome {
+        OnboardingOutcome::Shown => "onboarding_step_shown",
+        OnboardingOutcome::Done => "onboarding_step_done",
+        OnboardingOutcome::Failed => "onboarding_step_failed",
+    };
+    let mut props = Map::new();
+    props.insert("step".into(), json!(step));
+    // A harness this build cannot name is the other build's own spelling: text
+    // from outside the closed set, so it stays out.
+    if let Some(harness) = detail.harness.filter(|h| !matches!(h, Harness::Other(_))) {
+        props.insert("harness".into(), json!(harness));
+    }
+    if let OnboardingOutcome::Failed = outcome {
+        props.insert("reason".into(), json!(detail.reason.unwrap_or(OnboardingFailure::Error)));
+        if let Some(error) = detail.error.as_deref().map(scrub_error).filter(|e| !e.is_empty()) {
+            props.insert("error".into(), error.into());
+        }
+    }
+    if let Some(n) = detail.agents_installed {
+        props.insert("agents_installed".into(), n.into());
+    }
+    if let Some(n) = detail.agents_signed_in {
+        props.insert("agents_signed_in".into(), n.into());
+    }
+    if let Some(gh) = detail.gh {
+        props.insert("gh".into(), json!(gh));
+    }
+    (event, Value::Object(props))
+}
+
+/// The longest error an onboarding event carries.
+const ERROR_CHARS: usize = 160;
+
+/// An error's text fit to leave the machine: every path, email address and
+/// long token becomes a placeholder, a URL keeps its host alone, this user's
+/// name goes wherever it stands, and the rest is cut to [`ERROR_CHARS`].
+/// What is left names the step that broke ("could not look up the Node.js
+/// installer", "nothing downloaded for 5 minutes"), which the closed reason
+/// cannot.
+pub fn scrub_error(text: &str) -> String {
+    let home = std::env::home_dir().map(|h| h.to_string_lossy().into_owned());
+    let names = name_parts(
+        std::env::home_dir()
+            .and_then(|h| h.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .into_iter()
+            .chain(["USERNAME", "USER"].into_iter().filter_map(|key| std::env::var(key).ok())),
+    );
+    scrub_with(text, home.as_deref(), &names)
+}
+
+fn scrub_with(text: &str, home: Option<&str>, names: &[String]) -> String {
+    // The home folder goes first and whole: a profile named "Asha Mei Rao"
+    // is three words, and once split into words its middle one is no path.
+    let text = match home.filter(|h| h.len() > 3) {
+        Some(home) => replace_ignoring_case(&replace_ignoring_case(text, home, "~"), &home.replace('\\', "/"), "~"),
+        None => text.to_string(),
+    };
+    let mut words: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let word: String = word.chars().filter(|c| !c.is_control()).collect();
+        // Brackets and sentence punctuation stay where they were; only the
+        // middle is judged.
+        let start = word.find(|c: char| c.is_alphanumeric() || "/\\~%$".contains(c)).unwrap_or(word.len());
+        let (lead, rest) = word.split_at(start);
+        let (core, trail) = rest.split_at(rest.trim_end_matches(|c: char| ".,;:)]}'\"!?".contains(c)).len());
+        let placeholder = private_word(core, &names);
+        // `C:\Program Files\Git` is two words and one path.
+        if lead.is_empty() && placeholder.as_deref() == Some("<path>") && words.last().is_some_and(|w| w == "<path>") {
+            words.pop();
+        }
+        words.push(match placeholder {
+            Some(placeholder) => format!("{lead}{placeholder}{trail}"),
+            None => word.clone(),
+        });
+    }
+    words.join(" ").chars().take(ERROR_CHARS).collect()
+}
+
+/// What stands in for `word`, where it may say who or where the reader is.
+fn private_word(word: &str, names: &[String]) -> Option<String> {
+    if let Some((scheme, rest)) = word.split_once("://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = host.rsplit('@').next().unwrap_or_default();
+        return Some(format!("{scheme}://{host}"));
+    }
+    if word.split_once('@').is_some_and(|(user, domain)| !user.is_empty() && domain.contains('.')) {
+        return Some("<email>".into());
+    }
+    let drive = word.len() >= 2 && word.as_bytes()[0].is_ascii_alphabetic() && word.as_bytes()[1] == b':';
+    if drive || word.contains('\\') || word.starts_with(['/', '~', '%', '$']) {
+        return Some("<path>".into());
+    }
+    if word.len() >= 24 && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Some("<id>".into());
+    }
+    let lower = word.to_lowercase();
+    if names.iter().any(|name| lower == *name || (name.len() >= 4 && lower.contains(name.as_str()))) {
+        return Some("<user>".into());
+    }
+    None
+}
+
+/// This user's login names, the home folder's and the environment's, which
+/// installers print inside messages as well as paths: each lowercased, whole
+/// and in parts, since a Windows profile can be "Asha Mei Rao".
+fn name_parts(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for name in names {
+        let name = name.to_lowercase();
+        out.extend(name.split(|c: char| c.is_whitespace() || c == '.').map(str::to_string));
+        out.push(name);
+    }
+    out.retain(|n| n.chars().count() >= 3);
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// `text` with every `needle` replaced, ASCII case aside: Windows spells one
+/// profile folder `C:\Users\asha` and `C:\users\Asha` alike.
+fn replace_ignoring_case(text: &str, needle: &str, with: &str) -> String {
+    let (hay, find) = (text.as_bytes(), needle.as_bytes());
+    let mut out = String::with_capacity(text.len());
+    let (mut from, mut at) = (0, 0);
+    while at + find.len() <= hay.len() {
+        // A match starts on a char boundary and its bytes equal the needle's,
+        // so it also ends on one.
+        if text.is_char_boundary(at) && hay[at..at + find.len()].eq_ignore_ascii_case(find) {
+            out.push_str(&text[from..at]);
+            out.push_str(with);
+            at += find.len();
+            from = at;
+        } else {
+            at += 1;
+        }
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
 /// A step of a browser sign-in, reported by the server that runs it.
 #[derive(Debug, Clone, Copy)]
 pub enum SignInStep {
@@ -809,6 +1033,107 @@ mod tests {
         // A sandbox too old to say its OS is Linux all the same; a kept machine is not known.
         assert_eq!(at(Some(Remote { os: None, sandbox: Some("cloud") })), (json!("linux"), json!("cloud")));
         assert_eq!(at(Some(Remote { os: None, sandbox: None })), (json!("unknown"), json!("none")));
+    }
+
+    /// An onboarding step carries what applies to it and nothing else, a
+    /// failure always has a reason, and the webview's JSON reads as typed.
+    #[test]
+    fn an_onboarding_step_carries_only_its_closed_details() {
+        let detail = |json: Value| serde_json::from_value::<OnboardingDetail>(json).unwrap();
+        assert_eq!(
+            onboarding_event(OnboardingStep::Welcome, OnboardingOutcome::Shown, OnboardingDetail::default()),
+            ("onboarding_step_shown", json!({ "step": "welcome" }))
+        );
+        assert_eq!(
+            onboarding_event(
+                OnboardingStep::Setup,
+                OnboardingOutcome::Shown,
+                detail(json!({ "agentsInstalled": 2, "agentsSignedIn": 0, "gh": "missing" }))
+            ),
+            ("onboarding_step_shown", json!({ "step": "setup", "agents_installed": 2, "agents_signed_in": 0, "gh": "missing" }))
+        );
+        assert_eq!(
+            onboarding_event(
+                OnboardingStep::AgentInstall,
+                OnboardingOutcome::Failed,
+                detail(json!({ "harness": "opencode", "reason": "timed_out" }))
+            ),
+            ("onboarding_step_failed", json!({ "step": "agent_install", "harness": "opencode", "reason": "timed_out" }))
+        );
+        assert_eq!(
+            onboarding_event(OnboardingStep::GithubSignIn, OnboardingOutcome::Failed, OnboardingDetail::default()),
+            ("onboarding_step_failed", json!({ "step": "github_sign_in", "reason": "error" }))
+        );
+        // A reason on a step that did not fail says nothing, so it is dropped.
+        assert_eq!(
+            onboarding_event(OnboardingStep::GithubInstall, OnboardingOutcome::Done, detail(json!({ "reason": "cancelled" }))),
+            ("onboarding_step_done", json!({ "step": "github_install" }))
+        );
+        assert!(serde_json::from_value::<OnboardingDetail>(json!({ "reason": "a sentence" })).is_err());
+        // A failure's error rides beside its reason, scrubbed; anything else's
+        // is dropped.
+        assert_eq!(
+            onboarding_event(
+                OnboardingStep::AgentInstall,
+                OnboardingOutcome::Failed,
+                detail(json!({
+                    "harness": "codex",
+                    "reason": "stalled",
+                    "error": "Codex install stalled: nothing downloaded for 5 minutes",
+                }))
+            ),
+            (
+                "onboarding_step_failed",
+                json!({
+                    "step": "agent_install",
+                    "harness": "codex",
+                    "reason": "stalled",
+                    "error": "Codex install stalled: nothing downloaded for 5 minutes",
+                })
+            )
+        );
+        assert_eq!(
+            onboarding_event(OnboardingStep::AgentInstall, OnboardingOutcome::Shown, detail(json!({ "error": "x" }))),
+            ("onboarding_step_shown", json!({ "step": "agent_install" }))
+        );
+    }
+
+    /// What leaves names the step that broke, never where or who the reader is.
+    #[test]
+    fn an_onboarding_error_leaves_without_paths_names_or_tokens() {
+        assert_eq!(
+            scrub_error(r"Failed to download binary to C:\Users\Asha Rao\.claude\downloads\claude.exe: The operation has timed out."),
+            "Failed to download binary to <path>: The operation has timed out."
+        );
+        assert_eq!(
+            scrub_error("could not look up the Node.js installer: error sending request for url (https://nodejs.org/dist/index.json?x=1)"),
+            "could not look up the Node.js installer: error sending request for url (https://nodejs.org)"
+        );
+        assert_eq!(scrub_error("cp: cannot create '/home/asha/.local/bin/agy': Permission denied"), "cp: cannot create '<path>': Permission denied");
+        assert_eq!(scrub_error("signed in as asha@example.com"), "signed in as <email>");
+        assert_eq!(scrub_error("token ghp_0123456789abcdefghijABCDEFGHIJ refused"), "token <id> refused");
+        assert_eq!(scrub_error("pi needs Node.js,\n\x1b[31mand installing it failed"), "pi needs Node.js, [31mand installing it failed");
+        assert_eq!(scrub_error(&"word ".repeat(100)).chars().count(), ERROR_CHARS);
+        let names = vec!["asha".to_string()];
+        assert_eq!(private_word("DESKTOP-ASHA", &names).as_deref(), Some("<user>"));
+        assert_eq!(private_word("Ash", &names), None);
+    }
+
+    /// A profile of several words goes whole, however it is spelled, and each
+    /// of its words alone goes too.
+    #[test]
+    fn a_profile_name_with_spaces_never_leaves() {
+        let names = name_parts(["Asha Mei Rao".to_string()]);
+        assert_eq!(names, ["asha", "asha mei rao", "mei", "rao"]);
+        let home = Some(r"C:\Users\Asha Mei Rao");
+        assert_eq!(
+            scrub_with(r"Failed to download binary to C:\Users\Asha Mei Rao\.claude\downloads\claude.exe: denied", home, &names),
+            "Failed to download binary to <path>: denied"
+        );
+        assert_eq!(scrub_with(r"cannot open c:\users\asha mei rao\AppData\x.msi", home, &names), "cannot open <path>");
+        assert_eq!(scrub_with("cannot open C:/Users/Asha Mei Rao/x", home, &names), "cannot open <path>");
+        assert_eq!(scrub_with("owner Mei Rao refused", None, &names), "owner <user> <user> refused");
+        assert_eq!(replace_ignoring_case("Ünï C:\\X x", "c:\\x", "~"), "Ünï ~ x");
     }
 
     /// A sandbox connection reports its provider and, on failure, a closed

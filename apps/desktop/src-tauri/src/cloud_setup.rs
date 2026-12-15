@@ -322,7 +322,7 @@ const SKIP: [&str; 9] = ["target", "vendor", "dist", "build", "fixtures", "testd
 
 /// Files that name a project's language or its version, read wherever the
 /// walk finds them.
-const MARKERS: [&str; 9] = [
+const MARKERS: [&str; 13] = [
     "Cargo.toml",
     "go.mod",
     "rust-toolchain",
@@ -332,18 +332,25 @@ const MARKERS: [&str; 9] = [
     "pyproject.toml",
     "build.rs",
     "CMakeLists.txt",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "build.gradle",
+    "build.gradle.kts",
 ];
 
 /// Where a repo says which env vars it needs, values left out.
 const ENV_FILES: [&str; 5] = [".env.example", ".env.sample", ".env.template", ".env.dist", ".env.local.example"];
 
-/// A Rust, Go or Python project the walk found.
+/// A Rust, Go, Python or Gradle project the walk found.
 struct Project {
     name: String,
     path: String,
     /// Label parts: "Rust 1.85", or "Python 3.12" and "uv".
     runtime: Vec<String>,
+    /// Empty where the project installs nothing of its own.
     install: String,
+    /// apt packages it needs, such as a JDK.
+    packages: Vec<String>,
     build: String,
     test: String,
     cargo_workspace: bool,
@@ -395,6 +402,7 @@ fn project_at(tree: &dyn Tree, dir: &str) -> Option<Project> {
             build: pick("cargo build", format!("cargo build {manifest}")),
             test: pick("cargo test", format!("cargo test {manifest}")),
             cargo_workspace: toml.lines().any(|l| l.trim() == "[workspace]"),
+            packages: vec![],
             path,
         });
     }
@@ -409,8 +417,12 @@ fn project_at(tree: &dyn Tree, dir: &str) -> Option<Project> {
             build: pick("go build ./...", format!("go -C {dir} build ./...")),
             test: pick("go test ./...", format!("go -C {dir} test ./...")),
             cargo_workspace: false,
+            packages: vec![],
             path,
         });
+    }
+    if let Some(gradle) = gradle_at(tree, dir) {
+        return Some(gradle);
     }
     let python = || versioned("Python", pinned(tree, &[".python-version"]));
     if tree.exists(&join(dir, "uv.lock")) {
@@ -421,6 +433,7 @@ fn project_at(tree: &dyn Tree, dir: &str) -> Option<Project> {
             build: pick("uv build", format!("uv --directory {dir} build")),
             test: pick("uv run pytest", format!("uv --directory {dir} run pytest")),
             cargo_workspace: false,
+            packages: vec![],
             path,
         });
     }
@@ -432,27 +445,131 @@ fn project_at(tree: &dyn Tree, dir: &str) -> Option<Project> {
             build: pick("python -m build", format!("python -m build {dir}")),
             test: pick("pytest", format!("cd {dir} && pytest")),
             cargo_workspace: false,
+            packages: vec![],
             path,
         });
     }
     None
 }
 
-/// Every Rust, Go and Python project down to [`DEPTH`], root first. A crate
-/// inside a Cargo workspace is the workspace's, so only the workspace counts.
+/// Where the Android SDK goes, and the release of Google's command-line tools
+/// fetched there. AGP downloads the platform and build tools a build names on
+/// its own once the licenses are accepted, so nothing reads `compileSdk`.
+const ANDROID_SDK: &str = "/opt/android-sdk";
+const ANDROID_TOOLS: &str = "https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip";
+
+/// The Android SDK's install: the command-line tools where they are missing,
+/// the licenses accepted, and `ANDROID_HOME` in `/etc/profile.d`, which every
+/// later step's login shell reads.
+fn android_sdk_install() -> String {
+    let sdk = ANDROID_SDK;
+    let tools = format!("{sdk}/cmdline-tools");
+    [
+        format!(
+            "(test -x {tools}/latest/bin/sdkmanager || (curl -fsSLo /tmp/android-tools.zip {ANDROID_TOOLS} && sudo mkdir -p {tools} && sudo unzip -qo /tmp/android-tools.zip -d {tools} && sudo rm -rf {tools}/latest && sudo mv {tools}/cmdline-tools {tools}/latest))"
+        ),
+        format!("sudo chown -R \"$(id -un)\" {sdk}"),
+        format!("(yes | {tools}/latest/bin/sdkmanager --licenses >/dev/null)"),
+        format!("printf 'export ANDROID_HOME={sdk}\\nexport ANDROID_SDK_ROOT={sdk}\\n' | sudo tee /etc/profile.d/android.sh >/dev/null"),
+    ]
+    .join(" && ")
+}
+
+/// The Java release a Gradle build asks for, the highest its scripts name:
+/// `JavaVersion.VERSION_17`, `jvmToolchain(21)`, `JavaLanguageVersion.of(21)`
+/// or `JvmTarget.JVM_17`.
+fn java_release(text: &str) -> Option<u32> {
+    let mut best = None;
+    for marker in ["JavaVersion.VERSION_", "jvmToolchain(", "JavaLanguageVersion.of(", "JvmTarget.JVM_"] {
+        for (at, _) in text.match_indices(marker) {
+            let digits: String = text[at + marker.len()..].chars().take_while(char::is_ascii_digit).collect();
+            let release = match digits.parse::<u32>() {
+                // `VERSION_1_8` is Java 8.
+                Ok(1) => 8,
+                Ok(n) => n,
+                Err(_) => continue,
+            };
+            best = best.max(Some(release));
+        }
+    }
+    best
+}
+
+/// Ubuntu's JDK for `release`: that one where Ubuntu ships it, else the next
+/// up, since a newer JDK builds for an older release.
+fn jdk_package(release: u32) -> String {
+    let jdk = [11, 17, 21, 25].into_iter().find(|&j| j >= release).unwrap_or(25);
+    format!("openjdk-{jdk}-jdk-headless")
+}
+
+/// A Gradle build in `dir`, named by a `settings.gradle(.kts)` or a `gradlew`.
+/// An Android one builds and tests its debug variant and needs the SDK.
+fn gradle_at(tree: &dyn Tree, dir: &str) -> Option<Project> {
+    let root = dir.is_empty();
+    let has = |file: &str| tree.exists(&join(dir, file));
+    if !["settings.gradle", "settings.gradle.kts", "gradlew"].into_iter().any(has) {
+        return None;
+    }
+    // The build's own scripts and its modules' one folder down, where an
+    // Android app (`app/`) names its plugin and Java release.
+    let mut folders = vec![dir.to_string()];
+    folders.extend(tree.dirs(dir).into_iter().filter(|n| !SKIP.contains(&n.as_str())).map(|n| join(dir, &n)));
+    let mut scripts = String::new();
+    for folder in &folders {
+        for file in ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"] {
+            scripts.push_str(&read_text(tree, &join(folder, file)).unwrap_or_default());
+        }
+    }
+    let android = scripts.contains("com.android.");
+    // AGP 8 and later run on Java 17 whatever the app targets.
+    let release = java_release(&scripts).unwrap_or(17).max(if android { 17 } else { 0 });
+    let gradle = if has("gradlew") { "./gradlew" } else { "gradle" };
+    let (build, test) = if android { ("assembleDebug", "testDebugUnitTest") } else { ("assemble", "test") };
+    let run = |task: &str| if root { format!("{gradle} {task}") } else { format!("cd {dir} && {gradle} {task}") };
+    let mut runtime = vec![format!("JDK {release}")];
+    let mut packages = vec![jdk_package(release)];
+    if android {
+        runtime.push("Android SDK".into());
+        packages.extend(["curl".into(), "unzip".into()]);
+    }
+    if gradle == "gradle" {
+        packages.push("gradle".into());
+    }
+    Some(Project {
+        name: if root { tree.name() } else { dir.rsplit('/').next().unwrap_or(dir).to_string() },
+        path: if root { ".".into() } else { dir.to_string() },
+        runtime,
+        install: if android { android_sdk_install() } else { String::new() },
+        packages,
+        build: run(build),
+        test: run(test),
+        cargo_workspace: false,
+    })
+}
+
+/// Every Rust, Go, Python and Gradle project down to [`DEPTH`], root first. A crate
+/// inside a Cargo workspace is the workspace's, so only the workspace counts;
+/// likewise a Gradle build inside another, such as an included `build-logic/`,
+/// which its outer build's wrapper builds and which has no wrapper of its own.
 fn projects(tree: &dyn Tree) -> Vec<Project> {
     let mut out: Vec<Project> = Vec::new();
     let mut workspaces: Vec<String> = Vec::new();
+    let mut gradle_builds: Vec<String> = Vec::new();
+    let under = |roots: &[String], dir: &str| roots.iter().any(|w| w.is_empty() || dir.starts_with(&format!("{w}/")));
     let mut level = vec![String::new()];
     for depth in 0..=DEPTH {
         let mut next = Vec::new();
         for dir in level {
             if let Some(found) = project_at(tree, &dir) {
-                let member = found.runtime[0].starts_with("Rust")
-                    && workspaces.iter().any(|w| w.is_empty() || dir.starts_with(&format!("{w}/")));
+                let gradle = found.runtime[0].starts_with("JDK");
+                let member = (found.runtime[0].starts_with("Rust") && under(&workspaces, &dir))
+                    || (gradle && under(&gradle_builds, &dir));
                 if !member {
                     if found.cargo_workspace {
                         workspaces.push(dir.clone());
+                    }
+                    if gradle {
+                        gradle_builds.push(dir.clone());
                     }
                     out.push(found);
                 }
@@ -709,13 +826,15 @@ fn detect_in(tree: &dyn Tree) -> DetectedSetup {
     let mut install: Vec<String> = found.install.take().into_iter().collect();
     // One label per tool: crates pinning different toolchains still read "Rust" once.
     let tool = |part: &str| part.split(' ').next().unwrap_or(part).to_lowercase();
+    let mut wants: Vec<String> = Vec::new();
     for p in projects(tree) {
         for part in p.runtime {
             if !runtime.iter().any(|r| tool(r) == tool(&part)) {
                 runtime.push(part);
             }
         }
-        if !install.contains(&p.install) {
+        wants.extend(p.packages);
+        if !p.install.is_empty() && !install.contains(&p.install) {
             install.push(p.install);
         }
         // A Node app already holds this folder; its runtime and install still count.
@@ -727,7 +846,7 @@ fn detect_in(tree: &dyn Tree) -> DetectedSetup {
     // System packages go first: a crate's build script or a native npm
     // module reaches for them during the project's own install.
     let mut packages = ci_packages(tree);
-    for name in framework_packages(tree, &found.apps) {
+    for name in framework_packages(tree, &found.apps).into_iter().chain(wants) {
         if !packages.contains(&name) {
             packages.push(name);
         }
@@ -930,7 +1049,19 @@ fn files_in(tree: &dyn Tree) -> Vec<(String, String)> {
     let mut dirs = vec![String::new()];
     dirs.extend(found.apps.iter().map(|a| a.path.clone()).filter(|p| p != "."));
     for dir in &dirs {
-        for file in ["package.json", "Cargo.toml", "go.mod", "pyproject.toml", "requirements.txt", "build.rs", "CMakeLists.txt"] {
+        for file in [
+            "package.json",
+            "Cargo.toml",
+            "go.mod",
+            "pyproject.toml",
+            "requirements.txt",
+            "build.rs",
+            "CMakeLists.txt",
+            "settings.gradle.kts",
+            "build.gradle.kts",
+            "settings.gradle",
+            "build.gradle",
+        ] {
             paths.push(join(dir, file));
         }
     }
@@ -1146,6 +1277,68 @@ mod tests {
         assert_eq!(found.runtime.as_deref(), Some("Python 3.12 · uv"));
         assert_eq!(found.install.as_deref(), Some("uv --directory server sync"));
         assert_eq!(found.apps[0].test.as_deref(), Some("uv --directory server run pytest"));
+    }
+
+    /// Dray's own Android app, laid out as `apps/android` is: its plugin and
+    /// Java release sit in the module's script, one folder down.
+    #[test]
+    fn reads_an_android_app_in_a_subfolder() {
+        let dir = Scratch::new();
+        let root = dir.path();
+        write(root, "apps/android/settings.gradle.kts", "rootProject.name = \"Dray\"\ninclude(\":app\")\n");
+        write(root, "apps/android/build.gradle.kts", "plugins { id(\"com.android.application\") version \"9.5.2\" apply false }\n");
+        write(root, "apps/android/gradlew", "#!/bin/sh\n");
+        write(root, "apps/android/app/build.gradle.kts", "compileOptions { sourceCompatibility = JavaVersion.VERSION_17 }\n");
+        // An included build is the outer build's, not an app of its own.
+        write(root, "apps/android/build-logic/settings.gradle.kts", "rootProject.name = \"build-logic\"\n");
+        let found = detect(root);
+        assert_eq!(found.runtime.as_deref(), Some("JDK 17 · Android SDK"));
+        let install = found.install.unwrap();
+        assert!(install.starts_with("sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y openjdk-17-jdk-headless curl unzip && "));
+        assert!(install.contains("sdkmanager --licenses") && install.contains("/etc/profile.d/android.sh"));
+        assert_eq!(
+            found.apps,
+            vec![DetectedApp {
+                name: "android".into(),
+                path: "apps/android".into(),
+                build: Some("cd apps/android && ./gradlew assembleDebug".into()),
+                test: Some("cd apps/android && ./gradlew testDebugUnitTest".into()),
+            }]
+        );
+    }
+
+    /// A plain Gradle build at the root takes the JDK its toolchain names and
+    /// Gradle's own tasks; with no wrapper, Gradle comes from apt.
+    #[test]
+    fn reads_a_gradle_build_at_the_root() {
+        let dir = Scratch::new();
+        write(dir.path(), "settings.gradle", "rootProject.name = 'svc'\n");
+        write(dir.path(), "build.gradle", "java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }\n");
+        let found = detect(dir.path());
+        assert_eq!(found.runtime.as_deref(), Some("JDK 21"));
+        assert_eq!(
+            found.install.as_deref(),
+            Some("sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y openjdk-21-jdk-headless gradle")
+        );
+        assert_eq!(found.apps[0].build.as_deref(), Some("gradle assemble"));
+        assert_eq!(found.apps[0].test.as_deref(), Some("gradle test"));
+        assert_eq!((java_release("VERSION_1_8 JavaVersion.VERSION_1_8"), jdk_package(19)), (Some(8), "openjdk-21-jdk-headless".into()));
+    }
+
+    /// GitHub detection opens a module's build script three folders down.
+    #[test]
+    fn a_github_listing_reads_gradle_scripts() {
+        let entry = |path: &str| serde_json::json!({ "path": path, "type": "blob", "sha": "ab12" });
+        let listing = serde_json::json!({ "tree": [
+            entry("apps/android/settings.gradle.kts"),
+            entry("apps/android/gradlew"),
+            entry("apps/android/app/build.gradle.kts"),
+            entry("apps/android/app/src/main/AndroidManifest.xml"),
+        ]});
+        let (blobs, _) = index_listing(&listing);
+        let mut picked: Vec<&str> = wanted(&blobs).iter().map(|(p, _)| p.as_str()).collect();
+        picked.sort();
+        assert_eq!(picked, ["apps/android/app/build.gradle.kts", "apps/android/settings.gradle.kts"]);
     }
 
     /// A workflow's own apt line and a local action's, continued over lines,

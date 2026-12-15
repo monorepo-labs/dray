@@ -199,6 +199,7 @@ fun ReplyDock(key: SessionKey) {
             }
         },
         menu = MenuSource(key.server, item.cwd, harness, files = store.bot(key) == null),
+        suggestion = store.suggestions[key],
     )
 
     // The agents up on the machine, and always the session's own, so a pick can be taken back.

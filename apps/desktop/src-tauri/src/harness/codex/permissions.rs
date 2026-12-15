@@ -7,12 +7,13 @@
 //! is one it can never compose wrongly.
 //!
 //! What differs is the reply. Claude answers a `control_request` with a
-//! double-wrapped verdict; Codex answers a JSON-RPC request with
-//! `{"decision": …}` against the id it asked on.
+//! double-wrapped verdict; Codex answers a JSON-RPC request against the id it
+//! asked on, and each button carries that whole result: `{"decision": …}` for
+//! a command or file change, an elicitation result for an MCP tool call.
 
 use crate::events::{PermissionBehavior, PermissionOption, PermissionOptionKind};
 use crate::harness::claude_code::permissions::{PendingRequest, Reply, ResolvedOption};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::parser::ApprovalRequest;
 
@@ -81,7 +82,7 @@ fn build_options(request: &ApprovalRequest) -> Vec<ResolvedOption> {
                 behavior,
             },
             updates: Vec::new(),
-            decision: Some(decision.clone()),
+            decision: Some(json!({ "decision": decision })),
         });
     }
 
@@ -102,7 +103,7 @@ fn build_options(request: &ApprovalRequest) -> Vec<ResolvedOption> {
                 behavior: PermissionBehavior::Deny,
             },
             updates: Vec::new(),
-            decision: Some(Value::String("decline".to_string())),
+            decision: Some(json!({ "decision": "decline" })),
         });
     }
 
@@ -182,10 +183,118 @@ fn first_line(command: &str) -> String {
     }
 }
 
+/// An MCP tool call Codex wants approved. Codex asks it as an
+/// `mcpServer/elicitation/request` rather than an approval request
+/// (`tool_call_mcp_elicitation`, stable and on by default), so the one thing
+/// telling it apart from an MCP server's own form is `_meta`.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct McpToolApproval {
+    /// The connector's name where there is one, else the MCP server's.
+    pub server: String,
+    pub tool: String,
+    /// Codex's own sentence, "Allow the github MCP server to run tool …?".
+    pub message: String,
+    pub arguments: Value,
+    /// The standing grants offered: `session`, `always`, both or neither.
+    pub persist: Vec<String>,
+}
+
+impl McpToolApproval {
+    /// `None` for any elicitation that is not a tool approval — an MCP server's
+    /// own form, a sign-in link, a verification — none of which has a card.
+    pub fn read(params: &Value) -> Option<Self> {
+        if params.get("mode")?.as_str()? != "form" {
+            return None;
+        }
+        let meta = params.get("_meta")?;
+        if meta.get("codex_approval_kind")?.as_str()? != "mcp_tool_call" {
+            return None;
+        }
+
+        let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_string);
+        let persist = match meta.get("persist") {
+            Some(Value::String(one)) => vec![one.clone()],
+            Some(Value::Array(many)) => many.iter().filter_map(|v| text(Some(v))).collect(),
+            _ => Vec::new(),
+        };
+
+        Some(Self {
+            server: text(meta.get("connector_name"))
+                .or_else(|| text(params.get("serverName")))
+                .unwrap_or_default(),
+            tool: text(meta.get("tool_title"))
+                .or_else(|| text(meta.get("tool_name")))
+                .unwrap_or_default(),
+            message: text(params.get("message")).unwrap_or_default(),
+            arguments: meta.get("tool_params").cloned().unwrap_or(Value::Null),
+            persist,
+        })
+    }
+}
+
+/// An elicitation result. A grant rides `_meta.persist`; an accept with no
+/// content is "allow once", which is how Codex reads it.
+fn elicitation_answer(action: &str, persist: Option<&str>) -> Value {
+    json!({
+        "action": action,
+        "content": null,
+        "_meta": persist.map(|p| json!({ "persist": p })),
+    })
+}
+
+/// The answer to an elicitation Dray cannot draw. Shaped, where a JSON-RPC
+/// error would be read as the same decline with an error in Codex's log.
+pub fn elicitation_decline() -> Value {
+    elicitation_answer("decline", None)
+}
+
+/// The card for an MCP tool approval: allow once, each grant Codex offered,
+/// deny. `call_id` stands in for the tool call's id, which the request lacks.
+pub fn pending_for_mcp(
+    approval: &McpToolApproval,
+    rpc_id: i64,
+    call_id: &str,
+) -> (PendingRequest, Vec<PermissionOption>) {
+    use PermissionBehavior::{Allow, Deny};
+    use PermissionOptionKind as Kind;
+
+    let mut choices = vec![("Allow once".to_string(), Kind::Once, Allow, elicitation_answer("accept", None))];
+    for grant in &approval.persist {
+        let label = match grant.as_str() {
+            "session" => "Allow for this session".to_string(),
+            "always" if approval.tool.is_empty() => "Always allow".to_string(),
+            "always" => format!("Always allow {}", approval.tool),
+            _ => continue,
+        };
+        choices.push((label, Kind::AlwaysRule, Allow, elicitation_answer("accept", Some(grant))));
+    }
+    choices.push(("Deny".to_string(), Kind::Deny, Deny, elicitation_decline()));
+
+    let resolved: Vec<ResolvedOption> = choices
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, kind, behavior, answer))| ResolvedOption {
+            option: PermissionOption { id: format!("codex-{i}"), label, kind, behavior },
+            updates: Vec::new(),
+            decision: Some(answer),
+        })
+        .collect();
+    let offered = resolved.iter().map(|r| r.option.clone()).collect();
+
+    let pending = PendingRequest {
+        tool_use_id: call_id.to_string(),
+        tool_name: approval.tool.clone(),
+        input: Value::Null,
+        options: resolved.into_iter().map(|r| (r.option.id.clone(), r)).collect(),
+        reply: Reply::Rpc(rpc_id),
+    };
+
+    (pending, offered)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn request_offering(decisions: Value) -> ApprovalRequest {
         ApprovalRequest {
@@ -240,7 +349,7 @@ mod tests {
 
         assert_eq!(
             pending.options[&always.id].decision.as_ref().unwrap(),
-            &amendment
+            &json!({ "decision": amendment })
         );
     }
 
@@ -260,6 +369,37 @@ mod tests {
         assert_eq!(
             labels,
             ["Allow once", "Always allow example.com", "Deny"]
+        );
+    }
+
+    /// `persist` arrives as one string where Codex offers a single grant, and
+    /// a tool allowed no standing grant offers only once or deny. A connector
+    /// is named over the `codex_apps` server it runs through.
+    #[test]
+    fn an_mcp_card_offers_only_the_grants_codex_named() {
+        let read = |persist: Value| {
+            McpToolApproval::read(&json!({
+                "mode": "form",
+                "serverName": "codex_apps",
+                "message": "Allow Gmail to run tool \"send\"?",
+                "_meta": {"codex_approval_kind": "mcp_tool_call", "persist": persist,
+                          "tool_name": "send", "connector_name": "Gmail"},
+            }))
+            .unwrap()
+        };
+        let labels = |approval: &McpToolApproval| -> Vec<String> {
+            pending_for_mcp(approval, 1, "r").1.into_iter().map(|o| o.label).collect()
+        };
+
+        let one = read(json!("session"));
+        assert_eq!(one.server, "Gmail");
+        assert_eq!(labels(&one), ["Allow once", "Allow for this session", "Deny"]);
+        assert_eq!(labels(&read(Value::Null)), ["Allow once", "Deny"]);
+
+        let (pending, offered) = pending_for_mcp(&one, 1, "r");
+        assert_eq!(
+            pending.options[&offered[0].id].decision,
+            Some(json!({"action": "accept", "content": null, "_meta": null}))
         );
     }
 

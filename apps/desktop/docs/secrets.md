@@ -40,6 +40,7 @@ A task the user started keeps its own machine's secrets. **A task in a bot's tre
 - The answer goes back with `secret_deliver` over `machines::call_private`, which refuses a plain `ws://` address off the host: SSH forwards and `wss://` only. The task's server writes the usual one-time `0600` file and tells the task its path. Save to Vault and the switch keep the value on the bot's machine, never the task's.
 - Each delivery is a line in the bot's chat, "Sent GH_TOKEN to <task>", never the value. Like every secret line, it sits outside the folded tool-call group (`turn.cards`).
 - One switch covers both: a name agents may use without asking on the bot's machine reaches that bot's tasks on any machine with no card.
+- **A task's machine that can't be reached never strands its card.** A decline closes the card at once and is held in `held.json` beside `pending.json` (ids alone), sent at the bot's server's next collect from that machine (`flush_held`) and dropped if the machine refuses it or leaves the tracked list (`forget_held`): a task gone answers Ok. A collect skips an ask whose decline is held, so it is never carded twice. A value can't wait, so it wakes a stopped Boat task machine first (`wake_if_stopped`) and keeps the card open with the reason where nothing could reach it. A decline never wakes a machine.
 
 ## Why logged, unlike a permission card
 
@@ -52,6 +53,10 @@ Asking again for a name whose card is still open in that session closes the old 
 **`dray secret cancel NAME` closes the calling session's open card for NAME as `withdrawn`** (#1705), so an agent that found another way in never leaves a card for the user to decline. By name, since asking again replaces a card and a name has at most one open per chat. It logs `secret_answered` with `withdrawn` and drops the card from `pending.json`, so every client closes it the way it closes any answered card, and nothing is sent to the agent. `withdrawn` draws no row, like `replaced`: the agent says why in its own reply, and the phones, which draw only `saved`, `declined` and `used`, needed no change. A session finds only its own cards, never another session's, and never a card relayed into a bot's chat from a task: that one is the task's to take back. None open answers `withdrawn: false`, which the CLI says in words and exits 0, since the card is gone either way.
 
 A bot's task on another machine takes back its ask the same way, on its own server. The bot's server learns of it at its next collect (`withdraw_relayed`, every 10s): a card it relayed from that machine whose ask the answer no longer lists is closed as `withdrawn` too. The answer lists every open ask under the tasks it was asked about, and a card the reader answers from here closes under the lock its answer is sent under, so by the time the check holds that lock, a card still open with its ask missing is one the task took back.
+
+## A card whose own server is down
+
+A card drawn in the chat of a session whose server can't be reached (a task's own chat, a permission or question card included) answers the same way in every client: the card closes there at once and the answer is held in memory, sent once that server's socket is back and dropped whatever it answers, since a child that died with its machine has nobody left to tell ([heldAnswers.ts](../src/lib/heldAnswers.ts), `HeldAnswers` on Android, `heldAnswers` in iOS's `Store`). A reconnect's `live_state` leaves a held card out until its answer lands. A secret value is never held: it wakes a stopped sandbox the client can wake first, and fails otherwise.
 
 ## Masking is a safety net
 

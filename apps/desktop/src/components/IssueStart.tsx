@@ -263,7 +263,7 @@ function SendToBot({
         variant={variant}
         hint={`Send it to ${last.name}, who starts it when free`}
         onPress={() => send(last)}
-        icon={<BotAvatar seed={last.id} avatar={last.avatar} className="block size-3.5 scale-[1.18]" />}
+        icon={<BotAvatar seed={last.id} avatar={last.avatar} className="block size-3.5" />}
         className={cn("max-w-44", style.extra, others.length > 0 && "rounded-r-none")}
       >
         <span className="truncate">Send to {last.name}</span>
@@ -287,7 +287,7 @@ function SendToBot({
             <DropdownMenuLabel className="text-xs text-muted-foreground">Send to</DropdownMenuLabel>
             {others.map((bot) => (
               <DropdownMenuItem key={bot.id} onSelect={() => send(bot)}>
-                <BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-4 scale-[1.18]" />
+                <BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-4" />
                 <span className="min-w-0 flex-1 truncate">{bot.name}</span>
               </DropdownMenuItem>
             ))}

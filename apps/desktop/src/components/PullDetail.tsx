@@ -244,7 +244,7 @@ export function SessionLink({
             className,
           )}
         >
-          {bot && <BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-3.5 shrink-0 scale-[1.18]" />}
+          {bot && <BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-3.5 shrink-0" />}
           <span className="min-w-0 truncate">{bot ? `${bot.name} · ${item.title}` : item.title}</span>
           {item.archived && <span className="shrink-0 text-muted-foreground/70">· Settled</span>}
           <ChevronRight className="size-3 shrink-0 opacity-60" />
@@ -281,7 +281,7 @@ function EarlierTasks({
           const bot = botOf(s);
           return (
             <DropdownMenuItem key={s.sessionId} onSelect={() => onOpen(s)}>
-              {bot && <BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-4 scale-[1.18]" />}
+              {bot && <BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-4" />}
               <span className="min-w-0 flex-1 truncate">{bot ? `${bot.name} · ${s.title}` : s.title}</span>
               {s.archived && <span className="shrink-0 text-muted-foreground">Settled</span>}
             </DropdownMenuItem>
@@ -384,7 +384,7 @@ export function StartBox({
                     label: bot.name,
                     content: (
                       <span className="flex items-center gap-1">
-                        <BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-3.5 scale-[1.18]" />
+                        <BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-3.5" />
                         {bot.name}
                       </span>
                     ),
@@ -437,7 +437,7 @@ function BotMenu({ bots, bot, onPick }: { bots: Bot[]; bot: Bot; onPick: (id: st
           type="button"
           className="flex items-center gap-1 rounded-md px-1 py-0.5 text-ui text-foreground hover:bg-sidebar-accent"
         >
-          <BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-3.5 scale-[1.18]" />
+          <BotAvatar seed={bot.id} avatar={bot.avatar} className="block size-3.5" />
           {bot.name}
           <ChevronDown className="size-3 opacity-60" />
         </button>
@@ -446,7 +446,7 @@ function BotMenu({ bots, bot, onPick }: { bots: Bot[]; bot: Bot; onPick: (id: st
         <DropdownMenuRadioGroup value={bot.id} onValueChange={onPick}>
           {bots.map((b) => (
             <DropdownMenuRadioItem key={b.id} value={b.id}>
-              <BotAvatar seed={b.id} avatar={b.avatar} className="block size-4 scale-[1.18]" />
+              <BotAvatar seed={b.id} avatar={b.avatar} className="block size-4" />
               {b.name}
             </DropdownMenuRadioItem>
           ))}

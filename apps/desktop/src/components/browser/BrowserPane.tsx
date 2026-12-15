@@ -7,6 +7,7 @@ import {
   Copy,
   Bug,
   Folder,
+  SquareTerminal,
   ExternalLink,
   Globe,
   RotateCcw,
@@ -944,16 +945,17 @@ function ChromiumState({ status, cards }: { status: ChromiumStatus; cards?: Reac
 const TURN_CARDS: { kind: TurnKind; label: string; icon: React.ReactNode }[] = [
   { kind: "changes", label: "Diff", icon: <DocumentPlusIcon className="size-4 shrink-0 text-muted-foreground" /> },
   { kind: "files", label: "Files", icon: <Folder className="size-3.5 shrink-0 fill-current text-muted-foreground" /> },
+  { kind: "terminal", label: "Terminal", icon: <SquareTerminal className="size-4 shrink-0 text-muted-foreground" /> },
 ];
 
-/// Diff and Files, for a new tab that wanted a view rather than a page.
+/// Diff, Files and Terminal, for a new tab that wanted a view rather than a page.
 /// Clicking one turns this tab into it, in the same slot of the row.
 function TurnCards({ sessionId }: { sessionId: string }) {
   const { kinds, turn } = useTurnNewTab(sessionId);
   const cards = TURN_CARDS.filter((c) => kinds.includes(c.kind));
   if (cards.length === 0) return null;
   return (
-    <section className={cn("grid gap-2", cards.length > 1 && "grid-cols-2")}>
+    <section className={cn("grid gap-2", cards.length === 2 && "grid-cols-2", cards.length > 2 && "grid-cols-3")}>
       {cards.map((c) => (
         <button
           key={c.kind}
@@ -1259,7 +1261,7 @@ function StoppedPage({
                 <BotAvatar
                   seed={task.sessionId}
                   avatar={seededAvatar(task.sessionId)}
-                  className="block size-3.5 shrink-0 scale-[1.18]"
+                  className="block size-3.5 shrink-0"
                 />
                 <span className="truncate">{task.title}</span>
               </span>
@@ -1319,7 +1321,7 @@ function ServersHeading({ owner }: { owner: Owner }) {
   }
   return (
     <h3 className="flex min-w-0 items-center gap-1.5 px-2 pb-1 text-muted-foreground">
-      <BotAvatar seed={task.sessionId} avatar={seededAvatar(task.sessionId)} className="block size-4 shrink-0 scale-[1.18]" />
+      <BotAvatar seed={task.sessionId} avatar={seededAvatar(task.sessionId)} className="block size-4 shrink-0" />
       <span className="truncate text-foreground">{task.title}</span>
       {machine && (
         <span className="ml-auto flex shrink-0 items-center gap-1 pl-2">

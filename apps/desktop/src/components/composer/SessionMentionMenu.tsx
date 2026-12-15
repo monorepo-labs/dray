@@ -59,13 +59,13 @@ export default function SessionMentionMenu({
       emptyNote={emptyNote}
       renderItem={(session) => (
         <>
-          {/* Still: gaze measures its face on every scroll anywhere. */}
+          {/* Still: a moving face listens for the pointer, and a menu draws many. */}
           {faces && (
             <BotAvatar
               still
               seed={session.sessionId}
               avatar={seededAvatar(session.sessionId)}
-              className="block size-4 shrink-0 scale-[1.18]"
+              className="block size-4 shrink-0"
             />
           )}
           <span className="min-w-0 truncate">{session.title}</span>

@@ -27,6 +27,7 @@ import PlanPanel from "@/components/PlanPanel";
 const ChangesPanel = lazy(() => import("@/components/ChangesPanel"));
 const ChangesView = lazy(() => import("@/components/changes/ChangesView"));
 const FilesView = lazy(() => import("@/components/files/FilesView"));
+const TerminalView = lazy(() => import("@/components/TerminalPane"));
 const DocsPanel = lazy(() => import("@/components/DocsPanel"));
 const SettingsPage = lazy(() => import("@/components/SettingsPage"));
 const IssuePanel = lazy(() => import("@/components/IssuePanel"));
@@ -103,7 +104,7 @@ import Subtasks from "@/components/chat/Subtasks";
 import { MergeCardHostContext, type MergeCardHost } from "@/components/chat/MergeCard";
 import { cardRepos } from "@/lib/mergeCard";
 import BotWelcome from "@/components/chat/BotWelcome";
-import { takeDrayBotAsk, useDrayBotAsk } from "@/components/onboarding/state";
+import { type DrayBotAsk, takeDrayBotAsk, useDrayBotAsk } from "@/components/onboarding/state";
 import SplitView, { DragGhost, DropZone, type PaneChat } from "@/components/SplitView";
 import SplitPanes, { cardOrder, SplitFile } from "@/components/SplitPanes";
 import { pruneSplits, removeSplit, useLitGroup, useSplitGroups, useSplitPanes, useSplitWeight } from "@/lib/splitPanes";
@@ -129,9 +130,10 @@ import WindowControls from "@/components/layout/WindowControls";
 import { offersFast } from "@/lib/fastMode";
 import { lockedMidTurn } from "@/lib/liveControls";
 import { nextEffort } from "@/components/composer/ModelSelector";
-import { AGENT_LABELS, HARNESS_ORDER, nextHarness } from "@/lib/model";
+import { AGENT_LABELS, HARNESS_ORDER, isUnsetModel, nextHarness } from "@/lib/model";
 import { cycledModels } from "@/lib/starredModels";
-import ViewTabs, { closeActiveTab, ItemTab, type ViewTab } from "@/components/layout/ViewTabs";
+import ViewTabs, { closeActiveTab, ItemTab, NewTaskTabs, type ViewTab } from "@/components/layout/ViewTabs";
+import { NEW_TASK_ROW, closeTerminal, unlightTerminal, useTerminalTabs } from "@/lib/terminal";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { attachmentKey, clearAttachments, pickAttachments, readAttachments, restoreAttachments } from "@/hooks/useAttachments";
@@ -146,7 +148,7 @@ import {
   useOpenFiles,
   type FilesScope,
 } from "@/hooks/useOpenFiles";
-import BotAvatar from "@/components/BotAvatar";
+import BotAvatar, { faceOf } from "@/components/BotAvatar";
 import Orb from "@/components/Orb";
 import PickTarget, { type PickOption } from "@/components/PickTarget";
 import { seededAvatar } from "@/lib/botAvatar";
@@ -192,9 +194,10 @@ import { needsSetup, openCloudProject, useCloudAccount } from "@/lib/cloudAccoun
 import BoatWarnings from "@/components/BoatWarnings";
 import { boatAsleep, restoreHeld } from "@/lib/boat";
 import { githubSlug, onCloud, setCloudFailure, useCloud, useCloudFailure, useCloudPicks, usePlacing } from "@/lib/cloud";
-import { onBoat, useBoatAccount, useBoatPicks } from "@/lib/byoBoat";
+import { onBoat, useBoatPicks, useSandboxAccounts } from "@/lib/byoBoat";
 import TranscriptSkeleton from "@/components/chat/TranscriptSkeleton";
 import { checkoutsOf, groupProjects, keyOfPath, lastUsedCheckout, nextCheckout } from "@/lib/projectGroups";
+import { isProjectless, isScratchPath, projectTitle } from "@/lib/scratch";
 import { cloudServer, serverConnected, serverName, shownOffline, useServers } from "@/lib/servers";
 import { isUnknownCommand, ServerTooOld } from "@/lib/serverUpdate";
 import { notePrMerged, prMergedNoted } from "@/lib/signInNudge";
@@ -212,11 +215,11 @@ import { localTurnRunning, useUpdater } from "@/hooks/useUpdater";
 import { appendToDraft, onDraftWrite, readDraft, replaceInDraft, writeDraft } from "@/hooks/useDraft";
 import { draftKey, useDrafts } from "@/hooks/useDrafts";
 import { setIssueOpener } from "@/lib/issue";
+import { setCardIssueOpener } from "@/lib/issueCard";
 import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
 import { baseFixPrompt, type BaseFix } from "@/lib/baseFix";
 import { readIssueTracker, setIssueRepo, setIssueTracker } from "@/lib/issueTracker";
 import { authFailedTurn } from "@/lib/auth";
-import { basename } from "@/lib/format";
 import { focusComposer } from "@/lib/composerFocus";
 import { askQuestions, cardQuestions, dismissQuestion, listenForQuestions, useQuestions } from "@/lib/questions";
 import { clearReply, readReply, setReply } from "@/lib/replyTarget";
@@ -246,7 +249,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { crewRows, crewSeen, inSidebar, kidsByParent, withHiddenAsks, type CrewRow } from "@/lib/crew";
+import { crewRows, crewSeen, inSidebar, kidsByParent, ownPr, withHiddenAsks, type CrewRow } from "@/lib/crew";
 import type { Stall } from "@/lib/stalled";
 import { useStalledTasks } from "@/hooks/useStalledTasks";
 import { useLibrary } from "@/hooks/useLibrary";
@@ -256,7 +259,7 @@ import {
   closePickTab,
   closePicksOn,
   closeTaskTab,
-  newestSession,
+  newPickTarget,
   openTaskTab,
   pickFilesKey,
   repickTab,
@@ -494,6 +497,10 @@ function App() {
       filterSelection.current[projectFilter] = null;
       filterGen.current++;
       setProjectFilter(projectPath);
+    } else if (!selectedSessionId && projectFilter && isProjectless(projectPath)) {
+      filterSelection.current[projectFilter] = null;
+      filterGen.current++;
+      setProjectFilter(null);
     }
     const id = openDraftRef.current;
     if (!id || selectedSessionId) {
@@ -611,7 +618,7 @@ function App() {
   // A new task bound for Cloud runs wherever placement puts it, so an agent
   // missing from the picked checkout's machine says nothing about it.
   const cloudTask = !selectedSessionId && onCloud(projects, projectPath);
-  useBoatAccount();
+  useSandboxAccounts();
   useBoatPicks();
   // The same for a task bound for the reader's own Boat account.
   const boatTask = !selectedSessionId && onBoat(projects, projectPath);
@@ -1033,14 +1040,15 @@ function App() {
   );
 
   // A bot's folder is a git repository only for its own history, which Dray
-  // commits — so no Commit button, no branch and no pull request lookup.
-  const inBotFolder = !!selectedSession && !!botAt(bots, selectedSession.cwd);
+  // commits, and a scratch folder is none at all — so no Commit button, no
+  // branch and no pull request lookup.
+  const noRepoWork = !!selectedSession && (!!botAt(bots, selectedSession.cwd) || isScratchPath(selectedSession.cwd));
 
   // What the composer's handoff row draws itself from, and — one line down —
   // which branch the pull requests are looked up by. Read on the same falling
   // edge as those, since a turn is what moves all of it.
   const { status: workStatus, refresh: refreshWorkStatus } = useWorkStatus(
-    inBotFolder ? "" : selectedSession?.cwd ?? "",
+    noRepoWork ? "" : selectedSession?.cwd ?? "",
     busy,
     selectedSession?.sessionId,
   );
@@ -1185,7 +1193,7 @@ function App() {
     const projects = new Set(paneColumns.flat().map((i) => i.projectPath));
     const named =
       projects.size > 1
-        ? withProject(selectedSession, basename(selectedSession.projectPath))
+        ? withProject(selectedSession, projectTitle(selectedSession.projectPath))
         : selectedSession.title;
     const server = serverOfPath(selectedSession.projectPath);
     return server === LOCAL ? named : `${named} · ${serverName(server)}`;
@@ -1227,6 +1235,22 @@ function App() {
     },
     [setPanelTab, setPanelOpen],
   );
+
+  // The issue a chat's issue card last opened, per row like the tab pick. It
+  // joins the row's links in the Issue tab without becoming one.
+  const [cardIssues, setCardIssues] = useState<Record<string, { issue: IssueRef; click: number }>>({});
+  useEffect(() => {
+    setCardIssueOpener((sessionId, issue) => {
+      // A bot's chat draws its sessions from before an agent switch as one,
+      // so a card there can name an older session: the pane is the current one's.
+      const cwd = sessionIndexItems.find((i) => i.sessionId === sessionId)?.cwd;
+      const bot = cwd ? botAt(bots, cwd) : undefined;
+      const owner = (bot && chatOfBot(bot.id)) || sessionId;
+      setCardIssues((prev) => ({ ...prev, [rowOf(owner)]: { issue, click: Date.now() } }));
+      showPanel("issue", owner);
+    });
+    return () => setCardIssueOpener(null);
+  }, [rowOf, showPanel, sessionIndexItems, bots, chatOfBot]);
 
   /// Whether the right pane is actually on screen, as against whether the
   /// reader has asked for it.
@@ -1635,14 +1659,18 @@ function App() {
   // and a banner per bot when new ones land while the window is away.
   // A task whose machine is down reads its repo's marks from here: its own
   // key's are a relaunch away from gone, and stale until then.
+  const itemsById = useMemo(() => new Map(sessionIndexItems.map((i) => [i.sessionId, i])), [sessionIndexItems]);
   const taskPr = useCallback(
     (row: CrewRow): PrMark | undefined => {
-      const branch = sessionBranch(row.item);
-      const repo = offlineRepo(row.item);
-      const own = prMarks.prFor(row.item.projectPath, branch);
-      return repo ? (prMarks.prFor(slugKey(repo), branch) ?? own) : own;
+      const prOf = (item: SessionIndexItem) => {
+        const branch = sessionBranch(item);
+        const repo = offlineRepo(item);
+        const own = prMarks.prFor(item.projectPath, branch);
+        return repo ? (prMarks.prFor(slugKey(repo), branch) ?? own) : own;
+      };
+      return ownPr(row, prOf, itemsById);
     },
-    [prMarks.prFor, offlineRepo],
+    [prMarks.prFor, offlineRepo, itemsById],
   );
   const taskPrReadAt = useCallback(
     (row: CrewRow) => {
@@ -1682,7 +1710,7 @@ function App() {
   // `workStatus.branch` is git's own reading of HEAD and outranks the name the
   // index carries, which is only ever a guess made at creation — see
   // `sessionBranch`. It lands a frame late and the fallback covers that frame.
-  const prBranch = selectedSession && !inBotFolder
+  const prBranch = selectedSession && !noRepoWork
     ? sessionBranch(selectedSession, workStatus?.branch)
     : null;
   // The header's way back from a hidden session, which has no sidebar row. The
@@ -2104,9 +2132,27 @@ function App() {
   // Straight off the index entry, which is where a link lives — so the tab is
   // there the moment a prompt tags one, with no read to wait on.
   const sessionIssues = selectedSession?.issues ?? [];
-  const hasIssueTab = sessionIssues.length > 0;
+  const cardPick = selectedSessionId ? cardIssues[rowOf(selectedSessionId)] : undefined;
+  const cardIssue = cardPick?.issue;
+  // Closable only where it is no link: a linked issue leaves by unlinking.
+  const looseCardIssue =
+    cardIssue && !sessionIssues.some((i) => i.identifier === cardIssue.identifier) ? cardIssue.identifier : null;
+  const closeCardIssue = () => {
+    if (!selectedSessionId) return;
+    const row = rowOf(selectedSessionId);
+    setCardIssues(({ [row]: _, ...rest }) => rest);
+  };
+  // A card's pick leads, so it is the row drawn open; its link stands in where
+  // the session already has one, which keeps that row's unlink.
+  const panelIssues = cardIssue
+    ? [
+        sessionIssues.find((i) => i.identifier === cardIssue.identifier) ?? cardIssue,
+        ...sessionIssues.filter((i) => i.identifier !== cardIssue.identifier),
+      ]
+    : sessionIssues;
+  const hasIssueTab = panelIssues.length > 0;
 
-  const issueData = useSessionIssues(sessionIssues, panelShown && activeTabIsIssue);
+  const issueData = useSessionIssues(panelIssues, panelShown && activeTabIsIssue);
 
   // Read here rather than in the panel, for the PR tab's reason: the row has to
   // know whether the tab exists before that tab has ever been drawn.
@@ -2342,11 +2388,19 @@ function App() {
     target === strip?.bot ? (stripBot?.name ?? "Bot") : (pickItem(target)?.title ?? "Task gone");
   const pickFace = (target: string) =>
     target === strip?.bot ? (
-      <BotAvatar seed={stripBot?.id ?? target} avatar={stripBot?.avatar} className="block size-4 shrink-0" />
+      <BotAvatar
+        seed={stripBot?.id ?? target}
+        avatar={stripBot?.avatar}
+        {...faceOf({
+          busy: !!strip && statusBySession[strip.owner] === "in_progress",
+          asking: !!strip && askingSessions.has(strip.owner),
+        })}
+        className="block size-4 shrink-0"
+      />
     ) : statusBySession[target] === "in_progress" ? (
       <Orb state="working" label="Working" size={16} />
     ) : (
-      <BotAvatar seed={target} avatar={seededAvatar(target)} className="block size-4 shrink-0 scale-[1.18]" />
+      <BotAvatar seed={target} avatar={seededAvatar(target)} className="block size-4 shrink-0" />
     );
   /// Puts a pick on screen in its bot's row, stepping out of a lit task tab.
   const showPick = (bot: string, owner: string, id: string) => {
@@ -2621,18 +2675,20 @@ function App() {
 
   // One button, so the tab decides what it re-reads. Subagents has nothing to
   // fetch, so it gets none rather than a button that does nothing.
+  const issueRefresh = { onRefresh: issueData.refresh, loading: issueData.loading };
+  const docsRefresh = {
+    onRefresh: () => refreshActiveDoc(selectedSessionId),
+    loading: activeDoc?.body.status === "loading",
+  };
   const panelRefresh =
     activeTab === "changes"
       ? { onRefresh: changesData.refresh, loading: changesData.loading }
       : activeTab === "pr"
         ? { onRefresh: pullRequests.refresh, loading: pullRequests.loading }
         : activeTab === "issue"
-          ? { onRefresh: issueData.refresh, loading: issueData.loading }
+          ? issueRefresh
           : activeTab === "docs"
-            ? {
-                onRefresh: () => refreshActiveDoc(selectedSessionId),
-                loading: activeDoc?.body.status === "loading",
-              }
+            ? docsRefresh
             : null;
 
   // The PR tab names its pull request, merged too: its glyph, or the
@@ -3296,10 +3352,12 @@ function App() {
   /// exist. The body is two array scans, which is what makes blocking paint on
   /// it affordable.
   useLayoutEffect(() => {
-    // A bot's folder is in no space and every space: it is no project.
+    // A bot's folder is in no space and every space: it is no project. So is
+    // the No project pick.
     if (
       projectPath &&
       !botAt(bots, projectPath) &&
+      !isProjectless(projectPath) &&
       !spaceProjects.some((p) => p.path === projectPath)
     ) {
       handleSelectProject(spaceProjects[0]?.path ?? null);
@@ -3635,26 +3693,9 @@ function App() {
       viewTab === "changes" ||
       viewTab === "pick" ||
       viewTab === "subagent" ||
+      viewTab === "terminal" ||
       fullBrowserOpen ||
       !!strip?.lit);
-  const closeTabOrPane = () => {
-    if (!selectedSessionId) return;
-    // The row's own close, so the chord lands where the cross would — and
-    // reaches the Files and Diff tabs themselves once nothing is open in them.
-    if (rowTabOnScreen && closeActiveTab()) return;
-    if (fileShown && activeFile) return closeFile(selectedSessionId, activeFile);
-    if (fullBrowserOpen) return closeBrowserTab();
-    if (gridShown) closeSessionPane(selectedSessionId);
-  };
-  // Bound only where it has something to close: `useHotkey` claims every chord
-  // it matches, and a ⌘W that eats the key and does nothing is worse than one
-  // the app never had.
-  const hasCloseTarget =
-    rowTabOnScreen ||
-    fileShown ||
-    (fullBrowserOpen && (pendingBrowserTab || !!hasBrowserTabs)) ||
-    gridShown;
-  useHotkey("tab.close", closeTabOrPane, { enabled: hasCloseTarget });
   // ⌘E for the right pane against ⌘B for the left.
   //
   // Bound to the bare toggle, deliberately: the titlebar's PR face picks its
@@ -3894,6 +3935,33 @@ function App() {
   // A bot whose empty chat opens on a welcome (Dray Bot) draws as a chat
   // already under way: the welcome in the transcript, the composer below it.
   const welcomeBot = newBot && greetingOf(newBot).length > 0 ? newBot : undefined;
+  // The New task page carries a row of its own: the page, then terminals at
+  // a machine's home folder (#1988). One lit puts the composer away.
+  const newTaskPage = !pageOpen && !shownSession && !welcomeBot;
+  const newTaskTerminals = useTerminalTabs(NEW_TASK_ROW);
+  const newTaskTermLit = newTaskPage && newTaskTerminals.lit !== null;
+  const closeTabOrPane = () => {
+    // The New task page's terminal tabs live in its own row, which the
+    // session row's close never sees.
+    if (newTaskTermLit && newTaskTerminals.lit) return closeTerminal(NEW_TASK_ROW, newTaskTerminals.lit);
+    if (!selectedSessionId) return;
+    // The row's own close, so the chord lands where the cross would — and
+    // reaches the Files and Diff tabs themselves once nothing is open in them.
+    if (rowTabOnScreen && closeActiveTab()) return;
+    if (fileShown && activeFile) return closeFile(selectedSessionId, activeFile);
+    if (fullBrowserOpen) return closeBrowserTab();
+    if (gridShown) closeSessionPane(selectedSessionId);
+  };
+  // Bound only where it has something to close: `useHotkey` claims every chord
+  // it matches, and a ⌘W that eats the key and does nothing is worse than one
+  // the app never had.
+  const hasCloseTarget =
+    newTaskTermLit ||
+    rowTabOnScreen ||
+    fileShown ||
+    (fullBrowserOpen && (pendingBrowserTab || !!hasBrowserTabs)) ||
+    gridShown;
+  useHotkey("tab.close", closeTabOrPane, { enabled: hasCloseTarget });
   // Onboarding (#1421) introduces Dray Bot and ends in its chat.
   const drayBot = bots.find((b) => b.welcome) ?? bots[0];
   const onDrayBot =
@@ -3905,16 +3973,37 @@ function App() {
     setFocusBot(false);
     requestAnimationFrame(focusComposer);
   }, [focusBot, onDrayBot]);
-  // Onboarding's Continue asks for it, often before sign-in, when this app was
-  // not yet mounted to hear it; the ask waits until there is a Dray Bot to open.
+  // Onboarding's last page asks for it; the ask waits until there is a Dray
+  // Bot to open.
   const drayBotAsked = useDrayBotAsk();
+  // What came with the ask, carried out once the bot's chat is on screen: the
+  // agent through the composer's own setters, then the first task. `step`
+  // moves one setter a render, since the model is filed under the harness on
+  // screen and the send reads both.
+  const [botAsk, setBotAsk] = useState<(DrayBotAsk & { step: number }) | null>(null);
   useEffect(() => {
     if (!drayBotAsked || !drayBot) return;
-    takeDrayBotAsk();
+    setBotAsk({ ...takeDrayBotAsk(), step: 0 });
     setSettingsOpen(false);
     if (!onDrayBot) openBot(drayBot);
     setFocusBot(true);
   }, [drayBotAsked, drayBot, onDrayBot, openBot]);
+  useEffect(() => {
+    if (!botAsk || !onDrayBot) return;
+    const { agent, prompt, step } = botAsk;
+    if (agent && step === 0) {
+      setBotAsk({ ...botAsk, step: 1 });
+      if (harness !== agent.harness) setHarness(agent.harness);
+      return;
+    }
+    if (agent && step === 1 && !isUnsetModel(agent.model)) {
+      setBotAsk({ ...botAsk, step: 2 });
+      if (modelId !== agent.model) handleModelChange(agent.model, null);
+      return;
+    }
+    setBotAsk(null);
+    if (prompt) void handleSendMsg(prompt);
+  }, [botAsk, onDrayBot]);
   // In a bot's chat `@` lists the other bots instead of files: those on its
   // own server, the only ones `dray bot send` reaches from there.
   const composerBot = selectedBot ?? newBot;
@@ -4276,7 +4365,7 @@ function App() {
   };
 
   // Pages with no tabs for the strip: the sheet reaches up behind the header.
-  const tallSheet = pageOpen || !shownSession;
+  const tallSheet = pageOpen || (!shownSession && !newTaskPage);
 
   /// What a highlight's action target does here; the vocabulary is written
   /// down in CHANGELOG.md's own header. Null draws no button.
@@ -4318,7 +4407,7 @@ function App() {
       lead={`${tabsLead}px`}
       // The issues page fills the column, so the centred empty-composer state
       // is wrong there even with no session selected.
-      centered={!shownSession && !pageOpen && !welcomeBot}
+      centered={newTaskPage && !newTaskTermLit}
       panelLeft={panelSide === "left"}
       panelOpen={issuesOpen ? !!pickedIssue : pullsOpen ? !!pickedRow : !!shownSession && panelShown}
       overlay={singleDrop && <DropZone region={singleDrop.region} label={singleDrop.label} />}
@@ -4523,6 +4612,9 @@ function App() {
               {crumb.title} /
             </button>
           )}
+          {newTaskPage && (
+            <NewTaskTabs alignX={sidebarDrawn < tabsLead ? 0 : sidebarDrawn} afterToggle={sidebarDrawn < tabsLead} />
+          )}
           {!pageOpen && shownSession && rowSession && (
             <ViewTabs
               // With a task tab lit, still the bot's row: its chat, pages and
@@ -4537,7 +4629,7 @@ function App() {
                   ? groupName(mainGroup)
                   : projectFilter
                     ? rowSession.title
-                    : withProject(rowSession, botAt(bots, rowSession.projectPath)?.name ?? basename(rowSession.projectPath))
+                    : withProject(rowSession, botAt(bots, rowSession.projectPath)?.name ?? projectTitle(rowSession.projectPath))
               }
               // The lit task's, over a bot's row: a bot's task can run on
               // another machine than the bot.
@@ -4603,9 +4695,7 @@ function App() {
                       canDiff: botTasks.length > 0,
                       onPick: (id) => showPick(strip.bot, strip.owner, id),
                       onAdd: (kind) => {
-                        // The task last at work, which is most often the one
-                        // the reader came to look at.
-                        const target = newestSession(botTasks) ?? (kind === "files" ? strip.bot : null);
+                        const target = newPickTarget(kind, strip.bot, botTasks);
                         if (!target) return null;
                         const id = crypto.randomUUID();
                         setPickTabs((prev) => addPickTab(prev, strip.bot, { id, kind, target }));
@@ -4806,7 +4896,9 @@ function App() {
             switcher={!!selectedBot}
             counts={selectedBot ? { tasks: crew.filter((r) => !r.item.aside).length } : undefined}
             widthKey={shownSession.sessionId}
-            refresh={panelRefresh}
+            // Not in a bot's pane, whose strip would hold Refresh alone and
+            // read as an empty header: its views draw their own.
+            refresh={selectedBot ? null : panelRefresh}
             cwd={shownSession.cwd}
           >
             <TabBody active={activeTab === "changes"}>
@@ -4851,6 +4943,7 @@ function App() {
             </TabBody>
             <TabBody active={activeTab === "more"}>
               <MorePanel
+                shown={panelShown && activeTab === "more"}
                 todos={sessionTodos}
                 live={busy}
                 attachments={attachmentLogs}
@@ -4911,6 +5004,7 @@ function App() {
               <DocsPanel
                 sessionId={selectedSessionId}
                 active={panelShown && activeTab === "docs" && viewTab === "chat"}
+                refreshButton={selectedBot ? docsRefresh : undefined}
               />
               </MountOnce>
             </TabBody>
@@ -4920,9 +5014,15 @@ function App() {
             <TabBody active={hasIssueTab && activeTab === "issue"}>
               <MountOnce when={panelShown && hasIssueTab && activeTab === "issue"}>
               <IssuePanel
+                // Keyed by the click, so the picked row opens even where the
+                // reader had collapsed it.
+                key={cardPick?.click}
                 sessionId={selectedSessionId}
-                issues={sessionIssues}
+                issues={panelIssues}
                 onUnlink={unlinkIssue}
+                closable={looseCardIssue}
+                onClose={closeCardIssue}
+                refreshButton={selectedBot ? issueRefresh : undefined}
                 {...issueData}
               />
               </MountOnce>
@@ -4939,7 +5039,7 @@ function App() {
         // `shownSession`, like the rest of the layout: gated on the snapshot,
         // the composer came up under Files or Diff for as long as a transcript
         // took to load.
-        pageOpen || (shownSession && viewTab !== "chat") ? null : (
+        pageOpen || newTaskTermLit || (shownSession && viewTab !== "chat") ? null : (
         <ChatInput
           onSend={(message, attachments) => void sendFromComposer(message, attachments)}
           commands={slashCommands}
@@ -5003,7 +5103,7 @@ function App() {
           }
           // None in a bot's chat: its folder holds notes, not work to hand off.
           handoff={
-            inBotFolder ? null : (
+            noRepoWork ? null : (
               <HandoffRow
                 actions={handoffActions(workStatus, sessionHasPr, !!selectedSessionId, handoffConfig)}
                 // Straight out as a prompt, exactly as if it had been typed. A
@@ -5202,7 +5302,14 @@ function App() {
       {/* Hidden rather than unmounted, the same bargain the right panel's tabs
           make: the transcript keeps its scroll position and its highlighted
           diffs, and the repo view keeps its selection and its reads. */}
-      <TabBody active={!pageOpen && viewTab === "chat"}>
+      {newTaskTermLit && (
+        <TabBody active>
+          <MountOnce when>
+            <TerminalView row={NEW_TASK_ROW} active onEmpty={() => unlightTerminal(NEW_TASK_ROW)} />
+          </MountOnce>
+        </TabBody>
+      )}
+      <TabBody active={!pageOpen && !newTaskTermLit && viewTab === "chat"}>
       {mainGroup ? (
         <SplitView
           columns={paneColumns}
@@ -5311,6 +5418,18 @@ function App() {
             active={!pageOpen && viewTab === "files"}
             revision={turnRevision}
           />
+          </MountOnce>
+        </TabBody>
+      )}
+      {rowSession && (
+        // The row's terminals, on the machine each runs on (#1988).
+        <TabBody active={!pageOpen && viewTab === "terminal"}>
+          <MountOnce when={!pageOpen && viewTab === "terminal"}>
+            <TerminalView
+              row={rowSession.sessionId}
+              active={!pageOpen && viewTab === "terminal"}
+              onEmpty={() => setViewTab("chat")}
+            />
           </MountOnce>
         </TabBody>
       )}

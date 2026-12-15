@@ -15,10 +15,26 @@ allowBuilds:
   # checks the platform binary is in place.
   workerd: true
 
+minimumReleaseAgeExclude:
+  - '@tauri-apps/cli-darwin-arm64@2.13.1'
+  - '@tauri-apps/cli-darwin-x64@2.13.1'
+  - '@tauri-apps/cli-linux-arm-gnueabihf@2.13.1'
+  - '@tauri-apps/cli-linux-arm64-gnu@2.13.1'
+  - '@tauri-apps/cli-linux-arm64-musl@2.13.1'
+  - '@tauri-apps/cli-linux-riscv64-gnu@2.13.1'
+  - '@tauri-apps/cli-linux-x64-gnu@2.13.1'
+  - '@tauri-apps/cli-linux-x64-musl@2.13.1'
+  - '@tauri-apps/cli-win32-arm64-msvc@2.13.1'
+  - '@tauri-apps/cli-win32-ia32-msvc@2.13.1'
+  - '@tauri-apps/cli-win32-x64-msvc@2.13.1'
+  - '@tauri-apps/cli@2.13.1'
+
 patchedDependencies:
   # The orb's draw allocated 3-6 KB a frame (an array and a scope per dot), and
   # with a task working WebKit's heap climbed until a collection (#1872). The
   # patch draws the same frames allocating nothing; drop it once upstream does.
+  # It also stills Idle · Blink between blinks and says how long, so the idle
+  # task orb sleeps on one timer instead of drawing ~20 frames a second (#2140).
   '@yogesharc/thinking-orbs@0.1.2': patches/@yogesharc__thinking-orbs@0.1.2.patch
 
 peerDependencyRules:

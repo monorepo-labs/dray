@@ -91,6 +91,9 @@ final class Store {
     var replies: [SessionKey: ReplyRef] = [:]
     /// Each session's open questions (#1937), as its server last said: nothing merges.
     private(set) var questions: [SessionKey: [OpenQuestion]] = [:]
+    /// Each session's suggested next prompt, the reply dock's ghost. The server's `Live`
+    /// keeps the same map under the same rule: the session going `in_progress` retires it.
+    private(set) var suggestions: [SessionKey: String] = [:]
     /// A bot chat's agent and model for its next message, picked in its sheet: the desktop's
     /// `unsentPicks`. Another agent moves the chat to a new session on that send.
     var unsent: [SessionKey: AgentPick] = [:]
@@ -106,6 +109,8 @@ final class Store {
     var libraryRevision = 0
     /// Bumped by `secrets_changed`, which Settings › Secrets re-reads on.
     var secretsRevision = 0
+    /// Per server, moves on each `boat_bases_changed`: a build started or moved on, from any client or an auto rebuild.
+    var basesRevision: [UUID: Int] = [:]
     /// Open secret cards (#1578), apart from `asks`: logged and closed only by
     /// their own answer, so no turn ending or task draining may strand them. Not
     /// in `asks` either because the Island, which shares this store, has no card for them.
@@ -555,8 +560,9 @@ final class Store {
 
     /// Brings `parent`'s relayed servers in line with what it shares. The Island
     /// follows the app's links instead, which already name these machines.
-    private func share(_ parent: UUID, _ machines: [Sharing.Machine]) {
-        guard home == nil, let p = servers.first(where: { $0.id == parent }), p.via == nil else { return }
+    func share(_ parent: UUID, _ machines: [Sharing.Machine]) {
+        // An off server's list is kept for when it comes back, and draws nothing meanwhile (#2177).
+        guard home == nil, let p = servers.first(where: { $0.id == parent }), p.via == nil, p.on else { return }
         shared[parent] = machines
         let twins = directTwins()
         for s in servers where s.via?.parent == parent && !machines.contains(where: { $0.id == s.via?.machine }) { forget(s.id) }
@@ -574,14 +580,22 @@ final class Store {
             servers.insert(s, at: after + 1)
             start(s)
         }
+        cover()
+    }
+
+    /// `covered` from the copies on screen now. Also run after every reshare: switching a server
+    /// off drops its copies with no `share` of its own, which would leave their twins hidden.
+    private func cover() {
+        let twins = directTwins()
         let copies = Set(servers.compactMap { $0.via.flatMap { identities[$0] }.flatMap { twins[$0] } })
         if copies != covered { covered = copies }
     }
 
-    /// The servers this phone pairs directly and has on, by the `identity` their welcome carries.
+    /// The servers this phone pairs directly, on or off, by the `identity` their welcome carries:
+    /// one turned off stays a twin, so its copy through another server stays away too (#2177).
     private func directTwins() -> [String: UUID] {
         var twins: [String: UUID] = [:]
-        for s in servers where s.via == nil && s.on {
+        for s in servers where s.via == nil {
             if let token = Keychain.get(s.id.uuidString) { twins[serverId(token: token)] = s.id }
         }
         return twins
@@ -589,14 +603,15 @@ final class Store {
 
     /// A shared machine this phone also pairs directly draws once, the direct way, while that
     /// way works (#1404). A copy on screen goes only once its twin is connected, so a
-    /// reconnect never takes away a chat the reader is in.
+    /// reconnect never takes away a chat the reader is in. A twin switched off takes its copy with it.
     private func twinUp(_ via: Via, _ twins: [String: UUID]) -> Bool {
         guard let twin = identities[via].flatMap({ twins[$0] }) else { return false }
-        return serverState[twin] == .connected
+        return serverState[twin] == .connected || servers.first { $0.id == twin }?.on == false
     }
 
     /// A copy not on screen stays off while its twin is still coming up, or the sharer is
     /// down too and the copy could do no better: so a launch draws no duplicate, even for a moment.
+    /// A twin switched off is never lost, so its copy stays off as long as it does.
     private func holdBack(_ via: Via, _ twins: [String: UUID]) -> Bool {
         guard let twin = identities[via].flatMap({ twins[$0] }) else { return false }
         return !lost.contains(twin) || lost.contains(via.parent)
@@ -610,6 +625,7 @@ final class Store {
         Task {
             resharing = false
             for (parent, machines) in shared { share(parent, machines) }
+            cover()
         }
     }
 
@@ -620,6 +636,25 @@ final class Store {
               let via = identities.keys.first(where: { relayedId($0.parent, $0.machine) == id }),
               let twin = identities[via].flatMap({ directTwins()[$0] }) else { return id }
         return twin
+    }
+
+    /// Machine `machine` of paired server `parent`, once it is shared here and connected: a sandbox
+    /// that server just made for a task. Its `machines_shared` usually lands first; the share list
+    /// is read again every few seconds in case that was missed.
+    func awaitShared(parent: UUID, machine: String, timeout: Duration = .seconds(90)) async throws -> UUID {
+        let id = relayedId(parent, machine)
+        let end = ContinuousClock.now + timeout
+        var asked = ContinuousClock.now - .seconds(10)
+        while ContinuousClock.now < end {
+            let at = reachable(id)
+            if serverState[at] == .connected { return at }
+            if ContinuousClock.now - asked > .seconds(5) {
+                asked = .now
+                await loadShared(parent)
+            }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        throw DrayError("its machine never answered here")
     }
 
     private static func savedIdentities() -> [Via: String] {
@@ -737,6 +772,7 @@ final class Store {
         // A welcome without one forgets nothing: a server too old to name it says nothing either way.
         if let wake = connections[server]?.welcome?.wake { keepWakeRoute(server, wake) }
         onConnected(server)
+        Task { await flushHeld(server) }
         Task { await loadBots(server) }
         Task { await loadHeld(server) }
         // Its own task: a sandbox's sessions need not wait on this server's.
@@ -905,12 +941,11 @@ final class Store {
             .map(\.key)
     }
 
-    /// A bot's tasks at any depth under any of its chat's sessions, newest
-    /// created first at each level; settled ones drop, held settles included, and a sub-task of one
-    /// hangs under the session that adopted it (`crewRows`).
-    /// Every live server's, since `--machine` puts a task on another one, which
-    /// still names the bot's session as its parent; ids are UUIDs, so they join across servers.
-    func botTasks(_ chat: [SessionKey]) -> [SessionKey] {
+    /// Every unsettled task a session started, one copy per id, keyed by the id of the session
+    /// it hangs under: its parent while that is live, else the one that adopted it (`treeParent`).
+    /// Newest created first. Every live server's, since `--machine` puts a task on another one,
+    /// which still names its parent; ids are UUIDs, so they join across servers.
+    func taskTree() -> [String: [(key: SessionKey, item: SessionItem)]] {
         // One copy per id: a machine paired directly and shared too lists a task twice,
         // and the one to open is the one whose connection is up.
         var copies: [String: (key: SessionKey, item: SessionItem)] = [:]
@@ -924,11 +959,16 @@ final class Store {
         let live = Set(shown.filter { $0.value.archived != true }.map(\.key.id))
         var kids: [String: [(key: SessionKey, item: SessionItem)]] = [:]
         for copy in copies.values {
-            let parent = copy.item.parentSessionId
-            if let p = parent.flatMap({ live.contains($0) ? $0 : nil }) ?? copy.item.adoptedBy ?? parent {
+            if let p = copy.item.parentSessionId.flatMap({ live.contains($0) ? $0 : nil }) ?? copy.item.adoptedBy {
                 kids[p, default: []].append(copy)
             }
         }
+        return kids.mapValues { $0.sorted { ($0.item.created ?? $0.item.modified) > ($1.item.created ?? $1.item.modified) } }
+    }
+
+    /// A bot's tasks at any depth under any of its chat's sessions (`crewRows`).
+    func botTasks(_ chat: [SessionKey]) -> [SessionKey] {
+        let kids = taskTree()
         var out: [SessionKey] = []
         var seen = Set(chat.map(\.id))
         func walk(_ ids: [String]) {
@@ -940,6 +980,15 @@ final class Store {
         }
         walk(chat.reversed().map(\.id))
         return out
+    }
+
+    /// Whether a subtask of `id` is mid-turn and not stopped on a card (`kidsByParent`'s
+    /// `working`). `hiddenOnly` for the list, which nests the rest under their parent itself.
+    func subtaskWorking(_ id: String, hiddenOnly: Bool = false) -> Bool {
+        items.contains { key, item in
+            item.busy && (item.parentSessionId == id || item.adoptedBy == id) && item.parentSessionId != item.sessionId
+                && item.routineRun == nil && (!hiddenOnly || item.hidden == true) && overlaid(item).archived != true && !isAsking(key)
+        }
     }
 
     /// The first card each hidden one of `tasks` is stopped on. A hidden task has no
@@ -1600,9 +1649,9 @@ final class Store {
 
     func respond(_ key: SessionKey, requestId: String, optionId: String) async {
         do {
-            _ = try await connections[key.server]?.call("respond_permission", [
+            try await answerCard(key, "respond_permission", [
                 "sessionId": .string(key.id), "requestId": .string(requestId), "optionId": .string(optionId),
-            ], as: JSON.self)
+            ], [requestId])
             retire(key, requestId)
         } catch {
             lastError = error.localizedDescription
@@ -1612,10 +1661,10 @@ final class Store {
     /// Answers keyed by each question's own text, which is how the CLI matches them.
     func answer(_ key: SessionKey, requestId: String, answers: [String: String]) async {
         do {
-            _ = try await connections[key.server]?.call("answer_questions", [
+            try await answerCard(key, "answer_questions", [
                 "sessionId": .string(key.id), "requestId": .string(requestId),
                 "answers": .object(answers.mapValues(JSON.string)),
-            ], as: JSON.self)
+            ], [requestId])
             retire(key, requestId)
         } catch {
             lastError = error.localizedDescription
@@ -1627,19 +1676,79 @@ final class Store {
     /// saved one (`from`) or to decline. The card closes on the `secret_answered` that follows.
     func answerSecret(_ key: SessionKey, requestId: String, value: String?, keep: Bool,
                       useSaved: Bool, always: Bool, from: String?) async throws {
-        _ = try await call(key.server, "answer_secret_request", [
+        try await answerSecretCard(key, "answer_secret_request", [
             "sessionId": .string(key.id), "requestId": .string(requestId),
             "value": value.map(JSON.string) ?? .null, "keep": .bool(keep),
             "useSaved": .bool(useSaved), "always": .bool(always), "from": from.map(JSON.string) ?? .null,
-        ], as: JSON.self)
+        ], [requestId], declined: value == nil && !useSaved)
     }
 
     /// Answers a grouped card whole: the server checks every field before writing any
     /// file, then tells the agent of them all in one prompt. A declined field is `{requestId}` alone.
     func answerSecrets(_ key: SessionKey, _ answers: [[String: JSON]]) async throws {
-        _ = try await call(key.server, "answer_secret_requests", [
+        let ids = answers.compactMap { a -> String? in if case .string(let id)? = a["requestId"] { id } else { nil } }
+        try await answerSecretCard(key, "answer_secret_requests", [
             "sessionId": .string(key.id), "answers": .array(answers.map(JSON.object)),
-        ], as: JSON.self)
+        ], ids, declined: answers.allSatisfy { $0.count == 1 })
+    }
+
+    /// A card's answer given while its session's server could not be reached.
+    private struct HeldAnswer {
+        let id = UUID()
+        let server: UUID
+        let cmd: String
+        let args: [String: JSON]
+        let requestIds: [String]
+    }
+
+    @ObservationIgnored private var heldAnswers: [HeldAnswer] = []
+
+    /// Answers a card on its session's server. Where that server can't be reached, the card
+    /// closes here at once and the answer goes once it is back (`flushHeld`): a task gone, or a
+    /// child that died with its machine, refuses it then, and it is dropped.
+    private func answerCard(_ key: SessionKey, _ cmd: String, _ args: [String: JSON], _ requestIds: [String]) async throws {
+        if serverState[key.server] == .connected {
+            do {
+                _ = try await call(key.server, cmd, args, as: JSON.self)
+                return
+            } catch {
+                if serverState[key.server] == .connected { throw error }
+            }
+        }
+        heldAnswers.append(HeldAnswer(server: key.server, cmd: cmd, args: args, requestIds: requestIds))
+    }
+
+    /// A decline is held like any answer, its card closed here; a value first wakes a machine
+    /// this phone can wake.
+    private func answerSecretCard(_ key: SessionKey, _ cmd: String, _ args: [String: JSON], _ requestIds: [String],
+                                  declined: Bool) async throws {
+        if declined {
+            try await answerCard(key, cmd, args, requestIds)
+            if answerHeld(requestIds.first) {
+                secretAsks[key]?.removeAll { if case .secretRequested(let r) = $0.payload { requestIds.contains(r.requestId) } else { false } }
+            }
+            return
+        }
+        if serverState[key.server] != .connected { _ = await wake(key.server) }
+        _ = try await call(key.server, cmd, args, as: JSON.self)
+    }
+
+    /// Whether `requestId`'s card was answered here and waits: a reconnect must not draw it again.
+    private func answerHeld(_ requestId: String?) -> Bool {
+        guard let requestId else { return false }
+        return heldAnswers.contains { $0.requestIds.contains(requestId) }
+    }
+
+    /// Sends what was held for `server`, oldest first, dropping each once answered.
+    private func flushHeld(_ server: UUID) async {
+        for h in heldAnswers where h.server == server {
+            do {
+                _ = try await call(server, h.cmd, h.args, as: JSON.self)
+            } catch {
+                if serverState[server] != .connected { return }
+            }
+            heldAnswers.removeAll { $0.id == h.id }
+        }
     }
 
     /// The open asks the card led by `request` draws: its whole group where it is the
@@ -1669,10 +1778,11 @@ final class Store {
             // Replaces what is held: a card answered while the socket was down goes.
             for key in asks.keys where key.server == server { asks[key] = nil }
             for key in tasks.keys where key.server == server { tasks[key] = nil }
-            for a in live.asks { asks[SessionKey(server: server, id: a.sessionId), default: []].append(a) }
+            // A card answered here while it was down stays closed until that answer lands.
+            for a in live.asks where !answerHeld(a.payload.askId) { asks[SessionKey(server: server, id: a.sessionId), default: []].append(a) }
             for key in secretAsks.keys where key.server == server { secretAsks[key] = nil }
             for s in live.secrets ?? [] {
-                if case .secretRequested(let r) = s.payload, r.bot != true {
+                if case .secretRequested(let r) = s.payload, r.bot != true, !answerHeld(r.requestId) {
                     secretAsks[SessionKey(server: server, id: s.sessionId), default: []].append(s)
                 }
             }
@@ -1692,9 +1802,18 @@ final class Store {
             for q in (live.questions ?? []).compactMap(\.value) {
                 questions[SessionKey(server: server, id: q.sessionId), default: []].append(q)
             }
+            for key in suggestions.keys where key.server == server { suggestions[key] = nil }
+            for s in live.suggestions ?? [] { suggestions[SessionKey(server: server, id: s.sessionId)] = s.text }
             stallCards[server] = live.stalls.map { list in
                 Dictionary(list.compactMap(\.value).map { card in (card.botId, card) }, uniquingKeysWith: { _, last in last })
             }
+        case "prompt_suggestion":
+            guard let s = try? decoder.decode(EventFrame<PromptSuggestion>.self, from: data).payload else { return }
+            suggestions[SessionKey(server: server, id: s.sessionId)] = s.text
+        case "prompt_suggestions_changed":
+            // Switched off in the desktop's Settings: what that server sent goes.
+            guard let on = try? decoder.decode(EventFrame<Bool>.self, from: data).payload, !on else { return }
+            for key in suggestions.keys where key.server == server { suggestions[key] = nil }
         case "questions_changed":
             guard let c = try? decoder.decode(EventFrame<QuestionsChanged>.self, from: data).payload else { return }
             let list = c.questions.compactMap(\.value)
@@ -1722,6 +1841,7 @@ final class Store {
             let key = SessionKey(server: server, id: s.sessionId)
             statuses[key] = s
             statusHeard[key, default: 0] += 1
+            if s.status == "in_progress" { suggestions[key] = nil }
             notice(key)
             let ended = items[key]?.busy == true && s.status != "in_progress"
             // A turn ending is when a pull request appears.
@@ -1758,6 +1878,8 @@ final class Store {
             libraryRevision += 1
         case "secrets_changed":
             secretsRevision += 1
+        case "boat_bases_changed":
+            basesRevision[server, default: 0] += 1
         case "machines_shared":
             guard let sharing = try? decoder.decode(EventFrame<Sharing>.self, from: data).payload else { return }
             share(server, sharing.machines)
@@ -1808,7 +1930,7 @@ final class Store {
             tasks[key] = list
             serving[key] = nil
             if list.isEmpty && items[key]?.busy != true { strand(key) }
-        case .userMessage(let text, _, _, _, _, _, _, _):
+        case .userMessage(let text, _, _, _, _, _, _, _, _):
             queued[key]?.removeAll { $0.text == text }
         case .agentSwitched(let to):
             // A move made anywhere, even where its `session_changed` was missed: the picker follows it.

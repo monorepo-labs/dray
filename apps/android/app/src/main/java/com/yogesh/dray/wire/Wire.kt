@@ -206,6 +206,10 @@ data class Sharing(val on: Boolean = false, val machines: List<Machine> = emptyL
 @Serializable
 data class StatusEvent(val sessionId: String, val status: String, val modified: String? = null)
 
+/** `prompt_suggestion`: Claude Code's guess at the reader's next prompt (#1894), never logged. */
+@Serializable
+data class PromptSuggestion(val sessionId: String, val text: String)
+
 @Serializable
 data class TitleEvent(val sessionId: String, val title: String)
 
@@ -214,7 +218,11 @@ data class TitleEvent(val sessionId: String, val title: String)
 data class DeletedEvent(val sessionId: String)
 
 @Serializable
-data class Queued(val id: String, val text: String, val attachmentPaths: List<String> = emptyList())
+data class Queued(val id: String, val text: String, val attachmentPaths: List<String> = emptyList(), val from: QueuedFrom? = null)
+
+/** Who a held relayed prompt came from, as far as its clamp needs: desktop's `MessageSender`. */
+@Serializable
+data class QueuedFrom(val sessionId: String? = null, val routine: Boolean = false)
 
 /** A command `list_slash_commands` answers: the harness's own, the reader's and every plugin's. */
 @Serializable
@@ -323,7 +331,7 @@ sealed interface Payload {
     data class UserMessage(
         val text: String, val fromTitle: String?, val fromId: String?, val queued: Boolean,
         val images: List<ImageRef>, val kickoff: Boolean, val fromBot: String?,
-        val replyTo: ReplyRef? = null,
+        val replyTo: ReplyRef? = null, val fromRoutine: Boolean = false,
     ) : Payload
     data class AssistantText(val text: String) : Payload
     data class ToolStarted(val callId: String, val name: String, val toolType: String, val input: JsonElement, val title: String?) : Payload
@@ -388,6 +396,7 @@ sealed interface Payload {
                     queued = o["queued"].bool ?: false, images = images(o),
                     kickoff = o["kickoff"].bool ?: false, fromBot = from["botId"].str,
                     replyTo = decodeOrNull<ReplyRef>(o["replyTo"]),
+                    fromRoutine = from["routine"].bool ?: false,
                 )
             }
             "assistant_text" -> AssistantText(o["text"].str ?: return null)

@@ -499,9 +499,13 @@ locked: boolean, };
  */
 export type AppFailure = { path: string, 
 /**
- * The command and the last lines it printed.
+ * The lines of its output that say why.
  */
-error: string, };
+error: string, 
+/**
+ * Its full output's key for [`boat_base_log`], where it was kept.
+ */
+log: string | null, };
 
 /**
  * What is on disk.
@@ -567,6 +571,11 @@ cloudBotSize: string | null,
  * `None` is `default`. Kept by the server holding the Boat key.
  */
 boatSize: string | null, 
+/**
+ * The same pick on every other sandbox provider, by its id (`instabox`,
+ * `agent37`, `e2b`): each names its sizes its own way.
+ */
+sandboxSizes: { [key in string]: string }, 
 /**
  * Whether Claude Code is asked for its guess at the next prompt after
  * each turn (#1894). Here because the server spawns the child, turns no
@@ -692,9 +701,10 @@ taskType: string, description: string, };
 export type BaseApp = { name: string, path: string, enabled: boolean, build: string, test: string, };
 
 /**
- * What a base's sandbox is doing: a build, or Dray alone updated on it.
+ * What a base's sandbox is doing: a build, or Dray or the sign-ins alone
+ * updated on it.
  */
-export type BaseJob = "build" | "auto" | "updateDray";
+export type BaseJob = "build" | "auto" | "updateDray" | "signIns";
 
 /**
  * A project's base setup as saved: the fields of Cloud's, env by name alone.
@@ -726,13 +736,18 @@ export type BlockRef = { messageId: string, index: number, };
 export type BlockType = { "type": "text" } | { "type": "thinking" } | { "type": "tool_use", id: string, name: string, };
 
 /**
- * What Settings shows of this server's Boat connection. Never the key.
+ * What Settings shows of this server's connection to a provider account.
+ * Never the key.
  */
 export type BoatAccount = { connected: boolean, 
 /**
- * Who Boat says the key belongs to.
+ * Who the provider says the key belongs to, where it says.
  */
 login: string | null, 
+/**
+ * The org the key acts in, where the provider names one.
+ */
+org: string | null, 
 /**
  * Why the saved key no longer works, where it doesn't.
  */
@@ -795,7 +810,12 @@ autoFrom: string | null,
  * Apps whose build failed in the last build. One app failing leaves the
  * rest of the base worth saving, so it is marked here, not the build.
  */
-failedApps: Array<AppFailure>, };
+failedApps: Array<AppFailure>, 
+/**
+ * When the last build was called off, none once another job starts. A
+ * cancel puts the base back as it was, which read as nothing happening.
+ */
+cancelledAt: string | null, };
 
 /**
  * The sign-ins sandbox's Dray, for Settings to offer an update: every new
@@ -822,7 +842,7 @@ export type BoatPhase = "running" | "stopped" | "resuming";
 export type BoatSize = { id: string, name: string, vcpu: number, memoryGb: number, };
 
 /**
- * The sizes the reader's Boat plan starts, and the one new tasks get.
+ * The sizes the reader's plan starts, and the one new tasks get.
  */
 export type BoatSizes = { sizes: Array<BoatSize>, picked: string, };
 
@@ -890,11 +910,12 @@ order?: number | null,
 autoMerge?: boolean, };
 
 /**
- * A Blobatar face: which silhouette and which hue. Strings and degrees rather
- * than the library's 0–1 trait positions, so a later generation of the
- * library moving its cut points cannot change a face somebody picked.
+ * A bot's face: which shape and which colour, by name. `hue` is the colour as
+ * degrees, the only thing a build from before colour names reads, so every
+ * pick writes the nearest one beside the name; a face saved with no name is
+ * read off its hue alone (#2034).
  */
-export type BotAvatar = { shape: string, hue: number, };
+export type BotAvatar = { shape: string, hue: number, colour?: string, };
 
 /**
  * A packed bot, waiting on the server that packed it to be carried away.
@@ -974,7 +995,15 @@ defaultBase: string | null,
  */
 dirty: number, };
 
-export type BuildStep = { name: string, detail: string | null, state: StepState, };
+export type BuildStep = { name: string, 
+/**
+ * What the step is working from; once it failed, why it did.
+ */
+detail: string | null, state: StepState, 
+/**
+ * A failed step's full output, by its key for [`boat_base_log`].
+ */
+log: string | null, };
 
 /**
  * Everything that changed between two snapshots.
@@ -1614,7 +1643,7 @@ identifier: string, title: string, url: string, };
  * them. Deliberately not a pair of booleans: assigned *and* created is a
  * question nobody asks, and two flags can express it.
  */
-export type IssueScope = "assigned" | "created" | "all";
+export type IssueScope = "assigned" | "created" | "all" | "involved";
 
 export type IssueState = { 
 /**
@@ -2264,6 +2293,8 @@ lastSelected: string, };
  */
 export type PromptSuggestionEvent = { sessionId: string, text: string, };
 
+export type Provider = "boat" | "instabox" | "agent37" | "e2b";
+
 /**
  * A provider to offer in the Add-account flow.
  */
@@ -2500,6 +2531,15 @@ nextRun: string | null, lastResult: RunResult | null, };
 export type RunResult = { outcome: string, text?: string, at: string, };
 
 /**
+ * One account this server holds a key for, as Settings lists it.
+ */
+export type SandboxAccount = { 
+/**
+ * What every `boat_*` command's `provider` argument takes to act on it.
+ */
+id: string, provider: Provider, account: BoatAccount, };
+
+/**
  * What a save did. `Stale` is not an error: the file moved under the reader,
  * so their text is still in the editor and theirs to force through.
  */
@@ -2637,7 +2677,11 @@ transcription: boolean,
 /**
  * An update landed on the server and it restarts onto it once idle.
  */
-restarting: boolean, 
+restarting: boolean,
+/**
+ * The server opens a second terminal on it rather than joining the first.
+ */
+terminalTabs: boolean,
 /**
  * Stopped and resuming, for a boat sandbox and a Dray Cloud machine alike.
  */
@@ -2666,7 +2710,12 @@ viaMachine: string | null,
  * What machine it is, for Settings' icon: the live welcome's word, else
  * the last one saved, else `Server`.
  */
-kind: ServerKind, };
+kind: ServerKind, 
+/**
+ * The provider a task's sandbox is on, where it is one the reader
+ * brought their own account for: named by it wherever a machine is.
+ */
+provider?: Provider, };
 
 export type ServerKind = "mac" | "linux" | "windows" | "boat" | "cloud" | "server";
 
@@ -3087,6 +3136,13 @@ approvalPolicy: PermissionMode | null, sandbox: string | null, writableRoots: Ar
 export type SetupSave = { branch: string, runtime: string, install: string, workspace: string | null, apps: Array<BaseApp>, env: Array<EnvSave>, };
 
 /**
+ * The ways in a sign-in dialog offers, outside the Agents page: the agent's
+ * own login first, then the key routes `add_agent_account` and the sandbox
+ * take. `providers` is who a key can be for, where the agent asks.
+ */
+export type SignInChoices = { options: Array<AuthOption>, providers: Array<ProviderChoice>, };
+
+/**
  * How the reader chose to sign in, passed through to the site.
  */
 export type SignInMethod = "github" | "google" | "email";
@@ -3136,7 +3192,12 @@ who: string | null,
 /**
  * The plan, as the CLI names it (`plus`, `pro`…). Codex's alone.
  */
-plan: string | null, at: string, };
+plan: string | null, at: string, 
+/**
+ * The method's label where it was a pasted key ("Anthropic API key"),
+ * none for the agent's own login.
+ */
+method?: string, };
 
 /**
  * One command the user may type. `name` carries no leading slash — the picker
@@ -3589,6 +3650,24 @@ defaultBranch: string | null,
  * over-offering costs a wasted click and under-offering hides the action.
  */
 aheadOfBase: number | null, };
+
+/**
+ * Something to start on, read off a checkout for onboarding's first-task page
+ * when its repository has no open issues or pull requests.
+ */
+export type WorkSuggestion = { title: string, 
+/**
+ * The branch or file it came from, drawn small beside the title.
+ */
+detail: string, 
+/**
+ * Unix seconds of the commit it came from, for a "2d" after `detail`.
+ */
+at: number | null, 
+/**
+ * What the bot is told when it is picked.
+ */
+prompt: string, };
 
 /**
  * What removing this worktree would cost, read once so the dialog and the

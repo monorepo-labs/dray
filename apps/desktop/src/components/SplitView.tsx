@@ -10,7 +10,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useHasDraft } from "@/hooks/useDraft";
 import type { PaneState } from "@/hooks/useSessions";
 import { DROP_ATTR, startSessionDrag, useSessionDrag, type DropTarget } from "@/lib/dragSession";
-import { basename } from "@/lib/format";
+import { projectTitle } from "@/lib/scratch";
 import { dropLabel, paneOrder, type Region, type SplitGroup } from "@/lib/groups";
 import { IS_MAC } from "@/lib/platform";
 import { sessionBranch } from "@/lib/pr";
@@ -264,7 +264,7 @@ function PaneHeader({
           start of the header, where the eye lands first. */}
       {focused && <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-primary" />}
       <span className="flex min-w-0 items-center gap-1.5">
-        <span className="shrink-0 text-muted-foreground">{basename(item.projectPath)}</span>
+        <span className="shrink-0 text-muted-foreground">{projectTitle(item.projectPath)}</span>
         <span aria-hidden className="shrink-0 text-muted-foreground/50">
           /
         </span>

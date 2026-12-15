@@ -10,7 +10,7 @@ const SHINE_AT = 1600;
 const LIT_AT = SHINE_AT + 500;
 /// The shimmer peaks just after the light sets off.
 const SHIMMER_AT = SHINE_AT + 300;
-/// The song runs silent under the logo and is up at full volume by this.
+/// The song runs silent under the logo and is up at its level by this.
 export const MUSIC_UP_AT = 4900;
 const LOGO_OUT_AT = 4600;
 const TEXT_AT = 5200;

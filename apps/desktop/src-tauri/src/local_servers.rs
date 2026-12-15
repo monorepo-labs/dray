@@ -82,6 +82,17 @@ pub(crate) fn descendants(root: u32) -> HashSet<u32> {
     subtree(&processes().children, root)
 }
 
+/// The processes `pid` started.
+#[cfg(not(unix))]
+pub(crate) fn children(pid: u32) -> Vec<u32> {
+    processes().children.remove(&pid).unwrap_or_default()
+}
+
+/// A process's bare program name, `node` for `/usr/bin/node server.js`.
+pub(crate) fn program_name(pid: u32) -> Option<String> {
+    Some(processes().name(pid).to_string()).filter(|n| !n.is_empty())
+}
+
 /// The machine's processes: who started whom, and each one's command line.
 #[derive(Default)]
 struct Processes {

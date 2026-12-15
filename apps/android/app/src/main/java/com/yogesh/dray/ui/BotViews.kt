@@ -75,7 +75,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yogesh.dray.model.BotItem
+import com.yogesh.dray.model.PROMPT_LINES
 import com.yogesh.dray.model.BotRow
+import com.yogesh.dray.model.BotFaces
 import com.yogesh.dray.model.BotVerdict
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
@@ -85,6 +87,8 @@ import com.yogesh.dray.model.lessonKind
 import com.yogesh.dray.model.prStatus
 import com.yogesh.dray.model.previewLine
 import com.yogesh.dray.model.runningLabel
+import com.yogesh.dray.model.nestTasks
+import com.yogesh.dray.model.treeParent
 import com.yogesh.dray.model.verdictOf
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.store.Stall
@@ -99,6 +103,7 @@ import com.yogesh.dray.store.stalls
 import com.yogesh.dray.store.dismissQuestion
 import com.yogesh.dray.store.TaskState
 import com.yogesh.dray.store.task
+import com.yogesh.dray.store.taskPr
 import com.yogesh.dray.store.taskGroups
 import com.yogesh.dray.wire.Bot
 import com.yogesh.dray.wire.ImageRef
@@ -143,8 +148,9 @@ private val unread = Color(0xFFCC272E)
 
 /**
  * A bot in the list, the desktop sidebar's inbox row: its face, its name over how long since it
- * last spoke, and one line of its newest reply — typing dots while it works. The face carries the
- * state: yellow while it waits on the reader, the unread count once a reply lands. A long press
+ * last spoke, and one line of its newest reply. The face carries the state ([BotFaces.faceOf]):
+ * typing-dot eyes while it works, alive while it waits on the reader or a reply sits unread, with
+ * a yellow dot or the unread count beside it. A long press
  * opens the desktop row's menu: Edit and Delete bot.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -172,7 +178,7 @@ fun BotListRow(server: String, bot: Bot, chat: SessionKey?, onClick: () -> Unit)
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box {
-                BotFace(bot, 48.dp)
+                BotFace(bot, 48.dp, look = BotFaces.faceOf(busy = item?.busy == true, asking = asking, unread = isUnread))
                 Box(Modifier.align(Alignment.BottomEnd)) { Badge(asking, isUnread, preview?.replies ?: 0) }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -189,9 +195,7 @@ fun BotListRow(server: String, bot: Bot, chat: SessionKey?, onClick: () -> Unit)
                 // A server that words the line sends it plain; an older one sends the raw reply.
                 val line = preview?.takeIf { it.plain }?.text
                     ?: previewLine(preview?.text ?: bot.greeting?.lastOrNull() ?: bot.welcome ?: "")
-                if (item?.busy == true && !asking) {
-                    Box(Modifier.heightIn(min = 20.dp), contentAlignment = Alignment.CenterStart) { TypingDots() }
-                } else if (line.isNotEmpty()) {
+                if (line.isNotEmpty()) {
                     Text(line, style = Dray.Font.subhead.copy(color = Dray.secondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -339,7 +343,7 @@ fun NewDivider() {
  * its top corner, where it lands without moving anything — see [ReplyBubble].
  */
 @Composable
-fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: String? = null, replyTo: ReplyRef? = null, eventId: String? = null) {
+fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: String? = null, replyTo: ReplyRef? = null, eventId: String? = null, lines: Int = PROMPT_LINES) {
     Column(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         // A message of pictures alone has no bubble, so the badge sits on the first one's corner.
         if (images.isNotEmpty()) BoxWithConstraints {
@@ -354,7 +358,7 @@ fun BotUserBubble(text: String, images: List<ImageRef> = emptyList(), reaction: 
                         .padding(horizontal = 14.dp, vertical = 10.dp).width(IntrinsicSize.Max),
                 ) {
                     replyTo?.let { ReplyQuote(it) }
-                    ClampedText(text, Dray.Font.body.copy(color = Dray.onSent))
+                    ClampedText(text, Dray.Font.body.copy(color = Dray.onSent), lines = lines)
                 }
                 reaction?.let { Box(Modifier.align(Alignment.TopStart).hung(x = (-32).dp)) { ReactionBadge(it) } }
             }
@@ -440,7 +444,8 @@ private fun BotRowView(key: SessionKey, row: BotRow, late: Boolean, openTask: (S
             is BotItem.Task -> line("Started a new task") { taskChip(item.sessionId, item.title) }
             is BotItem.BotMessage -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 line("Message from") { botChip(item.botId, item.title) }
-                BotUserBubble(item.text)
+                // Another bot's message, so desktop's one-line clamp.
+                BotUserBubble(item.text, lines = 1)
             }
             is BotItem.BotSent -> line("Messaged") { botChip(item.botId, item.name) }
             is BotItem.Learned -> LearnedRow(SessionKey(key.server, item.sessionId), item)
@@ -913,7 +918,10 @@ private fun StallRowView(chat: SessionKey, s: Stall, reading: Boolean, reply: ((
         Modifier.fillMaxWidth().clip(RoundedCornerShape(Dray.Radius.md)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        BotFace(s.task.id, size = 32.dp)
+        BotFace(
+            s.task.id, size = 32.dp,
+            look = BotFaces.faceOf(busy = s.item.busy, asking = LocalStore.current.isAsking(s.task), unread = s.item.status == "completed"),
+        )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 // The title and its PR take every free width, so the title is cut only where the rest
@@ -1013,7 +1021,7 @@ fun BotTasksSheet(
     /** The state a task files under, the desktop's `rowState`: the PR wins over working, since merging is what the reader came for. */
     fun state(key: SessionKey, item: SessionItem): TaskState {
         if (store.isAsking(key)) return TaskState.Asking
-        val pr = store.prMark(key, item)
+        val pr = store.taskPr(key, item)
         if (pr != null && pr.state == "OPEN" && !pr.isDraft) {
             if (verdictOf(pr) == BotVerdict.Ready) return TaskState.Ready
             if (prStatus(pr) in setOf("checksRunning", "needsReview", "unknown")) return TaskState.Soon
@@ -1022,7 +1030,12 @@ fun BotTasksSheet(
         return TaskState.Idle
     }
 
-    val groups = taskGroups(tasks.mapNotNull { k -> store.task(k)?.let { k to it } }, ::state)
+    val live = store.items.values.filter { it.archived != true }.map { it.sessionId }.toSet()
+    val held = tasks.mapNotNull { k -> store.task(k)?.let { k to it } }
+    // Each listed task's subtasks sit under it rather than filing on their own.
+    val nested = nestTasks(held, { it.first.id }, { treeParent(it.second, live) })
+        .let { (top, kids) -> top to kids.mapValues { e -> e.value.map { it.first } } }
+    val groups = taskGroups(nested.first, ::state)
 
     val routines = rememberBotRoutines(server, bot.id)
     var openRoutine by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1073,11 +1086,19 @@ fun BotTasksSheet(
                 Modifier.fillMaxWidth().padding(vertical = 32.dp).wrapContentWidth().widthIn(max = 280.dp),
                 style = Dray.Font.subhead.copy(color = Dray.secondary), textAlign = TextAlign.Center,
             )
+            // A subtask follows its parent wherever the parent files, one step in, on rails. `guides` says,
+            // per level above, whether that line carries on below.
+            @Composable
+            fun draw(k: SessionKey, depth: Int, guides: List<Boolean>, seen: Set<String>) {
+                val under = nested.second[k.id].orEmpty().filter { it.id !in seen }
+                TaskRow(server, k, depth, guides, opens = under.isNotEmpty()) { dismiss(); open(k) }
+                under.forEachIndexed { i, kid -> draw(kid, depth + 1, guides + (i < under.lastIndex), seen + kid.id) }
+            }
             // The desktop Tasks tab's break between groups, each under its label.
             groups.forEachIndexed { i, group ->
                 if (i > 0) Spacer(Modifier.height(16.dp))
                 group.state.label?.let { TaskGroupLabel(it, group.rows.size) }
-                for (k in group.rows) TaskRow(server, k) { dismiss(); open(k) }
+                for (k in group.rows) draw(k, 0, emptyList(), setOf(k.id))
             }
             // The desktop More tab's order: Library, attachments, routines.
             BotLibrary(library, opener::open)
@@ -1097,22 +1118,42 @@ private fun TaskGroupLabel(label: String, count: Int) {
 }
 
 @Composable
-private fun TaskRow(server: String, key: SessionKey, onClick: () -> Unit) {
+private fun TaskRow(
+    server: String, key: SessionKey,
+    /** How far under a listed task this subtask sits; 0 for a task. */
+    depth: Int,
+    /** Per level above, whether that ancestor's line carries on below this row. The last is the parent's. */
+    guides: List<Boolean>,
+    /** Subtasks of its own follow it. */
+    opens: Boolean,
+    onClick: () -> Unit,
+) {
     val store = LocalStore.current
     val item = store.task(key) ?: return
-    val asking = store.isAsking(key)
-    val pr = store.prMark(key, item)
+    val sub = depth > 0
+    // A subtask waits on its parent, not the reader: it never draws as asking.
+    val asking = !sub && store.isAsking(key)
+    val pr = store.taskPr(key, item)
+    val working = item.busy && !store.isAsking(key)
+    val background = store.inBackground(key) && !asking
+    // A subtask says only whether it is working, and keeps no room for the orb while it is not.
+    val faced = !sub || working
+    // A subtask a step shorter than its task.
+    val height = if (sub) 40.dp else 48.dp
     Row(
-        Modifier.fillMaxWidth().height(48.dp).alpha(if (item.aside == true) 0.3f else 1f).clip(RoundedCornerShape(Dray.Radius.md))
-            .clickable(onClick = onClick).padding(horizontal = 12.dp),
+        Modifier.fillMaxWidth().height(height)
+            .lineageRails(depth, guides, opens, mid = height / 2, clear = if (faced) 13.dp else 8.dp)
+            .alpha(if (item.aside == true) 0.3f else 1f).clip(RoundedCornerShape(Dray.Radius.md))
+            .clickable(onClick = onClick)
+            .padding(start = if (sub) Rails.x + Rails.step * (depth - 1) + Rails.elbow else 12.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+        if (faced) Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
             when {
-                item.busy && !asking -> Orb(OrbKind.Working)
-                store.inBackground(key) && !asking -> Orb(OrbKind.Background)
-                else -> BotFace(key.id, size = 22.dp)
+                working -> Orb(OrbKind.Working)
+                background -> Orb(OrbKind.Background)
+                else -> BotFace(key.id, size = 22.dp, look = BotFaces.faceOf(asking = asking, unread = item.status == "completed"))
             }
         }
         Text(

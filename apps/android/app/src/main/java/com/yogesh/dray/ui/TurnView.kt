@@ -103,7 +103,7 @@ fun TurnView(turn: Turn) {
                     if (!turn.finalLifted && collapsible && i == segments.lastIndex && !isOpen) finalShown = true
                 }
                 seg.cards.forEach { ItemRow(it) }
-                seg.prompt?.let { UserBubble(TurnPrompt(it.text, it.from, it.images, it.replyTo), queued = false, eventId = it.id) }
+                seg.prompt?.let { UserBubble(TurnPrompt(it.text, it.from, it.images, it.replyTo, it.lines), queued = false, eventId = it.id) }
             }
         } else {
             turn.work.forEach { ItemRow(it) }
@@ -128,7 +128,7 @@ fun ItemRow(item: Item) {
         is Item.Text -> AgentWords(item.id, item.text)
         is Item.Tool -> ToolRow(item.call)
         is Item.Group -> GroupRow(item)
-        is Item.Prompt -> UserBubble(TurnPrompt(item.text, item.from, item.images, item.replyTo), eventId = item.id)
+        is Item.Prompt -> UserBubble(TurnPrompt(item.text, item.from, item.images, item.replyTo, item.lines), eventId = item.id)
         is Item.Failure -> FailureRow(item.text)
         is Item.Secret -> SecretItemLine(item)
     }
@@ -192,7 +192,7 @@ fun UserBubble(prompt: TurnPrompt, queued: Boolean = false, cancel: (() -> Unit)
                         .padding(horizontal = 14.dp, vertical = 10.dp).width(IntrinsicSize.Max),
                 ) {
                     prompt.replyTo?.let { ReplyQuote(it) }
-                    ClampedText(prompt.text, Dray.Font.body.copy(color = Dray.onSent))
+                    ClampedText(prompt.text, Dray.Font.body.copy(color = Dray.onSent), lines = prompt.lines)
                 }
             }
         }

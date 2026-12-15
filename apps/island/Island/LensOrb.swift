@@ -16,7 +16,7 @@ struct LensOrb: View {
     var body: some View {
         OrbDriver(size: size, level: level, state: state) { f in
             Rectangle()
-                .colorEffect(Shader(function: ShaderLibrary.default.lens,
+                .colorEffect(Shader(function: orbShaders.lens,
                                     arguments: f.args + PrismOrb.rainbow.map { .color($0) } + [
                                         .float(Float(f.spin)), .float(Float(f.curl)),
                                         .image(backdrop.image ?? Backdrop.blank),

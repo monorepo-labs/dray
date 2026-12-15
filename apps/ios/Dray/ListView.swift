@@ -678,7 +678,9 @@ struct SessionRow: View {
                 rail: store.isAsking(key) ? Theme.accent : item.status == "completed" ? Theme.add : nil,
                 lines: lines, pr: pr,
                 checks: pr?.state == "OPEN" && pr?.checksState == "RUNNING", working: item.busy,
-                offline: store.lost.contains(key.server))
+                offline: store.lost.contains(key.server),
+                // Hidden subtasks alone, since the list nests the rest under this row.
+                subtasks: item.archived != true && store.subtaskWorking(key.id, hiddenOnly: true))
     }
 }
 
@@ -695,6 +697,8 @@ struct RowLine: View {
     var working = false
     /// Its server has been down a while: the row is what it last answered, so nothing on it is live.
     var offline = false
+    /// One of its hidden subtasks is at work.
+    var subtasks = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -712,6 +716,7 @@ struct RowLine: View {
                 .foregroundStyle(Theme.text.opacity(0.88))
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if subtasks { SubtaskSpinner().padding(.leading, Theme.Space.s) }
             Group {
                 if offline {
                     // The desktop's offline mark, never the orb: nobody can say it is still working.
@@ -739,27 +744,30 @@ struct RowLine: View {
 
 /// One depth of a child's connector, solid #404040: the elbow into the row at
 /// its own depth, a straight line where an ancestor's sibling is still to come.
-private struct Elbow: View {
+/// Opaque and stroked as one path, so a joint draws no brighter than the line.
+struct Elbow: View {
     /// This row's own depth, which draws the curve into the title.
     let own: Bool
     let runsOn: Bool
+    var height: CGFloat = 44
 
     var body: some View {
         Canvas { ctx, size in
+            let mid = size.height / 2
             var p = Path()
             if runsOn {
                 p.move(to: CGPoint(x: 6, y: 0))
                 p.addLine(to: CGPoint(x: 6, y: size.height))
             }
             if own {
-                p.move(to: CGPoint(x: 6, y: runsOn ? 12 : 0))
-                if !runsOn { p.addLine(to: CGPoint(x: 6, y: 12)) }
-                p.addQuadCurve(to: CGPoint(x: 16, y: 22), control: CGPoint(x: 6, y: 22))
-                p.addLine(to: CGPoint(x: 20, y: 22))
+                p.move(to: CGPoint(x: 6, y: runsOn ? mid - 10 : 0))
+                if !runsOn { p.addLine(to: CGPoint(x: 6, y: mid - 10)) }
+                p.addQuadCurve(to: CGPoint(x: 16, y: mid), control: CGPoint(x: 6, y: mid))
+                p.addLine(to: CGPoint(x: 20, y: mid))
             }
             ctx.stroke(p, with: .color(Theme.connector), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
         }
-        .frame(width: 24, height: 44)
+        .frame(width: 24, height: height)
         .accessibilityHidden(true)
     }
 }

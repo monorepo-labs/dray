@@ -14,6 +14,10 @@ const FIELD =
 const BUTTON =
   "inline-flex h-10 w-full cursor-pointer items-center justify-center rounded-[6px] border border-white/20 px-4 text-[14px] leading-5 font-medium text-white transition-colors hover:bg-white/10 disabled:opacity-60 light:border-black/15 light:text-[#0A0A0A] light:hover:bg-black/5";
 
+// The hero's filled button, for where the form is the page's main ask.
+const PRIMARY =
+  "inline-flex h-10 w-full cursor-pointer items-center justify-center rounded-[6px] bg-white px-4 text-[14px] leading-5 font-medium text-[#0B0B0F] shadow-[inset_0_-1px_0_#4D4C4C,0_1px_2px_#00000040,0_10px_28px_-10px_#00000099] transition-opacity hover:opacity-90 disabled:opacity-60 light:bg-[#0A0A0A] light:text-white light:shadow-[inset_0_-1px_0_#000,0_1px_2px_#00000040]";
+
 type State = "idle" | "sending" | "sent" | "invalid" | "slow" | "failed";
 
 const STATUS: Partial<Record<State, string>> = {
@@ -26,14 +30,17 @@ const STATUS: Partial<Record<State, string>> = {
 /// A phone visitor's way to the desktop app: their address, and the
 /// `/download` link mailed to it. The address goes to the route and nowhere
 /// else — never to PostHog, never into a URL. `from` names its place, as the
-/// download buttons' does; `onBlue` lightens the error for the closing band.
+/// download buttons' does; `onBlue` lightens the error for the closing band;
+/// `primary` fills the button where the form leads a phone's page.
 export function EmailLink({
   from,
   onBlue = false,
+  primary = false,
   className = "",
 }: {
   from: "hero" | "cta" | "downloads";
   onBlue?: boolean;
+  primary?: boolean;
   className?: string;
 }) {
   const [email, setEmail] = useState("");
@@ -80,8 +87,8 @@ export function EmailLink({
           }}
           className={FIELD}
         />
-        <button type="submit" disabled={state === "sending"} className={BUTTON}>
-          {state === "sending" ? "Sending…" : "Email me the link"}
+        <button type="submit" disabled={state === "sending"} className={primary ? PRIMARY : BUTTON}>
+          {state === "sending" ? "Sending…" : primary ? "Email me the download link" : "Email me the link"}
         </button>
       </div>
       <p

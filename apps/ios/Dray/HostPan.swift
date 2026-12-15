@@ -6,8 +6,8 @@ import UIKit
 /// sheet's header, which the sheet's own drag takes. The recogniser goes on that page's view,
 /// which sees every touch on it; this one sits under the content and is never touched.
 struct HostPan: UIViewRepresentable {
-    /// In from the screen's right edge, or anywhere in the view's top band this many points deep.
-    enum Start { case rightEdge, top(CGFloat) }
+    /// In from the screen's right or left edge, or anywhere in the view's top band this many points deep.
+    enum Start { case rightEdge, leftEdge, top(CGFloat) }
     let start: Start
     /// Called once a drag, with how far it has gone: as an edge swipe begins, as a top drag ends.
     let action: (CGPoint) -> Void
@@ -23,12 +23,13 @@ struct HostPan: UIViewRepresentable {
 
         init(_ start: Start) {
             self.start = start
-            if case .rightEdge = start {
+            switch start {
+            case .rightEdge, .leftEdge:
                 // UIKit's own, which takes only a touch that starts at the edge: no code block or table reaches it.
                 let edge = UIScreenEdgePanGestureRecognizer()
-                edge.edges = .right
+                if case .rightEdge = start { edge.edges = .right } else { edge.edges = .left }
                 pan = edge
-            } else {
+            case .top:
                 pan = UIPanGestureRecognizer()
             }
             super.init(frame: .zero)

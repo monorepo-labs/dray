@@ -1,5 +1,5 @@
 use crate::events::ApprovalPolicy;
-use crate::harness::{claude_code, read_stderr, record_failure, Harness::ClaudeCode};
+use crate::harness::{claude_code, read_stderr, record_failure, record_unsupported_request, Harness::ClaudeCode};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker};
 use crate::store::next_seq_by_session_id;
@@ -20,6 +20,7 @@ pub mod control;
 pub mod mapper;
 pub mod models;
 pub mod no_reply;
+pub mod nudge;
 pub mod permissions;
 pub mod warm;
 use permissions::PendingPermissions;
@@ -407,9 +408,11 @@ async fn read_stdout(
                 // blocked on. Refused by its id alone, the same answer an
                 // unmodelled subtype gets below, or the turn hangs.
                 if let Some(request_id) = permissions::unparsed_request_id(&line) {
-                    record_failure(ClaudeCode, session_id, "unsupported_request", &why, &line).await;
-                    let denial = permissions::auto_deny_response(
+                    let subtype = permissions::request_subtype(&line);
+                    record_unsupported_request(ClaudeCode, session_id, &subtype, &why, &line).await;
+                    let denial = permissions::refusal(
                         &request_id,
+                        &subtype,
                         "This client could not read that request.",
                     );
                     if let Err(err) = crate::session::write_line(&stdin, &denial).await {
@@ -458,16 +461,36 @@ async fn read_stdout(
             request: parser::ControlRequest::Unsupported,
         } = &claude_event
         {
-            record_failure(ClaudeCode, session_id, "unsupported_request", "unanswerable", &line).await;
+            let subtype = permissions::request_subtype(&line);
+            record_unsupported_request(ClaudeCode, session_id, &subtype, "unanswerable", &line).await;
 
-            let denial = permissions::auto_deny_response(
+            let denial = permissions::refusal(
                 request_id,
+                &subtype,
                 "This client cannot answer that request.",
             );
             if let Err(err) = crate::session::write_line(&stdin, &denial).await {
                 eprintln!("[claude auto-deny err] {err}");
             }
             continue;
+        }
+
+        // An elicitation with no card — a form with fields, a sign-in link —
+        // is declined in its own shape, and filed so we learn who asks. One
+        // with a card goes on to the mapper.
+        if let ClaudeCodeEvent::ControlRequest {
+            request_id,
+            request: parser::ControlRequest::Elicitation(elicitation),
+        } = &claude_event
+        {
+            if let Some(why) = permissions::elicitation_unanswerable(elicitation) {
+                record_unsupported_request(ClaudeCode, session_id, "elicitation", &why, &line).await;
+                let decline = permissions::refusal(request_id, "elicitation", "");
+                if let Err(err) = crate::session::write_line(&stdin, &decline).await {
+                    eprintln!("[claude elicitation decline err] {err}");
+                }
+                continue;
+            }
         }
 
         // Parsed, but only by a catch-all — the line is a subtype this build

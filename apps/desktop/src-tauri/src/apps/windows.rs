@@ -277,22 +277,7 @@ fn quote_arg(arg: &str) -> String {
 
 /// Git for Windows' `bash.exe`, which every agent here already runs under.
 fn git_bash() -> Option<PathBuf> {
-    // The first `git.exe` on `PATH` may be `mingw64\bin`'s, two levels down,
-    // so every one is asked until one has a `bash.exe` beside its install.
-    let beside_git = || {
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path).find_map(|dir| {
-            if !dir.join("git.exe").is_file() {
-                return None;
-            }
-            dir.ancestors().skip(1).take(2).map(|git| git.join("bin").join("bash.exe")).find(|p| p.is_file())
-        })
-    };
-    ["%ProgramFiles%\\Git\\bin\\bash.exe", "%LOCALAPPDATA%\\Programs\\Git\\bin\\bash.exe"]
-        .iter()
-        .filter_map(|p| expand(p))
-        .find(|p| p.is_file())
-        .or_else(beside_git)
+    crate::binpath::git_for_windows().map(|root| root.join("bin").join("bash.exe"))
 }
 
 /// Runs one shell line in a console window of its own, through Git Bash: the

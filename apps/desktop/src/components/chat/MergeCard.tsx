@@ -126,7 +126,7 @@ export default function MergeCard({ event }: { event: AgentEvent }) {
   const compact = merged || found === null || (chat.after.get(event.id) ?? 0) >= FULL_FOR;
   const merge = host && ((method: MergeMethod) => host.merge(card, method, chat.bot));
   const open = (e: React.MouseEvent) => host?.open(card.taskId, isModClick(e));
-  const face = <BotAvatar seed={card.taskId} avatar={seededAvatar(card.taskId)} className="block size-full scale-[1.18]" />;
+  const face = <BotAvatar seed={card.taskId} avatar={seededAvatar(card.taskId)} className="block size-full" />;
 
   if (compact) {
     return (

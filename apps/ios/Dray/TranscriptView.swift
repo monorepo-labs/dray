@@ -14,6 +14,7 @@ struct TranscriptView: View {
     @State private var subagent: SubagentRoute?
     @State private var editingBot = false
     @Environment(\.openTask) private var openTask
+    @Environment(\.enterSwitcher) private var enterSwitcher
     @Environment(\.readOnly) private var readOnly
     /// The floating banner's height, kept clear above the first row so it never sits on "Load earlier".
     @State private var bannerHeight: CGFloat = 0
@@ -75,7 +76,7 @@ struct TranscriptView: View {
                         UserBubble(text: q.text, from: nil, queued: true, cancel: q.id == queued.last?.id ? {
                             Haptic.tap()
                             Task { await store.cancelQueued(key) }
-                        } : nil)
+                        } : nil, lines: q.lines)
                     }
                     // Turns held but the refresh failed: what is on screen may be missing newer messages.
                     if transcript != nil, let error = store.transcriptErrors[key] {
@@ -129,6 +130,8 @@ struct TranscriptView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         // A task's chat has the card too, for its open questions alone.
                         StalledCard(chat: key, botId: bot?.id, tasks: botTasks)
+                        // Never in a bot's chat, whose Tasks sheet lists them already.
+                        if bot == nil { SubtasksCard(rows: (store.taskTree()[key.id] ?? []).map(\.key)) }
                         Color.clear.frame(height: 0).id("bottom")
                     }
                 }
@@ -162,8 +165,14 @@ struct TranscriptView: View {
         // A settled chat takes no message, and so no reply.
         .environment(\.reply, readOnly || item?.archived == true ? nil : { store.replies[key] = $0 })
         .page()
-        // The Tasks button is a reach to the top of the screen; a swipe in from the right edge is not.
-        .background { if bot != nil { HostPan(start: .rightEdge) { _ in showingTasks = true } } }
+        // In from the right edge enters the switcher, from what the list shows: never a bot's task, which it hides.
+        // Where there is no switcher, a bot's Tasks, a reach to the top otherwise.
+        .background {
+            let switcher = store.switches(key) ? enterSwitcher : nil
+            if switcher != nil || bot != nil {
+                HostPan(start: .rightEdge) { _ in if let switcher { switcher(key) } else { showingTasks = true } }
+            }
+        }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
         .environment(\.imageServer, store.connection(key.server))
         .environment(\.callSession, key)
@@ -444,7 +453,7 @@ struct TurnView: View {
             $0.items.contains { if case .text(_, let t) = $0 { t == turn.finalText } else { false } }
         }.map(open.contains) ?? false
         VStack(alignment: .leading, spacing: 14) {
-            if let prompt = turn.prompt { UserBubble(text: prompt.text, from: prompt.from, images: prompt.images, replyTo: prompt.replyTo) }
+            if let prompt = turn.prompt { UserBubble(text: prompt.text, from: prompt.from, images: prompt.images, replyTo: prompt.replyTo, lines: prompt.lines) }
             ForEach(turn.lead) { SecretLine(key: key, event: $0) }
             if collapsible || turn.running {
                 ForEach(Array(segments.enumerated()), id: \.offset) { i, segment in
@@ -595,8 +604,8 @@ struct ItemView: View {
             ToolRow(call: call)
         case .group(_, let name, let calls, let targets, let target):
             GroupRow(name: name, calls: calls, targets: targets, target: target)
-        case .prompt(_, let text, let from, let images, let replyTo):
-            UserBubble(text: text, from: from, images: images, replyTo: replyTo)
+        case .prompt(_, let text, let from, let images, let replyTo, let lines):
+            UserBubble(text: text, from: from, images: images, replyTo: replyTo, lines: lines)
         case .failure(_, let text):
             FailureRow(text: text)
         }
@@ -646,6 +655,8 @@ struct UserBubble: View {
     var cancel: (() -> Void)? = nil
     /// What it replies to, quoted at the top of the bubble.
     var replyTo: ReplyRef? = nil
+    /// Lines shown before Show more: one for another agent's message (`clampLines`).
+    var lines = promptLines
 
     var body: some View {
         VStack(alignment: .trailing, spacing: Theme.Space.xs) {
@@ -677,7 +688,7 @@ struct UserBubble: View {
             if !text.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     if let replyTo { ReplyQuote(reply: replyTo) }
-                    ClampedText(text: text)
+                    ClampedText(text: text, lines: lines)
                 }
                     .font(Theme.Font.body)
                     .foregroundStyle(Theme.onSent)
@@ -692,10 +703,11 @@ struct UserBubble: View {
     }
 }
 
-/// A bubble's text stopped at twelve lines, with Show more under it inside the bubble: the
+/// A bubble's text stopped at `lines`, with Show more under it inside the bubble: the
 /// desktop's `ClampedBody`. A paste otherwise fills the transcript and buries its answer.
 struct ClampedText: View {
     let text: String
+    var lines = promptLines
     @State private var open = false
     @State private var shown: CGFloat = 0
     @State private var full: CGFloat = 0
@@ -703,12 +715,11 @@ struct ClampedText: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             Text(text)
-                .lineLimit(open ? nil : 12)
+                .lineLimit(open ? nil : lines)
                 .textSelection(.enabled)
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { shown = $0 }
-                // Measured rather than counted off newlines: whether twelve lines hold it depends
-                // on the width, and a Show more opening onto the same lines does nothing. Twelve, not
-                // the desktop's twenty, which took half a phone screen (Android's too, #1597).
+                // Measured rather than counted off newlines: whether the lines hold it depends on
+                // the width, and a Show more opening onto the same lines does nothing.
                 .background(alignment: .top) {
                     Text(text).fixedSize(horizontal: false, vertical: true).hidden()
                         .onGeometryChange(for: CGFloat.self, of: \.size.height) { full = $0 }

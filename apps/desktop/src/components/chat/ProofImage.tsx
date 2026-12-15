@@ -1,39 +1,38 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode, type SyntheticEvent } from "react";
 
-import { GalleryPicture, pictureLoading, useInImageRow, useMessageMedia } from "@/components/chat/ImageGallery";
+import { GalleryPicture, useInImageRow, useMessageMedia } from "@/components/chat/ImageGallery";
 import ImageLightbox from "@/components/chat/ImageLightbox";
+import { usePictureView } from "@/hooks/usePictureView";
 import { basename } from "@/lib/format";
 import {
   cachedImage,
   forgetImage,
-  holdImage,
+  wantsBytes,
+  isLiveImage,
   markRefused,
+  needsRead,
   readImage,
+  readLanded,
+  type PictureRead,
   rememberImage,
   wasRefused,
 } from "@/lib/imageCache";
+import { dataUrlSize, urlSize, type Size } from "@/lib/pictureSize";
 import { fileSrc, invoke } from "@/lib/transport";
+import { cn } from "@/lib/utils";
 import type { FileBody } from "@/types/events";
 
-/// One observer for every picture, reporting which are on screen. Clipping by
-/// the transcript's scroll box counts, so a picture scrolled out reads as out.
-let observer: IntersectionObserver | null = null;
-const onView = new WeakMap<Element, (inView: boolean) => void>();
-
-function observe(el: Element, report: (inView: boolean) => void): () => void {
-  observer ??= new IntersectionObserver((seen) => {
-    for (const entry of seen) onView.get(entry.target)?.(entry.isIntersecting);
-  });
-  onView.set(el, report);
-  observer.observe(el);
-  return () => {
-    observer?.unobserve(el);
-    onView.delete(el);
-  };
+/// `path`'s size without decoding it: through the URL the webview loads, or,
+/// where that is refused, `read_file`'s bytes, of which only the header is read.
+async function probe(path: string): Promise<Size | null> {
+  if (!wasRefused(path)) {
+    const size = await urlSize(fileSrc(path));
+    if (size) return size;
+    markRefused(path);
+  }
+  const body = await invoke<FileBody>("read_file", { path });
+  return body.kind === "image" ? dataUrlSize(body.dataUrl) : null;
 }
-
-/// What `read_file` answered for one path: `null` while it reads.
-type Read = { path: string; src: string | null; failed: boolean };
 
 /// An image file the agent named in its reply — a screenshot path or a markdown
 /// image — drawn where it is named and opened full size on click. Phrasing
@@ -42,8 +41,9 @@ type Read = { path: string; src: string | null; failed: boolean };
 /// `path` is qualified for the session's server. It loads through `fileSrc`
 /// first, which serves attachments and recordings alone, then through
 /// `read_file`'s `data:` URL, the Files view's own route to any other file.
-/// Whichever drew it is remembered ([imageCache]), so a remount — switching
-/// tasks and back — paints it in its first frame.
+/// Only while near the view ([imageCache]): off screen it draws a placeholder
+/// of its size, and a remount — switching tasks and back — of one left on
+/// screen paints in its first frame.
 ///
 /// Inside a `MessageMedia` it opens the message's viewer, and inside an
 /// `ImageGallery` it is one tile of the row.
@@ -58,64 +58,83 @@ export default function ProofImage({
   fallback?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const [read, setRead] = useState<Read | null>(null);
-  const reading = read?.path === path ? read : null;
-  // Looked up once per path, so the recheck below compares against what drew.
-  const cached = useMemo(() => cachedImage(path), [path]);
-  const hit = reading ? null : cached;
+  const [read, setRead] = useState<PictureRead | null>(null);
+  // A blob the cache let go of is revoked, so a read it no longer answers
+  // for is no read at all.
+  const reading = read?.path === path && (read.src === null || isLiveImage(path, read.src)) ? read : null;
+  const hit = reading ? null : cachedImage(path);
   // Refused before: straight to `read_file`, not a round trip to a 403 first.
   const skipDirect = !hit && !reading && wasRefused(path);
 
-  const src = reading ? reading.src : hit ? hit.src : skipDirect ? null : fileSrc(path);
-  const slot = useMessageMedia(src ? { src, name: basename(path) } : null);
+  // What the picture is, drawn or not: the viewer opens on it. One still to
+  // read is in the viewer too, pending, and reads once stepped to or beside.
+  const real = reading ? reading.src : hit ? hit.src : skipDirect ? null : fileSrc(path);
+  const slot = useMessageMedia(
+    real ? { src: real, name: basename(path) } : { src: "", name: basename(path), pending: true },
+  );
+  const pic = usePictureView(path, { viewing: open || !!slot?.viewing, probe: () => probe(path) });
+  const src = pic.drawn ? real : null;
   const inRow = useInImageRow();
-
-  // On screen as it unmounts: the cache keeps it only then ([imageCache]).
-  const inView = useRef<boolean | null>(null);
-  const unobserve = useRef<(() => void) | null>(null);
-  const viewRef = useCallback((el: HTMLImageElement | null) => {
-    unobserve.current?.();
-    unobserve.current = el ? observe(el, (seen) => (inView.current = seen)) : null;
-  }, []);
-  useEffect(() => {
-    const release = holdImage(path);
-    return () => release(inView.current);
-  }, [path]);
 
   /// Reads `path` through `read_file`. `shown` is the cached picture already on
   /// screen, which stays unless the file's bytes changed.
   const startRead = useCallback(
     (shown: string | null) => {
-      const settle = (next: Read) => setRead((cur) => (!cur || cur.path === path ? next : cur));
+      const settle = (next: PictureRead | null | undefined) =>
+        next !== undefined && setRead((cur) => (!cur || cur.path === path ? next : cur));
       if (!shown) settle({ path, src: null, failed: false });
       readImage(path, () =>
         invoke<FileBody>("read_file", { path }).then((body) => (body.kind === "image" ? body.dataUrl : null)),
       ).then(
-        (url) => {
-          if (url && url !== shown) settle({ path, src: url, failed: false });
-          else if (!url && !shown) settle({ path, src: null, failed: true });
-        },
+        (url) => settle(readLanded(path, url, shown)),
         () => !shown && settle({ path, src: null, failed: true }),
       );
     },
     [path],
   );
 
-  // A picture drawn from cache that came through `read_file` reads again behind
-  // it, since agents rewrite `/tmp/shot.png` under one name.
+  // Reads when it comes near, ahead of being drawn. One drawn from cache that
+  // came through `read_file` reads again behind it, once per coming near,
+  // since agents rewrite `/tmp/shot.png` under one name.
   const recheck = hit?.recheck ? hit.src : null;
   useEffect(() => {
-    if (recheck) startRead(recheck);
-    else if (skipDirect) startRead(null);
-    // Once per path: both turn false the moment a read lands.
+    if (pic.wantsBytes && wantsBytes(path) && recheck) startRead(recheck);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startRead]);
+  }, [startRead, pic.wantsBytes]);
+  // Reads once it wants its bytes and has none, judged again on every change
+  // to the picture: a change between this render and the effect would
+  // otherwise leave the deps as they were and the read never started.
+  const mustRead = needsRead(path, reading);
+  useEffect(() => {
+    if (mustRead && needsRead(path, reading)) startRead(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startRead, mustRead, pic.revision]);
+
+  // A picture of no size learned yet draws a bare stand-in until it is near,
+  // and that stand-in is still its place in the message's viewer: one never
+  // placed there is never stepped to, and never loads from it.
+  const picRef = pic.ref;
+  const slotRef = slot?.ref;
+  const standInRef = useCallback(
+    (el: HTMLElement | null) => {
+      picRef(el);
+      slotRef?.(el);
+    },
+    [picRef, slotRef],
+  );
 
   if (reading?.failed) return <>{fallback}</>;
-  if (!src) return null;
 
-  const onLoad = () => {
-    if (!reading && !hit) rememberImage(path, src);
+  const shown = src ?? pic.placeholder;
+  // Nothing to draw yet, but something to watch: the observer is what says
+  // the picture came near.
+  if (!shown) return <span ref={standInRef} />;
+  const placeholder = !src;
+  const decoded = !!hit?.decoded && src === hit.src;
+
+  const onLoad = (e: SyntheticEvent<HTMLImageElement>) => {
+    pic.onLoad(e);
+    if (src && !reading && !hit) rememberImage(path, src);
   };
   const onError = () => {
     if (reading) return setRead({ path, src: null, failed: true });
@@ -124,17 +143,18 @@ export default function ProofImage({
     else markRefused(path);
     startRead(null);
   };
+  const handlers = placeholder ? {} : { onLoad, onError };
 
   if (slot && inRow) {
     return (
       <GalleryPicture
-        src={src}
+        src={shown}
         alt={alt}
         slot={slot}
-        cached={!!hit}
-        imgRef={viewRef}
-        onLoad={onLoad}
-        onError={onError}
+        decoded={decoded}
+        placeholder={placeholder}
+        imgRef={pic.ref}
+        {...handlers}
       />
     );
   }
@@ -149,19 +169,19 @@ export default function ProofImage({
         className="mt-1.5 block w-fit max-w-full cursor-zoom-in overflow-hidden rounded-xl border border-border"
       >
         <img
-          ref={viewRef}
-          src={src}
+          ref={pic.ref}
+          src={shown}
           alt={alt}
-          {...pictureLoading(!!hit)}
-          onLoad={onLoad}
-          onError={onError}
-          className="block max-h-72 max-w-full"
+          loading="eager"
+          decoding={decoded ? "sync" : "async"}
+          {...handlers}
+          className={cn("block max-h-72 max-w-full", placeholder && "bg-muted")}
         />
       </button>
       {/* Outside the button, since a click in the portal bubbles to it. */}
-      {!slot && (
+      {!slot && real && (
         <ImageLightbox
-          images={[{ src, name: basename(path) }]}
+          images={[{ src: real, name: basename(path) }]}
           index={open ? 0 : null}
           onIndex={() => {}}
           onClose={() => setOpen(false)}

@@ -62,7 +62,7 @@ export function Closing({
   // The cards' labels are Inter everywhere now; only the install command stays mono.
   const LABEL = "text-[13px] leading-[18px] font-medium text-white/70";
   return (
-    <section data-scheme="dark" className="relative flex flex-col overflow-clip bg-[#1612F8] px-5 pt-[120px] sm:px-8">
+    <section data-scheme="dark" className="relative flex min-h-lvh flex-col justify-end overflow-clip bg-[#1612F8] px-5 pt-[120px] sm:px-8">
       <Stripes />
       <Tiles />
 
@@ -77,7 +77,7 @@ export function Closing({
           </Title>
         )}
 
-        <div className="mt-12 grid gap-[2px] sm:grid-cols-2 lg:mt-20">
+        <div className="mt-12 grid gap-[2px] sm:grid-cols-2 lg:mt-14">
           <Way label="On your devices" title="Download the app." labelClass={LABEL}>
             {/* A phone can't install the desktop apps: its own store button
                 and the link mailed for later, like the hero's. */}
@@ -97,10 +97,10 @@ export function Closing({
         </div>
       </div>
 
-      {/* Taller than a laptop browser's page area on purpose: a band
-          shorter than the window shows the page's black above it when
-          scrolled to the bottom (#1884 cut it to 744px and did). */}
-      <footer className="relative mx-auto mt-[120px] w-full max-w-[960px] pb-[220px] lg:mt-[140px]">
+      {/* Close enough that the heading, the cards and these links share one
+          1440×820 screen. The band's min-h-lvh, extra room going above the
+          heading, keeps the page's black from showing over it at the bottom (#1884). */}
+      <footer className="relative mx-auto mt-20 w-full max-w-[960px] pb-[150px]">
         <nav aria-label="Footer" className="grid grid-cols-4 gap-x-4 sm:gap-x-8">
           {GROUPS.map((g) => (
             <div key={g.title} className="flex min-w-0 flex-col gap-3">
@@ -210,7 +210,7 @@ function Tiles() {
         fill="#0000001A"
       />
       <path
-        d="M0 780h180v60h-180zM180 840h120v60h-120zM480 840h240v60h-240zM960 840h60v60h-60zM1020 780h300v60h-300zM1320 840h60v60h-60zM120 600h60v60h-60zM660 540h60v60h-60zM1260 600h60v60h-60zM-900 840h180v60h-180zM-660 780h120v60h-120zM-240 840h180v60h-180zM-300 600h60v60h-60zM-840 480h60v60h-60zM1500 780h120v60h-120zM1680 840h120v60h-120zM1920 840h60v60h-60zM2160 780h120v60h-120zM1620 540h60v60h-60zM2040 600h60v60h-60z"
+        d="M0 780h180v60h-180zM180 840h120v60h-120zM480 840h240v60h-240zM960 840h60v60h-60zM1020 780h300v60h-300zM1320 840h60v60h-60zM120 660h60v60h-60zM660 600h60v60h-60zM1260 660h60v60h-60zM-900 840h180v60h-180zM-660 780h120v60h-120zM-240 840h180v60h-180zM-300 660h60v60h-60zM-840 540h60v60h-60zM1500 780h120v60h-120zM1680 840h120v60h-120zM1920 840h60v60h-60zM2160 780h120v60h-120zM1620 600h60v60h-60zM2040 660h60v60h-60z"
         fill="#FFFFFF14"
       />
     </svg>

@@ -64,6 +64,7 @@ pub mod files;
 pub mod git;
 pub mod idle;
 pub mod github;
+pub mod tool_install;
 pub mod gitlab;
 #[path = "harness/harness.rs"]
 pub mod harness;
@@ -139,6 +140,7 @@ pub mod network;
 pub mod presence;
 #[cfg(feature = "desktop")]
 pub mod servers;
+pub mod scratch;
 pub mod session;
 pub mod share;
 mod netwatch;
@@ -150,6 +152,7 @@ pub mod sink;
 pub mod star;
 pub mod store;
 pub mod task_pr;
+pub mod terminal;
 pub mod thin;
 pub mod title;
 #[cfg(any(feature = "serve", feature = "desktop"))]
@@ -834,7 +837,8 @@ async fn rename_session(session_id: String, title: String, sink: Sink) -> Result
 /// Writes the flags, and on settle stops the session — child, its process
 /// tree, browser tabs. The stop is best-effort and after the write: the flag
 /// has landed either way, and failing the command would tell the frontend a
-/// settle that happened did not.
+/// settle that happened did not. A settle mid-turn is refused: the sidebar's
+/// own check reads a status that can be a send behind (#2123).
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn set_session_flags(
     session_id: &str,
@@ -844,11 +848,41 @@ async fn set_session_flags(
     aside: Option<bool>,
     sink: Sink,
 ) -> Result<Option<SessionIndexItem>, Fail> {
+    write_session_flags(session_id, archived, pinned, hidden, aside, MidTurn::Refuse, sink).await
+}
+
+/// What a settle does about a turn running in the session it settles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MidTurn {
+    /// Refused, for the reader's settle and `dray session settle`.
+    Refuse,
+    /// Stopped, for a settle that must land whatever runs: a bot deleted.
+    Stop,
+}
+
+/// [`set_session_flags`], naming what a turn running in the session does to
+/// a settle.
+pub(crate) async fn write_session_flags(
+    session_id: &str,
+    archived: Option<bool>,
+    pinned: Option<bool>,
+    hidden: Option<bool>,
+    aside: Option<bool>,
+    mid_turn: MidTurn,
+    sink: Sink,
+) -> Result<Option<SessionIndexItem>, Fail> {
+    // Held across the flag write alone: a send waits on it, then finds the
+    // session settled. Dropped before anything below takes the lock again.
+    let idle = match (archived, mid_turn) {
+        (Some(true), MidTurn::Refuse) => Some(manager().lock_idle(session_id).await?),
+        _ => None,
+    };
     // Read first: settling an already settled session from an older chat must
     // not reach the chat the bot moved on to.
     let was_open = archived == Some(true)
         && store::get_session_index_item(session_id).await?.is_some_and(|i| !i.archived);
     let updated = store::set_session_flags(session_id, archived, pinned, hidden, aside).await?;
+    drop(idle);
     if updated.is_none() {
         return Ok(None);
     }
@@ -887,6 +921,8 @@ async fn set_session_flags(
     orchestration::announce_change(&[settling.as_slice(), adopted.as_slice()].concat(), &sink).await;
     if archived == Some(true) {
         for id in &settling {
+            // Its shells go with it, and the dev servers they were running.
+            terminal::close_session(id, &sink).await;
             if let Err(e) = manager().settle(id).await {
                 eprintln!("could not stop settled session {id}: {e}");
             }
@@ -925,6 +961,7 @@ async fn delete_session(
         },
         false => Vec::new(),
     };
+    terminal::close_session(session_id, &sink).await;
     let deleted = manager().delete(session_id, !keeps, &sink).await;
     // A delete that failed before the entry went leaves the parent live, and
     // its children back under it. One that failed after keeps the adoption.
@@ -1296,6 +1333,7 @@ pub fn run() {
             servers::reconnect_servers,
             servers::server_invoke,
             servers::server_cancel,
+            servers::terminal_events,
             servers::update_server,
             servers::restart_server_now,
             servers::servers_behind,
@@ -1378,6 +1416,7 @@ pub fn run() {
             apps::island_running,
             apps::set_app_selection,
             apps::idle_seconds,
+            apps::machine_name,
             apps::island_done,
             apps::island_prefs,
             apps::set_island_pref,
@@ -1385,6 +1424,7 @@ pub fn run() {
             accounts::run_agent_login,
             agent_updates::update_agent_in_terminal,
             agent_updates::install_agent_in_terminal,
+            github::install_gh_in_terminal,
             transcription::transcription_status,
             transcription::download_transcription_model,
             transcription::cancel_transcription_download,

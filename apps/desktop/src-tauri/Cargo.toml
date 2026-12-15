@@ -1,6 +1,6 @@
 [package]
 name = "dray"
-version = "0.45.0"
+version = "0.49.0"
 description = "A Tauri App"
 edition = "2021"
 license = "Apache-2.0"
@@ -142,6 +142,7 @@ qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 # running app instead of opening a copy (deep_link.rs).
 tauri-plugin-deep-link = { version = "2", optional = true }
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"], optional = true }
+vt100 = "0.16"
 
 # Metal on macOS, compiled in. Split across tables rather than one entry, since
 # the `metal` feature does not compile elsewhere.

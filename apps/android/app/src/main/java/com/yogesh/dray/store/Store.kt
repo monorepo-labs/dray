@@ -7,6 +7,10 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.yogesh.dray.model.Entry
+import com.yogesh.dray.model.HeldAnswers
+import com.yogesh.dray.model.Kids
+import com.yogesh.dray.model.kidsByParent
+import com.yogesh.dray.model.subtasksOf
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.ProjectKey
 import com.yogesh.dray.model.Run
@@ -104,6 +108,25 @@ private fun relayedId(parent: String, machine: String): String {
 fun serverId(token: String): String =
     MessageDigest.getInstance("SHA-256").digest("dray-server\u0000$token".toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 
+/**
+ * The paired server a shared machine is held back for (#1404): one paired directly, holding the
+ * token the copy's welcome hashes, and not failing. One switched off still counts, so its copy
+ * through another server stays away too (#2177); a server down but on lets its copy back.
+ */
+internal fun twinOf(via: Via, identity: String?, servers: List<Server>, unreachable: Set<String>, directId: (String) -> String?): String? {
+    if (identity == null) return null
+    return servers.firstOrNull {
+        it.via == null && it.id != via.parent && (!it.on || it.id !in unreachable) && directId(it.id) == identity
+    }?.id
+}
+
+/** Whether a server's share list draws rows: an off server's is kept for when it comes back, and draws nothing meanwhile (#2177). */
+internal fun drawsShares(parent: Server): Boolean = parent.via == null && parent.on
+
+/** Every machine shared by a server that draws its shares: an off server's kept list offers no copy to come back. */
+internal fun drawnShares(shared: Map<String, List<Sharing.Machine>>, servers: List<Server>): List<Via> =
+    shared.filterKeys { p -> servers.any { it.id == p && drawsShares(it) } }.flatMap { (p, ms) -> ms.map { Via(p, it.id) } }
+
 /** One address however it was typed: `http`, a missing scheme, case or a trailing slash. */
 private fun address(url: String) = (socketUrl(url) ?: url).lowercase().trim('/')
 
@@ -147,6 +170,8 @@ class Store(private val context: Context) {
     val replies = mutableStateMapOf<SessionKey, ReplyRef>()
     /** Each session's open questions (#1937), as its server last said: Questions.kt. */
     val questions = mutableStateMapOf<SessionKey, List<OpenQuestion>>()
+    /** Each session's suggested next prompt, the reply dock's ghost: Suggestions.kt. */
+    val suggestions = mutableStateMapOf<SessionKey, String>()
     private var shownError by mutableStateOf<String?>(null)
     /** An action's failure, for the toast. One being offline explains is left out: the offline line says it already. */
     var lastError: String?
@@ -198,6 +223,8 @@ class Store(private val context: Context) {
     /** The pull requests and issues pages' last reads, drawn at once when either opens. */
     val pulls by lazy { PullsModel(this, cache) }
     val issues by lazy { IssuesModel(this, cache) }
+    /** The reader's sandbox accounts, on whichever paired server holds each key. */
+    val sandboxes by lazy { Sandboxes(this) }
 
     /** A server came up: push hands it this phone's handle, and presence says again what is on screen. */
     val onConnected = mutableListOf<(String) -> Unit>()
@@ -272,11 +299,7 @@ class Store(private val context: Context) {
 
     private fun directId(id: String): String? = directIds[id] ?: secrets.get(id)?.let(::serverId)?.also { directIds[id] = it }
 
-    /** The paired server a shared machine is held back for: on, not failing, and holding the token its welcome hashes. */
-    private fun twin(via: Via): String? {
-        val identity = copyIds[via.key] ?: return null
-        return servers.firstOrNull { it.via == null && it.id != via.parent && it.on && it.id !in unreachable && directId(it.id) == identity }?.id
-    }
+    private fun twin(via: Via): String? = twinOf(via, copyIds[via.key], servers, unreachable, ::directId)
 
     /** Brings every share back in line after a paired server came, went or changed state. */
     private fun reshare() {
@@ -325,7 +348,7 @@ class Store(private val context: Context) {
     fun removeServer(s: Server) {
         // A copy coming back in its place takes the push handle over on that same server; unregistering
         // would race its registering, and the server drops a handle whatever tag it was given under.
-        val heldFor = shared.flatMap { (p, ms) -> ms.map { Via(p, it.id) } }.filter { twin(it) == s.id }
+        val heldFor = drawnShares(shared, servers).filter { twin(it) == s.id }
         if (heldFor.isEmpty()) onRemoving(s)
         for (gone in servers.filter { it.via?.parent == s.id }) onRemoving(gone)
         forget(s.id)
@@ -372,6 +395,8 @@ class Store(private val context: Context) {
         drop(id)
         transcripts.keys.filter { it.server in gone }.forEach { transcripts.remove(it) }
         servers = servers.filter { it.id != id }
+        // Off keeps its list for when it comes back (#2177); only removing a server forgets it.
+        shared.remove(id)
         gone.forEach { cache.forget(it) }
         keepWakeRoute(id, null)
     }
@@ -401,7 +426,6 @@ class Store(private val context: Context) {
         lost = lost - id
         downSince.remove(id)
         unreachable.remove(id)
-        shared.remove(id)
     }
 
     /**
@@ -487,11 +511,12 @@ class Store(private val context: Context) {
     /**
      * Brings `parent`'s relayed servers in line with what it shares, bar a machine the phone also
      * pairs directly (#1404): that copy is held back while the direct way works, which it does
-     * with the Mac off too.
+     * with the Mac off too, and while the direct one is switched off (#2177).
      */
     private fun share(parent: String, machines: List<Sharing.Machine>) {
         val p = servers.firstOrNull { it.id == parent && it.via == null } ?: return
         shared[parent] = machines
+        if (!drawsShares(p)) return
         for (s in servers.filter { it.via?.parent == parent }) {
             val via = s.via ?: continue
             if (machines.none { it.id == via.machine }) forget(s.id) else twin(via)?.let { hold(s, it) }
@@ -526,6 +551,31 @@ class Store(private val context: Context) {
         standIns[s.id] = twin
         standIns.remove(twin)
         if (wasUp && serverState[twin] == ConnState.Connected) onConnected.forEach { it(twin) }
+    }
+
+    /** The CLI release a server's welcome named, where it named one; the Mac app's server names its app version instead. */
+    fun release(server: String): String? = connections[server]?.welcome?.takeIf { !it.isApp }?.release
+
+    /**
+     * Machine `machine` of paired server `parent`, once it is shared here and connected: a sandbox
+     * that server just made for a task. Its `machines_shared` usually lands first; the share list
+     * is read again every few seconds in case that was missed.
+     */
+    suspend fun awaitShared(parent: String, machine: String, timeoutMs: Long = 90_000): String {
+        val id = relayedId(parent, machine)
+        val end = System.currentTimeMillis() + timeoutMs
+        var asked = 0L
+        while (System.currentTimeMillis() < end) {
+            if (serverState[id] == ConnState.Connected) return id
+            // A copy held back for a direct pairing of the same machine is reached through that one.
+            standIns[id]?.let { twin -> if (serverState[twin] == ConnState.Connected) return twin }
+            if (System.currentTimeMillis() - asked > 5_000) {
+                asked = System.currentTimeMillis()
+                loadShared(parent)
+            }
+            delay(300)
+        }
+        throw DrayError("its machine never answered here")
     }
 
     private suspend fun loadShared(server: String) {
@@ -604,6 +654,7 @@ class Store(private val context: Context) {
         scope.launch { loadBots(server) }
         scope.launch { loadHeld(server) }
         scope.launch { loadShared(server) }
+        scope.launch { flushHeld(server) }
         onConnected.forEach { it(server) }
         // Heard on the old socket, so older than the read below; a read never moves `modified`, so a stale `completed` would win.
         statuses.keys.removeAll { it.server == server }
@@ -779,6 +830,8 @@ class Store(private val context: Context) {
     var draftsRevision by mutableIntStateOf(0)
     /** Per server, moves on each `secrets_changed`. */
     val secretsRevision = mutableStateMapOf<String, Int>()
+    /** Per server, moves on each `boat_bases_changed`: a build started or moved on, from any client or an auto rebuild. */
+    val basesRevision = mutableStateMapOf<String, Int>()
 
     var settledError by mutableStateOf<String?>(null)
         private set
@@ -826,6 +879,14 @@ class Store(private val context: Context) {
 
     /** Background work the agent waits on: tasks, unless they are only a server left up for the reader. */
     fun inBackground(key: SessionKey) = !tasks[key].isNullOrEmpty() && serving[key].isNullOrEmpty()
+
+    private fun shownEntries(): List<Entry> = covered.let { c -> items.filter { it.key.server !in c }.map { Entry(it.key, it.value) } }
+
+    /** Every session's unsettled subtasks by the id they hang under; `only` narrows which count. */
+    fun kids(only: (SessionItem) -> Boolean = { true }): Map<String, Kids> = kidsByParent(shownEntries(), ::isAsking, only)
+
+    /** A task's direct unsettled subtasks, newest started first. */
+    fun subtasks(key: SessionKey): List<SessionKey> = subtasksOf(shownEntries(), key.id).map { it.key }
 
     suspend fun open(key: SessionKey) {
         load(key)
@@ -1080,7 +1141,7 @@ class Store(private val context: Context) {
     }
 
     suspend fun respond(key: SessionKey, requestId: String, optionId: String): Boolean = try {
-        call(key.server, "respond_permission", jsonOf("sessionId" to key.id, "requestId" to requestId, "optionId" to optionId))
+        answerCard(key, "respond_permission", jsonOf("sessionId" to key.id, "requestId" to requestId, "optionId" to optionId), listOf(requestId))
         retire(key, requestId)
         true
     } catch (e: Exception) {
@@ -1090,7 +1151,7 @@ class Store(private val context: Context) {
 
     /** Answers keyed by each question's own text, which is how the CLI matches them. */
     suspend fun answer(key: SessionKey, requestId: String, answers: Map<String, String>): Boolean = try {
-        call(key.server, "answer_questions", jsonOf("sessionId" to key.id, "requestId" to requestId, "answers" to answers))
+        answerCard(key, "answer_questions", jsonOf("sessionId" to key.id, "requestId" to requestId, "answers" to answers), listOf(requestId))
         retire(key, requestId)
         true
     } catch (e: Exception) {
@@ -1105,21 +1166,49 @@ class Store(private val context: Context) {
     suspend fun answerSecret(
         key: SessionKey, requestId: String, value: String?, keep: Boolean, useSaved: Boolean, always: Boolean, from: String?,
     ) {
-        call(
-            key.server, "answer_secret_request",
-            jsonOf(
-                "sessionId" to key.id, "requestId" to requestId, "value" to value, "keep" to keep,
-                "useSaved" to useSaved, "always" to always, "from" to from,
-            ),
+        val args = jsonOf(
+            "sessionId" to key.id, "requestId" to requestId, "value" to value, "keep" to keep,
+            "useSaved" to useSaved, "always" to always, "from" to from,
         )
+        answerSecretCard(key, "answer_secret_request", args, listOf(requestId), declined = value == null && !useSaved)
         retire(key, requestId)
     }
 
     /** Answers a grouped secret card whole, one `secretReply` per field, so the agent gets one prompt. */
     suspend fun answerSecrets(key: SessionKey, answers: List<Map<String, Any>>) {
-        call(key.server, "answer_secret_requests", jsonOf("sessionId" to key.id, "answers" to answers))
-        answers.forEach { retire(key, it["requestId"] as String) }
+        val ids = answers.map { it["requestId"] as String }
+        val args = jsonOf("sessionId" to key.id, "answers" to answers)
+        answerSecretCard(key, "answer_secret_requests", args, ids, declined = answers.all { it.size == 1 })
+        ids.forEach { retire(key, it) }
     }
+
+    private val heldAnswers = HeldAnswers()
+
+    /**
+     * Answers a card on its session's server. Where that server can't be reached, the card closes
+     * here at once and the answer goes once it is back ([HeldAnswers]).
+     */
+    private suspend fun answerCard(key: SessionKey, cmd: String, args: JsonObject, requestIds: List<String>) {
+        if (serverState[key.server] == ConnState.Connected) {
+            try {
+                call(key.server, cmd, args)
+                return
+            } catch (e: Exception) {
+                if (serverState[key.server] == ConnState.Connected) throw e
+            }
+        }
+        heldAnswers.hold(HeldAnswers.Held(key.server, cmd, args, requestIds))
+    }
+
+    /** A decline is held like any answer; a value first wakes a machine this phone can wake. */
+    private suspend fun answerSecretCard(key: SessionKey, cmd: String, args: JsonObject, requestIds: List<String>, declined: Boolean) {
+        if (declined) return answerCard(key, cmd, args, requestIds)
+        if (serverState[key.server] != ConnState.Connected) wake(key.server)
+        call(key.server, cmd, args)
+    }
+
+    private suspend fun flushHeld(server: String) =
+        heldAnswers.flush(server, up = { serverState[server] == ConnState.Connected }) { call(server, it.cmd, it.args) }
 
     private fun retire(key: SessionKey, requestId: String) {
         asks[key]?.let { list -> asks[key] = list.filter { it.payload.askId != requestId } }
@@ -1139,6 +1228,7 @@ class Store(private val context: Context) {
         val payload = frame["payload"]
         botFrame(server, name, payload)
         questionFrame(server, name, payload)
+        suggestionFrame(server, name, payload)
         when (name) {
             "agent_event" -> AgentEvent.decode(payload)?.let { apply(SessionKey(server, it.sessionId), it) }
             "live_state" -> {
@@ -1148,6 +1238,8 @@ class Store(private val context: Context) {
                 tasks.keys.filter { it.server == server }.forEach { tasks.remove(it) }
                 // Open secret cards ride apart from `asks`, logged and outliving the turn; absent from an older server.
                 for (a in AgentEvent.list(live["asks"]) + AgentEvent.list(live["secrets"])) {
+                    // Answered here while it was down: closed until that answer lands.
+                    if (heldAnswers.has(a.payload.askId)) continue
                     val k = SessionKey(server, a.sessionId)
                     if (asks[k].orEmpty().none { it.payload.askId == a.payload.askId }) asks[k] = asks[k].orEmpty() + a
                 }
@@ -1195,6 +1287,7 @@ class Store(private val context: Context) {
             "drafts_changed" -> draftsRevision++
             // Saved secrets moved on that server, from any client or a card: Settings › Secrets reads again.
             "secrets_changed" -> secretsRevision[server] = (secretsRevision[server] ?: 0) + 1
+            "boat_bases_changed" -> basesRevision[server] = (basesRevision[server] ?: 0) + 1
             "clone_progress" -> decodeOrNull<com.yogesh.dray.model.CloneProgress>(payload)?.let { p ->
                 cloneProgress[server] = cloneProgress[server].orEmpty() + (p.slug to p.line)
             }

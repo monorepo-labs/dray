@@ -17,6 +17,11 @@ describe("baseFixPrompt", () => {
     expect(prompt).toContain("```\nerror: linking with `cc` failed\n```");
     expect(prompt).toContain("`dray sandbox base set acme/app …`");
     expect(prompt).toContain("`dray sandbox base build acme/app --no-wait`");
+    expect(prompt).not.toContain("base log");
+  });
+
+  it("names the full log where the server kept one", () => {
+    expect(baseFixPrompt({ ...fix, log: true })).toContain("`dray sandbox base log acme/app --app crates/core`");
   });
 
   it("points every command at the machine holding the base", () => {

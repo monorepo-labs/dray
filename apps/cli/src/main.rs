@@ -19,6 +19,7 @@ mod memory;
 mod routine;
 mod sandbox;
 mod secret;
+mod terminal;
 mod transcription;
 mod setup;
 mod upload;
@@ -84,6 +85,9 @@ enum Command {
     Secret(secret::SecretCommand),
     /// Drive this session's browser: open pages, read them, click and type.
     Browser(BrowserCommand),
+    /// Read and drive this session's terminal tabs: run commands, read the screen. A step takes an idle one unless --tab names one.
+    #[command(arg_required_else_help = true)]
+    Terminal(terminal::TerminalArgs),
     /// Pin a question for the user in this chat's "Waiting on you" card until
     /// they answer it or dismiss it: `dray ask "Keep the cap or stream?"`.
     /// `dray ask ls` lists yours; `dray ask done <id>` takes one back.
@@ -111,8 +115,8 @@ enum Command {
     Transcription(transcription::TranscriptionCommand),
     /// Sandboxes for tasks: connect a provider, sign in the logins bases
     /// carry, and set up, build and rebuild each project's base.
-    #[command(subcommand, arg_required_else_help = true)]
-    Sandbox(sandbox::SandboxCommand),
+    #[command(arg_required_else_help = true)]
+    Sandbox(sandbox::Sandbox),
     /// The machines this one reaches: add, list, rename, connect, remove.
     #[command(subcommand, arg_required_else_help = true)]
     Machine(machine::MachineCommand),
@@ -310,6 +314,11 @@ struct New {
     #[arg(long, conflicts_with = "base")]
     no_worktree: bool,
 
+    /// Run in a fresh scratch folder with no project, repo or worktree. For
+    /// research, planning, drafting and questions that belong to no repo.
+    #[arg(long, conflicts_with_all = ["project", "base", "no_worktree"])]
+    no_project: bool,
+
     /// A model alias the harness knows, like opus or sonnet on claude_code.
     /// Defaults to the calling session's model.
     #[arg(long)]
@@ -349,10 +358,12 @@ struct New {
     #[arg(long, value_name = "MODE")]
     permission_mode: Option<String>,
 
-    /// The Cloud machine's size by its spec, with --machine cloud: 2cpu-4gb,
-    /// 4cpu-8gb, 8cpu-16gb or 16cpu-32gb. Defaults to the size Settings ›
-    /// Cloud keeps for bots, else 4cpu-8gb.
-    #[arg(long, value_parser = ["2cpu-4gb", "4cpu-8gb", "8cpu-16gb", "16cpu-32gb"])]
+    /// The sandbox machine's size by its spec, with --machine boat (or
+    /// instabox, agent37, e2b), like 8cpu-16gb. Boat starts 2cpu-4gb,
+    /// 4cpu-8gb, 8cpu-16gb and 16cpu-32gb; a size the provider lacks or the
+    /// plan doesn't start is refused. Defaults to the provider's default,
+    /// 4cpu-8gb.
+    #[arg(long, value_name = "SPEC", value_parser = parse_size)]
     size: Option<String>,
 
     /// Keep the session out of the sidebar. It shows only in the calling
@@ -619,6 +630,7 @@ fn run() -> Result<(), String> {
         Command::Secret(command) => secret::run(command),
         Command::Transcription(command) => transcription::run(command),
         Command::Browser(args) => browser(args),
+        Command::Terminal(args) => terminal::run(args),
         Command::Video(VideoCommand::Add(args)) => add_media(args.file, args.name, args.session, false),
         Command::Image(ImageCommand::Add(args)) => add_media(args.file, args.name, args.session, true),
         Command::Share(args) => share(args),
@@ -653,6 +665,7 @@ fn machine_refusal(command: &Command) -> Option<String> {
         | Command::Issue(_)
         | Command::Draft(_)
         | Command::Browser(_)
+        | Command::Terminal(_)
         | Command::Share(_)
         | Command::New(_)
         | Command::Ls(_)
@@ -662,7 +675,7 @@ fn machine_refusal(command: &Command) -> Option<String> {
         | Command::Sandbox(_) => None,
         Command::Bot(command) => bot::machine_refusal(command),
         // These act on this machine, or on nothing a server answers.
-        _ => Some("--machine takes session, draft, issue, browser, share, sandbox and bot commands".into()),
+        _ => Some("--machine takes session, draft, issue, browser, terminal, share, sandbox and bot commands".into()),
     }
 }
 
@@ -734,13 +747,23 @@ fn session(command: SessionCommand) -> Result<(), String> {
     }
 }
 
+/// A size spelled by spec, `<n>cpu-<m>gb`; which ones exist is the
+/// provider's to say, on the server.
+fn parse_size(spec: &str) -> Result<String, String> {
+    let spec = spec.to_ascii_lowercase();
+    let shaped = spec
+        .strip_suffix("gb")
+        .and_then(|s| s.split_once("cpu-"))
+        .is_some_and(|(cpu, gb)| cpu.parse::<u32>().is_ok() && gb.parse::<u32>().is_ok());
+    if shaped { Ok(spec) } else { Err("a size is spelled by spec, like 8cpu-16gb".into()) }
+}
+
 fn new(args: New) -> Result<(), String> {
-    if args.size.is_some() && MACHINE.get().map(String::as_str) != Some("cloud") {
-        return Err("--size names a Cloud machine's size — pass --machine cloud with it".into());
-    }
+    // No --machine is no refusal here: a bot's project may default its
+    // tasks to a sandbox, which the server alone knows.
     let request = Request::CreateSession(CreateSession {
         prompt: args.prompt,
-        project_path: resolve_project(args.project),
+        project_path: if args.no_project { None } else { resolve_project(args.project) },
         model: args.model,
         effort: args.effort,
         harness: args.harness,
@@ -755,6 +778,7 @@ fn new(args: New) -> Result<(), String> {
         fast: args.fast.then_some(true),
         hidden: args.hidden,
         no_worktree: args.no_worktree,
+        no_project: args.no_project,
         permission_mode: args.permission_mode,
         size: args.size,
     });
@@ -770,6 +794,7 @@ fn new(args: New) -> Result<(), String> {
                 on_machine(&session),
                 match &session.worktree_name {
                     Some(name) => format!(" in worktree {name}"),
+                    None if dray_proto::is_scratch_path(&session.cwd) => format!(" in {}, no project", session.cwd),
                     // A machine made for one task branches in its checkout (#1927).
                     None if !args.no_worktree => match &session.branch {
                         Some(branch) => format!(" in {} on branch {branch}", session.cwd),
@@ -794,6 +819,13 @@ fn new(args: New) -> Result<(), String> {
                 eprintln!(
                     "This Dray app does not know --no-worktree, so the session runs in a worktree. \
                      Update the Dray app."
+                );
+            }
+            if args.no_project && !dray_proto::is_scratch_path(&session.cwd) {
+                eprintln!(
+                    "This Dray app does not know --no-project, so the session runs in {}. \
+                     Update the Dray app.",
+                    session.cwd
                 );
             }
             if args.hidden && !session.hidden {
@@ -2092,6 +2124,19 @@ mod tests {
         assert!(!new.no_worktree);
         // `--base` starts a worktree on a ref, which this has none to start.
         assert!(Cli::try_parse_from(["dray", "new", "x", "--no-worktree", "--base", "main"]).is_err());
+    }
+
+    #[test]
+    fn no_project_names_no_folder_of_its_own() {
+        let Ok(Cli { command: Command::Session(SessionCommand::New(new)), .. }) =
+            Cli::try_parse_from(["dray", "session", "new", "x", "--no-project"])
+        else {
+            panic!("not a create");
+        };
+        assert!(new.no_project);
+        for clash in ["--project=/srv", "--base=main", "--no-worktree"] {
+            assert!(Cli::try_parse_from(["dray", "new", "x", "--no-project", clash]).is_err(), "{clash}");
+        }
     }
 
     #[test]

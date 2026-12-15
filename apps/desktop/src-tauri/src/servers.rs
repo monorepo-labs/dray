@@ -10,6 +10,7 @@
 
 use crate::machines::{admit_with, credential_name, default_name, normalize, BoatLink, Saved, Socket, Welcome, ADMIT, REFUSED};
 use crate::releases::Releases;
+use crate::byo_boat::sandbox::Provider;
 use crate::{boat, cloud, sink::Sink, ssh, store};
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
@@ -112,6 +113,8 @@ pub struct ServerInfo {
     pub transcription: bool,
     /// An update landed on the server and it restarts onto it once idle.
     pub restarting: bool,
+    /// The server opens a second terminal on it rather than joining the first.
+    pub terminal_tabs: bool,
     /// Stopped and resuming, for a boat sandbox and a Dray Cloud machine alike.
     pub boat: Option<BoatStatus>,
     /// A Dray Cloud machine (#857): drawn as no row of its own, and read as
@@ -129,6 +132,11 @@ pub struct ServerInfo {
     /// What machine it is, for Settings' icon: the live welcome's word, else
     /// the last one saved, else `Server`.
     pub kind: ServerKind,
+    /// The provider a task's sandbox is on, where it is one the reader
+    /// brought their own account for: named by it wherever a machine is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider: Option<Provider>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -227,6 +235,8 @@ struct Via {
     /// A Boat task machine the parent made with its key (#1957): drawn as a
     /// task's machine, and woken and dropped by asking the parent.
     byo: bool,
+    /// Which provider that task machine is on, as the parent says.
+    provider: Option<Provider>,
 }
 
 /// The same every run for the pair, so a relayed machine's kept rows and
@@ -292,7 +302,7 @@ impl Conn {
     }
 
     /// A connection to machine `machine` of `parent`, through `parent`.
-    fn relayed(parent: &str, machine: &str, name: &str, byo: bool) -> Self {
+    fn relayed(parent: &str, machine: &str, name: &str, byo: Option<Provider>) -> Self {
         let saved = Saved {
             id: relayed_id(parent, machine),
             name: name.into(),
@@ -310,7 +320,7 @@ impl Conn {
         };
         let mut conn = Conn::new(Saved { off: true, ..saved });
         conn.saved.off = false;
-        conn.via = Some(Via { parent: parent.into(), machine: machine.into(), byo });
+        conn.via = Some(Via { parent: parent.into(), machine: machine.into(), byo: byo.is_some(), provider: byo });
         conn.restart();
         conn
     }
@@ -353,6 +363,11 @@ impl Conn {
 /// In `servers.json` order.
 static CONNS: LazyLock<Mutex<Vec<Conn>>> = LazyLock::new(Default::default);
 static SINK: OnceLock<Sink> = OnceLock::new();
+/// Where terminal events go instead of `server_event`. An event reaches the
+/// page as a script WebKit evaluates, payload inside it, and a flood's 32KB
+/// chunks run through as scripts grew it ~100MB a burst; a channel hands a
+/// large one over the IPC protocol.
+static TERMINAL_EVENTS: Mutex<Option<tauri::ipc::Channel<Value>>> = Mutex::new(None);
 static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
 
 fn conns() -> std::sync::MutexGuard<'static, Vec<Conn>> {
@@ -379,6 +394,7 @@ fn info(conn: &Conn) -> ServerInfo {
         // A Mac older than #1731 transcribes uploads but says only `dictation`.
         transcription: conn.met.as_ref().is_some_and(|w| w.transcription || w.dictation),
         restarting: conn.met.as_ref().is_some_and(|w| w.stale),
+        terminal_tabs: conn.met.as_ref().is_some_and(|w| w.terminal_tabs),
         boat: conn.boat.as_ref().filter(|row| !row.lost).map(|row| BoatStatus {
             phase: row.phase,
             stops_at: row.stops_at.map(|at| at.to_rfc3339()),
@@ -395,6 +411,12 @@ fn info(conn: &Conn) -> ServerInfo {
             true => ServerKind::Boat,
             false => kind_of(&conn.saved, conn.met.as_ref()),
         },
+        provider: conn
+            .saved
+            .byo
+            .as_deref()
+            .map(|mark| Provider::of_byo(mark).0)
+            .or_else(|| conn.via.as_ref().filter(|v| v.byo).map(|v| v.provider.unwrap_or(Provider::Boat))),
     }
 }
 
@@ -619,12 +641,18 @@ fn prune(list: &mut Vec<Conn>) -> Vec<String> {
 /// Brings `parent`'s relayed machines in line with what it lists (#1660), as
 /// `share_machines` answers and `machines_shared` carries: `{on, machines:
 /// [{id, name}]}`. A machine the list no longer names goes, kept rows and all.
+/// The provider a shared task machine is on: none where the list marks no
+/// `byo`, Boat where a server from before the others names no provider.
+fn relayed_provider(machine: &Value) -> Option<Provider> {
+    machine["byo"].as_bool().unwrap_or(false).then(|| machine["provider"].as_str().and_then(Provider::parse).unwrap_or(Provider::Boat))
+}
+
 fn follow(parent: &str, sharing: &Value) {
-    let listed: Vec<(&str, &str, bool)> = sharing["machines"]
+    let listed: Vec<(&str, &str, Option<Provider>)> = sharing["machines"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|m| Some((m["id"].as_str()?, m["name"].as_str().unwrap_or_default(), m["byo"].as_bool().unwrap_or(false))))
+        .filter_map(|m| Some((m["id"].as_str()?, m["name"].as_str().unwrap_or_default(), relayed_provider(m))))
         .collect();
     let mut dropped = Vec::new();
     {
@@ -645,7 +673,8 @@ fn follow(parent: &str, sharing: &Value) {
                 Some(conn) => {
                     conn.saved.name = name.to_string();
                     if let Some(via) = conn.via.as_mut() {
-                        via.byo = byo;
+                        via.byo = byo.is_some();
+                        via.provider = byo;
                     }
                 }
                 None => list.push(Conn::relayed(parent, machine, name, byo)),
@@ -703,7 +732,7 @@ pub async fn start(sink: Sink) {
             if list.iter().any(|c| c.saved.id == relayed_id(&met.parent, &met.machine)) {
                 continue;
             }
-            let mut conn = Conn::relayed(&met.parent, &met.machine, &met.name, met.byo);
+            let mut conn = Conn::relayed(&met.parent, &met.machine, &met.name, met.byo.then(|| met.provider.unwrap_or(Provider::Boat)));
             conn.met = Some(met.welcome);
             list.push(conn);
         }
@@ -1311,8 +1340,8 @@ enum Sleeper {
     /// room does, so there is nothing to ask for, only a wait.
     Cloud { sandbox: String, started: bool },
     /// A task machine on the reader's own Boat account (#1861), resumed with
-    /// the key this machine's server holds.
-    Byo(String),
+    /// the key this machine's server holds, by that server.
+    Byo,
     /// One another server made with the key it holds (#1957), which that
     /// server resumes: `parent` and the machine's id there.
     RelayedByo { parent: String, machine: String },
@@ -1336,7 +1365,7 @@ async fn wake(id: String, started: bool) -> Result<(), String> {
         }
         let sleeper = match (&conn.saved.boat, &conn.saved.cloud, &conn.saved.byo, &conn.via) {
             (_, Some(sandbox), ..) => Sleeper::Cloud { sandbox: sandbox.clone(), started },
-            (_, None, Some(sandbox), _) => Sleeper::Byo(sandbox.clone()),
+            (_, None, Some(_), _) => Sleeper::Byo,
             (Some(link), None, None, _) => Sleeper::Boat(link.clone()),
             (None, None, None, Some(via)) if via.byo => Sleeper::RelayedByo { parent: via.parent.clone(), machine: via.machine.clone() },
             (None, None, None, _) => return Err("This server is not a boat sandbox.".into()),
@@ -1421,9 +1450,11 @@ async fn wake_boat(id: String, sleeper: Sleeper) {
                 }
             }
         }
-        Sleeper::Byo(sandbox) => {
-            if let Err(why) = crate::byo_boat::resume(sandbox).await {
-                settle(BoatPhase::Stopped, Some(why), true);
+        // Woken by the server that made it, which runs the `watch` that
+        // could stop it again mid-wake: a wake held here, it can't see.
+        Sleeper::Byo => {
+            if let Err(why) = server_invoke(LOCAL.into(), "boat_wake".into(), json!({ "id": id }), None).await {
+                settle(BoatPhase::Stopped, Some(why.as_str().map_or_else(|| why.to_string(), str::to_string)), true);
                 return;
             }
         }
@@ -2082,7 +2113,12 @@ async fn serve(id: &str, ws: Socket) {
             if follows && event == "machines_shared" {
                 follow(id, &payload);
             }
-            let _ = sink.emit("server_event", json!({ "server": id, "event": event, "payload": payload }));
+            let frame = json!({ "server": id, "event": event, "payload": payload });
+            let channel = event.starts_with("terminal_").then(|| TERMINAL_EVENTS.lock().unwrap().clone()).flatten();
+            match channel {
+                Some(channel) => drop(channel.send(frame)),
+                None => drop(sink.emit("server_event", frame)),
+            }
         }
     }
     writer.abort();
@@ -2328,6 +2364,8 @@ struct MetRelayed {
     welcome: Welcome,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     byo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<Provider>,
 }
 
 static MET_RELAYED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -2362,7 +2400,7 @@ async fn remember_relayed(id: &str, welcome: &Welcome) {
     let Some((via, name)) = conns().iter().find(|c| c.saved.id == id).and_then(|c| Some((c.via.clone()?, c.saved.name.clone()))) else {
         return;
     };
-    let met = MetRelayed { parent: via.parent, machine: via.machine, name, welcome: welcome.clone(), byo: via.byo };
+    let met = MetRelayed { parent: via.parent, machine: via.machine, name, welcome: welcome.clone(), byo: via.byo, provider: via.provider };
     edit_met_relayed(|list| {
         list.retain(|m| relayed_id(&m.parent, &m.machine) != id);
         list.push(met);
@@ -2593,7 +2631,9 @@ pub async fn run_gh_login(server: Option<String>) -> Result<(), String> {
 /// the device code and whether git should use the token, which agents pushing
 /// from a server want. A headless server cannot open the browser itself; gh
 /// says so and prints the URL, which Terminal on this Mac makes clickable.
-const GH_LOGIN: &str = "gh auth login --hostname github.com --git-protocol https --web";
+/// `workflow` beyond gh's defaults, or GitHub refuses an agent's push to CI
+/// files.
+const GH_LOGIN: &str = "gh auth login --hostname github.com --git-protocol https --web --scopes workflow";
 
 async fn run_on_server(server: &str, command: &str) -> Result<(), String> {
     let target = conns()
@@ -2662,6 +2702,13 @@ impl Drop for Ticket {
     }
 }
 
+/// Takes every server's terminal events from here on, in place of the page's
+/// last channel.
+#[tauri::command]
+pub fn terminal_events(channel: tauri::ipc::Channel<Value>) {
+    *TERMINAL_EVENTS.lock().unwrap() = Some(channel);
+}
+
 /// Drops a `server_invoke` still out: its caller is answered `cancelled` now,
 /// and the server is told to stop, which it does for reads alone (`CANCELLABLE`
 /// in serve.rs). A hover's prefetch is the caller — a transcript the reader
@@ -2723,8 +2770,9 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
     if counts {
         crate::analytics::track_active_day();
     }
-    let counted = (server != LOCAL && matches!(cmd.as_str(), "send_msg" | "start_bot" | "boat_connect" | "boat_disconnect"))
+    let counted = (server != LOCAL && matches!(cmd.as_str(), "send_msg" | "start_bot" | "boat_connect" | "sandbox_add" | "boat_disconnect"))
         .then(|| (cmd.clone(), args["cwd"].as_str().map(str::to_string)));
+    let provider = args["provider"].as_str().and_then(crate::byo_boat::sandbox::Account::parse).map(|a| a.provider).unwrap_or(Provider::Boat);
     let call = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
     let (reply, answer) = oneshot::channel();
     let ticket = {
@@ -2754,7 +2802,7 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
         .unwrap_or_else(|_| Err(json!("the connection closed before the server answered")));
     drop(ticket);
     if let Some((cmd, cwd)) = counted {
-        crate::spawn(count_remote(server, cmd, cwd, answer.clone(), created));
+        crate::spawn(count_remote(server, cmd, cwd, provider, answer.clone(), created));
     }
     answer
 }
@@ -2765,7 +2813,7 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
 ///
 /// A created session answers with its snapshot, `null` otherwise. One the
 /// server wrote in a shape this build cannot read goes uncounted.
-async fn count_remote(server: String, cmd: String, cwd: Option<String>, answer: Result<Value, Value>, created: Option<String>) {
+async fn count_remote(server: String, cmd: String, cwd: Option<String>, provider: Provider, answer: Result<Value, Value>, created: Option<String>) {
     let machine = || {
         conns()
             .iter()
@@ -2777,8 +2825,8 @@ async fn count_remote(server: String, cmd: String, cwd: Option<String>, answer: 
         let (os, sandbox) = machine();
         crate::analytics::remote_session_started(item, crate::analytics::Remote { os: os.as_deref(), sandbox }, bot, false);
     };
-    if cmd == "boat_connect" || cmd == "boat_disconnect" {
-        crate::byo_boat::count_connection(&cmd, answer.as_ref().map(drop).map_err(|e| e.as_str().unwrap_or_default()));
+    if matches!(cmd.as_str(), "boat_connect" | "sandbox_add" | "boat_disconnect") {
+        crate::byo_boat::count_connection(&cmd, provider, answer.as_ref().map(drop).map_err(|e| e.as_str().unwrap_or_default()));
         return;
     }
     if cmd == "start_bot" {
@@ -3429,6 +3477,14 @@ pub async fn carry_bot(from: String, to: String, path: String) -> Result<String,
 mod tests {
     use super::*;
 
+    /// Settings' gh sign-in asks for `workflow`, or an agent's push to CI
+    /// files is refused.
+    #[test]
+    fn the_gh_sign_in_asks_for_workflow() {
+        assert!(GH_LOGIN.starts_with("gh auth login "));
+        assert!(GH_LOGIN.contains(" --web --scopes workflow"), "{GH_LOGIN}");
+    }
+
     /// A relayed machine's id keys its kept rows on disk and its paths as
     /// `dray://<id>/…`, so it must be the same every run and safe in both.
     #[test]
@@ -3443,7 +3499,7 @@ mod tests {
     /// name; and once its server is added directly, the copy goes at once.
     #[tokio::test]
     async fn a_relayed_machine_takes_no_name_and_gives_way_to_its_direct_twin() {
-        let mut relayed = Conn::relayed("parent", "machine", "vps", false);
+        let mut relayed = Conn::relayed("parent", "machine", "vps", None);
         relayed.met = Some(Welcome { identity: Some(crate::serve::server_id("its-token")), ..Default::default() });
         relayed.status = ServerStatus::Connected;
         let mut list = vec![relayed];
@@ -3459,8 +3515,8 @@ mod tests {
     /// transcript is kept while it sleeps; a machine merely shared is not.
     #[tokio::test]
     async fn a_relayed_boat_machine_keeps_its_transcripts() {
-        assert!(Conn::relayed("parent", "machine", "boat-bx_1", true).task_machine());
-        assert!(!Conn::relayed("parent", "machine", "vps", false).task_machine());
+        assert!(Conn::relayed("parent", "machine", "boat-bx_1", Some(Provider::Boat)).task_machine());
+        assert!(!Conn::relayed("parent", "machine", "vps", None).task_machine());
     }
 
     /// A listing parks and wakes rows, but never closes a resume: the waiter on

@@ -21,6 +21,7 @@ function DialogContent({
   children,
   showClose = true,
   dismissible = true,
+  overlayClassName,
   onEscapeKeyDown,
   onInteractOutside,
   ...props
@@ -30,6 +31,8 @@ function DialogContent({
   /// Off while something the dialog started is still running: Escape and the
   /// overlay do nothing, and the overlay stops promising otherwise.
   dismissible?: boolean
+  /// For a dialog raised over a layer above `z-50`, onboarding's.
+  overlayClassName?: string
 }) {
   return (
     <DialogPrimitive.Portal>
@@ -42,7 +45,8 @@ function DialogContent({
         // slow the open and close fades with it.
         className={cn(
           "fixed inset-0 z-50 bg-black/50 transition-colors [transition-duration:250ms] data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
-          dismissible && "hover:bg-black/48 dark:hover:bg-black/40"
+          dismissible && "hover:bg-black/48 dark:hover:bg-black/40",
+          overlayClassName
         )}
       />
       <DialogPrimitive.Content

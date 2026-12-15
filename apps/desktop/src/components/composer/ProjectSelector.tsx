@@ -19,7 +19,8 @@ import {
 } from "@/components/ui/tooltip";
 import { basename } from "@/lib/format";
 import { groupProjects, lastUsedCheckout, soleServer } from "@/lib/projectGroups";
-import { projectLabel, serverConnected, serverName, useServers } from "@/lib/servers";
+import { isNoProjectPick, NO_PROJECT_KEY, NO_PROJECT_LABEL, noProjectPick } from "@/lib/scratch";
+import { cloudServer, projectLabel, serverConnected, serverName, useServers } from "@/lib/servers";
 import { displayPath, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
@@ -28,11 +29,14 @@ export default function ProjectSelector({
   value,
   onSelect,
   onAttached,
+  noProject = false,
 }: {
   projects: Project[];
   value: string | null;
   onSelect: (path: string) => void;
   onAttached: (server: ServerId, list: Project[]) => void;
+  /// Offers No project first. Only the new-task composer starts one.
+  noProject?: boolean;
 }) {
   const [attaching, setAttaching] = useState(false);
   const onAttach = () => setAttaching(true);
@@ -54,13 +58,17 @@ export default function ProjectSelector({
   const groups = groupProjects(projects);
   const group = groups.find((g) => g.checkouts.some((p) => p.path === value));
 
+  const projectless = isNoProjectPick(value);
   // `MachineSelector` names an attached project's machine, so this is only for
   // a path nothing lists any more.
-  const trailing = !group && value && serverOfPath(value) !== LOCAL ? serverOfPath(value) : null;
+  const trailing = !group && !projectless && value && serverOfPath(value) !== LOCAL ? serverOfPath(value) : null;
+  const label = projectless
+    ? NO_PROJECT_LABEL
+    : (group?.name ?? (value ? basename(displayPath(value)) : "Attach project"));
 
   // Nothing to choose between yet, so the trigger does the only useful thing
   // rather than opening a menu whose sole item is the same action.
-  if (projects.length === 0) {
+  if (projects.length === 0 && !noProject) {
     return (
       <>
         <Button
@@ -94,9 +102,9 @@ export default function ProjectSelector({
                     the row reads as one set of controls or as three unrelated ones.
                     Filled, since lucide draws a folder as an outline and at 14px the
                     open shape reads as a shard rather than a folder. */}
-                <Folder className="size-3.5 shrink-0 fill-current" />
+                {value ? <Folder className="size-3.5 shrink-0 fill-current" /> : <FolderPlus className="size-3.5 shrink-0" />}
                 <span className="truncate">
-                  {group?.name ?? (value ? basename(displayPath(value)) : "Attach project")}
+                  {label}
                   {trailing && <span className="text-muted-foreground/50">-{serverName(trailing)}</span>}
                 </span>
               </Button>
@@ -114,12 +122,23 @@ export default function ProjectSelector({
   
         <DropdownMenuContent align="start" className="w-auto min-w-52">
           <DropdownMenuRadioGroup
-            value={group?.key ?? ""}
+            value={projectless ? NO_PROJECT_KEY : (group?.key ?? "")}
             onValueChange={(key) => {
+              // Stays on the machine already picked, where it can still send.
+              if (key === NO_PROJECT_KEY) {
+                const server = value ? serverOfPath(value) : LOCAL;
+                onSelect(noProjectPick(serverConnected(server) && !cloudServer(server) ? server : LOCAL));
+                return;
+              }
               const picked = groups.find((g) => g.key === key);
               if (picked) onSelect(lastUsedCheckout(picked.checkouts).path);
             }}
           >
+            {noProject && (
+              <DropdownMenuRadioItem value={NO_PROJECT_KEY} className="text-ui">
+                {NO_PROJECT_LABEL}
+              </DropdownMenuRadioItem>
+            )}
             {groups.map(({ key, name, checkouts }) => {
               const reachable = checkouts.some((p) => serverConnected(serverOfPath(p.path)));
               // Two projects can share a folder name, so the full path is the
