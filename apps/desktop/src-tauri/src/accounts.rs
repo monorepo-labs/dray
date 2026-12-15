@@ -6,11 +6,9 @@
 //! is why nothing here is cached: the reader is on that page because they are
 //! about to change a login.
 //!
-//! **No CLI here exposes a headless OAuth flow.** `claude auth login`,
-//! `codex login`, `fx login`, `grok login` and `pi auth login` are all
-//! interactive, so an OAuth choice opens a terminal and the page re-reads
-//! afterwards. What can be done without one is an **API key**, and only where
-//! the CLI has a way to take it:
+//! Interactive sign-in opens a terminal and the page re-reads afterwards.
+//! On a server, Codex prints a device code so the browser can run elsewhere.
+//! API keys bypass the terminal where the CLI supports it:
 //! `codex login --with-api-key` reads one off stdin, and pi's own store is a
 //! JSON file this module writes, since `pi auth login --api-key` wants a
 //! terminal too. Everything else is a terminal.
@@ -385,6 +383,18 @@ pub fn auth_options(harness: Harness, provider: Option<&str>) -> Vec<AuthOption>
 /// --serve` included, runs where the reader sits.
 const HEADLESS: bool = cfg!(not(feature = "desktop"));
 
+/// The command to show and copy when a login expires on this machine.
+pub(crate) fn notice_login_command(harness: Harness) -> &'static str {
+    default_login_command(harness, HEADLESS)
+}
+
+fn default_login_command(harness: Harness, headless: bool) -> &'static str {
+    match harness {
+        Harness::Codex if headless => "codex login --device-auth",
+        _ => harness.login_command(),
+    }
+}
+
 /// pi's sign-in before 1.5.1, which only its TUI could start.
 const PI_TUI_HINT: &str = "Type /login in pi, then pick the provider.";
 
@@ -425,7 +435,7 @@ fn options(harness: Harness, provider: Option<&str>, headless: bool) -> Vec<Auth
         // is why its second option takes a field where every other terminal
         // route here takes a command.
         Harness::Codex => vec![
-            option("chatgpt", "ChatGPT subscription", Some("codex login"), None),
+            option("chatgpt", "ChatGPT subscription", Some(default_login_command(harness, headless)), None),
             option(
                 "api_key",
                 "OpenAI API key",
@@ -1943,14 +1953,16 @@ pub async fn run_agent_login(
     crate::apps::run_agent_in_terminal(&bin, args, &cwd).await
 }
 
-/// The sign-in command `auth` names, built by [`options`] — never text a
-/// frontend sent.
+/// Resolve a method from Settings or the composer's default when no method was selected.
 ///
 /// For a server, which is why `headless` is the caller's: this runs on the Mac
 /// and answers for the machine at the other end of SSH. It cannot ask which pi
 /// is installed there either, so it names the current one, which `dray setup`
 /// installs.
-pub fn login_command(harness: Harness, provider: Option<String>, auth: &str, headless: bool) -> Result<String, String> {
+pub fn login_command(harness: Harness, provider: Option<String>, auth: Option<&str>, headless: bool) -> Result<String, String> {
+    let Some(auth) = auth else {
+        return Ok(default_login_command(harness, headless).to_string());
+    };
     let provider = checked_provider(provider)?;
     pick(options(harness, provider.as_deref(), headless), harness, auth)
 }
@@ -2179,6 +2191,33 @@ mod tests {
         assert_eq!(ids("some-new-provider"), vec!["oauth", "api_key"]);
     }
 
+    #[test]
+    fn codex_uses_device_auth_only_on_a_server() {
+        for (headless, expected) in [(false, "codex login"), (true, "codex login --device-auth")] {
+            let offered = options(Harness::Codex, None, headless);
+            let chatgpt = offered.iter().find(|o| o.id == "chatgpt").unwrap();
+            assert_eq!(chatgpt.command.as_deref(), Some(expected));
+            for method in [Some("chatgpt"), None] {
+                assert_eq!(login_command(Harness::Codex, None, method, headless).as_deref(), Ok(expected));
+            }
+
+            let key = offered.iter().find(|o| o.id == "api_key").unwrap();
+            assert!(key.needs_key && key.command.is_none());
+            assert!(login_command(Harness::Codex, None, Some("api_key"), headless).is_err());
+        }
+    }
+
+    #[test]
+    fn the_expired_login_notice_matches_the_command_it_runs() {
+        for harness in Harness::ALL {
+            let command = login_command(harness, None, None, HEADLESS).unwrap();
+            assert_eq!(notice_login_command(harness), command);
+            if harness != Harness::Codex {
+                assert_eq!(login_command(harness, None, None, true).unwrap(), harness.login_command());
+            }
+        }
+    }
+
     /// pi 1.5.1 signs a named provider in from the shell; with no name it
     /// still has only its TUI. A server adds `--no-browser`, since its browser
     /// opens nowhere the reader can see.
@@ -2202,10 +2241,10 @@ mod tests {
         assert_eq!(oauth(Some("x; touch /tmp/y"), false).command.as_deref(), Some("pi"));
 
         assert_eq!(
-            login_command(Harness::Pi, Some("openai".into()), "oauth", true).as_deref(),
+            login_command(Harness::Pi, Some("openai".into()), Some("oauth"), true).as_deref(),
             Ok("pi auth login openai --no-browser")
         );
-        assert!(login_command(Harness::Pi, Some("a;b".into()), "oauth", true).is_err());
+        assert!(login_command(Harness::Pi, Some("a;b".into()), Some("oauth"), true).is_err());
     }
 
     /// OpenCode 2.4.1's `/api/integration`, trimmed to seven providers: four
