@@ -641,6 +641,17 @@ mod tests {
             eprintln!("no `script` here; skipped");
             return;
         }
+        // Another pty on the machine running `sleep` (a Dray terminal, a
+        // reader's shell) is not this test's, so its pty is judged by tty.
+        let sleeping = |busy: &[Busy]| -> Vec<String> {
+            busy.iter()
+                .filter_map(|b| match b {
+                    Busy::Terminal { tty, command } if command == "sleep" => Some(tty.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let before = sleeping(&terminal::scan_from(-1).0);
         let mut child = std::process::Command::new("script")
             .args(["-qc", "bash --norc -i -c 'sleep 30; true'", "/dev/null"])
             .stdin(std::process::Stdio::null())
@@ -652,8 +663,8 @@ mod tests {
         for _ in 0..50 {
             // Nothing is ours, so the test's own pty counts.
             let (busy, at) = terminal::scan_from(-1);
-            if busy.iter().any(|b| matches!(b, Busy::Terminal { command, .. } if command == "sleep")) {
-                found = Some(at);
+            if let Some(tty) = sleeping(&busy).into_iter().find(|t| !before.contains(t)) {
+                found = Some((tty, at));
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -662,11 +673,8 @@ mod tests {
         // Closing the pty hangs up the shell, which takes its job with it.
         child.kill().ok();
         child.wait().ok();
-        let at = found.expect("the sleep was never seen in a pty's foreground");
+        let (tty, at) = found.expect("the sleep was never seen in a pty's foreground");
         assert!(at.is_some(), "a pty in use has a time");
-        assert!(
-            !ours.iter().any(|b| matches!(b, Busy::Terminal { command, .. } if command == "sleep")),
-            "under this process, so it is left out"
-        );
+        assert!(!sleeping(&ours).contains(&tty), "under this process, so it is left out");
     }
 }
