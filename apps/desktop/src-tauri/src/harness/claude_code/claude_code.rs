@@ -20,6 +20,7 @@ pub mod control;
 pub mod mapper;
 pub mod models;
 pub mod no_reply;
+pub mod nudge;
 pub mod permissions;
 pub mod warm;
 use permissions::PendingPermissions;
