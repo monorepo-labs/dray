@@ -393,10 +393,16 @@ function Front() {
 /// one suspended and the welcome's shimmer and song would run silent. The page
 /// holds its black first frame until then, so picture and sound start together.
 async function audioReady() {
-  const probe = new AudioContext();
-  await Promise.race([probe.resume(), sleep(300)]);
-  const running = probe.state === "running";
-  void probe.close().catch(() => {});
+  let running: boolean;
+  try {
+    const probe = new AudioContext();
+    await Promise.race([probe.resume(), sleep(300)]);
+    running = probe.state === "running";
+    void probe.close().catch(() => {});
+  } catch {
+    // No audio here at all: play silent rather than hold a blank page.
+    return;
+  }
   if (running) return;
   // Said in the tab's title, which no shot of the page shows.
   const title = document.title;
