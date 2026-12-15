@@ -932,7 +932,7 @@ export default function ViewTabs({
   // The task's one terminal, in its own folder on its own machine. Its row
   // also opens one at home on any other machine this desktop reaches, which
   // the task's own machine may not.
-  const elsewhere = machines.filter((m) => m !== rowServer && !terminals.tabs.some((t) => t.key === homeTerminal(m)));
+  const elsewhere = machines.filter((m) => m !== rowServer);
   const showTerminal = elsewhere.length > 0 || !terminals.tabs.some((t) => t.key === OWN_TERMINAL);
   const terminalLabel = rowServer === LOCAL ? "Terminal" : `Terminal on ${serverName(rowServer)}`;
   const [plusOpen, setPlusOpen] = useState(false);
@@ -1052,6 +1052,11 @@ export default function ViewTabs({
                     {terminalLabel}
                   </DropdownMenuSubTrigger>
                   <DropdownMenuSubContent className="min-w-40">
+                    <DropdownMenuItem onSelect={() => addTerminal(OWN_TERMINAL)}>
+                      <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                      {serverName(rowServer)}
+                      <span className="ml-auto pl-4 text-muted-foreground">Default</span>
+                    </DropdownMenuItem>
                     {elsewhere.map((server) => (
                       <DropdownMenuItem key={server} onSelect={() => addTerminal(homeTerminal(server))}>
                         <Server className="size-3.5 shrink-0 text-muted-foreground" />
