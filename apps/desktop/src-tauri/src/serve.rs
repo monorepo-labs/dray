@@ -1179,7 +1179,8 @@ fn terminal_watch(call: &Call) -> Option<String> {
         return None;
     }
     let session = call.args["sessionId"].as_str()?;
-    Some(crate::terminal::key(session, call.args["home"].as_bool().unwrap_or(false)))
+    let n = call.args["n"].as_u64().unwrap_or(1) as u32;
+    Some(crate::terminal::key(session, call.args["home"].as_bool().unwrap_or(false), n))
 }
 
 /// What lives in this process's memory and in no log, sent to every client as
@@ -2482,10 +2483,10 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Open questions (#1937): every session's on this server, and the
         // reader putting one away for good.
         // Terminals (#1988): the shell runs here, every client draws it.
-        terminal_open(session_id: String, home: bool, rows: u16, cols: u16) => crate::terminal::terminal_open(session_id, home, rows, cols, sink).await;
-        terminal_write(session_id: String, home: bool, data: String) => crate::terminal::terminal_write(session_id, home, data).await;
-        terminal_resize(session_id: String, home: bool, rows: u16, cols: u16) => crate::terminal::terminal_resize(session_id, home, rows, cols).await;
-        terminal_close(session_id: String, home: bool) => crate::terminal::terminal_close(session_id, home, sink).await;
+        terminal_open(session_id: String, home: bool, n: Option<u32>, rows: u16, cols: u16) => crate::terminal::terminal_open(session_id, home, n.unwrap_or(1), rows, cols, sink).await;
+        terminal_write(session_id: String, home: bool, n: Option<u32>, data: String) => crate::terminal::terminal_write(session_id, home, n.unwrap_or(1), data).await;
+        terminal_resize(session_id: String, home: bool, n: Option<u32>, rows: u16, cols: u16) => crate::terminal::terminal_resize(session_id, home, n.unwrap_or(1), rows, cols).await;
+        terminal_close(session_id: String, home: bool, n: Option<u32>) => crate::terminal::terminal_close(session_id, home, n.unwrap_or(1), sink).await;
         open_questions() => ok(crate::questions::all());
         dismiss_question(session_id: String, id: String) => crate::questions::dismiss_question(session_id, id, sink).await;
         prewarm_session(

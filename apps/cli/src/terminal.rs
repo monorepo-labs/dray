@@ -1,6 +1,8 @@
-//! `dray terminal`: read and drive the session's terminal tab (#1988). The
+//! `dray terminal`: read and drive the session's terminal tabs (#1988). Each
 //! shell runs on the session's machine, in its directory, and the user sees
-//! every keystroke. A verb opens it where none runs.
+//! every keystroke. Unnamed, a step takes the first idle terminal, or opens a
+//! new one where every one runs something, so it never types into the
+//! reader's dev server; `--tab` names one, busy or not.
 
 use clap::{Args, Subcommand};
 use dray_proto::{Request, Response, TerminalAction, TerminalRequest};
@@ -15,6 +17,11 @@ pub struct TerminalArgs {
     /// this command.
     #[arg(long, global = true)]
     session: Option<String>,
+    /// The terminal by its tab's name ("Terminal 2"), busy or not: to read a
+    /// dev server's output or press ctrl-c in it. Without it a step uses the
+    /// first idle terminal, or opens a new one where all are busy.
+    #[arg(long, global = true, value_name = "NAME")]
+    tab: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -48,6 +55,9 @@ enum TerminalCommand {
         #[arg(long, default_value_t = 30)]
         timeout: u64,
     },
+    /// List the session's terminals by tab name, each idle or what runs in it.
+    #[command(alias = "ls")]
+    List,
 }
 
 /// Sends one `dray terminal` step to the session's terminal and prints its answer.
@@ -63,9 +73,15 @@ pub fn run(args: TerminalArgs) -> Result<(), String> {
         TerminalCommand::Type { text, enter } => TerminalAction::Type { text, enter },
         TerminalCommand::Press { key } => TerminalAction::Press { key },
         TerminalCommand::Wait { text, timeout } => TerminalAction::Wait { text, timeout_ms: Some(timeout.saturating_mul(1000)) },
+        TerminalCommand::List => TerminalAction::List,
     };
-    match send(Request::Terminal(TerminalRequest { session_id, action }))? {
-        Response::Terminal { output } => {
+    match send(Request::Terminal(TerminalRequest { session_id, action, tab: args.tab }))? {
+        Response::Terminal { output, tab } => {
+            // On stderr, so a command's output stays what it printed, and the
+            // agent still learns which tab to name to come back to it.
+            if let Some(tab) = tab {
+                eprintln!("[{tab}]");
+            }
             if !output.is_empty() {
                 println!("{output}");
             }

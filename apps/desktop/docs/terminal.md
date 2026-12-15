@@ -1,8 +1,10 @@
 # Terminal
 
-A tab kind beside Browser, Diff and Files (#1988). A task's + menu offers one
-Terminal, and so does the new-tab page's cards; the New task page's + offers a
-Terminal submenu of machines.
+A tab kind beside Browser, Diff and Files (#1988). A task's + menu offers
+Terminal, with a submenu of machines where it reaches more than its own, and
+so does the new-tab page's cards; the New task page's + offers a Terminal
+submenu of machines. **Every pick opens a new tab**, never the one already
+there: "Terminal", then "Terminal 2" and so on.
 
 ## Where the shell runs
 
@@ -15,13 +17,22 @@ and so does settling or deleting its session.
 Two kinds, keyed on the server by a row id:
 
 - **A task's terminal**, `<session>`: its own folder, its worktree or
-  checkout, on the machine the task runs on. One per task, and the task's +
-  offers nothing else — no home folder, and nothing on this desktop for a
-  task on another machine (Yogesh's call). A deleted worktree falls back to
+  checkout, on the machine the task runs on. A deleted worktree falls back to
   home.
-- **A home terminal**, `new-task:home`: the New task page's tab strip, its +
-  listing this computer and each connected server; one per machine, at its
-  home folder. "Root directory" in the request meant this.
+- **A home terminal**, `<row>:home`: at a machine's home folder. The New task
+  page's tab strip holds these (`new-task:home`), its + listing this computer
+  and each connected server; a task's + opens one on any machine other than
+  its own. "Root directory" in the request meant this.
+
+**Each is numbered per row, kind and machine**, `n`, and its tab is named by
+it: `n` 1 is "Terminal", 2 is "Terminal 2". The server keys the first as it
+did when a row held one, `<session>`, and the rest `<session>#<n>`
+(`terminal.rs`'s `key`), so a client or server from before numbering still
+reaches the first; every command takes `n`, 1 where absent. A new tab takes
+the lowest number its row leaves free, on the client for a pick and on the
+server for an agent, so the two agree; the client cannot see a shell its tabs
+lost to a page reload, and picking Terminal then joins that number's shell.
+`terminal_started` and `terminal_closed` carry `sessionId`, `home` and `n`.
 
 The shell is the user's login shell (`CommandBuilder::new_default_prog`), with
 `DRAY_SESSION_ID` set so `dray` typed there acts on that session.
@@ -144,11 +155,35 @@ them above the prompt and the shell drew them again after it.
 
 ## The agent's side
 
-`dray terminal read|run|type|press|wait`, the task's own terminal only. Every
-verb opens the terminal where none runs, and the app puts its tab up unlit
-(`terminal_started`). `read` is a `vt100` screen model kept beside the tail,
-so it answers what the user sees; `run` types the command and Enter, then
-answers the output once it has gone quiet for 800ms, 30s at most. The base
-prompt of every harness names it.
+`dray terminal read|run|type|press|wait|list`, the task's own terminals only,
+never a home one.
+
+**Without `--tab` a verb takes the first idle terminal, or opens a new one**
+(`pick`): typed into a busy one, the command lands in the reader's dev server
+as input, or its Ctrl-C stops it. Idle is the shell in front of its own tty:
+on Unix the PTY's foreground process group (`tcgetpgrp`) is the shell's pid
+while it sits at its prompt and the job's once it runs one, so a job sent to
+the background with `&` leaves the terminal idle. A ConPTY has no foreground
+group, so on Windows anything the shell started counts as busy. A shell that
+exited is idle, since using it starts a fresh one. `read` with no tab reads
+the terminal the others would pick, so `read`, `wait` or `press` on something
+the agent started earlier names its tab.
+
+**`--tab "Terminal 2"` names one, busy or not**: to read a dev server's log or
+press Ctrl-C in it on purpose. A name no tab holds is an error listing the
+tabs. Every answer carries the tab it used (`Response::Terminal.tab`), which
+the CLI prints on stderr as `[Terminal 2]`, and a `run` that outlives its
+timeout names its tab in the hint. `--tab` and `list` ride protocol v45: an
+older server ignores the tab and acts on its one terminal, which answers like
+success. `list` prints each tab, idle or `busy: <program>`.
+
+The app puts a tab an agent opened up unlit (`terminal_started`). `read` is a
+`vt100` screen model kept beside the tail, so it answers what the user sees;
+`run` types the command and Enter, then answers the output once it has gone
+quiet for 800ms, 30s at most. The base prompt of every harness names it.
+
+Settling or deleting a session ends every terminal it has on its own server
+(`close_session`), and the app ends the ones on other machines
+(`closeElsewhere`), which that server's settle never reaches.
 
 Not built: phones, splits, a terminal list that survives a page reload.

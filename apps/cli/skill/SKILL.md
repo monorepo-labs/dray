@@ -722,22 +722,29 @@ first, then open it. `--json` on any verb answers as JSON for scripting.
 
 ## Driving the terminal
 
-Each session has one terminal tab, a shell in its own directory on its own
-machine, which the user sees and types in too. Every verb opens it where none
-runs.
+A session has terminal tabs, "Terminal", "Terminal 2" and so on, each a shell
+in its own directory on its own machine, which the user sees and types in too.
+Without `--tab` a verb uses the first **idle** terminal (a shell at its
+prompt), or opens a new tab where every one runs something, so it never types
+into the user's dev server. Each verb prints the tab it used on stderr, as
+`[Terminal 2]`.
 
 ```bash
 dray terminal run "pnpm test"     # types it, presses Enter, prints the output once it goes quiet
 dray terminal read                # the screen as the user sees it
 dray terminal read --lines 200    # the last 200 lines, scrollback included
 dray terminal type "y" --enter    # answer a prompt
-dray terminal press ctrl-c        # stop what runs
-dray terminal wait --text "ready" --timeout 60
+dray terminal list                # every tab, idle or what runs in it
+dray terminal read --tab "Terminal 2"          # a busy one's output, a dev server's log
+dray terminal press ctrl-c --tab "Terminal 2"  # stop what runs there
+dray terminal wait --tab "Terminal 2" --text "ready" --timeout 60
 ```
 
-`run` waits 30s at most (`--timeout`); a command still going keeps running,
-and `read` looks again. Run your own commands in your own shell: the terminal
-is for when the user asks you to work in it, or to read what they ran there.
+`--tab` names a terminal busy or not; only use it on a busy one when you mean
+to. Something you started and come back to is busy now, so name its tab:
+`run` waits 30s at most (`--timeout`), and one still going says which tab to
+`read --tab` again. Run your own commands in your own shell: the terminal is
+for when the user asks you to work in it, or to read what they ran there.
 
 ## Sharing a dev server
 
