@@ -31,18 +31,30 @@ const BRANCHES: BranchList = {
   dirty: 0,
 };
 
+const SHORT: BranchList = {
+  current: "main",
+  branches: ["main", "fix", "docs"],
+  remoteBranches: [],
+  defaultBase: "origin/main",
+  dirty: 0,
+};
+
 const TREE = "/home/me/proj/.claude/worktrees/";
 const LONG = "ivory-plum-glacier-with-a-very-long-name";
 
 function Demo() {
   const [pick, setPick] = useState<string | null>(null);
+  const [shortPick, setShortPick] = useState<string | null>(null);
   return (
     <TooltipProvider>
       <div className="flex min-h-screen flex-col gap-10 bg-background p-10 text-ui text-foreground">
         <section className="flex flex-col gap-2">
           <h2 className="font-medium">New task branch picker</h2>
-          <div>
+          <div id="long-list">
             <WorktreeBranchSelector branches={BRANCHES} value={pick} onSelect={setPick} />
+          </div>
+          <div id="short-list">
+            <WorktreeBranchSelector branches={SHORT} value={shortPick} onSelect={setShortPick} />
           </div>
         </section>
         <section className="flex flex-col gap-3">

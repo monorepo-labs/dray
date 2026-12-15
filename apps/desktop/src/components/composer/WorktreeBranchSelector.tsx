@@ -57,7 +57,8 @@ export default function WorktreeBranchSelector({
         </Button>
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent align="start" className="max-h-80 min-w-52 max-w-80 overflow-y-auto">
+      {/* Fits its names, 208–320px, rather than the trigger: names wrap only past the max. */}
+      <DropdownMenuContent align="start" className="max-h-80 w-fit min-w-52 max-w-80 overflow-y-auto">
         {/* Delayed, or running the pointer down the list flashes a name per row. */}
         <TooltipProvider delayDuration={400}>
         {total > FILTER_FROM && (
