@@ -3188,7 +3188,7 @@ who: string | null,
 /**
  * The plan, as the CLI names it (`plus`, `pro`…). Codex's alone.
  */
-plan: string | null, at: string,
+plan: string | null, at: string, 
 /**
  * The method's label where it was a pasted key ("Anthropic API key"),
  * none for the agent's own login.
