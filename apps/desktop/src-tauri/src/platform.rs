@@ -83,11 +83,19 @@ pub fn own_module_path(command: &mut tokio::process::Command) {
 /// group. Walked while `pid` lives: an orphan names a dead parent the walk
 /// cannot vouch for, so killing the root first strands its children.
 /// Blocking, a process snapshot; off the runtime's threads in async code.
-#[cfg(windows)]
 pub fn kill_tree(pid: u32) {
     for pid in crate::local_servers::descendants(pid) {
         kill(pid);
     }
+}
+
+/// Bytes `pid` and every process under it have read and written so far,
+/// sockets included: a number that moves while an installer downloads. `None`
+/// where no process in the tree could be read, as on a Mac, which keeps no
+/// such count for us. Blocking, like [`kill_tree`].
+pub fn tree_io_bytes(pid: u32) -> Option<u64> {
+    let read: Vec<u64> = crate::local_servers::descendants(pid).into_iter().filter_map(imp::io_bytes).collect();
+    (!read.is_empty()).then(|| read.iter().sum())
 }
 
 /// A security descriptor granting this process's user, and nobody else, full
@@ -523,6 +531,14 @@ mod imp {
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
     }
 
+    /// `rchar` plus `wchar` off Linux's `/proc/<pid>/io`, which count socket
+    /// reads too. A Mac has no file to read.
+    pub fn io_bytes(pid: u32) -> Option<u64> {
+        let io = std::fs::read_to_string(format!("/proc/{pid}/io")).ok()?;
+        let field = |name: &str| io.lines().find_map(|l| l.strip_prefix(name)?.trim().parse::<u64>().ok());
+        Some(field("rchar:")? + field("wchar:")?)
+    }
+
     pub fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
@@ -581,6 +597,23 @@ mod imp {
                 TerminateProcess(handle, 1);
                 CloseHandle(handle);
             }
+        }
+    }
+
+    /// Every byte the process moved through `ReadFile`, `WriteFile` and the
+    /// rest, sockets included.
+    pub fn io_bytes(pid: u32) -> Option<u64> {
+        use windows_sys::Win32::System::Threading::{GetProcessIoCounters, IO_COUNTERS};
+        // SAFETY: the handle is checked and closed; the out struct is a local.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return None;
+            }
+            let mut io: IO_COUNTERS = std::mem::zeroed();
+            let ok = GetProcessIoCounters(handle, &mut io) != 0;
+            CloseHandle(handle);
+            ok.then(|| io.ReadTransferCount + io.WriteTransferCount + io.OtherTransferCount)
         }
     }
 
