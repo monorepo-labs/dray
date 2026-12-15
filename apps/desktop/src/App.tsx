@@ -4868,9 +4868,9 @@ function App() {
             switcher={!!selectedBot}
             counts={selectedBot ? { tasks: crew.filter((r) => !r.item.aside).length } : undefined}
             widthKey={shownSession.sessionId}
-            // Not on a bot's Issue view, where a strip holding Refresh alone
-            // read as an empty header. The chord still re-reads it.
-            refresh={selectedBot && activeTab === "issue" ? null : panelRefresh}
+            // Not in a bot's pane, whose strip would hold Refresh alone and
+            // read as an empty header. The chord still re-reads its views.
+            refresh={selectedBot ? null : panelRefresh}
             cwd={shownSession.cwd}
           >
             <TabBody active={activeTab === "changes"}>
