@@ -15,7 +15,7 @@ use crate::binpath;
 use crate::harness::{agent_path, Harness};
 use serde::Serialize;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::process::Command;
 use ts_rs::TS;
 
@@ -24,6 +24,15 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 /// probe — but still a bound, or a CLI that decided to prompt would hold the
 /// button spinning until the app restarted.
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(300);
+/// An install is cut off when its process tree has read and written nothing
+/// for this long, not at a fixed time: each agent downloads 136–315 MB on
+/// Windows, and a fixed 300s needed 8 Mbit/s for Claude Code alone, which
+/// onboarding's readers on slower lines did not have (#2185).
+const INSTALL_STALL: Duration = Duration::from_secs(300);
+/// The outer bound, for a tree that keeps moving and never finishes, or an OS
+/// that counts no bytes for us (a Mac).
+const INSTALL_CAP: Duration = Duration::from_secs(45 * 60);
+const WATCH_EVERY: Duration = Duration::from_secs(5);
 
 /// The vendor's installer, run with no window: `/bin/sh` off Windows, and on it
 /// the PowerShell `install.ps1` each vendor publishes for it, which Windows'
@@ -170,6 +179,95 @@ pub async fn update_agent(harness: Harness) -> Result<Option<AgentUpdate>, Strin
         .map_err(|()| format!("{} updated, but its new version could not be read", harness.label()))
 }
 
+/// Runs an installer to its end. It is cut off once its whole process tree has
+/// moved no bytes for [`INSTALL_STALL`], or at [`INSTALL_CAP`], and then
+/// killed whole: a vendor script hands the download and setup to children of
+/// its own, which killing the shell alone left running.
+async fn run_watched(command: Command, label: &str) -> Result<std::process::Output, String> {
+    run_watched_with(command, label, INSTALL_STALL, INSTALL_CAP, WATCH_EVERY).await
+}
+
+async fn run_watched_with(
+    mut command: Command,
+    label: &str,
+    stall: Duration,
+    cap: Duration,
+    every: Duration,
+) -> Result<std::process::Output, String> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|err| format!("could not install {label}: {err}"))?;
+    // Closed at once, as `output()` does: see `installer` on Windows.
+    drop(child.stdin.take());
+    let pid = child.id();
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+
+    let started = Instant::now();
+    let (mut last, mut moved_at) = (None, started);
+    let mut tick = tokio::time::interval(every);
+    let status = loop {
+        tokio::select! {
+            status = child.wait() => break status.map_err(|err| format!("could not install {label}: {err}"))?,
+            _ = tick.tick() => {
+                let bytes = match pid {
+                    Some(pid) => tokio::task::spawn_blocking(move || crate::platform::tree_io_bytes(pid)).await.ok().flatten(),
+                    None => None,
+                };
+                if bytes.is_some() && bytes != last {
+                    (last, moved_at) = (bytes, Instant::now());
+                }
+                let stalled = bytes.is_some() && moved_at.elapsed() >= stall;
+                if stalled || started.elapsed() >= cap {
+                    if let Some(pid) = pid {
+                        let _ = tokio::task::spawn_blocking(move || crate::platform::kill_tree(pid)).await;
+                    }
+                    let _ = child.kill().await;
+                    let minutes = |d: Duration| d.as_secs().div_ceil(60);
+                    return Err(if stalled {
+                        format!("{label} install stalled: nothing downloaded for {} minutes", minutes(stall))
+                    } else {
+                        format!("{label} install took too long ({} minutes)", minutes(started.elapsed()))
+                    });
+                }
+            }
+        }
+    };
+    // A child the installer left running, an updater say, can hold the pipes
+    // open past the installer's own exit: take what came, not until they close.
+    let collect = |(task, read): Drained| async move {
+        let abort = task.abort_handle();
+        let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
+        abort.abort();
+        std::mem::take(&mut *read.lock().unwrap())
+    };
+    Ok(std::process::Output { status, stdout: collect(stdout).await, stderr: collect(stderr).await })
+}
+
+type Drained = (tokio::task::JoinHandle<()>, std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+/// Reads a pipe in the background into a buffer that keeps every chunk read,
+/// so a read cut short still answers what came before.
+fn drain(pipe: Option<impl tokio::io::AsyncRead + Unpin + Send + 'static>) -> Drained {
+    let read = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let into = read.clone();
+    let task = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let Some(mut pipe) = pipe else { return };
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = pipe.read(&mut chunk).await {
+            if n == 0 {
+                break;
+            }
+            into.lock().unwrap().extend_from_slice(&chunk[..n]);
+        }
+    });
+    (task, read)
+}
+
 /// The same updater, in Terminal, for when the in-app run failed and the reader
 /// wants to watch it or answer something it asked.
 #[cfg_attr(feature = "desktop", tauri::command)]
@@ -198,6 +296,10 @@ pub async fn install_agent(harness: Harness) -> Result<(), String> {
     if script.is_empty() {
         return Err(no_installer(harness));
     }
+    // Asked after the wait, so a second Install of the same agent, from a
+    // reloaded onboarding say, finds the first one's work rather than racing
+    // it over the same files.
+    let _turn = crate::tool_install::one_at_a_time().await;
     if !binpath::agent_installed(harness).await {
         #[cfg(target_os = "linux")]
         if needs_curl(harness) {
@@ -217,13 +319,7 @@ pub async fn install_agent(harness: Harness) -> Result<(), String> {
                 _ => format!("pi needs Node.js, and installing it failed: {err}"),
             })?;
         }
-        let output = tokio::time::timeout(
-            UPDATE_TIMEOUT,
-            installer(script).kill_on_drop(true).output(),
-        )
-        .await
-        .map_err(|_| format!("{} install took too long", harness.label()))?
-        .map_err(|err| format!("could not install {}: {err}", harness.label()))?;
+        let output = run_watched(installer(script), harness.label()).await?;
         if !output.status.success() {
             let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             return Err(reason(&text).unwrap_or_else(|| format!("{} install failed", harness.label())));
@@ -458,6 +554,109 @@ mod tests {
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{name}'s terminal line: {said} {}", String::from_utf8_lossy(&out.stderr));
         println!("{name}: its terminal line runs: {}", said.trim());
+    }
+
+    fn sh(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    /// An installer that moves no bytes is stopped at the stall, children
+    /// and all, long before the cap.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_silent_installer_is_stopped_as_stalled_with_its_children() {
+        let marker = std::env::temp_dir().join(format!("dray-stall-{}", uuid::Uuid::new_v4()));
+        let script = format!("sleep 60 & echo $! > {}; wait", marker.display());
+        let started = Instant::now();
+        let err = run_watched_with(sh(&script), "Test", Duration::from_secs(2), Duration::from_secs(60), Duration::from_millis(250))
+            .await
+            .unwrap_err();
+        assert!(err.contains("install stalled"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let sleeper: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+        let _ = std::fs::remove_file(&marker);
+        std::thread::sleep(Duration::from_millis(200));
+        // Gone, or a zombie its killed parent left for init to reap.
+        let state = std::fs::read_to_string(format!("/proc/{sleeper}/stat")).unwrap_or_default();
+        assert!(state.is_empty() || state.contains(") Z "), "the installer's child outlived it: {state}");
+    }
+
+    /// One that keeps writing is left alone past the stall, and its output
+    /// comes back whole.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_downloading_installer_is_never_stalled() {
+        let script = "for i in 1 2 3 4 5 6 7 8; do head -c 65536 /dev/zero > /dev/null; sleep 0.4; done; echo done";
+        let out = run_watched_with(sh(script), "Test", Duration::from_secs(1), Duration::from_secs(60), Duration::from_millis(200))
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done");
+    }
+
+    /// A child the installer leaves running, holding its output open, does not
+    /// hold the answer past the installer's own exit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_left_running_does_not_hold_the_answer() {
+        let started = Instant::now();
+        let out = run_watched_with(sh("sleep 30 & echo installed"), "Test", Duration::from_secs(60), Duration::from_secs(60), Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "installed");
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    /// Where no bytes can be counted, the cap still ends it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_cap_ends_what_the_stall_cannot() {
+        let err = run_watched_with(sh("sleep 30"), "Test", Duration::from_secs(600), Duration::from_secs(1), Duration::from_millis(200))
+            .await
+            .unwrap_err();
+        assert!(err.contains("took too long"), "{err}");
+    }
+
+    #[cfg(windows)]
+    fn ps(script: &str) -> Command {
+        let mut command = Command::new("powershell");
+        command.args(["-NoProfile", "-Command", script]).creation_flags(crate::platform::CREATE_NO_WINDOW);
+        command
+    }
+
+    /// Windows' I/O counters, tree and kill: a hidden PowerShell waiting on a
+    /// child that does nothing is stopped as stalled, and the child with it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_silent_installer_is_stopped_as_stalled_on_windows() {
+        let marker = std::env::temp_dir().join(format!("dray-stall-{}", uuid::Uuid::new_v4()));
+        let script = format!(
+            "$p = Start-Process powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 120' -WindowStyle Hidden -PassThru; Set-Content -Path '{}' -Value $p.Id; $p.WaitForExit()",
+            marker.display()
+        );
+        let started = Instant::now();
+        let err = run_watched_with(ps(&script), "Test", Duration::from_secs(6), Duration::from_secs(120), Duration::from_millis(500))
+            .await
+            .unwrap_err();
+        assert!(err.contains("install stalled"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(40), "{:?}", started.elapsed());
+        let child: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+        let _ = std::fs::remove_file(&marker);
+        assert!(!crate::platform::pid_alive(child), "the installer's child outlived it");
+    }
+
+    /// One writing a little at a time is left alone past the stall.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_writing_installer_is_never_stalled_on_windows() {
+        let script = "$f = Join-Path $env:TEMP ('dray-io-' + [guid]::NewGuid()); 1..16 | ForEach-Object { [IO.File]::AppendAllText($f, ('x' * 65536)); Start-Sleep -Milliseconds 500 }; Remove-Item $f; 'done'";
+        let out = run_watched_with(ps(script), "Test", Duration::from_secs(4), Duration::from_secs(120), Duration::from_millis(500))
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "done");
     }
 
     /// Only a machine with wget and no curl is rewritten, and only the fetch.

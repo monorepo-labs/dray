@@ -3,7 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { useAgentAccounts } from "@/hooks/useAgentAccounts";
 import { rereadAgentAvailability } from "@/hooks/useAgentAvailability";
-import { onboardingFailure, trackOnboarding } from "@/lib/analytics";
+import { failureOf, trackOnboarding } from "@/lib/analytics";
 import { onFocusChange } from "@/lib/focus";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { IS_MAC, IS_WINDOWS } from "@/lib/platform";
@@ -46,6 +46,9 @@ export function useAgentSetup(): AgentSetup {
   const inTerminal = useRef(new Set<Harness>());
   // Sign-ins started here, reported done once their agent reads signed in.
   const signInsStarted = useRef(new Set<Harness>());
+  // Account reads landed so far, and how many had when each sign-in started.
+  const reads = useRef(0);
+  const signInReads = useRef(new Map<Harness, number>());
 
   useEffect(
     () =>
@@ -80,6 +83,7 @@ export function useAgentSetup(): AgentSetup {
 
   const signIn = useCallback(async (harness: Harness) => {
     signInsStarted.current.add(harness);
+    signInReads.current.set(harness, reads.current);
     trackOnboarding("agent_sign_in", "shown", { harness });
     mark(harness, "signing");
     const options = await invoke<AuthOption[]>("agent_auth_options", { harness, provider: null }, LOCAL).catch(() => []);
@@ -89,7 +93,7 @@ export function useAgentSetup(): AgentSetup {
     await invoke("run_agent_login", { harness, provider: null, auth, cwd: "" }, LOCAL).catch((err) => {
       mark(harness, "failed", String(err));
       signInsStarted.current.delete(harness);
-      trackOnboarding("agent_sign_in", "failed", { harness, reason: onboardingFailure(err) });
+      trackOnboarding("agent_sign_in", "failed", { harness, ...failureOf(err) });
     });
   }, []);
 
@@ -114,6 +118,20 @@ export function useAgentSetup(): AgentSetup {
     }
   }, [readyKey]);
 
+  // A sign-in that can't be read back looks the same as one never finished,
+  // so the read's own error is reported, once per agent and run. Only while
+  // that sign-in is open, and only a read that landed after it began: one
+  // from before it, or after it landed, says nothing about it. Declared after
+  // the effect above, so a read that lands the sign-in closes it first.
+  useEffect(() => {
+    reads.current += 1;
+    for (const a of agents ?? []) {
+      const since = signInReads.current.get(a.harness);
+      const open = signInsStarted.current.has(a.harness) && since !== undefined && reads.current > since;
+      if (a.error && open) trackOnboarding("agent_sign_in", "failed", { harness: a.harness, reason: "error", error: a.error });
+    }
+  }, [agents]);
+
   const inTerminalInstall = (harness: Harness) => {
     inTerminal.current.add(harness);
     mark(harness, "install");
@@ -129,7 +147,7 @@ export function useAgentSetup(): AgentSetup {
       if (await invoke<boolean>("ensure_git", {}, LOCAL)) trackOnboarding("git_install", "done");
       return true;
     } catch (err) {
-      trackOnboarding("git_install", "failed", { reason: onboardingFailure(err) });
+      trackOnboarding("git_install", "failed", failureOf(err));
       mark(harness, "failed", `${AGENT_LABELS[harness]}${NEEDS_GIT}${err}`);
       return false;
     }
@@ -142,7 +160,7 @@ export function useAgentSetup(): AgentSetup {
     try {
       await invoke("install_agent", { harness }, LOCAL);
     } catch (err) {
-      trackOnboarding("agent_install", "failed", { harness, reason: onboardingFailure(err) });
+      trackOnboarding("agent_install", "failed", { harness, ...failureOf(err) });
       // curl's install could not ask for the password here; sudo can, in a terminal.
       if (String(err) === "no-privilege") return inTerminalInstall(harness);
       return mark(harness, "failed", String(err));
@@ -227,10 +245,10 @@ export function useGithubSetup(): GithubSetup {
     trackOnboarding("github_sign_in", "shown");
     setDoing({ state: "signing" });
     if (GH_IN_APP) return setSigningIn(true);
-    invoke("run_gh_login", { server: null }, LOCAL).catch(() => {
+    invoke("run_gh_login", { server: null }, LOCAL).catch((err) => {
       setDoing(null);
       signInStarted.current = false;
-      trackOnboarding("github_sign_in", "failed", { reason: "error" });
+      trackOnboarding("github_sign_in", "failed", { reason: "error", error: String(err) });
     });
   };
 
@@ -242,7 +260,7 @@ export function useGithubSetup(): GithubSetup {
     }
     setDoing(null);
     signInStarted.current = false;
-    trackOnboarding("github_sign_in", "failed", { reason: failure === undefined ? "cancelled" : onboardingFailure(failure) });
+    trackOnboarding("github_sign_in", "failed", failure === undefined ? { reason: "cancelled" } : failureOf(failure));
   };
 
   /// The install in a terminal: sudo can ask for the password there, and
@@ -276,7 +294,7 @@ export function useGithubSetup(): GithubSetup {
         })
         .catch((err) => {
           const error = String(err);
-          trackOnboarding("github_install", "failed", { reason: onboardingFailure(err) });
+          trackOnboarding("github_install", "failed", failureOf(err));
           if (error === "cancelled") setDoing(null);
           else if (error === "no-brew" || error === "no-installer") {
             setDoing(null);

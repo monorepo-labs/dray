@@ -526,6 +526,21 @@ mod tests {
     /// read (nobody), sign in, read again. Prints the code to stderr; someone
     /// enters it at github.com/login/device within 14 minutes. Run with
     /// `GH_CONFIG_DIR` set to an empty folder so no real login is touched.
+    /// How long the real gh takes to draw its device link and code in the
+    /// PTY, then let go. Run with `GH_CONFIG_DIR` set to an empty folder.
+    #[test]
+    #[ignore = "runs gh auth login --web against github.com"]
+    fn live_gh_draws_its_device_link() {
+        assert!(std::env::var_os("GH_CONFIG_DIR").is_some(), "set GH_CONFIG_DIR to an empty folder");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let gh = rt.block_on(real_gh()).expect("gh");
+        let started = Instant::now();
+        let start = start_blocking(Agent::Gh, &gh);
+        eprintln!("gh answered after {:?}: {}", started.elapsed(), start.as_ref().map_or_else(|e| format!("{e:#}"), |s| s.url.clone()));
+        end(take());
+        assert!(start.unwrap().code.is_some());
+    }
+
     #[test]
     #[ignore = "runs gh auth login --web and waits for a person"]
     fn a_real_gh_device_flow_reads_back_signed_in() {

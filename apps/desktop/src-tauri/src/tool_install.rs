@@ -30,9 +30,21 @@ pub const CANCELLED: &str = "cancelled";
 
 const TIMEOUT: Duration = Duration::from_secs(600);
 
+static INSTALLS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// One install at a time, tools and agents alike, in the order asked. Each
+/// downloads tens to hundreds of megabytes, and onboarding let a reader start
+/// four agents and gh at once on a line that could carry none of them inside
+/// its timeout (#2185). Taken by each entry point; `ensure_node` and
+/// `install_curl` run inside an agent install that already holds it.
+pub async fn one_at_a_time() -> tokio::sync::MutexGuard<'static, ()> {
+    INSTALLS.lock().await
+}
+
 /// Installs `gh` here, without a window. `Ok` means the installer ran, not
 /// that `gh` is now found.
 pub async fn install_gh() -> Result<(), String> {
+    let _turn = one_at_a_time().await;
     #[cfg(windows)]
     if winget().is_none() && scoop().is_none() {
         return install_from_release("cli/cli", "GitHub CLI", gh_asset, "gh.msi", gh_msi).await;
@@ -174,6 +186,12 @@ fn winget() -> Option<PathBuf> {
 /// `Ok(true)` where it installed Git just now.
 #[cfg(windows)]
 pub async fn ensure_git() -> Result<bool, String> {
+    if let Some(root) = crate::binpath::git_for_windows() {
+        adopt_git(&root);
+        return Ok(false);
+    }
+    let _turn = one_at_a_time().await;
+    // An install of Git ahead in the queue answers this one.
     if let Some(root) = crate::binpath::git_for_windows() {
         adopt_git(&root);
         return Ok(false);
