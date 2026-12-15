@@ -34,6 +34,45 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.49.0 · 2026-12-15 · notify
+
+### New
+
+- **Make your bot during setup.** After onboarding's setup, pick Dray
+  Bot's face, colour, name and agent, then start its first task from your
+  issues, pull requests or repos. Picking a colour fades the face to it.
+- A task's + menu opens a terminal on any machine you're connected to, not
+  only the one running the task.
+- Signing an agent in, from onboarding, a new bot, a sandbox base, cloud
+  bots or an expired login, now asks whether to use the agent's own sign-in
+  or an API key. Claude Code takes an Anthropic API key.
+- In Dray Island, dictating to a bot shows that bot's face in the orb's
+  place, listening as you speak.
+
+### Improved
+
+- Clicking an issue on a chat's issue card opens it in the chat's side
+  panel instead of the Issues page.
+- The Subtasks card shows an orb on every row, blinking while a subtask is
+  idle.
+- On Windows, agent installs no longer stop at five minutes on a slow
+  connection. They stop only when the download stalls.
+- The Attachments panel uses far less memory on chats full of large
+  screenshots.
+
+### Fixed
+
+- A bot no longer posts the same reply twice when Claude Code nudges it
+  after a silent last step.
+- A bot's task on another machine reports again after it is settled and
+  unsettled.
+- No grey scrollbar above the composer in a task chat with a side panel
+  open.
+- Opening a terminal on another machine no longer moves the session there.
+- Antigravity's sign-in now reads as done on Windows.
+- gh sign-ins ask for the workflow scope, so tasks can push changes to
+  GitHub Actions workflows.
+
 ## 0.48.1 · 2026-12-14
 
 ### Fixed
