@@ -119,15 +119,16 @@ export function useAgentSetup(): AgentSetup {
   }, [readyKey]);
 
   // A sign-in that can't be read back looks the same as one never finished,
-  // so the read's own error is reported, once per agent and run. Only a read
-  // that landed after the sign-in began: one from before it says nothing
-  // about this sign-in.
+  // so the read's own error is reported, once per agent and run. Only while
+  // that sign-in is open, and only a read that landed after it began: one
+  // from before it, or after it landed, says nothing about it. Declared after
+  // the effect above, so a read that lands the sign-in closes it first.
   useEffect(() => {
     reads.current += 1;
     for (const a of agents ?? []) {
       const since = signInReads.current.get(a.harness);
-      if (a.error && since !== undefined && reads.current > since)
-        trackOnboarding("agent_sign_in", "failed", { harness: a.harness, reason: "error", error: a.error });
+      const open = signInsStarted.current.has(a.harness) && since !== undefined && reads.current > since;
+      if (a.error && open) trackOnboarding("agent_sign_in", "failed", { harness: a.harness, reason: "error", error: a.error });
     }
   }, [agents]);
 
