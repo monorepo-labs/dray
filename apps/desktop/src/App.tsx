@@ -1241,11 +1241,16 @@ function App() {
   const [cardIssues, setCardIssues] = useState<Record<string, { issue: IssueRef; click: number }>>({});
   useEffect(() => {
     setCardIssueOpener((sessionId, issue) => {
-      setCardIssues((prev) => ({ ...prev, [rowOf(sessionId)]: { issue, click: Date.now() } }));
-      showPanel("issue", sessionId);
+      // A bot's chat draws its sessions from before an agent switch as one,
+      // so a card there can name an older session: the pane is the current one's.
+      const cwd = sessionIndexItems.find((i) => i.sessionId === sessionId)?.cwd;
+      const bot = cwd ? botAt(bots, cwd) : undefined;
+      const owner = (bot && chatOfBot(bot.id)) || sessionId;
+      setCardIssues((prev) => ({ ...prev, [rowOf(owner)]: { issue, click: Date.now() } }));
+      showPanel("issue", owner);
     });
     return () => setCardIssueOpener(null);
-  }, [rowOf, showPanel]);
+  }, [rowOf, showPanel, sessionIndexItems, bots, chatOfBot]);
 
   /// Whether the right pane is actually on screen, as against whether the
   /// reader has asked for it.
