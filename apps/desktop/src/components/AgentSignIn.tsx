@@ -131,7 +131,7 @@ export default function AgentSignIn({
       if (!done.current) void agentLogin.cancel(server);
     };
     // `onClose` changes every render; the sign-in is per opening.
-  }, [agent, server, ready, keyed]);
+  }, [agent, server, ready, keyed, attempt]);
 
   const saveKey = () => {
     const harness = agent && harnessOfSignIn(agent);
