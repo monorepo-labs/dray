@@ -1,5 +1,5 @@
 import { KeyRound } from "lucide-react";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import AgentIcon, { ProviderIcon } from "@/components/AgentIcon";
 import BotAvatar from "@/components/BotAvatar";
@@ -86,10 +86,26 @@ export function useKeys(handlers: Record<string, (() => void) | undefined>, inFi
 
 export const wrap = (i: number, n: number) => ((i % n) + n) % n;
 
-const SIZES = [56, 80, 112, 200, 112, 80, 56];
-const FADES = [0.2, 0.35, 0.6, 1, 0.6, 0.35, 0.2];
+/// Each place in the carousel by its distance from the middle: where its centre
+/// sits, how big the face is and how bright. ±4 are the hidden places faces
+/// slide in from and out to.
+const PLACES: Record<number, { x: number; size: number; fade: number }> = {
+  0: { x: 0, size: 200, fade: 1 },
+  1: { x: 196, size: 112, fade: 0.6 },
+  2: { x: 332, size: 80, fade: 0.35 },
+  3: { x: 440, size: 56, fade: 0.2 },
+  4: { x: 536, size: 56, fade: 0 },
+};
+const place = (offset: number) => {
+  const p = PLACES[Math.min(Math.abs(offset), 4)];
+  return { ...p, x: Math.sign(offset) * p.x };
+};
+const FACE = 200;
+const SLIDE = "320ms cubic-bezier(0.32, 0.72, 0, 1)";
 
-/// R4 · 1: a carousel of faces, the picked one big in the middle.
+/// R4 · 1: a carousel of faces, the picked one big in the middle. It loops:
+/// faces are keyed by an unbounded position, not by shape, so a switch slides
+/// the same elements along and a face never runs out of reach either way.
 export function FaceStep({
   name,
   avatar,
@@ -102,26 +118,45 @@ export function FaceStep({
   onDone: () => void;
 }) {
   const at = SHAPES.indexOf(shapeOf(avatar));
-  const pick = (i: number) => onChange({ ...avatar, shape: SHAPES[wrap(i, SHAPES.length)] });
-  useKeys({ ArrowLeft: () => pick(at - 1), ArrowRight: () => pick(at + 1), Enter: onDone });
+  const [pos, setPos] = useState(at);
+  // A face set from outside (the bot's own, once read) jumps there unanimated.
+  if (wrap(pos, SHAPES.length) !== at) setPos(at);
+  const move = (by: number) => {
+    if (!by) return;
+    setPos(pos + by);
+    onChange({ ...avatar, shape: SHAPES[wrap(pos + by, SHAPES.length)] });
+  };
+  useKeys({ ArrowLeft: () => move(-1), ArrowRight: () => move(1), Enter: onDone });
+  const shown = Array.from({ length: 9 }, (_, i) => pos + i - 4);
   return (
     <>
       <StepBody>
         <Headline lead={name ? `Hi ${name}.` : "Hi there."} rest="Pick a face for your bot." />
-        <div className="mt-[72px] flex h-[200px] items-center gap-10">
-          {SIZES.map((size, slot) => {
-            const shape = SHAPES[wrap(at + slot - 3, SHAPES.length)];
+        <div className="relative mt-[72px] h-[200px] w-[1120px]">
+          {shown.map((k) => {
+            const offset = k - pos;
+            const { x, size, fade } = place(offset);
+            const shape = SHAPES[wrap(k, SHAPES.length)];
+            // Shrink first, slide, then grow: the face leaving the middle
+            // scales at once, the one arriving waits for the slide.
+            const scaleTiming = offset === 0 ? "220ms cubic-bezier(0.34, 1.4, 0.64, 1) 140ms" : "180ms ease-out";
             return (
               <button
-                key={slot}
+                key={k}
                 type="button"
                 tabIndex={-1}
                 aria-label={shape}
-                onClick={() => (slot === 3 ? onDone() : pick(at + slot - 3))}
-                className="flex transition-opacity duration-200"
-                style={{ opacity: FADES[slot] }}
+                onClick={() => (offset === 0 ? onDone() : move(offset))}
+                className={cn("absolute top-0 left-1/2 flex", Math.abs(offset) > 3 && "pointer-events-none")}
+                style={{
+                  marginLeft: -FACE / 2,
+                  translate: `${x}px 0`,
+                  scale: size / FACE,
+                  opacity: fade,
+                  transition: `translate ${SLIDE}, opacity ${SLIDE}, scale ${scaleTiming}`,
+                }}
               >
-                <Face key={shape} avatar={{ ...avatar, shape }} size={size} still={slot !== 3} />
+                <Face avatar={{ ...avatar, shape }} size={FACE} still={offset !== 0} />
               </button>
             );
           })}
