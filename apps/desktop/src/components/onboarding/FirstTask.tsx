@@ -40,22 +40,24 @@ const PULL = (
   </svg>
 );
 
-/// Every project to offer, the one last worked in first: attached projects by
-/// last pick, then the reader's GitHub repos, newest push first.
-async function readRepos(): Promise<Repo[]> {
-  const [projects, github] = await Promise.all([
-    invoke<Project[]>("list_projects", {}, LOCAL).catch(() => [] as Project[]),
-    invoke<GithubRepo[]>("github_repos", {}, LOCAL).catch(() => [] as GithubRepo[]),
-  ]);
+/// Attached projects, the one last picked first.
+async function readProjects(): Promise<Repo[]> {
+  const projects = await invoke<Project[]>("list_projects", {}, LOCAL).catch(() => [] as Project[]);
   const slugOf = (remote?: string) => (remote?.startsWith("github.com/") ? remote.slice("github.com/".length) : null);
-  const repos: Repo[] = [...projects]
+  return [...projects]
     .sort((a, b) => b.lastSelected.localeCompare(a.lastSelected))
     .map((p) => ({ name: p.name, slug: slugOf(p.remote), path: p.path }));
+}
+
+/// `repos` followed by the reader's GitHub repos it lacks, newest push first.
+async function withGithub(repos: Repo[]): Promise<Repo[]> {
+  const github = await invoke<GithubRepo[]>("github_repos", {}, LOCAL).catch(() => [] as GithubRepo[]);
+  const all = [...repos];
   for (const g of github) {
-    if (repos.some((r) => r.slug?.toLowerCase() === g.slug.toLowerCase())) continue;
-    repos.push({ name: g.slug.split("/")[1] ?? g.slug, slug: g.slug, path: g.path });
+    if (all.some((r) => r.slug?.toLowerCase() === g.slug.toLowerCase())) continue;
+    all.push({ name: g.slug.split("/")[1] ?? g.slug, slug: g.slug, path: g.path });
   }
-  return repos;
+  return all;
 }
 
 /// A suggestion's age, "yesterday" for a day as R4 · 5b words it.
@@ -129,12 +131,22 @@ export function FirstTask({
   const [at, setAt] = useState(0);
   const [switching, setSwitching] = useState(false);
 
+  // An attached project shows at once; listing GitHub repos takes seconds and
+  // only decides the page when nothing is attached.
   useEffect(() => {
-    void readRepos().then((list) => {
+    void (async () => {
+      const projects = await readProjects();
+      if (projects.length) {
+        setRepos(projects);
+        setRepo(projects[0]);
+      }
+      const list = await withGithub(projects);
       setRepos(list);
-      setRepo(list[0] ?? null);
-      if (!list.length) setRows({ issues: [], prs: [], ideas: [] });
-    });
+      if (!projects.length) {
+        setRepo(list[0] ?? null);
+        if (!list.length) setRows({ issues: [], prs: [], ideas: [] });
+      }
+    })();
   }, []);
   useEffect(() => {
     if (!repo) return;
@@ -233,6 +245,7 @@ export function FirstTask({
           )}
         </div>
         <div className="mt-12 flex w-[960px] flex-col">
+          {!rows && <p className="ob-in pl-16 text-[15px] leading-5 text-white/30">Looking{repo ? ` at ${repo.name}` : ""}…</p>}
           {rows && (
             <div className="ob-in flex flex-col">
               {rows.issues.length > 0 && (

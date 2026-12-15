@@ -190,12 +190,13 @@ export function BotFlow({ onStart, start = "face" }: { onStart: (ask: DrayBotAsk
   const started = (pick: { prompt: string | null; repo: Repo | null } | null) => {
     trackOnboarding("bot", "done");
     if (pick?.repo?.path) void invoke("add_project", { path: pick.repo.path }, LOCAL).catch(() => {});
-    if (pick && bot) {
+    // Not now greets too: the bot's stock welcome asks for a name the reader already gave.
+    if (bot) {
       const hello = reader ? `Hi ${reader}, I'm ${bot.name}.` : `Hi, I'm ${bot.name}.`;
-      const where = pick.repo ? ` You were working on ${pick.repo.name}.` : "";
+      const where = pick?.repo ? ` You were working on ${pick.repo.name}.` : "";
       void invoke("greet_next", { id: bot.id, messages: [`${hello}${where} What should I start on?`] }, LOCAL)
         .catch(() => {})
-        .finally(() => onStart({ prompt: pick.prompt, agent }));
+        .finally(() => onStart({ prompt: pick?.prompt ?? null, agent }));
       return;
     }
     onStart({ prompt: null, agent });
