@@ -3,7 +3,7 @@ import {
   CommandLineIcon,
   DocumentPlusIcon,
 } from "@heroicons/react/16/solid";
-import { Ellipsis, Folder, Plus, Server, X } from "lucide-react";
+import { Folder, Plus, Server, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 
 import AgentBeam from "@/components/browser/AgentBeam";
@@ -929,20 +929,17 @@ export default function ViewTabs({
         disabled: false,
       },
   ].filter((o) => !!o);
-  // The task's one terminal, in its own folder on its own machine. A home
-  // folder's is the New task page's to offer, never a task's.
-  if (!terminals.tabs.some((t) => t.key === OWN_TERMINAL)) {
-    offer.push({
-      key: OWN_TERMINAL,
-      icon: TERMINAL,
-      label: rowServer === LOCAL ? "Terminal" : `Terminal on ${serverName(rowServer)}`,
-      add: () => addTerminal(OWN_TERMINAL),
-      disabled: false,
-    });
-  }
-  // A terminal at home on any other machine, inside this session. The
-  // session's own machine is the row above, so it is never offered twice.
+  // The task's one terminal, in its own folder on its own machine. Its row
+  // also opens one at home on any other machine this desktop reaches, which
+  // the task's own machine may not.
   const elsewhere = machines.filter((m) => m !== rowServer && !terminals.tabs.some((t) => t.key === homeTerminal(m)));
+  const showTerminal = elsewhere.length > 0 || !terminals.tabs.some((t) => t.key === OWN_TERMINAL);
+  const terminalLabel = rowServer === LOCAL ? "Terminal" : `Terminal on ${serverName(rowServer)}`;
+  const [plusOpen, setPlusOpen] = useState(false);
+  const openOwnTerminal = () => {
+    addTerminal(OWN_TERMINAL);
+    setPlusOpen(false);
+  };
   const plusClass =
     "flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:opacity-50";
 
@@ -1009,8 +1006,8 @@ export default function ViewTabs({
       )}
       {/* Last, after every tab, where a browser keeps it. Past the items, so
           the drag hook leaves it alone. */}
-      {offer.length > 0 || elsewhere.length > 0 ? (
-        <DropdownMenu>
+      {offer.length > 0 || showTerminal ? (
+        <DropdownMenu open={plusOpen} onOpenChange={setPlusOpen}>
           <DropdownMenuTrigger asChild>
             <button type="button" aria-label="Add a tab" className={plusClass}>
               <Plus className="size-3.5" />
@@ -1035,27 +1032,45 @@ export default function ViewTabs({
                 {o.label}
               </DropdownMenuItem>
             ))}
+            {showTerminal &&
+              (elsewhere.length > 0 ? (
+                <DropdownMenuSub>
+                  {/* A button as well: a click or Enter opens the task's own
+                      terminal, hover or → the other machines. */}
+                  <DropdownMenuSubTrigger
+                    onClick={(e) => {
+                      e.preventDefault();
+                      openOwnTerminal();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter" && e.key !== " ") return;
+                      e.preventDefault();
+                      openOwnTerminal();
+                    }}
+                  >
+                    {TERMINAL}
+                    {terminalLabel}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="min-w-40">
+                    {elsewhere.map((server) => (
+                      <DropdownMenuItem key={server} onSelect={() => addTerminal(homeTerminal(server))}>
+                        <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                        {serverName(server)}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ) : (
+                <DropdownMenuItem onSelect={() => addTerminal(OWN_TERMINAL)}>
+                  {TERMINAL}
+                  {terminalLabel}
+                </DropdownMenuItem>
+              ))}
             <DropdownMenuItem onSelect={newTab}>
               <GlobeFilledIcon className={MARK} />
               Browser
               <ShortcutKeys ids={["browser.newTab"]} className="ml-auto shrink-0 pl-4" />
             </DropdownMenuItem>
-            {elsewhere.length > 0 && (
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>
-                  <Ellipsis className={MARK} />
-                  More
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="min-w-40">
-                  {elsewhere.map((server) => (
-                    <DropdownMenuItem key={server} onSelect={() => addTerminal(homeTerminal(server))}>
-                      {TERMINAL}
-                      Terminal on {serverName(server)}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-            )}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : (
