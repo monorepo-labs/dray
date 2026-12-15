@@ -1,3 +1,4 @@
+import { KeyRound } from "lucide-react";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import AgentIcon, { ProviderIcon } from "@/components/AgentIcon";
@@ -77,8 +78,9 @@ export function useKeys(handlers: Record<string, (() => void) | undefined>, inFi
       e.preventDefault();
       run();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // Capture, beside the page's hold on the app under it, which stops the rest.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [inFields]);
 }
 
@@ -243,7 +245,35 @@ export function NameStep({
   );
 }
 
-export type HarnessChoice = { harness: Harness; models: Model[] | undefined; model: ModelId; provider: string | null };
+/// The harness page's state: the agent picked, its model and provider, and what
+/// the rows offer, read the way the composer's picker reads them.
+export type HarnessChoice = {
+  harness: Harness;
+  model: ModelId;
+  provider: string | null;
+  providers: string[];
+  /// What each provider is called on its segment, and whether it is an API key.
+  names: Record<string, { label: string; key: boolean }>;
+  models: Model[];
+};
+
+/// The vendor's mark for a provider, or a key for one signed in by API key, as
+/// R3 · 4c and 4d draw them. fx's providers keep the composer's own marks.
+function ProviderMark({ harness, provider, keyed, dim }: { harness: Harness; provider: string; keyed: boolean; dim: boolean }) {
+  const className = cn("size-4 shrink-0", dim && "opacity-45");
+  if (harness === "fx") return <ProviderIcon provider={provider} className={className} />;
+  if (keyed) return <KeyRound className={className} strokeWidth={1.8} />;
+  const vendor: Harness | null = provider.startsWith("openai")
+    ? "codex"
+    : provider === "anthropic"
+      ? "claude_code"
+      : provider === "opencode"
+        ? "opencode"
+        : provider === "xai"
+          ? "grok"
+          : null;
+  return vendor ? <AgentIcon harness={vendor} brand className={className} /> : null;
+}
 
 /// R3 · 4: which agent the bot runs on, then its provider and model. Only
 /// shown with more than one agent signed in.
@@ -265,7 +295,7 @@ export function HarnessStep({
   const at = harnesses.indexOf(choice.harness);
   const move = (by: number) => onChange(harnesses[wrap(at + by, harnesses.length)]);
   useKeys({ ArrowLeft: () => move(-1), ArrowRight: () => move(1), Enter: onDone });
-  const { providers, models } = pickable(choice);
+  const { providers, models } = choice;
   return (
     <>
       <StepBody>
@@ -278,8 +308,8 @@ export function HarnessStep({
             const picked = h === choice.harness;
             return (
               <button key={h} type="button" tabIndex={-1} onClick={() => onChange(h)} className="flex w-[88px] flex-col items-center gap-2">
-                <span className={cn("flex size-16 items-center justify-center rounded-2xl transition-colors", picked && "bg-white/10")}>
-                  <AgentIcon harness={h} brand className={cn("size-7 text-white transition-opacity", !picked && "opacity-45")} />
+                <span className={cn("flex size-16 items-center justify-center rounded-2xl text-white transition-colors", picked && "bg-white/10")}>
+                  <AgentIcon harness={h} brand className={cn("size-7 transition-opacity", !picked && "opacity-45")} />
                 </span>
                 <span className={cn("text-[13px] leading-[18px]", picked ? "text-white" : "text-white/40")}>{AGENT_LABELS[h]}</span>
               </button>
@@ -291,8 +321,8 @@ export function HarnessStep({
             <PickRow label="Provider">
               {providers.map((p) => (
                 <Segment key={p} picked={p === choice.provider} onClick={() => onChange(choice.harness, undefined, p)}>
-                  <ProviderIcon provider={p} className={cn("size-4", p !== choice.provider && "opacity-45")} />
-                  {p}
+                  <ProviderMark harness={choice.harness} provider={p} keyed={!!choice.names[p]?.key} dim={p !== choice.provider} />
+                  {choice.names[p]?.label ?? p}
                 </Segment>
               ))}
             </PickRow>
@@ -311,20 +341,6 @@ export function HarnessStep({
       <Keys keys={[{ caps: ["←", "→"], label: "Harness" }, { caps: ["↵"], label: "Done", onClick: onDone }]} />
     </>
   );
-}
-
-/// The providers a harness's list spans, and the models the row offers under
-/// the one picked: the vendor's own short list first, five at most, the pick
-/// always among them.
-export function pickable(choice: HarnessChoice): { providers: string[]; models: Model[] } {
-  const list = choice.models ?? [];
-  const providers = [...new Set(list.map((m) => m.provider))];
-  const under = list.filter((m) => providers.length < 2 || m.provider === choice.provider);
-  const ranked = [...under.filter((m) => !m.secondary), ...under.filter((m) => m.secondary)];
-  const models = ranked.slice(0, 5);
-  const picked = under.find((m) => m.id === choice.model);
-  if (picked && !models.includes(picked)) models[models.length - 1] = picked;
-  return { providers, models };
 }
 
 function PickRow({ label, children }: { label: string; children: ReactNode }) {

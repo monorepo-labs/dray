@@ -58,6 +58,12 @@ async function readRepos(): Promise<Repo[]> {
   return repos;
 }
 
+/// A suggestion's age, "yesterday" for a day as R4 · 5b words it.
+function ideaAge(at: number, now: number): string {
+  const age = compactAge(new Date(at * 1000).toISOString(), now);
+  return age === "1d" ? "yesterday" : age;
+}
+
 /// What to start on in `repo`: its open issues and the reader's open pull
 /// requests there, or failing both, suggestions read off its checkout.
 async function readRows(repo: Repo, now: number): Promise<{ issues: Row[]; prs: Row[]; ideas: Row[] }> {
@@ -73,7 +79,8 @@ async function readRows(repo: Repo, now: number): Promise<{ issues: Row[]; prs: 
     : [[] as Issue[], null];
   const issueRows = issues.slice(0, 3).map((i) => {
     const number = i.identifier.slice(i.identifier.lastIndexOf("#"));
-    return { lead: number, title: i.title, meta: compactAge(i.createdAt, now), prompt: `Start on ${number}: ${i.title}\n${i.url}` };
+    // One line, as R4 · 6 draws the reader's bubble; the greeting names the project.
+    return { lead: number, title: i.title, meta: compactAge(i.createdAt, now), prompt: `Start on ${number}: ${i.title}` };
   });
   const prRows = (search?.prs ?? [])
     .filter((p) => p.repo.toLowerCase() === repo.slug?.toLowerCase() && p.mark.state === "OPEN")
@@ -87,17 +94,17 @@ async function readRows(repo: Repo, now: number): Promise<{ issues: Row[]; prs: 
             ? "draft"
             : mark.reviewDecision === "CHANGES_REQUESTED"
               ? "changes asked"
-              : mark.listing
-                ? compactAge(mark.listing.updatedAt, now)
-                : "";
-      return { lead: `#${mark.number}`, title, meta, prompt: `Pick up #${mark.number}: ${title}\n${mark.url}` };
+              : [mark.reviewDecision === "REVIEW_REQUIRED" && "review asked", mark.listing && compactAge(mark.listing.updatedAt, now)]
+                  .filter(Boolean)
+                  .join(" ");
+      return { lead: `#${mark.number}`, title, meta, prompt: `Pick up #${mark.number}: ${title}` };
     });
   if (issueRows.length || prRows.length || !repo.path) return { issues: issueRows, prs: prRows, ideas: [] };
   const found = await invoke<WorkSuggestion[]>("work_suggestions", { cwd: repo.path }, LOCAL).catch(() => [] as WorkSuggestion[]);
   const ideas = found.map((s) => ({
     lead: SPARK,
     title: s.title,
-    meta: s.at ? `${s.detail} · ${compactAge(new Date(s.at * 1000).toISOString(), now)}` : s.detail,
+    meta: s.at ? `${s.detail} · ${ideaAge(s.at, now)}` : s.detail,
     prompt: `${s.prompt} It's in ${repo.name}, at ${repo.path}.`,
   }));
   return { issues: [], prs: [], ideas };

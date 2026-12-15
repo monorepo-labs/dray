@@ -2364,7 +2364,7 @@ pub async fn work_suggestions(cwd: String) -> Vec<WorkSuggestion> {
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         out.push(WorkSuggestion {
             title: format!("Clear the {count} TODOs in {name}"),
-            detail: path.to_string(),
+            detail: name.clone(),
             at: None,
             prompt: format!("Clear the {count} TODOs in {path}."),
         });

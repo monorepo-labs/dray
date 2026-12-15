@@ -3,20 +3,22 @@
 // opens on that page (face by default). `&agents=N` signs in the first N
 // agents (3 by default): one skips the harness page. `&issues=0` gives the
 // project no issues or pull requests, for R4 · 5b's suggestions. What the
-// flow ends on is printed under the page.
+// flow ends on is printed under the page. `&account=<name>` signs a Dray
+// account in by that name, which the greeting takes over GitHub's.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
 import React, { useState } from "react";
 import ReactDOM from "react-dom/client";
 
-import { Flow } from "@/components/onboarding/Onboarding";
+import { BotFlow, type BotStep } from "@/components/onboarding/Onboarding";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
 import { HARNESS_ORDER } from "@/lib/model";
 import "../App.css";
 
 const query = new URLSearchParams(location.search);
-const step = (query.get("step") ?? "face") as "face";
+const step = (query.get("step") ?? "face") as BotStep;
+const account = query.get("account");
 const agents = Number(query.get("agents") ?? 3);
 const quiet = query.get("issues") === "0";
 const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
@@ -52,7 +54,9 @@ const ANSWERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   agent_accounts: () =>
     HARNESS_ORDER.map((harness, i) => ({ harness, label: harness, installed: true, accounts: i < agents ? [{ state: "logged_in" }] : [], providers: [] })),
   recheck_gh: () => true,
-  account_state: () => ({ user: null }),
+  account_state: () => ({
+    user: account ? { id: "u1", name: account, email: null, username: null, githubLogin: "maya-k", image: null } : null,
+  }),
   get_integrations: () => ({ linear: null, github: { tracker: "github", userId: "maya-k", userName: "Maya Kowalski", orgName: "github.com" } }),
   list_bots: () => [bot],
   edit_bot: (a) => (bot = { ...bot, name: String(a.name), avatar: a.avatar as typeof bot.avatar }),
@@ -72,7 +76,7 @@ const ANSWERS: Record<string, (args: Record<string, unknown>) => unknown> = {
   work_suggestions: () => [
     { title: "Finish the csv streaming work", detail: "csv-streaming", at: Date.now() / 1000 - 2 * 86_400, prompt: "Finish the work on the csv-streaming branch." },
     { title: "Test the latest change: Retry failed payments on a schedule", detail: "main", at: Date.now() / 1000 - 86_400, prompt: "Test the latest change on main." },
-    { title: "Clear the 3 TODOs in invoice-pdf.tsx", detail: "src/pdf/invoice-pdf.tsx", at: null, prompt: "Clear the 3 TODOs in src/pdf/invoice-pdf.tsx." },
+    { title: "Clear the 3 TODOs in invoice-pdf.tsx", detail: "invoice-pdf.tsx", at: null, prompt: "Clear the 3 TODOs in src/pdf/invoice-pdf.tsx." },
   ],
 };
 
@@ -92,10 +96,7 @@ function Demo() {
   log = (line) => setLines((was) => [...was, line]);
   return (
     <>
-      <Flow
-        start={step}
-        onStart={(prompt) => log(`onStart: ${JSON.stringify(prompt)} · prefs ${localStorage.getItem("ade.composerPrefs")}`)}
-      />
+      <BotFlow start={step} onStart={(ask) => log(`onStart: ${JSON.stringify(ask)}`)} />
       {lines.length > 0 && (
         <pre className="fixed right-4 bottom-4 left-4 z-[2000] rounded-lg bg-white/10 p-3 text-[12px] whitespace-pre-wrap text-white">
           {lines.join("\n")}
