@@ -5,10 +5,10 @@
 
 import { useSyncExternalStore } from "react";
 
-import { onServerConnected } from "@/lib/servers";
+import { onServerConnected, remoteServers } from "@/lib/servers";
 import { pushClosedTab } from "@/lib/tabOrder";
 import { createEngine, type Engine, type EngineTheme } from "@/lib/terminalEngine";
-import { invoke, listen, serverOfSession, type ServerId } from "@/lib/transport";
+import { invoke, listen, LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 
 /// A terminal in a row: the session's own, in its directory on its machine,
 /// or one at `server`'s home directory. `n` numbers it among the row's
@@ -37,12 +37,19 @@ export function tabOf(row: string, key: string): TermTab | null {
   return null;
 }
 
+/// Whether `server` keeps a row's terminals apart by number. An older one
+/// ignores `n`, so a second tab there joined the first one's shell and its
+/// close ended it. This computer's server is this build's own.
+const numbersTerminals = (server: ServerId) =>
+  server === LOCAL || !!remoteServers().find((s) => s.id === server)?.terminalTabs;
+
 /// A new tab of a kind on `server`, on the lowest number the row's tabs leave
-/// free, as the server numbers one an agent opens.
+/// free, as the server numbers one an agent opens. On a server that cannot
+/// number them, the one tab it can hold.
 export function newTerminal(row: string, server: ServerId, home: boolean): TermTab {
   const taken = new Set((rows.get(row) ?? []).filter((t) => t.server === server && t.home === home).map((t) => t.n));
   let n = 1;
-  while (taken.has(n)) n++;
+  while (taken.has(n) && numbersTerminals(server)) n++;
   return { key: home ? homeTerminal(server, n) : ownTerminal(n), server, home, n };
 }
 

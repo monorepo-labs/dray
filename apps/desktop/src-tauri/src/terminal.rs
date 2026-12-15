@@ -66,6 +66,9 @@ struct Term {
     home: bool,
     /// Its number among the session's terminals of its kind, what its tab is named by.
     n: u32,
+    /// An unnamed `dray terminal` step typing into it holds it until then, so
+    /// a step beside it picks another terminal rather than this one.
+    claimed_until: Option<Instant>,
     cwd: String,
     /// Its own lock, never `TERMS`: a write blocks while the program in front
     /// reads no input, and every other terminal call waited behind it.
@@ -239,7 +242,7 @@ fn spawn(id: &str, session_id: &str, home: bool, n: u32, cwd: &str, size: (u16, 
         shared.lock().unwrap_or_else(|e| e.into_inner()).exited = Some(code);
         let _ = sink.emit("terminal_exit", serde_json::json!({ "terminal": id, "code": code }));
     })?;
-    Ok(Term { session: session_id.to_string(), home, n, cwd: cwd.to_string(), writer: Arc::new(Mutex::new(writer)), master: pair.master, child, screen })
+    Ok(Term { session: session_id.to_string(), home, n, claimed_until: None, cwd: cwd.to_string(), writer: Arc::new(Mutex::new(writer)), master: pair.master, child, screen })
 }
 
 /// The shell's exit code once its output has closed, -1 where it can't be
@@ -318,19 +321,31 @@ async fn ensure(session_id: &str, home: bool, n: u32, size: Option<(u16, u16)>, 
         return Ok((id, false));
     }
     let cwd = cwd_of(session_id, home).await;
-    {
-        // Checked again under the lock it spawns under: two opens racing past
-        // the first check started two shells, the second dropping the first.
-        let mut terms = TERMS.lock().unwrap_or_else(|e| e.into_inner());
-        if running(&terms, &id) {
-            return Ok((id, false));
-        }
-        let term = spawn(&id, session_id, home, n, &cwd, size.unwrap_or(DEFAULT_SIZE), sink)?;
-        terms.insert(id.clone(), term);
+    // Checked again under the lock it spawns under: two opens racing past
+    // the first check started two shells, the second dropping the first.
+    let fresh = start(&mut TERMS.lock().unwrap_or_else(|e| e.into_inner()), session_id, home, n, &cwd, size, sink)?;
+    if fresh {
+        started(session_id, home, n, sink);
     }
-    // Every client puts a tab up for it, an agent's opening included.
+    Ok((id, fresh))
+}
+
+/// Spawns the terminal under the held `TERMS` lock where none runs; answers
+/// whether it did.
+fn start(terms: &mut HashMap<String, Term>, session_id: &str, home: bool, n: u32, cwd: &str, size: Option<(u16, u16)>, sink: &Sink) -> Result<bool> {
+    let id = key(session_id, home, n);
+    if running(terms, &id) {
+        return Ok(false);
+    }
+    let term = spawn(&id, session_id, home, n, cwd, size.unwrap_or(DEFAULT_SIZE), sink)?;
+    terms.insert(id, term);
+    Ok(true)
+}
+
+/// Every client puts a tab up for a new terminal, an agent's opening included.
+fn started(session_id: &str, home: bool, n: u32, sink: &Sink) {
+    let id = key(session_id, home, n);
     let _ = sink.emit("terminal_started", serde_json::json!({ "terminal": id, "sessionId": session_id, "home": home, "n": n }));
-    Ok((id, true))
 }
 
 fn with<T>(id: &str, f: impl FnOnce(&mut Term) -> Result<T>) -> Result<T> {
@@ -555,15 +570,36 @@ fn past_echo(id: &str, from: u64, typed: Option<&str>) -> Result<bool> {
     })
 }
 
-/// The terminal a `dray terminal` step acts on, and its number. Named, the
-/// tab by that name, busy or not. Unnamed, the first idle one, or a new one
-/// where every one runs something: an agent typing into the reader's dev
-/// server would stop it or feed it the command.
-async fn pick(session_id: &str, tab: Option<&str>, sink: &Sink) -> Result<(String, u32)> {
-    let n = {
+/// How long an unnamed step's terminal stays claimed once the step is done:
+/// a job typed in is not in front of the shell until it has forked, and till
+/// then the terminal reads as idle to the next step.
+const CLAIM_GRACE: Duration = Duration::from_secs(2);
+
+/// An unnamed step's hold on its terminal, let go `CLAIM_GRACE` after the
+/// step ends, however it ends.
+struct Claim(Option<String>);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let Some(id) = self.0.take() else { return };
+        if let Some(term) = TERMS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&id) {
+            term.claimed_until = Some(Instant::now() + CLAIM_GRACE);
+        }
+    }
+}
+
+/// The terminal a `dray terminal` step acts on, its number, and the claim
+/// held on it. Named, the tab by that name, busy or not. Unnamed, the first
+/// idle one no other step holds, or a new one where every one runs something:
+/// an agent typing into the reader's dev server would stop it or feed it the
+/// command. Chosen, started and claimed under one lock, so two steps at once
+/// never share a terminal; `claim` is for a step that types.
+async fn pick(session_id: &str, tab: Option<&str>, claim: bool, sink: &Sink) -> Result<(String, u32, Claim)> {
+    let cwd = cwd_of(session_id, false).await;
+    let (n, fresh, claim) = {
         let mut terms = TERMS.lock().unwrap_or_else(|e| e.into_inner());
         let ns = numbers(&terms, session_id, false);
-        match tab {
+        let n = match tab {
             Some(name) => {
                 let n = tab_number(name).with_context(|| format!("no tab {name:?}: name one as \"Terminal\" or \"Terminal 2\""))?;
                 if !ns.contains(&n) {
@@ -577,13 +613,26 @@ async fn pick(session_id: &str, tab: Option<&str>, sink: &Sink) -> Result<(Strin
                 n
             }
             None => {
-                let idle = ns.iter().copied().find(|n| terms.get_mut(&key(session_id, false, *n)).is_some_and(|t| !busy(t)));
+                let now = Instant::now();
+                let free = |t: &mut Term| t.claimed_until.is_none_or(|until| until <= now) && !busy(t);
+                let idle = ns.iter().copied().find(|n| terms.get_mut(&key(session_id, false, *n)).is_some_and(free));
                 idle.unwrap_or_else(|| free_number(&ns))
             }
-        }
+        };
+        let fresh = start(&mut terms, session_id, false, n, &cwd, None, sink)?;
+        let id = key(session_id, false, n);
+        let claim = (claim && tab.is_none()).then(|| {
+            if let Some(term) = terms.get_mut(&id) {
+                term.claimed_until = Some(Instant::now() + Duration::from_secs(3600));
+            }
+            id.clone()
+        });
+        (n, fresh, Claim(claim))
     };
-    let (id, _) = ensure(session_id, false, n, None, sink).await?;
-    Ok((id, n))
+    if fresh {
+        started(session_id, false, n, sink);
+    }
+    Ok((key(session_id, false, n), n, claim))
 }
 
 /// `dray terminal list`: each of the session's terminals and what it runs.
@@ -620,7 +669,8 @@ pub async fn answer_cli(request: TerminalRequest, sink: &Sink) -> Result<Respons
     if matches!(request.action, TerminalAction::List) {
         return Ok(Response::Terminal { output: list(&session_id), tab: None });
     }
-    let (id, n) = pick(&session_id, request.tab.as_deref(), sink).await?;
+    let types = matches!(request.action, TerminalAction::Run { .. } | TerminalAction::Type { .. } | TerminalAction::Press { .. });
+    let (id, n, _claim) = pick(&session_id, request.tab.as_deref(), types, sink).await?;
     let tab = tab_name(n);
     let end_of = |id: &str| with(id, |t| Ok(t.screen.lock().unwrap_or_else(|e| e.into_inner()).end));
     let output = match request.action {
@@ -788,6 +838,26 @@ mod tests {
         assert_eq!(list(&session), "Terminal 2\tidle");
         close_session(&session, &sink).await;
         assert!(numbers(&TERMS.lock().unwrap(), &session, false).is_empty());
+    }
+
+    /// Two unnamed steps at once take two terminals, and one that just typed
+    /// holds its terminal a moment after, before the job shows as busy.
+    #[tokio::test]
+    async fn steps_at_once_never_share_a_terminal() {
+        let sink = Sink::new(|_, _| {});
+        let session = format!("test-{}", uuid::Uuid::new_v4());
+        let (a, b) = tokio::join!(pick(&session, None, true, &sink), pick(&session, None, true, &sink));
+        let ((a, na, claim_a), (b, nb, claim_b)) = (a.unwrap(), b.unwrap());
+        assert_ne!(a, b);
+        let mut ns = [na, nb];
+        ns.sort_unstable();
+        assert_eq!(ns, [1, 2]);
+        drop((claim_a, claim_b));
+        let (_, n, _) = pick(&session, None, false, &sink).await.unwrap();
+        assert_eq!(n, 3, "both are held for the grace after their steps");
+        let (_, n, _) = pick(&session, Some("Terminal 2"), true, &sink).await.unwrap();
+        assert_eq!(n, 2, "a named step takes its tab, held or not");
+        close_session(&session, &sink).await;
     }
 
     fn snapshot_end(id: &str) -> u64 {

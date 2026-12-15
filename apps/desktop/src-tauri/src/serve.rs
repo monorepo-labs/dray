@@ -1957,6 +1957,9 @@ async fn connection(
         "os": std::env::consts::OS,
         // This server judges its bots' "Waiting on you" cards (`bot_stalls`).
         "stalls": true,
+        // Its terminal commands take `n`: an older server ignores it, and a
+        // second tab would join the first one's shell.
+        "terminal_tabs": true,
         // Never `id`: every client reads a frame's `id` as a call's, and a phone's fails on a string.
         "identity": server_id(token),
         // A Dray Cloud machine's way to be woken once paused, kept by a phone for then.

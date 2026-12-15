@@ -113,6 +113,8 @@ pub struct ServerInfo {
     pub transcription: bool,
     /// An update landed on the server and it restarts onto it once idle.
     pub restarting: bool,
+    /// The server opens a second terminal on it rather than joining the first.
+    pub terminal_tabs: bool,
     /// Stopped and resuming, for a boat sandbox and a Dray Cloud machine alike.
     pub boat: Option<BoatStatus>,
     /// A Dray Cloud machine (#857): drawn as no row of its own, and read as
@@ -392,6 +394,7 @@ fn info(conn: &Conn) -> ServerInfo {
         // A Mac older than #1731 transcribes uploads but says only `dictation`.
         transcription: conn.met.as_ref().is_some_and(|w| w.transcription || w.dictation),
         restarting: conn.met.as_ref().is_some_and(|w| w.stale),
+        terminal_tabs: conn.met.as_ref().is_some_and(|w| w.terminal_tabs),
         boat: conn.boat.as_ref().filter(|row| !row.lost).map(|row| BoatStatus {
             phase: row.phase,
             stops_at: row.stops_at.map(|at| at.to_rfc3339()),

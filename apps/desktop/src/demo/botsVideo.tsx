@@ -177,6 +177,7 @@ const SANDBOX_INFO: ServerInfo = {
   app: false,
   transcription: false,
   restarting: false,
+  terminalTabs: true,
   boat: null,
   cloud: false, cloudBot: false,
   via: null, viaMachine: null,

@@ -34,6 +34,12 @@ server for an agent, so the two agree; the client cannot see a shell its tabs
 lost to a page reload, and picking Terminal then joins that number's shell.
 `terminal_started` and `terminal_closed` carry `sessionId`, `home` and `n`.
 
+**A server says it numbers terminals** (`terminal_tabs` in its welcome,
+`ServerInfo.terminalTabs`). One from before ignores `n`, so a second tab
+there joined the first one's shell and closing it ended both; on such a
+server a pick lights the one tab it has, as before. This computer's server is
+always the app's own build, so it is never asked.
+
 The shell is the user's login shell (`CommandBuilder::new_default_prog`), with
 `DRAY_SESSION_ID` set so `dray` typed there acts on that session.
 
@@ -165,7 +171,12 @@ on Unix the PTY's foreground process group (`tcgetpgrp`) is the shell's pid
 while it sits at its prompt and the job's once it runs one, so a job sent to
 the background with `&` leaves the terminal idle. A ConPTY has no foreground
 group, so on Windows anything the shell started counts as busy. A shell that
-exited is idle, since using it starts a fresh one. `read` with no tab reads
+exited is idle, since using it starts a fresh one. **A step that types claims
+its terminal** until 2s after it ends (`Claim`, `CLAIM_GRACE`), and an
+unnamed step skips a claimed one: two at once otherwise picked one idle shell,
+and a job just typed reads as idle until the shell has forked it. The pick,
+any new shell and the claim happen under one `TERMS` lock, so two steps never
+take one free number either. `read` with no tab reads
 the terminal the others would pick, so `read`, `wait` or `press` on something
 the agent started earlier names its tab.
 

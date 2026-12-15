@@ -11,12 +11,18 @@ vi.mock("@/lib/transport", () => ({
   },
   listen: async () => () => {},
   serverOfSession: () => "local",
+  LOCAL: "local",
 }));
 vi.mock("@/lib/servers", () => ({
   onServerConnected: (l: (server: string) => void) => {
     reconnect = l;
     return () => {};
   },
+  // `old` predates numbered terminals.
+  remoteServers: () => [
+    { id: "vps", terminalTabs: true },
+    { id: "old", terminalTabs: false },
+  ],
 }));
 vi.mock("@/lib/tabOrder", () => ({ pushClosedTab: () => {} }));
 vi.mock("@/lib/terminalEngine", () => ({ createEngine: () => null }));
@@ -94,6 +100,12 @@ describe("numbering a row's terminals", () => {
   it("numbers each machine and kind on its own", () => {
     openTerminal("n2", newTerminal("n2", "local", false), true);
     expect(newTerminal("n2", "vps", true)).toEqual({ key: "terminal:home:vps", server: "vps", home: true, n: 1 });
+  });
+
+  it("keeps one tab per kind on a server that cannot number them", () => {
+    const first = newTerminal("n3", "old", true);
+    openTerminal("n3", first, true);
+    expect(newTerminal("n3", "old", true)).toEqual(first);
   });
 
   it("reads a key back to its tab", () => {
