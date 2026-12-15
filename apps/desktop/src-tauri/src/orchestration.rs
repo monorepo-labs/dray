@@ -1205,10 +1205,16 @@ pub(crate) mod elsewhere {
         let saved = machines::on(machine).await.map_err(anyhow::Error::msg)?;
         let Some(mark) = saved.byo.clone() else { return forward_to(&saved, forward).await };
         // Read first: once the machine is gone there is nothing to read it from.
-        let row = machines::call(&saved, "session_index_item", json!({ "sessionId": id }))
-            .await
-            .ok()
-            .and_then(|row| serde_json::from_value::<SessionIndexItem>(row).ok());
+        // A stopped one is woken here, or the settle's own wake would run unwatched.
+        let read = || async {
+            let row = machines::call(&saved, "session_index_item", json!({ "sessionId": id })).await.ok()?;
+            serde_json::from_value::<SessionIndexItem>(row).ok()
+        };
+        let row = match read().await {
+            Some(row) => Some(row),
+            None if crate::byo_boat::wake_if_stopped(&saved).await => read().await,
+            None => None,
+        };
         let Some(mut row) = row else { return forward_to(&saved, forward).await };
         let gone = || async {
             !machines::load().await.iter().any(|m| m.id == saved.id) || crate::byo_boat::gone(&mark).await
@@ -1238,17 +1244,22 @@ pub(crate) mod elsewhere {
         G: Fn() -> F,
         F: std::future::Future<Output = bool>,
     {
-        tokio::pin!(call);
-        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                answer = &mut call => return match answer {
-                    Err(_) if gone().await => None,
-                    answer => Some(answer),
-                },
-                _ = tick.tick() => if gone().await { return None },
+        // Its own future in the race, so a slow provider never holds back an
+        // answer already in.
+        let watch = async {
+            loop {
+                tokio::time::sleep(every).await;
+                if gone().await {
+                    return;
+                }
             }
+        };
+        tokio::select! {
+            answer = call => match answer {
+                Err(_) if gone().await => None,
+                answer => Some(answer),
+            },
+            () = watch => None,
         }
     }
 
@@ -4411,6 +4422,19 @@ mod tests {
         let gone = || async { looked.fetch_add(1, Ordering::SeqCst) > 0 };
         assert_eq!(unless_gone(async { Ok(7) }, every, gone).await.map(Result::unwrap), Some(7));
         assert_eq!(looked.load(Ordering::SeqCst), 0);
+
+        // Answered while a slow provider is still being asked: not held back by it.
+        let started = tokio::time::Instant::now();
+        let late = async {
+            tokio::time::sleep(every + every / 3).await;
+            Ok(9)
+        };
+        let slow = || async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            false
+        };
+        assert_eq!(unless_gone(late, every, slow).await.map(Result::unwrap), Some(9));
+        assert_eq!(started.elapsed(), every + every / 3);
 
         // Failed with the machine standing: the failure. Failed as it went: done.
         let refused = || async { Err::<u8, _>(anyhow::anyhow!("a turn is running")) };
