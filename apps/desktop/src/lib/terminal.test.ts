@@ -11,19 +11,25 @@ vi.mock("@/lib/transport", () => ({
   },
   listen: async () => () => {},
   serverOfSession: () => "local",
+  LOCAL: "local",
 }));
 vi.mock("@/lib/servers", () => ({
   onServerConnected: (l: (server: string) => void) => {
     reconnect = l;
     return () => {};
   },
+  // `old` predates numbered terminals.
+  remoteServers: () => [
+    { id: "vps", terminalTabs: true },
+    { id: "old", terminalTabs: false },
+  ],
 }));
 vi.mock("@/lib/tabOrder", () => ({ pushClosedTab: () => {} }));
 vi.mock("@/lib/terminalEngine", () => ({ createEngine: () => null }));
 
-const { closeElsewhere, closeTerminal, homeTerminal, openTerminal } = await import("./terminal");
+const { closeElsewhere, closeTerminal, homeTerminal, newTerminal, openTerminal, tabOf, terminalLabel } = await import("./terminal");
 
-const tab = { key: homeTerminal("vps"), server: "vps", home: true };
+const tab = { key: homeTerminal("vps"), server: "vps", home: true, n: 1 };
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 beforeEach(() => {
@@ -66,8 +72,46 @@ describe("closing a shell on another machine", () => {
   });
 
   it("leaves the session's own machine to its own server", () => {
-    openTerminal("s4", { key: homeTerminal("local"), server: "local", home: true }, true);
+    openTerminal("s4", { key: homeTerminal("local"), server: "local", home: true, n: 1 }, true);
     closeElsewhere("s4");
     expect(closes).toHaveLength(0);
+  });
+
+  it("ends every terminal the session has on another machine", () => {
+    openTerminal("s5", newTerminal("s5", "vps", true), true);
+    openTerminal("s5", newTerminal("s5", "vps", true), true);
+    closeElsewhere("s5");
+    expect(closes.map((c) => c.server)).toEqual(["vps", "vps"]);
+  });
+});
+
+describe("numbering a row's terminals", () => {
+  it("opens a new tab on every pick, on the lowest number free", () => {
+    const first = newTerminal("n1", "local", false);
+    openTerminal("n1", first, true);
+    const second = newTerminal("n1", "local", false);
+    openTerminal("n1", second, true);
+    expect([first.key, second.key]).toEqual(["terminal", "terminal#2"]);
+    expect([terminalLabel(first), terminalLabel(second)]).toEqual(["Terminal", "Terminal 2"]);
+    closeTerminal("n1", first.key);
+    expect(newTerminal("n1", "local", false).n).toBe(1);
+  });
+
+  it("numbers each machine and kind on its own", () => {
+    openTerminal("n2", newTerminal("n2", "local", false), true);
+    expect(newTerminal("n2", "vps", true)).toEqual({ key: "terminal:home:vps", server: "vps", home: true, n: 1 });
+  });
+
+  it("keeps one tab per kind on a server that cannot number them", () => {
+    const first = newTerminal("n3", "old", true);
+    openTerminal("n3", first, true);
+    expect(newTerminal("n3", "old", true)).toEqual(first);
+  });
+
+  it("reads a key back to its tab", () => {
+    expect(tabOf("r", "terminal#3")).toEqual({ key: "terminal#3", server: "local", home: false, n: 3 });
+    expect(tabOf("r", "terminal:home:vps#2")).toEqual({ key: "terminal:home:vps#2", server: "vps", home: true, n: 2 });
+    expect(tabOf("r", "terminal")?.n).toBe(1);
+    expect(tabOf("r", "files")).toBeNull();
   });
 });

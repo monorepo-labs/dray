@@ -72,14 +72,14 @@ function pageLabel(page: BrowserTab, browser: string): string {
 import { seededAvatar } from "@/lib/botAvatar";
 import {
   NEW_TASK_ROW,
-  OWN_TERMINAL,
   closeTerminal,
   focusTerminal,
-  homeTerminal,
   isTerminalKey,
   lightTerminal,
+  newTerminal,
   openTerminal,
   tabOf,
+  terminalLabel,
   unlightTerminal,
   useTerminalTabs,
 } from "@/lib/terminal";
@@ -346,12 +346,13 @@ export default function ViewTabs({
   // desktop's, or on the task's server where that is another machine.
   const rowServer = serverOfSession(sessionId);
   const terminalOpened = useRef(false);
-  const addTerminal = (key: string) => {
-    const tab = tabOf(sessionId, key);
-    if (!tab) return;
+  // Every pick is a new shell, numbered after the row's others on that machine.
+  const addTerminal = (server: ServerId, home: boolean) => {
+    const tab = newTerminal(sessionId, server, home);
     terminalOpened.current = true;
     openTerminal(sessionId, tab);
     onChange("terminal");
+    return tab;
   };
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const fileLabels = tabLabels(files.map((f) => f.path));
@@ -479,7 +480,7 @@ export default function ViewTabs({
     ...terminals.tabs.map((t) => ({
       key: t.key,
       icon: TERMINAL,
-      label: "Terminal",
+      label: terminalLabel(t),
       active: own === "terminal" && terminals.lit === t.key,
       pick: () => {
         lightTerminal(sessionId, t.key);
@@ -867,9 +868,7 @@ export default function ViewTabs({
     if (blank === null) return;
     let key: TabKey | null = null;
     if (kind === "terminal") {
-      const fresh = !terminals.tabs.some((t) => t.key === OWN_TERMINAL);
-      addTerminal(OWN_TERMINAL);
-      if (fresh) key = OWN_TERMINAL;
+      key = addTerminal(rowServer, false).key;
     } else if (picks) {
       const id = picks.onAdd(kind);
       if (!id) return;
@@ -930,15 +929,14 @@ export default function ViewTabs({
         disabled: false,
       },
   ].filter((o) => !!o);
-  // The task's one terminal, in its own folder on its own machine. Its row
-  // also opens one at home on any other machine this desktop reaches, which
-  // the task's own machine may not.
+  // A terminal in the task's own folder on its own machine. Its row also
+  // opens one at home on any other machine this desktop reaches, which the
+  // task's own machine may not.
   const elsewhere = machines.filter((m) => m !== rowServer);
-  const showTerminal = elsewhere.length > 0 || !terminals.tabs.some((t) => t.key === OWN_TERMINAL);
-  const terminalLabel = rowServer === LOCAL ? "Terminal" : `Terminal on ${serverName(rowServer)}`;
+  const terminalItem = rowServer === LOCAL ? "Terminal" : `Terminal on ${serverName(rowServer)}`;
   const [plusOpen, setPlusOpen] = useState(false);
   const openOwnTerminal = () => {
-    addTerminal(OWN_TERMINAL);
+    addTerminal(rowServer, false);
     setPlusOpen(false);
   };
   const plusClass =
@@ -1007,96 +1005,76 @@ export default function ViewTabs({
       )}
       {/* Last, after every tab, where a browser keeps it. Past the items, so
           the drag hook leaves it alone. */}
-      {offer.length > 0 || showTerminal ? (
-        <DropdownMenu open={plusOpen} onOpenChange={setPlusOpen}>
-          <DropdownMenuTrigger asChild>
-            <button type="button" aria-label="Add a tab" className={plusClass}>
-              <Plus className="size-3.5" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="start"
-            className="w-auto min-w-40"
-            // A terminal took focus on open; handed back to + it would turn
-            // the reader's first space into this menu again.
-            onCloseAutoFocus={(e) => {
-              if (terminalOpened.current) {
-                e.preventDefault();
-                focusTerminal(sessionId);
-              }
-              terminalOpened.current = false;
-            }}
-          >
-            {offer.map((o) => (
-              <DropdownMenuItem key={o.key} disabled={o.disabled} onSelect={o.add}>
-                {o.icon}
-                {o.label}
-              </DropdownMenuItem>
-            ))}
-            {showTerminal &&
-              (elsewhere.length > 0 ? (
-                <DropdownMenuSub>
-                  {/* A button as well: a click or Enter opens the task's own
-                      terminal, hover or → the other machines. */}
-                  <DropdownMenuSubTrigger
-                    onClick={(e) => {
-                      e.preventDefault();
-                      openOwnTerminal();
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key !== "Enter" && e.key !== " ") return;
-                      e.preventDefault();
-                      openOwnTerminal();
-                    }}
-                  >
-                    {TERMINAL}
-                    {terminalLabel}
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent className="min-w-40">
-                    <DropdownMenuItem onSelect={() => addTerminal(OWN_TERMINAL)}>
-                      <Server className="size-3.5 shrink-0 text-muted-foreground" />
-                      {machineLabel(rowServer)}
-                      <span className="ml-auto pl-4 text-muted-foreground">Default</span>
-                    </DropdownMenuItem>
-                    {elsewhere.map((server) => (
-                      <DropdownMenuItem key={server} onSelect={() => addTerminal(homeTerminal(server))}>
-                        <Server className="size-3.5 shrink-0 text-muted-foreground" />
-                        {machineLabel(server)}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-              ) : (
-                <DropdownMenuItem onSelect={() => addTerminal(OWN_TERMINAL)}>
-                  {TERMINAL}
-                  {terminalLabel}
-                </DropdownMenuItem>
-              ))}
-            <DropdownMenuItem onSelect={newTab}>
-              <GlobeFilledIcon className={MARK} />
-              Browser
-              <ShortcutKeys ids={["browser.newTab"]} className="ml-auto shrink-0 pl-4" />
+      <DropdownMenu open={plusOpen} onOpenChange={setPlusOpen}>
+        <DropdownMenuTrigger asChild>
+          <button type="button" aria-label="Add a tab" className={plusClass}>
+            <Plus className="size-3.5" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          className="w-auto min-w-40"
+          // A terminal took focus on open; handed back to + it would turn
+          // the reader's first space into this menu again.
+          onCloseAutoFocus={(e) => {
+            if (terminalOpened.current) {
+              e.preventDefault();
+              focusTerminal(sessionId);
+            }
+            terminalOpened.current = false;
+          }}
+        >
+          {offer.map((o) => (
+            <DropdownMenuItem key={o.key} disabled={o.disabled} onSelect={o.add}>
+              {o.icon}
+              {o.label}
             </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : (
-        <Tooltip delayDuration={TIP_DELAY}>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label="New tab"
-              onClick={newTab}
-              className={plusClass}
-            >
-              <Plus className="size-3.5" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">
-            New tab
-            <ShortcutKeys ids={["browser.newTab"]} />
-          </TooltipContent>
-        </Tooltip>
-      )}
+          ))}
+          {elsewhere.length > 0 ? (
+            <DropdownMenuSub>
+              {/* A button as well: a click or Enter opens the task's own
+                  terminal, hover or → the other machines. */}
+              <DropdownMenuSubTrigger
+                onClick={(e) => {
+                  e.preventDefault();
+                  openOwnTerminal();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter" && e.key !== " ") return;
+                  e.preventDefault();
+                  openOwnTerminal();
+                }}
+              >
+                {TERMINAL}
+                {terminalItem}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="min-w-40">
+                <DropdownMenuItem onSelect={() => addTerminal(rowServer, false)}>
+                  <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                  {machineLabel(rowServer)}
+                  <span className="ml-auto pl-4 text-muted-foreground">Default</span>
+                </DropdownMenuItem>
+                {elsewhere.map((server) => (
+                  <DropdownMenuItem key={server} onSelect={() => addTerminal(server, true)}>
+                    <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                    {machineLabel(server)}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          ) : (
+            <DropdownMenuItem onSelect={() => addTerminal(rowServer, false)}>
+              {TERMINAL}
+              {terminalItem}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={newTab}>
+            <GlobeFilledIcon className={MARK} />
+            Browser
+            <ShortcutKeys ids={["browser.newTab"]} className="ml-auto shrink-0 pl-4" />
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       {/* The chords that step the row, said beside it once there is a row to
           step. Wraps rather than shrinks: the zero-width opener holds the
           first line, so a hint that does not fit whole drops to a second
@@ -1564,7 +1542,7 @@ export function NewTaskTabs({
   const machineLabel = useMachineLabel();
   const { tabs, lit } = useTerminalTabs(NEW_TASK_ROW);
   const open = (server: ServerId) => {
-    openTerminal(NEW_TASK_ROW, { key: homeTerminal(server), server, home: true });
+    openTerminal(NEW_TASK_ROW, newTerminal(NEW_TASK_ROW, server, true));
     onChange?.();
   };
   const align = afterToggle
@@ -1596,7 +1574,7 @@ export function NewTaskTabs({
         <ItemTab
           key={t.key}
           icon={TERMINAL}
-          label="Terminal"
+          label={terminalLabel(t)}
           machine={t.server !== LOCAL ? serverName(t.server) : undefined}
           active={lit === t.key}
           fixed

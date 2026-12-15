@@ -239,6 +239,7 @@ ports.forEach((port, i) => {
       app: false,
       transcription: false,
       restarting: false,
+      terminalTabs: true,
       boat: { phase: "running", stopsAt: null, warning: false, note: null },
       cloud: true,
       cloudBot: botMachine && i === 0,

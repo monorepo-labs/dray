@@ -2677,7 +2677,11 @@ transcription: boolean,
 /**
  * An update landed on the server and it restarts onto it once idle.
  */
-restarting: boolean, 
+restarting: boolean,
+/**
+ * The server opens a second terminal on it rather than joining the first.
+ */
+terminalTabs: boolean,
 /**
  * Stopped and resuming, for a boat sandbox and a Dray Cloud machine alike.
  */

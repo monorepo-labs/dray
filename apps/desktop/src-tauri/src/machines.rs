@@ -339,6 +339,9 @@ pub struct Welcome {
     pub app: Option<bool>,
     #[serde(default)]
     pub dev: bool,
+    /// The server numbers terminals, so a row can hold several on it (#2206).
+    #[serde(default)]
+    pub terminal_tabs: bool,
     /// [`crate::serve::server_id`] of the token that admitted it, the same
     /// through a relay as reached directly.
     #[serde(default)]

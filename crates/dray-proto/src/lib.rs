@@ -74,8 +74,10 @@ pub mod login;
 /// `dray sandbox base log`, which a v41 server reads as a broken CLI. v44
 /// added `account` on a sandbox verb and `add` on its connect: an older
 /// server ignores both and acts on its first account, which answers like
-/// success.
-pub const PROTOCOL_VERSION: u32 = 44;
+/// success. v45 added `tab` on a terminal step and `dray terminal list`: an
+/// older server ignores the tab and acts on its one terminal, so a Ctrl-C
+/// meant for "Terminal 2" lands in another one and answers like success.
+pub const PROTOCOL_VERSION: u32 = 45;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -195,6 +197,7 @@ impl Request {
             Request::Sandbox(SandboxCall { verb: SandboxRequest::Connect { add: true, .. }, .. }) => 44,
             Request::Sandbox(SandboxCall { verb: SandboxRequest::Log { .. }, .. }) => 43,
             Request::Sandbox(_) => 41,
+            Request::Terminal(step) if step.tab.is_some() || matches!(step.action, TerminalAction::List) => 45,
             Request::Terminal(_) => 42,
         }
     }
@@ -309,13 +312,17 @@ pub struct MessageRef {
     pub id: String,
 }
 
-/// A step on a session's terminal, opened first where none runs. Like the
-/// browser, the session is the address: an agent reaches its own terminals alone.
+/// A step on one of a session's terminals. Like the browser, the session is
+/// the address: an agent reaches its own terminals alone.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalRequest {
     pub session_id: String,
     pub action: TerminalAction,
+    /// The tab by name, "Terminal 2", busy or not. None: the first idle one,
+    /// or a new one where every one runs something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -347,6 +354,8 @@ pub enum TerminalAction {
         #[serde(default)]
         timeout_ms: Option<u64>,
     },
+    /// Every terminal the session has, and whether each is idle or what runs in it.
+    List,
 }
 
 /// One `dray sandbox` verb and the account it acts on.
@@ -1616,7 +1625,12 @@ pub enum Response {
     /// read, `data` the same answer for `--json`.
     Browser { output: String, data: serde_json::Value },
     /// What a terminal step answers: the screen or a command's output.
-    Terminal { output: String },
+    /// `tab` names the terminal it acted on; an older server sends none.
+    Terminal {
+        output: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<String>,
+    },
     /// Where a video landed, the path the chat plays.
     Video { path: String },
     /// The pull request a merge card was posted for, and the task's title.
@@ -2265,8 +2279,17 @@ mod tests {
         let terminal = Request::Terminal(TerminalRequest {
             session_id: "s".into(),
             action: TerminalAction::Read { lines: None },
+            tab: None,
         });
         assert_eq!(Envelope::new(terminal.clone()).v, 42);
+        let tabbed = Request::Terminal(TerminalRequest {
+            session_id: "s".into(),
+            action: TerminalAction::Press { key: "ctrl-c".into() },
+            tab: Some("Terminal 2".into()),
+        });
+        assert_eq!(Envelope::new(tabbed.clone()).v, 45);
+        let listed = Request::Terminal(TerminalRequest { session_id: "s".into(), action: TerminalAction::List, tab: None });
+        assert_eq!(Envelope::new(listed.clone()).v, 45);
         let log = Request::Sandbox(SandboxRequest::Log { repo: "o/r".into(), app: None }.into());
         assert_eq!(Envelope::new(log.clone()).v, 43);
         let account = Request::Sandbox(SandboxCall { verb: SandboxRequest::Status, account: Some("boat".into()) });
@@ -2293,7 +2316,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add])
+            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

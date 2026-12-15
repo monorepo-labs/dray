@@ -85,7 +85,7 @@ enum Command {
     Secret(secret::SecretCommand),
     /// Drive this session's browser: open pages, read them, click and type.
     Browser(BrowserCommand),
-    /// Read and drive this session's terminal tab: run commands, read the screen.
+    /// Read and drive this session's terminal tabs: run commands, read the screen. A step takes an idle one unless --tab names one.
     #[command(arg_required_else_help = true)]
     Terminal(terminal::TerminalArgs),
     /// Pin a question for the user in this chat's "Waiting on you" card until

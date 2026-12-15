@@ -5,26 +5,52 @@
 
 import { useSyncExternalStore } from "react";
 
-import { onServerConnected } from "@/lib/servers";
+import { onServerConnected, remoteServers } from "@/lib/servers";
 import { pushClosedTab } from "@/lib/tabOrder";
 import { createEngine, type Engine, type EngineTheme } from "@/lib/terminalEngine";
-import { invoke, listen, serverOfSession, type ServerId } from "@/lib/transport";
+import { invoke, listen, LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 
 /// A terminal in a row: the session's own, in its directory on its machine,
-/// or one at `server`'s home directory.
-export type TermTab = { key: string; server: ServerId; home: boolean };
+/// or one at `server`'s home directory. `n` numbers it among the row's
+/// terminals of its kind on that machine, and names its tab.
+export type TermTab = { key: string; server: ServerId; home: boolean; n: number };
 
 export const OWN_TERMINAL = "terminal";
 /// The New task page's row, which holds terminals at each machine's home.
 export const NEW_TASK_ROW = "new-task";
-export const homeTerminal = (server: ServerId) => `terminal:home:${server}`;
-export const isTerminalKey = (key: string) => key === OWN_TERMINAL || key.startsWith("terminal:");
+// The first keeps the key it had when a row held one, as terminal.rs's ids do.
+const numbered = (base: string, n: number) => (n > 1 ? `${base}#${n}` : base);
+export const ownTerminal = (n = 1) => numbered(OWN_TERMINAL, n);
+export const homeTerminal = (server: ServerId, n = 1) => numbered(`terminal:home:${server}`, n);
+export const isTerminalKey = (key: string) =>
+  key === OWN_TERMINAL || key.startsWith(`${OWN_TERMINAL}#`) || key.startsWith("terminal:");
+/// What its tab says, and what `dray terminal --tab` names it by.
+export const terminalLabel = (tab: TermTab) => (tab.n > 1 ? `Terminal ${tab.n}` : "Terminal");
 
 /// What a key stands for, for a row session; null for a key that is no terminal.
 export function tabOf(row: string, key: string): TermTab | null {
-  if (key === OWN_TERMINAL) return { key, server: serverOfSession(row), home: false };
-  if (key.startsWith("terminal:home:")) return { key, server: key.slice("terminal:home:".length), home: true };
+  const m = /^(.*)#(\d+)$/.exec(key);
+  const base = m ? m[1] : key;
+  const n = m ? Number(m[2]) : 1;
+  if (base === OWN_TERMINAL) return { key, server: serverOfSession(row), home: false, n };
+  if (base.startsWith("terminal:home:")) return { key, server: base.slice("terminal:home:".length), home: true, n };
   return null;
+}
+
+/// Whether `server` keeps a row's terminals apart by number. An older one
+/// ignores `n`, so a second tab there joined the first one's shell and its
+/// close ended it. This computer's server is this build's own.
+const numbersTerminals = (server: ServerId) =>
+  server === LOCAL || !!remoteServers().find((s) => s.id === server)?.terminalTabs;
+
+/// A new tab of a kind on `server`, on the lowest number the row's tabs leave
+/// free, as the server numbers one an agent opens. On a server that cannot
+/// number them, the one tab it can hold.
+export function newTerminal(row: string, server: ServerId, home: boolean): TermTab {
+  const taken = new Set((rows.get(row) ?? []).filter((t) => t.server === server && t.home === home).map((t) => t.n));
+  let n = 1;
+  while (taken.has(n) && numbersTerminals(server)) n++;
+  return { key: home ? homeTerminal(server, n) : ownTerminal(n), server, home, n };
 }
 
 // ponytail: in memory, the titlebar row's bargain: a restart closes the tabs, and the
@@ -90,7 +116,7 @@ function claimKeys(row: string) {
   // past this they go to the row's lit terminal, which takes focus.
   const timer = setTimeout(() => {
     const tab = litTerminal(row);
-    const live = tab && lives.get(liveKey(tab.server, terminalId(row, tab.home)));
+    const live = tab && lives.get(liveKey(tab.server, terminalId(row, tab.home, tab.n)));
     if (!live) {
       if (claim?.row === row) claim = null;
       return;
@@ -158,7 +184,7 @@ export function releaseKeys(row: string, live: Live) {
 /// terminal's own focus on mount lands nowhere.
 export function focusTerminal(row: string) {
   const tab = litTerminal(row);
-  if (tab) lives.get(liveKey(tab.server, terminalId(row, tab.home)))?.engine?.focus();
+  if (tab) lives.get(liveKey(tab.server, terminalId(row, tab.home, tab.n)))?.engine?.focus();
 }
 
 /// Puts the row back on its own view: the New task page's composer.
@@ -196,12 +222,12 @@ const closing = new Map<string, number>();
 let closeSeq = 0;
 
 function endShell(row: string, tab: TermTab) {
-  const key = liveKey(tab.server, terminalId(row, tab.home));
+  const key = liveKey(tab.server, terminalId(row, tab.home, tab.n));
   const token = ++closeSeq;
   closing.set(key, token);
   unclosed.delete(key);
   endLive(key);
-  void invoke("terminal_close", { sessionId: row, home: tab.home }, tab.server).then(
+  void invoke("terminal_close", { sessionId: row, home: tab.home, n: tab.n }, tab.server).then(
     () => {
       if (closing.get(key) === token) closing.delete(key);
     },
@@ -224,7 +250,7 @@ function retryOnReconnect() {
 
 /// Drops any close still out or queued for this shell, which is wanted again.
 function keepShell(row: string, tab: TermTab) {
-  const key = liveKey(tab.server, terminalId(row, tab.home));
+  const key = liveKey(tab.server, terminalId(row, tab.home, tab.n));
   closing.delete(key);
   unclosed.delete(key);
 }
@@ -238,7 +264,7 @@ function drop(row: string, key: string) {
 }
 
 /// The server's name for a terminal, `terminal.rs`'s `key`.
-const terminalId = (row: string, home: boolean) => (home ? `${row}:home` : row);
+const terminalId = (row: string, home: boolean, n: number) => numbered(home ? `${row}:home` : row, n);
 const liveKey = (server: ServerId, terminal: string) => `${server}|${terminal}`;
 
 export type Live = {
@@ -249,6 +275,7 @@ export type Live = {
   server: ServerId;
   row: string;
   home: boolean;
+  n: number;
   /// Bytes drawn so far, in the server's count; output before it is a repeat.
   end: number;
   /// Output arriving while an attach is out, applied once it answers.
@@ -288,7 +315,7 @@ function parsedTo(live: Live, end: number) {
   if (live.parsed - live.acked < ACK_EVERY && live.parsed < live.end) return;
   if (live.parsed === live.acked) return;
   live.acked = live.parsed;
-  void invoke("terminal_ack", { sessionId: live.row, home: live.home, end: live.parsed }, live.server).catch(() => {});
+  void invoke("terminal_ack", { sessionId: live.row, home: live.home, n: live.n, end: live.parsed }, live.server).catch(() => {});
 }
 
 /// How long a terminal off screen keeps its emulator. Past it the emulator
@@ -298,11 +325,11 @@ const SLEEP_AFTER = 20_000;
 
 const lives = new Map<string, Live>();
 
-export function liveFor(server: ServerId, row: string, home: boolean): Live {
-  const key = liveKey(server, terminalId(row, home));
+export function liveFor(server: ServerId, row: string, home: boolean, n: number): Live {
+  const key = liveKey(server, terminalId(row, home, n));
   const found = lives.get(key);
   if (found) return found;
-  const live: Live = { engine: null, server, row, home, end: 0, pending: [], exited: false, attached: false, opening: null, queue: "", sending: false, parsed: 0, acked: 0, regap: false, prompt: null, prompted: null };
+  const live: Live = { engine: null, server, row, home, n, end: 0, pending: [], exited: false, attached: false, opening: null, queue: "", sending: false, parsed: 0, acked: 0, regap: false, prompt: null, prompted: null };
   lives.set(key, live);
   return live;
 }
@@ -323,7 +350,7 @@ export function wake(live: Live, theme: EngineTheme): Engine {
   engine.onResize(({ rows, cols }) => {
     clearTimeout(live.resizeTimer);
     live.resizeTimer = setTimeout(() => {
-      void invoke("terminal_resize", { sessionId: live.row, home: live.home, rows, cols }, live.server).catch(() => {});
+      void invoke("terminal_resize", { sessionId: live.row, home: live.home, n: live.n, rows, cols }, live.server).catch(() => {});
     }, 80);
   });
   return engine;
@@ -337,10 +364,10 @@ export function rest(live: Live) {
 
 function sleep(live: Live) {
   if (live.opening) return rest(live);
-  const key = liveKey(live.server, terminalId(live.row, live.home));
+  const key = liveKey(live.server, terminalId(live.row, live.home, live.n));
   if (lives.get(key) !== live) return;
   endLive(key);
-  void invoke("terminal_unwatch", { sessionId: live.row, home: live.home }, live.server).catch(() => {});
+  void invoke("terminal_unwatch", { sessionId: live.row, home: live.home, n: live.n }, live.server).catch(() => {});
 }
 
 async function flush(live: Live) {
@@ -351,7 +378,7 @@ async function flush(live: Live) {
   const data = live.queue;
   live.queue = "";
   try {
-    await invoke("terminal_write", { sessionId: live.row, home: live.home, data }, live.server);
+    await invoke("terminal_write", { sessionId: live.row, home: live.home, n: live.n, data }, live.server);
   } catch {
     // Gone with its server; the reconnect attaches again.
   } finally {
@@ -386,7 +413,7 @@ async function open(live: Live) {
   try {
     const snap = await invoke<{ data: string; end: number; exited: number | null }>(
       "terminal_open",
-      { sessionId: live.row, home: live.home, rows, cols },
+      { sessionId: live.row, home: live.home, n: live.n, rows, cols },
       live.server,
     );
     engine.reset();
@@ -464,17 +491,17 @@ function startEvents() {
     }
   });
   // An agent opening one puts its tab up, unlit, wherever its row is.
-  void listen<{ terminal: string; sessionId: string; home: boolean }>("terminal_started", ({ payload, server }) => {
-    const key = payload.home ? homeTerminal(server) : OWN_TERMINAL;
+  void listen<{ terminal: string; sessionId: string; home: boolean; n?: number }>("terminal_started", ({ payload, server }) => {
+    const n = payload.n ?? 1;
+    const key = payload.home ? homeTerminal(server, n) : ownTerminal(n);
     if (!rows.get(payload.sessionId)?.some((t) => t.key === key)) {
-      openTerminal(payload.sessionId, { key, server, home: payload.home }, true);
+      openTerminal(payload.sessionId, { key, server, home: payload.home, n }, true);
     }
   });
   // Closed anywhere, by another client or with its session.
-  void listen<{ terminal: string }>("terminal_closed", ({ payload, server }) => {
-    const home = payload.terminal.endsWith(":home");
-    const row = home ? payload.terminal.slice(0, -":home".length) : payload.terminal;
-    const key = home ? homeTerminal(server) : OWN_TERMINAL;
+  void listen<{ terminal: string; sessionId?: string; home?: boolean; n?: number }>("terminal_closed", ({ payload, server }) => {
+    const { row, home, n } = closedTerminal(payload);
+    const key = home ? homeTerminal(server, n) : ownTerminal(n);
     if (rows.get(row)?.some((t) => t.key === key && t.server === server)) drop(row, key);
     endLive(liveKey(server, payload.terminal));
   });
@@ -483,6 +510,14 @@ function startEvents() {
   onServerConnected((server) => {
     for (const live of lives.values()) if (live.server === server && live.engine) void attach(live);
   });
+}
+
+/// Which terminal a `terminal_closed` names. A server from before numbering
+/// sends its id alone, `<row>` or `<row>:home`.
+function closedTerminal(p: { terminal: string; sessionId?: string; home?: boolean; n?: number }) {
+  if (p.sessionId !== undefined) return { row: p.sessionId, home: !!p.home, n: p.n ?? 1 };
+  const home = p.terminal.endsWith(":home");
+  return { row: home ? p.terminal.slice(0, -":home".length) : p.terminal, home, n: 1 };
 }
 
 /// Any CSS colour as `#rrggbb`, which is what the emulator takes.
