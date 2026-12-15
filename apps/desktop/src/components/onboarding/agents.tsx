@@ -113,8 +113,12 @@ export function useAgentSetup(): AgentSetup {
   /// An agent that also takes an API key asks how first; the rest go
   /// straight to their own login.
   const beginSignIn = async (harness: Harness) => {
-    if ((await signInChoices(harness)).options.length > 1) setChoosing(harness);
-    else await signIn(harness);
+    if ((await signInChoices(harness)).options.length > 1) {
+      // Back to its plain state, or a choice cancelled after an install
+      // leaves the card on Installing with nothing to press.
+      mark(harness, null);
+      setChoosing(harness);
+    } else await signIn(harness);
   };
 
   const saveKey = async (harness: Harness, provider: string | null, auth: string, key: string) => {

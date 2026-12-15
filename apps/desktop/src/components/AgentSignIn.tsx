@@ -52,13 +52,15 @@ export default function AgentSignIn({
   const [pick, setPick] = useState<KeyPick>(NO_KEY);
   const keyed = !!pick.method;
 
+  // The machine is ready for either method: woken, and the agent on it. A key
+  // saved for an agent the machine lacks would leave a bot that can't run it.
+  const [ready, setReady] = useState(false);
+
   useEffect(() => setPick(NO_KEY), [agent, server]);
 
   useEffect(() => {
-    if (!agent || keyed) return;
-    done.current = false;
-    setStart(null);
-    setCode("");
+    if (!agent) return;
+    setReady(false);
     setError(null);
     let live = true;
     void (async () => {
@@ -88,6 +90,25 @@ export default function AgentSignIn({
             if (!live) return;
           }
         }
+        setReady(true);
+      } catch (e) {
+        if (live) setError(e);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [agent, server, attempt]);
+
+  useEffect(() => {
+    if (!agent || !ready || keyed) return;
+    done.current = false;
+    setStart(null);
+    setCode("");
+    setError(null);
+    let live = true;
+    void (async () => {
+      try {
         const started = await agentLogin.start(server, agent);
         if (!live) return;
         setStart(started);
@@ -110,11 +131,11 @@ export default function AgentSignIn({
       if (!done.current) void agentLogin.cancel(server);
     };
     // `onClose` changes every render; the sign-in is per opening.
-  }, [agent, server, attempt, keyed]);
+  }, [agent, server, ready, keyed]);
 
   const saveKey = () => {
     const harness = agent && harnessOfSignIn(agent);
-    if (!harness || !pick.method || !keyReady(choices, pick) || busy) return;
+    if (!harness || !ready || !pick.method || !keyReady(choices, pick) || busy) return;
     setBusy(true);
     setError(null);
     invoke("add_agent_account", { harness, provider: pick.provider, auth: pick.method.id, key: pick.key.trim() }, server)
@@ -185,7 +206,7 @@ export default function AgentSignIn({
               </Button>
             </div>
           )}
-          {!keyed && step && (
+          {step && (
             <p className="flex items-center gap-2 text-ui text-muted-foreground">
               <Spinner className="size-3.5" />
               {step}
@@ -215,7 +236,7 @@ export default function AgentSignIn({
               Cancel
             </Button>
             {keyed ? (
-              <Button type="submit" disabled={!keyReady(choices, pick) || busy}>
+              <Button type="submit" disabled={!ready || !keyReady(choices, pick) || busy}>
                 {busy && <Spinner className="size-3.5" />}
                 Save
               </Button>

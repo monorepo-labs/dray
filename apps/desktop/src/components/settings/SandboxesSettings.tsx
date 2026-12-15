@@ -977,16 +977,24 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
   const keyed = !!pick.method;
   // Whether the key went off: the progress drawn is then the key's.
   const [sent, setSent] = useState(false);
+  const [ending, setEnding] = useState(false);
 
   useEffect(() => {
     let live = true;
     setProgress(null);
     setError(null);
     setCode("");
-    // Picking the key ends a login already under way: one sign-in at a time.
+    // Picking the key ends a login already under way, and Save waits for
+    // that: a cancel landing after the key started would end the key's run.
     if (keyed) {
-      void api.signInCancel(server).catch(() => {});
-      return;
+      setEnding(true);
+      void api
+        .signInCancel(server)
+        .catch(() => {})
+        .finally(() => live && setEnding(false));
+      return () => {
+        live = false;
+      };
     }
     api.signInStart(server, agent).then(
       (p) => live && setProgress(p),
@@ -999,7 +1007,7 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
 
   const saveKey = (e: FormEvent) => {
     e.preventDefault();
-    if (!pick.method || !keyReady(choices, pick)) return;
+    if (!pick.method || !keyReady(choices, pick) || ending) return;
     setError(null);
     setSent(true);
     api.signInKey(server, agent, pick.method.id, pick.provider, pick.key.trim()).then(setProgress, setError);
@@ -1077,7 +1085,8 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
             <form onSubmit={saveKey} className="flex flex-col gap-3">
               <SignInChoice choices={choices} pick={pick} onPick={setPick} />
               {keyed && (
-                <Button type="submit" className="self-end" disabled={!keyReady(choices, pick)}>
+                <Button type="submit" className="self-end" disabled={!keyReady(choices, pick) || ending}>
+                  {ending && <Spinner className="size-3.5" />}
                   Save
                 </Button>
               )}

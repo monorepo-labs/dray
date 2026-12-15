@@ -1559,6 +1559,9 @@ pub async fn boat_sign_in_cancel(provider: Option<String>) -> Result<(), String>
     };
     // One still opening ends itself, holding the lock the next one waits on.
     let Some(was) = was.filter(|p| p.state != SignInState::Working) else { return Ok(()) };
+    // Behind any key save that started meanwhile, so the sandbox is never
+    // stopped under it.
+    let _one = OPENING.of(p).lock_owned().await;
     let (c, id) = (conn(p).await?, home_sandbox(p).await?);
     if let Ok(agent) = agent_of(&was.agent) {
         stop_login(&c, &id, agent).await;
@@ -3729,6 +3732,7 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
     /// A pasted key lands where the agent reads it and is never printed:
     /// Claude's in place of a setup token, pi's beside the logins it already
     /// holds, both owner-only.
+    #[cfg(unix)]
     #[test]
     fn a_pasted_key_lands_where_each_agent_reads_it() {
         use std::os::unix::fs::PermissionsExt;

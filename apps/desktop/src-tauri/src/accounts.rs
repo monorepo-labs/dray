@@ -1739,16 +1739,13 @@ pub async fn sign_out_agent(harness: Harness, provider: Option<String>) -> Resul
     let provider = provider.filter(|p| !p.is_empty());
 
     if harness == Harness::ClaudeCode {
-        // A key Dray pointed Claude at is signed out by taking the pointer
-        // away: `claude auth logout` leaves `apiKeyHelper` in place.
-        let mut ours = false;
+        // `claude auth logout` leaves `apiKeyHelper` in place, so a key Dray
+        // pointed Claude at is taken away first; the logout then drops any
+        // subscription login under it, and succeeds with none (2.1.339).
         claude_edit_settings(|settings| {
-            ours = settings.get("apiKeyHelper").and_then(Value::as_str).is_some_and(is_dray_key_helper);
-            ours && settings.remove("apiKeyHelper").is_some()
+            settings.get("apiKeyHelper").and_then(Value::as_str).is_some_and(is_dray_key_helper)
+                && settings.remove("apiKeyHelper").is_some()
         })?;
-        if ours {
-            return Ok(());
-        }
     }
 
     let args: Vec<&str> = match harness {
