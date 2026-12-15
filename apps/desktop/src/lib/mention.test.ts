@@ -115,6 +115,16 @@ describe("highlightSegments", () => {
     ]);
   });
 
+  /// The picker offers every command after blank lines, since the send trims
+  /// them, so a built-in picked there is painted too (#2214).
+  it("marks any command after leading blank lines, as at the start", () => {
+    expect(highlightSegments("\n \n/compact keep it short")).toEqual([
+      { kind: "text", text: "\n \n" },
+      { kind: "command", text: "/compact" },
+      { kind: "text", text: " keep it short" },
+    ]);
+  });
+
   /// Only the list says which `/word` the agent will run, so a route, a path,
   /// an unknown name or a slash inside a word stays prose.
   it("leaves a mid-text slash plain unless it names a known command", () => {
