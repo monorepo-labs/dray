@@ -3939,13 +3939,20 @@ function App() {
   // Onboarding's Continue asks for it, often before sign-in, when this app was
   // not yet mounted to hear it; the ask waits until there is a Dray Bot to open.
   const drayBotAsked = useDrayBotAsk();
+  // The first task onboarding picked, sent once the bot's chat is on screen.
+  const [firstPrompt, setFirstPrompt] = useState<string | null>(null);
   useEffect(() => {
     if (!drayBotAsked || !drayBot) return;
-    takeDrayBotAsk();
+    setFirstPrompt(takeDrayBotAsk());
     setSettingsOpen(false);
     if (!onDrayBot) openBot(drayBot);
     setFocusBot(true);
   }, [drayBotAsked, drayBot, onDrayBot, openBot]);
+  useEffect(() => {
+    if (!firstPrompt || !onDrayBot) return;
+    setFirstPrompt(null);
+    void handleSendMsg(firstPrompt);
+  }, [firstPrompt, onDrayBot]);
   // In a bot's chat `@` lists the other bots instead of files: those on its
   // own server, the only ones `dray bot send` reaches from there.
   const composerBot = selectedBot ?? newBot;

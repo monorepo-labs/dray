@@ -26,11 +26,14 @@ export function finishOnboarding() {
 }
 
 let openBot = false;
+let firstPrompt: string | null = null;
 
-/// Asks the app to open Dray Bot's chat once it can. Onboarding ends before
-/// sign-in, when no app is mounted to open it, so the ask waits for one.
-export function askToOpenDrayBot() {
+/// Asks the app to open Dray Bot's chat once it can, and send `prompt` there
+/// where onboarding picked a first task. Onboarding ends before sign-in, when
+/// no app is mounted to open it, so the ask waits for one.
+export function askToOpenDrayBot(prompt: string | null = null) {
   openBot = true;
+  firstPrompt = prompt;
   changed.emit();
 }
 
@@ -39,7 +42,11 @@ export function useDrayBotAsk(): boolean {
   return useSyncExternalStore(changed.subscribe, () => openBot);
 }
 
-export function takeDrayBotAsk() {
+/// Clears the ask, answering the first task to send, if onboarding picked one.
+export function takeDrayBotAsk(): string | null {
+  const prompt = firstPrompt;
   openBot = false;
+  firstPrompt = null;
   changed.emit();
+  return prompt;
 }

@@ -2640,6 +2640,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         new_scratch_dir(hint: String) => crate::scratch::new_dir(&hint).await.map_err(crate::Fail::from);
         add_project(path: String) => crate::projects::add_project(&path).await;
         github_repos() => crate::projects::github_repos().await;
+        work_suggestions(cwd: String) => ok(crate::git::work_suggestions(cwd).await);
         clone_github_repo(slug: String) => crate::projects::clone_github_repo(slug, sink).await;
         remove_project(path: String) => crate::projects::remove_project(&path).await;
         set_last_selected_project(path: String) => crate::projects::set_last_selected_project(&path).await;
@@ -2695,6 +2696,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         };
         delete_draft(id: String) => crate::drafts::delete_draft(id).await;
         list_bots() => crate::bots::list_bots().await;
+        greet_next(id: String, messages: Vec<String>) => ok(crate::bots::greet_next(id, messages).await);
         create_bot(name: String, avatar: Option<crate::bots::BotAvatar>) => crate::bots::create_bot(name, avatar).await;
         bot_previews(session_ids: Vec<String>) => crate::bots::bot_previews(session_ids).await;
         bot_task_reply(session_id: String, task_id: String) => crate::bots::bot_task_reply(session_id, task_id).await;

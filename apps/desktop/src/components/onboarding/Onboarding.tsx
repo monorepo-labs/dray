@@ -2,19 +2,21 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
 import AgentSignIn from "@/components/AgentSignIn";
-import BotAvatar from "@/components/BotAvatar";
-import { DEFAULT_AVATAR } from "@/lib/botAvatar";
 import GitHubIcon from "@/components/GitHubIcon";
 import WindowControls from "@/components/layout/WindowControls";
-import { GateCards } from "@/components/SignInGate";
-import { Continue } from "@/components/WhatsNewPage";
+import { GateCards, GateTiles } from "@/components/SignInGate";
+import { readComposerPrefs } from "@/hooks/useComposerPrefs";
+import { writeLocalStorage } from "@/hooks/useLocalStorage";
 import { useQuitAtOnce } from "@/hooks/useQuitAtOnce";
 import { trackOnboarding } from "@/lib/analytics";
+import { DEFAULT_AVATAR } from "@/lib/botAvatar";
+import { DEFAULT_MODEL_FOR, isUnsetModel, rememberedModel, usableModel } from "@/lib/model";
 import { invoke, LOCAL } from "@/lib/transport";
 import { cn } from "@/lib/utils";
-import type { Bot } from "@/types/events";
+import type { BotAvatar as Avatar, Bot, DrayAccountState, Harness, IntegrationsView, Model, ModelId } from "@/types/events";
 
-import BotTiles from "./BotTiles";
+import { ColourStep, FaceStep, type HarnessChoice, HarnessStep, NameStep, pickable } from "./BotSteps";
+import { FirstTask, type Repo } from "./FirstTask";
 import MuteButton from "./MuteButton";
 import Welcome, { MUSIC_UP_AT } from "./Welcome";
 import { type AgentSetup, type GithubSetup, type SetupState, useAgentSetup, useGithubSetup } from "./agents";
@@ -28,72 +30,221 @@ const READY_HOLD_MS = 1600;
 const FIRST_REVEAL_MS = 900;
 const NEXT_REVEAL_MS = 260;
 
-/// The full-window onboarding: welcome, setup, Dray Bot. Drawn like the
-/// sign-in gate — black, the site's tiles — since it is the brand's own page
-/// rather than the app's. Mounted above the gate, not inside the app, so a new
-/// reader meets it before signing in; nothing in it needs an account. Its
-/// Continue leads to the gate, and to Dray Bot's chat once the app is in.
+/// The full-window onboarding: welcome, setup, then the reader makes Dray Bot
+/// their own (face, colour, name, agent) and picks its first task (#2190).
+/// Drawn like the sign-in gate — black, the site's tiles — since it is the
+/// brand's own page rather than the app's. Mounted above the gate, not inside
+/// the app, so a new reader meets it before signing in. It ends at the gate,
+/// and in Dray Bot's chat once the app is in, the task sent there.
 export default function Onboarding() {
   const on = useOnboarding();
   useQuitAtOnce(on);
   if (!on) return null;
   return (
     <Flow
-      onStart={() => {
+      onStart={(prompt) => {
         finishOnboarding();
-        askToOpenDrayBot();
+        askToOpenDrayBot(prompt);
       }}
     />
   );
 }
 
 /// The flow itself, without the once-per-reader check; the onboarding-mute
-/// demo mounts it.
-export function Flow({ onStart }: { onStart: () => void }) {
-  const [step, setStep] = useState<"welcome" | "setup" | "bot">("welcome");
+/// demo mounts it. `onStart` gets the first task picked for the bot, if any.
+export function Flow({ onStart, start = "welcome" }: { onStart: (prompt: string | null) => void; start?: Step }) {
+  const [step, setStep] = useState<Step>(start);
   // Read here, not handed down by the app, which is not mounted before sign-in.
   // The first read is what makes Dray Bot.
   const [bot, setBot] = useState<Bot>();
+  const [avatar, setAvatar] = useState<Avatar>(DEFAULT_AVATAR);
+  const [name, setName] = useState("Otto");
+  const [nameError, setNameError] = useState<string | null>(null);
   useEffect(() => {
     invoke<Bot[]>("list_bots", {}, LOCAL)
-      .then((bots) => setBot(bots.find((b) => b.welcome) ?? bots[0]))
+      .then((bots) => {
+        const found = bots.find((b) => b.welcome) ?? bots[0];
+        setBot(found);
+        if (found?.avatar) setAvatar(found.avatar);
+      })
       .catch(() => {});
   }, []);
+  const reader = useReaderName();
   const agents = useAgentSetup();
   const github = useGithubSetup();
+  const ready = agents.ready.map((r) => r.harness);
+  const harness = useHarnessChoice(step === "harness" ? ready : []);
   // The music starts with the logo and plays to its end, past onboarding.
   useEffect(() => startOnboardingMusic(MUSIC_UP_AT), []);
-  // Setup reports its own showing, once it knows what the machine had.
+  // Setup reports its own showing, once it knows what the machine had. The
+  // bot's pages report as one step.
+  const tracked: Record<Step, "welcome" | "setup" | "bot"> = {
+    welcome: "welcome",
+    setup: "setup",
+    face: "bot",
+    colour: "bot",
+    name: "bot",
+    harness: "bot",
+    task: "bot",
+  };
   const shown = useRef<string | null>(null);
   useEffect(() => {
-    if (step === "setup" || shown.current === step) return;
-    shown.current = step;
-    trackOnboarding(step, "shown");
+    const at = tracked[step];
+    if (at === "setup" || shown.current === at) return;
+    shown.current = at;
+    trackOnboarding(at, "shown");
   }, [step]);
-  const leave = (from: "welcome" | "setup", to: "setup" | "bot") => {
+  const leave = (from: "welcome" | "setup", to: Step) => {
     trackOnboarding(from, "done");
     setStep(to);
   };
+  const named = async () => {
+    const picked = name.trim();
+    if (!picked) return;
+    if (bot && (picked !== bot.name || JSON.stringify(avatar) !== JSON.stringify(bot.avatar))) {
+      try {
+        setBot(await invoke<Bot>("edit_bot", { id: bot.id, name: picked, avatar, permissionMode: null }, LOCAL));
+      } catch (e) {
+        setNameError(String(e));
+        return;
+      }
+    }
+    setNameError(null);
+    if (ready.length > 1) return setStep("harness");
+    // One agent: the bot runs on it, on its strong model, without asking.
+    if (ready[0]) saveAgent(ready[0], DEFAULT_MODEL_FOR[ready[0]]);
+    setStep("task");
+  };
+  const started = (pick: { prompt: string | null; repo: Repo | null } | null) => {
+    trackOnboarding("bot", "done");
+    if (pick?.repo?.path) void invoke("add_project", { path: pick.repo.path }, LOCAL).catch(() => {});
+    if (pick && bot) {
+      const hello = reader ? `Hi ${reader}, I'm ${bot.name}.` : `Hi, I'm ${bot.name}.`;
+      const where = pick.repo ? ` You were working on ${pick.repo.name}.` : "";
+      void invoke("greet_next", { id: bot.id, messages: [`${hello}${where} What should I start on?`] }, LOCAL)
+        .catch(() => {})
+        .finally(() => onStart(pick.prompt));
+      return;
+    }
+    onStart(null);
+  };
+  const botName = bot?.name ?? name;
   return (
     // Above the sign-in gate (1000), which it comes before.
     <div className="fixed inset-0 z-[1010] flex flex-col overflow-hidden bg-black text-white select-none">
+      {tracked[step] === "bot" && <GateTiles />}
       <header data-tauri-drag-region="deep" className="relative z-10 flex h-(--titlebar-h,40px) shrink-0 items-center justify-end">
         {step !== "welcome" && <MuteButton />}
         <WindowControls />
       </header>
       {step === "welcome" && <Welcome onNext={() => leave("welcome", "setup")} />}
-      {step === "setup" && <Setup agents={agents} github={github} onNext={() => leave("setup", "bot")} />}
-      {step === "bot" && (
-        <MeetBot
-          bot={bot}
-          onStart={() => {
-            trackOnboarding("bot", "done");
-            onStart();
-          }}
-        />
+      {step === "setup" && <Setup agents={agents} github={github} onNext={() => leave("setup", "face")} />}
+      {tracked[step] === "bot" && (
+        <main key={step} className="relative min-h-0 flex-1">
+          {step === "face" && (
+            <FaceStep name={reader} avatar={avatar} onChange={setAvatar} onDone={() => setStep("colour")} />
+          )}
+          {step === "colour" && <ColourStep avatar={avatar} onChange={setAvatar} onDone={() => setStep("name")} />}
+          {step === "name" && (
+            <NameStep
+              avatar={avatar}
+              name={name}
+              error={nameError}
+              onChange={(next) => {
+                setName(next);
+                setNameError(null);
+              }}
+              onDone={() => void named()}
+            />
+          )}
+          {step === "harness" && harness.choice && (
+            <HarnessStep
+              name={botName}
+              avatar={avatar}
+              harnesses={ready}
+              choice={harness.choice}
+              onChange={harness.pick}
+              onDone={() => {
+                const { harness: h, model } = harness.choice!;
+                saveAgent(h, model);
+                setStep("task");
+              }}
+            />
+          )}
+          {step === "task" && <FirstTask name={botName} avatar={avatar} onStart={started} />}
+        </main>
       )}
     </div>
   );
+}
+
+type Step = "welcome" | "setup" | "face" | "colour" | "name" | "harness" | "task";
+
+/// What the bot calls the reader: the Dray account's first name, else the one
+/// on their GitHub profile. A profile with no name set answers its login,
+/// which nobody goes by unasked, so that reads as none.
+function useReaderName(): string | null {
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => {
+    void (async () => {
+      const account = await invoke<DrayAccountState>("account_state", {}, LOCAL).catch(() => null);
+      const own = account?.user?.name.split("@")[0].trim();
+      if (own && own.toLowerCase() !== account?.user?.githubLogin?.toLowerCase()) return setName(own.split(/\s+/)[0]);
+      const gh = (await invoke<IntegrationsView>("get_integrations", {}, LOCAL).catch(() => null))?.github;
+      if (gh && gh.userName.toLowerCase() !== gh.userId.toLowerCase()) setName(gh.userName.trim().split(/\s+/)[0]);
+    })();
+  }, []);
+  return name;
+}
+
+/// Writes the bot's agent as the composer's pick, which a new chat starts on.
+function saveAgent(harness: Harness, model: ModelId) {
+  const prefs = readComposerPrefs();
+  const modelByHarness = isUnsetModel(model) ? prefs.modelByHarness : { ...prefs.modelByHarness, [harness]: model };
+  writeLocalStorage("ade.composerPrefs", { ...prefs, harness, modelByHarness });
+}
+
+/// The harness step's picks: each signed-in agent's models, read once, and
+/// the agent, provider and model picked, each starting on the composer's own.
+function useHarnessChoice(ready: Harness[]) {
+  const [lists, setLists] = useState<Partial<Record<Harness, Model[]>>>({});
+  const [harness, setHarness] = useState<Harness | null>(null);
+  const [picks, setPicks] = useState<Partial<Record<Harness, { model: ModelId; provider: string | null }>>>({});
+  const key = ready.join(",");
+  useEffect(() => {
+    if (!ready.length) return;
+    const prefs = readComposerPrefs();
+    setHarness((h) => h ?? (ready.includes(prefs.harness) ? prefs.harness : ready[0]));
+    for (const h of ready) {
+      void invoke<Model[]>("list_models", { harness: h }, LOCAL)
+        .catch(() => [] as Model[])
+        .then((list) => {
+          setLists((was) => ({ ...was, [h]: list }));
+          setPicks((was) => {
+            if (was[h]) return was;
+            let model = usableModel(list, rememberedModel(prefs.modelByHarness, h), h);
+            if (isUnsetModel(model) || !list.some((m) => m.id === model)) model = list.find((m) => !m.secondary)?.id ?? list[0]?.id ?? model;
+            return { ...was, [h]: { model, provider: list.find((m) => m.id === model)?.provider ?? null } };
+          });
+        });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  const choice: HarnessChoice | null = harness
+    ? { harness, models: lists[harness], model: picks[harness]?.model ?? DEFAULT_MODEL_FOR[harness], provider: picks[harness]?.provider ?? null }
+    : null;
+  const pick = (h: Harness, model?: ModelId, provider?: string) => {
+    setHarness(h);
+    if (!model && !provider) return;
+    setPicks((was) => {
+      const list = lists[h] ?? [];
+      if (model) return { ...was, [h]: { model, provider: list.find((m) => m.id === model)?.provider ?? null } };
+      // A new provider takes its first model on the short list.
+      const first = pickable({ harness: h, models: list, model: "", provider: provider ?? null }).models[0];
+      return { ...was, [h]: { model: first?.id ?? "", provider: provider ?? null } };
+    });
+  };
+  return { choice, pick };
 }
 
 /// An agent and `gh`, both required: nothing in Dray runs without an agent, and
@@ -262,50 +413,5 @@ function Corner({ state }: { state: SetupState }) {
     <svg width="16" height="16" viewBox="0 0 24 24" className="shrink-0" aria-hidden>
       <path d="M7 17 17 7M7 7h10v10" fill="none" stroke="#FFFFFF66" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
-  );
-}
-
-/// Dray Bot, and the homepage's four tiles on what it does.
-function MeetBot({ bot, onStart }: { bot: Bot | undefined; onStart: () => void }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Enter" && onStart();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onStart]);
-  return (
-    // `m-auto` rather than centring on the flex box: centred content taller
-    // than a short window spilled off the top, out of the scroll's reach.
-    <main className="relative flex min-h-0 flex-1 overflow-y-auto px-10 pb-10">
-      <div className="m-auto flex w-full max-w-[960px] flex-col">
-        <div className="flex items-start justify-between gap-10">
-          <div className="ob-in flex shrink-0 items-center gap-4">
-            <BotAvatar
-              seed={bot?.id ?? "dray"}
-              avatar={{ ...(bot?.avatar ?? DEFAULT_AVATAR), shape: "round" }}
-              state="alive"
-              pace={0}
-              className="size-12"
-            />
-            <h1 className="text-[36px] leading-10 font-light tracking-[-0.03em]">Meet Dray Bot.</h1>
-          </div>
-          <div className="ob-in relative flex max-w-[440px] flex-col gap-2 pt-1" style={{ animationDelay: "60ms" }}>
-            <svg aria-hidden width="30" height="26" viewBox="0 0 22 19" className="absolute top-1.5 -left-11 fill-white/15">
-              <path d="M0 19V9.5L5 0h4L6 9.5h3V19ZM13 19V9.5L18 0h4l-3 9.5h3V19Z" />
-            </svg>
-            <p className="text-[15px] leading-6 text-white/70">
-              Dray Bot is how I work these days. I tell it what I want, and it starts the tasks, keeps them moving and only
-              comes back when it needs me. Far calmer than watching every task myself.
-            </p>
-            <p className="text-[13px] leading-[18px] text-white/40">Yogesh, Founder of Dray</p>
-          </div>
-        </div>
-        <div className="ob-in mt-8" style={{ animationDelay: "120ms" }}>
-          <BotTiles />
-        </div>
-        <div className="ob-in mt-[2px] grid grid-cols-2" style={{ animationDelay: "240ms" }}>
-          <Continue row onClose={onStart} className="pl-6 max-lg:pl-6" />
-        </div>
-      </div>
-    </main>
   );
 }

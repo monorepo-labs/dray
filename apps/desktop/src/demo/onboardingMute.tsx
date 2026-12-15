@@ -1,7 +1,7 @@
-// Onboarding's mute button on the pages it sits on: setup, the Dray Bot step
+// Onboarding's mute button on the pages it sits on: setup, the bot steps
 // and the sign-in page. `?page=bot` mounts the real onboarding flow, with
 // Tauri's IPC mocked so every agent and `gh` read as ready and the flow walks
-// itself to the Dray Bot step in about 13s. `?page=setup` has nothing
+// itself to the bot's face step in about 13s. `?page=setup` has nothing
 // installed, so the flow stops at setup. `?page=signin` mounts the real sign-in
 // page with the song started under it. The song plays for real wherever the
 // browser lets a page start audio; the button shows either way. `&ended`
