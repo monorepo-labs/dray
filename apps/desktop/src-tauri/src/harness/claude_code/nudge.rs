@@ -8,16 +8,13 @@
 //! reply out again. Nothing on the CLI's side tells the two cases apart
 //! (`CLAUDE_CODE_TERMINAL_MCP_TOOLS` names tools, not "already replied"), so
 //! the mapper drops what the nudge draws when it only repeats this turn's
-//! reply. New words after a nudge still show: a turn whose only text was "Let
-//! me check" gets its answer that way.
+//! reply word for word. Any new word after a nudge still shows: a turn whose
+//! only text was "Let me check" gets its answer that way, and a correction
+//! is never mistaken for a repeat.
 
 /// The start of every nudge for a textless call; the subagent-warning one
 /// carries more after a comma.
 const NUDGE: &str = "[Your previous response had no visible output";
-
-/// Share of a reply's distinct words already said this turn at which it is
-/// a repeat, so a lightly reworded one still counts.
-const SAID_ALREADY: f64 = 0.8;
 
 /// One turn's main-thread replies and whether the CLI nudged after them.
 #[derive(Default)]
@@ -68,23 +65,17 @@ impl Turn {
     }
 }
 
-/// Whether `text` only says again what `shown` said: a piece of a reply, a
-/// reply with a little added, or mostly the same words reworded.
+/// Whether every word of `text`, in order, was already shown this turn: the
+/// whole reply again or a run of it. Anything less strict can hide news — a
+/// lone "not" turns "is ready" into its opposite — so a reworded repeat
+/// still shows.
 fn repeats(text: &str, shown: &[String]) -> bool {
     let new = words(text);
     if new.is_empty() {
         return shown.iter().any(|s| s.trim() == text.trim());
     }
-    let said: Vec<Vec<String>> = shown.iter().map(|s| words(s)).collect();
-    let within = |outer: &[String], inner: &[String]| outer.windows(inner.len()).any(|w| w == inner);
-    if said.iter().any(|s| within(s, &new) || (!s.is_empty() && s.len() * 2 >= new.len() && within(&new, s))) {
-        return true;
-    }
-    let mut distinct = new.clone();
-    distinct.sort();
-    distinct.dedup();
-    let known = distinct.iter().filter(|w| said.iter().any(|s| s.contains(w))).count();
-    known as f64 >= SAID_ALREADY * distinct.len() as f64
+    let said: Vec<String> = shown.iter().flat_map(|s| words(s)).collect();
+    said.windows(new.len()).any(|w| w == new.as_slice())
 }
 
 /// `text`'s words, lowercased, punctuation and markdown left out.
@@ -110,18 +101,19 @@ mod tests {
         let said = shown(&["2 + 2 is 4."]);
         assert!(repeats("2 + 2 is 4.", &said));
         assert!(repeats("**2 + 2 is 4**", &said), "markdown changes nothing");
-        assert!(repeats("2 + 2 is 4. Ran date as asked.", &said), "mostly the reply, a little added");
 
         let long = shown(&["The deploy failed on the migration step. Want me to roll it back or retry with the lock released?"]);
         assert!(repeats("Want me to roll it back or retry with the lock released?", &long), "a piece of it");
-        assert!(
-            repeats("The migration step failed the deploy. Should I roll it back, or retry with the lock released?", &long),
-            "reworded",
-        );
+        let two = shown(&["Tests pass.", "The PR is up."]);
+        assert!(repeats("Tests pass. The PR is up.", &two), "both of the turn's replies at once");
     }
 
     #[test]
     fn new_words_are_not_a_repeat() {
+        let ready = shown(&["The deployment is ready."]);
+        assert!(!repeats("The deployment is not ready.", &ready), "a correction shows");
+        assert!(!repeats("The deployment is ready. Actually, no: the health check fails.", &ready));
+        assert!(!repeats("Ready: the deployment is.", &ready), "words out of order are not the reply");
         let preamble = shown(&["Let me check the build logs."]);
         assert!(!repeats("The build failed at the lint step: an unused import in app.ts.", &preamble));
         let short = shown(&["Done."]);
