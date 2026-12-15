@@ -671,17 +671,12 @@ const run = async (to: number) => {
   }
 };
 
-// `&step=<n>` opens at step n of the story, the page as it opens being 1.
-const jump = Number(QUERY.get("step") ?? 1) - 1;
-await frontUp;
-if (jump > 0) {
-  pace = 0;
-  await run(jump);
-  pace = PACE;
-}
+/// Set while `&step=` plays the story up to its step, when a key waits.
+let jumping = false;
 
-// Ahead of the pages' own keys, which would take ← and → as a face or a
-// colour: the story's keys are the reader's, the pages' are the script's.
+// Registered before any page mounts, so it runs ahead of the pages' own keys,
+// which would take ← and → as a face or a colour: the story's keys are the
+// reader's, the pages' are the script's.
 addEventListener(
   "keydown",
   (e) => {
@@ -690,6 +685,11 @@ addEventListener(
     const typed = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : el.isContentEditable ? (el.textContent ?? "") : "";
     if (typed.replace(/[\s​-‍﻿]/g, "") || e.metaKey || e.ctrlKey || e.altKey) return;
     const key = e.key.toLowerCase();
+    if (jumping && ["arrowright", "arrowleft", " ", "p"].includes(key)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     if (key === "arrowright") void run(Math.max(at, target) + 1);
     else if (key === " " || key === "p") void run(steps.length);
     else if (key === "arrowleft") {
@@ -703,6 +703,17 @@ addEventListener(
   },
   true,
 );
+
+// `&step=<n>` opens at step n of the story, the page as it opens being 1.
+const jump = Number(QUERY.get("step") ?? 1) - 1;
+await frontUp;
+if (jump > 0) {
+  pace = 0;
+  jumping = true;
+  await run(jump);
+  jumping = false;
+  pace = PACE;
+}
 
 if (QUERY.has("play")) {
   await beat(300);
