@@ -376,7 +376,10 @@ function openTerminalEvents(): Promise<unknown> {
 function deliver(event: string, payload: unknown, server: ServerId): void {
   const set = handlers.get(event);
   if (!set) return;
-  if (server !== LOCAL && payload && typeof payload === "object") {
+  // A home terminal is opened inside a session from any machine, so it names
+  // the session without being where the session lives.
+  const homeShell = event === "terminal_started" && !!(payload as Rec | null)?.home;
+  if (server !== LOCAL && !homeShell && payload && typeof payload === "object") {
     const sessionId = (payload as Rec).sessionId;
     if (typeof sessionId === "string") noteSession(sessionId, server);
   }
