@@ -4,7 +4,7 @@ vi.mock("@/lib/transport", () => ({ invoke: vi.fn(), LOCAL: "local" }));
 
 import { invoke } from "@/lib/transport";
 
-import { onboardingFailure, trackOnboarding } from "./analytics";
+import { failureOf, onboardingFailure, trackOnboarding } from "./analytics";
 
 describe("trackOnboarding", () => {
   it("reports a failure pressed again once, and every distinct one", () => {
@@ -33,9 +33,20 @@ describe("onboardingFailure", () => {
     expect(onboardingFailure("no-installer")).toBe("no_installer");
     expect(onboardingFailure("no-privilege")).toBe("no_privilege");
     expect(onboardingFailure("cancelled")).toBe("cancelled");
-    expect(onboardingFailure("Codex install took too long")).toBe("timed_out");
+    expect(onboardingFailure("Codex install took too long (45 minutes)")).toBe("timed_out");
+    expect(onboardingFailure("Codex install stalled: nothing downloaded for 5 minutes")).toBe("stalled");
     expect(onboardingFailure("pi installed, but Dray can't find it")).toBe("not_found");
     expect(onboardingFailure("fx runs on macOS and Linux only")).toBe("unsupported");
     expect(onboardingFailure(new Error("E: Unable to locate package gh at /home/me"))).toBe("error");
+  });
+});
+
+describe("failureOf", () => {
+  it("carries the error's own text beside its reason, for the server to scrub", () => {
+    expect(failureOf("Codex install stalled: nothing downloaded for 5 minutes")).toEqual({
+      reason: "stalled",
+      error: "Codex install stalled: nothing downloaded for 5 minutes",
+    });
+    expect(failureOf(new Error("boom"))).toEqual({ reason: "error", error: "Error: boom" });
   });
 });

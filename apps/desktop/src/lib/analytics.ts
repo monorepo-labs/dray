@@ -36,11 +36,22 @@ export type OnboardingStep =
   | "github_sign_in"
   | "bot";
 
-export type OnboardingFailure = "cancelled" | "timed_out" | "not_found" | "no_installer" | "no_privilege" | "unsupported" | "error";
+export type OnboardingFailure =
+  | "cancelled"
+  | "timed_out"
+  | "stalled"
+  | "not_found"
+  | "no_installer"
+  | "no_privilege"
+  | "unsupported"
+  | "error";
 
 export type OnboardingDetail = {
   harness?: Harness;
   reason?: OnboardingFailure;
+  /// The error's own text. The server scrubs it of paths, names and tokens
+  /// before it leaves, and sends it on a failure alone.
+  error?: string;
   agentsInstalled?: number;
   agentsSignedIn?: number;
   gh?: "missing" | "signed_out" | "ready";
@@ -62,14 +73,20 @@ export function trackOnboarding(step: OnboardingStep, outcome: "shown" | "done" 
   void invoke("track_onboarding", { step, outcome, detail: detail ?? null }, LOCAL).catch(() => {});
 }
 
-/// The closed reason an install's error stands for, so its text, which can
-/// carry paths and installer output, never leaves the machine.
+/// A failed step's detail: the closed reason its error stands for, and the
+/// error itself for the server to scrub.
+export function failureOf(error: unknown): { reason: OnboardingFailure; error: string } {
+  return { reason: onboardingFailure(error), error: String(error) };
+}
+
+/// The closed reason an install's error stands for.
 export function onboardingFailure(error: unknown): OnboardingFailure {
   const text = String(error);
   if (text === "no-brew" || text === "no-installer") return "no_installer";
   if (text === "no-privilege") return "no_privilege";
   if (text === "cancelled") return "cancelled";
   if (text.includes("took too long")) return "timed_out";
+  if (text.includes("install stalled")) return "stalled";
   if (text.includes("can't find it")) return "not_found";
   if (text.includes("runs on macOS and Linux only")) return "unsupported";
   return "error";
