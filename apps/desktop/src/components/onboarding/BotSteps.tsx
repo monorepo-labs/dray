@@ -1,5 +1,5 @@
 import { KeyRound } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import AgentIcon, { ProviderIcon } from "@/components/AgentIcon";
 import BotAvatar from "@/components/BotAvatar";
@@ -171,7 +171,13 @@ export function FaceStep({
 /// How far the colour ring sits from the face's centre.
 const RING = 136;
 
-/// R4 · 2: the face with every colour in a ring around it.
+/// How long a face takes to fade fully in or out.
+const FADE = 300;
+
+/// R4 · 2: the face with every colour in a ring around it. A switch fades the
+/// new colour in over the old with a small pop. Every colour's face is mounted
+/// at once, stacked, so they breathe and blink in step and the old one can
+/// show under the new while it arrives.
 export function ColourStep({
   avatar,
   onChange,
@@ -181,17 +187,99 @@ export function ColourStep({
   onChange: (avatar: Avatar) => void;
   onDone: () => void;
 }) {
-  const at = Math.max(0, COLOURS.findIndex((c) => c.name === colourOf(avatar)?.name));
+  const own = colourOf(avatar);
+  const at = Math.max(0, COLOURS.findIndex((c) => c.name === own?.name));
   const pick = (i: number) => onChange(withColour(avatar, COLOURS[wrap(i, COLOURS.length)]));
   useKeys({ ArrowLeft: () => pick(at - 1), ArrowRight: () => pick(at + 1), Enter: onDone });
+  // A bare hue from `dray bot new` is in no palette slot, so it gets a layer
+  // of its own after the palette's, kept for the step's life: it is the base
+  // the first pick fades in over.
+  const [custom, setCustom] = useState<Pick<Avatar, "hue" | "colour"> | null>(null);
+  if (!own && (custom?.hue !== avatar.hue || custom?.colour !== avatar.colour)) setCustom({ hue: avatar.hue, colour: avatar.colour });
+  const shown = own ? at : COLOURS.length;
+  const faces = [...COLOURS.map((c) => withColour(avatar, c)), ...(custom ? [{ ...avatar, ...custom }] : [])];
+
+  const layers = useRef<(HTMLDivElement | null)[]>([]);
+  const popper = useRef<HTMLDivElement>(null);
+  // The visible layers, bottom first. Driven by hand rather than through
+  // React, so a switch mid-fade can pick up each layer at the opacity it is
+  // drawn at instead of jumping.
+  const stack = useRef([shown]);
+  const fades = useRef(new Map<number, Animation>());
+  const [first] = useState(shown);
+  useLayoutEffect(() => {
+    const el = (i: number) => layers.current[i];
+    const restack = () => stack.current.forEach((i, z) => el(i)?.style.setProperty("z-index", String(z + 1)));
+    const drop = (i: number) => {
+      fades.current.get(i)?.cancel();
+      fades.current.delete(i);
+      el(i)?.style.setProperty("opacity", "0");
+      el(i)?.style.setProperty("z-index", "0");
+      stack.current = stack.current.filter((j) => j !== i);
+    };
+    const fadeTo = (i: number, target: 0 | 1) => {
+      const layer = el(i);
+      if (!layer) return;
+      const from = Number(getComputedStyle(layer).opacity);
+      fades.current.get(i)?.cancel();
+      layer.style.opacity = String(target);
+      const fade = layer.animate([{ opacity: from }, { opacity: target }], {
+        duration: FADE * Math.abs(target - from),
+        easing: "ease-out",
+      });
+      fades.current.set(i, fade);
+      fade.finished.then(
+        () => {
+          fades.current.delete(i);
+          if (target === 0) drop(i);
+          // Fully drawn, it hides every face under it.
+          else for (const j of stack.current.slice(0, stack.current.indexOf(i))) drop(j);
+        },
+        () => {},
+      );
+    };
+    const s = stack.current;
+    if (s[s.length - 1] === shown && !fades.current.has(shown)) return;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      for (const j of s) if (j !== shown) drop(j);
+      fades.current.get(shown)?.cancel();
+      stack.current = [shown];
+      el(shown)?.style.setProperty("opacity", "1");
+      restack();
+      return;
+    }
+    const k = s.indexOf(shown);
+    // Picked again before its fade ended: what lies over it fades back out.
+    if (k >= 0) for (const j of s.slice(k + 1)) fadeTo(j, 0);
+    else {
+      s.push(shown);
+      restack();
+    }
+    fadeTo(shown, 1);
+    popper.current?.animate([{ transform: "scale(1)" }, { transform: "scale(1.06)" }, { transform: "scale(1)" }], {
+      duration: 380,
+      easing: "ease-out",
+    });
+  }, [shown]);
   return (
     <>
       <StepBody>
         <Headline lead="Good pick." rest="Now its colour." />
         <div className="relative mt-[72px] size-[200px]">
-          <Face avatar={avatar} size={200} />
+          <div ref={popper} className="absolute inset-0">
+            {faces.map((face, i) => (
+              <div
+                key={i}
+                ref={(el) => void (layers.current[i] = el)}
+                className={cn("absolute inset-0", i !== shown && "pointer-events-none")}
+                style={{ opacity: i === first ? 1 : 0, zIndex: i === first ? 1 : 0 }}
+              >
+                <Face avatar={face} size={200} />
+              </div>
+            ))}
+          </div>
           {COLOURS.map((colour, i) => {
-            const picked = i === at;
+            const picked = !!own && i === at;
             const size = picked ? 36 : 20;
             const angle = (i / COLOURS.length) * 2 * Math.PI;
             return (
