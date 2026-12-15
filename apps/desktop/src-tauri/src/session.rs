@@ -367,18 +367,48 @@ static IN_PLACE: Mutex<()> = Mutex::const_new(());
 
 /// Whether a task may move the checkout at `cwd` onto a branch of its own:
 /// nothing uncommitted there, and no unsettled session working in it or in a
-/// folder of it other than a worktree.
+/// folder of it other than a worktree. Called under [`IN_PLACE`].
+///
+/// A checkout no session has ever run in holds only what the base left, and
+/// a base's build rewrites tracked files (`next build` its `next-env.d.ts`,
+/// cargo a lockfile), which read as uncommitted and sent every task to a
+/// worktree. Those are put back first: nobody's work, and git has them.
+/// "Ever" is the task machine's own record, never the index, whose rows go
+/// with a deleted session while its edits stay.
 async fn checkout_free(cwd: &str) -> bool {
     let Ok(items) = crate::store::read_index().await else {
         return false;
     };
     let root = canonical(cwd);
     let trees = git::worktrees_dir(&root);
-    let busy = items.iter().filter(|i| !i.archived).any(|i| {
-        let at = canonical(&i.cwd);
+    let in_checkout = |path: &str| {
+        let at = canonical(path);
         at.starts_with(&root) && !at.starts_with(&trees)
-    });
-    !busy && git::is_clean(cwd).await
+    };
+    if items.iter().filter(|i| !i.archived).any(|i| in_checkout(&i.cwd)) {
+        return false;
+    }
+    if git::is_clean(cwd).await {
+        return true;
+    }
+    if !crate::cloud_machine::is_task_machine().await {
+        return false;
+    }
+    let worked = match crate::store::worked_in().await {
+        Ok(worked) => worked,
+        Err(e) => {
+            eprintln!("[in place] couldn't read which folders sessions ran in: {e:#}");
+            return false;
+        }
+    };
+    if items.iter().map(|i| i.cwd.as_str()).chain(worked.iter().map(String::as_str)).any(in_checkout) {
+        return false;
+    }
+    if let Err(e) = git::restore_tracked(cwd).await {
+        eprintln!("[in place] couldn't put back what the base changed in {cwd}: {e:#}");
+        return false;
+    }
+    git::is_clean(cwd).await
 }
 
 /// `path` with links resolved, or as written where it is gone.
