@@ -5,6 +5,8 @@
 // project no issues or pull requests, for R4 · 5b's suggestions. What the
 // flow ends on is printed under the page. `&account=<name>` signs a Dray
 // account in by that name, which the greeting takes over GitHub's.
+// `&hue=<deg>` gives the bot a bare hue in no palette slot, as `dray bot new`
+// can.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
 import React, { useState } from "react";
@@ -36,7 +38,15 @@ const MODELS: Record<string, unknown[]> = {
   antigravity: [model("gemini-4-hydrogen", "Gemini 4 Hydrogen", "google")],
 };
 
-let bot = { id: "b1", name: "Dray Bot", path: "/Users/maya/.dray/bots/b1", created: day(0), avatar: { shape: "round", hue: 250, colour: "white" }, welcome: "x" };
+const hue = query.get("hue");
+let bot = {
+  id: "b1",
+  name: "Dray Bot",
+  path: "/Users/maya/.dray/bots/b1",
+  created: day(0),
+  avatar: hue ? ({ shape: "round", hue: Number(hue) } as { shape: string; hue: number; colour?: string }) : { shape: "round", hue: 250, colour: "white" },
+  welcome: "x",
+};
 const pr = (number: number, title: string, checks: string, reviewDecision: string | null) => ({
   repo: "maya-k/pennant",
   ownerIsOrg: false,
