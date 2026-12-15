@@ -23,6 +23,7 @@ import { readLocalStorage, useLocalStorage, writeLocalStorage } from "@/hooks/us
 import { forgetOpenFiles } from "@/hooks/useOpenFiles";
 import { forgetClosedTabs } from "@/lib/tabOrder";
 import { forgetParkedTabs } from "@/lib/browser";
+import { closeElsewhere } from "@/lib/terminal";
 import {
   ANSWERED_BY_OPENING,
   dismissNotice,
@@ -1982,6 +1983,7 @@ const setSessionFlags = async (
     // not happen like any other.
     if (!updated) return false;
     applyIndexItem(updated);
+    if (flags.archived) closeElsewhere(sessionId);
     // A hidden child is drawn in this session's crew alone, so it goes where
     // the parent goes — or stays, a bot's task's sub-task being adopted. The
     // server walked the whole tree and decided; this list holds one side of
@@ -2289,6 +2291,7 @@ const forgetDeleted = (sessionId: string) => {
   forgetOpenFiles(sessionId);
   forgetClosedTabs(sessionId);
   forgetParkedTabs(sessionId);
+  closeElsewhere(sessionId);
 
   if (selectedSessionIdRef.current === sessionId) {
     handleNewSession();

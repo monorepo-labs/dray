@@ -3,7 +3,7 @@ import {
   CommandLineIcon,
   DocumentPlusIcon,
 } from "@heroicons/react/16/solid";
-import { Folder, Plus, Server, X } from "lucide-react";
+import { Ellipsis, Folder, Plus, Server, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 
 import AgentBeam from "@/components/browser/AgentBeam";
@@ -329,8 +329,8 @@ export default function ViewTabs({
   tab: ViewTab;
   onChange: (tab: ViewTab) => void;
 }) {
-  // Read for the re-render alone: a server renamed moves the name in the tab.
-  useServers();
+  // Also read for the re-render: a server renamed moves the name in the tab.
+  const machines = useTerminalMachines();
   const server = machine && machine !== LOCAL ? serverName(machine) : null;
   const loadedPages = useBrowserTabs(browserId);
   const pages = loadedPages ?? [];
@@ -485,6 +485,7 @@ export default function ViewTabs({
         onChange("terminal");
       },
       close: () => closeTerminal(sessionId, t.key),
+      machine: t.server !== rowServer ? serverName(t.server) : undefined,
       fixed: true,
     })),
     ...(picks?.items ?? []).flatMap((p): Item[] => {
@@ -939,6 +940,9 @@ export default function ViewTabs({
       disabled: false,
     });
   }
+  // A terminal at home on any other machine, inside this session. The
+  // session's own machine is the row above, so it is never offered twice.
+  const elsewhere = machines.filter((m) => m !== rowServer && !terminals.tabs.some((t) => t.key === homeTerminal(m)));
   const plusClass =
     "flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:opacity-50";
 
@@ -1005,7 +1009,7 @@ export default function ViewTabs({
       )}
       {/* Last, after every tab, where a browser keeps it. Past the items, so
           the drag hook leaves it alone. */}
-      {offer.length > 0 ? (
+      {offer.length > 0 || elsewhere.length > 0 ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" aria-label="Add a tab" className={plusClass}>
@@ -1036,6 +1040,22 @@ export default function ViewTabs({
               Browser
               <ShortcutKeys ids={["browser.newTab"]} className="ml-auto shrink-0 pl-4" />
             </DropdownMenuItem>
+            {elsewhere.length > 0 && (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>
+                  <Ellipsis className={MARK} />
+                  More
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="min-w-40">
+                  {elsewhere.map((server) => (
+                    <DropdownMenuItem key={server} onSelect={() => addTerminal(homeTerminal(server))}>
+                      {TERMINAL}
+                      Terminal on {serverName(server)}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : (
@@ -1479,6 +1499,16 @@ function TitleInput({
   );
 }
 
+/// Machines a terminal can open at home on: this one and every connected
+/// server. A cloud task's machine is reached through its task, never from here.
+function useTerminalMachines(): ServerId[] {
+  const servers = useServers();
+  return [
+    LOCAL,
+    ...servers.filter((s) => (!s.cloud || s.cloudBot) && !s.via && s.status === "connected").map((s) => s.id),
+  ];
+}
+
 /// The New task page's row: the page itself, then a terminal at the home
 /// folder of any machine the reader picks from +. Terminal is all + offers
 /// here, since nothing else has a task to belong to yet.
@@ -1492,13 +1522,8 @@ export function NewTaskTabs({
   /// The page or one of its terminals came on screen.
   onChange?: () => void;
 }) {
-  const servers = useServers();
+  const machines = useTerminalMachines();
   const { tabs, lit } = useTerminalTabs(NEW_TASK_ROW);
-  // A task's own machine is reached through its task, never from here.
-  const machines = [
-    LOCAL,
-    ...servers.filter((s) => (!s.cloud || s.cloudBot) && !s.via && s.status === "connected").map((s) => s.id),
-  ];
   const open = (server: ServerId) => {
     openTerminal(NEW_TASK_ROW, { key: homeTerminal(server), server, home: true });
     onChange?.();

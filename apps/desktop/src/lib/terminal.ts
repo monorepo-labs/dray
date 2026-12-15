@@ -176,6 +176,18 @@ export function closeTerminal(row: string, key: string) {
   endLive(liveKey(tab.server, terminalId(row, tab.home)));
 }
 
+/// Ends a session's shells on machines other than its own, which that
+/// server's settle or delete never reaches.
+export function closeElsewhere(row: string) {
+  const own = serverOfSession(row);
+  for (const tab of rows.get(row) ?? []) {
+    if (tab.server === own) continue;
+    drop(row, tab.key);
+    void invoke("terminal_close", { sessionId: row, home: tab.home }, tab.server).catch(() => {});
+    endLive(liveKey(tab.server, terminalId(row, tab.home)));
+  }
+}
+
 function drop(row: string, key: string) {
   const left = (rows.get(row) ?? []).filter((t) => t.key !== key);
   if (left.length) rows.set(row, left);
