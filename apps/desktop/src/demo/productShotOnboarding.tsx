@@ -342,6 +342,10 @@ const CHOOSE: GateView = {
 };
 let toPhase: (phase: Phase) => void = () => {};
 let toGate: (view: GateView) => void = () => {};
+/// Settles once `Front` has mounted and the setters above are its own: a
+/// step run before that moves nothing.
+let mounted: () => void = () => {};
+const frontUp = new Promise<void>((resolve) => (mounted = resolve));
 
 /// Welcome, setup and the sign-in page, as the app strings them, held on each
 /// until the story moves on rather than moving on by their own timers.
@@ -353,6 +357,7 @@ function Front() {
   const agents = useAgentSetup();
   const github = useGithubSetup();
   useEffect(() => startOnboardingMusic(MUSIC_UP_AT), []);
+  useEffect(() => mounted(), []);
   if (phase === "welcome")
     return (
       <Page tiles={false} mute={false}>
@@ -472,13 +477,15 @@ function hidePointer() {
   pointer.style.opacity = "0";
 }
 
-/// The face buttons in the carousel, left to right, and which is in the middle.
-function faces() {
-  const all = [...document.querySelectorAll<HTMLElement>("main button[aria-label]")]
-    .filter((b) => b.querySelector("svg, canvas, img, span") && Number(getComputedStyle(b).opacity) > 0.1)
-    .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-  const middle = all.reduce((big, b) => (b.getBoundingClientRect().width > big.getBoundingClientRect().width ? b : big), all[0]);
-  return { all, middle };
+/// The carousel's face one place right of the middle. Read off where each face
+/// is going, its inline `translate`, not where it is drawn: mid-slide, as in a
+/// jump, the face leaving the middle is still the biggest.
+function nextFace() {
+  const right = [...document.querySelectorAll<HTMLElement>("main button[aria-label]")]
+    .map((b) => ({ b, x: parseFloat(b.style.translate) }))
+    .filter(({ x }) => x > 0)
+    .sort((a, b) => a.x - b.x);
+  return right[0]?.b;
 }
 
 /// Types `text` into a React input a key at a time.
@@ -561,8 +568,7 @@ const steps: (() => Promise<void>)[] = [
   // 7. A face: two along the carousel, then this one.
   async () => {
     for (let i = 0; i < 2; i++) {
-      const { all, middle } = faces();
-      await clickOn(all[all.indexOf(middle) + 1]);
+      await clickOn(await until(nextFace));
       await beat(300);
     }
     hidePointer();
@@ -667,6 +673,7 @@ const run = async (to: number) => {
 
 // `&step=<n>` opens at step n of the story, the page as it opens being 1.
 const jump = Number(QUERY.get("step") ?? 1) - 1;
+await frontUp;
 if (jump > 0) {
   pace = 0;
   await run(jump);
