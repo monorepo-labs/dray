@@ -58,7 +58,11 @@ export type FaceState = "idle" | "working" | "alive";
 /// pill eyes, the same size on every shape. A bot with no pick takes one
 /// seeded from `seed`. With `motion` it moves as its `state` says, and its
 /// eyes follow the pointer while it is over the face. `pace`, 0 to 1, takes
-/// alive from chill to urgent.
+/// alive from chill to urgent. `clock`, a `performance.now()` time, runs the
+/// breath and glance as if they started then, so faces mounted one after
+/// another stay in step, while the blink counts from the face coming alive,
+/// so one taking over never arrives blinking; `rareBlink` blinks half as
+/// often at the same speed.
 export default function BotFace({
   seed,
   avatar,
@@ -67,6 +71,8 @@ export default function BotFace({
   finish,
   state = "idle",
   pace = 0.5,
+  clock,
+  rareBlink = false,
 }: {
   seed: string;
   avatar: Avatar | null | undefined;
@@ -75,6 +81,8 @@ export default function BotFace({
   finish?: FaceFinish;
   state?: FaceState;
   pace?: number;
+  clock?: number;
+  rareBlink?: boolean;
 }) {
   const face = avatar ?? seededAvatar(seed);
   const name = shapeOf(face);
@@ -93,7 +101,11 @@ export default function BotFace({
   const grown = useRef<SVGGElement>(null);
   const follow = useFollow(name, eyes, grown, setRolling);
   // Faces side by side must not breathe and blink in step.
-  const delay = useMemo(() => `${-(hashSeed(seed) % 5000) / 1000}s`, [seed]);
+  // Read again when the motion starts, since a still face mounted earlier.
+  const delay = useMemo(
+    () => `${-(clock === undefined ? hashSeed(seed) % 5000 : performance.now() - clock) / 1000}s`,
+    [seed, clock, moves],
+  );
   // useId hands out characters a url(#…) reference trips on.
   const id = `bf${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const gloss = (finish ?? devFinish) === "gradient";
@@ -114,7 +126,8 @@ export default function BotFace({
       data-motion={moves}
       data-state={state}
       data-rolling={rolling || undefined}
-      style={{ "--bf-delay": delay, ...paceVars(moves, state === "working" ? null : pace) } as React.CSSProperties}
+      data-blink={rareBlink ? "rare" : undefined}
+      style={{ "--bf-delay": delay, "--bf-blink-delay": clock === undefined ? delay : "0s", ...paceVars(moves, state === "working" ? null : pace, rareBlink) } as React.CSSProperties}
       onPointerEnter={moves ? follow.track : undefined}
       onPointerMove={moves ? follow.track : undefined}
       onPointerLeave={moves ? follow.home : undefined}
@@ -203,14 +216,14 @@ function EyeDots({ eye, fill, ink }: { eye: (typeof EYES)[keyof typeof EYES]; fi
 /// moving) through Grok Bot's own (5s, 2s) to double (2.5s, 1s), and its reach
 /// from 0.6 to 1.4 of Grok Bot's. No pace, as when working, is Grok Bot's
 /// speed at half its reach. Row sizes move at 0.4 of the reach.
-function paceVars(motion: FaceMotion | undefined, pace: number | null) {
+function paceVars(motion: FaceMotion | undefined, pace: number | null, rareBlink: boolean) {
   const size = motion === "subtle" ? 0.4 : 1;
   const speed = pace === null ? 1 : 2 ** (2 * (pace - 0.5));
   const reach = (pace === null ? 0.5 : 0.6 + 0.8 * pace) * size;
   return {
     "--bf-amp": size,
     "--bf-cycle": `${(5 / speed).toFixed(2)}s`,
-    "--bf-blink": `${(2 / speed).toFixed(2)}s`,
+    "--bf-blink": `${((rareBlink ? 4 : 2) / speed).toFixed(2)}s`,
     "--bf-breathe": (1 + 0.075 * reach).toFixed(4),
     "--bf-left": `${(-6 * reach).toFixed(2)}px`,
     "--bf-right": `${(4 * reach).toFixed(2)}px`,

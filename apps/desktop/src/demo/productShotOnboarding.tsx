@@ -1,12 +1,15 @@
 // `/demo/product-shot.html?view=onboarding`: the new onboarding as a scripted
 // story for the product video, on the real onboarding pages over the real app,
 // Tauri's IPC mocked and every value fake. Welcome; setup, where Claude Code is
-// found and signed in and the GitHub CLI installs and signs in; the sign-in
-// page; the bot's face, colour and name; its first task; and landing in its
-// chat as it starts on that task. About 30s at the default pace.
+// found and signed in and the GitHub CLI, already installed, signs in; the
+// sign-in page; the bot's face, colour and name; its first task; and landing
+// in its chat as it starts on that task. It plays as keys would, with no
+// pointer drawn, and runs about 45s at the default pace. Onboarding's own
+// shimmer and song play under it.
 //
 // → takes one step, Space or P plays the rest, ← goes back one; `&play` plays
-// on load, `&step=<n>` opens at step n, `&pace=` scales the pauses,
+// on load (or on the first click or key, where the browser holds sound back
+// until one), `&step=<n>` opens at step n, `&pace=` scales the pauses,
 // `&lights=0` draws no traffic lights. Shot at a 1440 × 900 viewport.
 
 import { emit } from "@tauri-apps/api/event";
@@ -33,7 +36,7 @@ const READER: DrayUser = {
   image: null,
   providers: ["github"],
 };
-const BOT_NAME = "Atlas";
+const BOT_NAME = "Berry";
 let bot: Bot = {
   id: "b0000201",
   name: "Dray Bot",
@@ -43,17 +46,17 @@ let bot: Bot = {
   welcome: "Hi, I'm Dray Bot.",
 };
 
-/// The suggestion picked on the first-task page, and the task the bot starts on it.
-const IDEA = "Finish the CSV streaming work";
-const TASK_TITLE = "Finish the CSV streaming work";
+/// The first suggestion on the first-task page, the third that is picked, and
+/// the task the bot starts on it.
+const FIRST_IDEA = "Finish the CSV streaming work";
+const IDEA = "Clear the three TODOs in the invoice PDF";
+const TASK_TITLE = "Clear the TODOs in the invoice PDF";
 
-// What the machine has, moved by the story: Claude Code installed but signed
-// out, the GitHub CLI missing, nobody signed in to Dray.
+// What the machine has, moved by the story: Claude Code and the GitHub CLI
+// installed but signed out, nobody signed in to Dray.
 let claudeIn = false;
-let ghInstalled = false;
 let ghIn = false;
 let account: DrayUser | null = null;
-let ghInstall: (found: boolean) => void = () => {};
 
 // ── the app's world ───────────────────────────────────────────────────────────
 
@@ -183,9 +186,7 @@ async function answer(cmd: string, a: Record<string, unknown>): Promise<unknown>
     case "agent_availability":
       return [{ harness: "claude_code", label: "Claude Code", available: true, reason: "", installCommand: null, docsUrl: null, loginCommand: "", loginHint: null }];
     case "recheck_gh":
-      return ghInstalled;
-    case "install_gh":
-      return new Promise((resolve) => (ghInstall = resolve));
+      return true;
     case "get_integrations":
       return {
         linear: null,
@@ -215,7 +216,7 @@ async function answer(cmd: string, a: Record<string, unknown>): Promise<unknown>
       return { viewer: "sam-codes", orgs: [], failed: [], prs: [] };
     case "work_suggestions":
       return [
-        { title: IDEA, detail: "csv-streaming", at: NOW / 1000 - 2 * 86_400, prompt: "Finish the work on the csv-streaming branch." },
+        { title: FIRST_IDEA, detail: "csv-streaming", at: NOW / 1000 - 2 * 86_400, prompt: "Finish the work on the csv-streaming branch." },
         { title: "Test the latest change to payment retries", detail: "main", at: NOW / 1000 - 86_400, prompt: "Test the latest change on main." },
         { title: "Clear the three TODOs in the invoice PDF", detail: "invoice-pdf.tsx", at: null, prompt: "Clear the TODOs in src/pdf/invoice-pdf.tsx." },
       ];
@@ -340,6 +341,7 @@ const CHOOSE: GateView = {
   required: false,
   canSkip: false,
 };
+const SHOWN_AGENTS: string[] = ["claude_code", "codex", "grok", "opencode"];
 let toPhase: (phase: Phase) => void = () => {};
 let toGate: (view: GateView) => void = () => {};
 /// Settles once `Front` has mounted and the setters above are its own: a
@@ -354,7 +356,10 @@ function Front() {
   const [gate, setGate] = useState<GateView>(CHOOSE);
   toPhase = setPhase;
   toGate = setGate;
-  const agents = useAgentSetup();
+  const all = useAgentSetup();
+  // The video's setup page shows four of the agents, not every one.
+  const shown = (r: { harness: string }) => SHOWN_AGENTS.includes(r.harness);
+  const agents = { ...all, rows: all.rows.filter(shown), ready: all.ready.filter(shown) };
   const github = useGithubSetup();
   useEffect(() => startOnboardingMusic(MUSIC_UP_AT), []);
   useEffect(() => mounted(), []);
@@ -382,6 +387,33 @@ function Front() {
     );
   return null;
 }
+
+/// Settles once sound can play: at once where the browser allows autoplay, else
+/// on the first click or key, since Chrome starts an AudioContext made before
+/// one suspended and the welcome's shimmer and song would run silent. The page
+/// holds its black first frame until then, so picture and sound start together.
+async function audioReady() {
+  const probe = new AudioContext();
+  await Promise.race([probe.resume(), sleep(300)]);
+  const running = probe.state === "running";
+  void probe.close().catch(() => {});
+  if (running) return;
+  // Said in the tab's title, which no shot of the page shows.
+  const title = document.title;
+  document.title = "Click or press a key to play";
+  await new Promise<void>((resolve) => {
+    const go = (e: Event) => {
+      if (!e.isTrusted) return;
+      removeEventListener("pointerdown", go, true);
+      removeEventListener("keydown", go, true);
+      document.title = title;
+      resolve();
+    };
+    addEventListener("pointerdown", go, true);
+    addEventListener("keydown", go, true);
+  });
+}
+await audioReady();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
@@ -411,7 +443,7 @@ if (QUERY.get("lights") !== "0") {
 // ── the story ─────────────────────────────────────────────────────────────────
 
 const PACE = Number(QUERY.get("pace") ?? 1);
-/// 0 while jumping to a step, which plays it at once and draws no pointer.
+/// 0 while jumping to a step, which plays it at once.
 let pace = PACE;
 const beat = (ms: number) => (pace ? sleep(ms * pace) : Promise.resolve());
 
@@ -437,122 +469,70 @@ function refocus() {
   window.dispatchEvent(new Event("focus"));
 }
 
-/// A pointer the viewer can follow: the Mac's arrow, its tip at the point it names.
-const pointer = document.createElement("div");
-pointer.innerHTML =
-  '<svg width="22" height="30" viewBox="0 0 22 30"><path d="M2.5 2.5v20.2l5.1-4.9 3.3 7.8 3.4-1.4-3.3-7.7h7.1z" fill="#000" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>';
-const GLIDE = 560;
-pointer.style.cssText =
-  "position:fixed;z-index:9999;margin:-2.5px 0 0 -2.5px;pointer-events:none;transform-origin:2.5px 2.5px;opacity:0;" +
-  "filter:drop-shadow(0 1px 2px rgba(0,0,0,.45));left:50%;top:104%;" +
-  `transition:left ${GLIDE}ms cubic-bezier(.45,0,.2,1),top ${GLIDE}ms cubic-bezier(.45,0,.2,1),transform .12s,opacity .3s`;
-
-/// Moves the pointer onto `el`, at `x` and `y` across it (0–1).
-async function glide(el: Element, x = 0.5, y = 0.5) {
-  if (!pace) return;
-  if (!pointer.isConnected) document.body.append(pointer);
-  pointer.style.opacity = "1";
-  const r = el.getBoundingClientRect();
-  pointer.style.left = `${r.left + r.width * x}px`;
-  pointer.style.top = `${r.top + r.height * y}px`;
-  await beat(GLIDE + 80);
-}
-
-async function press() {
-  if (!pace) return;
-  pointer.style.transform = "scale(.82)";
-  await beat(120);
-  pointer.style.transform = "";
-  await beat(60);
-}
-
-/// Glides onto `el`, presses and clicks it.
-async function clickOn(el: HTMLElement, x = 0.5, y = 0.5) {
-  await glide(el, x, y);
-  await press();
-  el.click();
-}
-
-function hidePointer() {
-  pointer.style.opacity = "0";
-}
-
-/// The carousel's face one place right of the middle. Read off where each face
-/// is going, its inline `translate`, not where it is drawn: mid-slide, as in a
-/// jump, the face leaving the middle is still the biggest.
-function nextFace() {
-  const right = [...document.querySelectorAll<HTMLElement>("main button[aria-label]")]
-    .map((b) => ({ b, x: parseFloat(b.style.translate) }))
-    .filter(({ x }) => x > 0)
-    .sort((a, b) => a.x - b.x);
-  return right[0]?.b;
-}
+/// A key pressed on the page, for its own handlers alone: the story's keys
+/// listen for trusted presses only.
+const key = (name: string) => window.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
 
 /// Types `text` into a React input a key at a time.
-async function typeInto(input: HTMLInputElement, text: string, key = 110) {
+async function typeInto(input: HTMLInputElement, text: string, gap = 160) {
   const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   for (let i = 1; i <= text.length; i++) {
     set.call(input, text.slice(0, i));
     input.dispatchEvent(new Event("input", { bubbles: true }));
-    await beat(key);
+    await beat(gap);
   }
 }
 
 /// The page's own key for "this one", as the reader would press it.
-const enter = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+const enter = () => key("Enter");
 
 const steps: (() => Promise<void>)[] = [
   // 2. Setup: Dray looks the machine over, card after card.
   async () => {
     // The welcome plays out first: the wordmark's light, then its words.
-    await beat(Math.max(0, 6200 - (Date.now() - opened)));
+    await beat(Math.max(0, 7500 - (Date.now() - opened)));
     toPhase("setup");
-    // Claude Code's card answers first; the rest go on answering under the
-    // next step.
-    await until(() => buttonOf("Claude Code"));
-    await beat(200);
+    // Claude Code's card answers first, GitHub's with it; the rest go on
+    // answering under the next step.
+    await until(() => buttonOf("Claude Code")?.innerText.includes("Sign in"));
+    await beat(300);
   },
 
   // 3. Claude Code was found signed out: it signs in, and lands.
   async () => {
     const card = await until(() => buttonOf("Claude Code"));
-    await clickOn(card, 0.5, 0.45);
+    card.click();
     await until(() => byText("Finish signing in"));
-    await beat(900);
+    await beat(250);
     claudeIn = true;
     refocus();
     await until(() => !byText("Finish signing in"));
-    await beat(300);
+    await beat(150);
   },
 
-  // 4. The GitHub CLI installs, signs in, and setup is done.
+  // 4. The GitHub CLI, already installed, signs in, and setup is done.
   async () => {
     const card = await until(() => buttonOf("GitHub CLI"));
-    await clickOn(card, 0.85, 0.5);
-    await until(() => byText("Installing…"));
-    await beat(1100);
-    ghInstalled = true;
-    ghInstall(true);
+    await beat(150);
+    card.click();
     await until(() => byText("Finish signing in"));
-    await beat(800);
+    await beat(250);
     ghIn = true;
     refocus();
     await until(() => !byText("Finish signing in") && !byText("Sign in") && !byText("Checking…"));
-    hidePointer();
-    await beat(700);
+    await beat(200);
   },
 
   // 5. Sign in to Dray with GitHub, finished in the browser.
   async () => {
     toPhase("gate");
     const github = await until(() => byText("GitHub")?.closest<HTMLElement>("button, [role=button]"));
-    await beat(400);
-    await clickOn(github);
+    await beat(1400);
+    github.click();
     await until(() => byText("Waiting for your browser"));
-    await beat(800);
+    await beat(1800);
     toGate({ kind: "waiting", method: "github", finishing: true });
-    hidePointer();
-    await beat(400);
+    await beat(1000);
   },
 
   // 6. Signed in: on to the bot's pages.
@@ -562,64 +542,68 @@ const steps: (() => Promise<void>)[] = [
     toPhase("app");
     finishSetup();
     await until(() => byText("Pick a face for your bot."));
-    await beat(500);
+    await beat(1600);
   },
 
-  // 7. A face: two along the carousel, then this one.
+  // 7. A face: four along the carousel, the last two quicker, then this one.
   async () => {
-    for (let i = 0; i < 2; i++) {
-      await clickOn(await until(nextFace));
-      await beat(300);
+    for (const hold of [1300, 1300, 700, 700]) {
+      key("ArrowRight");
+      await beat(hold);
     }
-    hidePointer();
-    await beat(200);
+    await beat(900);
     enter();
     await until(() => byText("Now its colour."));
-    await beat(300);
+    await beat(1400);
   },
 
-  // 8. Its colour, each pick fading in over the last.
+  // 8. Its colour: two along the ring, each fading in over the last, then
+  // quickly back to white.
   async () => {
-    for (const label of ["Green", "Blue"]) {
-      const dot = await until(() => document.querySelector<HTMLElement>(`button[aria-label="${label}"]`));
-      await clickOn(dot);
-      await beat(450);
+    for (const [dir, hold] of [["ArrowRight", 1200], ["ArrowRight", 1200], ["ArrowLeft", 550], ["ArrowLeft", 550]] as const) {
+      key(dir);
+      await beat(hold);
     }
-    hidePointer();
+    await beat(800);
     enter();
     await until(() => byText("Now give it a name."));
-    await beat(300);
+    await beat(1200);
   },
 
   // 9. Its name, typed, then Enter.
   async () => {
     const input = await until(() => document.querySelector<HTMLInputElement>('input[aria-label="Bot name"]'));
     await typeInto(input, BOT_NAME);
-    await beat(400);
+    await beat(1000);
     enter();
-    await until(() => byText(IDEA));
-    await beat(500);
+    await until(() => byText(FIRST_IDEA));
+    await beat(1800);
   },
 
   // 10. Its first task, from what the project had going; the bot's chat opens on it.
   async () => {
-    const idea = await until(() => buttonOf(IDEA));
-    await clickOn(idea, 0.3, 0.5);
-    hidePointer();
+    // Down to the third row, then this one.
+    await until(() => buttonOf(IDEA));
+    for (let i = 0; i < 2; i++) {
+      key("ArrowDown");
+      await beat(700);
+    }
+    await beat(500);
+    enter();
     await until(() => chat && document.querySelector("[data-bot-chat]"));
-    await beat(900);
+    await beat(1500);
   },
 
   // 11. The bot starts on it, and says so.
   async () => {
     setStatus(chat, "in_progress");
     flash(chat, { type: "model_request_started" });
-    await beat(1300);
+    await beat(2000);
     const task = item("019a7d00-0000-7000-8000-000000000301", TASK_TITLE, {
-      cwd: `${REPO}/.claude/worktrees/csv-streaming`,
+      cwd: `${REPO}/.claude/worktrees/invoice-pdf-todos`,
       projectPath: REPO,
-      worktreeName: "csv-streaming",
-      branch: "worktree-csv-streaming",
+      worktreeName: "invoice-pdf-todos",
+      branch: "worktree-invoice-pdf-todos",
       parentSessionId: chat,
       hidden: true,
       status: "in_progress",
@@ -631,15 +615,15 @@ const steps: (() => Promise<void>)[] = [
       callId: "call-new",
       name: "Bash",
       toolType: "shell",
-      input: { command: `dray session new --project ${REPO} --title "${TASK_TITLE}" "Finish the work on the csv-streaming branch."` },
+      input: { command: `dray session new --project ${REPO} --title "${TASK_TITLE}" "Clear the TODOs in src/pdf/invoice-pdf.tsx."` },
     });
     live(chat, {
       type: "tool_call_completed",
       callId: "call-new",
       result: { text: `${task.sessionId}\n`, isError: false, structured: null, exitCode: 0, durationMs: 800, images: [] },
     });
-    await beat(500);
-    live(chat, say(`On it, Sam. A task is finishing the CSV streaming work in pennant now, and I'll tell you when it's ready for a look.`));
+    await beat(800);
+    live(chat, say(`On it, Sam. A task is clearing the TODOs in the invoice PDF in pennant now, and I'll tell you when it's ready for a look.`));
     await beat(250);
     live(chat, done());
     setStatus(chat, "completed");
@@ -662,7 +646,7 @@ const run = async (to: number) => {
       at++;
       // Where the story stands, for a script to read.
       document.documentElement.dataset.step = String(at + 1);
-      if (at < target) await beat(250);
+      if (at < target) await beat(400);
     }
   } catch (e) {
     console.info("[product-shot] story stopped:", String(e));
