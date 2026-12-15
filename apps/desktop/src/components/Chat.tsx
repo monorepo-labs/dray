@@ -958,7 +958,9 @@ export default function Chat({
           onScroll={onScroll}
           onWheel={onWheel}
           onDoubleClick={selectInlineCode}
-          className="h-full overflow-y-auto"
+          // A container so a row can ask how much gutter it has: anything
+          // reaching past it draws a sideways scrollbar over the composer.
+          className="@container/transcript h-full overflow-y-auto"
         >
           <div
             ref={contentRef}
