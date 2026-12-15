@@ -29,6 +29,11 @@
 //                                      first from its row's Reply, the bot 👍s
 //                                      it, and the second stays. Same keys and
 //                                      options
+//   /demo/product-shot.html?view=onboarding
+//                                      the new onboarding for the product
+//                                      video, from the welcome to the bot's
+//                                      chat; see productShotOnboarding.tsx.
+//                                      Same keys and options
 //   &lights=0                          no drawn traffic lights
 //
 // Browser full screen keeps the windowed layout, so the drawn lights keep
@@ -862,6 +867,13 @@ async function answer(cmd: string, a: Record<string, unknown>): Promise<unknown>
       console.info("[product-shot] nothing stubbed for", cmd, a);
       throw `demo: nothing stubbed for ${cmd}`;
   }
+}
+
+// The onboarding story is a page of its own, sharing only this URL: none of
+// Pennant's world below is mounted for it.
+if (QUERY.get("view") === "onboarding") {
+  await import("./productShotOnboarding");
+  await new Promise<never>(() => {});
 }
 
 // Shortcut hints as a Mac draws them (⌘, not Ctrl), whatever browser takes
