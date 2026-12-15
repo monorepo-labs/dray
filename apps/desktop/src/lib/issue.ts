@@ -223,6 +223,14 @@ export function sameIssue(a: string, b: string): boolean {
   return (parseIdentifier(a) ?? a) === (parseIdentifier(b) ?? b);
 }
 
+/// Whether two links name one issue, by identifier or by address. A nested
+/// GitLab project's issue was saved as `a/b/c#5` before a tag's host was kept
+/// and as `git.corp/a/b/c#5` after, and the same path on another host is
+/// another issue, so only the address can say the two spellings are one.
+export function sameIssueRef(a: Pick<IssueRef, "identifier" | "url">, b: Pick<IssueRef, "identifier" | "url">): boolean {
+  return (!!a.url && a.url === b.url) || sameIssue(a.identifier, b.identifier);
+}
+
 /// A GitLab repo's leading host lowercased, its path as typed, as Rust's
 /// `lower_host` does: the issue is named that way, so a tag typed
 /// `Git.Corp:8443/g/p#5` must say the same to find its title. A first segment
