@@ -130,7 +130,11 @@ pub async fn list_bots() -> Result<Vec<Bot>, Fail> {
     }
     let mut bots = read_list().await?;
     for bot in &mut bots {
-        if bot.welcome.is_some() {
+        // An empty chat draws this, so onboarding's words show there before
+        // anything is sent, not only once the first send makes the chat.
+        if let Some(messages) = next_greeting(&bot.id).await {
+            bot.greeting = messages;
+        } else if bot.welcome.is_some() {
             bot.greeting = greeting(bot, &name_for(bot).await);
         }
         bot.auto_merge = auto_merge::state(bot).await;
@@ -335,11 +339,63 @@ async fn ensure_dray_bot() -> Result<()> {
 /// and lost the welcome.
 static WELCOMES: std::sync::Mutex<Vec<(String, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
 
+/// The words a bot's next new chat opens on in place of its own greeting,
+/// set by onboarding, whose last page already said them. On disk, not in
+/// memory: Not now leaves the chat unstarted, and a restart before the first
+/// send would bring back the stock greeting asking a name already given.
+#[derive(Serialize, Deserialize)]
+struct NextGreeting {
+    id: String,
+    messages: Vec<String>,
+}
+
+/// Serializes the read-and-remove in [`take_next_greeting`] against a write.
+static NEXT_GREETING_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn next_greeting_path() -> Result<PathBuf> {
+    Ok(bots_dir().await?.join("next-greeting.json"))
+}
+
+/// The greeting waiting for bot `id`'s next new chat, left in place.
+async fn next_greeting(id: &str) -> Option<Vec<String>> {
+    let found: Option<NextGreeting> = read_json(&next_greeting_path().await.ok()?).await.ok()?;
+    found.filter(|g| g.id == id).map(|g| g.messages)
+}
+
+/// [`next_greeting`], taken: the chat about to open on it is its only reader.
+async fn take_next_greeting(id: &str) -> Option<Vec<String>> {
+    let _guard = NEXT_GREETING_LOCK.lock().await;
+    let messages = next_greeting(id).await?;
+    if let Ok(path) = next_greeting_path().await {
+        let _ = tokio::fs::remove_file(path).await;
+    }
+    Some(messages)
+}
+
+/// Has bot `id`'s next new chat open on `messages`, as onboarding's first-task
+/// page worded them, rather than its usual greeting.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn greet_next(id: String, messages: Vec<String>, sink: Sink) {
+    let written = async {
+        let _guard = NEXT_GREETING_LOCK.lock().await;
+        let path = next_greeting_path().await?;
+        tokio::fs::create_dir_all(bots_dir().await?).await?;
+        write_atomic(&path, serde_json::to_vec(&NextGreeting { id, messages })?).await
+    };
+    if let Err(e) = written.await {
+        eprintln!("[next greeting] {e:#}");
+    }
+    sink.emit(BOTS_CHANGED, ()).ok();
+}
+
 /// Marks `session_id` for `bot`'s greeting, and hands the agent the same
 /// words ahead of the first prompt: it never wrote them, and the user's first
 /// message may be the answer to its "What should I call you?".
 async fn mark_welcome(session_id: &str, bot: &Bot) {
-    let messages = greeting(bot, &name_for(bot).await);
+    let messages = match take_next_greeting(&bot.id).await {
+        Some(messages) => messages,
+        None => greeting(bot, &name_for(bot).await),
+    };
     if messages.is_empty() {
         return;
     }

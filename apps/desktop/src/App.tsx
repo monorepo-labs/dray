@@ -104,7 +104,7 @@ import Subtasks from "@/components/chat/Subtasks";
 import { MergeCardHostContext, type MergeCardHost } from "@/components/chat/MergeCard";
 import { cardRepos } from "@/lib/mergeCard";
 import BotWelcome from "@/components/chat/BotWelcome";
-import { takeDrayBotAsk, useDrayBotAsk } from "@/components/onboarding/state";
+import { type DrayBotAsk, takeDrayBotAsk, useDrayBotAsk } from "@/components/onboarding/state";
 import SplitView, { DragGhost, DropZone, type PaneChat } from "@/components/SplitView";
 import SplitPanes, { cardOrder, SplitFile } from "@/components/SplitPanes";
 import { pruneSplits, removeSplit, useLitGroup, useSplitGroups, useSplitPanes, useSplitWeight } from "@/lib/splitPanes";
@@ -130,7 +130,7 @@ import WindowControls from "@/components/layout/WindowControls";
 import { offersFast } from "@/lib/fastMode";
 import { lockedMidTurn } from "@/lib/liveControls";
 import { nextEffort } from "@/components/composer/ModelSelector";
-import { AGENT_LABELS, HARNESS_ORDER, nextHarness } from "@/lib/model";
+import { AGENT_LABELS, HARNESS_ORDER, isUnsetModel, nextHarness } from "@/lib/model";
 import { cycledModels } from "@/lib/starredModels";
 import ViewTabs, { closeActiveTab, ItemTab, NewTaskTabs, type ViewTab } from "@/components/layout/ViewTabs";
 import { NEW_TASK_ROW, closeTerminal, unlightTerminal, useTerminalTabs } from "@/lib/terminal";
@@ -3973,16 +3973,37 @@ function App() {
     setFocusBot(false);
     requestAnimationFrame(focusComposer);
   }, [focusBot, onDrayBot]);
-  // Onboarding's Continue asks for it, often before sign-in, when this app was
-  // not yet mounted to hear it; the ask waits until there is a Dray Bot to open.
+  // Onboarding's last page asks for it; the ask waits until there is a Dray
+  // Bot to open.
   const drayBotAsked = useDrayBotAsk();
+  // What came with the ask, carried out once the bot's chat is on screen: the
+  // agent through the composer's own setters, then the first task. `step`
+  // moves one setter a render, since the model is filed under the harness on
+  // screen and the send reads both.
+  const [botAsk, setBotAsk] = useState<(DrayBotAsk & { step: number }) | null>(null);
   useEffect(() => {
     if (!drayBotAsked || !drayBot) return;
-    takeDrayBotAsk();
+    setBotAsk({ ...takeDrayBotAsk(), step: 0 });
     setSettingsOpen(false);
     if (!onDrayBot) openBot(drayBot);
     setFocusBot(true);
   }, [drayBotAsked, drayBot, onDrayBot, openBot]);
+  useEffect(() => {
+    if (!botAsk || !onDrayBot) return;
+    const { agent, prompt, step } = botAsk;
+    if (agent && step === 0) {
+      setBotAsk({ ...botAsk, step: 1 });
+      if (harness !== agent.harness) setHarness(agent.harness);
+      return;
+    }
+    if (agent && step === 1 && !isUnsetModel(agent.model)) {
+      setBotAsk({ ...botAsk, step: 2 });
+      if (modelId !== agent.model) handleModelChange(agent.model, null);
+      return;
+    }
+    setBotAsk(null);
+    if (prompt) void handleSendMsg(prompt);
+  }, [botAsk, onDrayBot]);
   // In a bot's chat `@` lists the other bots instead of files: those on its
   // own server, the only ones `dray bot send` reaches from there.
   const composerBot = selectedBot ?? newBot;

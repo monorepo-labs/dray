@@ -4,7 +4,7 @@ import "streamdown/styles.css";
 import App from "./App";
 import AccountGate from "@/components/AccountGate";
 import CrashScreen from "@/components/CrashScreen";
-import Onboarding from "@/components/onboarding/Onboarding";
+import Onboarding, { BotOnboarding } from "@/components/onboarding/Onboarding";
 import { trackActiveDay } from "@/lib/analytics";
 import { copyChipText } from "@/lib/chipCopy";
 import { onFocusChange } from "@/lib/focus";
@@ -55,9 +55,14 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       {gatesSignIn(import.meta.env) ? (
         <AccountGate>
           <App />
+          {/* Past the gate, so it knows who signed in. */}
+          <BotOnboarding />
         </AccountGate>
       ) : (
-        <App />
+        <>
+          <App />
+          <BotOnboarding />
+        </>
       )}
       {/* Over the gate as well as the app: a new reader meets it first. */}
       <Onboarding />

@@ -1,4 +1,4 @@
-import { readLocalStorage } from "@/hooks/useLocalStorage";
+import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { DEFAULT_MODEL_FOR } from "@/lib/model";
 import type { Harness, Model, ModelId } from "@/types/events";
 
@@ -139,6 +139,24 @@ export function shortlist(
 ): Model[] {
   const stars = new Set(starred);
   return models.filter((m) => stars.has(m.id) || m.id === current);
+}
+
+/// The reader's stars for `harness` once `models` has landed, seeded and
+/// recorded as the composer's picker does on a list landing, so a surface
+/// drawing the shortlist before the composer ever opened agrees with it.
+export function seedShortlist(harness: Harness, models: Model[]): ModelId[] {
+  const map = readLocalStorage<StarsByHarness>(STARRED_MODELS_KEY, {});
+  const starred = starsFor(map, harness);
+  if (models.length === 0) return starred;
+  const key = seedKey(harness, models[0].provider);
+  const seeded = readLocalStorage<string[]>(STARS_SEEDED_KEY, []);
+  const offered = readLocalStorage<Record<string, ModelId[]>>(OFFERED_MODELS_KEY, {});
+  const next = starsToAdd(harness, models[0].provider, models, starred, offered[key], seeded.includes(key));
+  if (!seeded.includes(key)) writeLocalStorage(STARS_SEEDED_KEY, [...seeded, key]);
+  writeLocalStorage(OFFERED_MODELS_KEY, { ...offered, [key]: next.offered });
+  const stars = [...starred, ...next.add];
+  if (next.add.length) writeLocalStorage(STARRED_MODELS_KEY, { ...map, [harness]: stars });
+  return stars;
 }
 
 /// [`shortlist`] for Shift+Tab, which cycles exactly what the picker draws — a
