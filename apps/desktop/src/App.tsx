@@ -214,7 +214,7 @@ import { useRecorder } from "@/hooks/useTranscription";
 import { localTurnRunning, useUpdater } from "@/hooks/useUpdater";
 import { appendToDraft, onDraftWrite, readDraft, replaceInDraft, writeDraft } from "@/hooks/useDraft";
 import { draftKey, useDrafts } from "@/hooks/useDrafts";
-import { setIssueOpener } from "@/lib/issue";
+import { sameIssueRef, setIssueOpener } from "@/lib/issue";
 import { setCardIssueOpener } from "@/lib/issueCard";
 import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
 import { baseFixPrompt, type BaseFix } from "@/lib/baseFix";
@@ -2136,7 +2136,7 @@ function App() {
   const cardIssue = cardPick?.issue;
   // Closable only where it is no link: a linked issue leaves by unlinking.
   const looseCardIssue =
-    cardIssue && !sessionIssues.some((i) => i.identifier === cardIssue.identifier) ? cardIssue.identifier : null;
+    cardIssue && !sessionIssues.some((i) => sameIssueRef(i, cardIssue)) ? cardIssue.identifier : null;
   const closeCardIssue = () => {
     if (!selectedSessionId) return;
     const row = rowOf(selectedSessionId);
@@ -2146,8 +2146,8 @@ function App() {
   // the session already has one, which keeps that row's unlink.
   const panelIssues = cardIssue
     ? [
-        sessionIssues.find((i) => i.identifier === cardIssue.identifier) ?? cardIssue,
-        ...sessionIssues.filter((i) => i.identifier !== cardIssue.identifier),
+        sessionIssues.find((i) => sameIssueRef(i, cardIssue)) ?? cardIssue,
+        ...sessionIssues.filter((i) => !sameIssueRef(i, cardIssue)),
       ]
     : sessionIssues;
   const hasIssueTab = panelIssues.length > 0;

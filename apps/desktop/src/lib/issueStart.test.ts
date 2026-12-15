@@ -67,14 +67,27 @@ describe("issuePrompt", () => {
 });
 
 describe("tasksForIssue", () => {
-  const item = (sessionId: string, created: string, identifier: string | null) =>
+  const item = (sessionId: string, created: string, identifier: string | null, url = "") =>
     ({
       sessionId,
       created,
-      issues: identifier ? [{ tracker: "github", id: "", identifier, title: "", url: "" }] : [],
+      issues: identifier ? [{ tracker: "github", id: "", identifier, title: "", url }] : [],
     }) as unknown as SessionIndexItem;
   it("lists tasks linked to the issue, newest first", () => {
     const list = [item("a", "1", "acme/app#12"), item("b", "3", "acme/app#12"), item("c", "2", "acme/app#13"), item("e", "5", null)];
-    expect(tasksForIssue(list, { identifier: "acme/app#12" }).map((i) => i.sessionId)).toEqual(["b", "a"]);
+    expect(tasksForIssue(list, { identifier: "acme/app#12", url: "" }).map((i) => i.sessionId)).toEqual(["b", "a"]);
+  });
+  it("finds a task linked before its GitLab host was lowercased", () => {
+    const list = [item("a", "1", "Git.Corp:8443/g/p#5"), item("b", "2", "git.corp:8443/g/p#6")];
+    expect(tasksForIssue(list, { identifier: "git.corp:8443/g/p#5", url: "" }).map((i) => i.sessionId)).toEqual(["a"]);
+  });
+  it("finds a nested GitLab issue saved without its host by its address", () => {
+    const url = "https://git.corp/a/b/c/-/work_items/5";
+    const list = [
+      item("a", "1", "a/b/c#5", url),
+      item("b", "2", "a/b/c#5", "https://other.host/a/b/c/-/work_items/5"),
+      item("c", "3", "a/b/c#5"),
+    ];
+    expect(tasksForIssue(list, { identifier: "git.corp/a/b/c#5", url }).map((i) => i.sessionId)).toEqual(["a"]);
   });
 });
