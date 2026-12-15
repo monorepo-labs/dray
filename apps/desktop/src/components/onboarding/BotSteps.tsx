@@ -1,5 +1,5 @@
 import { KeyRound } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import AgentIcon, { ProviderIcon } from "@/components/AgentIcon";
 import BotAvatar from "@/components/BotAvatar";
@@ -171,7 +171,10 @@ export function FaceStep({
 /// How far the colour ring sits from the face's centre.
 const RING = 136;
 
-/// R4 · 2: the face with every colour in a ring around it.
+/// R4 · 2: the face with every colour in a ring around it. A switch fades the
+/// new colour in over the old with a small pop. Every colour's face is mounted
+/// at once, stacked, so they breathe and blink in step and the old one can
+/// show under the new while it arrives.
 export function ColourStep({
   avatar,
   onChange,
@@ -184,12 +187,50 @@ export function ColourStep({
   const at = Math.max(0, COLOURS.findIndex((c) => c.name === colourOf(avatar)?.name));
   const pick = (i: number) => onChange(withColour(avatar, COLOURS[wrap(i, COLOURS.length)]));
   useKeys({ ArrowLeft: () => pick(at - 1), ArrowRight: () => pick(at + 1), Enter: onDone });
+  const [now, setNow] = useState(at);
+  const [under, setUnder] = useState<number | null>(null);
+  if (now !== at) {
+    setUnder(now);
+    setNow(at);
+  }
+  const layers = useRef<(HTMLDivElement | null)[]>([]);
+  const popper = useRef<HTMLDivElement>(null);
+  // The colour last faded in, so the face shown on mount never fades in.
+  const faded = useRef(now);
+  useLayoutEffect(() => {
+    if (faded.current === now) return;
+    faded.current = now;
+    const top = layers.current[now];
+    if (!top) return;
+    const fade = top.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, easing: "ease-out" });
+    popper.current?.animate([{ transform: "scale(1)" }, { transform: "scale(1.06)" }, { transform: "scale(1)" }], {
+      duration: 380,
+      easing: "ease-out",
+    });
+    // A switch landing mid-fade cancels this one, which must leave its successor's layer alone.
+    fade.finished.then(
+      () => setUnder(null),
+      () => {},
+    );
+    return () => fade.cancel();
+  }, [now]);
   return (
     <>
       <StepBody>
         <Headline lead="Good pick." rest="Now its colour." />
         <div className="relative mt-[72px] size-[200px]">
-          <Face avatar={avatar} size={200} />
+          <div ref={popper} className="absolute inset-0">
+            {COLOURS.map((colour, i) => (
+              <div
+                key={colour.name}
+                ref={(el) => void (layers.current[i] = el)}
+                className={cn("absolute inset-0", i !== now && "pointer-events-none")}
+                style={{ opacity: i === now || i === under ? 1 : 0, zIndex: i === now ? 2 : i === under ? 1 : 0 }}
+              >
+                <Face avatar={withColour(avatar, colour)} size={200} />
+              </div>
+            ))}
+          </div>
           {COLOURS.map((colour, i) => {
             const picked = i === at;
             const size = picked ? 36 : 20;
