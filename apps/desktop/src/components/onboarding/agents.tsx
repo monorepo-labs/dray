@@ -46,6 +46,9 @@ export function useAgentSetup(): AgentSetup {
   const inTerminal = useRef(new Set<Harness>());
   // Sign-ins started here, reported done once their agent reads signed in.
   const signInsStarted = useRef(new Set<Harness>());
+  // Account reads landed so far, and how many had when each sign-in started.
+  const reads = useRef(0);
+  const signInReads = useRef(new Map<Harness, number>());
 
   useEffect(
     () =>
@@ -80,6 +83,7 @@ export function useAgentSetup(): AgentSetup {
 
   const signIn = useCallback(async (harness: Harness) => {
     signInsStarted.current.add(harness);
+    signInReads.current.set(harness, reads.current);
     trackOnboarding("agent_sign_in", "shown", { harness });
     mark(harness, "signing");
     const options = await invoke<AuthOption[]>("agent_auth_options", { harness, provider: null }, LOCAL).catch(() => []);
@@ -115,13 +119,17 @@ export function useAgentSetup(): AgentSetup {
   }, [readyKey]);
 
   // A sign-in that can't be read back looks the same as one never finished,
-  // so the read's own error is reported: once per agent and run.
-  const readErrors = (agents ?? []).filter((a) => a.error && signInsStarted.current.has(a.harness));
-  const readErrorKey = readErrors.map((a) => `${a.harness}\n${a.error}`).join("\n");
+  // so the read's own error is reported, once per agent and run. Only a read
+  // that landed after the sign-in began: one from before it says nothing
+  // about this sign-in.
   useEffect(() => {
-    for (const a of readErrors) trackOnboarding("agent_sign_in", "failed", { harness: a.harness, reason: "error", error: a.error ?? "" });
-    // Keyed on the errors themselves; `readErrors` is a fresh array each render.
-  }, [readErrorKey]);
+    reads.current += 1;
+    for (const a of agents ?? []) {
+      const since = signInReads.current.get(a.harness);
+      if (a.error && since !== undefined && reads.current > since)
+        trackOnboarding("agent_sign_in", "failed", { harness: a.harness, reason: "error", error: a.error });
+    }
+  }, [agents]);
 
   const inTerminalInstall = (harness: Harness) => {
     inTerminal.current.add(harness);
