@@ -506,10 +506,14 @@ export function highlightSegments(text: string, inline?: ReadonlySet<string>): S
 
   // Any command is matched at the start, by the same parse the transcript and
   // the picker use. Mid-text, only a name in `inline` is one (see below).
-  const command = parseSlashCommand(text);
+  // Blank lines before it still count as the start, as the picker counts them:
+  // the send trims them, so the agent gets it as a leading command (#2214).
+  const lead = text.length - text.trimStart().length;
+  const command = parseSlashCommand(text.slice(lead));
   if (command) {
+    if (lead) segments.push({ kind: "text", text: text.slice(0, lead) });
     segments.push({ kind: "command", text: `/${command.name}` });
-    i = command.name.length + 1;
+    i = lead + command.name.length + 1;
     plainFrom = i;
   }
 
