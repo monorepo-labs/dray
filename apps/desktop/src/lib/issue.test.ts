@@ -9,6 +9,7 @@ import {
   issueSpan,
   issueTag,
   parseIdentifier,
+  sameIssue,
   shortIdentifier,
   trackerOf,
 } from "@/lib/issue";
@@ -127,6 +128,16 @@ describe("parseIdentifier", () => {
     expect(parseIdentifier("Acme/Platform/App#2")).toBe("Acme/Platform/App#2");
     expect(parseIdentifier("My.Group/Sub/App#1")).toBe("my.group/Sub/App#1");
     expect(parseIdentifier("My.Org/Repo#1")).toBe("My.Org/Repo#1");
+  });
+
+  /// A link saved before the host was lowercased still names the tag's issue.
+  it("matches a saved mixed-case GitLab host against a fresh parse", () => {
+    const tag = parseIdentifier("Git.Corp:8443/g/p#5")!;
+    expect(sameIssue("Git.Corp:8443/g/p#5", tag)).toBe(true);
+    expect(sameIssue("git.corp:8443/g/p#5", tag)).toBe(true);
+    expect(sameIssue("Git.Corp:8443/g/p#6", tag)).toBe(false);
+    expect(sameIssue("Git.Corp:8443/g/P#5", tag)).toBe(false);
+    expect(sameIssue("dra-53", "DRA-53")).toBe(true);
   });
 
   /// **A bare `#123` is refused on purpose.** A number alone is meaningful only

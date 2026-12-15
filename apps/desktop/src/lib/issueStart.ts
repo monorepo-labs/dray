@@ -1,5 +1,5 @@
 import { readComposerPrefs } from "@/hooks/useComposerPrefs";
-import { issueTag, trackerOf } from "@/lib/issue";
+import { issueTag, sameIssue, trackerOf } from "@/lib/issue";
 import { rememberedModel, usableEffort, usableModel } from "@/lib/model";
 import { stanceFor } from "@/lib/permission";
 import type { PrPicks } from "@/lib/prInbox";
@@ -75,6 +75,6 @@ export function issuePrompt(
 /// Tasks linked to `issue`, newest first.
 export function tasksForIssue(items: readonly SessionIndexItem[], issue: Pick<IssueRef, "identifier">) {
   return items
-    .filter((i) => i.issues.some((r) => r.identifier === issue.identifier))
+    .filter((i) => i.issues.some((r) => sameIssue(r.identifier, issue.identifier)))
     .sort((a, b) => b.created.localeCompare(a.created));
 }

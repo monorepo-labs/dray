@@ -215,6 +215,14 @@ export function parseIdentifier(text: string): string | null {
   return `${match[1].toUpperCase()}-${match[2]}`;
 }
 
+/// Whether two identifiers name one issue, each read through
+/// `parseIdentifier`. A link saved before GitLab hosts were lowercased keeps
+/// its host's case (`Git.Corp:8443/g/p#5`), so an exact match against a fresh
+/// parse turned that message's tag back into plain text.
+export function sameIssue(a: string, b: string): boolean {
+  return (parseIdentifier(a) ?? a) === (parseIdentifier(b) ?? b);
+}
+
 /// A GitLab repo's leading host lowercased, its path as typed, as Rust's
 /// `lower_host` does: the issue is named that way, so a tag typed
 /// `Git.Corp:8443/g/p#5` must say the same to find its title. A first segment

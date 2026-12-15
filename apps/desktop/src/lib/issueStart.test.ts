@@ -77,4 +77,8 @@ describe("tasksForIssue", () => {
     const list = [item("a", "1", "acme/app#12"), item("b", "3", "acme/app#12"), item("c", "2", "acme/app#13"), item("e", "5", null)];
     expect(tasksForIssue(list, { identifier: "acme/app#12" }).map((i) => i.sessionId)).toEqual(["b", "a"]);
   });
+  it("finds a task linked before its GitLab host was lowercased", () => {
+    const list = [item("a", "1", "Git.Corp:8443/g/p#5"), item("b", "2", "git.corp:8443/g/p#6")];
+    expect(tasksForIssue(list, { identifier: "git.corp:8443/g/p#5" }).map((i) => i.sessionId)).toEqual(["a"]);
+  });
 });
