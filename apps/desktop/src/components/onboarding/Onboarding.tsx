@@ -153,7 +153,7 @@ export function BotFlow({ onStart, start = "face" }: { onStart: (ask: DrayBotAsk
   const [step, setStep] = useState<BotStep>(start);
   const [bot, setBot] = useState<Bot>();
   const [avatar, setAvatar] = useState<Avatar>(DEFAULT_AVATAR);
-  const [name, setName] = useState("Otto");
+  const [name, setName] = useState("");
   const [nameError, setNameError] = useState<string | null>(null);
   useEffect(() => {
     invoke<Bot[]>("list_bots", {}, LOCAL)
