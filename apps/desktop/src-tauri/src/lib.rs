@@ -1416,6 +1416,7 @@ pub fn run() {
             apps::island_running,
             apps::set_app_selection,
             apps::idle_seconds,
+            apps::machine_name,
             apps::island_done,
             apps::island_prefs,
             apps::set_island_pref,

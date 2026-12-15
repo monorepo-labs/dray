@@ -33,7 +33,7 @@ import {
 import { useDragReorder } from "@/hooks/useDragReorder";
 import { useHoverPrefetch } from "@/hooks/useHoverPrefetch";
 import { serverName, useServers } from "@/lib/servers";
-import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
+import { LOCAL, invoke, serverOfSession, type ServerId } from "@/lib/transport";
 import { useDigitHotkey, useHotkey } from "@/hooks/useHotkey";
 import {
   activateFile,
@@ -329,8 +329,9 @@ export default function ViewTabs({
   tab: ViewTab;
   onChange: (tab: ViewTab) => void;
 }) {
-  // Read for the re-render alone: a server renamed moves the name in the tab.
-  useServers();
+  // Also read for the re-render: a server renamed moves the name in the tab.
+  const machines = useTerminalMachines();
+  const machineLabel = useMachineLabel();
   const server = machine && machine !== LOCAL ? serverName(machine) : null;
   const loadedPages = useBrowserTabs(browserId);
   const pages = loadedPages ?? [];
@@ -485,6 +486,7 @@ export default function ViewTabs({
         onChange("terminal");
       },
       close: () => closeTerminal(sessionId, t.key),
+      machine: t.server !== rowServer ? serverName(t.server) : undefined,
       fixed: true,
     })),
     ...(picks?.items ?? []).flatMap((p): Item[] => {
@@ -928,17 +930,17 @@ export default function ViewTabs({
         disabled: false,
       },
   ].filter((o) => !!o);
-  // The task's one terminal, in its own folder on its own machine. A home
-  // folder's is the New task page's to offer, never a task's.
-  if (!terminals.tabs.some((t) => t.key === OWN_TERMINAL)) {
-    offer.push({
-      key: OWN_TERMINAL,
-      icon: TERMINAL,
-      label: rowServer === LOCAL ? "Terminal" : `Terminal on ${serverName(rowServer)}`,
-      add: () => addTerminal(OWN_TERMINAL),
-      disabled: false,
-    });
-  }
+  // The task's one terminal, in its own folder on its own machine. Its row
+  // also opens one at home on any other machine this desktop reaches, which
+  // the task's own machine may not.
+  const elsewhere = machines.filter((m) => m !== rowServer);
+  const showTerminal = elsewhere.length > 0 || !terminals.tabs.some((t) => t.key === OWN_TERMINAL);
+  const terminalLabel = rowServer === LOCAL ? "Terminal" : `Terminal on ${serverName(rowServer)}`;
+  const [plusOpen, setPlusOpen] = useState(false);
+  const openOwnTerminal = () => {
+    addTerminal(OWN_TERMINAL);
+    setPlusOpen(false);
+  };
   const plusClass =
     "flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:opacity-50";
 
@@ -1005,8 +1007,8 @@ export default function ViewTabs({
       )}
       {/* Last, after every tab, where a browser keeps it. Past the items, so
           the drag hook leaves it alone. */}
-      {offer.length > 0 ? (
-        <DropdownMenu>
+      {offer.length > 0 || showTerminal ? (
+        <DropdownMenu open={plusOpen} onOpenChange={setPlusOpen}>
           <DropdownMenuTrigger asChild>
             <button type="button" aria-label="Add a tab" className={plusClass}>
               <Plus className="size-3.5" />
@@ -1031,6 +1033,45 @@ export default function ViewTabs({
                 {o.label}
               </DropdownMenuItem>
             ))}
+            {showTerminal &&
+              (elsewhere.length > 0 ? (
+                <DropdownMenuSub>
+                  {/* A button as well: a click or Enter opens the task's own
+                      terminal, hover or → the other machines. */}
+                  <DropdownMenuSubTrigger
+                    onClick={(e) => {
+                      e.preventDefault();
+                      openOwnTerminal();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter" && e.key !== " ") return;
+                      e.preventDefault();
+                      openOwnTerminal();
+                    }}
+                  >
+                    {TERMINAL}
+                    {terminalLabel}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="min-w-40">
+                    <DropdownMenuItem onSelect={() => addTerminal(OWN_TERMINAL)}>
+                      <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                      {machineLabel(rowServer)}
+                      <span className="ml-auto pl-4 text-muted-foreground">Default</span>
+                    </DropdownMenuItem>
+                    {elsewhere.map((server) => (
+                      <DropdownMenuItem key={server} onSelect={() => addTerminal(homeTerminal(server))}>
+                        <Server className="size-3.5 shrink-0 text-muted-foreground" />
+                        {machineLabel(server)}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ) : (
+                <DropdownMenuItem onSelect={() => addTerminal(OWN_TERMINAL)}>
+                  {TERMINAL}
+                  {terminalLabel}
+                </DropdownMenuItem>
+              ))}
             <DropdownMenuItem onSelect={newTab}>
               <GlobeFilledIcon className={MARK} />
               Browser
@@ -1479,6 +1520,33 @@ function TitleInput({
   );
 }
 
+let hostName: Promise<string> | null = null;
+
+/// A machine as the Terminal submenus list it: this computer by its own name,
+/// as its org's server list names it, and `serverName` until that is read.
+function useMachineLabel(): (server: ServerId) => string {
+  const [host, setHost] = useState<string | null>(null);
+  useEffect(() => {
+    hostName ??= invoke<string>("machine_name", {}).catch(() => "");
+    let live = true;
+    void hostName.then((name) => live && setHost(name || null));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return (server) => (server === LOCAL && host ? host : serverName(server));
+}
+
+/// Machines a terminal can open at home on: this one and every connected
+/// server. A cloud task's machine is reached through its task, never from here.
+function useTerminalMachines(): ServerId[] {
+  const servers = useServers();
+  return [
+    LOCAL,
+    ...servers.filter((s) => (!s.cloud || s.cloudBot) && !s.via && s.status === "connected").map((s) => s.id),
+  ];
+}
+
 /// The New task page's row: the page itself, then a terminal at the home
 /// folder of any machine the reader picks from +. Terminal is all + offers
 /// here, since nothing else has a task to belong to yet.
@@ -1492,13 +1560,9 @@ export function NewTaskTabs({
   /// The page or one of its terminals came on screen.
   onChange?: () => void;
 }) {
-  const servers = useServers();
+  const machines = useTerminalMachines();
+  const machineLabel = useMachineLabel();
   const { tabs, lit } = useTerminalTabs(NEW_TASK_ROW);
-  // A task's own machine is reached through its task, never from here.
-  const machines = [
-    LOCAL,
-    ...servers.filter((s) => (!s.cloud || s.cloudBot) && !s.via && s.status === "connected").map((s) => s.id),
-  ];
   const open = (server: ServerId) => {
     openTerminal(NEW_TASK_ROW, { key: homeTerminal(server), server, home: true });
     onChange?.();
@@ -1572,7 +1636,7 @@ export function NewTaskTabs({
               {machines.map((server) => (
                 <DropdownMenuItem key={server} onSelect={() => open(server)}>
                   <Server className="size-3.5 shrink-0 text-muted-foreground" />
-                  {serverName(server)}
+                  {machineLabel(server)}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuSubContent>

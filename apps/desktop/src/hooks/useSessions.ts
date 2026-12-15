@@ -23,6 +23,7 @@ import { readLocalStorage, useLocalStorage, writeLocalStorage } from "@/hooks/us
 import { forgetOpenFiles } from "@/hooks/useOpenFiles";
 import { forgetClosedTabs } from "@/lib/tabOrder";
 import { forgetParkedTabs } from "@/lib/browser";
+import { closeElsewhere } from "@/lib/terminal";
 import {
   ANSWERED_BY_OPENING,
   dismissNotice,
@@ -1791,7 +1792,10 @@ const applyIndexItem = (updated: SessionIndexItem) => {
   // any note a card drawing it from elsewhere left.
   noteSession(sessionId, serverOfPath(updated.cwd));
   // Settled from anywhere, the CLI included: its machine may be done with.
-  if (updated.archived) void retireIfDone(serverOfPath(updated.cwd));
+  if (updated.archived) {
+    void retireIfDone(serverOfPath(updated.cwd));
+    closeElsewhere(sessionId);
+  }
   indexWrites.set(sessionId, (indexWrites.get(sessionId) ?? 0) + 1);
   setSessionIndexItems((prev) => {
     // The ref, not the closure: this runs after the write, and the reader can
@@ -1962,7 +1966,9 @@ const setSessionFlags = async (
   // Its machine is deleted with it, so a stopped one is not woken just to
   // write a flag it is about to lose.
   if (flags.archived && machine && !serverConnected(machine) && (await othersLive(sessionId, machine)) === false) {
-    return retireCloudMachine(machine);
+    const retired = await retireCloudMachine(machine);
+    if (retired) closeElsewhere(sessionId);
+    return retired;
   }
   try {
     // An older held flag is superseded, and must not land after this write.
@@ -2289,6 +2295,7 @@ const forgetDeleted = (sessionId: string) => {
   forgetOpenFiles(sessionId);
   forgetClosedTabs(sessionId);
   forgetParkedTabs(sessionId);
+  closeElsewhere(sessionId);
 
   if (selectedSessionIdRef.current === sessionId) {
     handleNewSession();

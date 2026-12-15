@@ -56,6 +56,7 @@ export const litTerminal = (row: string): TermTab | null =>
 /// Puts the tab in `row` where it is not, and lights it unless `quiet`.
 export function openTerminal(row: string, tab: TermTab, quiet = false) {
   const list = rows.get(row) ?? [];
+  keepShell(row, tab);
   if (!list.some((t) => t.key === tab.key)) rows.set(row, [...list, tab]);
   if (!quiet) {
     lit.set(row, tab.key);
@@ -172,8 +173,60 @@ export function closeTerminal(row: string, key: string) {
   if (!tab) return;
   pushClosedTab(row, { key });
   drop(row, key);
-  void invoke("terminal_close", { sessionId: row, home: tab.home }, tab.server).catch(() => {});
-  endLive(liveKey(tab.server, terminalId(row, tab.home)));
+  endShell(row, tab);
+}
+
+/// Ends a session's shells on machines other than its own, which that
+/// server's settle or delete never reaches.
+export function closeElsewhere(row: string) {
+  const own = serverOfSession(row);
+  for (const tab of rows.get(row) ?? []) {
+    if (tab.server === own) continue;
+    drop(row, tab.key);
+    endShell(row, tab);
+  }
+}
+
+// Closes a machine refused while it was away, sent again once it is back, or
+// the shell runs on there with no tab left to reach it.
+const unclosed = new Map<string, { row: string; tab: TermTab }>();
+// The newest close per shell. An open takes it back, so a close that fails
+// after the tab came back is not queued to end the shell now wanted.
+const closing = new Map<string, number>();
+let closeSeq = 0;
+
+function endShell(row: string, tab: TermTab) {
+  const key = liveKey(tab.server, terminalId(row, tab.home));
+  const token = ++closeSeq;
+  closing.set(key, token);
+  unclosed.delete(key);
+  endLive(key);
+  void invoke("terminal_close", { sessionId: row, home: tab.home }, tab.server).then(
+    () => {
+      if (closing.get(key) === token) closing.delete(key);
+    },
+    () => {
+      if (closing.get(key) !== token) return;
+      unclosed.set(key, { row, tab });
+      retryOnReconnect();
+    },
+  );
+}
+
+let retrying = false;
+function retryOnReconnect() {
+  if (retrying) return;
+  retrying = true;
+  onServerConnected((server) => {
+    for (const { row, tab } of [...unclosed.values()]) if (tab.server === server) endShell(row, tab);
+  });
+}
+
+/// Drops any close still out or queued for this shell, which is wanted again.
+function keepShell(row: string, tab: TermTab) {
+  const key = liveKey(tab.server, terminalId(row, tab.home));
+  closing.delete(key);
+  unclosed.delete(key);
 }
 
 function drop(row: string, key: string) {
