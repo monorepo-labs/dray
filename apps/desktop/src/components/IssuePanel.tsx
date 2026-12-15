@@ -9,6 +9,7 @@ import { PriorityMenu, StatusMenu } from "@/components/IssueMenus";
 import IssueLabelChip from "@/components/IssueLabelChip";
 import IssueStateIcon, { IssuePriorityIcon } from "@/components/IssueStateIcon";
 import { Markdown } from "@/components/chat/Markdown";
+import { RefreshButton } from "@/components/RightPanel";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { relativeTime } from "@/lib/format";
@@ -113,6 +114,7 @@ export default function IssuePanel({
   onUnlink,
   closable = null,
   onClose,
+  refreshButton,
 }: {
   sessionId: string | null;
   /// What the session is tagged with, newest last.
@@ -126,6 +128,8 @@ export default function IssuePanel({
   /// closes rather than unlinks.
   closable?: string | null;
   onClose?: () => void;
+  /// Drawn on the first row where the pane has no strip to hold it.
+  refreshButton?: { onRefresh: () => void; loading: boolean };
 }) {
   if (!issues.length) {
     return (
@@ -153,6 +157,7 @@ export default function IssuePanel({
           collapsible={issues.length > 1}
           onUnlink={sessionId && issue.id ? () => onUnlink(sessionId, issue.id) : undefined}
           onClose={issue.identifier === closable ? onClose : undefined}
+          refreshButton={i === 0 ? refreshButton : undefined}
         />
       ))}
     </div>
@@ -167,6 +172,7 @@ function IssueRow({
   collapsible,
   onUnlink,
   onClose,
+  refreshButton,
 }: {
   issue: IssueRef;
   detail: IssueDetail | null;
@@ -178,6 +184,7 @@ function IssueRow({
   collapsible: boolean;
   onUnlink?: () => void;
   onClose?: () => void;
+  refreshButton?: { onRefresh: () => void; loading: boolean };
 }) {
   const [collapsed, setCollapsed] = useState(!defaultOpen);
   const open = !collapsible || !collapsed;
@@ -308,6 +315,13 @@ function IssueRow({
           >
             <ExternalLink className="size-3.5" />
           </Button>
+
+          {refreshButton && (
+            // The row's own click would collapse it.
+            <span className="contents" onClick={(e) => e.stopPropagation()}>
+              <RefreshButton {...refreshButton} />
+            </span>
+          )}
 
           {onClose && (
             <Tooltip>

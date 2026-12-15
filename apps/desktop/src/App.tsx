@@ -2670,18 +2670,20 @@ function App() {
 
   // One button, so the tab decides what it re-reads. Subagents has nothing to
   // fetch, so it gets none rather than a button that does nothing.
+  const issueRefresh = { onRefresh: issueData.refresh, loading: issueData.loading };
+  const docsRefresh = {
+    onRefresh: () => refreshActiveDoc(selectedSessionId),
+    loading: activeDoc?.body.status === "loading",
+  };
   const panelRefresh =
     activeTab === "changes"
       ? { onRefresh: changesData.refresh, loading: changesData.loading }
       : activeTab === "pr"
         ? { onRefresh: pullRequests.refresh, loading: pullRequests.loading }
         : activeTab === "issue"
-          ? { onRefresh: issueData.refresh, loading: issueData.loading }
+          ? issueRefresh
           : activeTab === "docs"
-            ? {
-                onRefresh: () => refreshActiveDoc(selectedSessionId),
-                loading: activeDoc?.body.status === "loading",
-              }
+            ? docsRefresh
             : null;
 
   // The PR tab names its pull request, merged too: its glyph, or the
@@ -4869,7 +4871,7 @@ function App() {
             counts={selectedBot ? { tasks: crew.filter((r) => !r.item.aside).length } : undefined}
             widthKey={shownSession.sessionId}
             // Not in a bot's pane, whose strip would hold Refresh alone and
-            // read as an empty header. The chord still re-reads its views.
+            // read as an empty header: its views draw their own.
             refresh={selectedBot ? null : panelRefresh}
             cwd={shownSession.cwd}
           >
@@ -4976,6 +4978,7 @@ function App() {
               <DocsPanel
                 sessionId={selectedSessionId}
                 active={panelShown && activeTab === "docs" && viewTab === "chat"}
+                refreshButton={selectedBot ? docsRefresh : undefined}
               />
               </MountOnce>
             </TabBody>
@@ -4993,6 +4996,7 @@ function App() {
                 onUnlink={unlinkIssue}
                 closable={looseCardIssue}
                 onClose={closeCardIssue}
+                refreshButton={selectedBot ? issueRefresh : undefined}
                 {...issueData}
               />
               </MountOnce>

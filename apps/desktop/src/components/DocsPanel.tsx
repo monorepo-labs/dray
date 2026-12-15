@@ -10,6 +10,7 @@ import {
 } from "@/components/DocEditing";
 import FileIcon from "@/components/FileIcon";
 import MarkdownDoc from "@/components/MarkdownDoc";
+import { RefreshButton } from "@/components/RightPanel";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import {
   Tooltip,
@@ -45,6 +46,7 @@ import { cn } from "@/lib/utils";
 export default function DocsPanel({
   sessionId,
   active,
+  refreshButton,
 }: {
   /// Whose docs to draw. Taken as a prop rather than read off the store's own
   /// notion of a current session, so this panel and `App`'s tab row cannot
@@ -56,6 +58,8 @@ export default function DocsPanel({
   /// left registered would take ⌘⇧← from the changes sub-tab row and from the
   /// composer, where it selects to the start of the line.
   active: boolean;
+  /// Drawn on the chip row where the pane has no strip to hold it.
+  refreshButton?: { onRefresh: () => void; loading: boolean };
 }) {
   const { docs, activePath } = useDocs(sessionId);
   useDocWatcher(sessionId);
@@ -116,6 +120,7 @@ export default function DocsPanel({
         </div>
 
         {current && <DocSaveButton store={sessionId} doc={current} />}
+        {refreshButton && <RefreshButton {...refreshButton} />}
         {current && <DocModeToggle store={sessionId} doc={current} />}
       </div>
 
