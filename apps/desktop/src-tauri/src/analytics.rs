@@ -450,7 +450,23 @@ const ERROR_CHARS: usize = 160;
 /// installer", "nothing downloaded for 5 minutes"), which the closed reason
 /// cannot.
 pub fn scrub_error(text: &str) -> String {
-    let names = user_names();
+    let home = std::env::home_dir().map(|h| h.to_string_lossy().into_owned());
+    let names = name_parts(
+        std::env::home_dir()
+            .and_then(|h| h.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .into_iter()
+            .chain(["USERNAME", "USER"].into_iter().filter_map(|key| std::env::var(key).ok())),
+    );
+    scrub_with(text, home.as_deref(), &names)
+}
+
+fn scrub_with(text: &str, home: Option<&str>, names: &[String]) -> String {
+    // The home folder goes first and whole: a profile named "Asha Mei Rao"
+    // is three words, and once split into words its middle one is no path.
+    let text = match home.filter(|h| h.len() > 3) {
+        Some(home) => replace_ignoring_case(&replace_ignoring_case(text, home, "~"), &home.replace('\\', "/"), "~"),
+        None => text.to_string(),
+    };
     let mut words: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
         let word: String = word.chars().filter(|c| !c.is_control()).collect();
@@ -496,15 +512,42 @@ fn private_word(word: &str, names: &[String]) -> Option<String> {
     None
 }
 
-/// This user's login names, lowercased: the home folder's and the
-/// environment's, which installers print inside messages as well as paths.
-fn user_names() -> Vec<String> {
-    let home = std::env::home_dir().and_then(|h| h.file_name().map(|n| n.to_string_lossy().into_owned()));
-    let env = ["USERNAME", "USER"].map(|key| std::env::var(key).ok());
-    let mut names: Vec<String> =
-        home.into_iter().chain(env.into_iter().flatten()).map(|n| n.to_lowercase()).filter(|n| n.len() >= 3).collect();
-    names.dedup();
-    names
+/// This user's login names, the home folder's and the environment's, which
+/// installers print inside messages as well as paths: each lowercased, whole
+/// and in parts, since a Windows profile can be "Asha Mei Rao".
+fn name_parts(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for name in names {
+        let name = name.to_lowercase();
+        out.extend(name.split(|c: char| c.is_whitespace() || c == '.').map(str::to_string));
+        out.push(name);
+    }
+    out.retain(|n| n.chars().count() >= 3);
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// `text` with every `needle` replaced, ASCII case aside: Windows spells one
+/// profile folder `C:\Users\asha` and `C:\users\Asha` alike.
+fn replace_ignoring_case(text: &str, needle: &str, with: &str) -> String {
+    let (hay, find) = (text.as_bytes(), needle.as_bytes());
+    let mut out = String::with_capacity(text.len());
+    let (mut from, mut at) = (0, 0);
+    while at + find.len() <= hay.len() {
+        // A match starts on a char boundary and its bytes equal the needle's,
+        // so it also ends on one.
+        if text.is_char_boundary(at) && hay[at..at + find.len()].eq_ignore_ascii_case(find) {
+            out.push_str(&text[from..at]);
+            out.push_str(with);
+            at += find.len();
+            from = at;
+        } else {
+            at += 1;
+        }
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// A step of a browser sign-in, reported by the server that runs it.
@@ -1074,6 +1117,23 @@ mod tests {
         let names = vec!["asha".to_string()];
         assert_eq!(private_word("DESKTOP-ASHA", &names).as_deref(), Some("<user>"));
         assert_eq!(private_word("Ash", &names), None);
+    }
+
+    /// A profile of several words goes whole, however it is spelled, and each
+    /// of its words alone goes too.
+    #[test]
+    fn a_profile_name_with_spaces_never_leaves() {
+        let names = name_parts(["Asha Mei Rao".to_string()]);
+        assert_eq!(names, ["asha", "asha mei rao", "mei", "rao"]);
+        let home = Some(r"C:\Users\Asha Mei Rao");
+        assert_eq!(
+            scrub_with(r"Failed to download binary to C:\Users\Asha Mei Rao\.claude\downloads\claude.exe: denied", home, &names),
+            "Failed to download binary to <path>: denied"
+        );
+        assert_eq!(scrub_with(r"cannot open c:\users\asha mei rao\AppData\x.msi", home, &names), "cannot open <path>");
+        assert_eq!(scrub_with("cannot open C:/Users/Asha Mei Rao/x", home, &names), "cannot open <path>");
+        assert_eq!(scrub_with("owner Mei Rao refused", None, &names), "owner <user> <user> refused");
+        assert_eq!(replace_ignoring_case("Ünï C:\\X x", "c:\\x", "~"), "Ünï ~ x");
     }
 
     /// A sandbox connection reports its provider and, on failure, a closed
