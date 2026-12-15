@@ -115,7 +115,7 @@ export default function UserMessage({
   // conversation into a different tree, so a mention resolved against the
   // session's own cwd there would open the fork's copy of the file rather than
   // the one this message named.
-  const { cwd: sessionCwd } = useChatSession();
+  const { cwd: sessionCwd, inlineCommands } = useChatSession();
   const cwd = writtenIn ?? sessionCwd;
   const bots = useBots();
   const fromBot = from?.botId ? bots.find((b) => b.id === from.botId) : undefined;
@@ -125,7 +125,7 @@ export default function UserMessage({
   // live, where the composer's in-memory record of what it typed would be gone.
   const segments = withPaths(
     withIssueTitles(
-      highlightSegments(body),
+      highlightSegments(body, inlineCommands),
       (identifier) => issues.find((issue) => issue.identifier === identifier)?.title ?? null,
     ),
   );

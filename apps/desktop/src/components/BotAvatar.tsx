@@ -10,6 +10,8 @@ export default function BotAvatar({
   still = false,
   state,
   pace,
+  clock,
+  rareBlink,
 }: {
   /// The bot's id: what the face is seeded from where nothing was picked.
   seed: string;
@@ -22,9 +24,21 @@ export default function BotAvatar({
   state?: FaceState;
   /// How lively `alive` is, 0 (chill) to 1 (urgent).
   pace?: number;
+  /// See [`BotFace`].
+  clock?: number;
+  rareBlink?: boolean;
 }) {
   return (
-    <BotFace seed={seed} avatar={avatar} motion={still ? undefined : "auto"} state={state} pace={pace} className={className} />
+    <BotFace
+      seed={seed}
+      avatar={avatar}
+      motion={still ? undefined : "auto"}
+      state={state}
+      pace={pace}
+      clock={clock}
+      rareBlink={rareBlink}
+      className={className}
+    />
   );
 }
 

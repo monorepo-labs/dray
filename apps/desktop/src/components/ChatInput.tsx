@@ -68,8 +68,11 @@ import {
   applyCommand,
   filterCommands,
   groupCommands,
+  inlineCommands,
+  inlineNames,
   parseSlashCommand,
-  slashQuery,
+  slashSpan,
+  usedInline,
 } from "@/lib/slash";
 import { cn } from "@/lib/utils";
 import { prewarmDictating, prewarmTyped } from "@/lib/prewarm";
@@ -77,6 +80,7 @@ import type {
   Attachment,
   Bot,
   FileMatch,
+  Harness,
   QueuedMessage,
   SessionIndexItem,
   SlashCommand,
@@ -96,6 +100,9 @@ type ChatInputProps = {
   /// Whether that probe is still out. The picker draws "this agent publishes no
   /// slash commands" on an empty list, which is only true once it has answered.
   commandsLoading?: boolean;
+  /// The agent the prompt goes to, which decides whether a `/` past the start
+  /// of the message opens the picker at all ([inlineCommands]).
+  harness?: Harness;
   /// Where the `@` picker searches for files. The session's own directory, so a
   /// worktree session mentions paths inside its tree — the CLI resolves `@path`
   /// against the directory it was spawned in, and those are the same one.
@@ -242,6 +249,9 @@ const WORDMARK_MASK = {
   WebkitMaskPosition: "left",
 } as const;
 
+// One array for "none passed", so the memos keyed on `commands` hold.
+const NO_COMMANDS: SlashCommand[] = [];
+
 /// What the `/` picker says instead of nothing. Names no agent: it is drawn for
 /// fx, which publishes none at all, and for a Codex session with no skills
 /// installed, and the reader's question — is this list empty or is the app
@@ -257,8 +267,9 @@ const NO_BOTS_NOTE = "No other bots";
 
 export default function ChatInput({
   onSend,
-  commands = [],
+  commands = NO_COMMANDS,
   commandsLoading = false,
+  harness,
   cwd = null,
   issuesConnected = false,
   issueTrackers = { linear: false, github: false },
@@ -382,18 +393,27 @@ export default function ChatInput({
   // with the harness, then what was installed. Once there is a query it is
   // searching, and headers would hide matches behind section chrome, so the
   // ranked list is drawn flat.
-  const query = slashQuery(message, caret);
+  const slash = slashSpan(message, caret);
+  const query = slash?.query ?? null;
+  // What comes before is what decides, not the offset: the send trims, so a
+  // `/` after only blank lines still reaches the agent as a leading command.
+  const midText = slash !== null && message.slice(0, slash.start).trim() !== "";
+  const inlineSet = useMemo(() => inlineNames(commands, harness), [commands, harness]);
+  const offered = useMemo(
+    () => (midText ? inlineCommands(commands, harness) : commands),
+    [midText, commands, harness],
+  );
   const groups = useMemo(() => {
     if (query === null) return [];
-    if (query === "") return groupCommands(commands, recent);
+    if (query === "") return groupCommands(offered, recent);
 
-    const matches = filterCommands(commands, query);
+    const matches = filterCommands(offered, query, midText);
     return matches.length ? [{ label: null, items: matches }] : [];
-  }, [commands, query, recent]);
+  }, [offered, query, recent, midText]);
 
   // The two pickers are mutually exclusive without needing to be arbitrated:
-  // the caret sits in exactly one token, and a token opening with `/` at
-  // position zero is not one opening with `@`. Kept as two independent reads so
+  // the caret sits in exactly one token, and a token opening with `/` is not
+  // one opening with `@`. Kept as two independent reads so
   // neither has to know the other exists.
   const mention = mentionSpan(message, caret);
   // No index at all in a bot's chat, which would only watch its notes.
@@ -405,7 +425,7 @@ export default function ChatInput({
 
   // The third of the same shape, and mutually exclusive with the other two for
   // the same reason: the caret sits in exactly one token, and a token opening
-  // with `#` is neither one opening with `@` nor a command at position zero.
+  // with `#` is neither one opening with `@` nor one opening with `/`.
   const issue = issueSpan(message, caret);
   // The pick is read here rather than passed down: it is a module store every
   // issue surface subscribes to, so the chips in this menu's own header move
@@ -522,7 +542,8 @@ export default function ChatInput({
   // as fx having no commands. Waits on the probe, and on there being a
   // directory to probe in — with no project attached the honest answer is
   // "nobody has been asked" rather than "there are none".
-  const noCommands = query !== null && cwd !== null && !commandsLoading && commands.length === 0;
+  const noCommands =
+    query !== null && !midText && cwd !== null && !commandsLoading && commands.length === 0;
   // The `#` picker's own version of that, and it has to be counted here for the
   // same reason: a tracker with nothing to list answers no rows, no loading and
   // a sentence — so a menu opened on rows alone never opened at all, taking its
@@ -555,9 +576,15 @@ export default function ChatInput({
       setDismissed(false);
     }
   }, [query, mentionQuery, issueQuery, sessionQuery, mentionKind]);
+  // A message can hold several commands, so an Escape on one must not shut the
+  // picker for the next one the caret moves into.
+  const slashStart = slash?.start ?? null;
+  useEffect(() => setDismissed(false), [slashStart]);
 
   const pickCommand = (command: SlashCommand) => {
-    const next = applyCommand(message, command.name);
+    if (!slash) return;
+
+    const next = applyCommand(message, slash, command.name);
     setMessage(next.text);
     setCaret(next.caret);
     editorRef.current?.focus();
@@ -849,6 +876,7 @@ export default function ChatInput({
     // typed by hand counts the same as one picked.
     const command = parseSlashCommand(trimmed);
     if (command) recordCommand(command.name);
+    for (const name of usedInline(trimmed, inlineSet)) recordCommand(name);
 
     onSend(trimmed, attachments);
     setMessage("");
@@ -1133,6 +1161,7 @@ export default function ChatInput({
                     registerComposer(el);
                   }}
                   value={message}
+                  inlineCommands={inlineSet}
                   caret={caret}
                   onChange={(next, at) => {
                     setMessage(next);

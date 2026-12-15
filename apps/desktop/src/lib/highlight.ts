@@ -493,19 +493,27 @@ function hrefEnd(text: string, from: number): number {
 /// The runs of `text` in order. Concatenating them returns `text` exactly —
 /// which is what lets the composer build its editor from them and read the same
 /// string back.
-export function highlightSegments(text: string): Segment[] {
+///
+/// `inline` names the commands a `/` after whitespace may be, from
+/// `inlineCommands`: without the list a mid-text `/login` route and a `/pirate`
+/// skill look the same, and only the list says which the agent will run.
+export function highlightSegments(text: string, inline?: ReadonlySet<string>): Segment[] {
   const segments: Segment[] = [];
   // Per call, not module-level: it describes this string and nothing else.
   const exhausted: Exhausted = new Map();
   let plainFrom = 0;
   let i = 0;
 
-  // The command is matched only at the start, by the same parse the transcript
-  // and the picker use — a slash mid-sentence is a path separator.
-  const command = parseSlashCommand(text);
+  // Any command is matched at the start, by the same parse the transcript and
+  // the picker use. Mid-text, only a name in `inline` is one (see below).
+  // Blank lines before it still count as the start, as the picker counts them:
+  // the send trims them, so the agent gets it as a leading command (#2214).
+  const lead = text.length - text.trimStart().length;
+  const command = parseSlashCommand(text.slice(lead));
   if (command) {
+    if (lead) segments.push({ kind: "text", text: text.slice(0, lead) });
     segments.push({ kind: "command", text: `/${command.name}` });
-    i = command.name.length + 1;
+    i = lead + command.name.length + 1;
     plainFrom = i;
   }
 
@@ -521,6 +529,17 @@ export function highlightSegments(text: string): Segment[] {
       plainFrom = i + url.text.length;
       i = plainFrom - 1;
       continue;
+    }
+    if (opener === "/" && inline?.size && i > 0 && SPACE.test(text[i - 1])) {
+      let end = i + 1;
+      while (end < text.length && !SPACE.test(text[end])) end += 1;
+      if (inline.has(text.slice(i + 1, end))) {
+        if (i > plainFrom) segments.push({ kind: "text", text: text.slice(plainFrom, i) });
+        segments.push({ kind: "command", text: text.slice(i, end) });
+        plainFrom = end;
+        i = end - 1;
+        continue;
+      }
     }
     if (MARK_OPENERS.has(opener)) {
       const mark = inlineAt(text, i, exhausted);
