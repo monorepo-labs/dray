@@ -1829,6 +1829,12 @@ pub async fn is_clean(cwd: &str) -> bool {
         .is_some_and(|s| s.trim().is_empty())
 }
 
+/// Puts every tracked file in the checkout at `cwd` back as `HEAD` has it,
+/// index included, leaving untracked and ignored files alone.
+pub async fn restore_tracked(cwd: &str) -> Result<()> {
+    run(cwd, &["restore", "--source=HEAD", "--staged", "--worktree", "--", ".", ":(exclude).claude/worktrees"]).await
+}
+
 /// Where the checkout at `cwd` is now, to come back to: its branch, else the
 /// commit it is detached on.
 pub async fn current_place(cwd: &str) -> Option<String> {
@@ -3183,6 +3189,33 @@ mod tests {
         fs::write(dir.join("keep.txt"), "edited\n").await.unwrap();
         assert!(!is_clean(at).await);
         assert!(!is_clean(dir.join("nowhere").to_str().unwrap()).await, "a failed read is not clean");
+        fs::remove_dir_all(&dir).await.ok();
+    }
+
+    /// What a base's build rewrote goes back, staged or not; its install and
+    /// another task's worktree stay.
+    #[tokio::test]
+    async fn restores_tracked_files_alone() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        fs::write(dir.join(".gitignore"), "node_modules/\n").await.unwrap();
+        fs::write(dir.join("Cargo.lock"), "v1\n").await.unwrap();
+        run(at, &["add", "-A"]).await.unwrap();
+        run(at, &["commit", "-qm", "lock"]).await.unwrap();
+        create_worktree(at, "other-task", "HEAD").await.unwrap();
+        fs::write(dir.join(".claude/worktrees/other-task/Cargo.lock"), "theirs\n").await.unwrap();
+        fs::create_dir_all(dir.join("node_modules/x")).await.unwrap();
+        fs::write(dir.join("Cargo.lock"), "v2\n").await.unwrap();
+        fs::write(dir.join("keep.txt"), "staged\n").await.unwrap();
+        run(at, &["add", "keep.txt"]).await.unwrap();
+        assert!(!is_clean(at).await);
+
+        restore_tracked(at).await.unwrap();
+        assert!(is_clean(at).await);
+        assert_eq!(fs::read_to_string(dir.join("Cargo.lock")).await.unwrap(), "v1\n");
+        assert!(dir.join("node_modules/x").exists(), "the base's install stays");
+        let theirs = fs::read_to_string(dir.join(".claude/worktrees/other-task/Cargo.lock")).await.unwrap();
+        assert_eq!(theirs, "theirs\n", "another task's tree is untouched");
         fs::remove_dir_all(&dir).await.ok();
     }
 
