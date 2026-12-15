@@ -525,7 +525,7 @@ async fn probe(harness: Harness, cwd: &str) -> anyhow::Result<Vec<Account>> {
         Harness::Fx => fx(cwd).await,
         Harness::Grok => grok().await,
         Harness::OpenCode => opencode().await,
-        Harness::Antigravity => antigravity().await,
+        Harness::Antigravity => antigravity(cwd).await,
         // Nothing to ask: this build cannot name the CLI, let alone drive it.
         Harness::Other(_) => Ok(Vec::new()),
     }
@@ -1597,13 +1597,16 @@ async fn grok() -> anyhow::Result<Vec<Account>> {
     }])
 }
 
-/// agy's Google sign-in, read off the file it keeps it in:
+/// agy's Google sign-in. Where it can, agy keeps it in the OS keyring
+/// (go-keyring: Windows' Credential Manager, a Mac's Keychain), which Dray
+/// cannot read; where there is none it writes
 /// `~/.gemini/antigravity-cli/antigravity-oauth-token`, whose `id_token_email`
-/// names the account (measured on 1.5.26; the docs say the OS keyring, but the
-/// CLI writes this file). No file is signed out. A Gemini API key or ADC
-/// sign-in lives in the reader's environment and settings, which this does
-/// not read.
-async fn antigravity() -> anyhow::Result<Vec<Account>> {
+/// names the account (measured on 1.5.26 on Linux). So the file first, and
+/// with none `agy login --status`, which reads either (1.5.31: exit 0 and
+/// "Signed in as <email>." when signed in) — without it a Windows sign-in
+/// never read as done (#2185). A Gemini API key or ADC sign-in lives in the
+/// reader's environment and settings, which this does not read.
+async fn antigravity(cwd: &str) -> anyhow::Result<Vec<Account>> {
     #[derive(serde::Deserialize)]
     struct Token {
         #[serde(default)]
@@ -1619,15 +1622,22 @@ async fn antigravity() -> anyhow::Result<Vec<Account>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(err.into()),
     };
+    let (signed_in, email) = match &token {
+        Some(token) => (true, token.id_token_email.clone()),
+        None => {
+            let said = run(Harness::Antigravity, &["login", "--status"], cwd).await?;
+            (said.ok, said.ok.then(|| agy_signed_in_as(&said.out)).flatten())
+        }
+    };
     Ok(vec![Account {
         provider: None,
         label: "Google".to_string(),
-        state: if token.is_some() {
+        state: if signed_in {
             AccountState::LoggedIn
         } else {
             AccountState::LoggedOut
         },
-        detail: token.as_ref().and_then(|t| t.id_token_email.clone()),
+        detail: email,
         auth_type: token.and_then(|t| match t.auth_method.as_deref() {
             Some("consumer") => Some("Google account".to_string()),
             Some(other) if !other.is_empty() => Some(other.to_string()),
@@ -1637,6 +1647,14 @@ async fn antigravity() -> anyhow::Result<Vec<Account>> {
         can_change_method: false,
         signs_in_elsewhere: false,
     }])
+}
+
+/// The account in `agy login --status`'s "Signed in as <email>." or
+/// "Signed in as <email> (<project>).", as its strings spell them.
+fn agy_signed_in_as(said: &str) -> Option<String> {
+    let rest = said.split_once("Signed in as ")?.1;
+    let who = rest.split([' ', '\n', '\r']).next()?.trim_end_matches('.');
+    (!who.is_empty()).then(|| who.to_string())
 }
 
 /// Signs one credential out, where the CLI can do it without a terminal.
@@ -1829,6 +1847,15 @@ fn pick(offered: Vec<AuthOption>, harness: Harness, auth: &str) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// agy 1.5.31's own two spellings, and its signed-out line, which names
+    /// nobody.
+    #[test]
+    fn reads_who_agy_says_is_signed_in() {
+        assert_eq!(agy_signed_in_as("Signed in as asha@example.com.").as_deref(), Some("asha@example.com"));
+        assert_eq!(agy_signed_in_as("Signed in as asha@example.com (my-project).\n").as_deref(), Some("asha@example.com"));
+        assert_eq!(agy_signed_in_as("Error: not signed in; run 'agy.exe login' to sign in"), None);
+    }
 
     /// The two spellings of an fx provider are both real and neither derives
     /// from the other: the short one is what `fx login` takes, the long one is
