@@ -33,7 +33,7 @@ import {
 import { useDragReorder } from "@/hooks/useDragReorder";
 import { useHoverPrefetch } from "@/hooks/useHoverPrefetch";
 import { serverName, useServers } from "@/lib/servers";
-import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
+import { LOCAL, invoke, serverOfSession, type ServerId } from "@/lib/transport";
 import { useDigitHotkey, useHotkey } from "@/hooks/useHotkey";
 import {
   activateFile,
@@ -331,6 +331,7 @@ export default function ViewTabs({
 }) {
   // Also read for the re-render: a server renamed moves the name in the tab.
   const machines = useTerminalMachines();
+  const machineLabel = useMachineLabel();
   const server = machine && machine !== LOCAL ? serverName(machine) : null;
   const loadedPages = useBrowserTabs(browserId);
   const pages = loadedPages ?? [];
@@ -1054,13 +1055,13 @@ export default function ViewTabs({
                   <DropdownMenuSubContent className="min-w-40">
                     <DropdownMenuItem onSelect={() => addTerminal(OWN_TERMINAL)}>
                       <Server className="size-3.5 shrink-0 text-muted-foreground" />
-                      {serverName(rowServer)}
+                      {machineLabel(rowServer)}
                       <span className="ml-auto pl-4 text-muted-foreground">Default</span>
                     </DropdownMenuItem>
                     {elsewhere.map((server) => (
                       <DropdownMenuItem key={server} onSelect={() => addTerminal(homeTerminal(server))}>
                         <Server className="size-3.5 shrink-0 text-muted-foreground" />
-                        {serverName(server)}
+                        {machineLabel(server)}
                       </DropdownMenuItem>
                     ))}
                   </DropdownMenuSubContent>
@@ -1519,6 +1520,23 @@ function TitleInput({
   );
 }
 
+let hostName: Promise<string> | null = null;
+
+/// A machine as the Terminal submenus list it: this computer by its own name,
+/// as its org's server list names it, and `serverName` until that is read.
+function useMachineLabel(): (server: ServerId) => string {
+  const [host, setHost] = useState<string | null>(null);
+  useEffect(() => {
+    hostName ??= invoke<string>("machine_name", {}).catch(() => "");
+    let live = true;
+    void hostName.then((name) => live && setHost(name || null));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return (server) => (server === LOCAL && host ? host : serverName(server));
+}
+
 /// Machines a terminal can open at home on: this one and every connected
 /// server. A cloud task's machine is reached through its task, never from here.
 function useTerminalMachines(): ServerId[] {
@@ -1543,6 +1561,7 @@ export function NewTaskTabs({
   onChange?: () => void;
 }) {
   const machines = useTerminalMachines();
+  const machineLabel = useMachineLabel();
   const { tabs, lit } = useTerminalTabs(NEW_TASK_ROW);
   const open = (server: ServerId) => {
     openTerminal(NEW_TASK_ROW, { key: homeTerminal(server), server, home: true });
@@ -1617,7 +1636,7 @@ export function NewTaskTabs({
               {machines.map((server) => (
                 <DropdownMenuItem key={server} onSelect={() => open(server)}>
                   <Server className="size-3.5 shrink-0 text-muted-foreground" />
-                  {serverName(server)}
+                  {machineLabel(server)}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuSubContent>

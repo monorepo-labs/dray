@@ -261,6 +261,7 @@ export const APP_COMMANDS = new Set([
   "island_running",
   "set_app_selection",
   "idle_seconds",
+  "machine_name",
   "island_done",
   "island_prefs",
   "set_island_pref",

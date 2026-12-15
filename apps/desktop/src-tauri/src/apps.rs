@@ -615,6 +615,13 @@ pub fn app_selection() -> Option<String> {
     APP_SELECTION.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// This computer's own name, as its org's server list and the account's
+/// devices name it: the Mac's ComputerName, the host name elsewhere.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn machine_name() -> String {
+    tokio::task::spawn_blocking(dray_proto::machine_name).await.unwrap_or_default()
+}
+
 /// Seconds since the last key or pointer input anywhere on this desktop. The
 /// break clock reads it because the browser pane is a native view whose input
 /// never reaches the webview's document. `None` where the OS cannot say:
