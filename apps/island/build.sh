@@ -23,6 +23,7 @@ xcodebuild -quiet -project DrayIsland.xcodeproj -scheme DrayIsland -configuratio
 APP="$OUT/Dray Island.app"
 rm -rf "$APP"
 cp -R "build/Build/Products/Release/Dray Island.app" "$APP"
+[ -f "$APP/Contents/Resources/default.metallib" ] || { echo "no default.metallib: the orb would draw grey" >&2; exit 1; }
 ID=${SIGN_IDENTITY:--}
 # An ad-hoc signature cannot carry a timestamp.
 T=--timestamp
