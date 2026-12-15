@@ -14,6 +14,10 @@
   animation-timing-function: ease-in-out;
 }
 
+.bot-face .bf-blink {
+  animation-delay: var(--bf-blink-delay, 0s);
+}
+
 .bot-face .bf-breathe {
   transform-box: view-box;
   transform-origin: 50% 50%;
@@ -40,6 +44,11 @@
 .bot-face[data-motion][data-state="working"] .bf-blink {
   animation-name: bf-blink;
   animation-duration: var(--bf-blink, 2s);
+}
+
+/* Half as often: a cycle twice as long, the blink in half its share of it. */
+.bot-face[data-motion][data-blink="rare"] .bf-blink {
+  animation-name: bf-blink-rare;
 }
 
 /* A moving face on a layer of its own, or each frame repaints the row
@@ -204,6 +213,25 @@
     animation-timing-function: cubic-bezier(0.1, 0.55, 0.45, 1);
   }
   54.5%,
+  100% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes bf-blink-rare {
+  0%,
+  40% {
+    transform: scaleY(1);
+    animation-timing-function: cubic-bezier(0.55, 0, 0.9, 0.45);
+  }
+  42.75% {
+    transform: scaleY(0.12);
+  }
+  43.5% {
+    transform: scaleY(0.12);
+    animation-timing-function: cubic-bezier(0.1, 0.55, 0.45, 1);
+  }
+  47.25%,
   100% {
     transform: scaleY(1);
   }

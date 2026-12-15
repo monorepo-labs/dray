@@ -12,8 +12,10 @@ import type { BotAvatar as Avatar, Harness, Model, ModelId } from "@/types/event
 export const BOT_NAMES = ["Max", "Sky", "Developer", "CTO"];
 
 /// A step's body: the headline at the same height on every page, the rest below.
-export function StepBody({ children }: { children: ReactNode }) {
-  return <div className="ob-in flex flex-col items-center pt-16">{children}</div>;
+/// `held` leaves its own entrance to its children, so the face the last step
+/// showed can stay put while the rest arrives around it.
+export function StepBody({ children, held = false }: { children: ReactNode; held?: boolean }) {
+  return <div className={cn("flex flex-col items-center pt-16", !held && "ob-in")}>{children}</div>;
 }
 
 export function Headline({ lead, rest }: { lead: ReactNode; rest: ReactNode }) {
@@ -24,11 +26,25 @@ export function Headline({ lead, rest }: { lead: ReactNode; rest: ReactNode }) {
   );
 }
 
+/// When onboarding's first face moved. Every face after runs on its clock, so
+/// one taking over from another, a carousel switch or a new step, carries on
+/// its breath and blink rather than starting them over.
+let clock: number | undefined;
+
 /// A bot's face at `size` pixels.
 export function Face({ avatar, size, still = false }: { avatar: Avatar; size: number; still?: boolean }) {
   return (
     <span className="flex shrink-0" style={{ width: size, height: size }}>
-      <BotAvatar seed="onboarding" avatar={avatar} still={still} state={still ? undefined : "alive"} pace={0} className="size-full" />
+      <BotAvatar
+        seed="onboarding"
+        avatar={avatar}
+        still={still}
+        state={still ? undefined : "alive"}
+        pace={0}
+        clock={(clock ??= performance.now())}
+        rareBlink
+        className="size-full"
+      />
     </span>
   );
 }
@@ -101,7 +117,7 @@ const place = (offset: number) => {
   return { ...p, x: Math.sign(offset) * p.x };
 };
 const FACE = 200;
-const SLIDE = "320ms cubic-bezier(0.32, 0.72, 0, 1)";
+const SLIDE = "500ms cubic-bezier(0.32, 0.72, 0, 1)";
 
 /// R4 · 1: a carousel of faces, the picked one big in the middle. It loops:
 /// faces are keyed by an unbounded position, not by shape, so a switch slides
@@ -139,7 +155,7 @@ export function FaceStep({
             const shape = SHAPES[wrap(k, SHAPES.length)];
             // Shrink first, slide, then grow: the face leaving the middle
             // scales at once, the one arriving waits for the slide.
-            const scaleTiming = offset === 0 ? "220ms cubic-bezier(0.34, 1.4, 0.64, 1) 140ms" : "180ms ease-out";
+            const scaleTiming = offset === 0 ? "345ms cubic-bezier(0.34, 1.4, 0.64, 1) 220ms" : "280ms ease-out";
             return (
               <button
                 key={k}
@@ -263,8 +279,10 @@ export function ColourStep({
   }, [shown]);
   return (
     <>
-      <StepBody>
-        <Headline lead="Good pick." rest="Now its colour." />
+      <StepBody held>
+        <div className="ob-in">
+          <Headline lead="Good pick." rest="Now its colour." />
+        </div>
         <div className="relative mt-[72px] size-[200px]">
           <div ref={popper} className="absolute inset-0">
             {faces.map((face, i) => (
@@ -278,6 +296,7 @@ export function ColourStep({
               </div>
             ))}
           </div>
+          <div className="ob-in pointer-events-none absolute inset-0">
           {COLOURS.map((colour, i) => {
             const picked = !!own && i === at;
             const size = picked ? 36 : 20;
@@ -289,7 +308,7 @@ export function ColourStep({
                 tabIndex={-1}
                 aria-label={colour.label}
                 onClick={() => (picked ? onDone() : pick(i))}
-                className="absolute flex items-center justify-center rounded-full transition-[width,height,left,top] duration-200"
+                className="pointer-events-auto absolute flex items-center justify-center rounded-full transition-[width,height,left,top] duration-200"
                 style={{
                   width: size,
                   height: size,
@@ -306,6 +325,7 @@ export function ColourStep({
               </button>
             );
           })}
+          </div>
         </div>
       </StepBody>
       <Keys keys={[{ caps: ["←", "→"], label: "Colour" }, { caps: ["↵"], label: "This one", onClick: onDone }]} />
@@ -333,11 +353,14 @@ export function NameStep({
   const caret = colourOf(avatar)?.fill ?? "#ffffff";
   return (
     <>
-      <StepBody>
-        <Headline lead="Nice." rest="Now give it a name." />
+      <StepBody held>
+        <div className="ob-in">
+          <Headline lead="Nice." rest="Now give it a name." />
+        </div>
         <div className="mt-[72px]">
           <Face avatar={avatar} size={200} />
         </div>
+        <div className="ob-in flex flex-col items-center">
         <input
           autoFocus
           value={name}
@@ -362,6 +385,7 @@ export function NameStep({
           ))}
         </div>
         {error && <p className="mt-4 text-[13px] leading-[18px] text-[#e84447]">{error}</p>}
+        </div>
       </StepBody>
       <Keys keys={[{ caps: ["⇥"], label: "Another name", onClick: next }, { caps: ["↵"], label: "Done", onClick: done }]} />
     </>

@@ -84,24 +84,14 @@ async function readRows(repo: Repo, now: number): Promise<{ issues: Row[]; prs: 
   const at = repo.path ? ` (checked out at ${repo.path})` : "";
   const issueRows = issues.slice(0, 3).map((i) => {
     const number = i.identifier.slice(i.identifier.lastIndexOf("#"));
-    return { lead: number, title: i.title, meta: compactAge(i.createdAt, now), prompt: `Start on ${repo.slug}${number}${at}: ${i.title}` };
+    return { lead: number, title: i.title, meta: "", prompt: `Start on ${repo.slug}${number}${at}: ${i.title}` };
   });
   const prRows = (search?.prs ?? [])
     .filter((p) => p.repo.toLowerCase() === repo.slug?.toLowerCase() && p.mark.state === "OPEN")
     .slice(0, 2)
     .map(({ mark }) => {
       const title = mark.listing?.title ?? mark.headRefName;
-      const meta =
-        mark.checksState === "FAILING"
-          ? "checks failing"
-          : mark.isDraft
-            ? "draft"
-            : mark.reviewDecision === "CHANGES_REQUESTED"
-              ? "changes asked"
-              : [mark.reviewDecision === "REVIEW_REQUIRED" && "review asked", mark.listing && compactAge(mark.listing.updatedAt, now)]
-                  .filter(Boolean)
-                  .join(" ");
-      return { lead: `#${mark.number}`, title, meta, prompt: `Pick up ${repo.slug}#${mark.number}${at}: ${title}` };
+      return { lead: `#${mark.number}`, title, meta: "", prompt: `Pick up ${repo.slug}#${mark.number}${at}: ${title}` };
     });
   if (issueRows.length || prRows.length || !repo.path) return { issues: issueRows, prs: prRows, ideas: [] };
   const found = await invoke<WorkSuggestion[]>("work_suggestions", { cwd: repo.path }, LOCAL).catch(() => [] as WorkSuggestion[]);

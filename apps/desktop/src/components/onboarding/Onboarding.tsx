@@ -204,7 +204,7 @@ export function BotFlow({ onStart, start = "face" }: { onStart: (ask: DrayBotAsk
   const botName = bot?.name ?? name;
   return (
     <Page tiles held>
-      <main key={step} className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+      <main key={step} className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable_both-edges]">
         {step === "face" && <FaceStep name={reader} avatar={avatar} onChange={setAvatar} onDone={() => setStep("colour")} />}
         {step === "colour" && <ColourStep avatar={avatar} onChange={setAvatar} onDone={() => setStep("name")} />}
         {step === "name" && (
@@ -352,8 +352,10 @@ function offered(list: Model[], starred: ModelId[], current: ModelId, provider: 
 /// pull requests, issues and the bot's view of GitHub all go through `gh`. So
 /// there is no skip; once both are ready the flow moves on by itself.
 export function Setup({ agents, github, onNext }: { agents: AgentSetup; github: GithubSetup; onNext: () => void }) {
-  const shown = useStagger([...agents.rows.map((r) => r.state), github.state]);
-  const ghState = shown[shown.length - 1];
+  const shown = useStagger(agents.rows.map((r) => r.state));
+  // GitHub is a card of its own rather than one of the agents, so it answers
+  // with the first of them instead of waiting its turn after the last.
+  const ghState = shown[0] === "checking" ? "checking" : github.state;
   // What the machine had when setup first answered: why a reader stalls here
   // reads off this.
   const reported = useRef(false);
