@@ -77,7 +77,10 @@ pub mod login;
 /// success. v45 added `tab` on a terminal step and `dray terminal list`: an
 /// older server ignores the tab and acts on its one terminal, so a Ctrl-C
 /// meant for "Terminal 2" lands in another one and answers like success.
-pub const PROTOCOL_VERSION: u32 = 45;
+/// v46 let `dray sandbox connect` and `disconnect` name any provider in
+/// [`SANDBOX_PROVIDERS`]: an older server refuses all but Boat, naming Boat
+/// as the only one there is.
+pub const PROTOCOL_VERSION: u32 = 46;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -193,6 +196,10 @@ impl Request {
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
             Request::BotMemory(_) => 39,
             Request::ReadMessage(_) => 40,
+            Request::Sandbox(SandboxCall {
+                verb: SandboxRequest::Connect { provider, .. } | SandboxRequest::Disconnect { provider },
+                ..
+            }) if !provider.trim().eq_ignore_ascii_case("boat") => 46,
             Request::Sandbox(call) if call.account.is_some() => 44,
             Request::Sandbox(SandboxCall { verb: SandboxRequest::Connect { add: true, .. }, .. }) => 44,
             Request::Sandbox(SandboxCall { verb: SandboxRequest::Log { .. }, .. }) => 43,
@@ -1932,6 +1939,21 @@ pub const AGENTS: [Agent; 7] = [
     },
 ];
 
+/// A sandbox provider as `dray sandbox` names it. Not wire either: the CLI
+/// reads its help off this, and the app's `Provider` is pinned to it by a test.
+pub struct SandboxProvider {
+    /// `Provider::id`, what `dray sandbox connect` takes.
+    pub id: &'static str,
+    pub name: &'static str,
+}
+
+pub const SANDBOX_PROVIDERS: [SandboxProvider; 4] = [
+    SandboxProvider { id: "boat", name: "Boat" },
+    SandboxProvider { id: "instabox", name: "Instabox" },
+    SandboxProvider { id: "agent37", name: "Agent37" },
+    SandboxProvider { id: "e2b", name: "E2B" },
+];
+
 /// The port `dray-serve` listens on unless told otherwise.
 pub const SERVE_PORT: u16 = 7317;
 
@@ -2296,6 +2318,12 @@ mod tests {
         assert_eq!(Envelope::new(account.clone()).v, 44);
         let add = Request::Sandbox(SandboxRequest::Connect { provider: "boat".into(), key: "k".into(), add: true }.into());
         assert_eq!(Envelope::new(add.clone()).v, 44);
+        let other = Request::Sandbox(SandboxRequest::Connect { provider: "instabox".into(), key: "k".into(), add: false }.into());
+        assert_eq!(Envelope::new(other.clone()).v, 46);
+        let gone = Request::Sandbox(SandboxRequest::Disconnect { provider: "e2b".into() }.into());
+        assert_eq!(Envelope::new(gone.clone()).v, 46);
+        let boat = Request::Sandbox(SandboxRequest::Disconnect { provider: "Boat".into() }.into());
+        assert_eq!(Envelope::new(boat.clone()).v, 41);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2316,7 +2344,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed])
+            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));
