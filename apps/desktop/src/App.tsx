@@ -215,6 +215,7 @@ import { localTurnRunning, useUpdater } from "@/hooks/useUpdater";
 import { appendToDraft, onDraftWrite, readDraft, replaceInDraft, writeDraft } from "@/hooks/useDraft";
 import { draftKey, useDrafts } from "@/hooks/useDrafts";
 import { setIssueOpener } from "@/lib/issue";
+import { setCardIssueOpener } from "@/lib/issueCard";
 import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
 import { baseFixPrompt, type BaseFix } from "@/lib/baseFix";
 import { readIssueTracker, setIssueRepo, setIssueTracker } from "@/lib/issueTracker";
@@ -1235,6 +1236,22 @@ function App() {
     [setPanelTab, setPanelOpen],
   );
 
+  // The issue a chat's issue card last opened, per row like the tab pick. It
+  // joins the row's links in the Issue tab without becoming one.
+  const [cardIssues, setCardIssues] = useState<Record<string, { issue: IssueRef; click: number }>>({});
+  useEffect(() => {
+    setCardIssueOpener((sessionId, issue) => {
+      // A bot's chat draws its sessions from before an agent switch as one,
+      // so a card there can name an older session: the pane is the current one's.
+      const cwd = sessionIndexItems.find((i) => i.sessionId === sessionId)?.cwd;
+      const bot = cwd ? botAt(bots, cwd) : undefined;
+      const owner = (bot && chatOfBot(bot.id)) || sessionId;
+      setCardIssues((prev) => ({ ...prev, [rowOf(owner)]: { issue, click: Date.now() } }));
+      showPanel("issue", owner);
+    });
+    return () => setCardIssueOpener(null);
+  }, [rowOf, showPanel, sessionIndexItems, bots, chatOfBot]);
+
   /// Whether the right pane is actually on screen, as against whether the
   /// reader has asked for it.
   ///
@@ -2115,9 +2132,27 @@ function App() {
   // Straight off the index entry, which is where a link lives — so the tab is
   // there the moment a prompt tags one, with no read to wait on.
   const sessionIssues = selectedSession?.issues ?? [];
-  const hasIssueTab = sessionIssues.length > 0;
+  const cardPick = selectedSessionId ? cardIssues[rowOf(selectedSessionId)] : undefined;
+  const cardIssue = cardPick?.issue;
+  // Closable only where it is no link: a linked issue leaves by unlinking.
+  const looseCardIssue =
+    cardIssue && !sessionIssues.some((i) => i.identifier === cardIssue.identifier) ? cardIssue.identifier : null;
+  const closeCardIssue = () => {
+    if (!selectedSessionId) return;
+    const row = rowOf(selectedSessionId);
+    setCardIssues(({ [row]: _, ...rest }) => rest);
+  };
+  // A card's pick leads, so it is the row drawn open; its link stands in where
+  // the session already has one, which keeps that row's unlink.
+  const panelIssues = cardIssue
+    ? [
+        sessionIssues.find((i) => i.identifier === cardIssue.identifier) ?? cardIssue,
+        ...sessionIssues.filter((i) => i.identifier !== cardIssue.identifier),
+      ]
+    : sessionIssues;
+  const hasIssueTab = panelIssues.length > 0;
 
-  const issueData = useSessionIssues(sessionIssues, panelShown && activeTabIsIssue);
+  const issueData = useSessionIssues(panelIssues, panelShown && activeTabIsIssue);
 
   // Read here rather than in the panel, for the PR tab's reason: the row has to
   // know whether the tab exists before that tab has ever been drawn.
@@ -2640,18 +2675,20 @@ function App() {
 
   // One button, so the tab decides what it re-reads. Subagents has nothing to
   // fetch, so it gets none rather than a button that does nothing.
+  const issueRefresh = { onRefresh: issueData.refresh, loading: issueData.loading };
+  const docsRefresh = {
+    onRefresh: () => refreshActiveDoc(selectedSessionId),
+    loading: activeDoc?.body.status === "loading",
+  };
   const panelRefresh =
     activeTab === "changes"
       ? { onRefresh: changesData.refresh, loading: changesData.loading }
       : activeTab === "pr"
         ? { onRefresh: pullRequests.refresh, loading: pullRequests.loading }
         : activeTab === "issue"
-          ? { onRefresh: issueData.refresh, loading: issueData.loading }
+          ? issueRefresh
           : activeTab === "docs"
-            ? {
-                onRefresh: () => refreshActiveDoc(selectedSessionId),
-                loading: activeDoc?.body.status === "loading",
-              }
+            ? docsRefresh
             : null;
 
   // The PR tab names its pull request, merged too: its glyph, or the
@@ -4838,7 +4875,9 @@ function App() {
             switcher={!!selectedBot}
             counts={selectedBot ? { tasks: crew.filter((r) => !r.item.aside).length } : undefined}
             widthKey={shownSession.sessionId}
-            refresh={panelRefresh}
+            // Not in a bot's pane, whose strip would hold Refresh alone and
+            // read as an empty header: its views draw their own.
+            refresh={selectedBot ? null : panelRefresh}
             cwd={shownSession.cwd}
           >
             <TabBody active={activeTab === "changes"}>
@@ -4944,6 +4983,7 @@ function App() {
               <DocsPanel
                 sessionId={selectedSessionId}
                 active={panelShown && activeTab === "docs" && viewTab === "chat"}
+                refreshButton={selectedBot ? docsRefresh : undefined}
               />
               </MountOnce>
             </TabBody>
@@ -4953,9 +4993,15 @@ function App() {
             <TabBody active={hasIssueTab && activeTab === "issue"}>
               <MountOnce when={panelShown && hasIssueTab && activeTab === "issue"}>
               <IssuePanel
+                // Keyed by the click, so the picked row opens even where the
+                // reader had collapsed it.
+                key={cardPick?.click}
                 sessionId={selectedSessionId}
-                issues={sessionIssues}
+                issues={panelIssues}
                 onUnlink={unlinkIssue}
+                closable={looseCardIssue}
+                onClose={closeCardIssue}
+                refreshButton={selectedBot ? issueRefresh : undefined}
                 {...issueData}
               />
               </MountOnce>

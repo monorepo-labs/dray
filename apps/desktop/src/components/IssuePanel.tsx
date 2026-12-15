@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ChevronRight, ExternalLink, Unlink } from "lucide-react";
+import { ChevronRight, ExternalLink, Unlink, X } from "lucide-react";
 
 import Avatar from "@/components/Avatar";
 import { IssueFile, IssueImage } from "@/components/IssueAsset";
@@ -9,7 +9,9 @@ import { PriorityMenu, StatusMenu } from "@/components/IssueMenus";
 import IssueLabelChip from "@/components/IssueLabelChip";
 import IssueStateIcon, { IssuePriorityIcon } from "@/components/IssueStateIcon";
 import { Markdown } from "@/components/chat/Markdown";
+import { RefreshButton } from "@/components/RightPanel";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { relativeTime } from "@/lib/format";
 import { shortIdentifier } from "@/lib/issue";
 import { cn } from "@/lib/utils";
@@ -110,6 +112,9 @@ export default function IssuePanel({
   loading,
   unavailable,
   onUnlink,
+  closable = null,
+  onClose,
+  refreshButton,
 }: {
   sessionId: string | null;
   /// What the session is tagged with, newest last.
@@ -119,6 +124,12 @@ export default function IssuePanel({
   loading: boolean;
   unavailable: IssueUnavailable | null;
   onUnlink: (sessionId: string, key: string) => void;
+  /// The one row shown without being linked, an issue card's pick, which
+  /// closes rather than unlinks.
+  closable?: string | null;
+  onClose?: () => void;
+  /// Drawn on the first row where the pane has no strip to hold it.
+  refreshButton?: { onRefresh: () => void; loading: boolean };
 }) {
   if (!issues.length) {
     return (
@@ -134,7 +145,8 @@ export default function IssuePanel({
 
       {issues.map((issue, i) => (
         <IssueRow
-          key={issue.id}
+          // A card's pick carries no id, being no link.
+          key={issue.id || issue.identifier}
           issue={issue}
           detail={details[issue.identifier] ?? null}
           loading={loading}
@@ -143,7 +155,9 @@ export default function IssuePanel({
           // which is the one it was started against.
           defaultOpen={i === 0}
           collapsible={issues.length > 1}
-          onUnlink={sessionId ? () => onUnlink(sessionId, issue.id) : undefined}
+          onUnlink={sessionId && issue.id ? () => onUnlink(sessionId, issue.id) : undefined}
+          onClose={issue.identifier === closable ? onClose : undefined}
+          refreshButton={i === 0 ? refreshButton : undefined}
         />
       ))}
     </div>
@@ -157,6 +171,8 @@ function IssueRow({
   defaultOpen,
   collapsible,
   onUnlink,
+  onClose,
+  refreshButton,
 }: {
   issue: IssueRef;
   detail: IssueDetail | null;
@@ -167,6 +183,8 @@ function IssueRow({
   /// only point down is an affordance for nothing.
   collapsible: boolean;
   onUnlink?: () => void;
+  onClose?: () => void;
+  refreshButton?: { onRefresh: () => void; loading: boolean };
 }) {
   const [collapsed, setCollapsed] = useState(!defaultOpen);
   const open = !collapsible || !collapsed;
@@ -297,6 +315,33 @@ function IssueRow({
           >
             <ExternalLink className="size-3.5" />
           </Button>
+
+          {refreshButton && (
+            // The row's own click would collapse it.
+            <span className="contents" onClick={(e) => e.stopPropagation()}>
+              <RefreshButton {...refreshButton} />
+            </span>
+          )}
+
+          {onClose && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Close ${issue.identifier}`}
+                  className="text-muted-foreground"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClose();
+                  }}
+                >
+                  <X className="size-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Close</TooltipContent>
+            </Tooltip>
+          )}
         </div>
       </div>
 
