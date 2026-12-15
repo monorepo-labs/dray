@@ -11,8 +11,8 @@ const ROWS_SHOWN = 5;
 
 /// Above a task's composer while it has unsettled subtasks: the Waiting on you
 /// card's shape, a row per subtask, so a task idle on its own subtask reads as
-/// waiting rather than stuck. The orb holds the face's place while one works,
-/// and nothing otherwise, since a subtask waits on its task; a click opens it.
+/// waiting rather than stuck. Every row leads with an orb, working or blinking
+/// as the composer's idle one does; a click opens it.
 export default function Subtasks({
   rows,
   onOpen,
@@ -57,9 +57,11 @@ function SubtaskRow({ row, onOpen }: { row: CrewRow; onOpen: (sessionId: string,
       onPointerDown={prefetch.onPointerDown}
       className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-[var(--fill-soft,color-mix(in_oklab,var(--muted)_50%,transparent))] focus-visible:ring-2 focus-visible:ring-ring"
     >
-      <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground">
-        {row.busy && !row.asking && (
+      <span className="flex size-6 shrink-0 items-center justify-center">
+        {row.busy && !row.asking ? (
           <Orb state="working" size={24} label="Working" />
+        ) : (
+          <Orb state="idle" variant="blink" size={24} className="text-muted-foreground" />
         )}
       </span>
       <span className="min-w-0 flex-1 truncate text-ui text-foreground">{row.item.title}</span>
