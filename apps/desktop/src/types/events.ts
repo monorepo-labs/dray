@@ -3132,6 +3132,13 @@ approvalPolicy: PermissionMode | null, sandbox: string | null, writableRoots: Ar
 export type SetupSave = { branch: string, runtime: string, install: string, workspace: string | null, apps: Array<BaseApp>, env: Array<EnvSave>, };
 
 /**
+ * The ways in a sign-in dialog offers, outside the Agents page: the agent's
+ * own login first, then the key routes `add_agent_account` and the sandbox
+ * take. `providers` is who a key can be for, where the agent asks.
+ */
+export type SignInChoices = { options: Array<AuthOption>, providers: Array<ProviderChoice>, };
+
+/**
  * How the reader chose to sign in, passed through to the site.
  */
 export type SignInMethod = "github" | "google" | "email";
@@ -3181,7 +3188,12 @@ who: string | null,
 /**
  * The plan, as the CLI names it (`plus`, `pro`…). Codex's alone.
  */
-plan: string | null, at: string, };
+plan: string | null, at: string, 
+/**
+ * The method's label where it was a pasted key ("Anthropic API key"),
+ * none for the agent's own login.
+ */
+method?: string, };
 
 /**
  * One command the user may type. `name` carries no leading slash — the picker

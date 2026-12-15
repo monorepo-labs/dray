@@ -417,6 +417,9 @@ fn options(harness: Harness, provider: Option<&str>, headless: bool) -> Vec<Auth
                 Some("claude auth login --console"),
                 Some("Billed per token against your Console account."),
             ),
+            // Claude has no command that takes a key, so Dray keeps it in its
+            // Vault and points Claude's `apiKeyHelper` at the file.
+            option("api_key", "Anthropic API key", None, None),
         ],
         // The one CLI of the five with a real non-interactive key path, which
         // is why its second option takes a field where every other terminal
@@ -645,6 +648,7 @@ async fn claude(cwd: &str) -> anyhow::Result<Vec<Account>> {
         auth_type: status.auth_method.map(|method| match method.as_str() {
             "claude.ai" => "Claude subscription".to_string(),
             "apiKey" => "Anthropic Console".to_string(),
+            "api_key" | "api_key_helper" => "Anthropic API key".to_string(),
             other => other.to_string(),
         }),
         // `claude auth logout` is a real subcommand, listed by `claude auth
@@ -1146,6 +1150,7 @@ pub async fn add_agent_account(
     }
 
     match harness {
+        Harness::ClaudeCode => claude_set_key(&key).await,
         Harness::Codex => codex_set_key(&key).await,
         Harness::Pi => {
             let provider = provider.ok_or("Pick a provider first.")?;
@@ -1174,6 +1179,71 @@ pub async fn add_agent_account(
         }
         _ => Err(format!("{} cannot take a key here.", harness.label())),
     }
+}
+
+/// The Vault name a Claude API key is saved under.
+const CLAUDE_KEY_SECRET: &str = "ANTHROPIC_API_KEY";
+
+/// Saves a Claude API key to Dray's Vault and points Claude's own
+/// `apiKeyHelper` at it, which `claude auth status` then reports as
+/// `api_key_helper`. Claude has no command that stores a key, and the helper
+/// is the setting it documents for one; it outranks a subscription sign-in.
+async fn claude_set_key(key: &str) -> Result<(), String> {
+    let path = crate::secrets::save_for_agent(CLAUDE_KEY_SECRET, key)
+        .await
+        .map_err(|err| format!("couldn't save the key: {err:#}"))?;
+    let helper = claude_key_helper(&path).ok_or("Dray's Vault is in a folder Claude can't be pointed at.")?;
+    claude_edit_settings(|settings| {
+        settings.insert("apiKeyHelper".to_string(), Value::String(helper));
+        true
+    })
+}
+
+/// The helper command that prints the key from `path`, or none where the path
+/// can't be quoted for a shell.
+fn claude_key_helper(path: &Path) -> Option<String> {
+    let path = path.to_str()?;
+    (!path.contains('\'')).then(|| format!("cat '{path}'"))
+}
+
+/// Whether `helper` is one [`claude_set_key`] wrote, so a sign-out removes
+/// Dray's and leaves the reader's own alone.
+fn is_dray_key_helper(helper: &str) -> bool {
+    helper.starts_with("cat '") && helper.ends_with(&format!("{CLAUDE_KEY_SECRET}'"))
+}
+
+/// Claude's user settings file, where `CLAUDE_CONFIG_DIR` says or `~/.claude`.
+fn claude_settings_path() -> Option<PathBuf> {
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".claude")))?;
+    Some(dir.join("settings.json"))
+}
+
+/// Edits Claude's `settings.json` in place, keeping every other key. A file
+/// that isn't a JSON object is refused rather than replaced. `edit` answers
+/// whether it changed anything; nothing is written where it didn't.
+fn claude_edit_settings(edit: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<(), String> {
+    let path = claude_settings_path().ok_or("no home directory")?;
+    let mut settings = match std::fs::read_to_string(&path) {
+        Ok(raw) if raw.trim().is_empty() => Map::new(),
+        Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+            Ok(Value::Object(map)) => map,
+            _ => return Err(format!("{} isn't JSON Dray can edit; left it as it was.", path.display())),
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(err) => return Err(format!("couldn't read Claude's settings: {err}")),
+    };
+    if !edit(&mut settings) {
+        return Ok(());
+    }
+    let body = serde_json::to_string_pretty(&settings).map_err(|err| err.to_string())?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|err| format!("couldn't reach Claude's settings: {err}"))?;
+    }
+    crate::store::write_private_atomic(&path, body.as_bytes())
+        .map_err(|err| format!("couldn't write Claude's settings: {err}"))
 }
 
 /// Hands a key to Codex's own store.
@@ -1668,6 +1738,16 @@ fn agy_signed_in_as(said: &str) -> Option<String> {
 pub async fn sign_out_agent(harness: Harness, provider: Option<String>) -> Result<(), String> {
     let provider = provider.filter(|p| !p.is_empty());
 
+    if harness == Harness::ClaudeCode {
+        // `claude auth logout` leaves `apiKeyHelper` in place, so a key Dray
+        // pointed Claude at is taken away first; the logout then drops any
+        // subscription login under it, and succeeds with none (2.1.339).
+        claude_edit_settings(|settings| {
+            settings.get("apiKeyHelper").and_then(Value::as_str).is_some_and(is_dray_key_helper)
+                && settings.remove("apiKeyHelper").is_some()
+        })?;
+    }
+
     let args: Vec<&str> = match harness {
         Harness::ClaudeCode => vec!["auth", "logout"],
         Harness::Codex => vec!["logout"],
@@ -1726,6 +1806,54 @@ pub async fn sign_out_agent(harness: Harness, provider: Option<String>) -> Resul
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn agent_auth_options(harness: Harness, provider: Option<String>) -> Vec<AuthOption> {
     installed_options(harness, provider.as_deref(), HEADLESS).await
+}
+
+/// The ways in a sign-in dialog offers, outside the Agents page: the agent's
+/// own login first, then the key routes `add_agent_account` and the sandbox
+/// take. `providers` is who a key can be for, where the agent asks.
+#[derive(Debug, Clone, Default, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SignInChoices {
+    pub options: Vec<AuthOption>,
+    pub providers: Vec<ProviderChoice>,
+}
+
+/// [`SignInChoices`] for `harness`, labels taken from [`options`] so the
+/// dialogs and the Agents page name each way in alike. Empty where the
+/// agent's own login is the only way in.
+pub fn sign_in_choices(harness: Harness) -> SignInChoices {
+    let login = |id: &str, label: &str| AuthOption {
+        id: id.to_string(),
+        label: label.to_string(),
+        needs_key: false,
+        command: None,
+        hint: None,
+    };
+    let keys = |all: Vec<AuthOption>| all.into_iter().filter(|o| o.needs_key).map(|o| AuthOption { hint: None, ..o });
+    match harness {
+        Harness::ClaudeCode | Harness::Codex => {
+            let all = options(harness, None, true);
+            let Some(first) = all.iter().find(|o| !o.needs_key) else { return SignInChoices::default() };
+            let mut offered = vec![login(&first.id, &first.label)];
+            offered.extend(keys(all));
+            SignInChoices { options: offered, providers: Vec::new() }
+        }
+        Harness::Pi => SignInChoices {
+            options: vec![login("oauth", "Sign in"), AuthOption { needs_key: true, ..login("api_key", "API key") }],
+            providers: PI_PROVIDERS
+                .iter()
+                .filter(|p| p.api_key)
+                .map(|p| ProviderChoice { id: p.id.to_string(), label: p.label.to_string() })
+                .collect(),
+        },
+        _ => SignInChoices::default(),
+    }
+}
+
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn agent_sign_in_choices(harness: Harness) -> SignInChoices {
+    sign_in_choices(harness)
 }
 
 /// [`options`], with pi's sign-in moved back into its TUI where the pi
@@ -1847,6 +1975,49 @@ fn pick(offered: Vec<AuthOption>, harness: Harness, auth: &str) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sign-in dialog offers the agent's own login first and then the key
+    /// routes, with no hint under either, and a provider list only for pi.
+    #[test]
+    fn sign_in_choices_put_the_login_first_then_each_key() {
+        let claude = sign_in_choices(Harness::ClaudeCode);
+        let ids: Vec<(&str, bool)> = claude.options.iter().map(|o| (o.id.as_str(), o.needs_key)).collect();
+        assert_eq!(ids, [("claudeai", false), ("api_key", true)]);
+        assert_eq!(claude.options[1].label, "Anthropic API key");
+        assert!(claude.providers.is_empty());
+
+        let codex = sign_in_choices(Harness::Codex);
+        assert_eq!(codex.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["chatgpt", "api_key"]);
+        assert!(codex.options.iter().all(|o| o.hint.is_none() && o.command.is_none()));
+
+        let pi = sign_in_choices(Harness::Pi);
+        assert_eq!(pi.options.iter().map(|o| o.needs_key).collect::<Vec<_>>(), [false, true]);
+        assert!(pi.providers.iter().any(|p| p.id == "anthropic"));
+        assert!(!pi.providers.iter().any(|p| p.id == "openai-codex"), "openai-codex takes no key");
+
+        for harness in [Harness::Grok, Harness::Fx, Harness::OpenCode, Harness::Antigravity] {
+            assert!(sign_in_choices(harness).options.is_empty());
+        }
+    }
+
+    /// The Agents page offers the same key route for Claude, and
+    /// `add_agent_account` accepts only what that list holds.
+    #[test]
+    fn claude_takes_a_key_on_the_agents_page() {
+        let key = auth_options(Harness::ClaudeCode, None).into_iter().find(|o| o.id == "api_key").unwrap();
+        assert!(key.needs_key && key.command.is_none());
+    }
+
+    /// The helper Dray writes is the one it recognises on sign-out, and a
+    /// path a shell can't quote is refused rather than written.
+    #[test]
+    fn claude_key_helper_round_trips() {
+        let helper = claude_key_helper(Path::new("/home/a/.dray/secrets/saved/ANTHROPIC_API_KEY")).unwrap();
+        assert_eq!(helper, "cat '/home/a/.dray/secrets/saved/ANTHROPIC_API_KEY'");
+        assert!(is_dray_key_helper(&helper));
+        assert!(!is_dray_key_helper("~/bin/my-key-helper.sh"));
+        assert!(claude_key_helper(Path::new("/home/o'neil/ANTHROPIC_API_KEY")).is_none());
+    }
 
     /// agy 1.5.31's own two spellings, and its signed-out line, which names
     /// nobody.
@@ -2197,11 +2368,11 @@ mod tests {
                 for option in &options {
                     assert!(!option.id.is_empty() && !option.label.is_empty());
                 }
-                // A key-taking option must be one of the two that can take one,
+                // A key-taking option must be one of those that can take one,
                 // or the field is drawn over a route that ends in a refusal.
                 if options.iter().any(|o| o.needs_key) {
                     assert!(
-                        matches!(harness, Harness::Codex | Harness::Pi),
+                        matches!(harness, Harness::ClaudeCode | Harness::Codex | Harness::Pi),
                         "{} offers a key field it cannot honour",
                         harness.label()
                     );
@@ -2210,20 +2381,19 @@ mod tests {
         }
     }
 
-    /// Only the two harnesses with a key path take one, and an empty key never
-    /// reaches either.
+    /// Only the harnesses with a key path take one, and an empty key never
+    /// reaches any. Claude's real save is never called here: it writes this
+    /// machine's own `~/.claude/settings.json` and Vault.
     #[tokio::test]
     async fn a_key_is_refused_where_it_cannot_land() {
-        // Claude has no key form at all, so no option of its own carries one —
+        // Grok has no key form at all, so no option of its own carries one —
         // which is what makes this a refusal rather than a spawn.
-        assert!(add_agent_account(
-            Harness::ClaudeCode,
-            None,
-            "api_key".into(),
-            Some("sk-test".into())
-        )
-        .await
-        .is_err());
+        assert!(add_agent_account(Harness::Grok, None, "api_key".into(), Some("sk-test".into()))
+            .await
+            .is_err());
+        assert!(add_agent_account(Harness::ClaudeCode, None, "api_key".into(), Some("  ".into()))
+            .await
+            .is_err());
 
         // A real option, no key behind it.
         assert!(add_agent_account(Harness::Codex, None, "api_key".into(), None)

@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
+import { keyReady, NO_KEY, SignInChoice, signInChoices, useSignInChoices, type KeyPick } from "@/components/settings/SignInMethod";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import Spinner from "@/components/ui/spinner";
 import { useAgentAccounts } from "@/hooks/useAgentAccounts";
 import { rereadAgentAvailability } from "@/hooks/useAgentAvailability";
 import { failureOf, trackOnboarding } from "@/lib/analytics";
@@ -8,6 +12,7 @@ import { onFocusChange } from "@/lib/focus";
 import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
 import { IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { invoke, LOCAL } from "@/lib/transport";
+import { cn } from "@/lib/utils";
 import type { AuthOption, Harness, IntegrationsView } from "@/types/events";
 
 export type SetupState = "checking" | "ready" | "signin" | "install" | "installing" | "signing" | "failed";
@@ -33,6 +38,13 @@ export type AgentSetup = {
   /// The one thing to do about `harness`: install it, sign it in, or retry a
   /// failed install in a terminal.
   act: (harness: Harness) => void;
+  /// The agent whose way in is being picked: its own login, or an API key.
+  choosing: Harness | null;
+  closeChoice: () => void;
+  /// The agent's own login, in a terminal.
+  signInLogin: (harness: Harness) => void;
+  /// Saves a key the way the Agents page does; rejects with why not.
+  saveKey: (harness: Harness, provider: string | null, auth: string, key: string) => Promise<void>;
 };
 
 /// Every agent on this machine, read the way the Accounts tab reads them, plus
@@ -42,6 +54,7 @@ export function useAgentSetup(): AgentSetup {
   // What this screen started, keyed by agent: the accounts read can't say
   // "installing", and a login in Terminal reads as signed out until it lands.
   const [doing, setDoing] = useState<Partial<Record<Harness, { state: SetupState; error?: string }>>>({});
+  const [choosing, setChoosing] = useState<Harness | null>(null);
   // Installs handed to a terminal, looked for again when the window comes back.
   const inTerminal = useRef(new Set<Harness>());
   // Sign-ins started here, reported done once their agent reads signed in.
@@ -96,6 +109,31 @@ export function useAgentSetup(): AgentSetup {
       trackOnboarding("agent_sign_in", "failed", { harness, ...failureOf(err) });
     });
   }, []);
+
+  /// An agent that also takes an API key asks how first; the rest go
+  /// straight to their own login.
+  const beginSignIn = async (harness: Harness) => {
+    if ((await signInChoices(harness)).options.length > 1) {
+      // Back to its plain state, or a choice cancelled after an install
+      // leaves the card on Installing with nothing to press.
+      mark(harness, null);
+      setChoosing(harness);
+    } else await signIn(harness);
+  };
+
+  const saveKey = async (harness: Harness, provider: string | null, auth: string, key: string) => {
+    trackOnboarding("agent_sign_in", "shown", { harness });
+    signInsStarted.current.add(harness);
+    signInReads.current.set(harness, reads.current);
+    try {
+      await invoke("add_agent_account", { harness, provider, auth, key }, LOCAL);
+    } catch (err) {
+      signInsStarted.current.delete(harness);
+      trackOnboarding("agent_sign_in", "failed", { harness, ...failureOf(err) });
+      throw err;
+    }
+    await refresh();
+  };
 
   const rows = HARNESSES.map((harness): SetupRow => {
     const agent = agents?.find((a) => a.harness === harness);
@@ -168,7 +206,7 @@ export function useAgentSetup(): AgentSetup {
     trackOnboarding("agent_install", "done", { harness });
     rereadAgentAvailability();
     await refresh();
-    await signIn(harness);
+    await beginSignIn(harness);
   };
 
   const act = (harness: Harness) => {
@@ -184,7 +222,7 @@ export function useAgentSetup(): AgentSetup {
       mark(harness, null);
       void openUrl(GIT_PAGE);
     } else if (row.state === "signin" || row.state === "signing" || (row.state === "failed" && installed))
-      void gitFirst(harness).then((ok) => (ok ? signIn(harness) : undefined));
+      void gitFirst(harness).then((ok) => (ok ? beginSignIn(harness) : undefined));
     else if (row.state === "failed" || (row.state === "install" && inTerminal.current.has(harness))) inTerminalInstall(harness);
     else if (row.state === "install") void install(harness);
   };
@@ -193,7 +231,64 @@ export function useAgentSetup(): AgentSetup {
     rows,
     ready: rows.filter((r) => r.state === "ready"),
     act,
+    choosing,
+    closeChoice: () => setChoosing(null),
+    signInLogin: (harness) => {
+      setChoosing(null);
+      void signIn(harness);
+    },
+    saveKey,
   };
+}
+
+/// How to sign an agent in, asked before its card's sign-in: the Agents page's
+/// choice between the agent's own login and an API key, labels only.
+export function AgentMethodDialog({ setup, layer }: { setup: AgentSetup; layer?: string }) {
+  const harness = setup.choosing;
+  const choices = useSignInChoices(harness);
+  const [pick, setPick] = useState<KeyPick>(NO_KEY);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setPick(NO_KEY);
+    setError(null);
+  }, [harness]);
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!harness) return;
+    if (!pick.method) return setup.signInLogin(harness);
+    if (!keyReady(choices, pick) || busy) return;
+    setBusy(true);
+    setError(null);
+    setup
+      .saveKey(harness, pick.provider, pick.method.id, pick.key.trim())
+      .then(setup.closeChoice, (err) => setError(String(err)))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <Dialog open={!!harness} onOpenChange={(open) => !open && setup.closeChoice()}>
+      <DialogContent showClose className={cn("sm:max-w-100", layer)} overlayClassName={layer}>
+        <DialogHeader>
+          <DialogTitle>Sign in to {harness ? AGENT_LABELS[harness] : ""}</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={submit} className="flex flex-col gap-3">
+          <SignInChoice choices={choices} pick={pick} onPick={setPick} />
+          {error && <p className="text-ui break-words text-destructive">{error}</p>}
+          <div className="flex items-center justify-end gap-2">
+            <Button type="button" variant="outline" onClick={setup.closeChoice}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={!!pick.method && (!keyReady(choices, pick) || busy)}>
+              {busy && <Spinner className="size-3.5" />}
+              {pick.method ? "Save" : "Sign in"}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 export type GithubSetup = {

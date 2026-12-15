@@ -870,6 +870,21 @@ pub async fn save_secret(name: String, value: String, sink: Sink) -> Result<(), 
     Ok(())
 }
 
+/// Saves an agent's API key to the Vault for Dray's own use, answering its
+/// file. Masked from then on like any saved secret, and listed in Settings ›
+/// Vault, where it can be replaced or deleted.
+pub async fn save_for_agent(name: &str, value: &str) -> Result<PathBuf> {
+    check_name(name)?;
+    let value = value.trim();
+    if value.is_empty() || value.len() > MAX_VALUE {
+        anyhow::bail!("that is not a key");
+    }
+    let path = dir(Some("saved")).await?.join(name);
+    write_private(path.clone(), value.to_string()).await?;
+    remember(value);
+    Ok(path)
+}
+
 /// Settings' "Let agents use it without asking" switch on a saved secret.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn set_secret_always(name: String, on: bool, sink: Sink) -> Result<(), Fail> {

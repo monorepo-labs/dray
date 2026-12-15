@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { FailureLine } from "@/components/ServerUpdateLine";
+import { keyReady, NO_KEY, SignInChoice, useSignInChoices, type KeyPick } from "@/components/settings/SignInMethod";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -18,7 +19,8 @@ import type { AgentAvailability } from "@/types/events";
 
 /// Signs an agent in on `server` through the agent's own login, run there:
 /// Claude's and Antigravity's link and pasted code, or a device code for the
-/// rest. A machine asleep is woken first, and an agent it lacks is installed
+/// rest. Where the agent takes an API key, the Agents page's choice of method
+/// comes first, and a key is saved through that page's own route. A machine asleep is woken first, and an agent it lacks is installed
 /// there by its vendor's own installer. The login lands in the agent's own store on that machine;
 /// Dray never sees it.
 export default function AgentSignIn({
@@ -46,12 +48,19 @@ export default function AgentSignIn({
   // Bumped once a server too old for the sign-in has updated: it starts again
   // on the new release rather than leaving "up to date" over a dead spinner.
   const [attempt, setAttempt] = useState(0);
+  const choices = useSignInChoices(agent);
+  const [pick, setPick] = useState<KeyPick>(NO_KEY);
+  const keyed = !!pick.method;
+
+  // The machine is ready for either method: woken, and the agent on it. A key
+  // saved for an agent the machine lacks would leave a bot that can't run it.
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => setPick(NO_KEY), [agent, server]);
 
   useEffect(() => {
     if (!agent) return;
-    done.current = false;
-    setStart(null);
-    setCode("");
+    setReady(false);
     setError(null);
     let live = true;
     void (async () => {
@@ -81,6 +90,25 @@ export default function AgentSignIn({
             if (!live) return;
           }
         }
+        setReady(true);
+      } catch (e) {
+        if (live) setError(e);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [agent, server, attempt]);
+
+  useEffect(() => {
+    if (!agent || !ready || keyed) return;
+    done.current = false;
+    setStart(null);
+    setCode("");
+    setError(null);
+    let live = true;
+    void (async () => {
+      try {
         const started = await agentLogin.start(server, agent);
         if (!live) return;
         setStart(started);
@@ -103,9 +131,26 @@ export default function AgentSignIn({
       if (!done.current) void agentLogin.cancel(server);
     };
     // `onClose` changes every render; the sign-in is per opening.
-  }, [agent, server, attempt]);
+  }, [agent, server, ready, keyed, attempt]);
+
+  const saveKey = () => {
+    const harness = agent && harnessOfSignIn(agent);
+    if (!harness || !ready || !pick.method || !keyReady(choices, pick) || busy) return;
+    setBusy(true);
+    setError(null);
+    invoke("add_agent_account", { harness, provider: pick.provider, auth: pick.method.id, key: pick.key.trim() }, server)
+      .then(
+        () => {
+          done.current = true;
+          onClose(true);
+        },
+        setError,
+      )
+      .finally(() => setBusy(false));
+  };
 
   const submit = () => {
+    if (keyed) return saveKey();
     if (!code.trim() || busy) return;
     setBusy(true);
     setError(null);
@@ -143,7 +188,8 @@ export default function AgentSignIn({
             submit();
           }}
         >
-          {device && start?.code && (
+          <SignInChoice choices={choices} pick={pick} onPick={setPick} />
+          {!keyed && device && start?.code && (
             <div className="flex items-center gap-2 rounded-md bg-foreground/5 px-3 py-2">
               <span className="flex-1 font-mono text-base tracking-[0.12em] select-all">{start.code}</span>
               <Button
@@ -166,11 +212,13 @@ export default function AgentSignIn({
               {step}
             </p>
           )}
-          <Button type="button" variant={device ? "default" : "outline"} disabled={!start} onClick={() => start && void openUrl(start.url)}>
-            {start ? <ArrowUpRight /> : <Spinner className="size-3.5" />}
-            Open {label}
-          </Button>
-          {!device && (
+          {!keyed && (
+            <Button type="button" variant={device ? "default" : "outline"} disabled={!start} onClick={() => start && void openUrl(start.url)}>
+              {start ? <ArrowUpRight /> : <Spinner className="size-3.5" />}
+              Open {label}
+            </Button>
+          )}
+          {!keyed && !device && (
             <Input
               aria-label="Code"
               placeholder="Code"
@@ -183,11 +231,16 @@ export default function AgentSignIn({
           )}
           <FailureLine error={error} onUpdated={() => setAttempt((n) => n + 1)} />
           <div className="flex items-center justify-end gap-2">
-            {device && start && !error && <Spinner className="mr-auto size-3.5 text-muted-foreground" />}
+            {!keyed && device && start && !error && <Spinner className="mr-auto size-3.5 text-muted-foreground" />}
             <Button type="button" variant="outline" onClick={() => onClose(false, error ?? undefined)}>
               Cancel
             </Button>
-            {!device && (
+            {keyed ? (
+              <Button type="submit" disabled={!ready || !keyReady(choices, pick) || busy}>
+                {busy && <Spinner className="size-3.5" />}
+                Save
+              </Button>
+            ) : !device && (
               <Button type="submit" disabled={!start || !code.trim() || busy}>
                 {busy && <Spinner className="size-3.5" />}
                 Sign in
