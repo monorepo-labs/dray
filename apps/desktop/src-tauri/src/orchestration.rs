@@ -755,6 +755,10 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
         Request::SendToBot(send) if send.ask => Some(send.bot.clone()),
         _ => None,
     };
+    let settles = match &request {
+        Request::SettleSession(settle) if settle.settled => Some(settle.session_id.clone()),
+        _ => None,
+    };
     let wakes = match &request {
         Request::SettleSession(settle) if !settle.settled => Some(settle.session_id.clone()),
         Request::SendMessage(send) => Some(send.session_id.clone()),
@@ -775,7 +779,10 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
         },
     };
     let machine = placed.as_deref().unwrap_or(machine);
-    let response = elsewhere::forward(machine, &forward).await;
+    let response = match &settles {
+        Some(id) => elsewhere::forward_settle(machine, &forward, id).await,
+        None => elsewhere::forward(machine, &forward).await,
+    };
     // Its machine is the task's alone, so one that never got the task goes.
     // A lost reply proves nothing, so the machine is asked before it goes.
     // Never the bots' machine, which every cloud bot shares.
@@ -1183,6 +1190,77 @@ pub(crate) mod elsewhere {
     /// session it answers with as that machine's.
     pub async fn forward(machine: &str, forward: &Forward) -> Result<Response> {
         forward_to(&machines::on(machine).await.map_err(anyhow::Error::msg)?, forward).await
+    }
+
+    /// How often a settle waiting on a task machine looks for it gone.
+    const GONE_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+    /// [`forward`] for a settle. A task machine is deleted once every session
+    /// on it is settled, by this server's `tend` or by the app the moment the
+    /// row reads settled, while the far side may still be removing the
+    /// worktree. A deleted machine never answers, so the call sat out its
+    /// whole budget and failed a settle that had landed (#2218): its going is
+    /// the answer instead.
+    pub async fn forward_settle(machine: &str, forward: &Forward, id: &str) -> Result<Response> {
+        let saved = machines::on(machine).await.map_err(anyhow::Error::msg)?;
+        let Some(mark) = saved.byo.clone() else { return forward_to(&saved, forward).await };
+        // Read first: once the machine is gone there is nothing to read it from.
+        // A stopped one is woken here, or the settle's own wake would run unwatched.
+        let read = || async {
+            let row = machines::call(&saved, "session_index_item", json!({ "sessionId": id })).await.ok()?;
+            serde_json::from_value::<SessionIndexItem>(row).ok()
+        };
+        let row = match read().await {
+            Some(row) => Some(row),
+            None if crate::byo_boat::wake_if_stopped(&saved).await => read().await,
+            None => None,
+        };
+        let Some(mut row) = row else { return forward_to(&saved, forward).await };
+        let gone = || async {
+            !machines::load().await.iter().any(|m| m.id == saved.id) || crate::byo_boat::gone(&mark).await
+        };
+        match unless_gone(forward_to(&saved, forward), GONE_EVERY, gone).await {
+            Some(answer) => answer,
+            None => {
+                // Whoever deleted it may not have forgotten it here, and a
+                // deleted machine's row only ever reads unreachable.
+                let _ = machines::remove(&saved.id).await;
+                row.archived = true;
+                let mut session = summarize(row);
+                session.machine = Some(saved.name.clone());
+                Ok(Response::Session { session })
+            }
+        }
+    }
+
+    /// `call`'s answer, or `None` once `gone`, asked every `every` and again
+    /// on a failed answer, says its machine was deleted under it.
+    pub(crate) async fn unless_gone<T, G, F>(
+        call: impl std::future::Future<Output = Result<T>>,
+        every: std::time::Duration,
+        gone: G,
+    ) -> Option<Result<T>>
+    where
+        G: Fn() -> F,
+        F: std::future::Future<Output = bool>,
+    {
+        // Its own future in the race, so a slow provider never holds back an
+        // answer already in.
+        let watch = async {
+            loop {
+                tokio::time::sleep(every).await;
+                if gone().await {
+                    return;
+                }
+            }
+        };
+        tokio::select! {
+            answer = call => match answer {
+                Err(_) if gone().await => None,
+                answer => Some(answer),
+            },
+            () = watch => None,
+        }
     }
 
     async fn forward_to(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
@@ -2013,11 +2091,13 @@ async fn settle_session(settle: dray_proto::SettleSession, app: &Sink) -> Result
         }
     }
     // A turn running is refused inside, under the lock a send holds (#2123).
-    if settle.settled && settle.delete_worktree && item.worktree_name.is_none() {
+    // A task machine's first task works in its checkout, not a tree, and the
+    // machine itself is what goes once its tasks settle (#1927).
+    if settle.settled && settle.delete_worktree && item.worktree_name.is_none() && !item.in_place {
         bail!("session {id} has no worktree of its own to delete");
     }
     crate::set_session_flags(id, Some(settle.settled), None, None, None, app.clone()).await?;
-    if settle.settled && settle.delete_worktree {
+    if settle.settled && settle.delete_worktree && !item.in_place {
         let removed = manager().remove_worktree(id).await;
         // Removal moves `cwd` out of each tree, hidden children's first, so even
         // a refusal partway has entries past what the settle announced.
@@ -4319,6 +4399,48 @@ mod tests {
         let note = unasked_note(&unasked);
         assert!(note.contains("b-name (could not reach ws://127.0.0.1:9: refused), c-name (c-name did not answer in time)"), "{note}");
         assert!(!note.contains("a-name"), "{note}");
+    }
+
+    /// A settle forwarded to a task machine stops waiting once the machine is
+    /// deleted under it, and still reports a real failure (#2218).
+    #[tokio::test(start_paused = true)]
+    async fn a_settle_ends_when_its_machine_goes() {
+        use elsewhere::unless_gone;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let every = std::time::Duration::from_secs(3);
+        let never = || std::future::pending::<Result<u8>>();
+
+        // Hung on a deleted machine: done on the third look, not at the call's budget.
+        let looks = AtomicUsize::new(0);
+        let started = tokio::time::Instant::now();
+        let gone = || async { looks.fetch_add(1, Ordering::SeqCst) >= 2 };
+        assert!(unless_gone(never(), every, gone).await.is_none());
+        assert_eq!(started.elapsed(), every * 3);
+
+        // Answered: the answer, with the machine never looked for.
+        let looked = AtomicUsize::new(0);
+        let gone = || async { looked.fetch_add(1, Ordering::SeqCst) > 0 };
+        assert_eq!(unless_gone(async { Ok(7) }, every, gone).await.map(Result::unwrap), Some(7));
+        assert_eq!(looked.load(Ordering::SeqCst), 0);
+
+        // Answered while a slow provider is still being asked: not held back by it.
+        let started = tokio::time::Instant::now();
+        let late = async {
+            tokio::time::sleep(every + every / 3).await;
+            Ok(9)
+        };
+        let slow = || async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            false
+        };
+        assert_eq!(unless_gone(late, every, slow).await.map(Result::unwrap), Some(9));
+        assert_eq!(started.elapsed(), every + every / 3);
+
+        // Failed with the machine standing: the failure. Failed as it went: done.
+        let refused = || async { Err::<u8, _>(anyhow::anyhow!("a turn is running")) };
+        let failed = unless_gone(refused(), every, || async { false }).await;
+        assert_eq!(failed.unwrap().unwrap_err().to_string(), "a turn is running");
+        assert!(unless_gone(refused(), every, || async { true }).await.is_none());
     }
 
     /// A forwarded `'~'` is the home of the machine that runs the task.

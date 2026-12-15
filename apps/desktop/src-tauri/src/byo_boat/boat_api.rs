@@ -50,6 +50,7 @@ fn state_of(answer: &Value) -> Result<Sandbox, Refusal> {
         Some("ready" | "idle" | "running") => State::Running,
         Some("archiving" | "archived") => State::Stopped,
         Some("error" | "cancelled") => State::Failed,
+        Some("deleting" | "deleted") => State::Gone,
         _ => State::Starting,
     };
     Ok(Sandbox { id, state })
@@ -274,6 +275,7 @@ mod tests {
         assert_eq!(at("idle"), State::Running);
         assert_eq!(at("archived"), State::Stopped);
         assert_eq!(at("cancelled"), State::Failed);
+        assert_eq!(at("deleting"), State::Gone);
         assert_eq!(at("provisioning"), State::Starting);
     }
 }
