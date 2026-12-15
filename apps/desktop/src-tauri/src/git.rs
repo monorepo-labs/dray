@@ -2299,9 +2299,116 @@ fn is_stale_worktree_error(stderr: &str) -> bool {
         || stderr.contains("validation failed")
 }
 
+/// Something to start on, read off a checkout for onboarding's first-task page
+/// when its repository has no open issues or pull requests.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+pub struct WorkSuggestion {
+    pub title: String,
+    /// The branch or file it came from, drawn small beside the title.
+    pub detail: String,
+    /// Unix seconds of the commit it came from, for a "2d" after `detail`.
+    pub at: Option<i64>,
+    /// What the bot is told when it is picked.
+    pub prompt: String,
+}
+
+/// Up to four things to start on in the checkout at `cwd`: branches with
+/// unmerged work, the newest change, and the file holding the most TODOs.
+/// Empty for a folder that is no checkout.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn work_suggestions(cwd: String) -> Vec<WorkSuggestion> {
+    let now = chrono::Utc::now().timestamp();
+    let recent = |at: i64| now - at < 30 * 86_400;
+    let base = default_base(&cwd).await.unwrap_or_else(|| "HEAD".into());
+    let mut out = Vec::new();
+
+    let refs = git(&cwd, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)\t%(committerdate:unix)", "refs/heads"])
+        .await
+        .unwrap_or_default();
+    for line in refs.lines() {
+        let Some((branch, at)) = line.split_once('\t') else { continue };
+        let Ok(at) = at.parse::<i64>() else { continue };
+        if !recent(at) || out.len() == 2 {
+            break;
+        }
+        let Some(words) = branch_words(branch) else { continue };
+        let ahead = git_line(&cwd, &["rev-list", "--count", &format!("{base}..{branch}"), "--"]).await;
+        if ahead.as_deref().is_none_or(|n| n == "0") {
+            continue;
+        }
+        out.push(WorkSuggestion {
+            title: format!("Finish the {words} work"),
+            detail: branch.to_string(),
+            at: Some(at),
+            prompt: format!("Finish the work on the {branch} branch."),
+        });
+    }
+
+    if let Some(last) = git_line(&cwd, &["log", "-1", "--no-merges", "--format=%s\t%ct", &base, "--"]).await {
+        if let Some((subject, at)) = last.split_once('\t').and_then(|(s, at)| Some((s, at.parse::<i64>().ok()?))) {
+            if recent(at) {
+                let branch = base.rsplit('/').next().unwrap_or(&base);
+                out.push(WorkSuggestion {
+                    title: format!("Test the latest change: {subject}"),
+                    detail: branch.to_string(),
+                    at: Some(at),
+                    prompt: format!("Test the latest change on {branch}, \"{subject}\", and fix what fails."),
+                });
+            }
+        }
+    }
+
+    let todos = git(&cwd, &["grep", "-c", "-I", "-E", r"\b(TODO|FIXME)\b"]).await.unwrap_or_default();
+    if let Some((path, count)) = most_todos(&todos) {
+        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        out.push(WorkSuggestion {
+            title: format!("Clear the {count} TODOs in {name}"),
+            detail: name.clone(),
+            at: None,
+            prompt: format!("Clear the {count} TODOs in {path}."),
+        });
+    }
+    out
+}
+
+/// A branch's name as words for a title, or `None` for one that says nothing:
+/// the default branch, or a name a tool minted.
+fn branch_words(branch: &str) -> Option<String> {
+    let last = branch.rsplit('/').next().unwrap_or(branch);
+    if ["main", "master", "develop", "trunk"].contains(&last) || last.starts_with("worktree-") || branch.starts_with("dray/") {
+        return None;
+    }
+    let words = last.replace(['-', '_'], " ");
+    let words = words.trim();
+    (!words.is_empty()).then(|| words.to_string())
+}
+
+/// The file with the most TODOs in `git grep -c`'s answer, where it has two or
+/// more and is not vendored or built.
+fn most_todos(grep: &str) -> Option<(&str, u32)> {
+    grep.lines()
+        .filter_map(|l| l.rsplit_once(':'))
+        .filter(|(path, _)| !["node_modules/", "vendor/", "dist/", "build/", ".min."].iter().any(|skip| path.contains(skip)))
+        .filter_map(|(path, n)| Some((path, n.parse::<u32>().ok()?)))
+        .filter(|(_, n)| *n >= 2)
+        .max_by_key(|(_, n)| *n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestions_skip_minted_branches_and_vendored_todos() {
+        assert_eq!(branch_words("csv-streaming").as_deref(), Some("csv streaming"));
+        assert_eq!(branch_words("fix/retry_schedule").as_deref(), Some("retry schedule"));
+        assert_eq!(branch_words("worktree-crisp-ochre-fjord"), None);
+        assert_eq!(branch_words("main"), None);
+        let grep = "node_modules/x.js:40\nsrc/invoice-pdf.tsx:3\nsrc/a.ts:1\n";
+        assert_eq!(most_todos(grep), Some(("src/invoice-pdf.tsx", 3)));
+        assert_eq!(most_todos("src/a.ts:1\n"), None);
+    }
 
     /// The match a remote create finds its checkout by: one repository, every
     /// spelling a clone might have.

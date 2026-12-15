@@ -3648,6 +3648,24 @@ defaultBranch: string | null,
 aheadOfBase: number | null, };
 
 /**
+ * Something to start on, read off a checkout for onboarding's first-task page
+ * when its repository has no open issues or pull requests.
+ */
+export type WorkSuggestion = { title: string, 
+/**
+ * The branch or file it came from, drawn small beside the title.
+ */
+detail: string, 
+/**
+ * Unix seconds of the commit it came from, for a "2d" after `detail`.
+ */
+at: number | null, 
+/**
+ * What the bot is told when it is picked.
+ */
+prompt: string, };
+
+/**
  * What removing this worktree would cost, read once so the dialog and the
  * removal agree about what is in the way.
  */

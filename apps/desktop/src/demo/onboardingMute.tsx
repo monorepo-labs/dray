@@ -1,7 +1,7 @@
-// Onboarding's mute button on the pages it sits on: setup, the Dray Bot step
+// Onboarding's mute button on the pages it sits on: setup, the bot steps
 // and the sign-in page. `?page=bot` mounts the real onboarding flow, with
 // Tauri's IPC mocked so every agent and `gh` read as ready and the flow walks
-// itself to the Dray Bot step in about 13s. `?page=setup` has nothing
+// itself to the bot's face step in about 13s. `?page=setup` has nothing
 // installed, so the flow stops at setup. `?page=signin` mounts the real sign-in
 // page with the song started under it. The song plays for real wherever the
 // browser lets a page start audio; the button shows either way. `&ended`
@@ -9,11 +9,11 @@
 // the browser holds silent never reaches the song's end.
 
 import { mockIPC } from "@tauri-apps/api/mocks";
-import React from "react";
+import React, { useState } from "react";
 import ReactDOM from "react-dom/client";
 
 import SignInGate from "@/components/SignInGate";
-import { Flow } from "@/components/onboarding/Onboarding";
+import { BotFlow, SetupFlow } from "@/components/onboarding/Onboarding";
 import { startOnboardingMusic } from "@/components/onboarding/welcomeSounds";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
@@ -52,6 +52,12 @@ if (query.has("ended")) {
 }
 if (page === "signin") startOnboardingMusic(0);
 
+/// Setup, then the bot's pages, which the app puts past the sign-in gate.
+function Flow() {
+  const [bot, setBot] = useState(false);
+  return bot ? <BotFlow onStart={() => {}} /> : <SetupFlow onDone={() => setBot(true)} />;
+}
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <TooltipProvider>
@@ -64,7 +70,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
           onSkip={() => {}}
         />
       ) : (
-        <Flow onStart={() => {}} />
+        <Flow />
       )}
       <DemoThemeBar />
     </TooltipProvider>
