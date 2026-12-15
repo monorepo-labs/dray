@@ -2129,6 +2129,14 @@ function App() {
   const sessionIssues = selectedSession?.issues ?? [];
   const cardPick = selectedSessionId ? cardIssues[rowOf(selectedSessionId)] : undefined;
   const cardIssue = cardPick?.issue;
+  // Closable only where it is no link: a linked issue leaves by unlinking.
+  const looseCardIssue =
+    cardIssue && !sessionIssues.some((i) => i.identifier === cardIssue.identifier) ? cardIssue.identifier : null;
+  const closeCardIssue = () => {
+    if (!selectedSessionId) return;
+    const row = rowOf(selectedSessionId);
+    setCardIssues(({ [row]: _, ...rest }) => rest);
+  };
   // A card's pick leads, so it is the row drawn open; its link stands in where
   // the session already has one, which keeps that row's unlink.
   const panelIssues = cardIssue
@@ -4860,7 +4868,9 @@ function App() {
             switcher={!!selectedBot}
             counts={selectedBot ? { tasks: crew.filter((r) => !r.item.aside).length } : undefined}
             widthKey={shownSession.sessionId}
-            refresh={panelRefresh}
+            // Not on a bot's Issue view, where a strip holding Refresh alone
+            // read as an empty header. The chord still re-reads it.
+            refresh={selectedBot && activeTab === "issue" ? null : panelRefresh}
             cwd={shownSession.cwd}
           >
             <TabBody active={activeTab === "changes"}>
@@ -4981,6 +4991,8 @@ function App() {
                 sessionId={selectedSessionId}
                 issues={panelIssues}
                 onUnlink={unlinkIssue}
+                closable={looseCardIssue}
+                onClose={closeCardIssue}
                 {...issueData}
               />
               </MountOnce>
