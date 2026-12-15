@@ -38,13 +38,13 @@ const MODELS: Record<string, unknown[]> = {
   antigravity: [model("gemini-4-hydrogen", "Gemini 4 Hydrogen", "google")],
 };
 
-const hue = query.get("hue");
+const hue = Number(query.get("hue") ?? NaN);
 let bot = {
   id: "b1",
   name: "Dray Bot",
   path: "/Users/maya/.dray/bots/b1",
   created: day(0),
-  avatar: hue ? ({ shape: "round", hue: Number(hue) } as { shape: string; hue: number; colour?: string }) : { shape: "round", hue: 250, colour: "white" },
+  avatar: Number.isFinite(hue) ? ({ shape: "round", hue } as { shape: string; hue: number; colour?: string }) : { shape: "round", hue: 250, colour: "white" },
   welcome: "x",
 };
 const pr = (number: number, title: string, checks: string, reviewDecision: string | null) => ({
