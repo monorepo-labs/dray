@@ -199,7 +199,7 @@ pub async fn analytics_identity() -> Option<SurveyIdentity> {
 /// `event` is `&'static str` because every one is a literal, and taking it by
 /// value is what keeps the spawned future `'static` without an allocation.
 pub fn track(event: &'static str, properties: Value) {
-    crate::spawn(send(event, None, properties));
+    crate::spawn(send(event, Throttle::None, properties));
 }
 
 /// Reports `event` at most once per local day per `key`, for the life of this
@@ -220,7 +220,7 @@ pub fn track(event: &'static str, properties: Value) {
 /// disagrees with PostHog's project timezone at the edges for anyone outside
 /// it.
 pub fn track_daily(event: &'static str, key: String, properties: Value) {
-    crate::spawn(send(event, Some(key), properties));
+    crate::spawn(send(event, Throttle::Daily(key), properties));
 }
 
 /// Whether `key` still owes a report for `day`, marking it reported if so.
@@ -516,7 +516,7 @@ pub fn session_started(item: &SessionIndexItem) {
     crate::spawn(async move {
         let bot = crate::bots::bot_at(&item.cwd).await.is_some();
         let role = BotRole { bot, by_bot: !bot && crate::bots::in_bot_tree(&item).await };
-        send("session_started", None, session_properties(&item, role, None)).await;
+        send("session_started", Throttle::None, session_properties(&item, role, None)).await;
     });
 }
 
@@ -670,7 +670,7 @@ pub fn message_sent(session_id: String) {
     crate::spawn(async move {
         let Ok(Some(item)) = crate::store::get_session_index_item(&session_id).await else { return };
         if item.routine_run.is_none() && crate::bots::bot_at(&item.cwd).await.is_some() {
-            send("feature_used", None, json!({ "feature": "bot_message" })).await;
+            send("feature_used", Throttle::None, json!({ "feature": "bot_message" })).await;
         }
     });
 }
@@ -766,11 +766,12 @@ pub fn agent_start_failed(harness: Harness, reason: StartFailure) {
     agent_error("agent_start_failed", harness, json!(reason));
 }
 
+/// Claimed inside [`send`], after the opt-out, as a day is: claimed here, a
+/// failure while reporting was off would use up the run's one report.
 fn agent_error(kind: &'static str, harness: Harness, reason: Value) {
     let props = agent_error_properties(harness, reason);
-    if first_report(format!("{kind}/{}/{}", props["harness"], props["reason"])) {
-        error(kind, props);
-    }
+    let once = format!("{kind}/{}/{}", props["harness"], props["reason"]);
+    crate::spawn(send("error", Throttle::OncePerRun(once), error_properties(kind, props)));
 }
 
 /// A harness this build cannot name is another build's own spelling, so it
@@ -989,11 +990,31 @@ fn trim_source_path(file: &str) -> &str {
 /// surfaced an error would be worse than analytics that went missing. A
 /// non-success status is logged rather than dropped, since the two ways this
 /// silently reports nothing — a wrong key and a wrong region — both land there.
-async fn send(event: &'static str, daily_key: Option<String>, properties: Value) {
+/// How often an event may go, judged only once it is sure to.
+enum Throttle {
+    None,
+    /// Once per local day per key: [`track_daily`].
+    Daily(String),
+    /// Once per run per key.
+    OncePerRun(String),
+}
+
+impl Throttle {
+    /// Whether this event still owes its report, marking it reported if so.
+    fn claim(self) -> bool {
+        match self {
+            Throttle::None => true,
+            Throttle::Daily(key) => claim_day(key, chrono::Local::now().format("%Y-%m-%d").to_string()),
+            Throttle::OncePerRun(key) => first_report(key),
+        }
+    }
+}
+
+async fn send(event: &'static str, throttle: Throttle, properties: Value) {
     let Some(key) = api_key() else {
         // A dev build has no key, so this is the only way to see what it would
         // send: the whole property set, base included, as PostHog would get it.
-        if cfg!(debug_assertions) && enabled().await {
+        if cfg!(debug_assertions) && enabled().await && throttle.claim() {
             let props = Value::Object(event_properties(with_sign_in(event, properties).await));
             eprintln!("[analytics] would send {}", json!({ "event": event, "properties": props }));
         }
@@ -1009,10 +1030,8 @@ async fn send(event: &'static str, daily_key: Option<String>, properties: Value)
     };
 
     // After the id, never before it: see `track_daily`.
-    if let Some(daily_key) = daily_key {
-        if !claim_day(daily_key, chrono::Local::now().format("%Y-%m-%d").to_string()) {
-            return;
-        }
+    if !throttle.claim() {
+        return;
     }
 
     let props = event_properties(with_sign_in(event, properties).await);
@@ -1341,6 +1360,17 @@ mod tests {
             agent_error_properties(Harness::Other("my-agent"), json!(StartFailure::NotInstalled)),
             json!({ "harness": "other", "reason": "not_installed" })
         );
+    }
+
+    /// A failure while reporting is off must not use up the run's one report
+    /// of it, or turning the switch back on would never hear of it.
+    #[tokio::test]
+    async fn an_opted_out_failure_leaves_its_report_owed() {
+        let once = "turn_failed/\"opt_out_test\"/\"server_error\"".to_string();
+        std::env::set_var("DRAY_NO_ANALYTICS", "1");
+        send("error", Throttle::OncePerRun(once.clone()), json!({})).await;
+        std::env::remove_var("DRAY_NO_ANALYTICS");
+        assert!(first_report(once), "the slot was still free after the opted-out send");
     }
 
     /// Once per run per key, so a session failing every turn alike is one
