@@ -2359,7 +2359,14 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
     };
     let (id, from) = match made {
         Ok(made) => made,
-        Err(e) => return Err(Box::pin(size_refusal(c, &size, e)).await),
+        Err(e) => {
+            // A grown size the plan no longer starts goes too, or it would
+            // outrank the saved size the refusal lowers and every retry ask again.
+            if plan_refused(&e) {
+                edit_base(p, repo, |b| b.size = None).await?;
+            }
+            return Err(Box::pin(size_refusal(c, &size, e)).await);
+        }
     };
     edit_base(p, repo, |b| b.sandbox = Some(id.clone())).await?;
     let awake = Awake::keep(c, &id);
