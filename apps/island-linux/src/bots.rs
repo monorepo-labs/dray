@@ -223,6 +223,12 @@ fn blink(t: f64) -> f64 {
 /// colours: a radial gradient lit top left, a soft glow inside the edge, and
 /// dark eyes on every colour.
 pub fn face_svg(face: &Avatar, pixels: u32, look: Look) -> String {
+    face_svg_in(face, pixels, look, 0.)
+}
+
+/// `face_svg` with `margin` box units of room on every side, drawn `pixels`
+/// across the whole, so a face that grows or tilts past its box is not cut.
+fn face_svg_in(face: &Avatar, pixels: u32, look: Look, margin: f64) -> String {
     let shape = face.shape();
     let Some((path, eye)) = BODIES.get(shape) else { return String::new() };
     let white = face.colour().is_some_and(|(name, ..)| name == "white");
@@ -253,7 +259,7 @@ pub fn face_svg(face: &Avatar, pixels: u32, look: Look) -> String {
         .collect();
     format!(
         concat!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{px}" height="{px}" viewBox="0 0 100 100"><defs>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{px}" height="{px}" viewBox="{lo} {lo} {span} {span}"><defs>"#,
             r#"<radialGradient id="b" cx="0.32" cy="0.22" r="0.95"><stop offset="0" stop-color="{light}"/><stop offset="0.55" stop-color="{mid}"/><stop offset="1" stop-color="{deep}"/></radialGradient>"#,
             r#"<clipPath id="c"><path d="{path}"/></clipPath>"#,
             r#"<filter id="g" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="3"/></filter></defs>"#,
@@ -263,6 +269,8 @@ pub fn face_svg(face: &Avatar, pixels: u32, look: Look) -> String {
             "{eyes}</g></svg>"
         ),
         px = pixels,
+        lo = -margin,
+        span = 100. + 2. * margin,
         light = light.css(),
         mid = mid.css(),
         deep = deep.css(),
@@ -359,18 +367,23 @@ pub fn bot_face(bot: &Bot, size: f32, cx: &App) -> gpui::AnyElement {
     face(&bot.id, bot.avatar.as_ref(), size, cx)
 }
 
-/// One frame of a face `pixels` square, as BGRA premultiplied, as GPUI's
-/// images are: the listening face moves every frame, which would leave GPUI's
-/// SVG cache a raster per frame, so it is rasterised here and dropped after.
-pub fn face_pixels(face: &Avatar, pixels: u32, look: Look) -> Option<Vec<u8>> {
-    let tree = resvg::usvg::Tree::from_str(&face_svg(face, pixels, look), &Default::default()).ok()?;
-    let mut map = resvg::tiny_skia::Pixmap::new(pixels, pixels)?;
+/// One frame of a face whose box is `pixels` square, as BGRA premultiplied,
+/// as GPUI's images are, and the side of the square drawn: a tenth of the box
+/// to spare on every side, since a listening face grows up to 1.12× and tilts.
+/// It moves every frame, which would leave GPUI's SVG cache a raster per
+/// frame, so it is rasterised here and dropped after.
+pub fn face_pixels(face: &Avatar, pixels: u32, look: Look) -> Option<(Vec<u8>, u32)> {
+    let spare = (pixels as f64 * 0.1).ceil() as u32;
+    let side = pixels + 2 * spare;
+    let margin = spare as f64 * 100. / pixels as f64;
+    let tree = resvg::usvg::Tree::from_str(&face_svg_in(face, side, look, margin), &Default::default()).ok()?;
+    let mut map = resvg::tiny_skia::Pixmap::new(side, side)?;
     resvg::render(&tree, Default::default(), &mut map.as_mut());
     let mut bytes = map.take();
     for px in bytes.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
-    Some(bytes)
+    Some((bytes, side))
 }
 
 /// A branch's pull request glyph, the desktop's `PrStateIcon` as the iOS
@@ -545,11 +558,18 @@ mod tests {
                 resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap_or_else(|e| panic!("{shape} {colour}: {e}"));
             }
         }
-        let pixels = face_pixels(&Avatar::seeded("x"), 32, Look::REST).expect("drawn");
-        assert_eq!(pixels.len(), 32 * 32 * 4);
+        let (pixels, side) = face_pixels(&Avatar::seeded("x"), 30, Look::REST).expect("drawn");
+        assert_eq!((side, pixels.len()), (36, 36 * 36 * 4));
         // The middle is body, opaque; the corner is clear.
-        assert_eq!(pixels[(16 * 32 + 4) * 4 + 3], 255);
+        assert_eq!(pixels[(18 * 36 + 18) * 4 + 3], 255);
         assert_eq!(pixels[3], 0);
+        // Grown as far as a voice takes it, a round face still clears its edges.
+        let grown = Look { grow: 1.12, ..Look::REST };
+        let round = Avatar { shape: "round".into(), hue: 25., colour: Some("red".into()) };
+        let (pixels, side) = face_pixels(&round, 100, grown).expect("drawn");
+        let alpha = |x: u32, y: u32| pixels[((y * side + x) * 4 + 3) as usize];
+        assert!((0..side).all(|i| alpha(i, 0) == 0 && alpha(0, i) == 0 && alpha(side - 1, i) == 0 && alpha(i, side - 1) == 0));
+        assert_eq!(alpha(side / 2, 10), 255, "the grown top reaches past the resting box");
     }
 
     #[test]

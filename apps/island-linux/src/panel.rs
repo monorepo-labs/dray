@@ -1147,12 +1147,12 @@ fn orb(state: &Entity<Island>, shown: f32, shader: f32) -> impl IntoElement {
                 {
                     return (false, image.clone());
                 }
-                let bgra = match &face {
+                let (bgra, side) = match &face {
                     Some(face) => crate::bots::face_pixels(face, pixels, crate::bots::Look::listening(&frame))
-                        .unwrap_or_else(|| vec![0; (pixels * pixels * 4) as usize]),
-                    None => crate::orb::render(&frame, pixels),
+                        .unwrap_or_else(|| (vec![0; (pixels * pixels * 4) as usize], pixels)),
+                    None => (crate::orb::render(&frame, pixels), pixels),
                 };
-                let buffer = image::RgbaImage::from_raw(pixels, pixels, bgra).expect("a square of pixels");
+                let buffer = image::RgbaImage::from_raw(side, side, bgra).expect("a square of pixels");
                 let image = std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(buffer)]));
                 if let Some((_, old)) = island.orb_image.replace((key, image.clone())) {
                     island.retired_images.push(old);
@@ -1165,6 +1165,9 @@ fn orb(state: &Entity<Island>, shown: f32, shader: f32) -> impl IntoElement {
             image
         },
         move |bounds, image, window, cx| {
+            // A listening face's frame carries room to grow, painted round the same centre.
+            let spare = (image.size(0).width.0 as f32 / window.scale_factor() - f32::from(bounds.size.width)).max(0.) / 2.;
+            let bounds = bounds.dilate(px(spare));
             let _ = window.paint_image(bounds, bounds, gpui::Corners::default(), image, 0, false);
             // Each frame is a new image in the window's atlas; the last ones go.
             for old in done.update(cx, |island, _| std::mem::take(&mut island.retired_images)) {
