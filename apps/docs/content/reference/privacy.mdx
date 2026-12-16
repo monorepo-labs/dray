@@ -87,6 +87,7 @@ None of these go out with analytics. The one place a line of a conversation leav
 When Dray breaks, the `error` event says where, in a form that cannot carry your data:
 
 - **A crash in the app's core:** the file and line in Dray's own source code, and the thread's name. Not the crash message, since that can contain a path.
+- **The app quitting without a clean exit,** such as a crash in the window or the browser, running out of memory, or being force-quit: on the next launch, the version that stopped, whether it crashed in its core, and roughly how long it had been open (`under_1m`, `1m_10m`, `10m_1h`, `1h_6h`, `6h_1d` or `over_1d`). To know this, Dray keeps a small file, `app-running.json`, in `~/.dray` while it runs, and removes it when you quit. A crash in the core that could not be sent in time is sent then too, with `late` set. Each is sent once, and not at all with analytics off.
 - **An agent line Dray could not read:** which agent, and at which step. Not the line itself. Sent once per agent and step per run. The full line stays on your machine in `~/.dray/parse_failures.jsonl`.
 - **A failed update install:** which step failed.
 - **An agent's turn that failed:** which agent, and why, from a fixed list: `auth` (not signed in, or the login or key was turned down), `rate_limit`, `billing`, `overloaded`, `server_error`, `network`, `context_limit`, `bad_request`, `max_tokens`, `max_turns`, `refusal`, `process_exited` (the agent's process ended mid-turn) or `other`. Dray reads the agent's own error on your machine to pick the word, and sends only the word. Turns you stop yourself are not counted. Sent once per agent and reason per run.
@@ -95,7 +96,7 @@ When Dray breaks, the `error` event says where, in a form that cannot carry your
 - **An error in the app's interface nothing caught:** what kind of value was thrown (such as `TypeError`), up to eight locations in Dray's own code, and, for a failed call nobody handled, the name of Dray's command that failed. Not the message. Sent once per set of locations per run.
 - **A failed call on a path that matters,** such as sending a message, merging a pull request or reaching a server: the name of Dray's command, why it failed from a fixed list (`unreachable`, `timeout`, `signed_out`, `unknown_command`, `http_4xx`, `http_5xx`, `ipc` or `refused`), and whether it went to another machine. For Dray Cloud, the request's method and its route with every name and id cut out, such as `orgs/*/projects/*/build`. Sent once per kind of failure per run.
 
-Each carries `kind` (`panic`, `parse_failure`, `update_install`, `render`, `uncaught`, `rejection`, `call`, `turn_failed` or `agent_start_failed`) beside these.
+Each carries `kind` (`panic`, `unclean_exit`, `parse_failure`, `update_install`, `render`, `uncaught`, `rejection`, `call`, `turn_failed` or `agent_start_failed`) beside these.
 
 ## Surveys
 
