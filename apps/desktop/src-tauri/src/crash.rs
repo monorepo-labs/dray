@@ -5,9 +5,12 @@
 //! Rust at all, and a panic on the main thread takes the process before its
 //! report's POST lands. So the app writes `app-running.json` into its home
 //! once it is up ([`arm`]), and removes it on a clean quit ([`clean_exit`]). A
-//! launch that finds one left by a process no longer alive reports
-//! `error{kind: unclean_exit}`, and any panic that run recorded but never got
-//! out.
+//! launch that finds one reports `error{kind: unclean_exit}`, and any panic
+//! that run recorded but never got out.
+//!
+//! `app.lock` beside it is held for the app's life, and is what says a marker
+//! belongs to a run that is over: a pid check reads a crashed run's pid, reused
+//! by anything since, as the app still running.
 //!
 //! The app alone: its background server runs on launchd or systemd, which
 //! restart it, and reports its own way.
@@ -20,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 const FILE: &str = "app-running.json";
+const LOCK: &str = "app.lock";
 
 /// Panics kept for the next launch at most. A run panicking in a loop on one
 /// line keeps one; this caps a run panicking all over.
@@ -38,7 +42,6 @@ pub struct Panic {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Marker {
-    pid: u32,
     version: String,
     /// Unix seconds.
     started: u64,
@@ -49,6 +52,10 @@ struct Marker {
     /// Panics whose live report has not landed yet.
     #[serde(default)]
     owed: Vec<Panic>,
+    /// The run quit cleanly with panics still owed, kept here for the next
+    /// launch to send; it reports no crash.
+    #[serde(default)]
+    clean: bool,
 }
 
 /// This run's marker, `None` until [`arm`] and again after [`clean_exit`], so a
@@ -91,48 +98,59 @@ fn write(path: &Path, marker: &Marker) {
     }
 }
 
-/// Takes a marker a dead run left behind, removing it so only one launch
-/// reports it. `None` where there is none, it is unreadable, or the process
-/// that wrote it is still running — a second instance, not a crash.
-fn take_left(path: &Path, alive: impl Fn(u32) -> bool) -> Result<Option<Marker>, ()> {
-    let Ok(bytes) = std::fs::read(path) else {
-        return Ok(None);
-    };
-    let left = serde_json::from_slice::<Marker>(&bytes).ok();
-    if let Some(left) = &left {
-        if left.pid != std::process::id() && alive(left.pid) {
-            return Err(());
+/// Takes the marker an earlier run left, removing it so it reports once.
+/// Only ever called holding [`LOCK`], so that run is over.
+fn take_left(path: &Path) -> Option<Marker> {
+    let bytes = std::fs::read(path).ok()?;
+    std::fs::remove_file(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Takes [`LOCK`] for the life of this process, or `false` where another app
+/// on this home holds it. The kernel lets go when the process ends, however it
+/// ends.
+fn hold_lock(home: &Path) -> bool {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join(LOCK));
+    match file {
+        Ok(file) if file.try_lock().is_ok() => {
+            std::mem::forget(file);
+            true
+        }
+        Ok(_) => false,
+        Err(e) => {
+            eprintln!("[crash marker err] {e}");
+            false
         }
     }
-    // The remove is the claim: two launches racing over one marker, one wins.
-    if std::fs::remove_file(path).is_err() {
-        return Ok(None);
-    }
-    Ok(left)
 }
 
 /// Starts this run's marker and reports the one a crashed run left. Called
 /// once the app is up, after single-instance has sent any second launch away,
 /// so a second instance never claims the first one's marker.
 pub async fn arm() {
-    let path = match crate::store::get_home_app_dir().await {
-        Ok(home) => home.join(FILE),
+    let home = match crate::store::get_home_app_dir().await {
+        Ok(home) => home,
         Err(e) => return eprintln!("[crash marker err] {e:#}"),
     };
-    let left = match take_left(&path, crate::platform::pid_alive) {
-        Ok(left) => left,
-        // Another app on this home is running and owns the marker.
-        Err(()) => return,
-    };
+    // Another app on this home is running and owns the marker.
+    if !hold_lock(&home) {
+        return;
+    }
+    let path = home.join(FILE);
+    let left = take_left(&path);
 
     let started = now();
     let marker = Marker {
-        pid: std::process::id(),
         version: env!("CARGO_PKG_VERSION").into(),
         started,
         alive: started,
         panicked: false,
         owed: Vec::new(),
+        clean: false,
     };
     write(&path, &marker);
     *MARKER.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, marker));
@@ -188,8 +206,9 @@ fn clear_on_stop_signals() {
     }
 }
 
-/// What a crashed run's marker reports: the crash, then each panic it owed.
-/// Carries that run's version, which may not be this one's.
+/// What an earlier run's marker reports: the crash, unless it quit cleanly,
+/// then each panic it owed. Carries that run's version, which may not be this
+/// one's.
 fn report(left: &Marker) {
     for (kind, props) in reports(left) {
         crate::analytics::error(kind, props);
@@ -198,14 +217,17 @@ fn report(left: &Marker) {
 
 fn reports(left: &Marker) -> Vec<(&'static str, serde_json::Value)> {
     let version = &left.version;
-    let mut out = vec![(
-        "unclean_exit",
-        json!({
-            "app_version": version,
-            "panicked": left.panicked,
-            "uptime": uptime_bucket(left.alive.saturating_sub(left.started)),
-        }),
-    )];
+    let mut out = Vec::new();
+    if !left.clean {
+        out.push((
+            "unclean_exit",
+            json!({
+                "app_version": version,
+                "panicked": left.panicked,
+                "uptime": uptime_bucket(left.alive.saturating_sub(left.started)),
+            }),
+        ));
+    }
     for panic in &left.owed {
         out.push((
             "panic",
@@ -254,14 +276,21 @@ pub fn panic_sent(panic: &Panic) {
     with_marker(|m| m.owed.retain(|p| p != panic));
 }
 
-/// A clean quit: the marker goes, and nothing writes it back this run.
+/// A clean quit: the marker goes, and nothing writes it back this run. Panics
+/// still owed stay in it, marked clean, for the next launch to send.
 pub fn clean_exit() {
     if HOLDING.with(|h| h.get()) {
         return;
     }
     let taken = MARKER.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some((path, _)) = taken {
+    let Some((path, mut marker)) = taken else {
+        return;
+    };
+    if marker.owed.is_empty() {
         let _ = std::fs::remove_file(path);
+    } else {
+        marker.clean = true;
+        write(&path, &marker);
     }
 }
 
@@ -269,33 +298,51 @@ pub fn clean_exit() {
 mod tests {
     use super::*;
 
-    fn marker(pid: u32) -> Marker {
-        Marker { pid, version: "1.2.3".into(), started: 1000, alive: 1000 + 125, panicked: true, owed: Vec::new() }
+    fn marker() -> Marker {
+        Marker {
+            version: "1.2.3".into(),
+            started: 1000,
+            alive: 1000 + 125,
+            panicked: true,
+            owed: Vec::new(),
+            clean: false,
+        }
     }
 
-    /// A dead run's marker is taken once; a live one's is left alone.
+    /// One app per home holds the lock, and a marker is taken once.
     #[test]
-    fn a_left_marker_is_claimed_once_and_only_from_a_dead_run() {
+    fn the_lock_admits_one_app_and_a_marker_is_taken_once() {
         let dir = std::env::temp_dir().join(format!("dray-crash-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(FILE);
 
-        write(&path, &marker(424242));
-        assert!(matches!(take_left(&path, |_| true), Err(())));
-        assert!(path.exists());
+        assert!(hold_lock(&dir));
+        assert!(!hold_lock(&dir));
 
-        let left = take_left(&path, |_| false).unwrap().unwrap();
-        assert_eq!(left.pid, 424242);
+        write(&path, &marker());
+        assert_eq!(take_left(&path).unwrap().version, "1.2.3");
         assert!(!path.exists());
-        assert!(take_left(&path, |_| false).unwrap().is_none());
+        assert!(take_left(&path).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A clean quit that still owed a panic sends the panic and no crash.
+    #[test]
+    fn a_clean_quit_reports_only_its_owed_panics() {
+        let mut left = marker();
+        left.clean = true;
+        assert!(reports(&left).is_empty());
+        left.owed.push(Panic { location: Some("src/a.rs:1".into()), thread: None });
+        let sent = reports(&left);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "panic");
     }
 
     /// A crash says its version, whether it panicked and how long it ran,
     /// and each owed panic goes once, marked late.
     #[test]
     fn a_crash_reports_closed_tags_and_its_owed_panics() {
-        let mut left = marker(1);
+        let mut left = marker();
         left.owed.push(Panic { location: Some("src/lib.rs:12".into()), thread: Some("main".into()) });
         let sent = reports(&left);
         assert_eq!(
