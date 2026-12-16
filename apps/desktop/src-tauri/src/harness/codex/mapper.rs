@@ -1354,6 +1354,31 @@ mod tests {
         assert_eq!(stop_reason.as_deref(), Some("UsageLimitExceeded"));
     }
 
+    /// Codex's own kind decides the reason analytics sends, as Codex spells
+    /// it, with a sentence that names nothing.
+    #[test]
+    fn a_failed_turn_reports_codexs_own_kind() {
+        use crate::analytics::{turn_failure, TurnFailure};
+        let reason = |info: serde_json::Value| {
+            let events = map_one(
+                &mut mapper(),
+                "turn/completed",
+                json!({"threadId": "t", "turn": {"id": "turn_1", "status": "failed",
+                       "error": {"message": "Something went wrong.", "codexErrorInfo": info}}}),
+            );
+            let AgentEventPayload::TurnCompleted { status, ref stop_reason, auth_failed, ref final_text, .. } =
+                events[0].payload
+            else {
+                panic!("expected a closing turn");
+            };
+            turn_failure(status == TurnStatus::Error, stop_reason.as_deref(), auth_failed, final_text.as_deref())
+        };
+        assert_eq!(reason(json!("UsageLimitExceeded")), Some(TurnFailure::RateLimit));
+        assert_eq!(reason(json!("ContextWindowExceeded")), Some(TurnFailure::ContextLimit));
+        assert_eq!(reason(json!({"HttpConnectionFailed": {"httpStatusCode": null}})), Some(TurnFailure::Network));
+        assert_eq!(reason(json!("Unauthorized")), Some(TurnFailure::Auth));
+    }
+
     /// Codex names the case outright, which is the difference worth pinning:
     /// the discriminant decides on its own, whatever the prose beside it says,
     /// and a limit is not an auth failure however the message is worded.
