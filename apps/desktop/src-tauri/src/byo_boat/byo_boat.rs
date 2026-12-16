@@ -210,7 +210,7 @@ async fn size_refusal(c: &Conn, size: &str, e: Refusal) -> String {
     let allowed = c.allowed_sizes().await;
     let largest = allowed.iter().rev().find(|s| **s != size).copied().unwrap_or(p.default_size());
     let _ = set_saved_size(p, largest).await;
-    let name = |id: &str| size_of(p.provider, id).map_or_else(|| id.to_string(), |z| z.name);
+    let name = |id: &str| size_name(p.provider, id);
     format!("Your {} plan doesn't start {}. Switched to {}; try again.", c.label(), name(size), name(largest))
 }
 
@@ -947,6 +947,10 @@ async fn open_sign_in(
     if !live() {
         return Err(CANCELLED.into());
     }
+    // One already running counts down from its last resume, not from now.
+    if let Err(e) = c.keep_awake(&id).await {
+        eprintln!("[byo {}] couldn't keep the sign-ins sandbox up: {e}", c.account.id());
+    }
     step("Starting sign-in");
     c.put_file(&id, ".cache/dray-login/login.sh", LOGIN_SH).await?;
     exec_detached(c, &id, &format!("bash -l $HOME/.cache/dray-login/login.sh {}", agent.id), json!({})).await?;
@@ -1012,6 +1016,9 @@ pub struct SignInProgress {
     pub paste: bool,
     /// Why it failed: Boat's words, or the login's own.
     pub error: Option<String>,
+    /// Failed because the reader took longer than the login waits, or its
+    /// sandbox stopped under it: a fresh start gives a new link.
+    pub expired: bool,
 }
 
 /// The sign-in under way here on each provider, one at a time, and its
@@ -1061,6 +1068,7 @@ pub async fn boat_sign_in_start(agent: String, provider: Option<String>) -> Resu
         code: None,
         paste: found.paste,
         error: None,
+        expired: false,
     };
     let generation = {
         let slot = PROGRESS.of(p);
@@ -1087,7 +1095,9 @@ pub async fn boat_sign_in_start(agent: String, provider: Option<String>) -> Resu
                     p.code = start.code;
                 });
                 // Cancelled while its login started: ended here instead.
-                if !kept {
+                if kept {
+                    tokio::spawn(keep_up(c.clone(), generation, id));
+                } else {
                     stop_login(&c, &id, found).await;
                 }
                 !kept
@@ -1196,6 +1206,7 @@ pub async fn boat_sign_in_key(
         code: None,
         paste: false,
         error: None,
+        expired: false,
     };
     let generation = {
         let slot = PROGRESS.of(p);
@@ -1269,52 +1280,157 @@ pub async fn boat_sign_in_progress(provider: Option<String>) -> Result<Option<Si
         }
         *asked = Some(std::time::Instant::now());
     }
-    let generation = live_generation(p);
-    let (c, id) = (conn(p).await?, home_sandbox(p).await?);
-    match settle(&c, &id, &now.agent).await? {
-        Settled::Waiting => {}
-        Settled::Done => {
-            advance(p, generation, |p| {
-                p.state = SignInState::Done;
-                p.step = "Signed in".into();
-            });
-        }
-        Settled::Failed(why) => {
-            advance(p, generation, |p| {
-                p.state = SignInState::Failed;
-                p.error = Some(why);
-            });
-        }
-    }
+    check_waiting(p, &conn(p).await?).await?;
     Ok(progress(p))
 }
 
+/// Held while a sign-in's verdict is read and recorded, so the dialog's poll,
+/// [`keep_up`] and a pasted code never note one sign-in twice.
+static CHECKING: PerAccount<tokio::sync::Mutex<()>> = PerAccount::new();
+
+/// Moves a sign-in waiting on the reader on to its login's verdict, where
+/// the login has one.
+async fn check_waiting(p: Account, c: &Conn) -> Result<(), String> {
+    let _one = CHECKING.of(p).lock_owned().await;
+    let generation = live_generation(p);
+    let Some(now) = progress(p).filter(|n| n.state == SignInState::Waiting) else { return Ok(()) };
+    let id = home_sandbox(p).await?;
+    let settled = settle_waking(c, &id, &now.agent).await?;
+    conclude(p, generation, &settled);
+    Ok(())
+}
+
+/// Keeps the sign-ins sandbox up while sign-in `generation` waits on the
+/// reader, however long they take at the page: Boat stops a sandbox a set
+/// time after its last resume, busy or idle, and a login stopped under the
+/// reader refused the code they came back with (#2103). Each minute it also
+/// reads the login, so one that ended is said, and its sandbox stopped, with
+/// no dialog open to ask.
+async fn keep_up(c: Conn, generation: u64, id: String) {
+    let p = c.account;
+    for minute in 1u64.. {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let waiting = progress(p).is_some_and(|n| matches!(n.state, SignInState::Waiting | SignInState::Checking));
+        if live_generation(p) != generation || !waiting {
+            return;
+        }
+        // Well inside every provider's idle stop, which is 30 minutes.
+        if minute % 5 == 0 {
+            if let Err(e) = c.keep_awake(&id).await {
+                eprintln!("[byo {}] couldn't keep the sign-ins sandbox up: {e}", p.id());
+            }
+        }
+        if let Err(e) = check_waiting(p, &c).await {
+            eprintln!("[byo {}] couldn't read the sign-in: {e}", p.id());
+        }
+    }
+}
+
+/// What a sign-in says once [`settle`] has its login's verdict. False once a
+/// newer sign-in took over.
+fn conclude(p: Account, generation: u64, settled: &Settled) -> bool {
+    match settled {
+        Settled::Waiting => true,
+        Settled::Done => advance(p, generation, |p| {
+            p.state = SignInState::Done;
+            p.step = "Signed in".into();
+        }),
+        Settled::Failed(why) => advance(p, generation, |p| {
+            p.state = SignInState::Failed;
+            p.error = Some(why.clone());
+        }),
+        Settled::Expired => advance(p, generation, |p| {
+            p.state = SignInState::Failed;
+            p.step = "Sign-in expired".into();
+            p.error = Some(EXPIRED.into());
+            p.expired = true;
+        }),
+    }
+}
+
+/// Said for a sign-in whose login is gone with no verdict.
+const EXPIRED: &str = "The sign-in expired before the code came back. Start it again for a new link.";
+
+#[derive(Debug, PartialEq, Eq)]
 enum Settled {
     Waiting,
     Done,
     Failed(String),
+    /// The login timed out on the reader, or died with its sandbox.
+    Expired,
+}
+
+/// Where a login stands. Whether its process lives is read before its
+/// verdict, and login.sh writes the verdict before it drops `pid` and exits,
+/// so a login gone with none is one that died, never one finishing.
+const SETTLE_SH: &str = r#"d="$HOME/.cache/dray-login/$DRAY_AGENT"
+pid=$(cat "$d/pid" 2>/dev/null) && grep -qa 'dray-login/login' "/proc/$pid/cmdline" 2>/dev/null && echo alive
+echo "status=$(cat "$d/status" 2>/dev/null)"
+[ -e "$d/expired" ] && echo expired
+printf 'error=%s\n' "$(head -c 300 "$d/error" 2>/dev/null | tr '\n' ' ')"
+true"#;
+
+/// [`SETTLE_SH`]'s answer. One with no status line says nothing, and waits.
+fn settled_of(out: &str) -> Settled {
+    let field = |name: &str| out.lines().find_map(|l| l.strip_prefix(name)).map(str::trim);
+    let has = |line: &str| out.lines().any(|l| l.trim() == line);
+    let Some(status) = field("status=") else { return Settled::Waiting };
+    match status {
+        "done" => Settled::Done,
+        "failed" if has("expired") => Settled::Expired,
+        "failed" => Settled::Failed(field("error=").filter(|e| !e.is_empty()).unwrap_or("The sign-in didn't finish.").into()),
+        _ if has("alive") => Settled::Waiting,
+        _ => Settled::Expired,
+    }
 }
 
 /// Where `agent`'s login on the home sandbox stands. A finished one is
 /// noted, and the sandbox stopped once no sign-in is left running on it.
 async fn settle(c: &Conn, id: &str, agent: &str) -> Result<Settled, String> {
-    let script = "d=\"$HOME/.cache/dray-login/$DRAY_AGENT\"; cat \"$d/status\" 2>/dev/null || echo waiting; echo; head -c 300 \"$d/error\" 2>/dev/null; true";
-    let ran = exec(c, id, script, json!({ "DRAY_AGENT": agent }), 30).await?;
-    let mut lines = ran.stdout.lines();
-    let settled = match lines.next().unwrap_or_default().trim() {
-        "done" => Settled::Done,
-        "failed" => {
-            let why = lines.map(str::trim).find(|l| !l.is_empty()).unwrap_or("The sign-in didn't finish.");
-            Settled::Failed(why.to_string())
+    let ran = exec(c, id, SETTLE_SH, json!({ "DRAY_AGENT": agent }), 30).await?;
+    let settled = settled_of(&ran.stdout);
+    match settled {
+        Settled::Waiting => return Ok(settled),
+        Settled::Done => {
+            let (who, plan) = signed_in_as(c, id, agent).await;
+            note_signed_in(c, agent, SignedIn { who, plan, at: now_rfc3339(), method: None }).await?;
         }
-        _ => return Ok(Settled::Waiting),
-    };
-    if matches!(settled, Settled::Done) {
-        let (who, plan) = signed_in_as(c, id, agent).await;
-        note_signed_in(c, agent, SignedIn { who, plan, at: now_rfc3339(), method: None }).await?;
+        Settled::Failed(_) | Settled::Expired => {}
     }
     rest_home(c, id).await;
     Ok(settled)
+}
+
+/// [`settle`], waking the sandbox where it stopped under the login. Boat
+/// keeps a stopped machine ten minutes, and a resume within them usually
+/// finds the login still running, so the reader's code can still land.
+async fn settle_waking(c: &Conn, id: &str, agent: &str) -> Result<Settled, String> {
+    match settle(c, id, agent).await {
+        Ok(settled) => Ok(settled),
+        Err(e) => match wake_home(c, id).await {
+            Ok(true) => settle(c, id, agent).await,
+            Ok(false) => Ok(Settled::Expired),
+            Err(_) => Err(e),
+        },
+    }
+}
+
+/// Brings the sign-ins sandbox back where it stopped. False where it is gone.
+async fn wake_home(c: &Conn, id: &str) -> Result<bool, String> {
+    match c.get(id).await {
+        Ok(sandbox) if sandbox.failed() => Ok(false),
+        Ok(sandbox) => {
+            if sandbox.stopped() {
+                c.resume(id).await?;
+            }
+            if !sandbox.running() {
+                c.wait_running(id, START).await?;
+            }
+            Ok(true)
+        }
+        Err(e) if e.not_found() => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Records `agent` signed in on the sign-ins sandbox and has every base take
@@ -1469,46 +1585,47 @@ pub async fn boat_sign_in_code(code: String, provider: Option<String>) -> Result
     let agent = progress(p)
         .and_then(|p| AGENTS.iter().find(|a| a.id == p.agent && a.paste))
         .unwrap_or(&AGENTS[0]);
+    // Past the dialog's poll and keep_up, which would read this login's
+    // verdict too.
+    let _one = CHECKING.of(p).lock_owned().await;
     let generation = live_generation(p);
     advance(p, generation, |p| {
         p.state = SignInState::Checking;
         p.step = "Checking code".into();
         p.error = None;
     });
-    let sent = exec(&c, &id, CODE_SH, json!({ "DRAY_CODE": code, "DRAY_AGENT": agent.id }), 90).await;
+    // A sandbox stopped under the login is woken first: its login may live.
+    let sent = match wake_home(&c, &id).await {
+        Ok(true) => exec(&c, &id, CODE_SH, json!({ "DRAY_CODE": code, "DRAY_AGENT": agent.id }), 90).await,
+        Ok(false) => Ok(Ran { exit: 3, stdout: String::new() }),
+        Err(e) => Err(e),
+    };
     let outcome = match sent {
-        Ok(ran) if ran.exit == 3 => Settled::Failed("That sign-in has ended. Start it again.".into()),
+        // The login is gone: its verdict where it left one, else expired.
+        Ok(ran) if ran.exit == 3 => match settle(&c, &id, agent.id).await {
+            Ok(Settled::Waiting) => Settled::Failed("That sign-in has ended. Start it again.".into()),
+            Ok(settled) => settled,
+            Err(_) => Settled::Expired,
+        },
         Ok(ran) if ran.exit == 4 || ran.exit == 5 => {
             Settled::Failed(format!("{}'s sign-in didn't take the code. Start it again.", agent.label))
         }
         Ok(_) => settle(&c, &id, agent.id).await?,
         Err(e) => Settled::Failed(e),
     };
-    match outcome {
-        Settled::Done => {
-            advance(p, generation, |p| {
-                p.state = SignInState::Done;
-                p.step = "Signed in".into();
-            });
-            Ok(())
-        }
+    let outcome = match outcome {
         Settled::Waiting => {
-            let why = format!("{} didn't answer. Start the sign-in again.", agent.label);
             stop_login(&c, &id, agent).await;
             rest_home(&c, &id).await;
-            advance(p, generation, |p| {
-                p.state = SignInState::Failed;
-                p.error = Some(why.clone());
-            });
-            Err(why)
+            Settled::Failed(format!("{} didn't answer. Start the sign-in again.", agent.label))
         }
-        Settled::Failed(why) => {
-            advance(p, generation, |p| {
-                p.state = SignInState::Failed;
-                p.error = Some(why.clone());
-            });
-            Err(why)
-        }
+        settled => settled,
+    };
+    conclude(p, generation, &outcome);
+    match outcome {
+        Settled::Done => Ok(()),
+        Settled::Failed(why) => Err(why),
+        _ => Err(EXPIRED.into()),
     }
 }
 
@@ -1522,7 +1639,7 @@ pub async fn boat_sign_in_state(agent: String, provider: Option<String>) -> Resu
     Ok(match settle(&c, &id, &agent).await? {
         Settled::Waiting => "waiting",
         Settled::Done => "done",
-        Settled::Failed(_) => "failed",
+        Settled::Failed(_) | Settled::Expired => "failed",
     }
     .into())
 }
@@ -1810,6 +1927,10 @@ pub struct BoatBase {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(skip)]
     pub logins_due: bool,
+    /// The size a build moved up to once a step ran out of memory: every
+    /// build after starts there, or at the reader's size where larger.
+    #[serde(default)]
+    pub size: Option<String>,
 }
 
 /// An app whose build failed, by its path in the setup.
@@ -1958,6 +2079,7 @@ async fn edit_base(p: Account, repo: &str, change: impl FnOnce(&mut BoatBase)) -
                     failed_apps: Vec::new(),
                     cancelled_at: None,
                     logins_due: false,
+                    size: None,
                 });
                 bases.sort_by(|a, b| a.repo.cmp(&b.repo));
                 bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)).unwrap_or_default()
@@ -2269,6 +2391,16 @@ async fn step_to(p: Account, repo: &str, at: usize, state: StepState, detail: Op
 /// [`base_sandbox`]'s word for a sandbox made from the base there is.
 const FROM_BASE: &str = "From base";
 
+/// The size `base` builds at: the one a build last moved up to for memory,
+/// or [`base_size`] where that is larger.
+async fn build_size(p: Account, base: &BoatBase) -> String {
+    let size = base_size(p).await;
+    match base.size.as_deref() {
+        Some(grown) if p.rank(grown) > p.rank(&size) => grown.to_string(),
+        _ => size,
+    }
+}
+
 /// How often a base job renews its sandbox's awake timer: well inside
 /// [`sandbox::AWAKE_TTL`], so one renewal failing still leaves time for the next.
 const BUILD_AWAKE_EVERY: Duration = Duration::from_secs(sandbox::AWAKE_TTL / 6);
@@ -2322,13 +2454,13 @@ impl Drop for Awake {
 }
 
 /// A running sandbox to build `repo`'s base on, kept awake while the job
-/// holds it, and where it came from: the base there is where `current`, else
-/// the reader's sign-ins, else Dray's bare image. Noted on the base, so a
-/// failure deletes it.
-async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> Result<(String, String, Awake), String> {
+/// holds it, where it came from, and its size: the base there is where
+/// `current`, else the reader's sign-ins, else Dray's bare image. Noted on the
+/// base, so a failure deletes it.
+async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> Result<Made, String> {
     let p = c.account;
     let home = read_home(p).await.sandbox;
-    let size = base_size(p).await;
+    let size = build_size(p, base).await;
     let name = format!("{repo} base");
     let from_home = format!("From {}", c.label());
     let made = if current && base.kept.is_some() {
@@ -2344,12 +2476,19 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
     };
     let (id, from) = match made {
         Ok(made) => made,
-        Err(e) => return Err(Box::pin(size_refusal(c, &size, e)).await),
+        Err(e) => {
+            // A grown size the plan no longer starts goes too, or it would
+            // outrank the saved size the refusal lowers and every retry ask again.
+            if plan_refused(&e) {
+                edit_base(p, repo, |b| b.size = None).await?;
+            }
+            return Err(Box::pin(size_refusal(c, &size, e)).await);
+        }
     };
     edit_base(p, repo, |b| b.sandbox = Some(id.clone())).await?;
     let awake = Awake::keep(c, &id);
     c.wait_running(&id, START).await?;
-    Ok((id, from, awake))
+    Ok(Made { id, from, size, awake })
 }
 
 /// A build with a cheap model's help where `helper` names one: the precheck
@@ -2428,17 +2567,19 @@ async fn assisted(
 }
 
 /// Runs `setup`'s build on `repo`'s base, its steps `lead` places down the
-/// list where a precheck or an auto fix heads it.
+/// list where a precheck or an auto fix heads it, and one further down for
+/// each Resize a step running out of memory puts in.
 async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usize) -> Result<(), String> {
     let p = c.account;
     let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
-    let step_to = |at: usize, state: StepState, detail: Option<String>| step_to(p, repo, lead + at, state, detail);
+    let early = |at: usize, state: StepState, detail: Option<String>| step_to(p, repo, lead + at, state, detail);
 
-    step_to(0, StepState::Running, None).await?;
-    let (id, from, awake) = base_sandbox(c, repo, &base, current).await?;
-    step_to(0, StepState::Done, None).await?;
+    early(0, StepState::Running, None).await?;
+    let Made { id, from, size, awake } = base_sandbox(c, repo, &base, current).await?;
+    let mut machine = Machine { lead, size, awake: Some(awake) };
+    early(0, StepState::Done, None).await?;
 
-    step_to(1, StepState::Running, None).await?;
+    early(1, StepState::Running, None).await?;
     // No branch named is the repo's default, which a fresh clone is on.
     let clone = format!(
         "{CLONE_SH}\ncd \"$HOME/dray/$n\" && git fetch -q origin && if [ -n \"$DRAY_BRANCH\" ]; then git checkout -q \"$DRAY_BRANCH\" && git pull -q --ff-only origin \"$DRAY_BRANCH\"; else git pull -q --ff-only; fi"
@@ -2447,11 +2588,11 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
     if ran.exit != 0 {
         return Err(format!("Couldn't clone {repo}. Sign in to GitHub for a private repo."));
     }
-    step_to(1, StepState::Done, None).await?;
+    early(1, StepState::Done, None).await?;
 
     // A base's own logins may be dead since; the sign-ins sandbox's are current.
     let from = if from == FROM_BASE {
-        step_to(2, StepState::Running, None).await?;
+        early(2, StepState::Running, None).await?;
         match copy_logins(c, &id).await {
             Ok(true) => format!("From {}", c.label()),
             Ok(false) => from,
@@ -2466,35 +2607,140 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
     } else {
         from
     };
-    step_to(2, StepState::Done, Some(from)).await?;
+    early(2, StepState::Done, Some(from)).await?;
 
-    step_to(3, StepState::Running, None).await?;
+    early(3, StepState::Running, None).await?;
     if !setup.install.trim().is_empty() {
-        if let Err(failure) = run_step(c, &id, repo, "install", &setup.install).await {
-            fail_step(p, repo, lead + 3, &failure).await?;
+        if let Err(failure) = run_growing(c, &id, repo, "install", &setup.install, 3, &mut machine).await? {
+            fail_step(p, repo, machine.lead + 3, &failure).await?;
             return Err(failure.error);
         }
     }
-    step_to(3, StepState::Done, None).await?;
+    step_to(p, repo, machine.lead + 3, StepState::Done, None).await?;
 
     // An app that fails to build is marked and passed over: the install and
     // every other app still make a base worth starting tasks from.
     let apps = buildable(setup);
     for (i, app) in apps.iter().enumerate() {
         let at = FIRST_APP_STEP + i;
-        step_to(at, StepState::Running, None).await?;
-        match run_step(c, &id, repo, &format!("build-{i}"), &app.build).await {
-            Ok(()) => step_to(at, StepState::Done, None).await?,
+        step_to(p, repo, machine.lead + at, StepState::Running, None).await?;
+        match run_growing(c, &id, repo, &format!("build-{i}"), &app.build, at, &mut machine).await? {
+            Ok(()) => step_to(p, repo, machine.lead + at, StepState::Done, None).await?,
             Err(failure) => {
-                fail_step(p, repo, lead + at, &failure).await?;
+                fail_step(p, repo, machine.lead + at, &failure).await?;
                 let failed = AppFailure { path: app.path.clone(), error: failure.error, log: failure.log };
                 edit_base(p, repo, |b| b.failed_apps.push(failed)).await?;
             }
         }
     }
 
-    step_to(FIRST_APP_STEP + apps.len(), StepState::Running, None).await?;
+    step_to(p, repo, machine.lead + FIRST_APP_STEP + apps.len(), StepState::Running, None).await?;
+    let awake = machine.awake.take().unwrap_or_else(|| Awake::keep(c, &id));
     save(c, repo, &base, &id, awake).await
+}
+
+/// A sandbox [`base_sandbox`] made for a base job.
+struct Made {
+    id: String,
+    from: String,
+    size: String,
+    awake: Awake,
+}
+
+/// A build's sandbox as it grows: its size now, where its steps start in the
+/// list once each Resize has gone in above the step it reran, and its awake
+/// renewals, which stop while it resizes.
+struct Machine {
+    lead: usize,
+    size: String,
+    awake: Option<Awake>,
+}
+
+/// [`run_step`], and each time the step runs out of memory, the sandbox
+/// moved up one size its plan starts and the step run again on the same
+/// disk, so what built before it stays built. The size is saved on the base
+/// at once, so the next build starts there. With no larger size, the step
+/// fails saying so and nothing else. A resize that fails otherwise leaves the
+/// sandbox in no state to build on, so it fails the build (the outer error).
+async fn run_growing(
+    c: &Conn,
+    id: &str,
+    repo: &str,
+    step: &str,
+    command: &str,
+    at: usize,
+    machine: &mut Machine,
+) -> Result<Result<(), StepFailure>, String> {
+    let p = c.account;
+    loop {
+        let failure = match run_step(c, id, repo, step, command).await {
+            Err(failure) if failure.oom => failure,
+            done => return Ok(done),
+        };
+        let out_of_memory = StepFailure { error: format!("Ran out of memory on {}.", size_name(p.provider, &machine.size)), ..failure };
+        let Some(next) = larger_size(c, &machine.size).await else { return Ok(Err(out_of_memory)) };
+        // The Resize step goes in just above the step it reruns.
+        let resize_at = machine.lead + at;
+        let name = format!("Resize to {}", size_name(p.provider, next));
+        edit_base(p, repo, |b| {
+            let row = BuildStep { name, detail: None, state: StepState::Running, log: None };
+            b.steps.insert(resize_at.min(b.steps.len()), row);
+        })
+        .await?;
+        machine.lead += 1;
+        // A renewal must never reach a stopped sandbox: on Agent37 it wakes one.
+        if let Some(awake) = machine.awake.take() {
+            awake.end().await;
+        }
+        let resized = resize(c, id, next).await;
+        machine.awake = Some(Awake::keep(c, id));
+        match resized {
+            Ok(()) => {}
+            // The plan changed since its sizes were read: back at the old size, the step fails as at the largest.
+            Err(e) if plan_refused(&e) || e.code == sandbox::NO_RESIZE => {
+                eprintln!("[byo {}] couldn't resize {repo}'s build to {next}: {e}", p.id());
+                if !c.get(id).await.is_ok_and(|s| s.running()) {
+                    c.resume(id).await?;
+                    c.wait_running(id, START).await?;
+                }
+                edit_base(p, repo, |b| {
+                    if resize_at < b.steps.len() {
+                        b.steps.remove(resize_at);
+                    }
+                })
+                .await?;
+                machine.lead -= 1;
+                return Ok(Err(out_of_memory));
+            }
+            // The build's failure marks the Resize step with why; the step
+            // it would have rerun never ran again.
+            Err(e) => {
+                step_to(p, repo, machine.lead + at, StepState::Waiting, None).await?;
+                return Err(e.into());
+            }
+        }
+        machine.size = next.to_string();
+        edit_base(p, repo, |b| b.size = Some(next.to_string())).await?;
+        step_to(p, repo, resize_at, StepState::Done, None).await?;
+    }
+}
+
+/// The next size up `size` that the reader's plan starts, if any.
+async fn larger_size(c: &Conn, size: &str) -> Option<&'static str> {
+    let rank = c.account.rank(size)?;
+    let allowed = c.allowed_sizes().await;
+    c.account.sizes()[rank + 1..].iter().map(|(id, ..)| *id).find(|id| allowed.contains(id))
+}
+
+/// Moves a build's sandbox to `size` and waits for it to run again.
+async fn resize(c: &Conn, id: &str, size: &str) -> Result<(), Refusal> {
+    c.resize(id, size).await?;
+    c.wait_running(id, START).await.map_err(|said| Refusal::new(c.label(), &said))
+}
+
+/// A size as the app names it, `8 vCPU · 16 GB`, else its provider's id.
+fn size_name(p: Provider, id: &str) -> String {
+    size_of(p, id).map_or_else(|| id.to_string(), |z| z.name)
 }
 
 /// The steps an Update Dray shows, in order.
@@ -2516,7 +2762,7 @@ async fn base_sign_ins(c: &Conn, repo: &str) -> Result<(), String> {
     let p = c.account;
     let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
     step_to(p, repo, 0, StepState::Running, None).await?;
-    let (id, from, awake) = base_sandbox(c, repo, &base, true).await?;
+    let Made { id, from, awake, .. } = base_sandbox(c, repo, &base, true).await?;
     step_to(p, repo, 0, StepState::Done, Some(from)).await?;
 
     step_to(p, repo, 1, StepState::Running, None).await?;
@@ -2535,7 +2781,7 @@ async fn update_base_dray(c: &Conn, repo: &str, channel: &str, at_least: Option<
     let p = c.account;
     let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
     step_to(p, repo, 0, StepState::Running, None).await?;
-    let (id, from, awake) = base_sandbox(c, repo, &base, true).await?;
+    let Made { id, from, awake, .. } = base_sandbox(c, repo, &base, true).await?;
     step_to(p, repo, 0, StepState::Done, Some(from)).await?;
 
     step_to(p, repo, 1, StepState::Running, None).await?;
@@ -2698,6 +2944,8 @@ async fn saved_snapshot(c: &Conn, name: &str) -> Result<(), String> {
 struct StepFailure {
     error: String,
     log: Option<String>,
+    /// It ran out of memory: a larger sandbox may get it through.
+    oom: bool,
 }
 
 /// How much of a failed step's output is kept: its last megabyte, which
@@ -2722,12 +2970,13 @@ async fn run_step(c: &Conn, id: &str, repo: &str, step: &str, command: &str) -> 
     exec_detached(c, id, &format!("bash -l $HOME/.cache/dray-base/run.sh {step}"), Value::Object(vars)).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
     let read = format!("cat \"$HOME/.cache/dray-base/{step}.status\" 2>/dev/null || echo running");
-    let timed_out = loop {
+    let (timed_out, oom) = loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
         match exec(c, id, &read, json!({}), 30).await?.stdout.trim() {
             "done" => return Ok(()),
-            "failed" => break false,
-            _ if tokio::time::Instant::now() > deadline => break true,
+            "failed" => break (false, false),
+            "oom" => break (false, true),
+            _ if tokio::time::Instant::now() > deadline => break (true, false),
             _ => {}
         }
     };
@@ -2750,12 +2999,12 @@ async fn run_step(c: &Conn, id: &str, repo: &str, step: &str, command: &str) -> 
         (false, true) => "Failed with no output.".to_string(),
         (false, false) => said,
     };
-    Err(StepFailure { error, log })
+    Err(StepFailure { error, log, oom })
 }
 
 impl From<String> for StepFailure {
     fn from(error: String) -> Self {
-        StepFailure { error, log: None }
+        StepFailure { error, log: None, oom: false }
     }
 }
 
@@ -3818,6 +4067,65 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         assert_eq!(String::from_utf8_lossy(&out.stdout), token);
     }
 
+    /// A login is waiting only while its process lives; one gone with no
+    /// verdict died with its sandbox, and one that timed out on the reader
+    /// is expired, not failed, so the dialog offers a fresh link (#2103).
+    #[test]
+    fn a_login_gone_or_timed_out_reads_expired() {
+        assert_eq!(settled_of("alive\nstatus=\nerror=\n"), Settled::Waiting);
+        assert_eq!(settled_of("status=\nerror=\n"), Settled::Expired);
+        assert_eq!(settled_of("status=failed\nexpired\nerror=The sign-in timed out.\n"), Settled::Expired);
+        assert_eq!(settled_of("status=failed\nerror=That code wasn't accepted.\n"), Settled::Failed("That code wasn't accepted.".into()));
+        assert_eq!(settled_of("status=failed\nerror=\n"), Settled::Failed("The sign-in didn't finish.".into()));
+        assert_eq!(settled_of("status=done\nerror=\n"), Settled::Done);
+        assert_eq!(settled_of(""), Settled::Waiting, "an answer saying nothing never ends a sign-in");
+    }
+
+    /// A finishing login must never read as a dead one: login.sh writes its
+    /// verdict before it drops the `pid` [`SETTLE_SH`] reads it alive by.
+    #[test]
+    fn login_sh_writes_its_verdict_before_dropping_its_pid() {
+        let at = |needle: &str| LOGIN_SH.find(needle).unwrap_or_else(|| panic!("login.sh has {needle}"));
+        assert!(at(r#"echo done >"$dir/status""#) < at(r#"rm -f "$dir/pid""#));
+        assert!(!LOGIN_SH.contains(r#""$dir/in" "$dir/pid""#), "pid goes on its own, after the verdict");
+    }
+
+    /// [`SETTLE_SH`] against the files login.sh leaves, its pid a live process
+    /// run as login.sh is, then one that has exited.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn settle_sh_reads_the_login_as_login_sh_leaves_it() {
+        let home = std::env::temp_dir().join(format!("dray-settle-test-{}", std::process::id()));
+        let dir = home.join(".cache/dray-login/claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = || {
+            let out = std::process::Command::new("bash")
+                .args(["-c", SETTLE_SH])
+                .env("HOME", &home)
+                .env("DRAY_AGENT", "claude")
+                .output()
+                .unwrap();
+            settled_of(&String::from_utf8_lossy(&out.stdout))
+        };
+        let script = dir.join("login.sh").display().to_string().replace(".cache/dray-login/claude/", ".cache/dray-login/");
+        let mut login = std::process::Command::new("bash").args(["-c", "sleep 30; true", &script]).spawn().unwrap();
+        std::fs::write(dir.join("pid"), login.id().to_string()).unwrap();
+        assert_eq!(read(), Settled::Waiting, "its login runs");
+        login.kill().unwrap();
+        login.wait().unwrap();
+        assert_eq!(read(), Settled::Expired, "its login died with no verdict");
+        std::fs::write(dir.join("status"), "failed\n").unwrap();
+        std::fs::write(dir.join("error"), "The sign-in timed out.").unwrap();
+        std::fs::write(dir.join("expired"), "").unwrap();
+        assert_eq!(read(), Settled::Expired, "it timed out on the reader");
+        std::fs::remove_file(dir.join("expired")).unwrap();
+        std::fs::write(dir.join("error"), "That code wasn't accepted.").unwrap();
+        assert_eq!(read(), Settled::Failed("That code wasn't accepted.".into()));
+        std::fs::write(dir.join("status"), "done\n").unwrap();
+        assert_eq!(read(), Settled::Done);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     /// The sign-ins sandbox's logins reach a base whole, over the base's own,
     /// and only under the key minted for the copy: the bundle is ciphertext.
     #[test]
@@ -4044,6 +4352,26 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             assert!(c.get(&id).await.unwrap().stopped(), "{who}");
             c.resume(&id).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             c.wait_running(&id, START).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+
+            // A build out of memory moves its sandbox to another size, disk
+            // kept; E2B has the one size and says it can't.
+            match c.allowed_sizes().await.into_iter().find(|s| *s != size) {
+                Some(other) if p != Provider::E2b => {
+                    resize(&c, &id, other).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+                    assert!(c.get(&id).await.unwrap().running(), "{who}: back up after a resize");
+                    let read = exec(&c, &id, "cat \"$HOME/notes/x.txt\"", json!({}), 30).await.unwrap();
+                    assert_eq!(read.stdout, text, "{who}: a resize keeps the disk");
+                }
+                _ => assert_eq!(c.resize(&id, size).await.unwrap_err().code, sandbox::NO_RESIZE, "{who}"),
+            }
+            if p == Provider::Boat {
+                assert_eq!(larger_size(&c, "small").await, Some("default"), "one size up");
+                assert_eq!(larger_size(&c, "default").await, None, "large is past this plan");
+                let refused = resize(&c, &id, "large").await.unwrap_err();
+                assert!(plan_refused(&refused), "{who}: a size the plan lacks is refused as a plan's");
+                c.resume(&id).await.unwrap();
+                c.wait_running(&id, START).await.unwrap();
+            }
 
             let name = p.snapshot_name("o/r", &snapshot_tag());
             assert!(c.keeps_snapshots().await, "{who}");
@@ -4280,6 +4608,34 @@ BUILD FAILED in 41s\n\
         assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
     }
 
+    /// run.sh says `oom` where the step was killed for memory, however its
+    /// tool passed the kill on, and `failed` for any other failure.
+    #[test]
+    fn a_step_killed_for_memory_reads_oom() {
+        let home = std::env::temp_dir().join(format!("dray-run-sh-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(home.join("dray/r")).unwrap();
+        let script = home.join("run.sh");
+        std::fs::write(&script, RUN_SH).unwrap();
+        let status = |cmd: &str| {
+            let ran = std::process::Command::new("bash")
+                .arg(&script)
+                .arg("s")
+                .env("HOME", &home)
+                .env("DRAY_REPO", "o/r")
+                .env("DRAY_CMD", cmd)
+                .status()
+                .unwrap();
+            assert!(ran.success());
+            std::fs::read_to_string(home.join(".cache/dray-base/s.status")).unwrap().trim().to_string()
+        };
+        assert_eq!(status("true"), "done");
+        assert_eq!(status("echo 'error: nope'; exit 1"), "failed");
+        assert_eq!(status("kill -9 $$"), "oom", "killed outright: 137");
+        // cargo passes a compiler's kill on as its own exit 101.
+        assert_eq!(status("echo 'process didn'\''t exit successfully: `rustc` (signal: 9, SIGKILL: kill)'; exit 101"), "oom");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
     #[test]
     fn sizes_are_named_by_spec_and_plan_refusals_read() {
         assert_eq!(size_of(Provider::Boat, "large").unwrap().name, "8 vCPU · 16 GB");
@@ -4376,6 +4732,7 @@ BUILD FAILED in 41s\n\
             failed_apps: Vec::new(),
             cancelled_at: None,
             logins_due: false,
+            size: None,
         };
         assert!(!auto_due(&base, at("2026-12-09T12:00:00Z")), "off is never due");
         base.auto = Some(AutoRebuild { every: Every::Daily, day: 0, minute: 3 * 60 });

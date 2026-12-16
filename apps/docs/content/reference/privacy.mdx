@@ -92,8 +92,10 @@ When Dray breaks, the `error` event says where, in a form that cannot carry your
 - **An agent's turn that failed:** which agent, and why, from a fixed list: `auth` (not signed in, or the login or key was turned down), `rate_limit`, `billing`, `overloaded`, `server_error`, `network`, `context_limit`, `bad_request`, `max_tokens`, `max_turns`, `refusal`, `process_exited` (the agent's process ended mid-turn) or `other`. Dray reads the agent's own error on your machine to pick the word, and sends only the word. Turns you stop yourself are not counted. Sent once per agent and reason per run.
 - **An agent that could not start:** which agent, and why, from a fixed list: `not_installed`, `not_found`, `permission_denied`, `timed_out` or `other`. Sent once per agent and reason per run.
 - **A screen that crashed:** React's error code and up to eight locations in Dray's own code. Not the message.
+- **An error in the app's interface nothing caught:** what kind of value was thrown (such as `TypeError`), up to eight locations in Dray's own code, and, for a failed call nobody handled, the name of Dray's command that failed. Not the message. Sent once per set of locations per run.
+- **A failed call on a path that matters,** such as sending a message, merging a pull request or reaching a server: the name of Dray's command, why it failed from a fixed list (`unreachable`, `timeout`, `signed_out`, `unknown_command`, `http_4xx`, `http_5xx`, `ipc` or `refused`), and whether it went to another machine. For Dray Cloud, the request's method and its route with every name and id cut out, such as `orgs/*/projects/*/build`. Sent once per kind of failure per run.
 
-Each carries `kind` (`panic`, `parse_failure`, `update_install`, `render`, `turn_failed` or `agent_start_failed`) beside these. Other errors in the app's interface are not reported.
+Each carries `kind` (`panic`, `parse_failure`, `update_install`, `render`, `uncaught`, `rejection`, `call`, `turn_failed` or `agent_start_failed`) beside these.
 
 ## Surveys
 

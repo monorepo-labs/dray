@@ -266,7 +266,7 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
                 ),
                 ("GET", ["sandboxes"]) => answer(200, json!({ "sandboxes": [] })),
                 // A type the limits above don't start, refused as Boat does.
-                ("POST", ["sandboxes"] | ["sandboxes", _, "fork"]) if !matches!(body["type"].as_str(), None | Some("small" | "default")) => {
+                ("POST", ["sandboxes"] | ["sandboxes", _, "fork" | "resume"]) if !matches!(body["type"].as_str(), None | Some("small" | "default")) => {
                     answer(403, json!({ "code": "machine_class_plan_required", "message": "needs a larger plan" }))
                 }
                 ("POST", ["sandboxes"]) => {
@@ -334,6 +334,7 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
                 state(w, id).map(|s| {
                     let s = match s.as_str() {
                         "stopped" => "suspended",
+                        "halted" => "stopped",
                         "starting" => "starting",
                         _ => "running",
                     };
@@ -357,7 +358,19 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
                     Some(m) => answer(200, m),
                     None => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
                 },
-                ("PATCH", ["v1", "machines", _]) => answer(200, json!({})),
+                ("PATCH", ["v1", "machines", id]) => {
+                    let mut w = world.lock().unwrap();
+                    let resizes = !body["vcpus"].is_null() || !body["memMiB"].is_null();
+                    match state(&mut w, id).as_deref() {
+                        Some("halted") | None => answer(200, json!({})),
+                        Some(_) if resizes => answer(409, json!({ "error": { "code": "operation_conflict", "message": "stop it first" } })),
+                        Some(_) => answer(200, json!({})),
+                    }
+                }
+                ("POST", ["v1", "machines", id, "stop"]) => {
+                    set(&mut world.lock().unwrap(), id, "halted");
+                    answer(202, op(id))
+                }
                 ("POST", ["v1", "machines", id, "ports"]) => answer(201, json!({ "url": format!("https://7317-{id}.instabox.test"), "access": "public" })),
                 ("POST", ["v1", "machines", id, "suspend"]) => {
                     set(&mut world.lock().unwrap(), id, "stopped");
@@ -447,6 +460,15 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
                 ("POST", ["instances", id, "start"]) => {
                     set(&mut world.lock().unwrap(), id, "running");
                     answer(200, json!({ "id": id, "status": "running" }))
+                }
+                ("POST", ["instances", id, "resize"]) => {
+                    if body["cpu"].is_null() || body["memory"].is_null() {
+                        return answer(400, json!({ "error": { "code": "invalid_request", "message": "a shape" } }));
+                    }
+                    match set(&mut world.lock().unwrap(), id, "starting") {
+                        true => answer(200, json!({ "id": id, "status": "running", "resources": body })),
+                        false => answer(404, json!({ "error": { "code": "not_found", "message": "none" } })),
+                    }
                 }
                 ("DELETE", ["instances", id]) => match remove(&mut world.lock().unwrap(), id) {
                     true => answer(200, json!({ "id": id, "deleted": true })),
