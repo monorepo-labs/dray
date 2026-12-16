@@ -2282,12 +2282,27 @@ struct Awake(tokio::task::JoinHandle<()>);
 impl Awake {
     fn keep(c: &Conn, id: &str) -> Awake {
         let (c, id) = (c.clone(), id.to_string());
-        Awake(tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(BUILD_AWAKE_EVERY).await;
+        Awake::every(BUILD_AWAKE_EVERY, move || {
+            let (c, id) = (c.clone(), id.clone());
+            async move {
                 if let Err(e) = c.keep_awake(&id).await {
                     eprintln!("[byo {}] keeping base sandbox {id} awake: {e}", c.account.id());
                 }
+            }
+        })
+    }
+
+    /// Calls `renew` once per `period`, the first a period from now, until
+    /// ended or dropped. A failed renewal only waits for the next.
+    fn every<F, R>(period: Duration, mut renew: F) -> Awake
+    where
+        F: FnMut() -> R + Send + 'static,
+        R: std::future::Future<Output = ()> + Send,
+    {
+        Awake(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(period).await;
+                renew().await;
             }
         }))
     }
@@ -3828,6 +3843,65 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         assert!(key_shape_ok("pi", "key:with/slashes+="));
         assert!(!key_shape_ok("codex", "two words"));
         assert!(!key_shape_ok("codex", ""));
+    }
+
+    /// Counts an [`Awake`]'s renewals, each taking `takes` on the clock.
+    fn counted(period: Duration, takes: Duration) -> (Awake, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let n = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = n.clone();
+        let awake = Awake::every(period, move || {
+            let counter = counter.clone();
+            async move {
+                tokio::time::sleep(takes).await;
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        (awake, n)
+    }
+
+    async fn after(d: Duration) {
+        tokio::time::sleep(d).await;
+        tokio::task::yield_now().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_build_renews_its_sandbox_every_period_until_it_ends() {
+        use std::sync::atomic::Ordering;
+        let period = BUILD_AWAKE_EVERY;
+        assert!(period.as_secs() * 3 <= sandbox::AWAKE_TTL, "two renewals can fail inside the timer");
+        let (awake, n) = counted(period, Duration::ZERO);
+        after(period / 2).await;
+        assert_eq!(n.load(Ordering::SeqCst), 0, "the create set the timer; no renewal before a period");
+        after(period * 3).await;
+        assert_eq!(n.load(Ordering::SeqCst), 3, "a renewal every period, the build still running");
+        awake.end().await;
+        after(period * 4).await;
+        assert_eq!(n.load(Ordering::SeqCst), 3, "none after the build ends, ahead of its stop or delete");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_renewal_in_flight_when_the_build_ends_is_called_off() {
+        use std::sync::atomic::Ordering;
+        let period = Duration::from_secs(60);
+        // A renewal still in flight when the build ends is called off, not finished.
+        let (awake, n) = counted(period, Duration::from_secs(10));
+        after(period + Duration::from_secs(5)).await;
+        awake.end().await;
+        after(period * 3).await;
+        assert_eq!(n.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_or_cancelled_build_stops_renewing_when_it_drops_the_guard() {
+        use std::sync::atomic::Ordering;
+        let period = Duration::from_secs(60);
+        let (awake, n) = counted(period, Duration::ZERO);
+        after(period * 2).await;
+        assert_eq!(n.load(Ordering::SeqCst), 2);
+        drop(awake);
+        after(period * 3).await;
+        assert_eq!(n.load(Ordering::SeqCst), 2);
     }
 
     /// Every provider answers the seam the same way, against a fake shaped as
