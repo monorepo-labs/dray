@@ -156,6 +156,22 @@ pub async fn resume(key: &str, id: &str) -> Result<(), Refusal> {
     call(key, Method::POST, &format!("/sandboxes/{id}/resume"), Some(body), QUICK).await.map(drop)
 }
 
+/// Stops the sandbox, waits for its disk to be snapshotted, and resumes it
+/// as `size` from that disk (`boat resume --type`). A plan refusal leaves it
+/// stopped, at its old size.
+pub async fn resize(key: &str, id: &str, size: &str) -> Result<(), Refusal> {
+    stop(key, id).await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10 * 60);
+    while !get(key, id).await?.stopped() {
+        if tokio::time::Instant::now() > deadline {
+            return Err(Refusal::new(WHO, "took too long to stop the sandbox."));
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    let body = json!({ "type": size, "ttlSeconds": AWAKE_TTL });
+    call(key, Method::POST, &format!("/sandboxes/{id}/resume"), Some(body), QUICK).await.map(drop)
+}
+
 pub async fn delete(key: &str, id: &str) -> Result<(), Refusal> {
     call(key, Method::DELETE, &format!("/sandboxes/{id}"), None, QUICK).await.map(drop)
 }

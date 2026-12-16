@@ -199,6 +199,11 @@ pub async fn resume(key: &str, id: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// E2B sizes a sandbox at create alone, and Dray's template has one size.
+pub async fn resize(_key: &str, _id: &str, _size: &str) -> Result<(), Refusal> {
+    Err(Refusal { code: sandbox::NO_RESIZE.into(), ..Refusal::new(WHO, "can't resize a sandbox.") })
+}
+
 pub async fn delete(key: &str, id: &str) -> Result<(), Refusal> {
     call(key, Method::DELETE, &format!("/sandboxes/{id}"), None, QUICK).await.map(drop)
 }

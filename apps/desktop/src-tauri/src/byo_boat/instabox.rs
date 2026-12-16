@@ -232,6 +232,17 @@ pub async fn resume(key: &str, id: &str) -> Result<(), Refusal> {
     call(key, Method::POST, &format!("/v1/machines/{id}/start"), Some(json!({})), QUICK).await.map(drop)
 }
 
+/// Instabox resizes a stopped machine alone, never a suspended one, and the
+/// new size boots at its next start with its files kept.
+pub async fn resize(key: &str, id: &str, size: &str) -> Result<(), Refusal> {
+    let (vcpus, mem) = spec(size).ok_or_else(|| Refusal::new(WHO, "isn't asked for that size."))?;
+    let stopped = call(key, Method::POST, &format!("/v1/machines/{id}/stop"), Some(json!({})), QUICK).await?;
+    settled(key, stopped).await?;
+    call(key, Method::PATCH, &format!("/v1/machines/{id}"), Some(json!({ "vcpus": vcpus, "memMiB": mem })), QUICK).await?;
+    let started = call(key, Method::POST, &format!("/v1/machines/{id}/start"), Some(json!({})), QUICK).await?;
+    settled(key, started).await.map(drop)
+}
+
 pub async fn delete(key: &str, id: &str) -> Result<(), Refusal> {
     call(key, Method::DELETE, &format!("/v1/machines/{id}"), None, QUICK).await.map(drop)
 }
