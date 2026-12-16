@@ -10,6 +10,7 @@
 // question anybody asked. Session recording, for the same reason it is off in
 // the app — it is somebody's screen. Person profiles, because nothing here ever
 // calls `identify` and an anonymous event is the cheaper meter.
+import { startErrorReports } from "@/lib/clientErrors";
 import { posthog } from "@/lib/posthog";
 
 // Absent locally, which is the ordinary case: `pnpm dev` measures nothing, the
@@ -46,3 +47,6 @@ if (key) {
     loaded: (ph) => ph.register({ source: "site" }),
   });
 }
+
+// Outside the key check: without one, `next dev` logs each report instead.
+startErrorReports();
