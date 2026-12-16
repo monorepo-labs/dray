@@ -115,6 +115,13 @@ PostHog keeps the IP address each visit comes from, and uses it to tell the coun
 
 A page view carries the page's address. On your account pages that address holds your org's short name, such as `/app/your-org/servers`.
 
+When something breaks on drayhq.com, it sends an `error` event that says where, never what the error said:
+
+- **In your browser:** what kind of failure it was (`uncaught`, `rejection`, or `render` for a page that could not draw), the class of what was thrown (such as `type_error`), the page as its route pattern (`/app/[slug]/servers`, not your org's name), and up to eight locations in the site's own code. It goes with the page views' random id. The same failure is sent once per page load, and no more than twenty in all.
+- **On our servers:** the route pattern, the request method (`GET`, `POST`…), the status class (`5xx`), what part of the site failed (`render`, `route`, `action` or `proxy`), the error's class, and a code where the error carries a short one, such as a database's `23505` or `ECONNREFUSED`. A request from a browser that holds the PostHog cookie goes under that cookie's random id; any other goes under one shared id.
+
+An error report never carries the error's message, what you sent, your email address, your org's name or any id in the address.
+
 ## Your Dray account
 
 You sign in to the desktop app with a Dray account, in your browser on drayhq.com. The same account links your servers to an org. The iPhone and iPad app needs no account.
