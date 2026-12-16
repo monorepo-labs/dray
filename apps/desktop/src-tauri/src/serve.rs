@@ -800,6 +800,7 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     tokio::spawn(crate::routines::run(sink.clone()));
     tokio::spawn(crate::byo_boat::watch(sink.clone()));
     crate::org_link::keep_alive(sink.clone());
+    tokio::spawn(crate::analytics::read_cli_failures());
     tokio::spawn(crate::bots::compact::run(sink.clone()));
     tokio::spawn(crate::harness::opencode::service::run());
     tokio::spawn(crate::heap::keep_trimmed());
@@ -2658,6 +2659,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         retag_space(from: String, to: Option<String>) => crate::projects::retag_space(&from, to).await;
         analytics_identity() => ok(crate::analytics::analytics_identity().await);
         analytics_setting() => ok(crate::analytics::analytics_setting().await);
+        // A keyless server's errors, for the app to report as its own (#2240).
+        analytics_take_held() => ok(crate::analytics::take_held());
         set_analytics_enabled(on: bool) => crate::analytics::set_analytics_enabled(on).await;
         track_feature(feature: String, target: Option<crate::BrowserTarget>) => ok(crate::track_feature(feature, target));
         track_render_error(code: Option<u32>, frames: Vec<String>) => ok(crate::script_errors::track_render_error(code, frames));

@@ -650,6 +650,187 @@ fn sandbox_event(step: SandboxStep, provider: &'static str) -> (&'static str, Va
     }
 }
 
+/// What a sandbox was being made for: a task's machine, or a base job.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxJob {
+    Task,
+    Build,
+    UpdateDray,
+    SignIns,
+}
+
+/// Which part of a sandbox job broke.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxPhase {
+    /// Making or waking the machine, up to its server answering.
+    Start,
+    /// A base job's own sandbox, before anything runs on it.
+    Sandbox,
+    Clone,
+    Install,
+    AppBuild,
+    /// Moving a build's sandbox up a size.
+    Resize,
+    Save,
+    UpdateDray,
+    SignIns,
+}
+
+/// Why a sandbox job broke, as a closed set. Read off the provider's code or
+/// Dray's own sentences on this machine; only the word leaves.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxFailure {
+    /// Ran out of memory at the largest size the plan starts.
+    OutOfMemory,
+    /// Ran out of memory and was moved up a size to run again: not a failure
+    /// on its own, counted so how often builds outgrow their size shows.
+    Resized,
+    TimedOut,
+    /// A command on the sandbox exited non-zero.
+    CommandFailed,
+    /// The provider's plan doesn't start that size.
+    PlanRefused,
+    /// The base's snapshot was dropped for age.
+    Expired,
+    /// The provider could not be reached, or didn't answer in time.
+    Unreachable,
+    /// The provider answered with an error.
+    ProviderRefused,
+    /// The sandbox never reached running.
+    NotStarted,
+    /// It ran, but Dray's server on it never answered.
+    NotAnswering,
+    /// No key for that provider on this server.
+    NotConnected,
+    Other,
+}
+
+/// Reports a sandbox job breaking: provider, job, phase and reason, never
+/// the repo, the sandbox's id or anybody's words. Not throttled: a start or
+/// a build is something somebody asked for, minutes apart.
+pub fn sandbox_failed(provider: &'static str, job: SandboxJob, phase: SandboxPhase, reason: SandboxFailure) {
+    error("sandbox_failed", json!({ "provider": provider, "job": job, "phase": phase, "reason": reason }));
+}
+
+/// Where the `dray` CLI notes a failed command for this server to report,
+/// one JSON line each, in this server's home (`apps/cli/src/report.rs`).
+const CLI_FAILURES: &str = "cli-failures.jsonl";
+
+/// Reports what the CLI noted, at start and every two minutes after: the CLI
+/// holds no PostHog client, and a `dray setup` failing has no server up yet.
+/// A stat when there is nothing, so the poll costs nothing.
+pub async fn read_cli_failures() {
+    loop {
+        if let Ok(home) = crate::store::get_home_app_dir().await {
+            // Once per kind, command, tool and reason per run, as every error
+            // here: an agent retrying one failing command says it once.
+            for (kind, props) in take_cli_failures(&home).await {
+                let once = format!("{kind}/{}/{}/{}", props["command"], props["tool"], props["reason"]);
+                send("error", Throttle::OncePerRun(once), error_properties(kind, props)).await;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(120)).await;
+    }
+}
+
+/// Takes the file whole, renamed first so a CLI writing meanwhile starts a
+/// fresh one, and answers what in it reads as a CLI failure.
+async fn take_cli_failures(home: &std::path::Path) -> Vec<(&'static str, Value)> {
+    let taking = home.join("cli-failures.taking");
+    if tokio::fs::rename(home.join(CLI_FAILURES), &taking).await.is_err() {
+        return Vec::new();
+    }
+    let text = tokio::fs::read_to_string(&taking).await.unwrap_or_default();
+    let _ = tokio::fs::remove_file(&taking).await;
+    text.lines().take(HOLD_MAX).filter_map(cli_failure).collect()
+}
+
+/// One line the CLI wrote, as an `error`. The file is the user's to write
+/// to, so every value is held to a word: lower-case letters, digits, `_`,
+/// `-`, `.` and single spaces between subcommands, and nothing else passes.
+fn cli_failure(line: &str) -> Option<(&'static str, Value)> {
+    let Value::Object(line) = serde_json::from_str::<Value>(line).ok()? else { return None };
+    let kind = match line.get("kind")?.as_str()? {
+        "cli_failed" => "cli_failed",
+        "cli_install" => "cli_install",
+        _ => return None,
+    };
+    let word = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 48
+            && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-. ".contains(c))
+    };
+    let mut props = Map::new();
+    for key in ["command", "reason", "tool", "cli_version"] {
+        if let Some(value) = line.get(key).and_then(Value::as_str).filter(|s| word(s)) {
+            props.insert(key.into(), value.into());
+        }
+    }
+    (props.contains_key("command") && props.contains_key("reason")).then_some((kind, Value::Object(props)))
+}
+
+/// The tags a held error may carry back: every one an `error` sends. A key a
+/// newer server adds is dropped rather than trusted.
+const HELD_KEYS: [&str; 17] = [
+    "kind", "location", "thread", "stage", "harness", "method", "subtype", "reason", "provider", "job", "phase",
+    "command", "tool", "class", "remote", "server_version", "cli_version",
+];
+
+/// How many errors a keyless server keeps for the app; past this they drop.
+const HOLD_MAX: usize = 64;
+
+static HELD: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+/// Keeps an `error` this build has no key to send, for the reader's app to
+/// take ([`take_held`]) and report under its own install id (#2240). Its
+/// own opt-out was read already; the app reads the app's.
+fn hold(properties: Value) {
+    let Value::Object(mut props) = properties else { return };
+    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into());
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if held.len() < HOLD_MAX {
+        held.push(Value::Object(props));
+    }
+}
+
+/// The errors held here, handed over once: only to an app that counts for
+/// itself, so a phone or the island never takes them.
+pub fn take_held() -> Vec<Value> {
+    if !client_counts() {
+        return Vec::new();
+    }
+    std::mem::take(&mut *HELD.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Reports errors another server held for this app ([`take_held`]), as this
+/// install's, each marked `remote` with that machine's OS and sandbox. Only
+/// [`HELD_KEYS`] survive, and only as short scalars.
+pub fn remote_errors(held: Vec<Value>, remote: Remote) {
+    for props in held {
+        if let Some(props) = remote_error_properties(props, remote) {
+            track("error", props);
+        }
+    }
+}
+
+fn remote_error_properties(props: Value, remote: Remote) -> Option<Value> {
+    let Value::Object(props) = props else { return None };
+    let tag = |v: &Value| match v {
+        Value::String(s) => s.len() <= 120,
+        Value::Bool(_) | Value::Number(_) | Value::Null => true,
+        _ => false,
+    };
+    let mut kept: Map<String, Value> = props.into_iter().filter(|(k, v)| HELD_KEYS.contains(&k.as_str()) && tag(v)).collect();
+    kept.get("kind")?.as_str()?;
+    kept.insert("remote".into(), true.into());
+    kept.insert("remote_os".into(), os_tag(remote.os).into());
+    kept.insert("sandbox".into(), remote.sandbox.unwrap_or("none").into());
+    Some(Value::Object(kept))
+}
+
 /// Reports a bot made: `via` `app` from New bot (desktop or phone), `cli`
 /// from `dray bot new`. The harness rides only where it is known: a bot made
 /// from the CLI gets its agent at its first message, and that chat's
@@ -1014,11 +1195,20 @@ impl Throttle {
 
 async fn send(event: &'static str, throttle: Throttle, properties: Value) {
     let Some(key) = api_key() else {
+        // Only an error is kept for the app and only a dev build prints the
+        // rest, so anything else on a keyless build costs no file read.
+        if !(event == "error" || cfg!(debug_assertions)) || !enabled().await || !throttle.claim() {
+            return;
+        }
         // A dev build has no key, so this is the only way to see what it would
         // send: the whole property set, base included, as PostHog would get it.
-        if cfg!(debug_assertions) && enabled().await && throttle.claim() {
-            let props = Value::Object(event_properties(with_sign_in(event, properties).await));
+        if cfg!(debug_assertions) {
+            let props = Value::Object(event_properties(with_sign_in(event, properties.clone()).await));
             eprintln!("[analytics] would send {}", json!({ "event": event, "properties": props }));
+        }
+        // A `dray-serve` ships with no key: its errors wait for the app.
+        if event == "error" {
+            hold(properties);
         }
         return;
     };
@@ -1452,5 +1642,81 @@ mod tests {
     fn an_empty_host_override_falls_back() {
         assert_eq!(host_of(Some("")), DEFAULT_HOST);
         assert_eq!(host_of(Some("https://eu.i.posthog.com")), "https://eu.i.posthog.com");
+    }
+
+    /// A held error comes back as this install's with only known tags, and
+    /// says which machine it came from; one with no kind is no error.
+    #[test]
+    fn a_held_error_keeps_known_tags_alone() {
+        let remote = Remote { os: Some("linux"), sandbox: Some("boat") };
+        let held = json!({
+            "kind": "turn_failed", "harness": "claude_code", "reason": "auth", "server_version": "0.33.2",
+            "path": "/home/me/secret", "location": "x".repeat(200), "nested": { "a": 1 },
+        });
+        assert_eq!(
+            remote_error_properties(held, remote),
+            Some(json!({
+                "kind": "turn_failed", "harness": "claude_code", "reason": "auth", "server_version": "0.33.2",
+                "remote": true, "remote_os": "linux", "sandbox": "boat",
+            }))
+        );
+        assert_eq!(remote_error_properties(json!({ "reason": "auth" }), remote), None);
+        assert_eq!(remote_error_properties(json!("text"), remote), None);
+    }
+
+    /// Only a counting app takes what a keyless server held, and takes it once.
+    #[tokio::test]
+    async fn held_errors_go_to_a_counting_client_once() {
+        hold(json!({ "kind": "panic", "location": "src/a.rs:1" }));
+        assert!(take_held().is_empty(), "no serve call");
+        assert!(CLIENT_COUNTS.scope(false, async { take_held() }).await.is_empty(), "a phone");
+        let taken = CLIENT_COUNTS.scope(true, async { take_held() }).await;
+        assert!(taken.iter().any(|e| e["location"] == "src/a.rs:1" && e["server_version"].is_string()));
+        assert!(CLIENT_COUNTS.scope(true, async { take_held() }).await.is_empty());
+    }
+
+    /// A CLI line passes only as closed words; text a user or a bug put in
+    /// the file never does.
+    #[test]
+    fn a_cli_failure_is_words_alone() {
+        assert_eq!(
+            cli_failure(r#"{"kind":"cli_failed","command":"session new","reason":"unreachable","cli_version":"0.33.2"}"#),
+            Some(("cli_failed", json!({ "command": "session new", "reason": "unreachable", "cli_version": "0.33.2" })))
+        );
+        assert_eq!(
+            cli_failure(r#"{"kind":"cli_install","command":"server install","tool":"gh","reason":"needs_admin","extra":"x"}"#),
+            Some(("cli_install", json!({ "command": "server install", "tool": "gh", "reason": "needs_admin" })))
+        );
+        // A path or a sentence for a reason is dropped, and the line with it.
+        assert_eq!(cli_failure(r#"{"kind":"cli_failed","command":"ls","reason":"/home/me/x"}"#), None);
+        assert_eq!(cli_failure(r#"{"kind":"cli_failed","command":"ls","reason":"Dray isn't running"}"#), None);
+        assert_eq!(cli_failure(r#"{"kind":"panic","command":"ls","reason":"other"}"#), None);
+        assert_eq!(cli_failure("not json"), None);
+    }
+
+    /// The file is taken whole, so a line is reported once.
+    #[tokio::test]
+    async fn cli_failures_are_taken_once() {
+        let home = std::env::temp_dir().join(format!("dray-cli-failures-{}", uuid::Uuid::now_v7()));
+        tokio::fs::create_dir_all(&home).await.unwrap();
+        let line = r#"{"kind":"cli_failed","command":"ls","reason":"refused"}"#;
+        tokio::fs::write(home.join(CLI_FAILURES), format!("{line}\n{line}\ngarbage\n")).await.unwrap();
+        assert_eq!(take_cli_failures(&home).await.len(), 2);
+        assert!(take_cli_failures(&home).await.is_empty());
+        assert!(!home.join("cli-failures.taking").exists());
+        let _ = tokio::fs::remove_dir_all(&home).await;
+    }
+
+    /// A sandbox failure carries its four tags and the error kind.
+    #[test]
+    fn a_sandbox_failure_is_closed_tags() {
+        let props = error_properties(
+            "sandbox_failed",
+            json!({ "provider": "boat", "job": SandboxJob::Build, "phase": SandboxPhase::AppBuild, "reason": SandboxFailure::OutOfMemory }),
+        );
+        assert_eq!(
+            props,
+            json!({ "kind": "sandbox_failed", "provider": "boat", "job": "build", "phase": "app_build", "reason": "out_of_memory" })
+        );
     }
 }
