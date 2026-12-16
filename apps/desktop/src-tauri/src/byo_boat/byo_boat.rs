@@ -32,7 +32,7 @@ mod instabox;
 #[path = "sandbox.rs"]
 pub mod sandbox;
 
-use crate::analytics::{ConnectFailure, SandboxStep};
+use crate::analytics::{ConnectFailure, SandboxFailure, SandboxJob, SandboxPhase, SandboxStep};
 use crate::harness::Harness;
 use crate::machines::{self, Saved};
 use crate::store;
@@ -2270,6 +2270,75 @@ fn valid_channel(channel: String) -> Result<String, String> {
     }
 }
 
+/// Where a base job is, for its report when it fails (#2240): the job, its
+/// phase, and why where the failing site knew better than the sentence.
+#[derive(Clone, Copy)]
+struct Track {
+    job: SandboxJob,
+    phase: SandboxPhase,
+    reason: Option<SandboxFailure>,
+}
+
+tokio::task_local! {
+    static TRACK: std::cell::Cell<Track>;
+}
+
+/// Notes the phase a base job is entering.
+fn phase(phase: SandboxPhase) {
+    let _ = TRACK.try_with(|t| t.set(Track { phase, reason: None, ..t.get() }));
+}
+
+/// Notes why the phase failed, ahead of the sentence the reader gets.
+fn because(reason: SandboxFailure) {
+    let _ = TRACK.try_with(|t| t.set(Track { reason: Some(reason), ..t.get() }));
+}
+
+/// Reports `reason` at the base job's current phase, for a failure the job
+/// goes on past: an app that didn't build, a step moved up a size.
+fn report_here(c: &Conn, reason: SandboxFailure) {
+    if let Ok(t) = TRACK.try_with(|t| t.get()) {
+        crate::analytics::sandbox_failed(c.account.provider.id(), t.job, t.phase, reason);
+    }
+}
+
+/// Why a provider refused, as a closed word.
+fn refusal_reason(e: &Refusal) -> SandboxFailure {
+    if e.unreached {
+        SandboxFailure::Unreachable
+    } else if plan_refused(e) {
+        SandboxFailure::PlanRefused
+    } else if e.code == "snapshot_data_expired" {
+        SandboxFailure::Expired
+    } else {
+        SandboxFailure::ProviderRefused
+    }
+}
+
+/// Why a sandbox job failed, read off Dray's own sentence for it, which
+/// stays here. A provider's own words match nothing and read `other`.
+fn reason_of(said: &str) -> SandboxFailure {
+    use SandboxFailure::*;
+    if said.ends_with("couldn't be reached.") || said.ends_with("didn't answer in time.") {
+        Unreachable
+    } else if said.contains(" plan doesn't start ") {
+        PlanRefused
+    } else if said.ends_with("has expired. Build it again in Settings › Sandboxes.") {
+        Expired
+    } else if said.ends_with("didn't start in time.") || said.contains(" couldn't start ") {
+        NotStarted
+    } else if said.starts_with("The machine started, but Dray never answered") {
+        NotAnswering
+    } else if said.starts_with("Took over 30 minutes.") {
+        TimedOut
+    } else if said.starts_with("Ran out of memory on ") {
+        OutOfMemory
+    } else if said.starts_with("Connect ") && said.ends_with(" in Settings › Sandboxes first.") {
+        NotConnected
+    } else {
+        Other
+    }
+}
+
 enum Work {
     Build { current: bool },
     Dray { channel: String, at_least: Option<String> },
@@ -2329,14 +2398,27 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
         }
     })
     .await?;
+    let track = match &work {
+        Work::Build { .. } => Track { job: SandboxJob::Build, phase: SandboxPhase::Sandbox, reason: None },
+        Work::Dray { .. } => Track { job: SandboxJob::UpdateDray, phase: SandboxPhase::UpdateDray, reason: None },
+        Work::SignIns => Track { job: SandboxJob::SignIns, phase: SandboxPhase::SignIns, reason: None },
+    };
     let task = tokio::spawn({
         let repo = repo.clone();
         async move {
-            let done = match &work {
-                Work::Build { current } => assisted(&c, &repo, setup, *current && base.ready(), helper, precheck).await,
-                Work::Dray { channel, at_least } => update_base_dray(&c, &repo, channel, at_least.as_deref()).await,
-                Work::SignIns => base_sign_ins(&c, &repo).await,
+            let job = async {
+                let done = match &work {
+                    Work::Build { current } => assisted(&c, &repo, setup, *current && base.ready(), helper, precheck).await,
+                    Work::Dray { channel, at_least } => update_base_dray(&c, &repo, channel, at_least.as_deref()).await,
+                    Work::SignIns => base_sign_ins(&c, &repo).await,
+                };
+                (done, TRACK.with(|t| t.get()))
             };
+            let (done, at) = TRACK.scope(std::cell::Cell::new(track), job).await;
+            if let Err(e) = &done {
+                let reason = at.reason.unwrap_or_else(|| reason_of(e));
+                crate::analytics::sandbox_failed(p.provider.id(), at.job, at.phase, reason);
+            }
             if done.is_err() {
                 let sandbox = base_of(&read_bases(p).await, &repo).and_then(|b| b.sandbox.clone());
                 if let Some(id) = sandbox {
@@ -2477,6 +2559,7 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
     let (id, from) = match made {
         Ok(made) => made,
         Err(e) => {
+            because(refusal_reason(&e));
             // A grown size the plan no longer starts goes too, or it would
             // outrank the saved size the refusal lowers and every retry ask again.
             if plan_refused(&e) {
@@ -2580,12 +2663,14 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
     early(0, StepState::Done, None).await?;
 
     early(1, StepState::Running, None).await?;
+    phase(SandboxPhase::Clone);
     // No branch named is the repo's default, which a fresh clone is on.
     let clone = format!(
         "{CLONE_SH}\ncd \"$HOME/dray/$n\" && git fetch -q origin && if [ -n \"$DRAY_BRANCH\" ]; then git checkout -q \"$DRAY_BRANCH\" && git pull -q --ff-only origin \"$DRAY_BRANCH\"; else git pull -q --ff-only; fi"
     );
     let ran = exec(c, &id, &clone, json!({ "DRAY_REPO": repo, "DRAY_BRANCH": setup.branch.trim() }), 300).await?;
     if ran.exit != 0 {
+        because(SandboxFailure::CommandFailed);
         return Err(format!("Couldn't clone {repo}. Sign in to GitHub for a private repo."));
     }
     early(1, StepState::Done, None).await?;
@@ -2610,8 +2695,10 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
     early(2, StepState::Done, Some(from)).await?;
 
     early(3, StepState::Running, None).await?;
+    phase(SandboxPhase::Install);
     if !setup.install.trim().is_empty() {
         if let Err(failure) = run_growing(c, &id, repo, "install", &setup.install, 3, &mut machine).await? {
+            because(failure.reason);
             fail_step(p, repo, machine.lead + 3, &failure).await?;
             return Err(failure.error);
         }
@@ -2624,9 +2711,11 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
     for (i, app) in apps.iter().enumerate() {
         let at = FIRST_APP_STEP + i;
         step_to(p, repo, machine.lead + at, StepState::Running, None).await?;
+        phase(SandboxPhase::AppBuild);
         match run_growing(c, &id, repo, &format!("build-{i}"), &app.build, at, &mut machine).await? {
             Ok(()) => step_to(p, repo, machine.lead + at, StepState::Done, None).await?,
             Err(failure) => {
+                report_here(c, failure.reason);
                 fail_step(p, repo, machine.lead + at, &failure).await?;
                 let failed = AppFailure { path: app.path.clone(), error: failure.error, log: failure.log };
                 edit_base(p, repo, |b| b.failed_apps.push(failed)).await?;
@@ -2635,6 +2724,7 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
     }
 
     step_to(p, repo, machine.lead + FIRST_APP_STEP + apps.len(), StepState::Running, None).await?;
+    phase(SandboxPhase::Save);
     let awake = machine.awake.take().unwrap_or_else(|| Awake::keep(c, &id));
     save(c, repo, &base, &id, awake).await
 }
@@ -2677,7 +2767,8 @@ async fn run_growing(
             Err(failure) if failure.oom => failure,
             done => return Ok(done),
         };
-        let out_of_memory = StepFailure { error: format!("Ran out of memory on {}.", size_name(p.provider, &machine.size)), ..failure };
+        let error = format!("Ran out of memory on {}.", size_name(p.provider, &machine.size));
+        let out_of_memory = StepFailure { error, reason: SandboxFailure::OutOfMemory, ..failure };
         let Some(next) = larger_size(c, &machine.size).await else { return Ok(Err(out_of_memory)) };
         // The Resize step goes in just above the step it reruns.
         let resize_at = machine.lead + at;
@@ -2692,12 +2783,23 @@ async fn run_growing(
         if let Some(awake) = machine.awake.take() {
             awake.end().await;
         }
+        let was = TRACK.try_with(|t| t.get().phase).ok();
+        phase(SandboxPhase::Resize);
         let resized = resize(c, id, next).await;
         machine.awake = Some(Awake::keep(c, id));
+        let back = || {
+            if let Some(was) = was {
+                phase(was);
+            }
+        };
         match resized {
-            Ok(()) => {}
+            Ok(()) => {
+                back();
+                report_here(c, SandboxFailure::Resized);
+            }
             // The plan changed since its sizes were read: back at the old size, the step fails as at the largest.
             Err(e) if plan_refused(&e) || e.code == sandbox::NO_RESIZE => {
+                back();
                 eprintln!("[byo {}] couldn't resize {repo}'s build to {next}: {e}", p.id());
                 if !c.get(id).await.is_ok_and(|s| s.running()) {
                     c.resume(id).await?;
@@ -2715,6 +2817,7 @@ async fn run_growing(
             // The build's failure marks the Resize step with why; the step
             // it would have rerun never ran again.
             Err(e) => {
+                because(refusal_reason(&e));
                 step_to(p, repo, machine.lead + at, StepState::Waiting, None).await?;
                 return Err(e.into());
             }
@@ -2946,6 +3049,8 @@ struct StepFailure {
     log: Option<String>,
     /// It ran out of memory: a larger sandbox may get it through.
     oom: bool,
+    /// Why, as the report says it.
+    reason: SandboxFailure,
 }
 
 /// How much of a failed step's output is kept: its last megabyte, which
@@ -2999,12 +3104,18 @@ async fn run_step(c: &Conn, id: &str, repo: &str, step: &str, command: &str) -> 
         (false, true) => "Failed with no output.".to_string(),
         (false, false) => said,
     };
-    Err(StepFailure { error, log, oom })
+    let reason = match (timed_out, oom) {
+        (true, _) => SandboxFailure::TimedOut,
+        (_, true) => SandboxFailure::OutOfMemory,
+        _ => SandboxFailure::CommandFailed,
+    };
+    Err(StepFailure { error, log, oom, reason })
 }
 
 impl From<String> for StepFailure {
     fn from(error: String) -> Self {
-        StepFailure { error, log: None, oom: false }
+        let reason = reason_of(&error);
+        StepFailure { error, log: None, oom: false, reason }
     }
 }
 
@@ -3258,7 +3369,10 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
     if !valid_repo(&repo) {
         return Err("That isn't a GitHub repo.".into());
     }
-    let c = conn(p).await?;
+    let failed = |phase: SandboxPhase, reason: SandboxFailure| {
+        crate::analytics::sandbox_failed(p.provider.id(), SandboxJob::Task, phase, reason);
+    };
+    let c = conn(p).await.inspect_err(|_| failed(SandboxPhase::Start, SandboxFailure::NotConnected))?;
     let base = base_of(&read_bases(p).await, &repo).filter(|b| b.ready()).cloned();
     let token = mint_token();
     let kept = base.as_ref().and_then(|b| b.kept.clone()).filter(|_| base.as_ref().is_some_and(|b| b.snapshot.is_none()));
@@ -3268,7 +3382,7 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
         (Some(kept), _) => fork(&c, kept, &repo, &size).await.map(Begun::made),
         (None, Some(snapshot)) => begin(&c, Source::Snapshot(snapshot), &format!("{repo} task"), &token, &size, true).await,
         (None, None) => {
-            let image = image(&c, &|_: &str| {}).await?;
+            let image = image(&c, &|_: &str| {}).await.inspect_err(|e| failed(SandboxPhase::Start, reason_of(e)))?;
             begin(&c, from_image(p.provider, &image), &format!("{repo} task"), &token, &size, true).await
         }
     };
@@ -3279,7 +3393,10 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
     };
     let begun = match made {
         Ok(begun) => begun,
-        Err(e) => return Err(refused(e).await),
+        Err(e) => {
+            failed(SandboxPhase::Start, refusal_reason(&e));
+            return Err(refused(e).await);
+        }
     };
     let id = begun.id.clone();
     let mark = p.byo_mark(&id);
@@ -3289,12 +3406,17 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
     let row = match machines::add_unfinished_byo(&mark, p.provider.id(), &token).await {
         Ok(row) => row,
         Err(e) => {
+            failed(SandboxPhase::Start, SandboxFailure::Other);
             let _ = c.delete(&id).await;
             return Err(e);
         }
     };
+    // The refusal's code says more than its sentence, so a finish failing
+    // carries its reason out beside it.
+    let mut refusal = None;
     let started = async {
         if let Err(e) = c.finish(begun).await {
+            refusal = Some(refusal_reason(&e));
             return Err(refused(e).await);
         }
         let url = up(&c, &id).await?;
@@ -3309,8 +3431,14 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
         // and a released server clones through `gh` alone, which refuses
         // without one, so a public repo is cloned here over plain git; the
         // caller's clone then attaches it, or says why a private one failed.
+        // Not the start's failure: a private repo's clone is the caller's to
+        // explain. Counted, since a public one failing here is Dray's.
         if bare {
-            let _ = exec(&c, &id, CLONE_SH, json!({ "DRAY_REPO": repo }), 300).await;
+            match exec(&c, &id, CLONE_SH, json!({ "DRAY_REPO": repo }), 300).await {
+                Ok(ran) if ran.exit != 0 => failed(SandboxPhase::Clone, SandboxFailure::CommandFailed),
+                Err(e) => failed(SandboxPhase::Clone, reason_of(&e)),
+                Ok(_) => {}
+            }
         }
         // Asked at its address before the row gets it, so a start cut off
         // here still leaves the row unfinished for `tend` to delete.
@@ -3323,6 +3451,7 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
             Ok(id)
         }
         Err(e) => {
+            failed(SandboxPhase::Start, refusal.unwrap_or_else(|| reason_of(&e)));
             drop(_starting);
             abandon(&c, &row).await;
             Err(e)
@@ -4749,5 +4878,54 @@ BUILD FAILED in 41s\n\
         assert!(!auto_due(&base, at("2026-12-10T09:00:00Z")));
         // A slot missed while the server was down still runs, once.
         assert!(auto_due(&base, at("2026-12-12T08:00:00Z")));
+    }
+
+    /// Dray's own sentences read as their closed reasons; a provider's words
+    /// and a build's output read `other`.
+    #[test]
+    fn a_failure_reads_its_reason_off_drays_own_words() {
+        use SandboxFailure::*;
+        assert_eq!(reason_of("Boat: couldn't be reached."), Unreachable);
+        assert_eq!(reason_of("E2B: didn't answer in time."), Unreachable);
+        assert_eq!(reason_of("Your Boat plan doesn't start 8 vCPU · 16 GB. Switched to 4 vCPU · 8 GB; try again."), PlanRefused);
+        assert_eq!(reason_of("me/app's base on Boat has expired. Build it again in Settings › Sandboxes."), Expired);
+        assert_eq!(reason_of("sbx_1 didn't start in time."), NotStarted);
+        assert_eq!(reason_of("Boat couldn't start sbx_1."), NotStarted);
+        assert_eq!(reason_of("The machine started, but Dray never answered on it. Last try: refused"), NotAnswering);
+        assert_eq!(reason_of("Took over 30 minutes.\nerror: x"), TimedOut);
+        assert_eq!(reason_of("Ran out of memory on 4 vCPU · 8 GB."), OutOfMemory);
+        assert_eq!(reason_of("Connect Boat in Settings › Sandboxes first."), NotConnected);
+        assert_eq!(reason_of("Boat: quota exceeded"), Other);
+        assert_eq!(reason_of("npm ERR! code ELIFECYCLE"), Other);
+
+        let refusal = |code: &str, unreached| Refusal { code: code.into(), unreached, ..Refusal::new("Boat", "no") };
+        assert_eq!(refusal_reason(&refusal("", true)), Unreachable);
+        assert_eq!(refusal_reason(&refusal("plan_required", false)), PlanRefused);
+        assert_eq!(refusal_reason(&refusal("snapshot_data_expired", false)), Expired);
+        assert_eq!(refusal_reason(&refusal("quota", false)), ProviderRefused);
+    }
+
+    /// A base job's phase and reason move where the job says, and only
+    /// inside one: a task start runs outside it and sees nothing.
+    #[tokio::test]
+    async fn a_base_job_tracks_its_phase_and_reason() {
+        phase(SandboxPhase::Clone);
+        let start = Track { job: SandboxJob::Build, phase: SandboxPhase::Sandbox, reason: None };
+        let at = TRACK
+            .scope(std::cell::Cell::new(start), async {
+                phase(SandboxPhase::Install);
+                because(SandboxFailure::CommandFailed);
+                TRACK.with(|t| t.get())
+            })
+            .await;
+        assert_eq!(at.phase, SandboxPhase::Install);
+        assert_eq!(at.reason, Some(SandboxFailure::CommandFailed));
+        let cleared = TRACK
+            .scope(std::cell::Cell::new(at), async {
+                phase(SandboxPhase::Save);
+                TRACK.with(|t| t.get())
+            })
+            .await;
+        assert_eq!(cleared.reason, None);
     }
 }

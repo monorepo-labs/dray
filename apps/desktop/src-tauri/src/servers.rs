@@ -2030,7 +2030,7 @@ async fn serve(id: &str, ws: Socket) {
         let Some(conn) = list.iter_mut().find(|c| c.saved.id == id) else {
             return;
         };
-        conn.outgoing = Some(outgoing);
+        conn.outgoing = Some(outgoing.clone());
         conn.status = ServerStatus::Connected;
         conn.stage = None;
         conn.error = None;
@@ -2045,6 +2045,10 @@ async fn serve(id: &str, ws: Socket) {
     }
     // This Mac's server is loopback, which cannot die silently.
     let remote = id != LOCAL;
+    if remote {
+        tokio::spawn(collect_held(id.to_string(), outgoing.downgrade()));
+    }
+    drop(outgoing);
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(PING);
         loop {
@@ -2801,6 +2805,34 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
         crate::spawn(count_remote(server, cmd, cwd, provider, answer.clone(), created));
     }
     answer
+}
+
+/// How often a connected server is asked for the errors it held.
+const HELD_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// Takes the errors an external server held for want of a key of its own
+/// and reports them under this install (#2240): on connect, then every
+/// [`HELD_EVERY`] while this connection lasts. A server too old to hold any
+/// answers `unknown command`, which is nothing to report.
+async fn collect_held(id: String, outgoing: mpsc::WeakUnboundedSender<String>) {
+    loop {
+        let current = |weak: &mpsc::WeakUnboundedSender<String>| {
+            let Some(ours) = weak.upgrade() else { return false };
+            conns().iter().any(|c| c.saved.id == id && c.outgoing.as_ref().is_some_and(|o| o.same_channel(&ours)))
+        };
+        if !current(&outgoing) {
+            return;
+        }
+        if let Ok(Value::Array(held)) = server_invoke(id.clone(), "analytics_take_held".into(), json!({}), None).await {
+            let machine = conns()
+                .iter()
+                .find(|c| c.saved.id == id)
+                .map(|c| (c.met.as_ref().and_then(|met| met.os.clone()), c.saved.sandbox()))
+                .unwrap_or_default();
+            crate::analytics::remote_errors(held, crate::analytics::Remote { os: machine.0.as_deref(), sandbox: machine.1 });
+        }
+        tokio::time::sleep(HELD_EVERY).await;
+    }
 }
 
 /// Counts what a call this app made to an external server did there, since

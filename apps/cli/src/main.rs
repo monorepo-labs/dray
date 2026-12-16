@@ -8,7 +8,7 @@
 //! Everything about *where* to connect lives in [`dray_proto::endpoint`], so
 //! moving the app to a server changes one function and nothing here.
 
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 mod bot;
 mod draft;
@@ -16,6 +16,7 @@ mod github;
 mod machine;
 mod library;
 mod memory;
+mod report;
 mod routine;
 mod sandbox;
 mod secret;
@@ -604,17 +605,20 @@ enum SkillCommand {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let matches = Cli::command().get_matches();
+    let command = report::command_path(&matches);
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
+            report::failed(&command);
             eprintln!("dray: {message}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn run() -> Result<(), String> {
-    let cli = Cli::parse();
+fn run(cli: Cli) -> Result<(), String> {
     if let Some(machine) = cli.machine {
         if let Some(refusal) = machine_refusal(&cli.command) {
             return Err(refusal);
@@ -1353,6 +1357,7 @@ fn parse_id(s: &str) -> Result<i32, String> {
 /// The app answered something this command never asks for: the two sides
 /// disagree about the protocol rather than about the request.
 fn unexpected(response: Response) -> String {
+    report::noted("protocol");
     let kind = serde_json::to_value(&response).map(|v| v["status"].to_string());
     format!(
         "the app answered {} to a different command — versions may disagree",
@@ -1476,8 +1481,14 @@ fn update(args: Update) -> Result<(), String> {
             }
             Ok(())
         }
-        Ok(status) => Err(format!("the installer failed ({status})")),
-        Err(e) => Err(format!("could not run the installer: {e}")),
+        Ok(status) => {
+            report::noted("installer_failed");
+            Err(format!("the installer failed ({status})"))
+        }
+        Err(e) => {
+            report::noted("installer_failed");
+            Err(format!("could not run the installer: {e}"))
+        }
     }
 }
 
@@ -1614,7 +1625,10 @@ fn on_machine(session: &SessionSummary) -> String {
 /// One request, one response, connection closed. With `--machine` the request
 /// rides inside `on_machine`, and this machine's server carries it there.
 fn send(request: Request) -> Result<Response, String> {
-    let endpoint = dray_proto::endpoint().ok_or("could not work out where Dray is listening")?;
+    let endpoint = dray_proto::endpoint().ok_or_else(|| {
+        report::noted("no_home");
+        "could not work out where Dray is listening"
+    })?;
     let request = match MACHINE.get() {
         Some(machine) => Request::OnMachine(OnMachine { machine: machine.clone(), request: Box::new(request) }),
         None => request,
@@ -1701,28 +1715,55 @@ fn served_by_this_user(pipe: &std::fs::File) -> bool {
 
 /// [`send`] to a socket the caller names.
 fn send_to(endpoint: &str, request: Request) -> Result<Response, String> {
-    let mut stream = connect(endpoint).map_err(|e| connect_failure(&e, endpoint))?;
+    let answer = exchange(endpoint, request);
+    match &answer {
+        Ok(Response::Error { .. }) => report::noted("refused"),
+        Ok(_) => report::cleared(),
+        // Each failure below noted its own reason.
+        Err(_) => {}
+    }
+    answer
+}
+
+/// One request and its answer over a fresh connection.
+fn exchange(endpoint: &str, request: Request) -> Result<Response, String> {
+    let mut stream = connect(endpoint).map_err(|e| {
+        report::noted(match e.kind() {
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused => "unreachable",
+            ErrorKind::PermissionDenied => "permission_denied",
+            _ => "connect_failed",
+        });
+        connect_failure(&e, endpoint)
+    })?;
+    let lost = |what: &str, e: std::io::Error| {
+        report::noted("connection_lost");
+        format!("could not {what}: {e}")
+    };
 
     let line = encode_line(&Envelope::new(request)).map_err(|e| e.to_string())?;
     stream
         .write_all(line.as_bytes())
-        .map_err(|e| format!("could not send the request: {e}"))?;
+        .map_err(|e| lost("send the request", e))?;
     // Without this the app blocks reading a line that never terminates, because
     // this end is still notionally able to write more of it.
     stream
         .flush()
-        .map_err(|e| format!("could not send the request: {e}"))?;
+        .map_err(|e| lost("send the request", e))?;
 
     let mut response = String::new();
     BufReader::new(&stream)
         .read_line(&mut response)
-        .map_err(|e| format!("could not read the response: {e}"))?;
+        .map_err(|e| lost("read the response", e))?;
 
     if response.trim().is_empty() {
+        report::noted("connection_lost");
         return Err("Dray closed the connection without answering.".into());
     }
 
-    serde_json::from_str(&response).map_err(|e| format!("could not parse the response: {e}"))
+    serde_json::from_str(&response).map_err(|e| {
+        report::noted("protocol");
+        format!("could not parse the response: {e}")
+    })
 }
 
 /// Splits `issue link`'s positionals into the session and the issues it names.
