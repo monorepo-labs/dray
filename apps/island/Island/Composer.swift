@@ -59,6 +59,8 @@ final class Composer {
 
     let store: Store
     let server: UUID
+    /// The selected bot's reply read aloud after a held-⌃ send.
+    let voice = Voice()
     // A notice is about the last thing tried, so whatever the reader does next retires it.
     var rows: [Row] = [] { didSet { notice = nil } }
     var typing = "" { didSet { if typing != oldValue { notice = nil } } }
@@ -435,7 +437,7 @@ final class Composer {
     static let doneFor: Duration = .seconds(6)
 
     /// Something to draw while the panel is shut: a card waiting outranks news.
-    var hasPill: Bool { !attention.isEmpty || !done.isEmpty || !boatAlerts.isEmpty }
+    var hasPill: Bool { !attention.isEmpty || !done.isEmpty || !boatAlerts.isEmpty || voice.state != .idle }
 
     /// Standing until extended, stopped or dismissed.
     var boatAlerts: [BoatAlert] { store.boatAlerts.filter { !dismissedBoats.contains($0) } }

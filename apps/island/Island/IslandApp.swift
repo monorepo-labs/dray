@@ -126,6 +126,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
     /// A tap landed while asking, which is the double tap that opens listening.
     private var dictateOnOpen = false
     private var annotation: Annotation?
+    /// A hold under way: when it began, whether it opened the panel, and its microphone starting.
+    private var holdStart: Date?
+    private var holdOpened = false
+    private var holdListening: Task<Void, Never>?
     /// Over a capture's or a drawing's overlay, so dictation stays in sight and in reach.
     private static let overOverlay = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
 
@@ -337,7 +341,9 @@ final class Delegate: NSObject, NSApplicationDelegate {
             return nil
         }
 
-        hotkey = ModifierTap { [weak self] in self?.pressed() }
+        hotkey = ModifierTap({ [weak self] in self?.pressed() }, hold: { [weak self] in self?.held($0) })
+        composer.voice.changed = { [weak composer] in composer?.pillChanged() }
+        composer.store.onAgentEvent = { [weak composer] key, e in composer?.voice.heard(key, e) }
         // One chord to remember: mid-recording it throws the speech away, and
         // the next press closes the panel.
         closeKey = HotKey(key: kVK_Escape, mods: cmdKey) { [weak composer] in
@@ -401,6 +407,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
         // The tap's twin for other processes: Dray.app, or a script driving the panel.
         DistributedNotificationCenter.default().addObserver(forName: .init("com.yogesh.dray.island.tap"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.pressed() }
+        }
+        // The hold's twin, `began` then `released`, for a script trying push-to-talk with no key down.
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.yogesh.dray.island.hold"), object: nil, queue: .main) { [weak self] n in
+            MainActor.assumeIsolated { self?.held(n.object as? String == "began" ? .began : .released) }
         }
     }
 
@@ -490,6 +500,47 @@ final class Delegate: NSObject, NSApplicationDelegate {
             lastTap = nil
             open()
         }
+    }
+
+    /// The key held: push-to-talk to the session the island has picked. Holding
+    /// quiets a reply being read aloud and opens the panel listening; letting go
+    /// sends, and a bot's answer to it is read aloud. A hold too short to hold
+    /// words, or one a key or click broke, throws the speech away.
+    private func held(_ h: ModifierTap.Hold) {
+        guard let composer else { return }
+        switch h {
+        case .began:
+            composer.voice.stop()
+            guard !composer.capturing, [.idle, .recording].contains(composer.dictation) else { return }
+            holdStart = Date()
+            holdOpened = !composer.shown
+            show()
+            holdListening = composer.dictation == .idle ? Task { await composer.startDictation() } : nil
+        case .released:
+            guard let start = holdStart else { return }
+            holdStart = nil
+            Task {
+                await holdListening?.value
+                guard Date().timeIntervalSince(start) > 0.6 else { return await dropHold() }
+                // A new task's draft keeps the words: a hold should never start a task.
+                guard let key = composer.key else { await composer.stopDictation(); return }
+                if let bot = composer.store.bot(key) { composer.voice.arm(key, bot) }
+                if !(await composer.send()) { composer.voice.disarm() }
+            }
+        case .cancelled:
+            guard holdStart != nil else { return }
+            holdStart = nil
+            Task {
+                await holdListening?.value
+                await dropHold()
+            }
+        }
+    }
+
+    private func dropHold() async {
+        guard let composer else { return }
+        await composer.cancelDictation()
+        if holdOpened { composer.hide() }
     }
 
     /// A tap over Dray's window opens on the session that window has open,
@@ -727,10 +778,13 @@ final class Delegate: NSObject, NSApplicationDelegate {
 /// click between, so ⌃C and a ⌃-click never count. Only modifier changes are
 /// watched, which needs no Accessibility grant — one tied to the build was lost
 /// on every rebuild. The keys and clicks between are read off the system's own
-/// event counters, which need nothing either.
+/// event counters, which need nothing either. Held past 0.4s alone it is a
+/// hold instead, push-to-talk: a key, click or scroll meanwhile cancels it.
 final class ModifierTap {
+    enum Hold { case began, released, cancelled }
     private var downAt: Date?
     private var inputsAtDown: UInt32 = 0
+    private var holding = false
     private var monitors: [Any] = []
 
     /// Dray's Settings writes `island.key`; read at every press, so a change lands without a restart.
@@ -751,13 +805,24 @@ final class ModifierTap {
         }
     }
 
-    init(_ action: @escaping () -> Void) {
+    init(_ action: @escaping () -> Void, hold: @escaping (Hold) -> Void) {
         let handle: (NSEvent) -> Void = { [weak self] e in
             guard let self else { return }
             let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
-            if mods == Self.key {
-                downAt = Date()
+            if holding {
+                holding = false
+                downAt = nil
+                hold(mods.isEmpty && Self.inputs() == inputsAtDown ? .released : .cancelled)
+            } else if mods == Self.key {
+                let at = Date()
+                downAt = at
                 inputsAtDown = Self.inputs()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    guard let self, downAt == at, Self.inputs() == inputsAtDown else { return }
+                    holding = true
+                    hold(.began)
+                    watch(hold)
+                }
             } else if mods.isEmpty, let d = downAt, Date().timeIntervalSince(d) < 0.4, Self.inputs() == inputsAtDown {
                 downAt = nil
                 action()
@@ -772,9 +837,22 @@ final class ModifierTap {
         ]
     }
 
-    /// Keys pressed and clicks made since login, every source together.
+    /// A ⌃C or ⌃-click partway through a hold was never meant for the island: let it go at once.
+    private func watch(_ hold: @escaping (Hold) -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self, holding else { return }
+            guard Self.inputs() == inputsAtDown else {
+                holding = false
+                downAt = nil
+                return hold(.cancelled)
+            }
+            watch(hold)
+        }
+    }
+
+    /// Keys pressed, clicks and scrolls made since login, every source together.
     private static func inputs() -> UInt32 {
-        [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].reduce(0) {
+        [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel].reduce(0) {
             $0 &+ CGEventSource.counterForEventType(.combinedSessionState, eventType: $1)
         }
     }
