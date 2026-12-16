@@ -403,10 +403,11 @@ struct IslandView: View {
             // One orb, drawn at its recording size and scaled down at rest, in a
             // 48 slot, so recording grows it about its own centre and moves nothing.
             MicButton(composer: composer, size: 80, lens: true)
-                .scaleEffect(recording ? 1 : 48 / 80)
+                .scaleEffect(recording ? (composer.awaiting ? 0.7 : 1) : 48 / 80)
                 .onHover { orbHovered = $0 }
                 .frame(width: 48, height: 48)
             .animation(.easeOut(duration: 0.15), value: recording)
+            .animation(.spring(duration: 0.4, bounce: 0.3), value: composer.awaiting)
             // Behind the orb, so it slides down out from under it.
             .background(alignment: .top) {
                 if composer.listening, composer.drawHint || orbHovered || pillHovered {
@@ -730,7 +731,9 @@ private struct MicButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(composer.dictation == .transcribing)
+        // A held-⌃ visit transcribes on the face at full strength, where the panel's own orb dims.
+        .disabled(composer.dictation == .transcribing && !composer.avatarOnly)
+        .allowsHitTesting(composer.dictation != .transcribing)
         .help(composer.dictation == .recording ? "Stop dictating" : "Dictate")
     }
 }

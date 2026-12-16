@@ -130,8 +130,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
     private var holdStart: Date?
     private var holdOpened = false
     private var holdListening: Task<Void, Never>?
-    /// The panel is up only for a reply being read aloud.
-    private var speakingOpened = false
+    /// The panel is up only for the voice: a held send's turn, or its reply read aloud.
+    private var voiceOpened = false
     /// Over a capture's or a drawing's overlay, so dictation stays in sight and in reach.
     private static let overOverlay = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
 
@@ -537,9 +537,17 @@ final class Delegate: NSObject, NSApplicationDelegate {
                     composer.holding = false
                     return
                 }
-                if let bot = composer.store.bot(key) { composer.voice.arm(key, bot) }
-                // A failed send's draft and notice come back on the panel, the one time it shows.
-                if !(await composer.send(flashing: false)) {
+                let bot = composer.store.bot(key)
+                if let bot { composer.voice.arm(key, bot) }
+                if await composer.send(flashing: false) {
+                    // A bot's face stays up, small, through its turn and its spoken reply; anyone else's send closes.
+                    guard bot != nil, composer.voice.waitingKey != nil || composer.voice.state != .idle else { return composer.hide() }
+                    voiceOpened = true
+                    // Leaving and coming back unkeyed hands the keys back to the app beneath.
+                    panel?.orderOut(nil)
+                    panel?.orderFrontRegardless()
+                } else {
+                    // A failed send's draft and notice come back on the panel, the one time it shows.
                     composer.voice.disarm()
                     // Nothing heard is a hold that said nothing: it closes as a short one does.
                     if composer.rows.isEmpty, composer.typing.isEmpty { composer.hide() } else { composer.holding = false }
@@ -566,9 +574,9 @@ final class Delegate: NSObject, NSApplicationDelegate {
             panel.orderFrontRegardless()
             panel.rejoinAllSpacesIfLost()
             composer.shown = true
-            speakingOpened = true
-        } else if speakingOpened {
-            speakingOpened = false
+            voiceOpened = true
+        } else if composer.voice.state == .idle, composer.voice.waitingKey == nil, voiceOpened {
+            voiceOpened = false
             if composer.shown, composer.dictation == .idle { composer.hide() }
         }
     }

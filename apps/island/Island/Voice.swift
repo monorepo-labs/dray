@@ -20,7 +20,11 @@ final class Voice {
 
     /// The send waiting on its reply; `landed` once its prompt reached the chat,
     /// so a turn already running when it was sent never speaks for it.
-    @ObservationIgnored private var armed: (key: SessionKey, bot: Bot, landed: Bool)?
+    @ObservationIgnored private var armed: (key: SessionKey, bot: Bot, landed: Bool)? {
+        didSet { waitingKey = armed?.key }
+    }
+    /// The chat whose turn a held-⌃ send is waiting on, for the face held small meanwhile.
+    private(set) var waitingKey: SessionKey? { didSet { if waitingKey != oldValue { changed() } } }
     @ObservationIgnored private var reply: String?
 
     static let dir = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Caches/DrayIsland/caramel-2")
@@ -71,8 +75,9 @@ final class Voice {
         case .assistantText(let text) where a.landed:
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { reply = text }
         case .turnCompleted(let failed, let finalText) where a.landed:
-            armed = nil
+            // Speaking first, so the panel never reads a moment with nothing going on and closes.
             if !failed, let text = reply ?? finalText, !text.isEmpty { say(text, bot: a.bot, key: key) }
+            armed = nil
         default:
             break
         }

@@ -66,7 +66,9 @@ final class Composer {
     /// A held-⌃ visit: listening, transcribing and sending draw on the face alone, never the panel.
     /// Cleared by the next open, so it holds through the close animation.
     var holding = false
-    var avatarOnly: Bool { speaking || holding }
+    /// A held-⌃ send's turn is running: the face waits, small, for the reply.
+    var awaiting: Bool { voice.waitingKey != nil && voice.waitingKey == key && !speaking }
+    var avatarOnly: Bool { speaking || holding || awaiting }
     // A notice is about the last thing tried, so whatever the reader does next retires it.
     var rows: [Row] = [] { didSet { notice = nil } }
     var typing = "" { didSet { if typing != oldValue { notice = nil } } }
@@ -1004,7 +1006,7 @@ final class Composer {
     // MARK: Sending
 
     @discardableResult
-    /// `flashing` false sends with no Sent: a held-⌃ send closes the panel at once.
+    /// `flashing` false sends with no Sent and leaves the panel to the caller: a held-⌃ send.
     func send(flashing: Bool = true) async -> Bool {
         // The words still being spoken belong to this message, so a failed
         // transcription keeps the draft open, its notice and Retry with it.
@@ -1037,7 +1039,7 @@ final class Composer {
         // and drawn as the panel closes it reads as an answer to the send.
         if case .session(let k) = target { done.removeAll { $0 == k } }
         Sound.send?.playInBackground()
-        if flashing { flash("Sent") } else { hide() }
+        if flashing { flash("Sent") }
         let sent: SessionKey?
         var failure: String?
         switch target {
