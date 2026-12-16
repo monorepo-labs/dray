@@ -2284,10 +2284,63 @@ async fn build_size(p: Account, base: &BoatBase) -> String {
     }
 }
 
-/// A running sandbox to build `repo`'s base on, where it came from, and its
-/// size: the base there is where `current`, else the reader's sign-ins, else
-/// Dray's bare image. Noted on the base, so a failure deletes it.
-async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> Result<(String, String, String), String> {
+/// How often a base job renews its sandbox's awake timer: well inside
+/// [`sandbox::AWAKE_TTL`], so one renewal failing still leaves time for the next.
+const BUILD_AWAKE_EVERY: Duration = Duration::from_secs(sandbox::AWAKE_TTL / 6);
+
+/// Keeps a base job's sandbox awake for as long as the job runs: the
+/// provider stops one left [`sandbox::AWAKE_TTL`] unrenewed, and a clone,
+/// install and app builds can together run longer. Dropped, as a failed or
+/// cancelled job drops it, it stops renewing.
+struct Awake(tokio::task::JoinHandle<()>);
+
+impl Awake {
+    fn keep(c: &Conn, id: &str) -> Awake {
+        let (c, id) = (c.clone(), id.to_string());
+        Awake::every(BUILD_AWAKE_EVERY, move || {
+            let (c, id) = (c.clone(), id.clone());
+            async move {
+                if let Err(e) = c.keep_awake(&id).await {
+                    eprintln!("[byo {}] keeping base sandbox {id} awake: {e}", c.account.id());
+                }
+            }
+        })
+    }
+
+    /// Calls `renew` once per `period`, the first a period from now, until
+    /// ended or dropped. A failed renewal only waits for the next.
+    fn every<F, R>(period: Duration, mut renew: F) -> Awake
+    where
+        F: FnMut() -> R + Send + 'static,
+        R: std::future::Future<Output = ()> + Send,
+    {
+        Awake(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(period).await;
+                renew().await;
+            }
+        }))
+    }
+
+    /// Stops renewing, and waits for the task to go, before the stop or
+    /// delete that follows: a renewal after a stop would wake Agent37's.
+    async fn end(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// A running sandbox to build `repo`'s base on, kept awake while the job
+/// holds it, where it came from, and its size: the base there is where
+/// `current`, else the reader's sign-ins, else Dray's bare image. Noted on the
+/// base, so a failure deletes it.
+async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> Result<Made, String> {
     let p = c.account;
     let home = read_home(p).await.sandbox;
     let size = build_size(p, base).await;
@@ -2309,8 +2362,9 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
         Err(e) => return Err(Box::pin(size_refusal(c, &size, e)).await),
     };
     edit_base(p, repo, |b| b.sandbox = Some(id.clone())).await?;
+    let awake = Awake::keep(c, &id);
     c.wait_running(&id, START).await?;
-    Ok((id, from, size))
+    Ok(Made { id, from, size, awake })
 }
 
 /// A build with a cheap model's help where `helper` names one: the precheck
@@ -2394,12 +2448,11 @@ async fn assisted(
 async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usize) -> Result<(), String> {
     let p = c.account;
     let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
-    let mut machine = Machine { lead, size: String::new() };
     let early = |at: usize, state: StepState, detail: Option<String>| step_to(p, repo, lead + at, state, detail);
 
     early(0, StepState::Running, None).await?;
-    let (id, from, size) = base_sandbox(c, repo, &base, current).await?;
-    machine.size = size;
+    let Made { id, from, size, awake } = base_sandbox(c, repo, &base, current).await?;
+    let mut machine = Machine { lead, size, awake: Some(awake) };
     early(0, StepState::Done, None).await?;
 
     early(1, StepState::Running, None).await?;
@@ -2458,14 +2511,25 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
     }
 
     step_to(p, repo, machine.lead + FIRST_APP_STEP + apps.len(), StepState::Running, None).await?;
-    save(c, repo, &base, &id).await
+    let awake = machine.awake.take().unwrap_or_else(|| Awake::keep(c, &id));
+    save(c, repo, &base, &id, awake).await
 }
 
-/// A build's sandbox as it grows: its size now, and where its steps start
-/// in the list once each Resize has gone in above the step it reran.
+/// A sandbox [`base_sandbox`] made for a base job.
+struct Made {
+    id: String,
+    from: String,
+    size: String,
+    awake: Awake,
+}
+
+/// A build's sandbox as it grows: its size now, where its steps start in the
+/// list once each Resize has gone in above the step it reran, and its awake
+/// renewals, which stop while it resizes.
 struct Machine {
     lead: usize,
     size: String,
+    awake: Option<Awake>,
 }
 
 /// [`run_step`], and each time the step runs out of memory, the sandbox
@@ -2500,7 +2564,13 @@ async fn run_growing(
         })
         .await?;
         machine.lead += 1;
-        match resize(c, id, next).await {
+        // A renewal must never reach a stopped sandbox: on Agent37 it wakes one.
+        if let Some(awake) = machine.awake.take() {
+            awake.end().await;
+        }
+        let resized = resize(c, id, next).await;
+        machine.awake = Some(Awake::keep(c, id));
+        match resized {
             Ok(()) => {}
             // The plan changed since its sizes were read: back at the old size, the step fails as at the largest.
             Err(e) if plan_refused(&e) || e.code == sandbox::NO_RESIZE => {
@@ -2568,7 +2638,7 @@ async fn base_sign_ins(c: &Conn, repo: &str) -> Result<(), String> {
     let p = c.account;
     let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
     step_to(p, repo, 0, StepState::Running, None).await?;
-    let (id, from, _) = base_sandbox(c, repo, &base, true).await?;
+    let Made { id, from, awake, .. } = base_sandbox(c, repo, &base, true).await?;
     step_to(p, repo, 0, StepState::Done, Some(from)).await?;
 
     step_to(p, repo, 1, StepState::Running, None).await?;
@@ -2578,7 +2648,7 @@ async fn base_sign_ins(c: &Conn, repo: &str) -> Result<(), String> {
     step_to(p, repo, 1, StepState::Done, Some(format!("From {}", c.label()))).await?;
 
     step_to(p, repo, 2, StepState::Running, None).await?;
-    save(c, repo, &base, &id).await
+    save(c, repo, &base, &id, awake).await
 }
 
 /// Updates Dray on a copy of `repo`'s base and saves that as the base, with
@@ -2587,7 +2657,7 @@ async fn update_base_dray(c: &Conn, repo: &str, channel: &str, at_least: Option<
     let p = c.account;
     let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
     step_to(p, repo, 0, StepState::Running, None).await?;
-    let (id, from, _) = base_sandbox(c, repo, &base, true).await?;
+    let Made { id, from, awake, .. } = base_sandbox(c, repo, &base, true).await?;
     step_to(p, repo, 0, StepState::Done, Some(from)).await?;
 
     step_to(p, repo, 1, StepState::Running, None).await?;
@@ -2599,7 +2669,7 @@ async fn update_base_dray(c: &Conn, repo: &str, channel: &str, at_least: Option<
     step_to(p, repo, 1, StepState::Done, Some(version)).await?;
 
     step_to(p, repo, 2, StepState::Running, None).await?;
-    save(c, repo, &base, &id).await
+    save(c, repo, &base, &id, awake).await
 }
 
 /// Runs `dray update` on a sandbox, restarts its server onto the new binary
@@ -2655,7 +2725,7 @@ async fn dray_on(c: &Conn, id: &str) -> Option<String> {
 /// Seals sandbox `id` and saves it as `repo`'s base: a saved snapshot where
 /// the plan keeps them, else the sandbox itself, stopped. The base before it
 /// goes once the new one is saved.
-async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str) -> Result<(), String> {
+async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str, awake: Awake) -> Result<(), String> {
     let p = c.account;
     let dray = dray_on(c, id).await;
     let sealed = exec(c, id, SEAL_SH, json!({}), 120).await?;
@@ -2674,6 +2744,7 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str) -> Result<(), Str
         }
     }
     let old_kept = base.kept.clone();
+    awake.end().await;
     match &snapshot {
         Some(_) => c.delete(id).await?,
         None => c.stop(id).await?,
@@ -3966,6 +4037,65 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         assert!(key_shape_ok("pi", "key:with/slashes+="));
         assert!(!key_shape_ok("codex", "two words"));
         assert!(!key_shape_ok("codex", ""));
+    }
+
+    /// Counts an [`Awake`]'s renewals, each taking `takes` on the clock.
+    fn counted(period: Duration, takes: Duration) -> (Awake, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let n = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = n.clone();
+        let awake = Awake::every(period, move || {
+            let counter = counter.clone();
+            async move {
+                tokio::time::sleep(takes).await;
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        (awake, n)
+    }
+
+    async fn after(d: Duration) {
+        tokio::time::sleep(d).await;
+        tokio::task::yield_now().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_build_renews_its_sandbox_every_period_until_it_ends() {
+        use std::sync::atomic::Ordering;
+        let period = BUILD_AWAKE_EVERY;
+        assert!(period.as_secs() * 3 <= sandbox::AWAKE_TTL, "two renewals can fail inside the timer");
+        let (awake, n) = counted(period, Duration::ZERO);
+        after(period / 2).await;
+        assert_eq!(n.load(Ordering::SeqCst), 0, "the create set the timer; no renewal before a period");
+        after(period * 3).await;
+        assert_eq!(n.load(Ordering::SeqCst), 3, "a renewal every period, the build still running");
+        awake.end().await;
+        after(period * 4).await;
+        assert_eq!(n.load(Ordering::SeqCst), 3, "none after the build ends, ahead of its stop or delete");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_renewal_in_flight_when_the_build_ends_is_called_off() {
+        use std::sync::atomic::Ordering;
+        let period = Duration::from_secs(60);
+        // A renewal still in flight when the build ends is called off, not finished.
+        let (awake, n) = counted(period, Duration::from_secs(10));
+        after(period + Duration::from_secs(5)).await;
+        awake.end().await;
+        after(period * 3).await;
+        assert_eq!(n.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_or_cancelled_build_stops_renewing_when_it_drops_the_guard() {
+        use std::sync::atomic::Ordering;
+        let period = Duration::from_secs(60);
+        let (awake, n) = counted(period, Duration::ZERO);
+        after(period * 2).await;
+        assert_eq!(n.load(Ordering::SeqCst), 2);
+        drop(awake);
+        after(period * 3).await;
+        assert_eq!(n.load(Ordering::SeqCst), 2);
     }
 
     /// Every provider answers the seam the same way, against a fake shaped as
