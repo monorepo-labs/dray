@@ -1138,6 +1138,11 @@ fn count(event: &'static str, keys: &[&str], properties: Value) {
     let same_day = |c: &Counted| c.at.get(..10) == at.get(..10);
     if let Some(c) = counted.iter_mut().find(|c| c.event == event && c.props == props && same_day(c)) {
         c.count += 1;
+        // A day's turns go out stamped with its last, so their count keeps it;
+        // every other count keeps its first.
+        if event == "turns_daily" {
+            c.at = at;
+        }
     } else if counted.len() < COUNTS_MAX {
         counted.push(Counted { event: event.into(), props, count: 1, at });
     }
@@ -1156,6 +1161,9 @@ pub fn take_usage() -> Vec<Counted> {
 /// this install's numbers.
 const COUNT_MAX: u64 = 2000;
 
+/// Most events the app makes of one collection from one server.
+const REMOTE_MAX: usize = 5000;
+
 /// Most turns a day the app takes from one server's count.
 const TURNS_MAX: u64 = 100_000;
 
@@ -1163,8 +1171,12 @@ const TURNS_MAX: u64 = 100_000;
 /// one event per count at the time the server first saw it, each marked
 /// `remote` with that machine's OS and sandbox. Only [`USAGE`]'s keys survive.
 pub fn remote_usage(counted: Vec<Value>, remote: Remote) {
-    let (turns, rest): (Vec<_>, Vec<_>) = counted.into_iter().partition(|c| c["event"] == "turns_daily");
-    let events: Vec<_> = rest.into_iter().filter_map(|c| remote_usage_events(c, remote)).flatten().collect();
+    // No more records than a server keeps, nor events than [`REMOTE_MAX`],
+    // so a server answering wrongly can't make this app build millions.
+    let (turns, rest): (Vec<_>, Vec<_>) =
+        counted.into_iter().take(COUNTS_MAX).partition(|c| c["event"] == "turns_daily");
+    let events: Vec<_> =
+        rest.into_iter().filter_map(|c| remote_usage_events(c, remote)).flatten().take(REMOTE_MAX).collect();
     let turns: Vec<_> = turns.into_iter().filter_map(|c| remote_turns(c, remote)).collect();
     crate::spawn(async move {
         if !events.is_empty() {
@@ -1184,7 +1196,9 @@ pub fn remote_usage(counted: Vec<Value>, remote: Remote) {
 fn remote_turns(counted: Value, remote: Remote) -> Option<(Value, u64, String)> {
     let counted: Counted = serde_json::from_value(counted).ok()?;
     let (_, keys) = usage_of(&counted.event, &Value::Null)?;
-    let at = chrono::DateTime::parse_from_rfc3339(&counted.at).ok()?.to_rfc3339();
+    // On this app's clock, so the server's day and the app's are the same day
+    // and one still under way is never sent early.
+    let at = chrono::DateTime::parse_from_rfc3339(&counted.at).ok()?.with_timezone(&chrono::Local).to_rfc3339();
     let mut props: Map<String, Value> =
         counted.props.into_iter().filter(|(k, v)| keys.contains(&k.as_str()) && short_scalar(v)).collect();
     props.insert("location".into(), "remote".into());
@@ -1680,6 +1694,10 @@ async fn send_batch(events: Vec<(&'static str, Value, Option<String>)>) {
     }
     let endpoint = format!("{}/batch/", host());
     for chunk in batch.chunks(100) {
+        // Read again each request: the switch may go off mid-way.
+        if !enabled().await {
+            return;
+        }
         let body = json!({ "api_key": key, "batch": chunk });
         match crate::http().post(&endpoint).timeout(TIMEOUT).json(&body).send().await {
             Ok(response) if !response.status().is_success() => {
