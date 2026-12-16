@@ -58,8 +58,8 @@ struct Marker {
     clean: bool,
 }
 
-/// This run's marker, `None` until [`arm`] and again after [`clean_exit`], so a
-/// panic during shutdown cannot write it back.
+/// This run's marker, `None` until [`arm`]. Kept past [`clean_exit`], marked
+/// clean, so a report landing during shutdown can still settle its panic.
 static MARKER: Mutex<Option<(PathBuf, Marker)>> = Mutex::new(None);
 
 thread_local! {
@@ -68,8 +68,10 @@ thread_local! {
     static HOLDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Runs `edit` on this run's marker and writes it out, where one is armed.
-fn with_marker(edit: impl FnOnce(&mut Marker)) {
+/// Runs `edit` on this run's marker and saves it, where one is armed. After a
+/// clean quit only `after_quit` edits run — a report landing then must still
+/// settle its panic — and a clean marker owing nothing is removed.
+fn with_marker(after_quit: bool, edit: impl FnOnce(&mut Marker)) {
     if HOLDING.with(|h| h.get()) {
         return;
     }
@@ -77,9 +79,16 @@ fn with_marker(edit: impl FnOnce(&mut Marker)) {
     let Some((path, marker)) = guard.as_mut() else {
         return;
     };
+    if marker.clean && !after_quit {
+        return;
+    }
     HOLDING.with(|h| h.set(true));
     edit(marker);
-    write(path, marker);
+    if marker.clean && marker.owed.is_empty() {
+        let _ = std::fs::remove_file(path);
+    } else {
+        write(path, marker);
+    }
     HOLDING.with(|h| h.set(false));
 }
 
@@ -167,7 +176,7 @@ pub async fn arm() {
     loop {
         beat.tick().await;
         let mut armed = false;
-        with_marker(|m| {
+        with_marker(false, |m| {
             m.alive = now();
             armed = true;
         });
@@ -260,7 +269,7 @@ fn uptime_bucket(secs: u64) -> &'static str {
 /// Answers whether it is owed, so the live send knows to settle it.
 pub fn record_panic(panic: &Panic) -> bool {
     let mut owed = false;
-    with_marker(|m| {
+    with_marker(false, |m| {
         m.panicked = true;
         m.alive = now();
         if !m.owed.contains(panic) && m.owed.len() < MAX_OWED {
@@ -273,25 +282,14 @@ pub fn record_panic(panic: &Panic) -> bool {
 
 /// The live report of `panic` landed, so the next launch must not send it.
 pub fn panic_sent(panic: &Panic) {
-    with_marker(|m| m.owed.retain(|p| p != panic));
+    with_marker(true, |m| m.owed.retain(|p| p != panic));
 }
 
-/// A clean quit: the marker goes, and nothing writes it back this run. Panics
-/// still owed stay in it, marked clean, for the next launch to send.
+/// A clean quit: the marker goes, and no beat or panic writes it back this
+/// run. Panics still owed stay in it, marked clean, for the next launch to
+/// send, unless their report lands before the process ends.
 pub fn clean_exit() {
-    if HOLDING.with(|h| h.get()) {
-        return;
-    }
-    let taken = MARKER.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let Some((path, mut marker)) = taken else {
-        return;
-    };
-    if marker.owed.is_empty() {
-        let _ = std::fs::remove_file(path);
-    } else {
-        marker.clean = true;
-        write(&path, &marker);
-    }
+    with_marker(true, |m| m.clean = true);
 }
 
 #[cfg(test)]
@@ -357,6 +355,32 @@ mod tests {
             )
         );
         assert_eq!(sent.len(), 2);
+    }
+
+    /// A panic owed at a clean quit stays on disk, marked clean, until its
+    /// live report lands, which then takes the file; no beat or panic writes
+    /// it back after the quit. The only test touching `MARKER`.
+    #[test]
+    fn a_report_landing_after_a_clean_quit_settles_its_panic() {
+        let dir = std::env::temp_dir().join(format!("dray-crash-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        let mut fresh = marker();
+        fresh.panicked = false;
+        *MARKER.lock().unwrap() = Some((path.clone(), fresh));
+
+        let panic = Panic { location: Some("src/a.rs:1".into()), thread: None };
+        assert!(record_panic(&panic));
+        clean_exit();
+        let saved: Marker = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved.clean && saved.owed == vec![panic.clone()]);
+
+        assert!(!record_panic(&Panic { location: None, thread: None }));
+        panic_sent(&panic);
+        assert!(!path.exists());
+
+        *MARKER.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
