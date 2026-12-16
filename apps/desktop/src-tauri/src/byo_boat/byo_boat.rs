@@ -3276,6 +3276,17 @@ pub async fn stopped(mark: &str) -> Option<bool> {
     c.get(sandbox).await.ok().map(|s| s.stopped())
 }
 
+/// Whether task machine `mark`'s sandbox is deleted or being deleted. Not
+/// knowing — no key, the provider unreached — is not gone.
+pub async fn gone(mark: &str) -> bool {
+    let (p, id) = Account::of_byo(mark);
+    let Ok(c) = conn(p).await else { return false };
+    match c.get(id).await {
+        Ok(s) => s.state == sandbox::State::Gone,
+        Err(e) => e.not_found(),
+    }
+}
+
 /// Resumes a stopped task machine by its `byo` mark and answers once the
 /// provider runs it again; its address and token stay. Shared by every
 /// caller, so two sends waking one machine ask the provider once.
