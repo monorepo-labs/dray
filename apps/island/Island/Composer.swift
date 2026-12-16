@@ -63,6 +63,10 @@ final class Composer {
     let voice = Voice()
     /// The picked bot is reading its reply aloud, which the panel draws as it draws recording.
     var speaking: Bool { voice.state != .idle && voice.key != nil && voice.key == key }
+    /// A held-⌃ visit: listening, transcribing and sending draw on the face alone, never the panel.
+    /// Cleared by the next open, so it holds through the close animation.
+    var holding = false
+    var avatarOnly: Bool { speaking || holding }
     // A notice is about the last thing tried, so whatever the reader does next retires it.
     var rows: [Row] = [] { didSet { notice = nil } }
     var typing = "" { didSet { if typing != oldValue { notice = nil } } }
@@ -767,6 +771,7 @@ final class Composer {
     func opened() {
         // Cleared here rather than at the close, which would flash the draft back mid-shrink.
         sent = false
+        holding = false
         answered = 0
         visit += 1
         keyed = true
@@ -1032,7 +1037,7 @@ final class Composer {
         // and drawn as the panel closes it reads as an answer to the send.
         if case .session(let k) = target { done.removeAll { $0 == k } }
         Sound.send?.playInBackground()
-        if flashing { flash("Sent") } else if attention.isEmpty { hide() }
+        if flashing { flash("Sent") } else { hide() }
         let sent: SessionKey?
         var failure: String?
         switch target {

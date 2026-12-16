@@ -12,11 +12,11 @@ struct IslandView: View {
     /// From the press, not from the microphone opening: the start is a round
     /// trip through Dray, and waiting on it read as the panel hesitating.
     /// A bot reading its reply aloud draws the same: its face alone.
-    private var recording: Bool { composer.listening || composer.speaking }
+    private var recording: Bool { composer.listening || composer.avatarOnly }
     /// The card shrinks to what it holds: compact's orb and clock, or the word Sent.
     private var fits: Bool { (recording && composer.mode == .compact) || flashing }
     /// Sent, or a card's answer; a reply read aloud since outranks it, the panel having come back up without a visit.
-    private var flashing: Bool { composer.sent && !composer.speaking }
+    private var flashing: Bool { composer.sent && !composer.avatarOnly }
     /// Expanded records as the orb alone, over whatever is beneath.
     private var bare: Bool { recording && composer.mode == .expanded }
     /// A refusal's flash wears red, where every other outcome is the card's own black.
@@ -228,7 +228,7 @@ struct IslandView: View {
     private var recordingBar: some View {
         HStack(spacing: 8) {
             MicButton(composer: composer, size: 24).matchedGeometryEffect(id: "orb", in: orbSpace)
-            if !composer.speaking {
+            if !composer.avatarOnly {
                 RecordingTimer(since: composer.recordingSince)
                 tools.padding(.leading, 4)
             }

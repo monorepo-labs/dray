@@ -521,6 +521,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 // Over Dray, the chat its window has open; elsewhere, the island's own pick.
                 if holdOpened, Composer.drayInFront { await composer.adoptAppSelection() }
                 show()
+                // In the same turn as the show, which clears it, so no frame draws the draft.
+                composer.holding = true
                 if composer.dictation == .idle { await composer.startDictation() }
             }
         case .released:
@@ -529,10 +531,19 @@ final class Delegate: NSObject, NSApplicationDelegate {
             Task {
                 await holdListening?.value
                 guard Date().timeIntervalSince(start) > 0.6 else { return await dropHold() }
-                // A new task's draft keeps the words: a hold should never start a task.
-                guard let key = composer.key else { await composer.stopDictation(); return }
+                // A new task's draft keeps the words, shown: a hold should never start a task.
+                guard let key = composer.key else {
+                    await composer.stopDictation()
+                    composer.holding = false
+                    return
+                }
                 if let bot = composer.store.bot(key) { composer.voice.arm(key, bot) }
-                if !(await composer.send(flashing: false)) { composer.voice.disarm() }
+                // A failed send's draft and notice come back on the panel, the one time it shows.
+                if !(await composer.send(flashing: false)) {
+                    composer.voice.disarm()
+                    // Nothing heard is a hold that said nothing: it closes as a short one does.
+                    if composer.rows.isEmpty, composer.typing.isEmpty { composer.hide() } else { composer.holding = false }
+                }
             }
         case .cancelled:
             guard holdStart != nil else { return }
@@ -565,7 +576,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     private func dropHold() async {
         guard let composer else { return }
         await composer.cancelDictation()
-        if holdOpened { composer.hide() }
+        if holdOpened { composer.hide() } else { composer.holding = false }
     }
 
     /// A tap over Dray's window opens on the session that window has open,
