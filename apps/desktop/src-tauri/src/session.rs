@@ -1120,19 +1120,25 @@ pub async fn settle_dead_child(
     }
 }
 
-/// Reports a failed turn. An exit counts only while the slot still holds a
-/// session: Dray takes the child out before it kills one, so an empty slot is
-/// a delete, settle or agent switch rather than a crash. Checked off the read
-/// loop, since a caller may hold that slot's lock.
-fn report_turn_failure(session_id: &str, harness: Harness, reason: crate::analytics::TurnFailure) {
+/// Reports a failed turn. An exit counts only while the slot still holds the
+/// child that exited, known by its tracker as in [`settle_dead_child`]: Dray
+/// takes a child out before it kills one, so an emptied slot or a replacement
+/// is a delete, settle or agent switch rather than a crash. Checked off the
+/// read loop, since a caller may hold that slot's lock.
+fn report_turn_failure(
+    session_id: &str,
+    harness: Harness,
+    status: &Arc<Mutex<StatusTracker>>,
+    reason: crate::analytics::TurnFailure,
+) {
     if reason != crate::analytics::TurnFailure::ProcessExited {
         crate::analytics::turn_failed(harness, reason);
         return;
     }
-    let session_id = session_id.to_string();
+    let (session_id, status) = (session_id.to_string(), status.clone());
     crate::spawn(async move {
         let Some(slot) = manager().existing(&session_id).await else { return };
-        if slot.lock().await.is_some() {
+        if slot.lock().await.as_ref().is_some_and(|s| Arc::ptr_eq(&s.status, &status)) {
             crate::analytics::turn_failed(harness, reason);
         }
     });
@@ -4946,7 +4952,7 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
             if let Some(reason) =
                 crate::analytics::turn_failure(failed, stop_reason.as_deref(), *auth_failed, final_text.as_deref())
             {
-                report_turn_failure(ctx.session_id, ctx.harness, reason);
+                report_turn_failure(ctx.session_id, ctx.harness, ctx.status, reason);
             }
         }
     }

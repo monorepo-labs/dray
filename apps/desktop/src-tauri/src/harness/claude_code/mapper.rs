@@ -2793,4 +2793,22 @@ mod tests {
         // credit and a refused connection.
         assert_eq!(reasons, [Auth, Auth, RateLimit, Overloaded, ServerError, ContextLimit, Billing, Network]);
     }
+
+    /// A turn cut off by `--max-turns` keeps its reason through the parser
+    /// and mapper rather than closing as an unrecognized result.
+    #[test]
+    fn a_max_turns_result_reads_as_max_turns() {
+        let events = map_fixture(&mut Mapper::default(), include_str!("fixtures/max_turns.jsonl"));
+        let [AgentEventPayload::TurnCompleted { status, stop_reason, auth_failed, final_text, .. }] =
+            events.iter().map(|e| &e.payload).collect::<Vec<_>>()[..]
+        else {
+            panic!("expected one turn_completed, got {events:?}")
+        };
+        assert_eq!(*status, TurnStatus::Error);
+        assert_eq!(stop_reason.as_deref(), Some("max_turns"));
+        assert_eq!(
+            crate::analytics::turn_failure(true, stop_reason.as_deref(), *auth_failed, final_text.as_deref()),
+            Some(crate::analytics::TurnFailure::MaxTurns)
+        );
+    }
 }
