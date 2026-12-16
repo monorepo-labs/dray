@@ -2608,11 +2608,7 @@ pub async fn run_server_login(
     provider: Option<String>,
     auth: Option<String>,
 ) -> Result<(), String> {
-    let command = match auth {
-        // Headless: the server's browser is nowhere the reader can see.
-        Some(auth) => crate::accounts::login_command(harness, provider, &auth, true)?,
-        None => harness.login_command().to_string(),
-    };
+    let command = crate::accounts::login_command(harness, provider, auth.as_deref(), true)?;
     run_on_server(&server, &command).await
 }
 

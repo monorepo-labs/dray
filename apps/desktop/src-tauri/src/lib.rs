@@ -552,7 +552,7 @@ async fn agent_availability() -> Vec<AgentAvailability> {
             install_command: (curable && !harness.install_command().is_empty())
                 .then(|| harness.install_command().to_string()),
             docs_url: curable.then(|| harness.docs_url().to_string()),
-            login_command: harness.login_command().to_string(),
+            login_command: accounts::notice_login_command(harness).to_string(),
             login_hint: harness.login_hint().map(str::to_string),
         });
     }
