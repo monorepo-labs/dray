@@ -3232,23 +3232,54 @@ async fn rebuild_due(c: &Conn) {
 /// again and the server restarted onto it.
 async fn answers(c: &Conn, sandbox: &str, saved: &Saved, token: &str) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + START;
+    let ask = || machines::call(saved, "list_session_index_items", json!({ "archived": false }));
     let mut reseated = None;
     loop {
-        match machines::call(saved, "list_session_index_items", json!({ "archived": false })).await {
+        match ask().await {
             Ok(_) => return Ok(()),
             Err(e) if tokio::time::Instant::now() > deadline => {
                 return Err(format!("The machine started, but Dray never answered on it. Last try: {e}"))
             }
             Err(e) if !token.is_empty() && reseat_due(&e, reseated, tokio::time::Instant::now()) => {
                 reseated = Some(tokio::time::Instant::now());
-                eprintln!("[byo {}] {sandbox}'s server holds another token; writing ours again", c.account.id());
-                if let Err(why) = seed(c, sandbox, token, true).await {
-                    eprintln!("[byo {}] could not put {sandbox}'s token back: {why}", c.account.id());
+                // Two waits on one machine both see the refusal, and a second
+                // restart would cut off whoever the first one let through. So
+                // one puts the token back, and the other asks again after it.
+                let _one = reseat_lock(sandbox).await;
+                match ask().await {
+                    Ok(_) => return Ok(()),
+                    Err(e) if refuses_token(&e) => {
+                        eprintln!("[byo {}] {sandbox}'s server holds another token; writing ours again", c.account.id());
+                        if let Err(why) = seed(c, sandbox, token, true).await {
+                            eprintln!("[byo {}] could not put {sandbox}'s token back: {why}", c.account.id());
+                        }
+                    }
+                    Err(_) => {}
                 }
             }
             Err(_) => tokio::time::sleep(Duration::from_secs(3)).await,
         }
     }
+}
+
+/// One machine's hold on putting its token back, shared by every wait on it.
+async fn reseat_lock(sandbox: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    type Locks = Vec<(String, std::sync::Arc<tokio::sync::Mutex<()>>)>;
+    static LOCKS: std::sync::Mutex<Locks> = std::sync::Mutex::new(Vec::new());
+    let lock = {
+        let mut all = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        // An entry only this list still holds is a machine nobody waits on.
+        all.retain(|(_, lock)| std::sync::Arc::strong_count(lock) > 1);
+        match all.iter().find(|(id, _)| id == sandbox) {
+            Some((_, lock)) => lock.clone(),
+            None => {
+                let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+                all.push((sandbox.to_string(), lock.clone()));
+                lock
+            }
+        }
+    };
+    lock.lock_owned().await
 }
 
 /// [`answers`] for a saved task machine, with the token this server holds for it.
@@ -3267,8 +3298,12 @@ const RESEAT_GAP: Duration = Duration::from_secs(30);
 /// Whether `e`, a call's failure, is the machine's server refusing our token,
 /// and the last time it was put back, if ever, is long enough ago.
 fn reseat_due(e: &str, last: Option<tokio::time::Instant>, now: tokio::time::Instant) -> bool {
+    refuses_token(e) && last.is_none_or(|at| now.duration_since(at) >= RESEAT_GAP)
+}
+
+/// Whether `e`, a call's failure, is the machine's server refusing our token.
+fn refuses_token(e: &str) -> bool {
     e.ends_with(&format!("{}{}", machines::REFUSED, crate::serve::WRONG_TOKEN))
-        && last.is_none_or(|at| now.duration_since(at) >= RESEAT_GAP)
 }
 
 /// This server's task machines on `p`.
@@ -4109,6 +4144,19 @@ BUILD FAILED in 41s\n\
         assert!(!reseat_due("boat-bx_1: could not reach wss://x: HTTP error: 502 Bad Gateway", None, now));
         let protocol = format!("boat-bx_1: {}this client speaks serve protocol v2, the server speaks v1", machines::REFUSED);
         assert!(!reseat_due(&protocol, None, now));
+    }
+
+    /// Two waits on one machine put its token back one at a time, so the
+    /// second can see the first's restart land before restarting it again.
+    #[tokio::test]
+    async fn one_machine_is_put_back_by_one_wait_at_a_time() {
+        let first = reseat_lock("bx_lock_a").await;
+        let queued = tokio::time::timeout(Duration::from_millis(50), reseat_lock("bx_lock_a")).await;
+        assert!(queued.is_err(), "a second wait on the same machine went ahead");
+        let other = tokio::time::timeout(Duration::from_millis(50), reseat_lock("bx_lock_b")).await;
+        assert!(other.is_ok(), "another machine's wait was held up");
+        drop(first);
+        assert!(tokio::time::timeout(Duration::from_millis(50), reseat_lock("bx_lock_a")).await.is_ok());
     }
 
     #[test]
