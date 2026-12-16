@@ -2660,7 +2660,11 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         analytics_setting() => ok(crate::analytics::analytics_setting().await);
         set_analytics_enabled(on: bool) => crate::analytics::set_analytics_enabled(on).await;
         track_feature(feature: String, target: Option<crate::BrowserTarget>) => ok(crate::track_feature(feature, target));
-        track_render_error(code: Option<u32>, frames: Vec<String>) => ok(crate::track_render_error(code, frames));
+        track_render_error(code: Option<u32>, frames: Vec<String>) => ok(crate::script_errors::track_render_error(code, frames));
+        track_script_error(kind: crate::script_errors::ScriptErrorKind, thrown: crate::script_errors::Thrown, frames: Vec<String>, command: Option<String>) =>
+            ok(crate::script_errors::track_script_error(kind, thrown, frames, command));
+        track_call_failed(command: String, class: crate::script_errors::CallFailure, remote: bool, method: Option<crate::script_errors::CloudMethod>, path: Option<String>) =>
+            ok(crate::script_errors::track_call_failed(command, class, remote, method, path));
         track_active_day() => ok(crate::analytics::track_active_day());
         track_sign_in_gate(step: crate::analytics::GateStep, reason: crate::analytics::GateReason) => ok(crate::analytics::track_sign_in_gate(step, reason));
         track_onboarding(step: crate::analytics::OnboardingStep, outcome: crate::analytics::OnboardingOutcome, detail: Option<crate::analytics::OnboardingDetail>) =>

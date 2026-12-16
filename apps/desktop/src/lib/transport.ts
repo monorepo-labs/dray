@@ -11,6 +11,7 @@ import { Channel, convertFileSrc, invoke as tauriInvoke } from "@tauri-apps/api/
 import { listen as tauriListen, type Event, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { channel } from "@/lib/channel";
+import { reportCallFailure } from "@/lib/scriptErrors";
 
 /// `"local"` for the in-process core, an id from `servers.json` for a remote one.
 export type ServerId = string;
@@ -306,12 +307,21 @@ export async function invoke<T>(cmd: string, args?: Rec, server?: ServerId, sign
   // A new session's first send routes by its cwd; this is where its id learns
   // its server.
   if (sessionId && unwrapped.server) noteSession(sessionId, unwrapped.server);
+  try {
+    return await routed<T>(cmd, unwrapped.args, target, signal);
+  } catch (error) {
+    reportCallFailure(cmd, unwrapped.args, target, error);
+    throw error;
+  }
+}
+
+async function routed<T>(cmd: string, args: Rec, target: ServerId, signal?: AbortSignal): Promise<T> {
   if (target === LOCAL) {
-    if (browser) return remoteInvoke<T>(browser, cmd, unwrapped.args, signal);
-    if (APP_COMMANDS.has(cmd)) return tauriInvoke<T>(cmd, unwrapped.args);
+    if (browser) return remoteInvoke<T>(browser, cmd, args, signal);
+    if (APP_COMMANDS.has(cmd)) return tauriInvoke<T>(cmd, args);
   }
   const ticket = signal ? `t${++nextTicket}` : undefined;
-  const call = tauriInvoke<unknown>("server_invoke", { server: target, cmd, args: unwrapped.args, ticket });
+  const call = tauriInvoke<unknown>("server_invoke", { server: target, cmd, args, ticket });
   const answer = await (signal && ticket ? abortable(call, signal, () => void tauriInvoke("server_cancel", { ticket }).catch(() => {})) : call);
   return (QUALIFIED.has(cmd) ? qualifyRecord(answer, target) : answer) as T;
 }
