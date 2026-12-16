@@ -281,7 +281,7 @@ pub fn track_active_day() {
 
 /// [`track_active_day`] from a send, naming the client it came from where known.
 pub fn active_day_from(client: Option<Client>) {
-    let props = client.map_or_else(|| json!({}), |client| json!({ "source": client.word() }));
+    let props = client.map_or_else(|| json!({}), |client| json!({ "via": client.word() }));
     track_daily("active_day", "active_day".into(), props);
 }
 
@@ -524,7 +524,7 @@ pub fn session_started(item: &SessionIndexItem) {
     crate::spawn(async move {
         let bot = crate::bots::bot_at(&item.cwd).await.is_some();
         let role = BotRole { bot, by_bot: !bot && crate::bots::in_bot_tree(&item).await };
-        send("session_started", Throttle::None, session_properties(&item, role, source(&item, role, asked), None)).await;
+        send("session_started", Throttle::None, session_properties(&item, role, started_via(&item, role, asked), None)).await;
     });
 }
 
@@ -557,7 +557,7 @@ pub struct Remote<'a> {
 /// pressed send in: the desktop app for the reader's own, none for a forward.
 pub fn remote_session_started(item: &SessionIndexItem, remote: Remote, bot: bool, by_bot: bool, asked: Option<Client>) {
     let role = BotRole { bot, by_bot };
-    track("session_started", session_properties(item, role, source(item, role, asked), Some(remote)));
+    track("session_started", session_properties(item, role, started_via(item, role, asked), Some(remote)));
 }
 
 /// What a session is to bots.
@@ -583,7 +583,7 @@ fn os_tag(os: Option<&str>) -> &'static str {
 /// `session_started`'s properties. Read off the index entry, which is what was
 /// actually written down; nothing about the prompt, the path or the server.
 /// `machine_os` and `sandbox` say where it runs, on every start.
-fn session_properties(item: &SessionIndexItem, role: BotRole, source: &'static str, remote: Option<Remote>) -> Value {
+fn session_properties(item: &SessionIndexItem, role: BotRole, via: &'static str, remote: Option<Remote>) -> Value {
     let mut props = json!({
         "harness": item.harness,
         "model": item.model.as_str(),
@@ -598,7 +598,7 @@ fn session_properties(item: &SessionIndexItem, role: BotRole, source: &'static s
         // short schedule would drown out the chats people actually open.
         "routine": item.routine_run.is_some(),
         "location": if remote.is_some() { "remote" } else { "local" },
-        "source": source,
+        "via": via,
     });
     let (machine_os, sandbox) = match remote {
         // This process's own machine: the app on the reader's computer, or a
@@ -896,9 +896,10 @@ pub fn client() -> Option<Client> {
     CLIENT.try_with(|client| *client).ok().flatten()
 }
 
-/// Who asked for a session, as `session_started`'s `source`: the client
-/// somebody pressed send in, or what started it with nobody there.
-fn source(item: &SessionIndexItem, role: BotRole, asked: Option<Client>) -> &'static str {
+/// Who asked for a session, as `session_started`'s `via`: the client
+/// somebody pressed send in, or what started it with nobody there. Not
+/// `source`, which every event carries to tell the app from the site.
+fn started_via(item: &SessionIndexItem, role: BotRole, asked: Option<Client>) -> &'static str {
     match (item.routine_run.is_some(), asked, role.by_bot) {
         (true, _, _) => "routine",
         (_, Some(client), _) => client.word(),
@@ -934,10 +935,10 @@ pub fn turn_completed(harness: Harness) {
 const USAGE: [(&str, &[&str]); 7] = [
     (
         "session_started",
-        &["harness", "model", "effort", "permission_mode", "fast", "worktree", "spawned", "bot", "by_bot", "routine", "source"],
+        &["harness", "model", "effort", "permission_mode", "fast", "worktree", "spawned", "bot", "by_bot", "routine", "via"],
     ),
     ("turn_completed", &["harness"]),
-    ("active_day", &["source"]),
+    ("active_day", &["via"]),
     ("client_active_day", &["client"]),
     ("feature_used", &["feature"]),
     ("bot_created", &["via", "harness"]),
@@ -1982,16 +1983,18 @@ mod tests {
     /// A start says who asked: a routine whatever ran it, then the client
     /// somebody pressed send in, then a bot, and `dray session new` last.
     #[test]
-    fn a_start_names_its_source() {
+    fn a_start_names_who_asked() {
         let (plain, task) = (BotRole::default(), BotRole { bot: false, by_bot: true });
-        assert_eq!(source(&item(), plain, Some(Client::Ios)), "ios");
-        assert_eq!(source(&item(), task, Some(Client::Desktop)), "desktop", "the reader's PR task for a bot");
-        assert_eq!(source(&item(), task, None), "bot");
-        assert_eq!(source(&item(), plain, None), "cli");
+        assert_eq!(started_via(&item(), plain, Some(Client::Ios)), "ios");
+        assert_eq!(started_via(&item(), task, Some(Client::Desktop)), "desktop", "the reader's PR task for a bot");
+        assert_eq!(started_via(&item(), task, None), "bot");
+        assert_eq!(started_via(&item(), plain, None), "cli");
         let mut run = item();
         run.routine_run = Some("r1".into());
-        assert_eq!(source(&run, BotRole { bot: true, by_bot: false }, Some(Client::Android)), "routine");
-        assert_eq!(session_properties(&item(), plain, "android", None)["source"], json!("android"));
+        assert_eq!(started_via(&run, BotRole { bot: true, by_bot: false }, Some(Client::Android)), "routine");
+        let props = session_properties(&item(), plain, "android", None);
+        assert_eq!(props["via"], json!("android"));
+        assert_eq!(event_properties(props)["source"], json!("app"), "the app/site split stays");
     }
 
     /// A hello's kind is one of four words; anything else is no kind, and an
@@ -2031,7 +2034,7 @@ mod tests {
             count("turn_completed", keys, json!({ "harness": "count_test", "cwd": "/home/me/secret" }));
         }
         let keys = usage_of("session_started", &json!({})).unwrap().1;
-        count("session_started", keys, json!({ "harness": "count_test", "source": "ios", "location": "local", "machine_os": "linux" }));
+        count("session_started", keys, json!({ "harness": "count_test", "via": "ios", "location": "local", "machine_os": "linux" }));
         assert!(take_usage().is_empty(), "no serve call");
         assert!(CLIENT_COUNTS.scope(false, async { take_usage() }).await.is_empty(), "a phone");
         let taken = CLIENT_COUNTS.scope(true, async { take_usage() }).await;
@@ -2053,7 +2056,7 @@ mod tests {
 
         let start = ours("session_started");
         let (_, props, _) = &remote_usage_events(serde_json::to_value(start).unwrap(), linux).unwrap()[0];
-        assert_eq!((props["location"].clone(), props["source"].clone()), (json!("remote"), json!("ios")));
+        assert_eq!((props["location"].clone(), props["via"].clone()), (json!("remote"), json!("ios")));
     }
 
     /// The app takes nothing from a server but its counted events, closed
