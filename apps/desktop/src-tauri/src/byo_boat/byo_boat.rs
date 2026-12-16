@@ -1361,8 +1361,8 @@ enum Settled {
 }
 
 /// Where a login stands. Whether its process lives is read before its
-/// verdict, and login.sh writes the verdict before it exits, so a login gone
-/// with none is one that died, never one between the two.
+/// verdict, and login.sh writes the verdict before it drops `pid` and exits,
+/// so a login gone with none is one that died, never one finishing.
 const SETTLE_SH: &str = r#"d="$HOME/.cache/dray-login/$DRAY_AGENT"
 pid=$(cat "$d/pid" 2>/dev/null) && grep -qa 'dray-login/login' "/proc/$pid/cmdline" 2>/dev/null && echo alive
 echo "status=$(cat "$d/status" 2>/dev/null)"
@@ -3823,6 +3823,15 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         assert_eq!(settled_of("status=failed\nerror=\n"), Settled::Failed("The sign-in didn't finish.".into()));
         assert_eq!(settled_of("status=done\nerror=\n"), Settled::Done);
         assert_eq!(settled_of(""), Settled::Waiting, "an answer saying nothing never ends a sign-in");
+    }
+
+    /// A finishing login must never read as a dead one: login.sh writes its
+    /// verdict before it drops the `pid` [`SETTLE_SH`] reads it alive by.
+    #[test]
+    fn login_sh_writes_its_verdict_before_dropping_its_pid() {
+        let at = |needle: &str| LOGIN_SH.find(needle).unwrap_or_else(|| panic!("login.sh has {needle}"));
+        assert!(at(r#"echo done >"$dir/status""#) < at(r#"rm -f "$dir/pid""#));
+        assert!(!LOGIN_SH.contains(r#""$dir/in" "$dir/pid""#), "pid goes on its own, after the verdict");
     }
 
     /// [`SETTLE_SH`] against the files login.sh leaves, its pid a live process

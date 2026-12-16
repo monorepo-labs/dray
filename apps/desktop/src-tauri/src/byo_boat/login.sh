@@ -164,6 +164,8 @@ else
 fi
 pkill -f "$cmd" 2>/dev/null
 pkill -P $$ 2>/dev/null
-# The log is the only place a login was printed.
-rm -f "$dir/log" "$dir/in" "$dir/pid"
+# The log is the only place a login was printed. The verdict goes first:
+# Dray reads a login with no `pid` and no `status` as one that died.
+rm -f "$dir/log" "$dir/in"
 [ "$ok" = 1 ] && echo done >"$dir/status" || echo failed >"$dir/status"
+rm -f "$dir/pid"
