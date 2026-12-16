@@ -929,10 +929,11 @@ pub fn client_used(client: Option<Client>, cmd: &str, args: &Value) {
 /// relay after a phone's message is not the phone's.
 static TURN_CLIENT: Mutex<BTreeMap<String, Client>> = Mutex::new(BTreeMap::new());
 
-/// Notes who sent `session_id` its prompt: the serve call's client, or none.
-pub fn note_turn_client(session_id: &str) {
+/// Notes who sent the prompt now reaching `session_id`'s agent: a client's
+/// kind, or none for a relay, a routine or Dray's own prompt.
+pub fn note_turn_client(session_id: &str, client: Option<Client>) {
     let mut by_session = TURN_CLIENT.lock().unwrap_or_else(|e| e.into_inner());
-    match client() {
+    match client {
         Some(client) => by_session.insert(session_id.to_string(), client),
         None => by_session.remove(session_id),
     };
@@ -980,13 +981,17 @@ const REMOTE_TURNS: &str = "turns-daily-remote.json";
 static DAILY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Adds `n` turns under `props` on `at`'s day, then sends any day before today.
+/// Nothing is kept while analytics is off, so turning it back on never sends
+/// what was counted meanwhile.
 async fn add_daily(file: &'static str, props: Value, n: u64, at: String) {
     let Value::Object(props) = props else { return };
     let _held = DAILY.lock().await;
     let Ok(home) = crate::store::get_home_app_dir().await else { return };
     let path = home.join(file);
     let mut days = read_daily(&path).await;
-    merge_daily(&mut days, props, n, at);
+    if enabled().await {
+        merge_daily(&mut days, props, n, at);
+    }
     flush_daily_at(&path, days, &today()).await;
 }
 
@@ -1038,9 +1043,13 @@ fn merge_daily(days: &mut Vec<Counted>, props: Map<String, Value>, n: u64, at: S
 }
 
 /// Writes back today's counts and sends the rest, the file first: a send
-/// that fails loses a day's figure, never reports one twice.
+/// that fails loses a day's figure, never reports one twice. While analytics
+/// is off nothing is kept, so turning it on sends nothing from before.
 async fn flush_daily_at(path: &std::path::Path, days: Vec<Counted>, today: &str) {
-    let (past, kept) = due(days, today);
+    let (past, kept) = match enabled().await {
+        true => due(days, today),
+        false => (Vec::new(), Vec::new()),
+    };
     let body = serde_json::to_vec(&kept).unwrap_or_default();
     if crate::store::write_private_atomic(path, &body).is_err() {
         return;

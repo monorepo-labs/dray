@@ -196,6 +196,9 @@ pub struct Origin {
     /// `14:32`, or `Nov 25 09:10` where the reader's date is not `today`.
     pub time: Option<String>,
     pub reply: Option<crate::events::ReplyRef>,
+    /// The kind of client it was sent from, for the turn it opens
+    /// ([`crate::analytics::note_turn_client`]). Never named to the agent.
+    pub client: Option<crate::analytics::Client>,
 }
 
 impl Origin {
@@ -209,7 +212,7 @@ impl Origin {
                 false => at.format("%b %-d %H:%M").to_string(),
             }
         });
-        Origin { device, time, reply: None }
+        Origin { device, time, reply: None, client: None }
     }
 
     /// The line the agent is given after the prompt, or `None` for an unknown device.
@@ -1547,7 +1550,6 @@ impl SessionManager {
         app: &Sink,
     ) -> Result<SendOutcome> {
         let _counted = Sending::enter().await;
-        crate::analytics::note_turn_client(session_id);
         // A task moves agent only through `switch_agent`, ahead of the send
         // that picked it. A caller that read the index before a move (a relay,
         // the auto-continue timer) sends on what the task runs now instead of
@@ -4538,6 +4540,9 @@ async fn deliver_prompt(
     // Here, where the prompt reaches the child, not at send: a queued message
     // joins whichever turn takes it, and that turn is the one that answers.
     handover.ask = crate::bots::talk::delivered(session_id, from.as_ref());
+    // Here too, for the same reason: the turn this prompt opens is counted
+    // as its sender's, a queued one included.
+    crate::analytics::note_turn_client(session_id, origin.as_ref().and_then(|o| o.client));
     let given = lead_in_around(handover.text.as_deref(), &text, slash && fx);
     // What the reader replies to goes ahead of their words and, like the tag
     // below, is never logged: the bubble draws it from `reply_to` instead.
@@ -6155,8 +6160,8 @@ mod tests {
         let id = format!("device-tag-{}", Uuid::now_v7());
         let seq = Arc::new(AtomicU64::new(0));
         let relay = MessageSender { session_id: "t".into(), title: "T".into(), ..Default::default() };
-        let on = |device| Some(Origin { device, time: None, reply: None });
-        let timed = Some(Origin { device: Device::Iphone, time: Some("14:32".into()), reply: None });
+        let on = |device| Some(Origin { device, time: None, reply: None, client: None });
+        let timed = Some(Origin { device: Device::Iphone, time: Some("14:32".into()), reply: None, client: None });
         let sends = [
             ("hi", None, on(Device::Iphone), "hi\n\n[sent from iPhone]"),
             ("hi", None, on(Device::Mac), "hi\n\n[sent from Mac app]"),
@@ -6185,9 +6190,9 @@ mod tests {
     #[test]
     fn a_device_from_a_newer_client_is_no_device() {
         assert_eq!(serde_json::from_value::<Device>(json!("iphone")).unwrap(), Device::Iphone);
-        assert_eq!(Origin { device: Device::Ipad, time: None, reply: None }.tag().unwrap(), "[sent from iPad]");
+        assert_eq!(Origin { device: Device::Ipad, time: None, reply: None, client: None }.tag().unwrap(), "[sent from iPad]");
         assert_eq!(serde_json::from_value::<Device>(json!("vision_pro")).unwrap(), Device::Other);
-        assert_eq!(Origin { device: Device::Other, time: None, reply: None }.tag(), None);
+        assert_eq!(Origin { device: Device::Other, time: None, reply: None, client: None }.tag(), None);
     }
 
     /// The reader's own wall clock, and their date only where it is not the

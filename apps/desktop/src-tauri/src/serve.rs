@@ -1417,14 +1417,19 @@ where
 /// untouched both ways, so the machine's welcome, events and replies reach the
 /// client as if it had connected there. Admitted by this server's token; the
 /// machine is told its own. Only what a plain client says is passed on — never
-/// `host` or `client`, which a machine honours on its local listener, where
-/// an SSH forward lands — and no `via`, so a relay is one hop.
+/// `host`, nor `client` as sent, since a machine honours `island` on its local
+/// listener, where an SSH forward lands — and no `via`, so a relay is one hop.
+/// The client's kind goes on as one of the four analytics words alone, so a
+/// phone reached through here still counts as a phone there.
 async fn relay<W, R>(mut write: W, mut read: R, hello: Hello) -> Result<()>
 where
     W: futures_util::Sink<Message> + Unpin,
     R: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
-    let theirs = json!({ "v": hello.v, "deflate": hello.deflate, "counts": hello.counts });
+    let mut theirs = json!({ "v": hello.v, "deflate": hello.deflate, "counts": hello.counts });
+    if let Some(kind) = crate::analytics::Client::of_hello(hello.client.as_deref(), hello.counts) {
+        theirs["client"] = json!(kind);
+    }
     let upstream = match crate::machines::relay(hello.via.as_deref().unwrap_or_default(), theirs).await {
         Ok(upstream) => upstream,
         Err(refusal) => {

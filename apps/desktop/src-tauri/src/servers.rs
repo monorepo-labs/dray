@@ -2769,7 +2769,7 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
     // the webview reaches this command, so a send here is somebody pressing it.
     let created = (counts && args["isNewSession"] == true).then(|| args["sessionId"].as_str().map(str::to_string)).flatten();
     if counts {
-        crate::analytics::track_active_day();
+        crate::analytics::active_day_from(Some(crate::analytics::Client::Desktop));
     }
     let counted = (server != LOCAL && matches!(cmd.as_str(), "send_msg" | "start_bot" | "boat_connect" | "sandbox_add" | "boat_disconnect"))
         .then(|| (cmd.clone(), args["cwd"].as_str().map(str::to_string)));
@@ -2841,6 +2841,9 @@ async fn collect_held(id: String, outgoing: mpsc::WeakUnboundedSender<String>) {
             let (os, sandbox) = machine();
             crate::analytics::remote_usage(counted, crate::analytics::Remote { os: os.as_deref(), sandbox });
         }
+        // A day the app stays open past still goes out with no new turn to
+        // carry it.
+        crate::analytics::flush_remote_turns().await;
         tokio::time::sleep(HELD_EVERY).await;
     }
 }

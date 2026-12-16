@@ -341,9 +341,11 @@ async fn send_msg(
         None => None,
     };
     let origin = match (origin, reply_to) {
-        (Some(origin), reply) => Some(session::Origin { reply, ..origin }),
-        (None, Some(reply)) => Some(session::Origin { device: session::Device::Other, time: None, reply: Some(reply) }),
-        (None, None) => None,
+        (Some(origin), reply) => Some(session::Origin { reply, client, ..origin }),
+        (None, reply) if reply.is_some() || client.is_some() => {
+            Some(session::Origin { device: session::Device::Other, time: None, reply, client })
+        }
+        (None, _) => None,
     };
 
     // The session reports its start inside, so it learns its source there.
