@@ -58,6 +58,11 @@ describe("scriptError", () => {
       command: "list_projects",
     });
   });
+  it("names no command where two rejected with the same text", () => {
+    reportCallFailure("get_session_page", {}, "srv1", "lost the connection to box");
+    reportCallFailure("list_projects", {}, "srv1", "lost the connection to box");
+    expect(scriptError("rejection", "lost the connection to box")?.command).toBeNull();
+  });
 });
 
 describe("call failures", () => {
@@ -72,6 +77,8 @@ describe("call failures", () => {
     expect(callFailure("drayhq.com didn't answer in time")).toBe("timeout");
     expect(callFailure("Sam's Mac is not connected")).toBe("unreachable");
     expect(callFailure("Couldn't reach drayhq.com")).toBe("unreachable");
+    expect(callFailure("lost the connection to Sam's Mac")).toBe("unreachable");
+    expect(callFailure("Sam's box didn't come back in time.")).toBe("timeout");
     expect(callFailure("No such repo /Users/sam/acme")).toBe("refused");
     expect(callFailure(new Error("ipc"))).toBe("ipc");
   });

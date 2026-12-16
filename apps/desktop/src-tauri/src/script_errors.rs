@@ -5,8 +5,11 @@
 //! here, since the webview is only a caller: whatever it sends, nothing that
 //! leaves is a message, an argument or a path (see [`analytics::error`]).
 
+use std::collections::HashSet;
+use std::sync::Mutex;
+
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::analytics;
 
@@ -95,17 +98,34 @@ pub enum CloudMethod {
 /// class, and whether it went to another machine. A `cloud_api` call adds its
 /// method and its route, every segment that is not one of the API's own words
 /// cut to `*`, so no org or project name leaves.
+///
+/// Once per report for this server's life, checked here because only the
+/// route is what repeats: two projects' builds failing are one route.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub fn track_call_failed(command: String, class: CallFailure, remote: bool, method: Option<CloudMethod>, path: Option<String>) {
+    if let Some(props) = call_report(command, class, remote, method, path) {
+        if first_time(&props) {
+            analytics::error("call", props);
+        }
+    }
+}
+
+fn call_report(command: String, class: CallFailure, remote: bool, method: Option<CloudMethod>, path: Option<String>) -> Option<Value> {
     if !is_command(&command) {
-        return;
+        return None;
     }
     let mut props = json!({ "command": command, "class": class, "remote": remote });
     if command == "cloud_api" {
         props["method"] = json!(method);
         props["route"] = json!(path.as_deref().map(cloud_route));
     }
-    analytics::error("call", props);
+    Some(props)
+}
+
+fn first_time(props: &Value) -> bool {
+    static SEEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    seen.get_or_insert_with(HashSet::new).insert(props.to_string())
 }
 
 /// Keeps only frames spelled `name@bundle.js:line:col` from a short alphabet,
@@ -159,6 +179,18 @@ mod tests {
         assert_eq!(cloud_route(""), "");
         assert_eq!(cloud_route("bots/checkout"), "bots/checkout");
         assert_eq!(cloud_route("orgs/acme/projects/acme-web/build"), "orgs/*/projects/*/build");
+    }
+
+    #[test]
+    fn two_projects_failing_one_route_report_once() {
+        let report = |path: &str| {
+            call_report("cloud_api".into(), CallFailure::Http5xx, false, Some(CloudMethod::Post), Some(path.into())).unwrap()
+        };
+        let first = report("orgs/acme/projects/web/build");
+        assert_eq!(first["route"], "orgs/*/projects/*/build");
+        assert!(first_time(&first));
+        assert!(!first_time(&report("orgs/acme/projects/api/build")));
+        assert!(call_report("not a command".into(), CallFailure::Other, false, None, None).is_none());
     }
 
     #[test]

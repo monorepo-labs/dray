@@ -74,7 +74,9 @@ const reported = new Set<string>();
 /// Which command rejected with which text, for the last few failures. A
 /// rejected `invoke` carries a bare string and no stack, so this is the only
 /// way an uncaught one can say where it came from. Kept here, never sent.
-const rejectedBy = new Map<string, string>();
+/// `null` marks a text two commands rejected with: "lost the connection"
+/// fails every call out at once, and naming either could name the wrong one.
+const rejectedBy = new Map<string, string | null>();
 
 type ScriptError = { kind: "uncaught" | "rejection"; thrown: Thrown; frames: string[]; command: string | null };
 
@@ -156,17 +158,21 @@ export function callFailure(error: unknown): CallFailure | null {
   if (error.startsWith("unknown command")) return "unknown_command";
   const status = /\banswered (\d)\d\d\b|\bstatus (client|server) error\b/.exec(error);
   if (status) return status[1] === "5" || status[2] === "server" ? "http_5xx" : "http_4xx";
-  if (/didn't answer in time|timed out|took too long/i.test(error)) return "timeout";
-  if (/is not connected|connection closed before|no server named|couldn't reach|error sending request/i.test(error)) return "unreachable";
+  if (/didn't answer in time|didn't come back in time|timed out|took too long/i.test(error)) return "timeout";
+  if (/lost the connection to|is not connected|connection closed before|no server named|couldn't reach|error sending request/i.test(error)) return "unreachable";
   return "refused";
 }
 
-/// Reports a failed call on a path that matters, once per command, class and
-/// route a run. Swallows its own failure: reporting must never fail a call.
+/// Reports a failed call on a path that matters, once per command and class a
+/// run. A cloud call's path still names an org and a project, so the server
+/// holds its once-per-route rule after cutting those out; this only keeps a
+/// failing path from asking twice. Swallows its own failure: reporting must
+/// never fail a call.
 export function reportCallFailure(cmd: string, args: Record<string, unknown>, server: string, error: unknown) {
   if (typeof error === "string") {
+    const before = rejectedBy.get(error);
     rejectedBy.delete(error);
-    rejectedBy.set(error, cmd);
+    rejectedBy.set(error, before === undefined || before === cmd ? cmd : null);
     if (rejectedBy.size > 32) rejectedBy.delete(rejectedBy.keys().next().value!);
   }
   if (!REPORTED.has(cmd)) return;
