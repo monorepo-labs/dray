@@ -123,7 +123,10 @@ fun botItems(events: List<AgentEvent>): List<BotItem> {
             is Payload.Learned -> for (f in p.files) {
                 items += BotItem.Learned("${e.id}:${f.path}", e.sessionId, f, p.commit, "${p.commit}\u0000${f.path}" in undone, e.ts)
             }
-            is Payload.TurnCompleted -> if (p.failed) {
+            is Payload.TurnCompleted -> {
+                // A review ends with its turn: a hand-back's turn logs no prompt (#2239).
+                review = false
+                if (!p.failed) continue
                 val said = p.finalText?.trim().orEmpty()
                 // The harness says a failure twice; the red row wins.
                 val last = items.lastOrNull()
@@ -220,6 +223,8 @@ fun inReviewTurn(events: List<AgentEvent>): Boolean {
     for (e in events.asReversed()) {
         if (!e.isMain) continue
         val p = e.payload
+        // A turn closed since the newest prompt: this one opened with none, like a hand-back's.
+        if (p is Payload.TurnCompleted) return false
         if (p is Payload.UserMessage) return p.kickoff && p.text.startsWith("Review:")
     }
     return false

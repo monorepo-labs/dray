@@ -349,7 +349,8 @@ export function botItems(events: readonly AgentEvent[]): BotItem[] {
   );
   const announced = new Set(events.flatMap(({ payload }) => (payload.type === "task_started" ? [payload.taskId] : [])));
   // Inside a turn Dray's review opened, whose words are for nobody: told to
-  // write no reply, the bot sometimes explains itself anyway.
+  // write no reply, the bot sometimes explains itself anyway. It ends with
+  // that turn, since a hand-back's turn logs no prompt to end it (#2239).
   let review = false;
   for (const event of events) {
     if (event.subagent) continue;
@@ -423,6 +424,7 @@ export function botItems(events: readonly AgentEvent[]): BotItem[] {
         );
       });
     }
+    if (p.type === "turn_completed") review = false;
   }
   return items;
 }
@@ -494,12 +496,14 @@ export const itemKey = (item: BotItem): string => ("key" in item ? item.key : it
 const REVIEW = "Review:";
 
 /// Whether the turn now open was started by Dray's review, whose reply is
-/// hidden, so nothing it streams may draw a bubble either.
+/// hidden, so nothing it streams may draw a bubble either. A turn closed since
+/// the newest prompt means this one opened with none, like a hand-back's.
 export function inReviewTurn(events: readonly AgentEvent[]): boolean {
   for (let i = events.length - 1; i >= 0; i--) {
     const { payload, subagent } = events[i];
-    if (subagent || payload.type !== "user_message") continue;
-    return !!payload.kickoff && payload.text.startsWith(REVIEW);
+    if (subagent) continue;
+    if (payload.type === "turn_completed") return false;
+    if (payload.type === "user_message") return !!payload.kickoff && payload.text.startsWith(REVIEW);
   }
   return false;
 }
