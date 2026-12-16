@@ -5287,4 +5287,32 @@ mod inbox_tests {
         ];
         assert_eq!(inbox_line_of(&events), (Some("Hello".into()), 1));
     }
+
+    /// A subagent's hand-back opens a turn with no prompt logged, after the
+    /// review's turn closed: its reply is the reader's (#2239).
+    #[test]
+    fn a_handback_after_a_review_is_the_line() {
+        let done = || {
+            event(AgentEventPayload::TurnCompleted {
+                status: crate::events::TurnStatus::Success,
+                stop_reason: None,
+                final_text: None,
+                auth_failed: false,
+                usage: None,
+                duration_ms: None,
+                head: None,
+            })
+        };
+        let events = [
+            typed("hi"),
+            reply("Started it."),
+            done(),
+            user(&format!("{} look back", crate::bots::learn::REVIEW), None, true, 0),
+            reply("I learned nothing"),
+            done(),
+            reply("Subagent says: 42"),
+            done(),
+        ];
+        assert_eq!(inbox_line_of(&events), (Some("Subagent says: 42".into()), 2));
+    }
 }
