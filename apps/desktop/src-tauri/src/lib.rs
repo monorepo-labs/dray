@@ -1256,6 +1256,9 @@ pub fn run() {
             // without switching apps would go uncounted. Free to state beside
             // the other two sites — all three claim one daily key.
             analytics::track_active_day();
+            // Days of other servers' turns this app folded in and never sent:
+            // the app may not connect to them again.
+            crate::spawn(analytics::flush_remote_turns());
 
             Ok(())
         })

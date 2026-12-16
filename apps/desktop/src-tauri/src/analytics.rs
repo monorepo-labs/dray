@@ -924,10 +924,143 @@ pub fn client_used(client: Option<Client>, cmd: &str, args: &Value) {
     track_daily("client_active_day", format!("client_active_day/{}", client.word()), json!({ "client": client.word() }));
 }
 
-/// Reports a turn that finished, by harness alone. The process running it
-/// is the only one that sees it, so nothing else counts it.
-pub fn turn_completed(harness: Harness) {
-    track("turn_completed", json!({ "harness": harness }));
+/// The client whose send opened each session's next turn, for
+/// [`turn_completed`]. A send from no client takes its entry out, so a
+/// relay after a phone's message is not the phone's.
+static TURN_CLIENT: Mutex<BTreeMap<String, Client>> = Mutex::new(BTreeMap::new());
+
+/// Notes who sent `session_id` its prompt: the serve call's client, or none.
+pub fn note_turn_client(session_id: &str) {
+    let mut by_session = TURN_CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+    match client() {
+        Some(client) => by_session.insert(session_id.to_string(), client),
+        None => by_session.remove(session_id),
+    };
+}
+
+/// Counts a turn that finished, never one event a turn: a busy day is
+/// hundreds of them, so they go out as one `turns_daily` per harness, `via`
+/// and `client` a day (#2245). The process running a turn is the only one
+/// that sees it, so nothing else counts it.
+pub fn turn_completed(session_id: &str, harness: Harness) {
+    let asked = TURN_CLIENT.lock().unwrap_or_else(|e| e.into_inner()).get(session_id).copied();
+    let session_id = session_id.to_string();
+    crate::spawn(async move {
+        let via = match asked {
+            Some(client) => client.word(),
+            None => match crate::store::get_session_index_item(&session_id).await {
+                Ok(Some(item)) => {
+                    let bot = crate::bots::bot_at(&item.cwd).await.is_some();
+                    let role = BotRole { bot, by_bot: bot || crate::bots::in_bot_tree(&item).await };
+                    started_via(&item, role, None)
+                }
+                _ => "cli",
+            },
+        };
+        let props = json!({
+            "harness": harness,
+            "via": via,
+            "client": asked.map_or("none", Client::word),
+            "location": "local",
+        });
+        match reports() {
+            true => add_daily(LOCAL_TURNS, props, 1, chrono::Local::now().to_rfc3339()).await,
+            // Counted for the app, which folds it into its own day.
+            false => send("turns_daily", Throttle::None, props).await,
+        }
+    });
+}
+
+/// Where a process keeps the turns it counted today, in its home, so a
+/// restart mid-day loses none. Two files, since the app and its server share
+/// a home on a Mac and only the server runs turns, only the app collects.
+const LOCAL_TURNS: &str = "turns-daily.json";
+const REMOTE_TURNS: &str = "turns-daily-remote.json";
+
+static DAILY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Adds `n` turns under `props` on `at`'s day, then sends any day before today.
+async fn add_daily(file: &'static str, props: Value, n: u64, at: String) {
+    let Value::Object(props) = props else { return };
+    let _held = DAILY.lock().await;
+    let Ok(home) = crate::store::get_home_app_dir().await else { return };
+    let path = home.join(file);
+    let mut days = read_daily(&path).await;
+    merge_daily(&mut days, props, n, at);
+    flush_daily_at(&path, days, &today()).await;
+}
+
+/// Sends the days before today that `file` still holds: at start and every
+/// ten minutes, so a day goes out though no turn follows it.
+pub async fn flush_daily(file: &'static str) {
+    let _held = DAILY.lock().await;
+    let Ok(home) = crate::store::get_home_app_dir().await else { return };
+    let path = home.join(file);
+    let days = read_daily(&path).await;
+    if !days.is_empty() {
+        flush_daily_at(&path, days, &today()).await;
+    }
+}
+
+/// [`flush_daily`] for the server's own turns, every ten minutes.
+pub async fn flush_local_turns() {
+    loop {
+        flush_daily(LOCAL_TURNS).await;
+        tokio::time::sleep(Duration::from_secs(600)).await;
+    }
+}
+
+/// [`flush_daily`] for the turns the app collected from other servers.
+pub async fn flush_remote_turns() {
+    flush_daily(REMOTE_TURNS).await;
+}
+
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+async fn read_daily(path: &std::path::Path) -> Vec<Counted> {
+    let text = tokio::fs::read_to_string(path).await.unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// Adds `n` to the count under `props` on `at`'s day, keeping its latest time.
+fn merge_daily(days: &mut Vec<Counted>, props: Map<String, Value>, n: u64, at: String) {
+    let day = at.get(..10).map(str::to_string);
+    if let Some(c) = days.iter_mut().find(|c| c.props == props && c.at.get(..10).map(str::to_string) == day) {
+        c.count = c.count.saturating_add(n);
+        if at > c.at {
+            c.at = at;
+        }
+    } else if days.len() < COUNTS_MAX {
+        days.push(Counted { event: "turns_daily".into(), props, count: n, at });
+    }
+}
+
+/// Writes back today's counts and sends the rest, the file first: a send
+/// that fails loses a day's figure, never reports one twice.
+async fn flush_daily_at(path: &std::path::Path, days: Vec<Counted>, today: &str) {
+    let (past, kept) = due(days, today);
+    let body = serde_json::to_vec(&kept).unwrap_or_default();
+    if crate::store::write_private_atomic(path, &body).is_err() {
+        return;
+    }
+    let events = past.into_iter().map(daily_event).collect::<Vec<_>>();
+    if !events.is_empty() {
+        send_batch(events).await;
+    }
+}
+
+/// The days before `today`, to send, and today's, to keep.
+fn due(days: Vec<Counted>, today: &str) -> (Vec<Counted>, Vec<Counted>) {
+    days.into_iter().partition(|c| c.at.get(..10).is_some_and(|d| d < today))
+}
+
+/// One day's count as the event it goes out as, on that day.
+fn daily_event(c: Counted) -> (&'static str, Value, Option<String>) {
+    let mut props = c.props;
+    props.insert("count".into(), c.count.into());
+    ("turns_daily", Value::Object(props), Some(c.at))
 }
 
 /// The usage a keyless server counts for the app, each event with the keys
@@ -937,7 +1070,7 @@ const USAGE: [(&str, &[&str]); 7] = [
         "session_started",
         &["harness", "model", "effort", "permission_mode", "fast", "worktree", "spawned", "bot", "by_bot", "routine", "via"],
     ),
-    ("turn_completed", &["harness"]),
+    ("turns_daily", &["harness", "via", "client"]),
     ("active_day", &["via"]),
     ("client_active_day", &["client"]),
     ("feature_used", &["feature"]),
@@ -1012,14 +1145,42 @@ pub fn take_usage() -> Vec<Counted> {
 /// this install's numbers.
 const COUNT_MAX: u64 = 2000;
 
+/// Most turns a day the app takes from one server's count.
+const TURNS_MAX: u64 = 100_000;
+
 /// Reports usage another server counted ([`take_usage`]) as this install's,
 /// one event per count at the time the server first saw it, each marked
 /// `remote` with that machine's OS and sandbox. Only [`USAGE`]'s keys survive.
 pub fn remote_usage(counted: Vec<Value>, remote: Remote) {
-    let events: Vec<_> = counted.into_iter().filter_map(|c| remote_usage_events(c, remote)).flatten().collect();
-    if !events.is_empty() {
-        crate::spawn(send_batch(events));
-    }
+    let (turns, rest): (Vec<_>, Vec<_>) = counted.into_iter().partition(|c| c["event"] == "turns_daily");
+    let events: Vec<_> = rest.into_iter().filter_map(|c| remote_usage_events(c, remote)).flatten().collect();
+    let turns: Vec<_> = turns.into_iter().filter_map(|c| remote_turns(c, remote)).collect();
+    crate::spawn(async move {
+        if !events.is_empty() {
+            send_batch(events).await;
+        }
+        // Folded into this install's own day rather than sent as they come,
+        // which would be one event per server every ten minutes.
+        for (props, n, at) in turns {
+            add_daily(REMOTE_TURNS, props, n, at).await;
+        }
+    });
+}
+
+/// A server's turn count as this app keeps it: its closed tags, marked
+/// remote with that machine's OS and sandbox, and never its version, which
+/// would split one day's figure in two across an update.
+fn remote_turns(counted: Value, remote: Remote) -> Option<(Value, u64, String)> {
+    let counted: Counted = serde_json::from_value(counted).ok()?;
+    let (_, keys) = usage_of(&counted.event, &Value::Null)?;
+    let at = chrono::DateTime::parse_from_rfc3339(&counted.at).ok()?.to_rfc3339();
+    let mut props: Map<String, Value> =
+        counted.props.into_iter().filter(|(k, v)| keys.contains(&k.as_str()) && short_scalar(v)).collect();
+    props.insert("location".into(), "remote".into());
+    props.insert("remote".into(), true.into());
+    props.insert("remote_os".into(), os_tag(remote.os).into());
+    props.insert("sandbox".into(), remote.sandbox.unwrap_or("none").into());
+    Some((Value::Object(props), counted.count.min(TURNS_MAX), at))
 }
 
 fn remote_usage_events(counted: Value, remote: Remote) -> Option<Vec<(&'static str, Value, Option<String>)>> {
@@ -2016,7 +2177,8 @@ mod tests {
     #[test]
     fn a_server_counts_its_own_usage_alone() {
         assert!(usage_of("session_started", &json!({})).is_some());
-        assert!(usage_of("turn_completed", &json!({ "harness": "codex" })).is_some());
+        assert!(usage_of("turns_daily", &json!({ "harness": "codex" })).is_some());
+        assert!(usage_of("turn_completed", &json!({})).is_none(), "never one event a turn");
         assert!(usage_of("client_active_day", &json!({ "client": "ios" })).is_some());
         assert!(usage_of("feature_used", &json!({ "feature": "bot_message" })).is_some());
         assert!(usage_of("feature_used", &json!({ "feature": "pr_merged" })).is_none());
@@ -2028,10 +2190,10 @@ mod tests {
     /// come back as that many events at the time they happened, marked remote.
     #[tokio::test]
     async fn counted_usage_goes_to_a_counting_client_once() {
-        let keys = usage_of("turn_completed", &json!({})).unwrap().1;
+        let keys = usage_of("turns_daily", &json!({})).unwrap().1;
         for _ in 0..3 {
             // A harness no real turn has, since other tests finish turns meanwhile.
-            count("turn_completed", keys, json!({ "harness": "count_test", "cwd": "/home/me/secret" }));
+            count("turns_daily", keys, json!({ "harness": "count_test", "via": "ios", "client": "ios", "cwd": "/home/me/secret" }));
         }
         let keys = usage_of("session_started", &json!({})).unwrap().1;
         count("session_started", keys, json!({ "harness": "count_test", "via": "ios", "location": "local", "machine_os": "linux" }));
@@ -2041,18 +2203,20 @@ mod tests {
         assert!(CLIENT_COUNTS.scope(true, async { take_usage() }).await.is_empty(), "taken once");
 
         let ours = |event: &str| taken.iter().find(|c| c.event == event && c.props["harness"] == "count_test").unwrap();
-        let turns = ours("turn_completed");
+        let turns = ours("turns_daily");
         assert_eq!(turns.count, 3);
         assert!(!turns.props.contains_key("cwd"));
 
+        // Turns fold into the app's own day as one count, never an event each.
         let linux = Remote { os: Some("linux"), sandbox: Some("boat") };
-        let events = remote_usage_events(serde_json::to_value(turns).unwrap(), linux).unwrap();
-        assert_eq!(events.len(), 3);
-        let (event, props, at) = &events[0];
-        assert_eq!(*event, "turn_completed");
-        assert_eq!(props["harness"], "count_test");
-        assert_eq!((props["remote"].clone(), props["remote_os"].clone(), props["sandbox"].clone()), (json!(true), json!("linux"), json!("boat")));
-        assert!(at.as_deref().is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok()));
+        let (props, n, at) = remote_turns(serde_json::to_value(turns).unwrap(), linux).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(
+            props,
+            json!({ "harness": "count_test", "via": "ios", "client": "ios", "location": "remote", "remote": true, "remote_os": "linux", "sandbox": "boat" }),
+            "no version, which would split a day across an update"
+        );
+        assert!(chrono::DateTime::parse_from_rfc3339(&at).is_ok());
 
         let start = ours("session_started");
         let (_, props, _) = &remote_usage_events(serde_json::to_value(start).unwrap(), linux).unwrap()[0];
@@ -2068,12 +2232,34 @@ mod tests {
         let at = "2026-12-16T10:00:00+00:00";
         assert!(read(json!({ "event": "app_started", "props": {}, "count": 1, "at": at })).is_none());
         assert!(read(json!({ "event": "feature_used", "props": { "feature": "fork" }, "count": 1, "at": at })).is_none());
-        let flood = read(json!({ "event": "turn_completed", "props": { "harness": "x", "prompt": "hi", "big": [1] }, "count": 99999, "at": at }));
+        let flood = read(json!({ "event": "session_started", "props": { "harness": "x", "prompt": "hi", "big": [1] }, "count": 99999, "at": at }));
         let flood = flood.unwrap();
         assert_eq!(flood.len() as u64, COUNT_MAX);
         assert!(flood[0].1.get("prompt").is_none() && flood[0].1.get("big").is_none());
         let long = "x".repeat(500);
-        let (_, props, at) = read(json!({ "event": "turn_completed", "props": { "harness": long }, "count": 1, "at": "soon" })).unwrap().remove(0);
+        let (_, props, at) = read(json!({ "event": "session_started", "props": { "harness": long }, "count": 1, "at": "soon" })).unwrap().remove(0);
         assert!(props.get("harness").is_none() && at.is_none());
+        assert!(remote_turns(json!({ "event": "turns_daily", "props": {}, "count": 1, "at": "soon" }), remote).is_none());
+    }
+
+    /// A day's turns add up under one key and go out once the day is over,
+    /// as one event carrying the count, on that day.
+    #[test]
+    fn turns_go_out_as_one_count_a_day() {
+        let tags = |via: &str| json!({ "harness": "claude_code", "via": via, "client": "none", "location": "local" });
+        let map = |v: Value| v.as_object().unwrap().clone();
+        let mut days = Vec::new();
+        merge_daily(&mut days, map(tags("cli")), 1, "2026-12-15T09:00:00+00:00".into());
+        merge_daily(&mut days, map(tags("cli")), 1, "2026-12-15T21:30:00+00:00".into());
+        merge_daily(&mut days, map(tags("bot")), 1, "2026-12-15T10:00:00+00:00".into());
+        merge_daily(&mut days, map(tags("cli")), 1, "2026-12-16T08:00:00+00:00".into());
+        assert_eq!(days.len(), 3);
+
+        let (past, kept) = due(days, "2026-12-16");
+        assert_eq!(kept.len(), 1, "today's stays");
+        let (event, props, at) = daily_event(past.into_iter().find(|c| c.props["via"] == "cli").unwrap());
+        assert_eq!(event, "turns_daily");
+        assert_eq!(props["count"], json!(2));
+        assert_eq!(at.as_deref(), Some("2026-12-15T21:30:00+00:00"), "the day's last turn");
     }
 }
