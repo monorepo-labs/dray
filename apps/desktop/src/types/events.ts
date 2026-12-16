@@ -3162,7 +3162,12 @@ paste: boolean,
 /**
  * Why it failed: Boat's words, or the login's own.
  */
-error: string | null, };
+error: string | null, 
+/**
+ * Failed because the reader took longer than the login waits, or its
+ * sandbox stopped under it: a fresh start gives a new link.
+ */
+expired: boolean, };
 
 /**
  * What [`start`] answers: the page the app opens in the browser.
