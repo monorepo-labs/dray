@@ -309,8 +309,13 @@ async fn send_msg(
     // phone — so getting here means somebody pressed send. Not for another
     // Mac's app sending here: that reader was active on their own install, not
     // this one.
+    // A phone from before its hello named its kind still says its device.
+    let client = analytics::client().or_else(|| device.and_then(analytics::Client::of_device));
+    if analytics::client().is_none() {
+        analytics::client_used(client, "send_msg", &serde_json::Value::Null);
+    }
     if !analytics::client_counts() {
-        analytics::track_active_day();
+        analytics::active_day_from(client);
     }
 
     // A draft keeps its base as written, a session id among the spellings, so
@@ -337,12 +342,15 @@ async fn send_msg(
         None => None,
     };
     let origin = match (origin, reply_to) {
-        (Some(origin), reply) => Some(session::Origin { reply, ..origin }),
-        (None, Some(reply)) => Some(session::Origin { device: session::Device::Other, time: None, reply: Some(reply) }),
-        (None, None) => None,
+        (Some(origin), reply) => Some(session::Origin { reply, client, ..origin }),
+        (None, reply) if reply.is_some() || client.is_some() => {
+            Some(session::Origin { device: session::Device::Other, time: None, reply, client })
+        }
+        (None, _) => None,
     };
 
-    let outcome = manager()
+    // The session reports its start inside, so it learns its source there.
+    let sending = manager()
         .send_msg(
             session_id,
             prompt,
@@ -371,8 +379,8 @@ async fn send_msg(
             origin,
             None,
             &sink,
-        )
-        .await?;
+        );
+    let outcome = analytics::CLIENT.scope(client, sending).await?;
     if !analytics::client_counts() {
         analytics::message_sent(session_id.to_string());
     }
@@ -414,7 +422,7 @@ async fn start_pr_session(
         fail!("invalid harness");
     }
     if !analytics::client_counts() {
-        analytics::track_active_day();
+        analytics::active_day_from(analytics::client());
     }
 
     let (parent, harness, model, effort, permission_mode, fast) = match bot.as_deref() {
@@ -463,7 +471,8 @@ async fn start_pr_session(
             parent.is_some(),
             None,
             None,
-            None,
+            // No device to name, only the client kind its first turn counts by.
+            session::Origin::of_client(analytics::client()),
             None,
             &sink,
         )
@@ -1254,6 +1263,9 @@ pub fn run() {
             // without switching apps would go uncounted. Free to state beside
             // the other two sites — all three claim one daily key.
             analytics::track_active_day();
+            // Days of other servers' turns this app folded in and never sent:
+            // the app may not connect to them again.
+            crate::spawn(analytics::flush_remote_turns());
 
             Ok(())
         })

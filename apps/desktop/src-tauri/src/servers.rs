@@ -759,14 +759,15 @@ async fn admit(url: &str, token: &str) -> Result<(Socket, Welcome), String> {
     // instead and counts its sessions itself.
     // `deflate`: a remote link can be slow enough that a transcript's bytes
     // are most of the wait. Loopback below leaves it off, as pure CPU.
-    admit_with(url, json!({ "v": PROTOCOL, "token": token, "counts": true, "deflate": true })).await
+    // `client`: the kind alone, which the server splits its own usage counts by.
+    admit_with(url, json!({ "v": PROTOCOL, "token": token, "counts": true, "deflate": true, "client": "desktop" })).await
 }
 
 /// This Mac's own server, which may call back into the app: browser steps go
 /// to the app's Chromium where this build has one.
 async fn admit_as_host(url: &str, token: &str) -> Result<(Socket, Welcome), String> {
     let browser = cfg!(feature = "cef");
-    admit_with(url, json!({ "v": PROTOCOL, "token": token, "host": { "browser": browser } })).await
+    admit_with(url, json!({ "v": PROTOCOL, "token": token, "host": { "browser": browser }, "client": "desktop" })).await
 }
 
 fn set_status(id: &str, status: ServerStatus, error: Option<String>) {
@@ -1017,7 +1018,7 @@ async fn run_relayed(id: String, via: Via) {
             continue;
         };
         set(&id, ServerStatus::Connecting, None, None, None);
-        let hello = json!({ "v": PROTOCOL, "token": token, "counts": true, "deflate": true, "via": via.machine });
+        let hello = json!({ "v": PROTOCOL, "token": token, "counts": true, "deflate": true, "via": via.machine, "client": "desktop" });
         match admit_with(&url, hello).await {
             Ok((ws, welcome)) => {
                 if is_twin(&welcome).await {
@@ -2768,7 +2769,7 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
     // the webview reaches this command, so a send here is somebody pressing it.
     let created = (counts && args["isNewSession"] == true).then(|| args["sessionId"].as_str().map(str::to_string)).flatten();
     if counts {
-        crate::analytics::track_active_day();
+        crate::analytics::active_day_from(Some(crate::analytics::Client::Desktop));
     }
     let counted = (server != LOCAL && matches!(cmd.as_str(), "send_msg" | "start_bot" | "boat_connect" | "sandbox_add" | "boat_disconnect"))
         .then(|| (cmd.clone(), args["cwd"].as_str().map(str::to_string)));
@@ -2823,14 +2824,26 @@ async fn collect_held(id: String, outgoing: mpsc::WeakUnboundedSender<String>) {
         if !current(&outgoing) {
             return;
         }
-        if let Ok(Value::Array(held)) = server_invoke(id.clone(), "analytics_take_held".into(), json!({}), None).await {
-            let machine = conns()
+        let machine = || {
+            conns()
                 .iter()
                 .find(|c| c.saved.id == id)
                 .map(|c| (c.met.as_ref().and_then(|met| met.os.clone()), c.saved.sandbox()))
-                .unwrap_or_default();
-            crate::analytics::remote_errors(held, crate::analytics::Remote { os: machine.0.as_deref(), sandbox: machine.1 });
+                .unwrap_or_default()
+        };
+        if let Ok(Value::Array(held)) = server_invoke(id.clone(), "analytics_take_held".into(), json!({}), None).await {
+            let (os, sandbox) = machine();
+            crate::analytics::remote_errors(held, crate::analytics::Remote { os: os.as_deref(), sandbox });
         }
+        // Usage it counted for want of a key, the same way: the sessions its
+        // own clients and bots started, turns, and the days it was used.
+        if let Ok(Value::Array(counted)) = server_invoke(id.clone(), "analytics_take_usage".into(), json!({}), None).await {
+            let (os, sandbox) = machine();
+            crate::analytics::remote_usage(counted, crate::analytics::Remote { os: os.as_deref(), sandbox });
+        }
+        // A day the app stays open past still goes out with no new turn to
+        // carry it.
+        crate::analytics::flush_remote_turns().await;
         tokio::time::sleep(HELD_EVERY).await;
     }
 }
@@ -2851,7 +2864,13 @@ async fn count_remote(server: String, cmd: String, cwd: Option<String>, provider
     };
     let started = |item: &store::SessionIndexItem, bot: bool| {
         let (os, sandbox) = machine();
-        crate::analytics::remote_session_started(item, crate::analytics::Remote { os: os.as_deref(), sandbox }, bot, false);
+        crate::analytics::remote_session_started(
+            item,
+            crate::analytics::Remote { os: os.as_deref(), sandbox },
+            bot,
+            false,
+            Some(crate::analytics::Client::Desktop),
+        );
     };
     if matches!(cmd.as_str(), "boat_connect" | "sandbox_add" | "boat_disconnect") {
         crate::byo_boat::count_connection(&cmd, provider, answer.as_ref().map(drop).map_err(|e| e.as_str().unwrap_or_default()));

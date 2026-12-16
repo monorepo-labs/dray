@@ -279,6 +279,12 @@ pub fn track_active_day() {
     track_daily("active_day", "active_day".into(), json!({}));
 }
 
+/// [`track_active_day`] from a send, naming the client it came from where known.
+pub fn active_day_from(client: Option<Client>) {
+    let props = client.map_or_else(|| json!({}), |client| json!({ "via": client.word() }));
+    track_daily("active_day", "active_day".into(), props);
+}
+
 /// The events that say whether this machine is signed in to a Dray account,
 /// so a launch or a day of use can be split by it.
 const CARRIES_SIGN_IN: [&str; 2] = ["app_started", "active_day"];
@@ -513,10 +519,12 @@ pub fn client_counts() -> bool {
 /// rather than in front of the create.
 pub fn session_started(item: &SessionIndexItem) {
     let item = item.clone();
+    // Read before the spawn, which leaves the serve call's task-local behind.
+    let asked = client();
     crate::spawn(async move {
         let bot = crate::bots::bot_at(&item.cwd).await.is_some();
         let role = BotRole { bot, by_bot: !bot && crate::bots::in_bot_tree(&item).await };
-        send("session_started", Throttle::None, session_properties(&item, role, None)).await;
+        send("session_started", Throttle::None, session_properties(&item, role, started_via(&item, role, asked), None)).await;
     });
 }
 
@@ -545,9 +553,11 @@ pub struct Remote<'a> {
 /// its own install as a local session of somebody else.
 ///
 /// `bot` is whether it runs in one of that server's bot folders, `by_bot`
-/// whether a bot's session asked for it.
-pub fn remote_session_started(item: &SessionIndexItem, remote: Remote, bot: bool, by_bot: bool) {
-    track("session_started", session_properties(item, BotRole { bot, by_bot }, Some(remote)));
+/// whether a bot's session asked for it. `asked` is the client somebody
+/// pressed send in: the desktop app for the reader's own, none for a forward.
+pub fn remote_session_started(item: &SessionIndexItem, remote: Remote, bot: bool, by_bot: bool, asked: Option<Client>) {
+    let role = BotRole { bot, by_bot };
+    track("session_started", session_properties(item, role, started_via(item, role, asked), Some(remote)));
 }
 
 /// What a session is to bots.
@@ -573,7 +583,7 @@ fn os_tag(os: Option<&str>) -> &'static str {
 /// `session_started`'s properties. Read off the index entry, which is what was
 /// actually written down; nothing about the prompt, the path or the server.
 /// `machine_os` and `sandbox` say where it runs, on every start.
-fn session_properties(item: &SessionIndexItem, role: BotRole, remote: Option<Remote>) -> Value {
+fn session_properties(item: &SessionIndexItem, role: BotRole, via: &'static str, remote: Option<Remote>) -> Value {
     let mut props = json!({
         "harness": item.harness,
         "model": item.model.as_str(),
@@ -588,6 +598,7 @@ fn session_properties(item: &SessionIndexItem, role: BotRole, remote: Option<Rem
         // short schedule would drown out the chats people actually open.
         "routine": item.routine_run.is_some(),
         "location": if remote.is_some() { "remote" } else { "local" },
+        "via": via,
     });
     let (machine_os, sandbox) = match remote {
         // This process's own machine: the app on the reader's computer, or a
@@ -818,17 +829,408 @@ pub fn remote_errors(held: Vec<Value>, remote: Remote) {
 
 fn remote_error_properties(props: Value, remote: Remote) -> Option<Value> {
     let Value::Object(props) = props else { return None };
-    let tag = |v: &Value| match v {
-        Value::String(s) => s.len() <= 120,
-        Value::Bool(_) | Value::Number(_) | Value::Null => true,
-        _ => false,
-    };
-    let mut kept: Map<String, Value> = props.into_iter().filter(|(k, v)| HELD_KEYS.contains(&k.as_str()) && tag(v)).collect();
+    let mut kept: Map<String, Value> =
+        props.into_iter().filter(|(k, v)| HELD_KEYS.contains(&k.as_str()) && short_scalar(v)).collect();
     kept.get("kind")?.as_str()?;
     kept.insert("remote".into(), true.into());
     kept.insert("remote_os".into(), os_tag(remote.os).into());
     kept.insert("sandbox".into(), remote.sandbox.unwrap_or("none").into());
     Some(Value::Object(kept))
+}
+
+/// The kind of client that drove something, from its hello: never more about
+/// the device than this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Client {
+    Desktop,
+    Ios,
+    Android,
+    Web,
+}
+
+impl Client {
+    /// What a hello names. One naming nothing that `counts` is the desktop app
+    /// from before it said so; any other is too old to tell.
+    pub fn of_hello(client: Option<&str>, counts: bool) -> Option<Client> {
+        match client {
+            // The island runs beside the desktop app, on the same machine.
+            Some("desktop" | "island") => Some(Client::Desktop),
+            Some("ios") => Some(Client::Ios),
+            Some("android") => Some(Client::Android),
+            Some("web") => Some(Client::Web),
+            _ if counts => Some(Client::Desktop),
+            _ => None,
+        }
+    }
+
+    /// What a send's `device` says, for a phone too old to name itself.
+    pub fn of_device(device: crate::session::Device) -> Option<Client> {
+        use crate::session::Device;
+        match device {
+            Device::Iphone | Device::Ipad => Some(Client::Ios),
+            Device::Android => Some(Client::Android),
+            Device::Mac | Device::Windows | Device::Linux | Device::Island => Some(Client::Desktop),
+            Device::Other => None,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Client::Desktop => "desktop",
+            Client::Ios => "ios",
+            Client::Android => "android",
+            Client::Web => "web",
+        }
+    }
+}
+
+tokio::task_local! {
+    /// The client a serve call came from, set around it by `serve.rs`.
+    pub static CLIENT: Option<Client>;
+}
+
+/// The client the call being served came from; `None` outside a serve call
+/// (the orchestration socket, a routine, a bot's own work).
+pub fn client() -> Option<Client> {
+    CLIENT.try_with(|client| *client).ok().flatten()
+}
+
+/// Who asked for a session, as `session_started`'s `via`: the client
+/// somebody pressed send in, or what started it with nobody there. Not
+/// `source`, which every event carries to tell the app from the site.
+fn started_via(item: &SessionIndexItem, role: BotRole, asked: Option<Client>) -> &'static str {
+    match (item.routine_run.is_some(), asked, role.by_bot) {
+        (true, _, _) => "routine",
+        (_, Some(client), _) => client.word(),
+        (_, None, true) => "bot",
+        // `dray session new`, from a terminal or an agent.
+        (_, None, false) => "cli",
+    }
+}
+
+/// The calls that are somebody using a client, never one polling.
+const READER_CALLS: [&str; 6] = ["send_msg", "start_bot", "start_pr_session", "respond_permission", "answer_questions", "set_viewing"];
+
+/// Reports that `client` was used on this server today, once a day per kind:
+/// how much the phone apps are used beside the desktop, with nothing tracked
+/// inside either phone app.
+pub fn client_used(client: Option<Client>, cmd: &str, args: &Value) {
+    let Some(client) = client else { return };
+    // An empty `set_viewing` is a client saying it looks at nothing.
+    if !READER_CALLS.contains(&cmd) || (cmd == "set_viewing" && args["sessions"].as_array().is_none_or(Vec::is_empty)) {
+        return;
+    }
+    track_daily("client_active_day", format!("client_active_day/{}", client.word()), json!({ "client": client.word() }));
+}
+
+/// The client whose send opened each session's next turn, for
+/// [`turn_completed`]. A send from no client takes its entry out, so a
+/// relay after a phone's message is not the phone's.
+static TURN_CLIENT: Mutex<BTreeMap<String, Client>> = Mutex::new(BTreeMap::new());
+
+/// Notes who sent the prompt now reaching `session_id`'s agent: a client's
+/// kind, or none for a relay, a routine or Dray's own prompt.
+pub fn note_turn_client(session_id: &str, client: Option<Client>) {
+    let mut by_session = TURN_CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+    match client {
+        Some(client) => by_session.insert(session_id.to_string(), client),
+        None => by_session.remove(session_id),
+    };
+}
+
+/// Counts a turn that finished, never one event a turn: a busy day is
+/// hundreds of them, so they go out as one `turns_daily` per harness, `via`
+/// and `client` a day (#2245). The process running a turn is the only one
+/// that sees it, so nothing else counts it.
+pub fn turn_completed(session_id: &str, harness: Harness) {
+    let asked = TURN_CLIENT.lock().unwrap_or_else(|e| e.into_inner()).get(session_id).copied();
+    let session_id = session_id.to_string();
+    crate::spawn(async move {
+        let via = match asked {
+            Some(client) => client.word(),
+            None => match crate::store::get_session_index_item(&session_id).await {
+                Ok(Some(item)) => {
+                    let bot = crate::bots::bot_at(&item.cwd).await.is_some();
+                    let role = BotRole { bot, by_bot: bot || crate::bots::in_bot_tree(&item).await };
+                    started_via(&item, role, None)
+                }
+                _ => "cli",
+            },
+        };
+        let props = json!({
+            "harness": harness,
+            "via": via,
+            "client": asked.map_or("none", Client::word),
+            "location": "local",
+        });
+        match reports() {
+            true => add_daily(LOCAL_TURNS, props, 1, chrono::Local::now().to_rfc3339()).await,
+            // Counted for the app, which folds it into its own day.
+            false => {
+                send("turns_daily", Throttle::None, props).await;
+            }
+        }
+    });
+}
+
+/// Where a process keeps the turns it counted today, in its home, so a
+/// restart mid-day loses none. Two files, since the app and its server share
+/// a home on a Mac and only the server runs turns, only the app collects.
+const LOCAL_TURNS: &str = "turns-daily.json";
+const REMOTE_TURNS: &str = "turns-daily-remote.json";
+
+static DAILY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Adds `n` turns under `props` on `at`'s day, then sends any day before today.
+/// Nothing is kept while analytics is off, so turning it back on never sends
+/// what was counted meanwhile.
+async fn add_daily(file: &'static str, props: Value, n: u64, at: String) {
+    let Value::Object(props) = props else { return };
+    let _held = DAILY.lock().await;
+    let Ok(home) = crate::store::get_home_app_dir().await else { return };
+    let path = home.join(file);
+    let mut days = read_daily(&path).await;
+    if enabled().await {
+        merge_daily(&mut days, props, n, at);
+    }
+    flush_daily_at(&path, days, &today()).await;
+}
+
+/// Sends the days before today that `file` still holds: at start and every
+/// ten minutes, so a day goes out though no turn follows it.
+pub async fn flush_daily(file: &'static str) {
+    let _held = DAILY.lock().await;
+    let Ok(home) = crate::store::get_home_app_dir().await else { return };
+    let path = home.join(file);
+    let days = read_daily(&path).await;
+    if !days.is_empty() {
+        flush_daily_at(&path, days, &today()).await;
+    }
+}
+
+/// [`flush_daily`] for the server's own turns, every ten minutes.
+pub async fn flush_local_turns() {
+    loop {
+        flush_daily(LOCAL_TURNS).await;
+        tokio::time::sleep(Duration::from_secs(600)).await;
+    }
+}
+
+/// [`flush_daily`] for the turns the app collected from other servers.
+pub async fn flush_remote_turns() {
+    flush_daily(REMOTE_TURNS).await;
+}
+
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+async fn read_daily(path: &std::path::Path) -> Vec<Counted> {
+    let text = tokio::fs::read_to_string(path).await.unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// Adds `n` to the count under `props` on `at`'s day, keeping its latest time.
+fn merge_daily(days: &mut Vec<Counted>, props: Map<String, Value>, n: u64, at: String) {
+    let day = at.get(..10).map(str::to_string);
+    if let Some(c) = days.iter_mut().find(|c| c.props == props && c.at.get(..10).map(str::to_string) == day) {
+        c.count = c.count.saturating_add(n);
+        if at > c.at {
+            c.at = at;
+        }
+    } else if days.len() < COUNTS_MAX {
+        days.push(Counted { event: "turns_daily".into(), props, count: n, at });
+    }
+}
+
+/// Writes back today's counts and sends the rest, the file first: a send
+/// that fails loses a day's figure, never reports one twice. While analytics
+/// is off nothing is kept, so turning it on sends nothing from before.
+async fn flush_daily_at(path: &std::path::Path, days: Vec<Counted>, today: &str) {
+    let (past, kept) = match enabled().await {
+        true => due(days, today),
+        false => (Vec::new(), Vec::new()),
+    };
+    let body = serde_json::to_vec(&kept).unwrap_or_default();
+    if crate::store::write_private_atomic(path, &body).is_err() {
+        return;
+    }
+    let events = past.into_iter().map(daily_event).collect::<Vec<_>>();
+    if !events.is_empty() {
+        send_batch(events).await;
+    }
+}
+
+/// The days before `today`, to send, and today's, to keep.
+fn due(days: Vec<Counted>, today: &str) -> (Vec<Counted>, Vec<Counted>) {
+    days.into_iter().partition(|c| c.at.get(..10).is_some_and(|d| d < today))
+}
+
+/// One day's count as the event it goes out as, on that day.
+fn daily_event(c: Counted) -> (&'static str, Value, Option<String>) {
+    let mut props = c.props;
+    props.insert("count".into(), c.count.into());
+    ("turns_daily", Value::Object(props), Some(c.at))
+}
+
+/// The usage a keyless server counts for the app, each event with the keys
+/// it keeps. Anything else, and any other key, stays on the server.
+const USAGE: [(&str, &[&str]); 7] = [
+    (
+        "session_started",
+        &["harness", "model", "effort", "permission_mode", "fast", "worktree", "spawned", "bot", "by_bot", "routine", "via"],
+    ),
+    ("turns_daily", &["harness", "via", "client"]),
+    ("active_day", &["via"]),
+    ("client_active_day", &["client"]),
+    ("feature_used", &["feature"]),
+    ("bot_created", &["via", "harness"]),
+    ("routine_added", &["schedule", "check"]),
+];
+
+/// The features a server counts on its own: a message to a bot from a client
+/// and a routine's run. Every other one is the app's or the Mac's.
+const USAGE_FEATURES: [&str; 2] = ["bot_message", "routine_run"];
+
+/// `event`'s name and kept keys where a keyless server counts it.
+fn usage_of(event: &str, props: &Value) -> Option<(&'static str, &'static [&'static str])> {
+    let (name, keys) = USAGE.iter().find(|(name, _)| *name == event)?;
+    if *name == "feature_used" && !props["feature"].as_str().is_some_and(|f| USAGE_FEATURES.contains(&f)) {
+        return None;
+    }
+    Some((name, keys))
+}
+
+/// A value fit to ride as a tag: a short string or a scalar.
+fn short_scalar(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s.len() <= 120,
+        Value::Bool(_) | Value::Number(_) | Value::Null => true,
+        _ => false,
+    }
+}
+
+/// How many distinct counts a keyless server keeps; past this new ones drop.
+const COUNTS_MAX: usize = 256;
+
+/// One count a keyless server keeps: the event, its closed tags, how many,
+/// and when the first of them happened, so the app reports it on its day.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Counted {
+    event: String,
+    props: Map<String, Value>,
+    count: u64,
+    at: String,
+}
+
+static COUNTED: Mutex<Vec<Counted>> = Mutex::new(Vec::new());
+
+/// Counts a usage event this build has no key to send, for the reader's app
+/// to take ([`take_usage`]). Counts, not events, so a day of turns costs one
+/// entry; split by local date so a count never moves an event's day.
+fn count(event: &'static str, keys: &[&str], properties: Value) {
+    let Value::Object(props) = properties else { return };
+    let mut props: Map<String, Value> = props.into_iter().filter(|(k, v)| keys.contains(&k.as_str()) && short_scalar(v)).collect();
+    props.insert("server_version".into(), option_env!("DRAY_CLI_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into());
+    let at = chrono::Local::now().to_rfc3339();
+    let mut counted = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+    let same_day = |c: &Counted| c.at.get(..10) == at.get(..10);
+    if let Some(c) = counted.iter_mut().find(|c| c.event == event && c.props == props && same_day(c)) {
+        c.count += 1;
+        // A day's turns go out stamped with its last, so their count keeps it;
+        // every other count keeps its first.
+        if event == "turns_daily" {
+            c.at = at;
+        }
+    } else if counted.len() < COUNTS_MAX {
+        counted.push(Counted { event: event.into(), props, count: 1, at });
+    }
+}
+
+/// The usage counted here, handed over once and only to an app that counts
+/// for itself, as [`take_held`] is.
+pub fn take_usage() -> Vec<Counted> {
+    if !client_counts() {
+        return Vec::new();
+    }
+    std::mem::take(&mut *COUNTED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Most of one count the app expands into events, so a server cannot flood
+/// this install's numbers.
+const COUNT_MAX: u64 = 2000;
+
+/// Most events the app makes of one collection from one server.
+const REMOTE_MAX: usize = 5000;
+
+/// Most turns a day the app takes from one server's count.
+const TURNS_MAX: u64 = 100_000;
+
+/// Reports usage another server counted ([`take_usage`]) as this install's,
+/// one event per count at the time the server first saw it, each marked
+/// `remote` with that machine's OS and sandbox. Only [`USAGE`]'s keys survive.
+pub fn remote_usage(counted: Vec<Value>, remote: Remote) {
+    // No more records than a server keeps, nor events than [`REMOTE_MAX`],
+    // so a server answering wrongly can't make this app build millions.
+    let (turns, rest): (Vec<_>, Vec<_>) =
+        counted.into_iter().take(COUNTS_MAX).partition(|c| c["event"] == "turns_daily");
+    let events: Vec<_> =
+        rest.into_iter().filter_map(|c| remote_usage_events(c, remote)).flatten().take(REMOTE_MAX).collect();
+    let turns: Vec<_> = turns.into_iter().filter_map(|c| remote_turns(c, remote)).collect();
+    crate::spawn(async move {
+        if !events.is_empty() {
+            send_batch(events).await;
+        }
+        // Folded into this install's own day rather than sent as they come,
+        // which would be one event per server every ten minutes.
+        for (props, n, at) in turns {
+            add_daily(REMOTE_TURNS, props, n, at).await;
+        }
+    });
+}
+
+/// A server's turn count as this app keeps it: its closed tags, marked
+/// remote with that machine's OS and sandbox, and never its version, which
+/// would split one day's figure in two across an update.
+fn remote_turns(counted: Value, remote: Remote) -> Option<(Value, u64, String)> {
+    let counted: Counted = serde_json::from_value(counted).ok()?;
+    let (_, keys) = usage_of(&counted.event, &Value::Null)?;
+    // On this app's clock, so the server's day and the app's are the same day
+    // and one still under way is never sent early.
+    let at = chrono::DateTime::parse_from_rfc3339(&counted.at).ok()?.with_timezone(&chrono::Local).to_rfc3339();
+    let mut props: Map<String, Value> =
+        counted.props.into_iter().filter(|(k, v)| keys.contains(&k.as_str()) && short_scalar(v)).collect();
+    props.insert("location".into(), "remote".into());
+    props.insert("remote".into(), true.into());
+    props.insert("remote_os".into(), os_tag(remote.os).into());
+    props.insert("sandbox".into(), remote.sandbox.unwrap_or("none").into());
+    Some((Value::Object(props), counted.count.min(TURNS_MAX), at))
+}
+
+fn remote_usage_events(counted: Value, remote: Remote) -> Option<Vec<(&'static str, Value, Option<String>)>> {
+    let counted: Counted = serde_json::from_value(counted).ok()?;
+    let (event, keys) = usage_of(&counted.event, &Value::Object(counted.props.clone()))?;
+    let mut props: Map<String, Value> = counted
+        .props
+        .into_iter()
+        .filter(|(k, v)| (keys.contains(&k.as_str()) || k == "server_version") && short_scalar(v))
+        .collect();
+    props.insert("remote".into(), true.into());
+    if event == "session_started" {
+        // As `session_properties` marks a remote start the app made there.
+        props.insert("location".into(), "remote".into());
+        let os = match (remote.os, remote.sandbox) {
+            (None, Some(_)) => "linux",
+            (os, _) => os_tag(os),
+        };
+        props.insert("machine_os".into(), os.into());
+    }
+    props.insert("remote_os".into(), os_tag(remote.os).into());
+    props.insert("sandbox".into(), remote.sandbox.unwrap_or("none").into());
+    let at = chrono::DateTime::parse_from_rfc3339(&counted.at).ok().map(|at| at.to_rfc3339());
+    let props = Value::Object(props);
+    Some((0..counted.count.min(COUNT_MAX)).map(|_| (event, props.clone(), at.clone())).collect())
 }
 
 /// Reports a bot made: `via` `app` from New bot (desktop or phone), `cli`
@@ -1202,9 +1604,10 @@ impl Throttle {
 /// no key, already reported. `false` only where a send was owed and failed.
 async fn send(event: &'static str, throttle: Throttle, properties: Value) -> bool {
     let Some(key) = api_key() else {
-        // Only an error is kept for the app and only a dev build prints the
-        // rest, so anything else on a keyless build costs no file read.
-        if !(event == "error" || cfg!(debug_assertions)) || !enabled().await || !throttle.claim() {
+        // Only errors and usage are kept for the app and only a dev build
+        // prints the rest, so anything else on a keyless build costs no file read.
+        let usage = usage_of(event, &properties);
+        if !(event == "error" || usage.is_some() || cfg!(debug_assertions)) || !enabled().await || !throttle.claim() {
             return true;
         }
         // A dev build has no key, so this is the only way to see what it would
@@ -1213,9 +1616,11 @@ async fn send(event: &'static str, throttle: Throttle, properties: Value) -> boo
             let props = Value::Object(event_properties(with_sign_in(event, properties.clone()).await));
             eprintln!("[analytics] would send {}", json!({ "event": event, "properties": props }));
         }
-        // A `dray-serve` ships with no key: its errors wait for the app.
-        if event == "error" {
-            hold(properties);
+        // A `dray-serve` ships with no key: its errors and usage wait for the app.
+        match usage {
+            _ if event == "error" => hold(properties),
+            Some((event, keys)) => count(event, keys, properties),
+            None => {}
         }
         return true;
     };
@@ -1255,6 +1660,52 @@ async fn send(event: &'static str, throttle: Throttle, properties: Value) -> boo
             false
         }
         Ok(_) => true,
+    }
+}
+
+/// Sends events another server counted, each at the moment it happened
+/// there, in one request per hundred rather than one each: a day of turns is
+/// hundreds. The same gates as [`send`].
+async fn send_batch(events: Vec<(&'static str, Value, Option<String>)>) {
+    let Some(key) = api_key() else {
+        if cfg!(debug_assertions) && enabled().await {
+            for (event, properties, at) in events {
+                let props = Value::Object(event_properties(with_sign_in(event, properties).await));
+                eprintln!("[analytics] would send {}", json!({ "event": event, "properties": props, "timestamp": at }));
+            }
+        }
+        return;
+    };
+    if !enabled().await {
+        return;
+    }
+    let Some(distinct_id) = settings::ensure_install_id().await else {
+        return;
+    };
+    let mut batch = Vec::with_capacity(events.len());
+    for (event, properties, at) in events {
+        let mut props = event_properties(with_sign_in(event, properties).await);
+        props.insert("distinct_id".into(), distinct_id.clone().into());
+        let mut one = json!({ "event": event, "properties": props });
+        if let Some(at) = at {
+            one["timestamp"] = at.into();
+        }
+        batch.push(one);
+    }
+    let endpoint = format!("{}/batch/", host());
+    for chunk in batch.chunks(100) {
+        // Read again each request: the switch may go off mid-way.
+        if !enabled().await {
+            return;
+        }
+        let body = json!({ "api_key": key, "batch": chunk });
+        match crate::http().post(&endpoint).timeout(TIMEOUT).json(&body).send().await {
+            Ok(response) if !response.status().is_success() => {
+                eprintln!("[analytics err] {} from {endpoint}", response.status());
+            }
+            Err(e) => eprintln!("[analytics err] {e}"),
+            Ok(_) => {}
+        }
     }
 }
 
@@ -1339,19 +1790,19 @@ mod tests {
     #[test]
     fn location_is_closed_tags() {
         let none = BotRole::default();
-        let local = session_properties(&item(), none, None);
+        let local = session_properties(&item(), none, "desktop", None);
         assert_eq!(local["location"], json!("local"));
         assert!(local.get("remote_os").is_none());
         assert_eq!(local["harness"], json!("claude_code"));
 
         let plain = |os| Some(Remote { os, sandbox: None });
-        let tag = |os| session_properties(&item(), none, plain(os))["remote_os"].clone();
+        let tag = |os| session_properties(&item(), none, "desktop", plain(os))["remote_os"].clone();
         assert_eq!(tag(Some("linux")), json!("linux"));
         assert_eq!(tag(Some("macos")), json!("macos"));
         assert_eq!(tag(Some("windows")), json!("windows"));
         assert_eq!(tag(Some("my-hostname")), json!("other"));
         assert_eq!(tag(None), json!("unknown"));
-        assert_eq!(session_properties(&item(), none, plain(None))["location"], json!("remote"));
+        assert_eq!(session_properties(&item(), none, "desktop", plain(None))["location"], json!("remote"));
     }
 
     /// Every start says the OS it runs on and which sandbox, `none` for a
@@ -1359,7 +1810,7 @@ mod tests {
     #[test]
     fn a_start_says_its_machine_and_sandbox() {
         let at = |remote| {
-            let props = session_properties(&item(), BotRole::default(), remote);
+            let props = session_properties(&item(), BotRole::default(), "desktop", remote);
             (props["machine_os"].clone(), props["sandbox"].clone())
         };
         let here = os_tag(Some(std::env::consts::OS));
@@ -1440,22 +1891,22 @@ mod tests {
         let flags = |props: Value| (props["bot"].clone(), props["by_bot"].clone(), props["routine"].clone());
         let (no, yes) = (json!(false), json!(true));
 
-        let plain = session_properties(&item(), BotRole::default(), None);
+        let plain = session_properties(&item(), BotRole::default(), "desktop", None);
         assert_eq!(flags(plain), (no.clone(), no.clone(), no.clone()));
 
-        let chat = session_properties(&item(), BotRole { bot: true, by_bot: false }, None);
+        let chat = session_properties(&item(), BotRole { bot: true, by_bot: false }, "desktop", None);
         assert_eq!(flags(chat), (yes.clone(), no.clone(), no.clone()));
 
         let mut run = item();
         run.routine_run = Some("r1".into());
-        let run = session_properties(&run, BotRole { bot: true, by_bot: false }, None);
+        let run = session_properties(&run, BotRole { bot: true, by_bot: false }, "desktop", None);
         assert_eq!(flags(run), (yes.clone(), no.clone(), yes.clone()));
 
-        let task = session_properties(&item(), BotRole { bot: false, by_bot: true }, None);
+        let task = session_properties(&item(), BotRole { bot: false, by_bot: true }, "desktop", None);
         assert_eq!(flags(task), (no.clone(), yes.clone(), no.clone()));
 
         let linux = Remote { os: Some("linux"), sandbox: None };
-        let remote = session_properties(&item(), BotRole { bot: true, by_bot: false }, Some(linux));
+        let remote = session_properties(&item(), BotRole { bot: true, by_bot: false }, "desktop", Some(linux));
         assert_eq!(remote["location"], json!("remote"));
         assert_eq!(flags(remote), (yes, no.clone(), no));
     }
@@ -1729,5 +2180,126 @@ mod tests {
             props,
             json!({ "kind": "sandbox_failed", "provider": "boat", "job": "build", "phase": "app_build", "reason": "out_of_memory" })
         );
+    }
+    /// A start says who asked: a routine whatever ran it, then the client
+    /// somebody pressed send in, then a bot, and `dray session new` last.
+    #[test]
+    fn a_start_names_who_asked() {
+        let (plain, task) = (BotRole::default(), BotRole { bot: false, by_bot: true });
+        assert_eq!(started_via(&item(), plain, Some(Client::Ios)), "ios");
+        assert_eq!(started_via(&item(), task, Some(Client::Desktop)), "desktop", "the reader's PR task for a bot");
+        assert_eq!(started_via(&item(), task, None), "bot");
+        assert_eq!(started_via(&item(), plain, None), "cli");
+        let mut run = item();
+        run.routine_run = Some("r1".into());
+        assert_eq!(started_via(&run, BotRole { bot: true, by_bot: false }, Some(Client::Android)), "routine");
+        let props = session_properties(&item(), plain, "android", None);
+        assert_eq!(props["via"], json!("android"));
+        assert_eq!(event_properties(props)["source"], json!("app"), "the app/site split stays");
+    }
+
+    /// A hello's kind is one of four words; anything else is no kind, and an
+    /// app that counts from before it named one is the desktop.
+    #[test]
+    fn a_client_is_its_kind_alone() {
+        assert_eq!(Client::of_hello(Some("ios"), false), Some(Client::Ios));
+        assert_eq!(Client::of_hello(Some("android"), false), Some(Client::Android));
+        assert_eq!(Client::of_hello(Some("web"), false), Some(Client::Web));
+        assert_eq!(Client::of_hello(Some("island"), false), Some(Client::Desktop));
+        assert_eq!(Client::of_hello(None, true), Some(Client::Desktop));
+        assert_eq!(Client::of_hello(None, false), None);
+        assert_eq!(Client::of_hello(Some("Yogesh's iPhone"), false), None);
+        assert_eq!(Client::of_device(crate::session::Device::Ipad), Some(Client::Ios));
+        assert_eq!(Client::of_device(crate::session::Device::Other), None);
+    }
+
+    /// Only the usage a server owns is counted, and only its closed keys.
+    #[test]
+    fn a_server_counts_its_own_usage_alone() {
+        assert!(usage_of("session_started", &json!({})).is_some());
+        assert!(usage_of("turns_daily", &json!({ "harness": "codex" })).is_some());
+        assert!(usage_of("turn_completed", &json!({})).is_none(), "never one event a turn");
+        assert!(usage_of("client_active_day", &json!({ "client": "ios" })).is_some());
+        assert!(usage_of("feature_used", &json!({ "feature": "bot_message" })).is_some());
+        assert!(usage_of("feature_used", &json!({ "feature": "pr_merged" })).is_none());
+        assert!(usage_of("app_started", &json!({})).is_none());
+        assert!(usage_of("error", &json!({ "kind": "panic" })).is_none());
+    }
+
+    /// Counts merge by event, tags and day, go to a counting client once, and
+    /// come back as that many events at the time they happened, marked remote.
+    #[tokio::test]
+    async fn counted_usage_goes_to_a_counting_client_once() {
+        let keys = usage_of("turns_daily", &json!({})).unwrap().1;
+        for _ in 0..3 {
+            // A harness no real turn has, since other tests finish turns meanwhile.
+            count("turns_daily", keys, json!({ "harness": "count_test", "via": "ios", "client": "ios", "cwd": "/home/me/secret" }));
+        }
+        let keys = usage_of("session_started", &json!({})).unwrap().1;
+        count("session_started", keys, json!({ "harness": "count_test", "via": "ios", "location": "local", "machine_os": "linux" }));
+        assert!(take_usage().is_empty(), "no serve call");
+        assert!(CLIENT_COUNTS.scope(false, async { take_usage() }).await.is_empty(), "a phone");
+        let taken = CLIENT_COUNTS.scope(true, async { take_usage() }).await;
+        assert!(CLIENT_COUNTS.scope(true, async { take_usage() }).await.is_empty(), "taken once");
+
+        let ours = |event: &str| taken.iter().find(|c| c.event == event && c.props["harness"] == "count_test").unwrap();
+        let turns = ours("turns_daily");
+        assert_eq!(turns.count, 3);
+        assert!(!turns.props.contains_key("cwd"));
+
+        // Turns fold into the app's own day as one count, never an event each.
+        let linux = Remote { os: Some("linux"), sandbox: Some("boat") };
+        let (props, n, at) = remote_turns(serde_json::to_value(turns).unwrap(), linux).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(
+            props,
+            json!({ "harness": "count_test", "via": "ios", "client": "ios", "location": "remote", "remote": true, "remote_os": "linux", "sandbox": "boat" }),
+            "no version, which would split a day across an update"
+        );
+        assert!(chrono::DateTime::parse_from_rfc3339(&at).is_ok());
+
+        let start = ours("session_started");
+        let (_, props, _) = &remote_usage_events(serde_json::to_value(start).unwrap(), linux).unwrap()[0];
+        assert_eq!((props["location"].clone(), props["via"].clone()), (json!("remote"), json!("ios")));
+    }
+
+    /// The app takes nothing from a server but its counted events, closed
+    /// keys and a bounded count.
+    #[test]
+    fn a_count_from_a_server_is_held_to_its_keys() {
+        let remote = Remote { os: Some("linux"), sandbox: None };
+        let read = |v: Value| remote_usage_events(v, remote);
+        let at = "2026-12-16T10:00:00+00:00";
+        assert!(read(json!({ "event": "app_started", "props": {}, "count": 1, "at": at })).is_none());
+        assert!(read(json!({ "event": "feature_used", "props": { "feature": "fork" }, "count": 1, "at": at })).is_none());
+        let flood = read(json!({ "event": "session_started", "props": { "harness": "x", "prompt": "hi", "big": [1] }, "count": 99999, "at": at }));
+        let flood = flood.unwrap();
+        assert_eq!(flood.len() as u64, COUNT_MAX);
+        assert!(flood[0].1.get("prompt").is_none() && flood[0].1.get("big").is_none());
+        let long = "x".repeat(500);
+        let (_, props, at) = read(json!({ "event": "session_started", "props": { "harness": long }, "count": 1, "at": "soon" })).unwrap().remove(0);
+        assert!(props.get("harness").is_none() && at.is_none());
+        assert!(remote_turns(json!({ "event": "turns_daily", "props": {}, "count": 1, "at": "soon" }), remote).is_none());
+    }
+
+    /// A day's turns add up under one key and go out once the day is over,
+    /// as one event carrying the count, on that day.
+    #[test]
+    fn turns_go_out_as_one_count_a_day() {
+        let tags = |via: &str| json!({ "harness": "claude_code", "via": via, "client": "none", "location": "local" });
+        let map = |v: Value| v.as_object().unwrap().clone();
+        let mut days = Vec::new();
+        merge_daily(&mut days, map(tags("cli")), 1, "2026-12-15T09:00:00+00:00".into());
+        merge_daily(&mut days, map(tags("cli")), 1, "2026-12-15T21:30:00+00:00".into());
+        merge_daily(&mut days, map(tags("bot")), 1, "2026-12-15T10:00:00+00:00".into());
+        merge_daily(&mut days, map(tags("cli")), 1, "2026-12-16T08:00:00+00:00".into());
+        assert_eq!(days.len(), 3);
+
+        let (past, kept) = due(days, "2026-12-16");
+        assert_eq!(kept.len(), 1, "today's stays");
+        let (event, props, at) = daily_event(past.into_iter().find(|c| c.props["via"] == "cli").unwrap());
+        assert_eq!(event, "turns_daily");
+        assert_eq!(props["count"], json!(2));
+        assert_eq!(at.as_deref(), Some("2026-12-15T21:30:00+00:00"), "the day's last turn");
     }
 }
