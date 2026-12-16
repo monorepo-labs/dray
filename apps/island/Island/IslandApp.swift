@@ -527,7 +527,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 // A new task's draft keeps the words: a hold should never start a task.
                 guard let key = composer.key else { await composer.stopDictation(); return }
                 if let bot = composer.store.bot(key) { composer.voice.arm(key, bot) }
-                if !(await composer.send()) { composer.voice.disarm() }
+                if !(await composer.send(flashing: false)) { composer.voice.disarm() }
             }
         case .cancelled:
             guard holdStart != nil else { return }

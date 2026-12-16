@@ -14,11 +14,13 @@ struct IslandView: View {
     /// A bot reading its reply aloud draws the same: its face alone.
     private var recording: Bool { composer.listening || composer.speaking }
     /// The card shrinks to what it holds: compact's orb and clock, or the word Sent.
-    private var fits: Bool { (recording && composer.mode == .compact) || composer.sent }
+    private var fits: Bool { (recording && composer.mode == .compact) || flashing }
+    /// Sent, or a card's answer; a reply read aloud since outranks it, the panel having come back up without a visit.
+    private var flashing: Bool { composer.sent && !composer.speaking }
     /// Expanded records as the orb alone, over whatever is beneath.
     private var bare: Bool { recording && composer.mode == .expanded }
     /// A refusal's flash wears red, where every other outcome is the card's own black.
-    private var denied: Bool { composer.sent && composer.sentLabel == "Denied" }
+    private var denied: Bool { flashing && composer.sentLabel == "Denied" }
     /// A file drag over the card, which says where it lands.
     @State private var dropping = false
     /// Mid-recording, the pointer over the card shows what can be done without stopping.
@@ -128,7 +130,7 @@ struct IslandView: View {
         VStack(alignment: .leading, spacing: 8) {
             if recording, composer.mode == .compact {
                 recordingBar
-            } else if composer.sent {
+            } else if flashing {
                 Label(composer.sentLabel, systemImage: denied ? "xmark" : "checkmark").font(.system(size: 13, weight: .semibold)).padding(.horizontal, 4)
             } else if !recording, let ask = composer.ask {
                 AskCard(composer: composer, key: ask.key, event: ask.event)

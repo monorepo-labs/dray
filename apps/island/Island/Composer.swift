@@ -999,7 +999,8 @@ final class Composer {
     // MARK: Sending
 
     @discardableResult
-    func send() async -> Bool {
+    /// `flashing` false sends with no Sent: a held-⌃ send closes the panel at once.
+    func send(flashing: Bool = true) async -> Bool {
         // The words still being spoken belong to this message, so a failed
         // transcription keeps the draft open, its notice and Retry with it.
         if dictation == .recording, !(await stopDictation()) { return false }
@@ -1031,7 +1032,7 @@ final class Composer {
         // and drawn as the panel closes it reads as an answer to the send.
         if case .session(let k) = target { done.removeAll { $0 == k } }
         Sound.send?.playInBackground()
-        flash("Sent")
+        if flashing { flash("Sent") } else if attention.isEmpty { hide() }
         let sent: SessionKey?
         var failure: String?
         switch target {
