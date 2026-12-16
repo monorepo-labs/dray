@@ -34,6 +34,18 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.49.2 · 2026-12-16
+
+### Fixed
+
+- GitLab issue tags on a host with capitals, or on a long group path, link
+  and open. Tags saved by an older build still open, and an issue lists
+  the tasks linked under either spelling.
+- Signing Codex in on a remote server shows a code to enter in your own
+  browser, instead of a sign-in link that only worked on that server.
+- Settling a task on a Boat sandbox answers as soon as the sandbox is gone,
+  instead of waiting two minutes and reporting a failure.
+
 ## 0.49.1 · 2026-12-16
 
 ### Improved
