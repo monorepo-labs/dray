@@ -820,21 +820,23 @@ pub fn turn_failure(
 
 /// A stop reason that already names the failure: Claude Code's
 /// `terminal_reason`, ACP's `stop_reason`, Codex's `codexErrorInfo` kind.
+/// Matched lowercased: Codex sends `UsageLimitExceeded` where its own types
+/// and other unions say `usageLimitExceeded`.
 fn stop_failure(stop: &str) -> Option<TurnFailure> {
     use TurnFailure::*;
-    Some(match stop {
+    Some(match stop.to_ascii_lowercase().as_str() {
         "process_exited" => ProcessExited,
         "max_tokens" => MaxTokens,
         "max_turn_requests" | "max_turns" | "error_max_turns" => MaxTurns,
         "refusal" | "refused" => Refusal,
-        "prompt_too_long" | "contextWindowExceeded" => ContextLimit,
-        "unauthorized" | "Unauthorized" => Auth,
-        "usageLimitExceeded" => RateLimit,
-        "serverOverloaded" => Overloaded,
-        "internalServerError" => ServerError,
-        "httpConnectionFailed" | "responseStreamConnectionFailed" | "responseStreamDisconnected"
-        | "responseTooManyFailedAttempts" => Network,
-        "badRequest" => BadRequest,
+        "prompt_too_long" | "contextwindowexceeded" => ContextLimit,
+        "unauthorized" => Auth,
+        "usagelimitexceeded" => RateLimit,
+        "serveroverloaded" => Overloaded,
+        "internalservererror" => ServerError,
+        "httpconnectionfailed" | "responsestreamconnectionfailed" | "responsestreamdisconnected"
+        | "responsetoomanyfailedattempts" => Network,
+        "badrequest" => BadRequest,
         _ => return None,
     })
 }
@@ -1312,6 +1314,8 @@ mod tests {
         // Codex names its failure on the wire.
         assert_eq!(failed(Some("usageLimitExceeded"), Some("You've hit your usage limit")), Some(RateLimit));
         assert_eq!(failed(Some("contextWindowExceeded"), None), Some(ContextLimit));
+        assert_eq!(failed(Some("ContextWindowExceeded"), Some("no phrase here")), Some(ContextLimit));
+        assert_eq!(failed(Some("HttpConnectionFailed"), None), Some(Network));
         assert_eq!(failed(Some("responseStreamDisconnected"), None), Some(Network));
         assert_eq!(failed(Some("max_tokens"), None), Some(MaxTokens));
         assert_eq!(failed(Some("refusal"), None), Some(Refusal));
