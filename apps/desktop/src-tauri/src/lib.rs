@@ -31,6 +31,7 @@ pub mod apps;
 pub mod attachments;
 pub mod auto_continue;
 pub mod binpath;
+pub mod crash;
 #[cfg(feature = "cef")]
 #[path = "cef/cef.rs"]
 pub mod cef;
@@ -1253,6 +1254,9 @@ pub fn run() {
             // and version signal, never the activity one: this app is left open
             // for days, so launches undercount use badly.
             analytics::track("app_started", serde_json::json!({}));
+            // Here rather than beside the panic hook: single-instance has sent a
+            // second launch away by now, so it never takes the first's marker.
+            tauri::async_runtime::spawn(crash::arm());
             // The guaranteed half of `track_active_day`: `focus.ts` reports focus
             // *changes*, so a window that comes up already frontmost never
             // reports gaining it, and somebody who opens Dray, works and quits
@@ -1444,6 +1448,7 @@ pub fn run() {
             // already going down and there is nothing to spawn onto. A hard
             // kill still gets past this — see `Known issues`.
             if matches!(event, tauri::RunEvent::Exit) {
+                crash::clean_exit();
                 transcription::audio::restore_other_audio();
                 #[cfg(feature = "cef")]
                 cef::save_now();
