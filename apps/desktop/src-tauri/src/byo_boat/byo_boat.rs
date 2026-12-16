@@ -947,6 +947,10 @@ async fn open_sign_in(
     if !live() {
         return Err(CANCELLED.into());
     }
+    // One already running counts down from its last resume, not from now.
+    if let Err(e) = c.keep_awake(&id).await {
+        eprintln!("[byo {}] couldn't keep the sign-ins sandbox up: {e}", c.account.id());
+    }
     step("Starting sign-in");
     c.put_file(&id, ".cache/dray-login/login.sh", LOGIN_SH).await?;
     exec_detached(c, &id, &format!("bash -l $HOME/.cache/dray-login/login.sh {}", agent.id), json!({})).await?;
@@ -1012,6 +1016,9 @@ pub struct SignInProgress {
     pub paste: bool,
     /// Why it failed: Boat's words, or the login's own.
     pub error: Option<String>,
+    /// Failed because the reader took longer than the login waits, or its
+    /// sandbox stopped under it: a fresh start gives a new link.
+    pub expired: bool,
 }
 
 /// The sign-in under way here on each provider, one at a time, and its
@@ -1061,6 +1068,7 @@ pub async fn boat_sign_in_start(agent: String, provider: Option<String>) -> Resu
         code: None,
         paste: found.paste,
         error: None,
+        expired: false,
     };
     let generation = {
         let slot = PROGRESS.of(p);
@@ -1087,7 +1095,9 @@ pub async fn boat_sign_in_start(agent: String, provider: Option<String>) -> Resu
                     p.code = start.code;
                 });
                 // Cancelled while its login started: ended here instead.
-                if !kept {
+                if kept {
+                    tokio::spawn(keep_up(c.clone(), generation, id));
+                } else {
                     stop_login(&c, &id, found).await;
                 }
                 !kept
@@ -1196,6 +1206,7 @@ pub async fn boat_sign_in_key(
         code: None,
         paste: false,
         error: None,
+        expired: false,
     };
     let generation = {
         let slot = PROGRESS.of(p);
@@ -1269,52 +1280,157 @@ pub async fn boat_sign_in_progress(provider: Option<String>) -> Result<Option<Si
         }
         *asked = Some(std::time::Instant::now());
     }
-    let generation = live_generation(p);
-    let (c, id) = (conn(p).await?, home_sandbox(p).await?);
-    match settle(&c, &id, &now.agent).await? {
-        Settled::Waiting => {}
-        Settled::Done => {
-            advance(p, generation, |p| {
-                p.state = SignInState::Done;
-                p.step = "Signed in".into();
-            });
-        }
-        Settled::Failed(why) => {
-            advance(p, generation, |p| {
-                p.state = SignInState::Failed;
-                p.error = Some(why);
-            });
-        }
-    }
+    check_waiting(p, &conn(p).await?).await?;
     Ok(progress(p))
 }
 
+/// Held while a sign-in's verdict is read and recorded, so the dialog's poll,
+/// [`keep_up`] and a pasted code never note one sign-in twice.
+static CHECKING: PerAccount<tokio::sync::Mutex<()>> = PerAccount::new();
+
+/// Moves a sign-in waiting on the reader on to its login's verdict, where
+/// the login has one.
+async fn check_waiting(p: Account, c: &Conn) -> Result<(), String> {
+    let _one = CHECKING.of(p).lock_owned().await;
+    let generation = live_generation(p);
+    let Some(now) = progress(p).filter(|n| n.state == SignInState::Waiting) else { return Ok(()) };
+    let id = home_sandbox(p).await?;
+    let settled = settle_waking(c, &id, &now.agent).await?;
+    conclude(p, generation, &settled);
+    Ok(())
+}
+
+/// Keeps the sign-ins sandbox up while sign-in `generation` waits on the
+/// reader, however long they take at the page: Boat stops a sandbox a set
+/// time after its last resume, busy or idle, and a login stopped under the
+/// reader refused the code they came back with (#2103). Each minute it also
+/// reads the login, so one that ended is said, and its sandbox stopped, with
+/// no dialog open to ask.
+async fn keep_up(c: Conn, generation: u64, id: String) {
+    let p = c.account;
+    for minute in 1u64.. {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let waiting = progress(p).is_some_and(|n| matches!(n.state, SignInState::Waiting | SignInState::Checking));
+        if live_generation(p) != generation || !waiting {
+            return;
+        }
+        // Well inside every provider's idle stop, which is 30 minutes.
+        if minute % 5 == 0 {
+            if let Err(e) = c.keep_awake(&id).await {
+                eprintln!("[byo {}] couldn't keep the sign-ins sandbox up: {e}", p.id());
+            }
+        }
+        if let Err(e) = check_waiting(p, &c).await {
+            eprintln!("[byo {}] couldn't read the sign-in: {e}", p.id());
+        }
+    }
+}
+
+/// What a sign-in says once [`settle`] has its login's verdict. False once a
+/// newer sign-in took over.
+fn conclude(p: Account, generation: u64, settled: &Settled) -> bool {
+    match settled {
+        Settled::Waiting => true,
+        Settled::Done => advance(p, generation, |p| {
+            p.state = SignInState::Done;
+            p.step = "Signed in".into();
+        }),
+        Settled::Failed(why) => advance(p, generation, |p| {
+            p.state = SignInState::Failed;
+            p.error = Some(why.clone());
+        }),
+        Settled::Expired => advance(p, generation, |p| {
+            p.state = SignInState::Failed;
+            p.step = "Sign-in expired".into();
+            p.error = Some(EXPIRED.into());
+            p.expired = true;
+        }),
+    }
+}
+
+/// Said for a sign-in whose login is gone with no verdict.
+const EXPIRED: &str = "The sign-in expired before the code came back. Start it again for a new link.";
+
+#[derive(Debug, PartialEq, Eq)]
 enum Settled {
     Waiting,
     Done,
     Failed(String),
+    /// The login timed out on the reader, or died with its sandbox.
+    Expired,
+}
+
+/// Where a login stands. Whether its process lives is read before its
+/// verdict, and login.sh writes the verdict before it drops `pid` and exits,
+/// so a login gone with none is one that died, never one finishing.
+const SETTLE_SH: &str = r#"d="$HOME/.cache/dray-login/$DRAY_AGENT"
+pid=$(cat "$d/pid" 2>/dev/null) && grep -qa 'dray-login/login' "/proc/$pid/cmdline" 2>/dev/null && echo alive
+echo "status=$(cat "$d/status" 2>/dev/null)"
+[ -e "$d/expired" ] && echo expired
+printf 'error=%s\n' "$(head -c 300 "$d/error" 2>/dev/null | tr '\n' ' ')"
+true"#;
+
+/// [`SETTLE_SH`]'s answer. One with no status line says nothing, and waits.
+fn settled_of(out: &str) -> Settled {
+    let field = |name: &str| out.lines().find_map(|l| l.strip_prefix(name)).map(str::trim);
+    let has = |line: &str| out.lines().any(|l| l.trim() == line);
+    let Some(status) = field("status=") else { return Settled::Waiting };
+    match status {
+        "done" => Settled::Done,
+        "failed" if has("expired") => Settled::Expired,
+        "failed" => Settled::Failed(field("error=").filter(|e| !e.is_empty()).unwrap_or("The sign-in didn't finish.").into()),
+        _ if has("alive") => Settled::Waiting,
+        _ => Settled::Expired,
+    }
 }
 
 /// Where `agent`'s login on the home sandbox stands. A finished one is
 /// noted, and the sandbox stopped once no sign-in is left running on it.
 async fn settle(c: &Conn, id: &str, agent: &str) -> Result<Settled, String> {
-    let script = "d=\"$HOME/.cache/dray-login/$DRAY_AGENT\"; cat \"$d/status\" 2>/dev/null || echo waiting; echo; head -c 300 \"$d/error\" 2>/dev/null; true";
-    let ran = exec(c, id, script, json!({ "DRAY_AGENT": agent }), 30).await?;
-    let mut lines = ran.stdout.lines();
-    let settled = match lines.next().unwrap_or_default().trim() {
-        "done" => Settled::Done,
-        "failed" => {
-            let why = lines.map(str::trim).find(|l| !l.is_empty()).unwrap_or("The sign-in didn't finish.");
-            Settled::Failed(why.to_string())
+    let ran = exec(c, id, SETTLE_SH, json!({ "DRAY_AGENT": agent }), 30).await?;
+    let settled = settled_of(&ran.stdout);
+    match settled {
+        Settled::Waiting => return Ok(settled),
+        Settled::Done => {
+            let (who, plan) = signed_in_as(c, id, agent).await;
+            note_signed_in(c, agent, SignedIn { who, plan, at: now_rfc3339(), method: None }).await?;
         }
-        _ => return Ok(Settled::Waiting),
-    };
-    if matches!(settled, Settled::Done) {
-        let (who, plan) = signed_in_as(c, id, agent).await;
-        note_signed_in(c, agent, SignedIn { who, plan, at: now_rfc3339(), method: None }).await?;
+        Settled::Failed(_) | Settled::Expired => {}
     }
     rest_home(c, id).await;
     Ok(settled)
+}
+
+/// [`settle`], waking the sandbox where it stopped under the login. Boat
+/// keeps a stopped machine ten minutes, and a resume within them usually
+/// finds the login still running, so the reader's code can still land.
+async fn settle_waking(c: &Conn, id: &str, agent: &str) -> Result<Settled, String> {
+    match settle(c, id, agent).await {
+        Ok(settled) => Ok(settled),
+        Err(e) => match wake_home(c, id).await {
+            Ok(true) => settle(c, id, agent).await,
+            Ok(false) => Ok(Settled::Expired),
+            Err(_) => Err(e),
+        },
+    }
+}
+
+/// Brings the sign-ins sandbox back where it stopped. False where it is gone.
+async fn wake_home(c: &Conn, id: &str) -> Result<bool, String> {
+    match c.get(id).await {
+        Ok(sandbox) if sandbox.failed() => Ok(false),
+        Ok(sandbox) => {
+            if sandbox.stopped() {
+                c.resume(id).await?;
+            }
+            if !sandbox.running() {
+                c.wait_running(id, START).await?;
+            }
+            Ok(true)
+        }
+        Err(e) if e.not_found() => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Records `agent` signed in on the sign-ins sandbox and has every base take
@@ -1469,46 +1585,47 @@ pub async fn boat_sign_in_code(code: String, provider: Option<String>) -> Result
     let agent = progress(p)
         .and_then(|p| AGENTS.iter().find(|a| a.id == p.agent && a.paste))
         .unwrap_or(&AGENTS[0]);
+    // Past the dialog's poll and keep_up, which would read this login's
+    // verdict too.
+    let _one = CHECKING.of(p).lock_owned().await;
     let generation = live_generation(p);
     advance(p, generation, |p| {
         p.state = SignInState::Checking;
         p.step = "Checking code".into();
         p.error = None;
     });
-    let sent = exec(&c, &id, CODE_SH, json!({ "DRAY_CODE": code, "DRAY_AGENT": agent.id }), 90).await;
+    // A sandbox stopped under the login is woken first: its login may live.
+    let sent = match wake_home(&c, &id).await {
+        Ok(true) => exec(&c, &id, CODE_SH, json!({ "DRAY_CODE": code, "DRAY_AGENT": agent.id }), 90).await,
+        Ok(false) => Ok(Ran { exit: 3, stdout: String::new() }),
+        Err(e) => Err(e),
+    };
     let outcome = match sent {
-        Ok(ran) if ran.exit == 3 => Settled::Failed("That sign-in has ended. Start it again.".into()),
+        // The login is gone: its verdict where it left one, else expired.
+        Ok(ran) if ran.exit == 3 => match settle(&c, &id, agent.id).await {
+            Ok(Settled::Waiting) => Settled::Failed("That sign-in has ended. Start it again.".into()),
+            Ok(settled) => settled,
+            Err(_) => Settled::Expired,
+        },
         Ok(ran) if ran.exit == 4 || ran.exit == 5 => {
             Settled::Failed(format!("{}'s sign-in didn't take the code. Start it again.", agent.label))
         }
         Ok(_) => settle(&c, &id, agent.id).await?,
         Err(e) => Settled::Failed(e),
     };
-    match outcome {
-        Settled::Done => {
-            advance(p, generation, |p| {
-                p.state = SignInState::Done;
-                p.step = "Signed in".into();
-            });
-            Ok(())
-        }
+    let outcome = match outcome {
         Settled::Waiting => {
-            let why = format!("{} didn't answer. Start the sign-in again.", agent.label);
             stop_login(&c, &id, agent).await;
             rest_home(&c, &id).await;
-            advance(p, generation, |p| {
-                p.state = SignInState::Failed;
-                p.error = Some(why.clone());
-            });
-            Err(why)
+            Settled::Failed(format!("{} didn't answer. Start the sign-in again.", agent.label))
         }
-        Settled::Failed(why) => {
-            advance(p, generation, |p| {
-                p.state = SignInState::Failed;
-                p.error = Some(why.clone());
-            });
-            Err(why)
-        }
+        settled => settled,
+    };
+    conclude(p, generation, &outcome);
+    match outcome {
+        Settled::Done => Ok(()),
+        Settled::Failed(why) => Err(why),
+        _ => Err(EXPIRED.into()),
     }
 }
 
@@ -1522,7 +1639,7 @@ pub async fn boat_sign_in_state(agent: String, provider: Option<String>) -> Resu
     Ok(match settle(&c, &id, &agent).await? {
         Settled::Waiting => "waiting",
         Settled::Done => "done",
-        Settled::Failed(_) => "failed",
+        Settled::Failed(_) | Settled::Expired => "failed",
     }
     .into())
 }
@@ -3816,6 +3933,65 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         let out = std::process::Command::new("bash").args(["-c", &script, "_"]).arg(&log).output().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), token);
+    }
+
+    /// A login is waiting only while its process lives; one gone with no
+    /// verdict died with its sandbox, and one that timed out on the reader
+    /// is expired, not failed, so the dialog offers a fresh link (#2103).
+    #[test]
+    fn a_login_gone_or_timed_out_reads_expired() {
+        assert_eq!(settled_of("alive\nstatus=\nerror=\n"), Settled::Waiting);
+        assert_eq!(settled_of("status=\nerror=\n"), Settled::Expired);
+        assert_eq!(settled_of("status=failed\nexpired\nerror=The sign-in timed out.\n"), Settled::Expired);
+        assert_eq!(settled_of("status=failed\nerror=That code wasn't accepted.\n"), Settled::Failed("That code wasn't accepted.".into()));
+        assert_eq!(settled_of("status=failed\nerror=\n"), Settled::Failed("The sign-in didn't finish.".into()));
+        assert_eq!(settled_of("status=done\nerror=\n"), Settled::Done);
+        assert_eq!(settled_of(""), Settled::Waiting, "an answer saying nothing never ends a sign-in");
+    }
+
+    /// A finishing login must never read as a dead one: login.sh writes its
+    /// verdict before it drops the `pid` [`SETTLE_SH`] reads it alive by.
+    #[test]
+    fn login_sh_writes_its_verdict_before_dropping_its_pid() {
+        let at = |needle: &str| LOGIN_SH.find(needle).unwrap_or_else(|| panic!("login.sh has {needle}"));
+        assert!(at(r#"echo done >"$dir/status""#) < at(r#"rm -f "$dir/pid""#));
+        assert!(!LOGIN_SH.contains(r#""$dir/in" "$dir/pid""#), "pid goes on its own, after the verdict");
+    }
+
+    /// [`SETTLE_SH`] against the files login.sh leaves, its pid a live process
+    /// run as login.sh is, then one that has exited.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn settle_sh_reads_the_login_as_login_sh_leaves_it() {
+        let home = std::env::temp_dir().join(format!("dray-settle-test-{}", std::process::id()));
+        let dir = home.join(".cache/dray-login/claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = || {
+            let out = std::process::Command::new("bash")
+                .args(["-c", SETTLE_SH])
+                .env("HOME", &home)
+                .env("DRAY_AGENT", "claude")
+                .output()
+                .unwrap();
+            settled_of(&String::from_utf8_lossy(&out.stdout))
+        };
+        let script = dir.join("login.sh").display().to_string().replace(".cache/dray-login/claude/", ".cache/dray-login/");
+        let mut login = std::process::Command::new("bash").args(["-c", "sleep 30; true", &script]).spawn().unwrap();
+        std::fs::write(dir.join("pid"), login.id().to_string()).unwrap();
+        assert_eq!(read(), Settled::Waiting, "its login runs");
+        login.kill().unwrap();
+        login.wait().unwrap();
+        assert_eq!(read(), Settled::Expired, "its login died with no verdict");
+        std::fs::write(dir.join("status"), "failed\n").unwrap();
+        std::fs::write(dir.join("error"), "The sign-in timed out.").unwrap();
+        std::fs::write(dir.join("expired"), "").unwrap();
+        assert_eq!(read(), Settled::Expired, "it timed out on the reader");
+        std::fs::remove_file(dir.join("expired")).unwrap();
+        std::fs::write(dir.join("error"), "That code wasn't accepted.").unwrap();
+        assert_eq!(read(), Settled::Failed("That code wasn't accepted.".into()));
+        std::fs::write(dir.join("status"), "done\n").unwrap();
+        assert_eq!(read(), Settled::Done);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     /// The sign-ins sandbox's logins reach a base whole, over the base's own,

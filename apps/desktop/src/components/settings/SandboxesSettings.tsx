@@ -1142,8 +1142,12 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
           {error !== null && <FailureLine error={error} />}
           {(state === "failed" || (error !== null && !(error instanceof ServerTooOld))) && (
             <div className="flex justify-end">
-              <Button variant="outline" size="sm" onClick={() => (keyed ? retryKey() : setAttempt((n) => n + 1))}>
-                Try again
+              <Button
+                variant={progress?.expired ? "default" : "outline"}
+                size="sm"
+                onClick={() => (keyed ? retryKey() : setAttempt((n) => n + 1))}
+              >
+                {progress?.expired ? "Start again" : "Try again"}
               </Button>
             </div>
           )}
