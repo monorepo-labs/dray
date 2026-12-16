@@ -4949,6 +4949,9 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
     if agent_event.subagent.is_none() {
         if let AgentEventPayload::TurnCompleted { status, stop_reason, auth_failed, final_text, .. } = &agent_event.payload {
             let failed = *status == crate::events::TurnStatus::Error;
+            if !failed {
+                crate::analytics::turn_completed(ctx.harness);
+            }
             if let Some(reason) =
                 crate::analytics::turn_failure(failed, stop_reason.as_deref(), *auth_failed, final_text.as_deref())
             {

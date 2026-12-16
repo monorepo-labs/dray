@@ -810,7 +810,9 @@ async fn on_machine(machine: &str, mut request: Request, app: &Sink) -> Result<R
     // Ours to count: the hello told that machine to leave it to us, where
     // this build reports. Spawned, since the row is one more call there.
     if let (true, Response::Created { session, .. }) = (starts, &response) {
-        if !crate::analytics::client_counts() {
+        // A keyless server leaves it to that machine, whose hello said so,
+        // or both would count it once the app collected them.
+        if !crate::analytics::client_counts() && crate::analytics::reports() {
             let by_bot = forward.caller.as_ref().is_some_and(|c| c.bot_tree);
             crate::spawn(elsewhere::count_started(machine.to_string(), session.session_id.clone(), by_bot));
         }
@@ -1077,7 +1079,7 @@ pub(crate) mod elsewhere {
         };
         let Ok(item) = serde_json::from_value::<SessionIndexItem>(row) else { return };
         let remote = crate::analytics::Remote { os: met.os.as_deref(), sandbox: saved.sandbox() };
-        crate::analytics::remote_session_started(&item, remote, false, by_bot);
+        crate::analytics::remote_session_started(&item, remote, false, by_bot, None);
     }
 
     /// Whether machine `id` answers with no sessions at all. One that does not

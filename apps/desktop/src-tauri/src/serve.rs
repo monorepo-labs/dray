@@ -2033,6 +2033,7 @@ async fn connection(
     // Read before the filter: a remote reader's app reaches this server
     // through the tunnel or a `dray-serve` listener too, neither of them hosts.
     let counts = hello.as_ref().is_some_and(|h| h.counts);
+    let client = crate::analytics::Client::of_hello(hello.as_ref().and_then(|h| h.client.as_deref()), counts);
     let hello = hello.filter(|_| hosts);
     // The local listener alone, like the host offer: the island runs on this Mac.
     let island = hello.as_ref().is_some_and(|h| h.client.as_deref() == Some("island"));
@@ -2110,6 +2111,7 @@ async fn connection(
             }
         }
         if call.cmd == "set_viewing" {
+            crate::analytics::client_used(client, &call.cmd, &call.args);
             let answer = viewing(connection, call.args);
             let _ = replies.send(reply(&call.id, answer));
             continue;
@@ -2134,7 +2136,7 @@ async fn connection(
         // before it is tracked and leave a handle behind.
         let mut tracking = key.is_some().then(|| running.lock().unwrap_or_else(|e| e.into_inner()));
         let held = InFlight::new();
-        let task = tokio::spawn(crate::analytics::CLIENT_COUNTS.scope(counts, async move {
+        let task = tokio::spawn(crate::analytics::CLIENT_COUNTS.scope(counts, crate::analytics::CLIENT.scope(client, async move {
             let _held = held;
             let args = tag_dictation(&call.cmd, call.args, island);
             let answer = match call.cmd.as_str() {
@@ -2144,13 +2146,16 @@ async fn connection(
             if island && answer.is_ok() {
                 island_used(&call.cmd);
             }
+            if answer.is_ok() {
+                crate::analytics::client_used(client, &call.cmd, &Value::Null);
+            }
             // Untracked before the reply is queued, so a cancel landing now
             // finds nothing to abort rather than a reply half sent.
             if let Some((key, running)) = tracked {
                 running.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
             }
             let _ = replies.send(reply(&call.id, answer));
-        }));
+        })));
         if let (Some(key), Some(tracking)) = (key, tracking.as_mut()) {
             tracking.insert(key, task.abort_handle());
         }
@@ -2661,6 +2666,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         analytics_setting() => ok(crate::analytics::analytics_setting().await);
         // A keyless server's errors, for the app to report as its own (#2240).
         analytics_take_held() => ok(crate::analytics::take_held());
+        analytics_take_usage() => ok(crate::analytics::take_usage());
         set_analytics_enabled(on: bool) => crate::analytics::set_analytics_enabled(on).await;
         track_feature(feature: String, target: Option<crate::BrowserTarget>) => ok(crate::track_feature(feature, target));
         track_render_error(code: Option<u32>, frames: Vec<String>) => ok(crate::script_errors::track_render_error(code, frames));
