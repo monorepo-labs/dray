@@ -1122,21 +1122,26 @@ pub fn start_failure(err: &anyhow::Error) -> StartFailure {
 /// Chained to the previous hook rather than replacing it, so the default
 /// printing and whatever the profile does about aborting are unchanged.
 /// Fire-and-forget like every other event: a panic on the main thread takes the
-/// process before the request could land, which is a dropped event and not a
-/// reason to hold a dying app open.
+/// process before the request could land, which is not a reason to hold a
+/// dying app open. In the app it goes to disk first ([`crate::crash`]), so the
+/// next launch sends what never landed.
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
 
     std::panic::set_hook(Box::new(move |info| {
-        error(
-            "panic",
-            json!({
-                "location": info
-                    .location()
-                    .map(|at| format!("{}:{}", trim_source_path(at.file()), at.line())),
-                "thread": std::thread::current().name().map(str::to_string),
-            }),
-        );
+        let panic = crate::crash::Panic {
+            location: info
+                .location()
+                .map(|at| format!("{}:{}", trim_source_path(at.file()), at.line())),
+            thread: std::thread::current().name().map(str::to_string),
+        };
+        let owed = crate::crash::record_panic(&panic);
+        let props = error_properties("panic", json!(panic));
+        crate::spawn(async move {
+            if send("error", Throttle::None, props).await && owed {
+                crate::crash::panic_sent(&panic);
+            }
+        });
 
         previous(info);
     }));
@@ -1193,12 +1198,14 @@ impl Throttle {
     }
 }
 
-async fn send(event: &'static str, throttle: Throttle, properties: Value) {
+/// Answers whether the event is settled: sent, or never to be — reporting off,
+/// no key, already reported. `false` only where a send was owed and failed.
+async fn send(event: &'static str, throttle: Throttle, properties: Value) -> bool {
     let Some(key) = api_key() else {
         // Only an error is kept for the app and only a dev build prints the
         // rest, so anything else on a keyless build costs no file read.
         if !(event == "error" || cfg!(debug_assertions)) || !enabled().await || !throttle.claim() {
-            return;
+            return true;
         }
         // A dev build has no key, so this is the only way to see what it would
         // send: the whole property set, base included, as PostHog would get it.
@@ -1210,20 +1217,20 @@ async fn send(event: &'static str, throttle: Throttle, properties: Value) {
         if event == "error" {
             hold(properties);
         }
-        return;
+        return true;
     };
 
     if !enabled().await {
-        return;
+        return true;
     }
 
     let Some(distinct_id) = settings::ensure_install_id().await else {
-        return;
+        return false;
     };
 
     // After the id, never before it: see `track_daily`.
     if !throttle.claim() {
-        return;
+        return true;
     }
 
     let props = event_properties(with_sign_in(event, properties).await);
@@ -1241,9 +1248,13 @@ async fn send(event: &'static str, throttle: Throttle, properties: Value) {
     match request.send().await {
         Ok(response) if !response.status().is_success() => {
             eprintln!("[analytics err] {} from {endpoint}", response.status());
+            false
         }
-        Err(e) => eprintln!("[analytics err] {e}"),
-        Ok(_) => {}
+        Err(e) => {
+            eprintln!("[analytics err] {e}");
+            false
+        }
+        Ok(_) => true,
     }
 }
 
