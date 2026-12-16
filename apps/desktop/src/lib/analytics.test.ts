@@ -37,16 +37,20 @@ describe("onboardingFailure", () => {
     expect(onboardingFailure("Codex install stalled: nothing downloaded for 5 minutes")).toBe("stalled");
     expect(onboardingFailure("pi installed, but Dray can't find it")).toBe("not_found");
     expect(onboardingFailure("fx runs on macOS and Linux only")).toBe("unsupported");
+    expect(onboardingFailure("pi needs Node.js, and installing it failed: could not download the Node.js installer: x")).toBe(
+      "dependency_failed",
+    );
+    expect(onboardingFailure("could not look up the Node.js installer: error sending request")).toBe("download_failed");
+    expect(onboardingFailure("the Git installer has no published checksum")).toBe("download_failed");
+    expect(onboardingFailure("no Git installer for this PC")).toBe("no_installer");
+    expect(onboardingFailure("Codex install failed")).toBe("installer_failed");
     expect(onboardingFailure(new Error("E: Unable to locate package gh at /home/me"))).toBe("error");
   });
 });
 
 describe("failureOf", () => {
-  it("carries the error's own text beside its reason, for the server to scrub", () => {
-    expect(failureOf("Codex install stalled: nothing downloaded for 5 minutes")).toEqual({
-      reason: "stalled",
-      error: "Codex install stalled: nothing downloaded for 5 minutes",
-    });
-    expect(failureOf(new Error("boom"))).toEqual({ reason: "error", error: "Error: boom" });
+  it("carries the closed reason alone, never the error's text", () => {
+    expect(failureOf("Codex install stalled: nothing downloaded for 5 minutes")).toEqual({ reason: "stalled" });
+    expect(failureOf(new Error("cp: cannot create '/home/asha/.local/bin/agy'"))).toEqual({ reason: "error" });
   });
 });

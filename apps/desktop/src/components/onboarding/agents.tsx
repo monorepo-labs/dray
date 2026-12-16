@@ -166,7 +166,7 @@ export function useAgentSetup(): AgentSetup {
     for (const a of agents ?? []) {
       const since = signInReads.current.get(a.harness);
       const open = signInsStarted.current.has(a.harness) && since !== undefined && reads.current > since;
-      if (a.error && open) trackOnboarding("agent_sign_in", "failed", { harness: a.harness, reason: "error", error: a.error });
+      if (a.error && open) trackOnboarding("agent_sign_in", "failed", { harness: a.harness, ...failureOf(a.error) });
     }
   }, [agents]);
 
@@ -343,7 +343,7 @@ export function useGithubSetup(): GithubSetup {
     invoke("run_gh_login", { server: null }, LOCAL).catch((err) => {
       setDoing(null);
       signInStarted.current = false;
-      trackOnboarding("github_sign_in", "failed", { reason: "error", error: String(err) });
+      trackOnboarding("github_sign_in", "failed", failureOf(err));
     });
   };
 

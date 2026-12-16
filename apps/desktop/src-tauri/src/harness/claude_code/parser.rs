@@ -611,6 +611,10 @@ pub enum ResultEvent {
     /// the prose the CLI emits alongside it as a `user` text block.
     ///
     /// [`Success`]: Self::Success
+    ///
+    /// `error_max_turns` is the same line with `terminal_reason: "max_turns"`
+    /// (captured in `max_turns.jsonl`); read as unrecognized, its reason was lost.
+    #[serde(alias = "error_max_turns")]
     ErrorDuringExecution {
         #[serde(default, deserialize_with = "crate::harness::null_as_default")]
         duration_ms: u64,
