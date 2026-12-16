@@ -181,3 +181,18 @@ export function stackOf(value: unknown): string {
   const stack = (value as { stack?: unknown } | null)?.stack;
   return typeof stack === "string" ? stack : "";
 }
+
+/// A key PostHog's SDK fills from the address on every capture: `$current_url`,
+/// `$pathname`, `$host`, `$referrer`, `$session_entry_url`, `$prev_pageview_*`,
+/// campaign and click ids. Matched by shape, since a version bump adds more.
+const ADDRESS_KEY = /url|path|host|referr|title|search|query|hash|utm|clid|campaign|location|person_info/i;
+
+/// An `error` event as it leaves the browser: the SDK's address properties and
+/// person updates removed, since the address holds the org slug and a link
+/// code the report's own `route` leaves out. Every other event goes as it was.
+export function scrubErrorEvent<E extends { event: string; properties: Record<string, unknown>; $set?: unknown; $set_once?: unknown }>(captured: E): E {
+  if (captured.event !== "error") return captured;
+  const properties = Object.fromEntries(Object.entries(captured.properties).filter(([key]) => !ADDRESS_KEY.test(key)));
+  const { $set: _set, $set_once: _setOnce, ...rest } = captured;
+  return { ...rest, properties } as E;
+}

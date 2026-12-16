@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { test } from "node:test";
-import { errorCode, methodTag, ownFrames, ROUTES, routePattern, serverRoute, thrownKind } from "../src/lib/errorReport.ts";
+import { errorCode, methodTag, ownFrames, ROUTES, routePattern, scrubErrorEvent, serverRoute, thrownKind } from "../src/lib/errorReport.ts";
 
 const APP = new URL("../src/app", import.meta.url).pathname;
 
@@ -99,4 +99,47 @@ test("what was thrown is a class, and a code only where it is shaped like one", 
 test("an unknown method is other", () => {
   assert.equal(methodTag("post"), "POST");
   assert.equal(methodTag("PROPFIND"), "other");
+});
+
+test("an error event leaves without the SDK's address properties", () => {
+  const page = "https://www.drayhq.com/link?code=ABCD-EFGH&org=acme";
+  const captured = {
+    uuid: "u",
+    event: "error",
+    properties: {
+      kind: "render",
+      thrown: "error",
+      frames: ["f@chunks/a.js:1:2"],
+      route: "/link",
+      boundary: "route",
+      source: "site",
+      token: "phc_x",
+      distinct_id: "019b-anon",
+      $session_id: "s",
+      $os: "Mac OS X",
+      $browser: "Chrome",
+      $current_url: page,
+      $pathname: "/link",
+      $host: "www.drayhq.com",
+      $referrer: "https://www.drayhq.com/app/acme/servers",
+      $referring_domain: "www.drayhq.com",
+      $session_entry_url: page,
+      $session_entry_pathname: "/app/acme",
+      $prev_pageview_pathname: "/app/acme/servers",
+      $initial_person_info: { u: page },
+      utm_source: "x",
+      gclid: "y",
+      title: "acme - Dray",
+    },
+    $set: { $current_url: page },
+    $set_once: { $initial_current_url: page },
+  };
+  const sent = scrubErrorEvent(captured);
+  assert.deepEqual(Object.keys(sent.properties).sort(), ["$browser", "$os", "$session_id", "boundary", "distinct_id", "frames", "kind", "route", "source", "thrown", "token"]);
+  assert.equal("$set" in sent || "$set_once" in sent, false);
+  assert.equal(JSON.stringify(sent).includes("acme"), false);
+  assert.equal(JSON.stringify(sent).includes("ABCD"), false);
+
+  const pageview = { event: "$pageview", properties: { $current_url: page }, $set: { a: 1 } };
+  assert.equal(scrubErrorEvent(pageview), pageview);
 });
