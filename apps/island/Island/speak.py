@@ -17,7 +17,7 @@ import struct
 import sys
 import threading
 
-VOICE = "caramel-2-female"
+VOICE = "caramel-2-male"
 
 
 def speakable(md: str) -> str:

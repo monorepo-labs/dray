@@ -67,7 +67,7 @@ final class Composer {
     /// Cleared by the next open, so it holds through the close animation.
     var holding = false
     /// A held-⌃ send's turn is running: the face waits, small, for the reply.
-    var awaiting: Bool { voice.waitingKey != nil && voice.waitingKey == key && !speaking }
+    var awaiting: Bool { voice.waitingKey != nil && voice.waitingKey == key && !speaking && dictation == .idle }
     var avatarOnly: Bool { speaking || holding || awaiting }
     // A notice is about the last thing tried, so whatever the reader does next retires it.
     var rows: [Row] = [] { didSet { notice = nil } }
@@ -1278,7 +1278,7 @@ final class Composer {
         dictation = .transcribing
         // Keys first, so the view's focus on going idle lands in a key window.
         defer {
-            if shown { takeKeys() }
+            if shown, !holding { takeKeys() }
             dictation = .idle
         }
         do {

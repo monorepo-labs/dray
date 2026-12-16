@@ -520,7 +520,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             holdListening = Task {
                 // Over Dray, the chat its window has open; elsewhere, the island's own pick.
                 if holdOpened, Composer.drayInFront { await composer.adoptAppSelection() }
-                show()
+                show(keyed: false)
                 // In the same turn as the show, which clears it, so no frame draws the draft.
                 composer.holding = true
                 if composer.dictation == .idle { await composer.startDictation() }
@@ -543,9 +543,6 @@ final class Delegate: NSObject, NSApplicationDelegate {
                     // A bot's face stays up, small, through its turn and its spoken reply; anyone else's send closes.
                     guard bot != nil, composer.voice.waitingKey != nil || composer.voice.state != .idle else { return composer.hide() }
                     voiceOpened = true
-                    // Leaving and coming back unkeyed hands the keys back to the app beneath.
-                    panel?.orderOut(nil)
-                    panel?.orderFrontRegardless()
                 } else {
                     // A failed send's draft and notice come back on the panel, the one time it shows.
                     composer.voice.disarm()
@@ -653,13 +650,14 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func show() {
+    /// `keyed` false leaves the keys with the app beneath: a held-⌃ visit talks, it never types.
+    func show(keyed: Bool = true) {
         guard let panel, let composer else { return }
         // Already open, perhaps on a Space the reader left.
         if composer.shown { return panel.rejoinAllSpacesIfLost() }
         composer.opened()
         place()
-        panel.makeKeyAndOrderFront(nil)
+        if keyed { panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }
         panel.rejoinAllSpacesIfLost()
         composer.shown = true
         closeKey?.held = true
