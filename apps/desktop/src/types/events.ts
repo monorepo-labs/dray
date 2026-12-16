@@ -815,7 +815,12 @@ failedApps: Array<AppFailure>,
  * When the last build was called off, none once another job starts. A
  * cancel puts the base back as it was, which read as nothing happening.
  */
-cancelledAt: string | null, };
+cancelledAt: string | null, 
+/**
+ * The size a build moved up to once a step ran out of memory: every
+ * build after starts there, or at the reader's size where larger.
+ */
+size: string | null, };
 
 /**
  * The sign-ins sandbox's Dray, for Settings to offer an update: every new
@@ -3162,7 +3167,12 @@ paste: boolean,
 /**
  * Why it failed: Boat's words, or the login's own.
  */
-error: string | null, };
+error: string | null, 
+/**
+ * Failed because the reader took longer than the login waits, or its
+ * sandbox stopped under it: a fresh start gives a new link.
+ */
+expired: boolean, };
 
 /**
  * What [`start`] answers: the page the app opens in the browser.

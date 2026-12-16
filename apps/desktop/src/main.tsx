@@ -8,6 +8,7 @@ import Onboarding, { BotOnboarding } from "@/components/onboarding/Onboarding";
 import { trackActiveDay } from "@/lib/analytics";
 import { copyChipText } from "@/lib/chipCopy";
 import { onFocusChange } from "@/lib/focus";
+import { startScriptErrorReports } from "@/lib/scriptErrors";
 import { cancelsWindow, runUnhandledEscape } from "@/lib/escape";
 import { applyIsland } from "@/lib/island";
 import { gatesSignIn } from "@/lib/signInGate";
@@ -15,6 +16,10 @@ import { noteUseDay } from "@/lib/signInNudge";
 import { startSurveys } from "@/lib/surveys";
 import { startAgentUpdateChecks } from "@/hooks/useAgentUpdates";
 import { applyZoom } from "@/lib/zoom";
+
+// First, so a throw anywhere below is heard. Module scope for the reason
+// given next: it lives for the process.
+startScriptErrorReports();
 
 // Coming back to check on a session an agent is running sends no prompt and
 // starts nothing, so it is the one kind of use the backend's own call sites

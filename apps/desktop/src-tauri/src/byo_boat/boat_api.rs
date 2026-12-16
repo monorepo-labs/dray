@@ -156,6 +156,35 @@ pub async fn resume(key: &str, id: &str) -> Result<(), Refusal> {
     call(key, Method::POST, &format!("/sandboxes/{id}/resume"), Some(body), QUICK).await.map(drop)
 }
 
+/// Stops the sandbox, waits for its disk to be snapshotted, and resumes it
+/// as `size` from that disk (`boat resume --type`). A plan refusal leaves it
+/// stopped, at its old size.
+pub async fn resize(key: &str, id: &str, size: &str) -> Result<(), Refusal> {
+    stop(key, id).await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10 * 60);
+    let body = json!({ "type": size, "ttlSeconds": AWAKE_TTL });
+    loop {
+        // `archiving` reads as stopped everywhere else, but a resume then lands
+        // on the live machine, which can't change size: Boat refuses it
+        // (measured 2026-12-16). Only `archived` takes a new size.
+        let archived = call(key, Method::GET, &format!("/sandboxes/{id}"), None, QUICK).await?.pointer("/sandbox/state").and_then(Value::as_str)
+            == Some("archived");
+        if archived {
+            match call(key, Method::POST, &format!("/sandboxes/{id}/resume"), Some(body.clone()), QUICK).await {
+                Ok(_) => return Ok(()),
+                Err(e) if e.unreached || e.code.contains("plan_required") => return Err(e),
+                // Still settling the stop: the refusal says to retry once it reads stopped.
+                Err(e) if tokio::time::Instant::now() > deadline => return Err(e),
+                Err(_) => {}
+            }
+        }
+        if tokio::time::Instant::now() > deadline {
+            return Err(Refusal::new(WHO, "took too long to stop the sandbox."));
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
 pub async fn delete(key: &str, id: &str) -> Result<(), Refusal> {
     call(key, Method::DELETE, &format!("/sandboxes/{id}"), None, QUICK).await.map(drop)
 }

@@ -28,6 +28,8 @@ pub const PORT: u16 = 7317;
 /// [`super::watch`] moves it on while the machine is busy.
 pub const AWAKE_TTL: u64 = 1800;
 pub const QUICK: Duration = Duration::from_secs(30);
+/// A provider's refusal code where it can't change a sandbox's size.
+pub const NO_RESIZE: &str = "resize_unsupported";
 
 /// A size as a provider starts one: its id there, vCPUs and GB of memory.
 pub type Size = (&'static str, u32, u32);
@@ -515,6 +517,14 @@ impl Conn {
 
     pub async fn resume(&self, id: &str) -> Result<(), Refusal> {
         each!(self, resume(id))
+    }
+
+    /// Moves a sandbox to `size`, its disk kept and its processes not: Boat
+    /// and Instabox stop and start it, Agent37 makes its container again.
+    /// [`Conn::wait_running`] waits for it to be back. E2B refuses with
+    /// [`NO_RESIZE`].
+    pub async fn resize(&self, id: &str, size: &str) -> Result<(), Refusal> {
+        each!(self, resize(id, size))
     }
 
     /// Deletes a sandbox. Already gone is what a delete asks for.

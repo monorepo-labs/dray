@@ -60,6 +60,9 @@ use tokio_tungstenite::tungstenite::{
 /// The frontend states it again in `transport.ts`.
 pub const PROTOCOL: u32 = 1;
 
+/// A hello's refusal for a token this server does not hold.
+pub const WRONG_TOKEN: &str = "wrong token";
+
 /// Frames shorter than this go out as text even to a client that asked for
 /// deflate: an event or a short reply saves too little to be worth the CPU.
 /// Low enough to take one tool call's events and a page of cut ones, which
@@ -1153,7 +1156,7 @@ fn judge_hello(raw: &str, token: &str) -> Option<String> {
         ));
     }
     if !same_token(&hello.token, token) {
-        return Some("wrong token".to_string());
+        return Some(WRONG_TOKEN.to_string());
     }
     None
 }
@@ -2657,7 +2660,11 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         analytics_setting() => ok(crate::analytics::analytics_setting().await);
         set_analytics_enabled(on: bool) => crate::analytics::set_analytics_enabled(on).await;
         track_feature(feature: String, target: Option<crate::BrowserTarget>) => ok(crate::track_feature(feature, target));
-        track_render_error(code: Option<u32>, frames: Vec<String>) => ok(crate::track_render_error(code, frames));
+        track_render_error(code: Option<u32>, frames: Vec<String>) => ok(crate::script_errors::track_render_error(code, frames));
+        track_script_error(kind: crate::script_errors::ScriptErrorKind, thrown: crate::script_errors::Thrown, frames: Vec<String>, command: Option<String>) =>
+            ok(crate::script_errors::track_script_error(kind, thrown, frames, command));
+        track_call_failed(command: String, class: crate::script_errors::CallFailure, remote: bool, method: Option<crate::script_errors::CloudMethod>, path: Option<String>) =>
+            ok(crate::script_errors::track_call_failed(command, class, remote, method, path));
         track_active_day() => ok(crate::analytics::track_active_day());
         track_sign_in_gate(step: crate::analytics::GateStep, reason: crate::analytics::GateReason) => ok(crate::analytics::track_sign_in_gate(step, reason));
         track_onboarding(step: crate::analytics::OnboardingStep, outcome: crate::analytics::OnboardingOutcome, detail: Option<crate::analytics::OnboardingDetail>) =>
