@@ -16,6 +16,7 @@
 //! restart it, and reports its own way.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -61,6 +62,11 @@ struct Marker {
 /// This run's marker, `None` until [`arm`]. Kept past [`clean_exit`], marked
 /// clean, so a report landing during shutdown can still settle its panic.
 static MARKER: Mutex<Option<(PathBuf, Marker)>> = Mutex::new(None);
+
+/// A clean quit has begun. Set before [`MARKER`] is locked, so an [`arm`] still
+/// running sees it under that lock and writes nothing, or has published a
+/// marker [`clean_exit`] then finds.
+static QUIT: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// Set while this thread holds [`MARKER`]: a panic inside the write would
@@ -150,19 +156,25 @@ pub async fn arm() {
         return;
     }
     let path = home.join(FILE);
-    let left = take_left(&path);
-
-    let started = now();
-    let marker = Marker {
-        version: env!("CARGO_PKG_VERSION").into(),
-        started,
-        alive: started,
-        panicked: false,
-        owed: Vec::new(),
-        clean: false,
+    let left = {
+        let mut armed = MARKER.lock().unwrap_or_else(|e| e.into_inner());
+        if QUIT.load(Ordering::SeqCst) {
+            return;
+        }
+        let left = take_left(&path);
+        let started = now();
+        let marker = Marker {
+            version: env!("CARGO_PKG_VERSION").into(),
+            started,
+            alive: started,
+            panicked: false,
+            owed: Vec::new(),
+            clean: false,
+        };
+        write(&path, &marker);
+        *armed = Some((path, marker));
+        left
     };
-    write(&path, &marker);
-    *MARKER.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, marker));
 
     #[cfg(unix)]
     clear_on_stop_signals();
@@ -289,6 +301,7 @@ pub fn panic_sent(panic: &Panic) {
 /// run. Panics still owed stay in it, marked clean, for the next launch to
 /// send, unless their report lands before the process ends.
 pub fn clean_exit() {
+    QUIT.store(true, Ordering::SeqCst);
     with_marker(true, |m| m.clean = true);
 }
 
