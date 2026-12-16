@@ -78,7 +78,12 @@ fn write_in(home: &std::path::Path, mut line: serde_json::Value) {
         return;
     }
     // A first `dray server install` fails before any server made the home,
-    // so it is made here, owner-only as the server makes it.
+    // so it is made here, owner-only as the server makes it. Never where
+    // `~/.automedon` waits beside it: the server moves that into a `.dray`
+    // that is absent only, and the note is not worth the reader's history.
+    if !home.exists() && home.with_file_name(".automedon").exists() {
+        return;
+    }
     let mut dir = std::fs::DirBuilder::new();
     dir.recursive(true);
     #[cfg(unix)]
@@ -160,6 +165,17 @@ mod tests {
         let text = std::fs::read_to_string(home.join("cli-failures.jsonl")).unwrap();
         assert!(text.contains(r#""tool":"gh""#) && text.contains(r#""cli_version""#));
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    }
+
+    /// A home the server has yet to move `~/.automedon` into stays absent.
+    #[test]
+    fn a_note_leaves_a_legacy_home_to_the_server() {
+        let root = std::env::temp_dir().join(format!("dray-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".automedon")).unwrap();
+        write_in(&root.join(".dray"), serde_json::json!({ "kind": "cli_failed", "command": "ls", "reason": "unreachable" }));
+        assert!(!root.join(".dray").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
