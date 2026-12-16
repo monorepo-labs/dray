@@ -3432,7 +3432,8 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
         // without one, so a public repo is cloned here over plain git; the
         // caller's clone then attaches it, or says why a private one failed.
         // Not the start's failure: a private repo's clone is the caller's to
-        // explain. Counted, since a public one failing here is Dray's.
+        // explain. Counted all the same, a private repo with no GitHub login
+        // included, since nothing here tells it from a public one failing.
         if bare {
             match exec(&c, &id, CLONE_SH, json!({ "DRAY_REPO": repo }), 300).await {
                 Ok(ran) if ran.exit != 0 => failed(SandboxPhase::Clone, SandboxFailure::CommandFailed),

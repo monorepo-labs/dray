@@ -725,8 +725,11 @@ const CLI_FAILURES: &str = "cli-failures.jsonl";
 pub async fn read_cli_failures() {
     loop {
         if let Ok(home) = crate::store::get_home_app_dir().await {
+            // Once per kind, command, tool and reason per run, as every error
+            // here: an agent retrying one failing command says it once.
             for (kind, props) in take_cli_failures(&home).await {
-                error(kind, props);
+                let once = format!("{kind}/{}/{}/{}", props["command"], props["tool"], props["reason"]);
+                send("error", Throttle::OncePerRun(once), error_properties(kind, props)).await;
             }
         }
         tokio::time::sleep(Duration::from_secs(120)).await;
