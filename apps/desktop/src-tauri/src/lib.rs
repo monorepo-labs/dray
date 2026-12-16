@@ -470,7 +470,8 @@ async fn start_pr_session(
             parent.is_some(),
             None,
             None,
-            None,
+            // No device to name, only the client kind its first turn counts by.
+            session::Origin::of_client(analytics::client()),
             None,
             &sink,
         )

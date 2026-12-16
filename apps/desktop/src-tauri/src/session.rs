@@ -215,6 +215,12 @@ impl Origin {
         Origin { device, time, reply: None, client: None }
     }
 
+    /// An origin carrying only the client kind, for a start the reader asked
+    /// for with no device to name (a PR task, a new bot), or none without one.
+    pub fn of_client(client: Option<crate::analytics::Client>) -> Option<Origin> {
+        client.map(|client| Origin { device: Device::Other, time: None, reply: None, client: Some(client) })
+    }
+
     /// The line the agent is given after the prompt, or `None` for an unknown device.
     pub fn tag(&self) -> Option<String> {
         let name = self.device.name()?;
