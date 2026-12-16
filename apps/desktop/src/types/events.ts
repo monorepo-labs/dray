@@ -815,7 +815,12 @@ failedApps: Array<AppFailure>,
  * When the last build was called off, none once another job starts. A
  * cancel puts the base back as it was, which read as nothing happening.
  */
-cancelledAt: string | null, };
+cancelledAt: string | null, 
+/**
+ * The size a build moved up to once a step ran out of memory: every
+ * build after starts there, or at the reader's size where larger.
+ */
+size: string | null, };
 
 /**
  * The sign-ins sandbox's Dray, for Settings to offer an update: every new

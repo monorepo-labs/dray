@@ -155,6 +155,12 @@ pub async fn resume(key: &str, id: &str) -> Result<(), Refusal> {
     call(key, Method::POST, &format!("/instances/{id}/start"), None, QUICK).await.map(drop)
 }
 
+/// A running instance's container is made again at the new shape, its disk
+/// kept; a move to another host answers while still `updating`.
+pub async fn resize(key: &str, id: &str, size: &str) -> Result<(), Refusal> {
+    call(key, Method::POST, &format!("/instances/{id}/resize"), Some(resources(size)?), Duration::from_secs(120)).await.map(drop)
+}
+
 pub async fn delete(key: &str, id: &str) -> Result<(), Refusal> {
     call(key, Method::DELETE, &format!("/instances/{id}"), None, QUICK).await.map(drop)
 }

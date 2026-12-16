@@ -210,7 +210,7 @@ async fn size_refusal(c: &Conn, size: &str, e: Refusal) -> String {
     let allowed = c.allowed_sizes().await;
     let largest = allowed.iter().rev().find(|s| **s != size).copied().unwrap_or(p.default_size());
     let _ = set_saved_size(p, largest).await;
-    let name = |id: &str| size_of(p.provider, id).map_or_else(|| id.to_string(), |z| z.name);
+    let name = |id: &str| size_name(p.provider, id);
     format!("Your {} plan doesn't start {}. Switched to {}; try again.", c.label(), name(size), name(largest))
 }
 
@@ -1927,6 +1927,10 @@ pub struct BoatBase {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(skip)]
     pub logins_due: bool,
+    /// The size a build moved up to once a step ran out of memory: every
+    /// build after starts there, or at the reader's size where larger.
+    #[serde(default)]
+    pub size: Option<String>,
 }
 
 /// An app whose build failed, by its path in the setup.
@@ -2075,6 +2079,7 @@ async fn edit_base(p: Account, repo: &str, change: impl FnOnce(&mut BoatBase)) -
                     failed_apps: Vec::new(),
                     cancelled_at: None,
                     logins_due: false,
+                    size: None,
                 });
                 bases.sort_by(|a, b| a.repo.cmp(&b.repo));
                 bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)).unwrap_or_default()
@@ -2386,6 +2391,16 @@ async fn step_to(p: Account, repo: &str, at: usize, state: StepState, detail: Op
 /// [`base_sandbox`]'s word for a sandbox made from the base there is.
 const FROM_BASE: &str = "From base";
 
+/// The size `base` builds at: the one a build last moved up to for memory,
+/// or [`base_size`] where that is larger.
+async fn build_size(p: Account, base: &BoatBase) -> String {
+    let size = base_size(p).await;
+    match base.size.as_deref() {
+        Some(grown) if p.rank(grown) > p.rank(&size) => grown.to_string(),
+        _ => size,
+    }
+}
+
 /// How often a base job renews its sandbox's awake timer: well inside
 /// [`sandbox::AWAKE_TTL`], so one renewal failing still leaves time for the next.
 const BUILD_AWAKE_EVERY: Duration = Duration::from_secs(sandbox::AWAKE_TTL / 6);
@@ -2439,13 +2454,13 @@ impl Drop for Awake {
 }
 
 /// A running sandbox to build `repo`'s base on, kept awake while the job
-/// holds it, and where it came from: the base there is where `current`, else
-/// the reader's sign-ins, else Dray's bare image. Noted on the base, so a
-/// failure deletes it.
-async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> Result<(String, String, Awake), String> {
+/// holds it, where it came from, and its size: the base there is where
+/// `current`, else the reader's sign-ins, else Dray's bare image. Noted on the
+/// base, so a failure deletes it.
+async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> Result<Made, String> {
     let p = c.account;
     let home = read_home(p).await.sandbox;
-    let size = base_size(p).await;
+    let size = build_size(p, base).await;
     let name = format!("{repo} base");
     let from_home = format!("From {}", c.label());
     let made = if current && base.kept.is_some() {
@@ -2461,12 +2476,19 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
     };
     let (id, from) = match made {
         Ok(made) => made,
-        Err(e) => return Err(Box::pin(size_refusal(c, &size, e)).await),
+        Err(e) => {
+            // A grown size the plan no longer starts goes too, or it would
+            // outrank the saved size the refusal lowers and every retry ask again.
+            if plan_refused(&e) {
+                edit_base(p, repo, |b| b.size = None).await?;
+            }
+            return Err(Box::pin(size_refusal(c, &size, e)).await);
+        }
     };
     edit_base(p, repo, |b| b.sandbox = Some(id.clone())).await?;
     let awake = Awake::keep(c, &id);
     c.wait_running(&id, START).await?;
-    Ok((id, from, awake))
+    Ok(Made { id, from, size, awake })
 }
 
 /// A build with a cheap model's help where `helper` names one: the precheck
@@ -2545,17 +2567,19 @@ async fn assisted(
 }
 
 /// Runs `setup`'s build on `repo`'s base, its steps `lead` places down the
-/// list where a precheck or an auto fix heads it.
+/// list where a precheck or an auto fix heads it, and one further down for
+/// each Resize a step running out of memory puts in.
 async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usize) -> Result<(), String> {
     let p = c.account;
     let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
-    let step_to = |at: usize, state: StepState, detail: Option<String>| step_to(p, repo, lead + at, state, detail);
+    let early = |at: usize, state: StepState, detail: Option<String>| step_to(p, repo, lead + at, state, detail);
 
-    step_to(0, StepState::Running, None).await?;
-    let (id, from, awake) = base_sandbox(c, repo, &base, current).await?;
-    step_to(0, StepState::Done, None).await?;
+    early(0, StepState::Running, None).await?;
+    let Made { id, from, size, awake } = base_sandbox(c, repo, &base, current).await?;
+    let mut machine = Machine { lead, size, awake: Some(awake) };
+    early(0, StepState::Done, None).await?;
 
-    step_to(1, StepState::Running, None).await?;
+    early(1, StepState::Running, None).await?;
     // No branch named is the repo's default, which a fresh clone is on.
     let clone = format!(
         "{CLONE_SH}\ncd \"$HOME/dray/$n\" && git fetch -q origin && if [ -n \"$DRAY_BRANCH\" ]; then git checkout -q \"$DRAY_BRANCH\" && git pull -q --ff-only origin \"$DRAY_BRANCH\"; else git pull -q --ff-only; fi"
@@ -2564,11 +2588,11 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
     if ran.exit != 0 {
         return Err(format!("Couldn't clone {repo}. Sign in to GitHub for a private repo."));
     }
-    step_to(1, StepState::Done, None).await?;
+    early(1, StepState::Done, None).await?;
 
     // A base's own logins may be dead since; the sign-ins sandbox's are current.
     let from = if from == FROM_BASE {
-        step_to(2, StepState::Running, None).await?;
+        early(2, StepState::Running, None).await?;
         match copy_logins(c, &id).await {
             Ok(true) => format!("From {}", c.label()),
             Ok(false) => from,
@@ -2583,35 +2607,140 @@ async fn build(c: &Conn, repo: &str, setup: &BaseSetup, current: bool, lead: usi
     } else {
         from
     };
-    step_to(2, StepState::Done, Some(from)).await?;
+    early(2, StepState::Done, Some(from)).await?;
 
-    step_to(3, StepState::Running, None).await?;
+    early(3, StepState::Running, None).await?;
     if !setup.install.trim().is_empty() {
-        if let Err(failure) = run_step(c, &id, repo, "install", &setup.install).await {
-            fail_step(p, repo, lead + 3, &failure).await?;
+        if let Err(failure) = run_growing(c, &id, repo, "install", &setup.install, 3, &mut machine).await? {
+            fail_step(p, repo, machine.lead + 3, &failure).await?;
             return Err(failure.error);
         }
     }
-    step_to(3, StepState::Done, None).await?;
+    step_to(p, repo, machine.lead + 3, StepState::Done, None).await?;
 
     // An app that fails to build is marked and passed over: the install and
     // every other app still make a base worth starting tasks from.
     let apps = buildable(setup);
     for (i, app) in apps.iter().enumerate() {
         let at = FIRST_APP_STEP + i;
-        step_to(at, StepState::Running, None).await?;
-        match run_step(c, &id, repo, &format!("build-{i}"), &app.build).await {
-            Ok(()) => step_to(at, StepState::Done, None).await?,
+        step_to(p, repo, machine.lead + at, StepState::Running, None).await?;
+        match run_growing(c, &id, repo, &format!("build-{i}"), &app.build, at, &mut machine).await? {
+            Ok(()) => step_to(p, repo, machine.lead + at, StepState::Done, None).await?,
             Err(failure) => {
-                fail_step(p, repo, lead + at, &failure).await?;
+                fail_step(p, repo, machine.lead + at, &failure).await?;
                 let failed = AppFailure { path: app.path.clone(), error: failure.error, log: failure.log };
                 edit_base(p, repo, |b| b.failed_apps.push(failed)).await?;
             }
         }
     }
 
-    step_to(FIRST_APP_STEP + apps.len(), StepState::Running, None).await?;
+    step_to(p, repo, machine.lead + FIRST_APP_STEP + apps.len(), StepState::Running, None).await?;
+    let awake = machine.awake.take().unwrap_or_else(|| Awake::keep(c, &id));
     save(c, repo, &base, &id, awake).await
+}
+
+/// A sandbox [`base_sandbox`] made for a base job.
+struct Made {
+    id: String,
+    from: String,
+    size: String,
+    awake: Awake,
+}
+
+/// A build's sandbox as it grows: its size now, where its steps start in the
+/// list once each Resize has gone in above the step it reran, and its awake
+/// renewals, which stop while it resizes.
+struct Machine {
+    lead: usize,
+    size: String,
+    awake: Option<Awake>,
+}
+
+/// [`run_step`], and each time the step runs out of memory, the sandbox
+/// moved up one size its plan starts and the step run again on the same
+/// disk, so what built before it stays built. The size is saved on the base
+/// at once, so the next build starts there. With no larger size, the step
+/// fails saying so and nothing else. A resize that fails otherwise leaves the
+/// sandbox in no state to build on, so it fails the build (the outer error).
+async fn run_growing(
+    c: &Conn,
+    id: &str,
+    repo: &str,
+    step: &str,
+    command: &str,
+    at: usize,
+    machine: &mut Machine,
+) -> Result<Result<(), StepFailure>, String> {
+    let p = c.account;
+    loop {
+        let failure = match run_step(c, id, repo, step, command).await {
+            Err(failure) if failure.oom => failure,
+            done => return Ok(done),
+        };
+        let out_of_memory = StepFailure { error: format!("Ran out of memory on {}.", size_name(p.provider, &machine.size)), ..failure };
+        let Some(next) = larger_size(c, &machine.size).await else { return Ok(Err(out_of_memory)) };
+        // The Resize step goes in just above the step it reruns.
+        let resize_at = machine.lead + at;
+        let name = format!("Resize to {}", size_name(p.provider, next));
+        edit_base(p, repo, |b| {
+            let row = BuildStep { name, detail: None, state: StepState::Running, log: None };
+            b.steps.insert(resize_at.min(b.steps.len()), row);
+        })
+        .await?;
+        machine.lead += 1;
+        // A renewal must never reach a stopped sandbox: on Agent37 it wakes one.
+        if let Some(awake) = machine.awake.take() {
+            awake.end().await;
+        }
+        let resized = resize(c, id, next).await;
+        machine.awake = Some(Awake::keep(c, id));
+        match resized {
+            Ok(()) => {}
+            // The plan changed since its sizes were read: back at the old size, the step fails as at the largest.
+            Err(e) if plan_refused(&e) || e.code == sandbox::NO_RESIZE => {
+                eprintln!("[byo {}] couldn't resize {repo}'s build to {next}: {e}", p.id());
+                if !c.get(id).await.is_ok_and(|s| s.running()) {
+                    c.resume(id).await?;
+                    c.wait_running(id, START).await?;
+                }
+                edit_base(p, repo, |b| {
+                    if resize_at < b.steps.len() {
+                        b.steps.remove(resize_at);
+                    }
+                })
+                .await?;
+                machine.lead -= 1;
+                return Ok(Err(out_of_memory));
+            }
+            // The build's failure marks the Resize step with why; the step
+            // it would have rerun never ran again.
+            Err(e) => {
+                step_to(p, repo, machine.lead + at, StepState::Waiting, None).await?;
+                return Err(e.into());
+            }
+        }
+        machine.size = next.to_string();
+        edit_base(p, repo, |b| b.size = Some(next.to_string())).await?;
+        step_to(p, repo, resize_at, StepState::Done, None).await?;
+    }
+}
+
+/// The next size up `size` that the reader's plan starts, if any.
+async fn larger_size(c: &Conn, size: &str) -> Option<&'static str> {
+    let rank = c.account.rank(size)?;
+    let allowed = c.allowed_sizes().await;
+    c.account.sizes()[rank + 1..].iter().map(|(id, ..)| *id).find(|id| allowed.contains(id))
+}
+
+/// Moves a build's sandbox to `size` and waits for it to run again.
+async fn resize(c: &Conn, id: &str, size: &str) -> Result<(), Refusal> {
+    c.resize(id, size).await?;
+    c.wait_running(id, START).await.map_err(|said| Refusal::new(c.label(), &said))
+}
+
+/// A size as the app names it, `8 vCPU · 16 GB`, else its provider's id.
+fn size_name(p: Provider, id: &str) -> String {
+    size_of(p, id).map_or_else(|| id.to_string(), |z| z.name)
 }
 
 /// The steps an Update Dray shows, in order.
@@ -2633,7 +2762,7 @@ async fn base_sign_ins(c: &Conn, repo: &str) -> Result<(), String> {
     let p = c.account;
     let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
     step_to(p, repo, 0, StepState::Running, None).await?;
-    let (id, from, awake) = base_sandbox(c, repo, &base, true).await?;
+    let Made { id, from, awake, .. } = base_sandbox(c, repo, &base, true).await?;
     step_to(p, repo, 0, StepState::Done, Some(from)).await?;
 
     step_to(p, repo, 1, StepState::Running, None).await?;
@@ -2652,7 +2781,7 @@ async fn update_base_dray(c: &Conn, repo: &str, channel: &str, at_least: Option<
     let p = c.account;
     let base = base_of(&read_bases(p).await, repo).cloned().ok_or("That base is gone.")?;
     step_to(p, repo, 0, StepState::Running, None).await?;
-    let (id, from, awake) = base_sandbox(c, repo, &base, true).await?;
+    let Made { id, from, awake, .. } = base_sandbox(c, repo, &base, true).await?;
     step_to(p, repo, 0, StepState::Done, Some(from)).await?;
 
     step_to(p, repo, 1, StepState::Running, None).await?;
@@ -2815,6 +2944,8 @@ async fn saved_snapshot(c: &Conn, name: &str) -> Result<(), String> {
 struct StepFailure {
     error: String,
     log: Option<String>,
+    /// It ran out of memory: a larger sandbox may get it through.
+    oom: bool,
 }
 
 /// How much of a failed step's output is kept: its last megabyte, which
@@ -2839,12 +2970,13 @@ async fn run_step(c: &Conn, id: &str, repo: &str, step: &str, command: &str) -> 
     exec_detached(c, id, &format!("bash -l $HOME/.cache/dray-base/run.sh {step}"), Value::Object(vars)).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
     let read = format!("cat \"$HOME/.cache/dray-base/{step}.status\" 2>/dev/null || echo running");
-    let timed_out = loop {
+    let (timed_out, oom) = loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
         match exec(c, id, &read, json!({}), 30).await?.stdout.trim() {
             "done" => return Ok(()),
-            "failed" => break false,
-            _ if tokio::time::Instant::now() > deadline => break true,
+            "failed" => break (false, false),
+            "oom" => break (false, true),
+            _ if tokio::time::Instant::now() > deadline => break (true, false),
             _ => {}
         }
     };
@@ -2867,12 +2999,12 @@ async fn run_step(c: &Conn, id: &str, repo: &str, step: &str, command: &str) -> 
         (false, true) => "Failed with no output.".to_string(),
         (false, false) => said,
     };
-    Err(StepFailure { error, log })
+    Err(StepFailure { error, log, oom })
 }
 
 impl From<String> for StepFailure {
     fn from(error: String) -> Self {
-        StepFailure { error, log: None }
+        StepFailure { error, log: None, oom: false }
     }
 }
 
@@ -4221,6 +4353,26 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
             c.resume(&id).await.unwrap_or_else(|e| panic!("{who}: {e}"));
             c.wait_running(&id, START).await.unwrap_or_else(|e| panic!("{who}: {e}"));
 
+            // A build out of memory moves its sandbox to another size, disk
+            // kept; E2B has the one size and says it can't.
+            match c.allowed_sizes().await.into_iter().find(|s| *s != size) {
+                Some(other) if p != Provider::E2b => {
+                    resize(&c, &id, other).await.unwrap_or_else(|e| panic!("{who}: {e}"));
+                    assert!(c.get(&id).await.unwrap().running(), "{who}: back up after a resize");
+                    let read = exec(&c, &id, "cat \"$HOME/notes/x.txt\"", json!({}), 30).await.unwrap();
+                    assert_eq!(read.stdout, text, "{who}: a resize keeps the disk");
+                }
+                _ => assert_eq!(c.resize(&id, size).await.unwrap_err().code, sandbox::NO_RESIZE, "{who}"),
+            }
+            if p == Provider::Boat {
+                assert_eq!(larger_size(&c, "small").await, Some("default"), "one size up");
+                assert_eq!(larger_size(&c, "default").await, None, "large is past this plan");
+                let refused = resize(&c, &id, "large").await.unwrap_err();
+                assert!(plan_refused(&refused), "{who}: a size the plan lacks is refused as a plan's");
+                c.resume(&id).await.unwrap();
+                c.wait_running(&id, START).await.unwrap();
+            }
+
             let name = p.snapshot_name("o/r", &snapshot_tag());
             assert!(c.keeps_snapshots().await, "{who}");
             assert!(c.save_snapshot(&id, &name).await.unwrap_or_else(|e| panic!("{who}: {e}")), "{who}");
@@ -4456,6 +4608,34 @@ BUILD FAILED in 41s\n\
         assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
     }
 
+    /// run.sh says `oom` where the step was killed for memory, however its
+    /// tool passed the kill on, and `failed` for any other failure.
+    #[test]
+    fn a_step_killed_for_memory_reads_oom() {
+        let home = std::env::temp_dir().join(format!("dray-run-sh-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(home.join("dray/r")).unwrap();
+        let script = home.join("run.sh");
+        std::fs::write(&script, RUN_SH).unwrap();
+        let status = |cmd: &str| {
+            let ran = std::process::Command::new("bash")
+                .arg(&script)
+                .arg("s")
+                .env("HOME", &home)
+                .env("DRAY_REPO", "o/r")
+                .env("DRAY_CMD", cmd)
+                .status()
+                .unwrap();
+            assert!(ran.success());
+            std::fs::read_to_string(home.join(".cache/dray-base/s.status")).unwrap().trim().to_string()
+        };
+        assert_eq!(status("true"), "done");
+        assert_eq!(status("echo 'error: nope'; exit 1"), "failed");
+        assert_eq!(status("kill -9 $$"), "oom", "killed outright: 137");
+        // cargo passes a compiler's kill on as its own exit 101.
+        assert_eq!(status("echo 'process didn'\''t exit successfully: `rustc` (signal: 9, SIGKILL: kill)'; exit 101"), "oom");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
     #[test]
     fn sizes_are_named_by_spec_and_plan_refusals_read() {
         assert_eq!(size_of(Provider::Boat, "large").unwrap().name, "8 vCPU · 16 GB");
@@ -4552,6 +4732,7 @@ BUILD FAILED in 41s\n\
             failed_apps: Vec::new(),
             cancelled_at: None,
             logins_due: false,
+            size: None,
         };
         assert!(!auto_due(&base, at("2026-12-09T12:00:00Z")), "off is never due");
         base.auto = Some(AutoRebuild { every: Every::Daily, day: 0, minute: 3 * 60 });
