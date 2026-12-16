@@ -126,6 +126,7 @@ export default defineConfig(async () => ({
     // repo. Their test files resolve `@` against *this* tree's src, so a stale
     // copy fails against code it was never written for.
     exclude: [...configDefaults.exclude, "**/.claude/**"],
+    setupFiles: ["./vitest.setup.ts"],
   },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
