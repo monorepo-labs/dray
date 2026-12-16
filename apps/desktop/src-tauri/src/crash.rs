@@ -137,6 +137,9 @@ pub async fn arm() {
     write(&path, &marker);
     *MARKER.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, marker));
 
+    #[cfg(unix)]
+    clear_on_stop_signals();
+
     if let Some(left) = left {
         report(&left);
     }
@@ -153,6 +156,35 @@ pub async fn arm() {
         if !armed {
             return;
         }
+    }
+}
+
+/// Signals that ask the app to end — a logout or shutdown's `SIGTERM`, a
+/// closed terminal's `SIGHUP`, Ctrl-C — are an ordinary exit, not a crash, but
+/// run no `RunEvent::Exit`. Each clears the marker, then puts the default back
+/// and raises itself again, so the process ends exactly as it did unhandled.
+/// Windows needs none: tao turns `WM_ENDSESSION` into `RunEvent::Exit`.
+/// Chromium resets all three when its first tab opens; `cef::keeping_signals`
+/// puts these handlers back.
+#[cfg(unix)]
+pub const STOP_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT];
+
+#[cfg(unix)]
+fn clear_on_stop_signals() {
+    use tokio::signal::unix::{signal, SignalKind};
+    for signum in STOP_SIGNALS {
+        let Ok(mut stream) = signal(SignalKind::from_raw(signum)) else {
+            continue;
+        };
+        crate::spawn(async move {
+            if stream.recv().await.is_some() {
+                clean_exit();
+                unsafe {
+                    libc::signal(signum, libc::SIG_DFL);
+                    libc::raise(signum);
+                }
+            }
+        });
     }
 }
 
