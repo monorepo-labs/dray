@@ -45,18 +45,37 @@ test("Next's route path is cut to its pattern, and only a known one passes", () 
 });
 
 test("frames keep our own chunks alone, cut to name@file:line:col", () => {
+  const site = "https://www.drayhq.com";
   const v8 = [
     "TypeError: boom /Users/me/secret",
     "    at Pricing.onClick (https://www.drayhq.com/_next/static/chunks/app/page-ab12.js:1:234)",
     "    at https://www.drayhq.com/_next/static/chunks/4bd1-9f.js:2:56",
+    "    at async Thing.run [as go] (https://www.drayhq.com/_next/static/chunks/c.js:7:8)",
     "    at x (chrome-extension://abc/content.js:1:1)",
     "    at y (https://www.drayhq.com/app/acme/servers:1:1)",
   ].join("\n");
-  assert.deepEqual(ownFrames(v8), ["Pricing.onClick@chunks/app/page-ab12.js:1:234", "@chunks/4bd1-9f.js:2:56"]);
+  assert.deepEqual(ownFrames(v8, site), ["Pricing.onClick@chunks/app/page-ab12.js:1:234", "@chunks/4bd1-9f.js:2:56", "Thing.run@chunks/c.js:7:8"]);
   const webkit = "onClick@https://www.drayhq.com/_next/static/chunks/main-1.js:3:4\nx@https://evil.example/y.js:1:1";
-  assert.deepEqual(ownFrames(webkit), ["onClick@chunks/main-1.js:3:4"]);
-  const many = Array.from({ length: 12 }, (_, i) => `at f (http://localhost:3000/_next/static/chunks/a.js:${i}:1)`).join("\n");
-  assert.equal(ownFrames(many).length, 8);
+  assert.deepEqual(ownFrames(webkit, site), ["onClick@chunks/main-1.js:3:4"]);
+  const many = Array.from({ length: 12 }, (_, i) => `    at f (http://localhost:3000/_next/static/chunks/a.js:${i}:1)`).join("\n");
+  assert.equal(ownFrames(many, "http://localhost:3000").length, 8);
+});
+
+test("another site's Next chunks and URLs inside a message are no frames", () => {
+  const site = "https://www.drayhq.com";
+  const foreign = [
+    "    at f (https://example.com/_next/static/private-project.js:1:2)",
+    "g@https://example.com/_next/static/chunks/x.js:3:4",
+  ].join("\n");
+  assert.deepEqual(ownFrames(foreign, site), []);
+  const inMessage = [
+    "Error: failed at https://www.drayhq.com/_next/static/chunks/me@example.com.js:1:2",
+    "Error: see https://www.drayhq.com/_next/static/x.js:1:2 for details",
+    "note https://www.drayhq.com/_next/static/chunks/a.js:1:2",
+  ].join("\n");
+  assert.deepEqual(ownFrames(inMessage, site), []);
+  // The `error` event's own location, as the listener spells it.
+  assert.deepEqual(ownFrames("@https://www.drayhq.com/_next/static/chunks/a.js:5:6", site), ["@chunks/a.js:5:6"]);
 });
 
 test("what was thrown is a class, and a code only where it is shaped like one", () => {

@@ -104,16 +104,24 @@ export function serverRoute(routePath: string | undefined, path: string): string
   return cut && (ROUTES as readonly string[]).includes(cut) ? cut : routePattern(path);
 }
 
-/// `name@file:line:col` for frames served from our own `/_next/static/`: at
-/// most eight, every other frame dropped. The file is a chunk of the build,
-/// never an address a visitor typed.
-export function ownFrames(stack: string): string[] {
+const CHUNK = String.raw`(https?:\/\/[^/\s()]+)\/_next\/static\/([\w.\-/[\]]+\.js):(\d+):(\d+)`;
+/// V8's `at name (url)` or bare `at url`, and WebKit's and Firefox's
+/// `name@url`, each the whole line: a URL inside an error's message, on the
+/// stack's first line, is no frame.
+const V8_FRAME = new RegExp(String.raw`^\s*at\s+(?:(.*?)\s+\()?${CHUNK}\)?\s*$`);
+const AT_FRAME = new RegExp(String.raw`^\s*([^\s@]*)@${CHUNK}\s*$`);
+const NAME = /^(?:async\s+|new\s+)?([\w$.]{1,60})(?:\s+\[as [\w$]+\])?$/;
+
+/// `name@file:line:col` for frames of chunks `origin` served from its own
+/// `/_next/static/`: at most eight, every other frame dropped. Another site's
+/// Next build has the same paths, so the origin is what makes a chunk ours.
+export function ownFrames(stack: string, origin: string): string[] {
   const frames: string[] = [];
   for (const line of stack.split("\n")) {
-    const at = /https?:\/\/[^/\s]+\/_next\/static\/([\w.\-/[\]]+\.js):(\d+):(\d+)/.exec(line);
-    if (!at) continue;
-    const name = /^\s*(?:at\s+)?(?:async\s+|new\s+)?([\w$.]{1,60})(?:\s+\[as [\w$]+\])?\s*[@(]/.exec(line.slice(0, at.index))?.[1] ?? "";
-    frames.push(`${name}@${at[1]}:${at[2]}:${at[3]}`);
+    const at = V8_FRAME.exec(line) ?? AT_FRAME.exec(line);
+    if (!at || at[2] !== origin) continue;
+    const name = NAME.exec(at[1] ?? "")?.[1] ?? "";
+    frames.push(`${name}@${at[3]}:${at[4]}:${at[5]}`);
     if (frames.length === 8) break;
   }
   return frames;

@@ -38,10 +38,17 @@ export const onRequestError: Instrumentation.onRequestError = async (error, requ
   if (process.env.NODE_ENV === "development") return console.info("[error report]", JSON.stringify(event));
   const key = process.env.NEXT_PUBLIC_POSTHOG_KEY;
   if (!key) return;
-  await fetch(CAPTURE, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ api_key: key, ...event }),
-    signal: AbortSignal.timeout(3000),
-  }).catch(() => {});
+  // A wrong key or a PostHog outage would otherwise silence every report. The
+  // warning is fixed text plus a status: the report itself never reaches a log.
+  try {
+    const answer = await fetch(CAPTURE, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ api_key: key, ...event }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!answer.ok) console.warn(`error report: PostHog answered ${answer.status}`);
+  } catch {
+    console.warn("error report: PostHog unreachable");
+  }
 };

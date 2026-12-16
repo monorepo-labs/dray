@@ -27,7 +27,7 @@ function report(kind: Kind, value: unknown, frames: string[], extra: Record<stri
 
 /// What an `error.tsx` or `global-error.tsx` caught.
 export function reportRenderError(boundary: "route" | "global", error: unknown) {
-  report("render", error, ownFrames(stackOf(error)), { boundary });
+  report("render", error, ownFrames(stackOf(error), location.origin), { boundary });
 }
 
 /// Listens once, from `instrumentation-client.ts`. An uncaught throw with no
@@ -36,9 +36,9 @@ export function reportRenderError(boundary: "route" | "global", error: unknown) 
 /// reported either way.
 export function startErrorReports() {
   window.addEventListener("error", (e) => {
-    const frames = ownFrames(stackOf(e.error));
-    const at = frames.length ? frames : ownFrames(`${e.filename}:${e.lineno}:${e.colno}`);
+    const frames = ownFrames(stackOf(e.error), location.origin);
+    const at = frames.length ? frames : ownFrames(`@${e.filename}:${e.lineno}:${e.colno}`, location.origin);
     if (at.length) report("uncaught", e.error, at);
   });
-  window.addEventListener("unhandledrejection", (e) => report("rejection", e.reason, ownFrames(stackOf(e.reason))));
+  window.addEventListener("unhandledrejection", (e) => report("rejection", e.reason, ownFrames(stackOf(e.reason), location.origin)));
 }
