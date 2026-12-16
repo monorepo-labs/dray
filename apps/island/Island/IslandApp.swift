@@ -504,7 +504,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// The key held: push-to-talk to the session the island has picked. Holding
+    /// The key held: push-to-talk to the chat Dray has open when it is in front,
+    /// else to the session the island has picked. Holding
     /// quiets a reply being read aloud and opens the panel listening; letting go
     /// sends, and a bot's answer to it is read aloud. A hold too short to hold
     /// words, or one a key or click broke, throws the speech away.
@@ -516,8 +517,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
             guard !composer.capturing, [.idle, .recording].contains(composer.dictation) else { return }
             holdStart = Date()
             holdOpened = !composer.shown
-            show()
-            holdListening = composer.dictation == .idle ? Task { await composer.startDictation() } : nil
+            holdListening = Task {
+                // Over Dray, the chat its window has open; elsewhere, the island's own pick.
+                if holdOpened, Composer.drayInFront { await composer.adoptAppSelection() }
+                show()
+                if composer.dictation == .idle { await composer.startDictation() }
+            }
         case .released:
             guard let start = holdStart else { return }
             holdStart = nil
