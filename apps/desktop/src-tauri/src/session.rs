@@ -559,6 +559,7 @@ async fn move_agent(
         bail!("a bot chat moves to another agent from its own picker");
     }
     if !crate::binpath::agent_available(to).await {
+        crate::analytics::agent_start_failed(to, crate::analytics::StartFailure::NotInstalled);
         bail!("{} isn't installed. {}, then send again.", to.label(), to.install_advice());
     }
     let id = &item.session_id;
@@ -1106,6 +1107,10 @@ pub async fn settle_dead_child(
     if let Some(next) = next {
         publish_status(session_id, next, app).await;
     }
+    // An emptied slot is Dray's own kill (delete, settle, a switch), not a crash.
+    if died_mid_turn && held.is_some() {
+        crate::analytics::turn_failed(harness, crate::analytics::TurnFailure::ProcessExited);
+    }
     // This close never passes through `ingest_event`, where a bot's child
     // reports; without this the bot would wait on a turn that is over.
     if died_mid_turn {
@@ -1113,6 +1118,24 @@ pub async fn settle_dead_child(
         report(session_id, format!("(the session's process exited mid-turn: {why})"), app);
         crate::routines::turn_ended(session_id, None, false, app).await;
     }
+}
+
+/// Reports a failed turn. An exit counts only while the slot still holds a
+/// session: Dray takes the child out before it kills one, so an empty slot is
+/// a delete, settle or agent switch rather than a crash. Checked off the read
+/// loop, since a caller may hold that slot's lock.
+fn report_turn_failure(session_id: &str, harness: Harness, reason: crate::analytics::TurnFailure) {
+    if reason != crate::analytics::TurnFailure::ProcessExited {
+        crate::analytics::turn_failed(harness, reason);
+        return;
+    }
+    let session_id = session_id.to_string();
+    crate::spawn(async move {
+        let Some(slot) = manager().existing(&session_id).await else { return };
+        if slot.lock().await.is_some() {
+            crate::analytics::turn_failed(harness, reason);
+        }
+    });
 }
 
 /// Task kinds that are a shell: Claude Code's `local_bash`, grok's `bash`.
@@ -1594,6 +1617,7 @@ impl SessionManager {
             // holds the text under the new-task key, and retry is pressing send
             // again once the CLI is installed.
             if !crate::binpath::agent_available(harness).await {
+                crate::analytics::agent_start_failed(harness, crate::analytics::StartFailure::NotInstalled);
                 bail!(
                     "{} isn't installed. {}, then send again.",
                     harness.label(),
@@ -3217,13 +3241,52 @@ pub struct Session {
 }
 
 impl Session {
+    /// Spawns the child process for the given harness, reporting a failure
+    /// to start by its kind alone ([`crate::analytics::start_failure`]).
+    pub async fn init(
+        session_id: &str,
+        harness: Harness,
+        model: Option<&Model>,
+        effort: Option<Effort>,
+        permission_mode: ApprovalPolicy,
+        fast: bool,
+        cwd: &str,
+        // The session's own tree, for the turn-end snapshot. Differs from `cwd`
+        // on a worktree creation, where the child spawns at the project root.
+        session_cwd: &str,
+        worktree_name: Option<&str>,
+        is_new_session: bool,
+        fork_from: Option<&str>,
+        app: &Sink,
+    ) -> Result<Session> {
+        let started = Self::spawn_child(
+            session_id,
+            harness,
+            model,
+            effort,
+            permission_mode,
+            fast,
+            cwd,
+            session_cwd,
+            worktree_name,
+            is_new_session,
+            fork_from,
+            app,
+        )
+        .await;
+        if let Err(err) = &started {
+            crate::analytics::agent_start_failed(harness, crate::analytics::start_failure(err));
+        }
+        started
+    }
+
     /// Spawns the child process for the given harness.
     ///
     /// `model` is optional because pi's is: it is multi-provider, so Dray names
     /// no default it could be wrong about and lets pi's own settings decide.
     /// The other two name one in `default_model_for`, so `None` reaching them
     /// is a caller that skipped resolution rather than a state to spawn in.
-    pub async fn init(
+    async fn spawn_child(
         session_id: &str,
         harness: Harness,
         model: Option<&Model>,
@@ -4876,6 +4939,16 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
     // Never logged or drawn: the `block_stop` behind it retires its preview.
     if agent_event.subagent.is_none() && drops_echo(ctx.session_id, &mut agent_event.payload) {
         return;
+    }
+    if agent_event.subagent.is_none() {
+        if let AgentEventPayload::TurnCompleted { status, stop_reason, auth_failed, final_text, .. } = &agent_event.payload {
+            let failed = *status == crate::events::TurnStatus::Error;
+            if let Some(reason) =
+                crate::analytics::turn_failure(failed, stop_reason.as_deref(), *auth_failed, final_text.as_deref())
+            {
+                report_turn_failure(ctx.session_id, ctx.harness, reason);
+            }
+        }
     }
 
     // Filled here rather than in the mapper because only the session layer

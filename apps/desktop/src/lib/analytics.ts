@@ -44,14 +44,14 @@ export type OnboardingFailure =
   | "no_installer"
   | "no_privilege"
   | "unsupported"
+  | "download_failed"
+  | "dependency_failed"
+  | "installer_failed"
   | "error";
 
 export type OnboardingDetail = {
   harness?: Harness;
   reason?: OnboardingFailure;
-  /// The error's own text. The server scrubs it of paths, names and tokens
-  /// before it leaves, and sends it on a failure alone.
-  error?: string;
   agentsInstalled?: number;
   agentsSignedIn?: number;
   gh?: "missing" | "signed_out" | "ready";
@@ -73,13 +73,14 @@ export function trackOnboarding(step: OnboardingStep, outcome: "shown" | "done" 
   void invoke("track_onboarding", { step, outcome, detail: detail ?? null }, LOCAL).catch(() => {});
 }
 
-/// A failed step's detail: the closed reason its error stands for, and the
-/// error itself for the server to scrub.
-export function failureOf(error: unknown): { reason: OnboardingFailure; error: string } {
-  return { reason: onboardingFailure(error), error: String(error) };
+/// A failed step's detail: the closed reason its error stands for. The
+/// error's text is read here and never sent.
+export function failureOf(error: unknown): { reason: OnboardingFailure } {
+  return { reason: onboardingFailure(error) };
 }
 
-/// The closed reason an install's error stands for.
+/// The closed reason an install's error stands for, read off the sentences
+/// `tool_install.rs` and `agent_updates.rs` write.
 export function onboardingFailure(error: unknown): OnboardingFailure {
   const text = String(error);
   if (text === "no-brew" || text === "no-installer") return "no_installer";
@@ -89,6 +90,12 @@ export function onboardingFailure(error: unknown): OnboardingFailure {
   if (text.includes("install stalled")) return "stalled";
   if (text.includes("can't find it")) return "not_found";
   if (text.includes("runs on macOS and Linux only")) return "unsupported";
+  // Before the download check: "pi needs Node.js, and installing it failed:
+  // could not download …" is Node.js failing, not pi.
+  if (/needs (Node\.js|curl), and installing it failed/.test(text)) return "dependency_failed";
+  if (/could not (download|look up) the|has no published checksum/.test(text)) return "download_failed";
+  if (/^no .* installer for this PC|Dray can't install/.test(text)) return "no_installer";
+  if (/install failed|could not (install|run)/.test(text)) return "installer_failed";
   return "error";
 }
 

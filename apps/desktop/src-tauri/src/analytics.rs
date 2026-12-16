@@ -350,8 +350,8 @@ pub enum OnboardingOutcome {
     Failed,
 }
 
-/// Why an onboarding step failed, as a closed set. The error's own words ride
-/// beside it only through [`scrub_error`].
+/// Why an onboarding step failed, as a closed set. The error's own text never
+/// leaves: the webview reads it into one of these and sends the word alone.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum OnboardingFailure {
@@ -368,6 +368,12 @@ pub enum OnboardingFailure {
     NoPrivilege,
     /// fx on Windows.
     Unsupported,
+    /// The installer, or the list naming it, could not be fetched.
+    DownloadFailed,
+    /// What it needs first failed to install: Node.js for pi, curl on Linux.
+    DependencyFailed,
+    /// The installer ran and failed.
+    InstallerFailed,
     Error,
 }
 
@@ -381,8 +387,9 @@ pub enum GhFound {
 }
 
 /// The rest of an onboarding event, each part only where it applies: the
-/// agent an install or sign-in is for, why a step failed and the error it
-/// failed with, and on the setup page's `shown` what the machine already had.
+/// agent an install or sign-in is for, why a step failed, and on the setup
+/// page's `shown` what the machine already had. An `error` an older webview
+/// still sends is not a field here, so serde drops it unread.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnboardingDetail {
@@ -390,9 +397,6 @@ pub struct OnboardingDetail {
     harness: Option<Harness>,
     #[serde(default)]
     reason: Option<OnboardingFailure>,
-    /// The error as the step saw it. Never sent as it is: [`scrub_error`].
-    #[serde(default)]
-    error: Option<String>,
     #[serde(default)]
     agents_installed: Option<u8>,
     #[serde(default)]
@@ -424,9 +428,6 @@ fn onboarding_event(step: OnboardingStep, outcome: OnboardingOutcome, detail: On
     }
     if let OnboardingOutcome::Failed = outcome {
         props.insert("reason".into(), json!(detail.reason.unwrap_or(OnboardingFailure::Error)));
-        if let Some(error) = detail.error.as_deref().map(scrub_error).filter(|e| !e.is_empty()) {
-            props.insert("error".into(), error.into());
-        }
     }
     if let Some(n) = detail.agents_installed {
         props.insert("agents_installed".into(), n.into());
@@ -438,116 +439,6 @@ fn onboarding_event(step: OnboardingStep, outcome: OnboardingOutcome, detail: On
         props.insert("gh".into(), json!(gh));
     }
     (event, Value::Object(props))
-}
-
-/// The longest error an onboarding event carries.
-const ERROR_CHARS: usize = 160;
-
-/// An error's text fit to leave the machine: every path, email address and
-/// long token becomes a placeholder, a URL keeps its host alone, this user's
-/// name goes wherever it stands, and the rest is cut to [`ERROR_CHARS`].
-/// What is left names the step that broke ("could not look up the Node.js
-/// installer", "nothing downloaded for 5 minutes"), which the closed reason
-/// cannot.
-pub fn scrub_error(text: &str) -> String {
-    let home = std::env::home_dir().map(|h| h.to_string_lossy().into_owned());
-    let names = name_parts(
-        std::env::home_dir()
-            .and_then(|h| h.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .into_iter()
-            .chain(["USERNAME", "USER"].into_iter().filter_map(|key| std::env::var(key).ok())),
-    );
-    scrub_with(text, home.as_deref(), &names)
-}
-
-fn scrub_with(text: &str, home: Option<&str>, names: &[String]) -> String {
-    // The home folder goes first and whole: a profile named "Asha Mei Rao"
-    // is three words, and once split into words its middle one is no path.
-    let text = match home.filter(|h| h.len() > 3) {
-        Some(home) => replace_ignoring_case(&replace_ignoring_case(text, home, "~"), &home.replace('\\', "/"), "~"),
-        None => text.to_string(),
-    };
-    let mut words: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        let word: String = word.chars().filter(|c| !c.is_control()).collect();
-        // Brackets and sentence punctuation stay where they were; only the
-        // middle is judged.
-        let start = word.find(|c: char| c.is_alphanumeric() || "/\\~%$".contains(c)).unwrap_or(word.len());
-        let (lead, rest) = word.split_at(start);
-        let (core, trail) = rest.split_at(rest.trim_end_matches(|c: char| ".,;:)]}'\"!?".contains(c)).len());
-        let placeholder = private_word(core, &names);
-        // `C:\Program Files\Git` is two words and one path.
-        if lead.is_empty() && placeholder.as_deref() == Some("<path>") && words.last().is_some_and(|w| w == "<path>") {
-            words.pop();
-        }
-        words.push(match placeholder {
-            Some(placeholder) => format!("{lead}{placeholder}{trail}"),
-            None => word.clone(),
-        });
-    }
-    words.join(" ").chars().take(ERROR_CHARS).collect()
-}
-
-/// What stands in for `word`, where it may say who or where the reader is.
-fn private_word(word: &str, names: &[String]) -> Option<String> {
-    if let Some((scheme, rest)) = word.split_once("://") {
-        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        let host = host.rsplit('@').next().unwrap_or_default();
-        return Some(format!("{scheme}://{host}"));
-    }
-    if word.split_once('@').is_some_and(|(user, domain)| !user.is_empty() && domain.contains('.')) {
-        return Some("<email>".into());
-    }
-    let drive = word.len() >= 2 && word.as_bytes()[0].is_ascii_alphabetic() && word.as_bytes()[1] == b':';
-    if drive || word.contains('\\') || word.starts_with(['/', '~', '%', '$']) {
-        return Some("<path>".into());
-    }
-    if word.len() >= 24 && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Some("<id>".into());
-    }
-    let lower = word.to_lowercase();
-    if names.iter().any(|name| lower == *name || (name.len() >= 4 && lower.contains(name.as_str()))) {
-        return Some("<user>".into());
-    }
-    None
-}
-
-/// This user's login names, the home folder's and the environment's, which
-/// installers print inside messages as well as paths: each lowercased, whole
-/// and in parts, since a Windows profile can be "Asha Mei Rao".
-fn name_parts(names: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut out = Vec::new();
-    for name in names {
-        let name = name.to_lowercase();
-        out.extend(name.split(|c: char| c.is_whitespace() || c == '.').map(str::to_string));
-        out.push(name);
-    }
-    out.retain(|n| n.chars().count() >= 3);
-    out.sort();
-    out.dedup();
-    out
-}
-
-/// `text` with every `needle` replaced, ASCII case aside: Windows spells one
-/// profile folder `C:\Users\asha` and `C:\users\Asha` alike.
-fn replace_ignoring_case(text: &str, needle: &str, with: &str) -> String {
-    let (hay, find) = (text.as_bytes(), needle.as_bytes());
-    let mut out = String::with_capacity(text.len());
-    let (mut from, mut at) = (0, 0);
-    while at + find.len() <= hay.len() {
-        // A match starts on a char boundary and its bytes equal the needle's,
-        // so it also ends on one.
-        if text.is_char_boundary(at) && hay[at..at + find.len()].eq_ignore_ascii_case(find) {
-            out.push_str(&text[from..at]);
-            out.push_str(with);
-            at += find.len();
-            from = at;
-        } else {
-            at += 1;
-        }
-    }
-    out.push_str(&text[from..]);
-    out
 }
 
 /// A step of a browser sign-in, reported by the server that runs it.
@@ -821,6 +712,222 @@ fn error_properties(kind: &'static str, properties: Value) -> Value {
     Value::Object(props)
 }
 
+/// Why an agent's turn ended in failure, as a closed set. Read off the turn's
+/// own words on this machine by [`turn_failure`]; only the word leaves.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnFailure {
+    /// Not signed in, or the login or key was turned down.
+    Auth,
+    /// A usage or rate limit.
+    RateLimit,
+    /// Out of credit, or a billing problem on the account.
+    Billing,
+    Overloaded,
+    /// The provider answered with a 5xx.
+    ServerError,
+    /// The provider could not be reached, or the stream dropped.
+    Network,
+    /// The conversation no longer fits the model's context.
+    ContextLimit,
+    /// The provider refused the request as malformed (a 4xx besides those above).
+    BadRequest,
+    MaxTokens,
+    MaxTurns,
+    Refusal,
+    /// The agent's own process ended with the turn still open.
+    ProcessExited,
+    Other,
+}
+
+/// Why an agent could not be started, as a closed set.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum StartFailure {
+    /// Its CLI is not on this machine, found before anything was spawned.
+    NotInstalled,
+    /// The spawn itself found no binary.
+    NotFound,
+    PermissionDenied,
+    TimedOut,
+    Other,
+}
+
+/// Reports an agent's turn failing, at most once per harness and reason per
+/// run: a session stuck on an expired login fails every turn alike, and the
+/// second says nothing the first did not.
+pub fn turn_failed(harness: Harness, reason: TurnFailure) {
+    agent_error("turn_failed", harness, json!(reason));
+}
+
+/// Reports an agent that could not be started, once per harness and reason
+/// per run.
+pub fn agent_start_failed(harness: Harness, reason: StartFailure) {
+    agent_error("agent_start_failed", harness, json!(reason));
+}
+
+fn agent_error(kind: &'static str, harness: Harness, reason: Value) {
+    let props = agent_error_properties(harness, reason);
+    if first_report(format!("{kind}/{}/{}", props["harness"], props["reason"])) {
+        error(kind, props);
+    }
+}
+
+/// A harness this build cannot name is another build's own spelling, so it
+/// goes as `other` rather than as its text.
+fn agent_error_properties(harness: Harness, reason: Value) -> Value {
+    let harness = match harness {
+        Harness::Other(_) => "other".to_string(),
+        known => known.wire_name(),
+    };
+    json!({ "harness": harness, "reason": reason })
+}
+
+/// Whether `key` is new this run. Process-wide on purpose, like the parse
+/// failures' set beside it.
+fn first_report(key: String) -> bool {
+    static REPORTED: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
+    REPORTED.lock().unwrap_or_else(|e| e.into_inner()).insert(key)
+}
+
+/// What a failed turn failed of, or `None` for a turn that did not fail or
+/// that the reader stopped. Reads the wire's stop reason first, then the
+/// sentence the harness wrote, which carries the API's status where nothing
+/// else does: Claude Code says `API Error: 529 Overloaded`, `Request
+/// rejected (429)`, `Credit balance is too low`. The sentence is read here
+/// and never leaves; only the word answered does.
+pub fn turn_failure(
+    failed: bool,
+    stop_reason: Option<&str>,
+    auth_failed: bool,
+    final_text: Option<&str>,
+) -> Option<TurnFailure> {
+    let stop = stop_reason.unwrap_or_default();
+    // The reader's own Stop, as `drawsFailure` reads it.
+    if !failed || stop.starts_with("aborted") {
+        return None;
+    }
+    if auth_failed {
+        return Some(TurnFailure::Auth);
+    }
+    if let Some(reason) = stop_failure(stop) {
+        return Some(reason);
+    }
+    let text = final_text.unwrap_or_default().to_lowercase();
+    Some(text_failure(&text).unwrap_or(TurnFailure::Other))
+}
+
+/// A stop reason that already names the failure: Claude Code's
+/// `terminal_reason`, ACP's `stop_reason`, Codex's `codexErrorInfo` kind.
+fn stop_failure(stop: &str) -> Option<TurnFailure> {
+    use TurnFailure::*;
+    Some(match stop {
+        "process_exited" => ProcessExited,
+        "max_tokens" => MaxTokens,
+        "max_turn_requests" | "max_turns" | "error_max_turns" => MaxTurns,
+        "refusal" | "refused" => Refusal,
+        "prompt_too_long" | "contextWindowExceeded" => ContextLimit,
+        "unauthorized" | "Unauthorized" => Auth,
+        "usageLimitExceeded" => RateLimit,
+        "serverOverloaded" => Overloaded,
+        "internalServerError" => ServerError,
+        "httpConnectionFailed" | "responseStreamConnectionFailed" | "responseStreamDisconnected"
+        | "responseTooManyFailedAttempts" => Network,
+        "badRequest" => BadRequest,
+        _ => return None,
+    })
+}
+
+/// The failure a harness's own sentence names, `text` lowercased.
+fn text_failure(text: &str) -> Option<TurnFailure> {
+    use TurnFailure::*;
+    let has = |needles: &[&str]| needles.iter().any(|n| text.contains(n));
+    // Dray's own words for an ACP agent whose process ended mid-turn.
+    if has(&["exited before finishing"]) {
+        return Some(ProcessExited);
+    }
+    if let Some(status) = http_status(text) {
+        return Some(match status {
+            401 | 403 => Auth,
+            402 => Billing,
+            413 => ContextLimit,
+            429 => RateLimit,
+            529 => Overloaded,
+            500..=599 => ServerError,
+            _ => BadRequest,
+        });
+    }
+    if has(&["not logged in", "/login", "invalid api key", "failed to authenticate", "unauthorized", "api key"]) {
+        return Some(Auth);
+    }
+    if has(&["credit balance", "billing", "insufficient credit", "payment required"]) {
+        return Some(Billing);
+    }
+    if has(&["usage limit", "rate limit", "rate_limit", "limit reached", "quota", "too many requests"]) {
+        return Some(RateLimit);
+    }
+    if has(&["overloaded"]) {
+        return Some(Overloaded);
+    }
+    if has(&["prompt is too long", "context window", "context length", "maximum context"]) {
+        return Some(ContextLimit);
+    }
+    if has(&["connection", "econnrefused", "econnreset", "etimedout", "fetch failed", "network", "timed out", "dns"]) {
+        return Some(Network);
+    }
+    if has(&["internal server error", "server error", "bad gateway", "service unavailable"]) {
+        return Some(ServerError);
+    }
+    if has(&["refused this prompt"]) {
+        return Some(Refusal);
+    }
+    None
+}
+
+/// The HTTP status a failure sentence names, where it names one the way the
+/// agents write it: `API Error: 529`, `(429)`, `status 500`, `status code 401`,
+/// or leading the sentence as the OpenAI SDK pi runs on does (`429 status code`).
+fn http_status(text: &str) -> Option<u16> {
+    let status_at = |rest: &str| -> Option<u16> {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let next = rest[digits.len()..].chars().next();
+        let code: u16 = digits.parse().ok().filter(|_| digits.len() == 3)?;
+        ((400..600).contains(&code) && !next.is_some_and(|c| c.is_ascii_alphanumeric())).then_some(code)
+    };
+    if let Some(code) = status_at(text) {
+        return Some(code);
+    }
+    for marker in ["api error: ", "status code ", "status: ", "status ", "http "] {
+        for (at, _) in text.match_indices(marker) {
+            if let Some(code) = status_at(&text[at + marker.len()..]) {
+                return Some(code);
+            }
+        }
+    }
+    text.match_indices('(').find_map(|(at, _)| {
+        let rest = &text[at + 1..];
+        status_at(rest).filter(|_| rest.get(3..4) == Some(")"))
+    })
+}
+
+/// What a failed spawn failed of, read off the error chain's own types.
+pub fn start_failure(err: &anyhow::Error) -> StartFailure {
+    for cause in err.chain() {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            return match io.kind() {
+                std::io::ErrorKind::NotFound => StartFailure::NotFound,
+                std::io::ErrorKind::PermissionDenied => StartFailure::PermissionDenied,
+                std::io::ErrorKind::TimedOut => StartFailure::TimedOut,
+                _ => StartFailure::Other,
+            };
+        }
+        if cause.is::<tokio::time::error::Elapsed>() {
+            return StartFailure::TimedOut;
+        }
+    }
+    StartFailure::Other
+}
+
 /// Reports panics by location, and leaves what a panic *does* alone.
 ///
 /// Two closed things go out: `file:line` from the panic's own `Location`, and
@@ -884,9 +991,11 @@ fn trim_source_path(file: &str) -> &str {
 /// silently reports nothing — a wrong key and a wrong region — both land there.
 async fn send(event: &'static str, daily_key: Option<String>, properties: Value) {
     let Some(key) = api_key() else {
-        // A dev build has no key, so this is the only way to see what it would send.
+        // A dev build has no key, so this is the only way to see what it would
+        // send: the whole property set, base included, as PostHog would get it.
         if cfg!(debug_assertions) && enabled().await {
-            eprintln!("[analytics] would send {event} {}", with_sign_in(event, properties).await);
+            let props = Value::Object(event_properties(with_sign_in(event, properties).await));
+            eprintln!("[analytics] would send {}", json!({ "event": event, "properties": props }));
         }
         return;
     };
@@ -906,7 +1015,30 @@ async fn send(event: &'static str, daily_key: Option<String>, properties: Value)
         }
     }
 
-    let properties = with_sign_in(event, properties).await;
+    let props = event_properties(with_sign_in(event, properties).await);
+
+    let body = json!({
+        "api_key": key,
+        "event": event,
+        "distinct_id": distinct_id,
+        "properties": props,
+    });
+
+    let endpoint = format!("{}/i/v0/e/", host());
+
+    let request = crate::http().post(&endpoint).timeout(TIMEOUT).json(&body);
+    match request.send().await {
+        Ok(response) if !response.status().is_success() => {
+            eprintln!("[analytics err] {} from {endpoint}", response.status());
+        }
+        Err(e) => eprintln!("[analytics err] {e}"),
+        Ok(_) => {}
+    }
+}
+
+/// An event's properties as sent: [`base_properties`], the user agent, then
+/// the event's own, which may correct a base one.
+fn event_properties(properties: Value) -> Map<String, Value> {
     let mut props = base_properties().clone();
     // PostHog judges bot traffic at query time off this *property*, never the
     // request's User-Agent header, and reads a missing one as automation — so
@@ -926,24 +1058,7 @@ async fn send(event: &'static str, daily_key: Option<String>, properties: Value)
     if let Value::Object(extra) = properties {
         props.extend(extra);
     }
-
-    let body = json!({
-        "api_key": key,
-        "event": event,
-        "distinct_id": distinct_id,
-        "properties": props,
-    });
-
-    let endpoint = format!("{}/i/v0/e/", host());
-
-    let request = crate::http().post(&endpoint).timeout(TIMEOUT).json(&body);
-    match request.send().await {
-        Ok(response) if !response.status().is_success() => {
-            eprintln!("[analytics err] {} from {endpoint}", response.status());
-        }
-        Err(e) => eprintln!("[analytics err] {e}"),
-        Ok(_) => {}
-    }
+    props
 }
 
 /// What every event carries, built once.
@@ -1070,70 +1185,15 @@ mod tests {
             ("onboarding_step_done", json!({ "step": "github_install" }))
         );
         assert!(serde_json::from_value::<OnboardingDetail>(json!({ "reason": "a sentence" })).is_err());
-        // A failure's error rides beside its reason, scrubbed; anything else's
-        // is dropped.
+        // An older webview's error text is read past, never sent.
         assert_eq!(
             onboarding_event(
                 OnboardingStep::AgentInstall,
                 OnboardingOutcome::Failed,
-                detail(json!({
-                    "harness": "codex",
-                    "reason": "stalled",
-                    "error": "Codex install stalled: nothing downloaded for 5 minutes",
-                }))
+                detail(json!({ "harness": "codex", "reason": "stalled", "error": "/home/asha/.codex stalled" }))
             ),
-            (
-                "onboarding_step_failed",
-                json!({
-                    "step": "agent_install",
-                    "harness": "codex",
-                    "reason": "stalled",
-                    "error": "Codex install stalled: nothing downloaded for 5 minutes",
-                })
-            )
+            ("onboarding_step_failed", json!({ "step": "agent_install", "harness": "codex", "reason": "stalled" }))
         );
-        assert_eq!(
-            onboarding_event(OnboardingStep::AgentInstall, OnboardingOutcome::Shown, detail(json!({ "error": "x" }))),
-            ("onboarding_step_shown", json!({ "step": "agent_install" }))
-        );
-    }
-
-    /// What leaves names the step that broke, never where or who the reader is.
-    #[test]
-    fn an_onboarding_error_leaves_without_paths_names_or_tokens() {
-        assert_eq!(
-            scrub_error(r"Failed to download binary to C:\Users\Asha Rao\.claude\downloads\claude.exe: The operation has timed out."),
-            "Failed to download binary to <path>: The operation has timed out."
-        );
-        assert_eq!(
-            scrub_error("could not look up the Node.js installer: error sending request for url (https://nodejs.org/dist/index.json?x=1)"),
-            "could not look up the Node.js installer: error sending request for url (https://nodejs.org)"
-        );
-        assert_eq!(scrub_error("cp: cannot create '/home/asha/.local/bin/agy': Permission denied"), "cp: cannot create '<path>': Permission denied");
-        assert_eq!(scrub_error("signed in as asha@example.com"), "signed in as <email>");
-        assert_eq!(scrub_error("token ghp_0123456789abcdefghijABCDEFGHIJ refused"), "token <id> refused");
-        assert_eq!(scrub_error("pi needs Node.js,\n\x1b[31mand installing it failed"), "pi needs Node.js, [31mand installing it failed");
-        assert_eq!(scrub_error(&"word ".repeat(100)).chars().count(), ERROR_CHARS);
-        let names = vec!["asha".to_string()];
-        assert_eq!(private_word("DESKTOP-ASHA", &names).as_deref(), Some("<user>"));
-        assert_eq!(private_word("Ash", &names), None);
-    }
-
-    /// A profile of several words goes whole, however it is spelled, and each
-    /// of its words alone goes too.
-    #[test]
-    fn a_profile_name_with_spaces_never_leaves() {
-        let names = name_parts(["Asha Mei Rao".to_string()]);
-        assert_eq!(names, ["asha", "asha mei rao", "mei", "rao"]);
-        let home = Some(r"C:\Users\Asha Mei Rao");
-        assert_eq!(
-            scrub_with(r"Failed to download binary to C:\Users\Asha Mei Rao\.claude\downloads\claude.exe: denied", home, &names),
-            "Failed to download binary to <path>: denied"
-        );
-        assert_eq!(scrub_with(r"cannot open c:\users\asha mei rao\AppData\x.msi", home, &names), "cannot open <path>");
-        assert_eq!(scrub_with("cannot open C:/Users/Asha Mei Rao/x", home, &names), "cannot open <path>");
-        assert_eq!(scrub_with("owner Mei Rao refused", None, &names), "owner <user> <user> refused");
-        assert_eq!(replace_ignoring_case("Ünï C:\\X x", "c:\\x", "~"), "Ünï ~ x");
     }
 
     /// A sandbox connection reports its provider and, on failure, a closed
@@ -1212,6 +1272,84 @@ mod tests {
         assert!(with_sign_in("app_started", json!({})).await.get("signed_in").is_some());
         assert!(with_sign_in("active_day", json!({})).await.get("signed_in").is_some());
         assert!(with_sign_in("feature_used", json!({ "feature": "fork" })).await.get("signed_in").is_none());
+    }
+
+    /// A failed turn reads as one closed word, the reader's own Stop and a
+    /// turn that went well as none.
+    #[test]
+    fn a_failed_turn_reads_as_a_closed_reason() {
+        use TurnFailure::*;
+        let failed = |stop: Option<&str>, text: Option<&str>| turn_failure(true, stop, false, text);
+
+        assert_eq!(turn_failure(false, Some("end_turn"), false, None), None);
+        assert_eq!(failed(Some("aborted_streaming"), None), None, "the reader's Stop");
+        assert_eq!(failed(Some("aborted"), Some("This operation was aborted")), None);
+        assert_eq!(turn_failure(true, Some("stop_sequence"), true, Some("anything")), Some(Auth));
+
+        // Dray's own close of a dead Claude Code child, and the ACP agents' one.
+        assert_eq!(failed(Some("process_exited"), Some("Claude Code stopped before the turn finished")), Some(ProcessExited));
+        assert_eq!(failed(None, Some("fx exited before finishing this turn.")), Some(ProcessExited));
+
+        // Codex names its failure on the wire.
+        assert_eq!(failed(Some("usageLimitExceeded"), Some("You've hit your usage limit")), Some(RateLimit));
+        assert_eq!(failed(Some("contextWindowExceeded"), None), Some(ContextLimit));
+        assert_eq!(failed(Some("responseStreamDisconnected"), None), Some(Network));
+        assert_eq!(failed(Some("max_tokens"), None), Some(MaxTokens));
+        assert_eq!(failed(Some("refusal"), None), Some(Refusal));
+
+        // pi and the ACP agents say it in prose.
+        assert_eq!(failed(Some("error"), Some("429 status code (no body)")), Some(RateLimit));
+        assert_eq!(failed(Some("error"), Some("Request failed with status 503")), Some(ServerError));
+        assert_eq!(failed(Some("error"), Some("Something odd at /home/asha/x")), Some(Other));
+        assert_eq!(failed(None, None), Some(Other));
+    }
+
+    /// A status is read only where the sentence states one, never off any
+    /// three digits: a port, a token count or a version is no status.
+    #[test]
+    fn a_status_is_read_only_where_one_is_stated() {
+        assert_eq!(http_status("api error: 529 overloaded"), Some(529));
+        assert_eq!(http_status("api error: request rejected (429) · slow down"), Some(429));
+        assert_eq!(http_status("got status code 401"), Some(401));
+        assert_eq!(http_status("gateway (127.0.0.1:18089)"), None);
+        assert_eq!(http_status("~250000 tokens (limit 200000)"), None);
+        assert_eq!(http_status("status 4001"), None);
+        assert_eq!(http_status("(404)"), Some(404));
+        assert_eq!(http_status("(200)"), None);
+        assert_eq!(http_status("401 incorrect api key provided"), Some(401));
+        assert_eq!(http_status("2026 was a year"), None);
+    }
+
+    /// A failed spawn is read by the error's type, never its words.
+    #[test]
+    fn a_failed_start_reads_its_kind_off_the_error_chain() {
+        let io = |kind| anyhow::Error::from(std::io::Error::from(kind)).context("could not spawn /home/asha/bin/claude");
+        assert_eq!(start_failure(&io(std::io::ErrorKind::NotFound)), StartFailure::NotFound);
+        assert_eq!(start_failure(&io(std::io::ErrorKind::PermissionDenied)), StartFailure::PermissionDenied);
+        assert_eq!(start_failure(&anyhow::anyhow!("handshake failed")), StartFailure::Other);
+    }
+
+    /// An agent error carries a harness and a reason, and a harness this
+    /// build cannot name goes as `other`, never as its own text.
+    #[test]
+    fn an_agent_error_carries_closed_words_alone() {
+        assert_eq!(
+            error_properties("turn_failed", agent_error_properties(Harness::ClaudeCode, json!(TurnFailure::ProcessExited))),
+            json!({ "kind": "turn_failed", "harness": "claude_code", "reason": "process_exited" })
+        );
+        assert_eq!(
+            agent_error_properties(Harness::Other("my-agent"), json!(StartFailure::NotInstalled)),
+            json!({ "harness": "other", "reason": "not_installed" })
+        );
+    }
+
+    /// Once per run per key, so a session failing every turn alike is one
+    /// report.
+    #[test]
+    fn an_agent_error_reports_once_a_run() {
+        assert!(first_report("turn_failed/\"test\"/\"auth\"".into()));
+        assert!(!first_report("turn_failed/\"test\"/\"auth\"".into()));
+        assert!(first_report("turn_failed/\"test\"/\"network\"".into()));
     }
 
     /// The kind is what the breakdown is read by, so a call site's own

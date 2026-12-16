@@ -2769,4 +2769,28 @@ mod tests {
         let again = map_fixture(&mut mapper, fixture);
         assert!(again.iter().any(|e| matches!(&e.payload, AgentEventPayload::AssistantText { .. })));
     }
+
+    /// Real `result` lines from Claude Code 2.1.339 against a mock API, one
+    /// per failure, each read into the closed reason analytics sends. Pins
+    /// the sentences the reasons come from, since nothing else names a 529.
+    #[test]
+    fn each_captured_api_failure_reads_as_its_own_reason() {
+        use crate::analytics::{turn_failure, TurnFailure::*};
+        let reasons: Vec<_> = map_fixture(&mut Mapper::default(), include_str!("fixtures/api_errors.jsonl"))
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                AgentEventPayload::TurnCompleted { status, stop_reason, auth_failed, final_text, .. } => turn_failure(
+                    status == TurnStatus::Error,
+                    stop_reason.as_deref(),
+                    auth_failed,
+                    final_text.as_deref(),
+                ),
+                _ => None,
+            })
+            .collect();
+
+        // Not logged in, then a 401, 429, 529, 500, a prompt too long, no
+        // credit and a refused connection.
+        assert_eq!(reasons, [Auth, Auth, RateLimit, Overloaded, ServerError, ContextLimit, Billing, Network]);
+    }
 }
