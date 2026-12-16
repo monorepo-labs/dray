@@ -66,9 +66,24 @@ pub fn install_failed(tool: &str, reason: &'static str) {
 
 /// Appends one line, unless reporting is off here. Best effort: a CLI that
 /// failed its command never fails again over counting it.
-fn write(mut line: serde_json::Value) {
-    let Some(home) = home() else { return };
-    if opted_out(&home) {
+fn write(line: serde_json::Value) {
+    if let Some(home) = home() {
+        write_in(&home, line);
+    }
+}
+
+/// [`write`] into `home`, split out so a test can name one.
+fn write_in(home: &std::path::Path, mut line: serde_json::Value) {
+    if opted_out(home) {
+        return;
+    }
+    // A first `dray server install` fails before any server made the home,
+    // so it is made here, owner-only as the server makes it.
+    let mut dir = std::fs::DirBuilder::new();
+    dir.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+    if dir.create(home).is_err() {
         return;
     }
     line["cli_version"] = env!("CARGO_PKG_VERSION").into();
@@ -86,7 +101,7 @@ fn write(mut line: serde_json::Value) {
 fn home() -> Option<PathBuf> {
     let socket = dray_proto::endpoint().map(PathBuf::from).filter(|p| p.ends_with(dray_proto::SOCKET_NAME));
     let socket = socket.or_else(dray_proto::socket_path)?;
-    socket.parent().filter(|dir| dir.is_dir()).map(PathBuf::from)
+    socket.parent().map(PathBuf::from)
 }
 
 /// `DRAY_NO_ANALYTICS`, or Settings' switch off in that home's
@@ -134,6 +149,17 @@ mod tests {
         };
         assert_eq!(path(&["dray", "session", "new", "fix the /secret/path"]), "session new");
         assert_eq!(path(&["dray", "ls"]), "ls");
+    }
+
+    /// A first `dray server install` has no home yet; the note still lands.
+    #[test]
+    fn a_note_makes_its_home() {
+        let home = std::env::temp_dir().join(format!("dray-report-{}", std::process::id())).join("fresh");
+        let _ = std::fs::remove_dir_all(&home);
+        write_in(&home, serde_json::json!({ "kind": "cli_install", "command": "server install", "tool": "gh", "reason": "needs_admin" }));
+        let text = std::fs::read_to_string(home.join("cli-failures.jsonl")).unwrap();
+        assert!(text.contains(r#""tool":"gh""#) && text.contains(r#""cli_version""#));
+        let _ = std::fs::remove_dir_all(home.parent().unwrap());
     }
 
     #[test]

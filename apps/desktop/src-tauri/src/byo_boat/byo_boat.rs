@@ -2400,8 +2400,8 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
     .await?;
     let track = match &work {
         Work::Build { .. } => Track { job: SandboxJob::Build, phase: SandboxPhase::Sandbox, reason: None },
-        Work::Dray { .. } => Track { job: SandboxJob::UpdateDray, phase: SandboxPhase::UpdateDray, reason: None },
-        Work::SignIns => Track { job: SandboxJob::SignIns, phase: SandboxPhase::SignIns, reason: None },
+        Work::Dray { .. } => Track { job: SandboxJob::UpdateDray, phase: SandboxPhase::Sandbox, reason: None },
+        Work::SignIns => Track { job: SandboxJob::SignIns, phase: SandboxPhase::Sandbox, reason: None },
     };
     let task = tokio::spawn({
         let repo = repo.clone();
@@ -2869,12 +2869,14 @@ async fn base_sign_ins(c: &Conn, repo: &str) -> Result<(), String> {
     step_to(p, repo, 0, StepState::Done, Some(from)).await?;
 
     step_to(p, repo, 1, StepState::Running, None).await?;
+    phase(SandboxPhase::SignIns);
     if !copy_logins(c, &id).await? {
         return Err(format!("There are no sign-ins on {} to copy.", c.label()));
     }
     step_to(p, repo, 1, StepState::Done, Some(format!("From {}", c.label()))).await?;
 
     step_to(p, repo, 2, StepState::Running, None).await?;
+    phase(SandboxPhase::Save);
     save(c, repo, &base, &id, awake).await
 }
 
@@ -2888,6 +2890,7 @@ async fn update_base_dray(c: &Conn, repo: &str, channel: &str, at_least: Option<
     step_to(p, repo, 0, StepState::Done, Some(from)).await?;
 
     step_to(p, repo, 1, StepState::Running, None).await?;
+    phase(SandboxPhase::UpdateDray);
     // A fork of a kept base carries the sealed disk with no serve token, and
     // the image's server waits for one before it starts. Seal takes it again.
     c.put_file(&id, ".dray/serve-token", &mint_token()).await?;
@@ -2896,6 +2899,7 @@ async fn update_base_dray(c: &Conn, repo: &str, channel: &str, at_least: Option<
     step_to(p, repo, 1, StepState::Done, Some(version)).await?;
 
     step_to(p, repo, 2, StepState::Running, None).await?;
+    phase(SandboxPhase::Save);
     save(c, repo, &base, &id, awake).await
 }
 
