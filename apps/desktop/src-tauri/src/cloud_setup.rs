@@ -395,12 +395,15 @@ fn project_at(tree: &dyn Tree, dir: &str) -> Option<Project> {
 
     if let Some(toml) = read_text(tree, &join(dir, "Cargo.toml")).or_else(|| tree.exists(&join(dir, "Cargo.toml")).then(String::new)) {
         let manifest = format!("--manifest-path {}", join(dir, "Cargo.toml"));
+        let test = pick("cargo test", format!("cargo test {manifest}"));
         return Some(Project {
             name: package_name(&toml).unwrap_or_else(folder),
             runtime: vec![versioned("Rust", pinned(tree, &["rust-toolchain.toml", "rust-toolchain"]))],
             install: pick("cargo fetch", format!("cargo fetch {manifest}")),
-            build: pick("cargo build", format!("cargo build {manifest}")),
-            test: pick("cargo test", format!("cargo test {manifest}")),
+            // Test targets compile apart from the build, so the base warms them
+            // too and a task's first test run doesn't start cold.
+            build: format!("{} && {test} --no-run", pick("cargo build", format!("cargo build {manifest}"))),
+            test,
             cargo_workspace: toml.lines().any(|l| l.trim() == "[workspace]"),
             packages: vec![],
             path,
@@ -1176,6 +1179,20 @@ mod tests {
         let found = detect(dir.path());
         assert_eq!(found.runtime.as_deref(), Some("Rust"));
         assert_eq!(found.apps[0].test.as_deref(), Some("cargo test"));
+        assert_eq!(found.apps[0].build.as_deref(), Some("cargo build && cargo test --no-run"));
+    }
+
+    /// A Rust app below the root builds its tests too, so the base holds them warm.
+    #[test]
+    fn a_rust_app_builds_its_tests_without_running_them() {
+        let dir = Scratch::new();
+        write(dir.path(), "crates/core/Cargo.toml", "[package]\nname = \"core\"\n");
+        let found = detect(dir.path());
+        assert_eq!(
+            found.apps[0].build.as_deref(),
+            Some("cargo build --manifest-path crates/core/Cargo.toml && cargo test --manifest-path crates/core/Cargo.toml --no-run")
+        );
+        assert_eq!(found.apps[0].test.as_deref(), Some("cargo test --manifest-path crates/core/Cargo.toml"));
     }
 
     /// A GitHub tree listing, read the way `detect_cloud_setup_github` reads
