@@ -162,15 +162,21 @@ pub fn undone_prompt(path: &str, commit: &str) -> String {
 /// bot says there is for nobody: told to write no reply, it sometimes still
 /// explains itself, and that must not reach the chat, the sidebar's preview
 /// or a new agent's replay.
+///
+/// The review ends with its turn, not at the next prompt: a subagent's
+/// hand-back or a task notice opens a turn of its own with no prompt logged,
+/// and its reply is for the reader (#2239).
 pub fn in_review(events: &[crate::events::AgentEvent]) -> Vec<bool> {
     let mut on = false;
     events
         .iter()
-        .map(|e| {
-            if let AgentEventPayload::UserMessage { text, kickoff, .. } = &e.payload {
+        .map(|e| match &e.payload {
+            AgentEventPayload::UserMessage { text, kickoff, .. } => {
                 on = *kickoff && text.starts_with(REVIEW);
+                on
             }
-            on
+            AgentEventPayload::TurnCompleted { .. } => std::mem::replace(&mut on, false),
+            _ => on,
         })
         .collect()
 }

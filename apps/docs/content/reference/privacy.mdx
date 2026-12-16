@@ -27,6 +27,8 @@ Turn off **Share usage analytics** in Settings › About. Dray then sends nothin
 
 You can also set `DRAY_NO_ANALYTICS` to any value in the environment Dray starts from. That turns analytics off whatever the switch says, and the switch shows as off. The app passes the variable on to its background server. See [Environment variables](/reference/data#environment-variables) for how to start the app with one.
 
+The `dray` CLI follows both: with `DRAY_NO_ANALYTICS` set where it runs, or the switch off, it notes no failures.
+
 If you turned off **Share basic analytics** in an older version, that choice counts again.
 
 ## The install id
@@ -95,8 +97,10 @@ When Dray breaks, the `error` event says where, in a form that cannot carry your
 - **A screen that crashed:** React's error code and up to eight locations in Dray's own code. Not the message.
 - **An error in the app's interface nothing caught:** what kind of value was thrown (such as `TypeError`), up to eight locations in Dray's own code, and, for a failed call nobody handled, the name of Dray's command that failed. Not the message. Sent once per set of locations per run.
 - **A failed call on a path that matters,** such as sending a message, merging a pull request or reaching a server: the name of Dray's command, why it failed from a fixed list (`unreachable`, `timeout`, `signed_out`, `unknown_command`, `http_4xx`, `http_5xx`, `ipc` or `refused`), and whether it went to another machine. For Dray Cloud, the request's method and its route with every name and id cut out, such as `orgs/*/projects/*/build`. Sent once per kind of failure per run.
+- **A sandbox on your own provider account that failed to start or build:** the provider (`boat`, `instabox`, `agent37` or `e2b`), what it was for (`task`, `build`, `update_dray` or `sign_ins`), which part broke (`start`, `sandbox`, `clone`, `install`, `app_build`, `resize`, `save`, `update_dray` or `sign_ins`), and why, from a fixed list: `out_of_memory`, `resized` (ran out of memory and moved up a size to run again), `timed_out`, `command_failed`, `plan_refused`, `expired`, `unreachable`, `provider_refused`, `not_started`, `not_answering`, `not_connected` or `other`. Never the repo, the sandbox's id, the build's output or the provider's words.
+- **A `dray` command that failed:** the command's name, such as `session new`, and why, from a fixed list: `unreachable`, `permission_denied`, `connect_failed`, `connection_lost`, `protocol`, `refused` (the server turned it down), `no_home`, `installer_failed`, `server_not_started` or `other`. For `dray server install`, also each tool it could not install, such as `gh` or `claude`, and why: `installer_failed`, `no_installer`, `needs_admin` or `not_found`. Never the arguments, the error's text or a path. Sent once per command, tool and reason per run of the server. The CLI sends nothing itself: it notes the failure in a file in `~/.dray`, and the Dray server on that machine reports it.
 
-Each carries `kind` (`panic`, `unclean_exit`, `parse_failure`, `update_install`, `render`, `uncaught`, `rejection`, `call`, `turn_failed` or `agent_start_failed`) beside these.
+Each carries `kind` (`panic`, `unclean_exit`, `parse_failure`, `update_install`, `render`, `uncaught`, `rejection`, `call`, `turn_failed`, `agent_start_failed`, `sandbox_failed`, `cli_failed` or `cli_install`) beside these.
 
 ## Surveys
 
@@ -104,7 +108,9 @@ Now and then Dray may show a short survey card from PostHog, the analytics servi
 
 ## Linux servers
 
-A Dray server you install on Linux sends no analytics. The Mac app counts `server_added` and `server_connected` when you add or connect one, as described above.
+A Dray server you install on Linux or Windows, sandboxes included, sends no analytics itself. The Dray app counts `server_added` and `server_connected` when you add or connect one, as described above.
+
+That server does keep the [error reports](#error-reports) it would have sent, in memory, up to 64. When your Dray app connects to it, and every ten minutes while it stays connected, the app takes them and sends them under your own install id, so your machines count as one install. Each is marked `remote`, with that machine's OS (`remote_os`), its sandbox provider or `none` (`sandbox`), and its Dray version (`server_version`). Turning analytics off on that server keeps it from holding any; turning it off in your app keeps the app from sending them. Errors nobody collects are gone when the server restarts.
 
 When you start a session on another machine from the Mac app, the app sends that `session_started`, under your own install id, with `location` set to `remote` and `remote_os` set to `macos`, `linux` or `other`. The same goes for a bot you make there and a message you send in its chat. The server's name, address and hostname are never sent. A Dray app on that other Mac does not count the session a second time. Sessions an agent starts there on its own, a bot's tasks and routines included, are counted by that machine, or not at all on Linux.
 
@@ -115,6 +121,13 @@ drayhq.com and these docs count page views, plus clicks on the download, iPhone,
 PostHog keeps the IP address each visit comes from, and uses it to tell the country.
 
 A page view carries the page's address. On your account pages that address holds your org's short name, such as `/app/your-org/servers`.
+
+When something breaks on drayhq.com, it sends an `error` event that says where, never what the error said:
+
+- **In your browser:** what kind of failure it was (`uncaught`, `rejection`, or `render` for a page that could not draw), the class of what was thrown (such as `type_error`), the page as its route pattern (`/app/[slug]/servers`, not your org's name), and up to eight locations in the site's own code. It goes with the page views' random id. The same failure is sent once per page load, and no more than twenty in all.
+- **On our servers:** the route pattern, the request method (`GET`, `POST`…), the status class (`5xx`), what part of the site failed (`render`, `route`, `action` or `proxy`), the error's class, and a code where the error carries a short one, such as a database's `23505` or `ECONNREFUSED`. A request from a browser that holds the PostHog cookie goes under that cookie's random id; any other goes under one shared id.
+
+An error report never carries the error's message, what you sent, your email address, your org's name or any id in the address.
 
 ## Your Dray account
 

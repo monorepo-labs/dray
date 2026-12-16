@@ -120,7 +120,10 @@ func botItems(_ events: [AgentEvent]) -> [BotItem] {
                 items.append(.learned(id: "\(e.id):\(f.path)", lesson: f, commit: commit, sessionId: e.sessionId,
                                       undone: undone.contains("\(commit)\0\(f.path)"), ts: e.ts))
             }
-        case .turnCompleted(true, let finalText):
+        case .turnCompleted(let failed, let finalText):
+            // A review ends with its turn: a hand-back's turn logs no prompt (#2239).
+            review = false
+            guard failed else { continue }
             let said = finalText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             // The harness says a failure twice; the red row wins.
             if !said.isEmpty, case .assistant(_, let last, _, _, _)? = items.last,
@@ -215,8 +218,10 @@ func currentTool(_ events: [AgentEvent]) -> String? {
 }
 
 /// Whether the newest prompt is Dray's hidden review, whose reply never draws.
+/// A turn closed since that prompt means this one opened with none, like a hand-back's.
 func inReviewTurn(_ events: [AgentEvent]) -> Bool {
     for e in events.reversed() where e.subagent == nil {
+        if case .turnCompleted = e.payload { return false }
         if case .userMessage(let text, _, _, _, _, let kickoff, _, _, _) = e.payload { return kickoff && text.hasPrefix("Review:") }
     }
     return false

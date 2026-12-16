@@ -10,6 +10,8 @@
 // question anybody asked. Session recording, for the same reason it is off in
 // the app — it is somebody's screen. Person profiles, because nothing here ever
 // calls `identify` and an anonymous event is the cheaper meter.
+import { startErrorReports } from "@/lib/clientErrors";
+import { scrubErrorEvent } from "@/lib/errorReport";
 import { posthog } from "@/lib/posthog";
 
 // Absent locally, which is the ordinary case: `pnpm dev` measures nothing, the
@@ -44,5 +46,11 @@ if (key) {
     // because the initial pageview is captured inside init and a super property
     // only rides captures made after it.
     loaded: (ph) => ph.register({ source: "site" }),
+    // The SDK puts the page's address on every event, and an error report
+    // promises never to carry one.
+    before_send: (captured) => captured && scrubErrorEvent(captured),
   });
 }
+
+// Outside the key check: without one, `next dev` logs each report instead.
+startErrorReports();

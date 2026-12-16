@@ -163,6 +163,23 @@ class BotTest {
         assertTrue(inReviewTurn(listOf(user("u1", "Review: x", kickoff = true))))
     }
 
+    /** A subagent's hand-back opens a turn with no prompt logged, after the review's turn closed (#2239). */
+    @Test
+    fun aHandBackAfterAReviewDraws() {
+        fun closed(id: String) = ev(id, """{"type":"turn_completed","status":"success"}""")
+        val events = listOf(
+            user("u1", "Launch it"),
+            said("a1", "Started it."),
+            closed("t1"),
+            user("u2", "Review: Your task failed.", kickoff = true),
+            said("a2", "Nothing to keep."),
+            closed("t2"),
+            said("a3", "Subagent says: 42"),
+        )
+        assertEquals(listOf("u1", "a1", "a3"), botItems(events).map { it.id })
+        assertFalse(inReviewTurn(events))
+    }
+
     @Test
     fun readsSendsOutOfEachShellQuoting() {
         assertEquals(listOf(SentTo("abc12345", false)), sentMessages("dray send abc12345 'it'\\''s done'", unquoted("dray send abc12345 'it'\\''s done'")))
