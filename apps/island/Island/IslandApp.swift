@@ -130,6 +130,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
     private var holdStart: Date?
     private var holdOpened = false
     private var holdListening: Task<Void, Never>?
+    /// The panel is up only for a reply being read aloud.
+    private var speakingOpened = false
     /// Over a capture's or a drawing's overlay, so dictation stays in sight and in reach.
     private static let overOverlay = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
 
@@ -342,7 +344,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
 
         hotkey = ModifierTap({ [weak self] in self?.pressed() }, hold: { [weak self] in self?.held($0) })
-        composer.voice.changed = { [weak composer] in composer?.pillChanged() }
+        composer.voice.changed = { [weak self] in self?.voiceChanged() }
         composer.store.onAgentEvent = { [weak composer] key, e in composer?.voice.heard(key, e) }
         // One chord to remember: mid-recording it throws the speech away, and
         // the next press closes the panel.
@@ -534,6 +536,24 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 await holdListening?.value
                 await dropHold()
             }
+        }
+    }
+
+    /// A reply read aloud puts the panel up on its bot, drawn as recording is, and
+    /// takes it down after. Never key: it lands while the reader works elsewhere.
+    private func voiceChanged() {
+        guard let composer, let panel else { return }
+        if composer.voice.state != .idle, let key = composer.voice.key {
+            guard !composer.shown else { return }
+            composer.target = .session(key)
+            place()
+            panel.orderFrontRegardless()
+            panel.rejoinAllSpacesIfLost()
+            composer.shown = true
+            speakingOpened = true
+        } else if speakingOpened {
+            speakingOpened = false
+            if composer.shown, composer.dictation == .idle { composer.hide() }
         }
     }
 

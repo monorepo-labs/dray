@@ -61,6 +61,8 @@ final class Composer {
     let server: UUID
     /// The selected bot's reply read aloud after a held-⌃ send.
     let voice = Voice()
+    /// The picked bot is reading its reply aloud, which the panel draws as it draws recording.
+    var speaking: Bool { voice.state != .idle && voice.key != nil && voice.key == key }
     // A notice is about the last thing tried, so whatever the reader does next retires it.
     var rows: [Row] = [] { didSet { notice = nil } }
     var typing = "" { didSet { if typing != oldValue { notice = nil } } }
@@ -437,7 +439,7 @@ final class Composer {
     static let doneFor: Duration = .seconds(6)
 
     /// Something to draw while the panel is shut: a card waiting outranks news.
-    var hasPill: Bool { !attention.isEmpty || !done.isEmpty || !boatAlerts.isEmpty || voice.state != .idle }
+    var hasPill: Bool { !attention.isEmpty || !done.isEmpty || !boatAlerts.isEmpty }
 
     /// Standing until extended, stopped or dismissed.
     var boatAlerts: [BoatAlert] { store.boatAlerts.filter { !dismissedBoats.contains($0) } }

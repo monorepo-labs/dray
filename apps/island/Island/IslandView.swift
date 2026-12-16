@@ -11,7 +11,8 @@ struct IslandView: View {
     @FocusState private var focus: Field?
     /// From the press, not from the microphone opening: the start is a round
     /// trip through Dray, and waiting on it read as the panel hesitating.
-    private var recording: Bool { composer.listening }
+    /// A bot reading its reply aloud draws the same: its face alone.
+    private var recording: Bool { composer.listening || composer.speaking }
     /// The card shrinks to what it holds: compact's orb and clock, or the word Sent.
     private var fits: Bool { (recording && composer.mode == .compact) || composer.sent }
     /// Expanded records as the orb alone, over whatever is beneath.
@@ -225,8 +226,10 @@ struct IslandView: View {
     private var recordingBar: some View {
         HStack(spacing: 8) {
             MicButton(composer: composer, size: 24).matchedGeometryEffect(id: "orb", in: orbSpace)
-            RecordingTimer(since: composer.recordingSince)
-            tools.padding(.leading, 4)
+            if !composer.speaking {
+                RecordingTimer(since: composer.recordingSince)
+                tools.padding(.leading, 4)
+            }
         }
         .padding(.horizontal, 4)
     }
@@ -404,7 +407,7 @@ struct IslandView: View {
             .animation(.easeOut(duration: 0.15), value: recording)
             // Behind the orb, so it slides down out from under it.
             .background(alignment: .top) {
-                if recording, composer.drawHint || orbHovered || pillHovered {
+                if composer.listening, composer.drawHint || orbHovered || pillHovered {
                     recordingPill
                         // Reaches up across the gap to the orb, which overhangs
                         // the slot by 16, so the pointer crosses without leaving both.
@@ -709,14 +712,13 @@ private struct MicButton: View {
 
     var body: some View {
         Button {
-            Task { await composer.toggleDictation() }
+            if composer.speaking { composer.voice.stop() } else { Task { await composer.toggleDictation() } }
         } label: {
             Group {
                 if let bot = composer.key.flatMap(store.bot) {
                     // Its own reply being read aloud moves the face as the voice does.
-                    let speaking = composer.voice.state == .speaking && composer.voice.key == composer.key
-                    ListeningFace(bot: bot, size: size, level: speaking ? composer.voice.level : composer.level,
-                                  state: speaking ? .recording : composer.dictation)
+                    ListeningFace(bot: bot, size: size, level: composer.speaking ? composer.voice.level : composer.level,
+                                  state: composer.speaking ? .recording : composer.dictation)
                 } else if lens {
                     LensOrb(size: size, level: composer.level, state: composer.dictation)
                 } else {
@@ -765,10 +767,7 @@ struct PillsView: View {
     var body: some View {
         let anchor: UnitPoint = composer.placement == .notch ? .top : .bottom
         ZStack {
-            if !composer.shown, composer.voice.state != .idle, let bot = composer.voice.bot {
-                SpeakingPill(notch: composer.placement == .notch, notchHeight: composer.notchHeight, bot: bot, voice: composer.voice)
-                    .transition(.scale(scale: 0.5, anchor: anchor).combined(with: .opacity))
-            } else if !composer.shown, !composer.attention.isEmpty {
+            if !composer.shown, !composer.attention.isEmpty {
                 AttentionPill(notch: composer.placement == .notch, notchHeight: composer.notchHeight,
                               count: composer.attention.count,
                               bot: composer.attention.count == 1 ? store.bot(composer.attention[0]) : nil,
@@ -795,7 +794,6 @@ struct PillsView: View {
             }
         }
         .animation(.spring(duration: 0.32, bounce: 0.2), value: composer.attention.count)
-        .animation(.spring(duration: 0.32, bounce: 0.2), value: composer.voice.state)
         .animation(.spring(duration: 0.32, bounce: 0.2), value: composer.done.count)
         .animation(.spring(duration: 0.32, bounce: 0.2), value: composer.boatAlerts.count)
         .animation(.easeIn(duration: 0.15), value: composer.shown)
@@ -803,29 +801,6 @@ struct PillsView: View {
         // Where the card hangs from: the panel's top edge, or just above the Dock.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: anchor == .top ? .top : .bottom)
         .padding(.bottom, composer.placement == .bottom ? 12 + Composer.shadowRoom : 0)
-    }
-}
-
-/// A bot reading its reply aloud: its face moving with the voice. A click quiets it, as holding ⌃ does.
-struct SpeakingPill: View {
-    let notch: Bool
-    let notchHeight: CGFloat
-    let bot: Bot
-    let voice: Voice
-
-    var body: some View {
-        Button { voice.stop() } label: {
-            PillShell(notch: notch, notchHeight: notchHeight) {
-                HStack(spacing: 10) {
-                    ListeningFace(bot: bot, size: 30, level: voice.level, state: voice.state == .speaking ? .recording : .idle)
-                    Text(voice.state == .loading ? "Getting the voice ready…" : bot.name)
-                        .font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                        .foregroundStyle(.white)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .help("Stop speaking")
     }
 }
 
