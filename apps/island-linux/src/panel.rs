@@ -1121,16 +1121,25 @@ fn mic(state: &Entity<Island>, island: &Island, shown: f32, shader: f32) -> impl
         })
 }
 
-/// The orb itself: `orb::prism` run for this frame into an image GPUI draws.
-/// While it moves it asks for the next frame; at rest it draws the last again.
+/// The orb itself: `orb::prism` run for this frame into an image GPUI draws,
+/// or, in a bot's chat, the bot's own face listening in its place, as the Mac
+/// island's `ListeningFace` (#2194). While it moves it asks for the next
+/// frame; at rest it draws the last again.
 fn orb(state: &Entity<Island>, shown: f32, shader: f32) -> impl IntoElement {
     let (prep, done) = (state.clone(), state.clone());
     canvas(
         move |_, window, cx| {
             let pixels = (shown * window.scale_factor()).round().max(1.) as u32;
-            let key = pixels ^ ((shader as u32) << 16);
             let (moving, image) = prep.update(cx, |island, _| {
                 let (dictation, peak) = (island.draft().dictation, island.draft().peak);
+                let bot = island.draft().session().and_then(|id| island.bot(id));
+                let face = bot.map(|b| b.avatar.clone().unwrap_or_else(|| crate::bots::Avatar::seeded(&b.id)));
+                let key = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    (pixels, shader as u32, face.as_ref().map(|f| (&f.shape, f.hue.to_bits(), &f.colour))).hash(&mut h);
+                    h.finish()
+                };
                 let (frame, moving) = island.motion.frame(shader, dictation, peak);
                 if !moving
                     && let Some((held, image)) = &island.orb_image
@@ -1138,8 +1147,12 @@ fn orb(state: &Entity<Island>, shown: f32, shader: f32) -> impl IntoElement {
                 {
                     return (false, image.clone());
                 }
-                let bgra = crate::orb::render(&frame, pixels);
-                let buffer = image::RgbaImage::from_raw(pixels, pixels, bgra).expect("a square of pixels");
+                let (bgra, side) = match &face {
+                    Some(face) => crate::bots::face_pixels(face, pixels, crate::bots::Look::listening(&frame))
+                        .unwrap_or_else(|| (vec![0; (pixels * pixels * 4) as usize], pixels)),
+                    None => (crate::orb::render(&frame, pixels), pixels),
+                };
+                let buffer = image::RgbaImage::from_raw(side, side, bgra).expect("a square of pixels");
                 let image = std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(buffer)]));
                 if let Some((_, old)) = island.orb_image.replace((key, image.clone())) {
                     island.retired_images.push(old);
@@ -1152,6 +1165,9 @@ fn orb(state: &Entity<Island>, shown: f32, shader: f32) -> impl IntoElement {
             image
         },
         move |bounds, image, window, cx| {
+            // A listening face's frame carries room to grow, painted round the same centre.
+            let spare = (image.size(0).width.0 as f32 / window.scale_factor() - f32::from(bounds.size.width)).max(0.) / 2.;
+            let bounds = bounds.dilate(px(spare));
             let _ = window.paint_image(bounds, bounds, gpui::Corners::default(), image, 0, false);
             // Each frame is a new image in the window's atlas; the last ones go.
             for old in done.update(cx, |island, _| std::mem::take(&mut island.retired_images)) {

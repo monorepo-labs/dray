@@ -177,7 +177,7 @@ pub struct Island {
     pub motion: orb::Motion,
     /// The orb's last frame, kept to draw again while it holds still and to
     /// drop from the window's atlas once replaced.
-    pub orb_image: Option<(u32, std::sync::Arc<gpui::RenderImage>)>,
+    pub orb_image: Option<(u64, std::sync::Arc<gpui::RenderImage>)>,
     pub retired_images: Vec<std::sync::Arc<gpui::RenderImage>>,
     /// The pointer is on the orb, which shows the clock beside it.
     pub orb_hovered: bool,
