@@ -70,6 +70,12 @@ use std::{
 /// beside rather than another harness's — a Claude on nvm's node 18 must not
 /// pick the interpreter for a pi installed against fnm's node 22.
 pub fn agent_path(bin: &std::path::Path) -> String {
+    crate::binpath::child_path(agent_dirs(bin))
+}
+
+/// The dirs [`agent_path`] adds for `bin`, each once: its own first, then
+/// every resolved CLI's and `node`'s.
+pub fn agent_dirs(bin: &std::path::Path) -> Vec<std::path::PathBuf> {
     // A bare-name fallback's parent is `""`, and an empty `PATH` segment is
     // the working directory — a same-named file in the project would run.
     let mut dirs: Vec<std::path::PathBuf> = bin
@@ -78,8 +84,12 @@ pub fn agent_path(bin: &std::path::Path) -> String {
         .flatten()
         .into_iter()
         .collect();
-    dirs.extend(crate::binpath::resolved_bin_dirs());
-    crate::binpath::child_path(dirs)
+    for dir in crate::binpath::resolved_bin_dirs() {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
 }
 
 /// Whether a harness's failure text names a login problem, case-insensitively.
@@ -338,8 +348,12 @@ mod path_tests {
     #[cfg(unix)]
     fn the_spawned_binary_dir_leads_the_additions() {
         let bin = std::path::Path::new("/home/u/.fnm/node-versions/v22/installation/bin/pi");
-        let inherited: Vec<std::path::PathBuf> =
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+        let mut inherited: Vec<std::path::PathBuf> = Vec::new();
+        for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+            if !inherited.contains(&dir) {
+                inherited.push(dir);
+            }
+        }
 
         let path = super::agent_path(bin);
         let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
