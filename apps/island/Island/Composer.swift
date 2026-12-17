@@ -85,6 +85,9 @@ final class Composer {
     /// The open panel's cards, from the screen's edge, and the menu bar or notch while it is shut: what bubbles by the island keep clear of.
     var cardHeight: CGFloat = 0
     var barHeight: CGFloat = 0
+    /// The corner's bubbles: how far down the window they start, and how wide one may grow.
+    var bubbleTop: CGFloat = 0
+    var bubbleWidth: CGFloat = 400
 
     /// Every event of every session: a bot's turn ending puts its reply up, unless Dray is in front, where the reader already reads it, or the reply is being read aloud.
     func heard(_ key: SessionKey, _ e: AgentEvent) {

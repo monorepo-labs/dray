@@ -834,12 +834,17 @@ final class Delegate: NSObject, NSApplicationDelegate {
         pills?.setFrame(NSRect(origin: origin, size: size), display: true)
         composer.barHeight = max(composer.notchHeight, screen.frame.maxY - screen.visibleFrame.maxY)
         // A strip as tall as the screen, the bubbles padded inside it, so the island moving moves them on a spring.
-        let wide = BubblesView.width + 24, vf = screen.visibleFrame
+        // In the corner they sit across 55–85% of the width, faces just left of that, from a fifth of the way down.
+        let sf = screen.frame, vf = screen.visibleFrame
+        composer.bubbleWidth = (sf.width * 0.3).rounded()
+        let lead = BubblesView.face + BubblesView.gutter + 8
+        let wide = composer.bubbleWidth + lead + 8
+        composer.bubbleTop = max(sf.height * 0.2 - (sf.maxY - vf.maxY), 12)
         let strip = switch (composer.bubblePlace, composer.placement) {
-        case (.corner, _): NSRect(x: vf.maxX - wide, y: vf.minY, width: wide, height: vf.height)
-        case (.island, .notch): NSRect(x: screen.frame.midX - wide / 2, y: screen.frame.minY, width: wide, height: screen.frame.height)
+        case (.corner, _): NSRect(x: sf.minX + sf.width * 0.55 - lead, y: vf.minY, width: wide, height: vf.height)
+        case (.island, .notch): NSRect(x: sf.midX - wide / 2, y: sf.minY, width: wide, height: sf.height)
         case (.island, .bottom):
-            NSRect(x: vf.midX - wide / 2, y: vf.minY + Self.hiddenDock(screen), width: wide, height: screen.frame.maxY - vf.minY - Self.hiddenDock(screen))
+            NSRect(x: vf.midX - wide / 2, y: vf.minY + Self.hiddenDock(screen), width: wide, height: sf.maxY - vf.minY - Self.hiddenDock(screen))
         }
         bubbles?.setFrame(strip, display: true)
     }

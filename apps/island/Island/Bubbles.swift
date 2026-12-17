@@ -1,13 +1,20 @@
 import SwiftUI
 
-/// A bot's finished reply on screen in place of the Done pill: one bubble a bot,
-/// two bots at most, the rest of a bot's messages waiting behind its front one.
+/// A bot's finished reply on screen in place of the Done pill: each bot's
+/// messages one under another beside its face, a few at a time, the rest
+/// waiting for room.
 @MainActor @Observable final class Bubbles {
     struct Message: Identifiable, Equatable {
         let id = UUID()
         let key: SessionKey
         let bot: Bot
         let text: String
+
+        /// Long enough to read at 200 words a minute, and a few seconds to notice it first.
+        var lasts: Duration {
+            let words = text.split(whereSeparator: \.isWhitespace).count
+            return .seconds(min(max(Double(words) * 0.3 + 4, 6), 60))
+        }
     }
 
     enum Place: String, CaseIterable {
@@ -15,12 +22,23 @@ import SwiftUI
         var label: String { self == .corner ? "Top Right" : "Island" }
     }
 
-    /// One queue a bot, in the order each first spoke; the front of each is its bubble.
+    static let perBot = 3
+    static let onScreen = 4
+
+    /// One queue a bot, in the order each first spoke.
     private(set) var queues: [[Message]] = []
-    var shown: ArraySlice<[Message]> { queues.prefix(2) }
+    /// What fits, by bot: each queue's oldest, three a bot and four in all, earlier bots first.
+    var shown: [[Message]] {
+        var room = Self.onScreen
+        return queues.compactMap { q in
+            let take = Array(q.prefix(min(Self.perBot, room)))
+            room -= take.count
+            return take.isEmpty ? nil : take
+        }
+    }
     /// Swipe travel per bubble.
     var offsets: [UUID: CGFloat] = [:]
-    /// Each front bubble's frame in its window, top-left origin: a trackpad swipe goes to the one under the fingers.
+    /// Each shown bubble's frame in its window, top-left origin: a trackpad swipe goes to the one under the fingers.
     @ObservationIgnored var frames: [UUID: CGRect] = [:]
     @ObservationIgnored var changed: () -> Void = {}
     /// The newest reply of each session's running turn.
@@ -60,8 +78,8 @@ import SwiftUI
     func clear(_ id: UUID) {
         offsets[id] = nil
         frames[id] = nil
-        guard let i = queues.firstIndex(where: { $0.first?.id == id }) else { return }
-        queues[i].removeFirst()
+        guard let i = queues.firstIndex(where: { $0.contains { $0.id == id } }) else { return }
+        queues[i].removeAll { $0.id == id }
         if queues[i].isEmpty { queues.remove(at: i) }
         changed()
     }
@@ -94,7 +112,7 @@ import SwiftUI
         let dx = offsets[id] ?? 0
         if abs(dx) > Self.throwAt {
             withAnimation(.easeOut(duration: 0.2)) { offsets[id] = dx < 0 ? -500 : 500 }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.clear(id) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { withAnimation(.spring(duration: 0.35)) { self.clear(id) } }
         } else {
             withAnimation(.spring(duration: 0.3, bounce: 0.3)) { offsets[id] = 0 }
         }
@@ -104,81 +122,75 @@ import SwiftUI
 struct BubblesView: View {
     @Bindable var composer: Composer
     var bubbles: Bubbles { composer.bubbles }
-    static let width: CGFloat = 340
+    static let face: CGFloat = 28
+    static let gutter: CGFloat = 8
 
-    /// Bubbles grow away from the island: down from the notch, up from above the Dock.
+    /// Groups grow away from the island: down from the notch, up from above the Dock.
     private var upward: Bool { composer.bubblePlace == .island && composer.placement == .bottom }
 
-    /// Clear of the island, open or shut, or of the menu bar in the corner.
+    /// Clear of the island, open or shut, or a fifth of the way down the screen in the corner.
     private var inset: CGFloat {
-        guard composer.bubblePlace == .island else { return 12 }
+        guard composer.bubblePlace == .island else { return composer.bubbleTop }
         let island = composer.shown ? composer.cardHeight : composer.placement == .notch ? composer.barHeight : 0
         return island + (composer.placement == .notch ? 8 : 20)
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            ForEach(upward ? Array(bubbles.shown.reversed()) : Array(bubbles.shown), id: \.first!.bot.id) { queue in
-                ZStack {
-                    // The ones waiting, as edges under the front.
-                    ForEach(Array(queue.dropFirst().prefix(2).enumerated()), id: \.element.id) { i, m in
-                        Bubble(message: m)
-                            .scaleEffect(1 - 0.05 * CGFloat(i + 1))
-                            .offset(y: CGFloat(i + 1) * (upward ? -7 : 7))
-                            .opacity(0.6)
-                            .zIndex(-Double(i + 1))
-                    }
-                    let m = queue[0]
-                    Bubble(message: m)
-                        .id(m.id)
-                        .offset(x: bubbles.offsets[m.id] ?? 0)
-                        .opacity(1 - min(abs(bubbles.offsets[m.id] ?? 0) / 400, 0.6))
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { bubbles.frames[m.id] = $0 }
-                        .gesture(DragGesture(minimumDistance: 6).onChanged { bubbles.offsets[m.id] = $0.translation.width }
-                            .onEnded { _ in bubbles.release(m.id) })
-                        .task(id: m.id) {
-                            try? await Task.sleep(for: .seconds(30))
-                            withAnimation(.easeOut(duration: 0.4)) { bubbles.clear(m.id) }
+        let groups = bubbles.shown
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(upward ? groups.reversed() : groups, id: \.first!.bot.id) { group in
+                HStack(alignment: .top, spacing: Self.gutter) {
+                    BotFace(bot: group[0].bot, size: Self.face)
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(group) { m in
+                            Bubble(text: m.text)
+                                .offset(x: bubbles.offsets[m.id] ?? 0)
+                                .opacity(1 - min(abs(bubbles.offsets[m.id] ?? 0) / 400, 0.6))
+                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { bubbles.frames[m.id] = $0 }
+                                .gesture(DragGesture(minimumDistance: 6).onChanged { bubbles.offsets[m.id] = $0.translation.width }
+                                    .onEnded { _ in bubbles.release(m.id) })
+                                // Its clock starts once it is on screen, not while it waited for room.
+                                .task(id: m.id) {
+                                    try? await Task.sleep(for: m.lasts)
+                                    withAnimation(.easeOut(duration: 0.4)) { bubbles.clear(m.id) }
+                                }
+                                .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity))
                         }
-                        .transition(.asymmetric(insertion: .scale(scale: 0.9).combined(with: .opacity), removal: .opacity))
+                    }
+                    // A message hugs its words, up to this.
+                    .frame(width: composer.bubbleWidth, alignment: .leading)
                 }
-                .transition(.move(edge: composer.bubblePlace == .corner ? .trailing : upward ? .bottom : .top).combined(with: .opacity))
+                .transition(.opacity)
             }
         }
         .padding(.top, upward ? 0 : inset)
         .padding(.bottom, upward ? inset : 0)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity,
-               alignment: composer.bubblePlace == .corner ? .topTrailing : upward ? .bottom : .top)
-        .animation(.spring(duration: 0.4, bounce: 0.2), value: bubbles.queues.map { $0.map(\.id) })
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: upward ? .bottomLeading : .topLeading)
+        .animation(.spring(duration: 0.4, bounce: 0.15), value: groups.map { $0.map(\.id) })
         .animation(.spring(duration: 0.35, bounce: 0.2), value: inset)
         .environment(\.colorScheme, .dark)
     }
 }
 
+/// Drawn as the app's bot chat draws a message: `rounded-2xl bg-muted px-3.5 py-2 text-chat`.
 private struct Bubble: View {
-    let message: Bubbles.Message
+    let text: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            BotFace(bot: message.bot, size: 28)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(message.bot.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
-                Text(inlineMarkdown(message.text))
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white)
-                    .lineLimit(6)
-                    .fixedSize(horizontal: false, vertical: true)
+        Text(inlineMarkdown(text))
+            .font(.system(size: 15))
+            .lineSpacing(5)
+            .foregroundStyle(.white)
+            .lineLimit(8)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .fixedSize(horizontal: false, vertical: true)
+            .background {
+                // The dark ramp's `--muted`, oklch(0.269 0 0).
+                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(white: 0.15))
+                    .shadow(color: .black.opacity(0.3), radius: 10, y: 3)
             }
-            Spacer(minLength: 0)
-        }
-        .padding(12)
-        .frame(width: BubblesView.width)
-        .background {
-            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.black)
-                .overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(.white.opacity(0.1), lineWidth: 1) }
-                .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
