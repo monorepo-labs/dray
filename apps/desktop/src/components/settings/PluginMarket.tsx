@@ -2,7 +2,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, ChevronDown, Copy, ShieldAlert, Trash2 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { CheckIcon, PluginIcon, RefreshIcon } from "@/components/DrayIcons";
+import { CheckIcon, DownloadIcon, PluginIcon, RefreshIcon } from "@/components/DrayIcons";
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
 import { Button } from "@/components/ui/button";
@@ -105,9 +105,24 @@ function ListYours() {
 
 const COMPACT = new Intl.NumberFormat("en", { notation: "compact" });
 
-/// "1 install", "12 installs", "1.2K installs".
-export function installsLabel(n: number): string {
-  return `${COMPACT.format(n)} ${n === 1 ? "install" : "installs"}`;
+/// Who made it, as their GitHub face and login, and its installs beside a
+/// download mark, hidden while there are none.
+function ListingMeta({ listing }: { listing: PluginListing }) {
+  const n = listing.installs ?? 0;
+  return (
+    <span className="flex items-center gap-3">
+      <span className="flex min-w-0 items-center gap-1">
+        <img src={`https://github.com/${listing.author}.png?size=32`} alt="" className="size-3.5 shrink-0 rounded-full bg-muted" />
+        <span className="truncate">{listing.author}</span>
+      </span>
+      {n > 0 && (
+        <span className="flex items-center gap-1 [&>svg]:size-3.5" aria-label={`${n} ${n === 1 ? "install" : "installs"}`}>
+          <DownloadIcon />
+          {COMPACT.format(n)}
+        </span>
+      )}
+    </span>
+  );
 }
 
 function ListingIcon({ listing }: { listing: PluginListing }) {
@@ -155,12 +170,7 @@ function ListingRow({
     <CardRow
       icon={<ListingIcon listing={listing} />}
       title={listing.title}
-      detail={
-        <span className="line-clamp-1">
-          By {listing.author}
-          {!!listing.installs && ` · ${installsLabel(listing.installs)}`}
-        </span>
-      }
+      detail={<ListingMeta listing={listing} />}
       below={error && <span className="text-destructive">{error}</span>}
     >
       {busy ? (

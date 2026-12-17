@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { installsLabel, kindLabel, sourceUrl, type PluginListing } from "@/lib/plugins";
+import { installs, kindLabel, sourceUrl, type PluginListing } from "@/lib/plugins";
 
 import { LINK } from "../download/styles";
 
@@ -37,17 +37,33 @@ export function PluginCard({ plugin: p }: { plugin: PluginListing }) {
             </span>
           </h2>
           <p className="text-[15px] leading-[22px] text-[#8A8A8A] light:text-[#6B6B6B]">{p.description}</p>
-          <p className="mt-2 text-[13px] leading-5 text-[#8A8A8A] light:text-[#6B6B6B]">
-            By{" "}
-            <a href={`https://github.com/${p.author}`} className={LINK}>
+          <p className="mt-2 flex flex-wrap items-center gap-x-1.5 text-[13px] leading-5 text-[#8A8A8A] light:text-[#6B6B6B]">
+            <a href={`https://github.com/${p.author}`} className={`inline-flex items-center gap-1.5 ${LINK}`}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={`https://github.com/${p.author}.png?size=40`} alt="" width={16} height={16} className="size-4 rounded-full" />
               {p.author}
             </a>
-            {" · "}
+            <span aria-hidden>·</span>
             <a href={sourceUrl(p)} className={LINK}>
               Source
             </a>
-            {p.version && ` · ${p.version}`}
-            {installsLabel(p.installs) && ` · ${installsLabel(p.installs)}`}
+            {p.version && (
+              <>
+                <span aria-hidden>·</span>
+                {p.version}
+              </>
+            )}
+            {installs(p.installs) && (
+              <>
+                <span aria-hidden>·</span>
+                <span className="inline-flex items-center gap-1" aria-label={`${p.installs} ${p.installs === 1 ? "install" : "installs"}`}>
+                  <svg viewBox="0 0 16 16" aria-hidden className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10" />
+                  </svg>
+                  {installs(p.installs)}
+                </span>
+              </>
+            )}
           </p>
         </div>
         <button
