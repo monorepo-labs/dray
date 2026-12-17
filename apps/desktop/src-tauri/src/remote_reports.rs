@@ -128,6 +128,23 @@ pub async fn disown(child: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `real`, a canonical path, is a video or picture a report waiting
+/// here names, so `/file` serves it to the bot's server collecting the report
+/// (#2265): `read_file` is the older route and answers pictures to 5 MB alone.
+/// Widens nothing a token holder lacks, since `read_file` reads any file here.
+pub async fn names_proof(real: &std::path::Path) -> bool {
+    let Ok(path) = outbox_path().await else { return false };
+    let outbox: Outbox = store::read_json(&path).await.unwrap_or_default();
+    for report in &outbox.pending {
+        for proof in proof_paths(&report.text, &report.id) {
+            if crate::platform::canonicalize(proof.path).await.is_ok_and(|p| p == real) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// How long a report waits for collecting. A bot's server that removed this
 /// machine, or never came back, says nothing, so nothing else clears its share.
 const KEEP_FOR: u64 = 7 * 24 * 60 * 60;
@@ -885,11 +902,11 @@ mod collect {
         size
     }
 
-    /// Copies `path` on `saved` to `local`. `/file` there serves recordings,
-    /// attachments and shots alone, so a file anywhere else — a screenshot in
-    /// the task's home — goes through `read_file`, the Files view's route on
-    /// every server since #416: a picture's bytes come back inline, and a video
-    /// is admitted to `/file` by that read, so no far server needs updating.
+    /// Copies `path` on `saved` to `local`, through `/file`, which serves what
+    /// a waiting report names ([`names_proof`]). A server from before that
+    /// serves recordings, attachments and shots alone, so a file anywhere else
+    /// goes through `read_file`, the Files view's route since #416: a picture's
+    /// bytes inline, to 5 MB, and a video admitted to `/file` by that read.
     async fn fetch_any(
         saved: &machines::Saved,
         base: &str,
@@ -901,9 +918,12 @@ mod collect {
         if tokio::fs::try_exists(local).await.unwrap_or(false) {
             return Ok(());
         }
+        // Only a far refusal tries the older route: a local write or the
+        // budget would fail the same way again, after a second download.
         let served = match fetch_file(base, token, path, local, left).await {
             Ok(()) => return Ok(()),
-            Err(e) => e,
+            Err(e) if refused(&e) => e,
+            Err(e) => return Err(e),
         };
         let read = tokio::time::timeout(VIDEO_FETCH, machines::call(saved, "read_file", json!({ "path": path })))
             .await
@@ -919,6 +939,12 @@ mod collect {
             }
             other => anyhow::bail!("not a picture or video there: {other:?}"),
         }
+    }
+
+    /// The far `/file` answered 4xx: a server from before `names_proof`, or a
+    /// file it does not hold.
+    fn refused(e: &anyhow::Error) -> bool {
+        e.downcast_ref::<reqwest::Error>().and_then(|e| e.status()).is_some_and(|s| s.is_client_error())
     }
 
     /// Copies `path` on the far machine to `local` through its `/file`,
