@@ -2511,6 +2511,8 @@ async fn step_to(p: Account, repo: &str, at: usize, state: StepState, detail: Op
 
 /// [`base_sandbox`]'s word for a sandbox made from the base there is.
 const FROM_BASE: &str = "From base";
+/// A base sandbox made from Dray's image, before its logins are copied in.
+const FROM_IMAGE: &str = "From image";
 
 /// The size `base` builds at: the one a build last moved up to for memory,
 /// or [`base_size`] where that is larger.
@@ -2590,13 +2592,10 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
         let snapshot = base.snapshot.as_deref().unwrap_or_default();
         create(c, Source::Snapshot(snapshot), &name, &mint_token(), &size, false).await.map(|id| (id, FROM_BASE.to_string()))
     } else if let Some(home) = home.as_ref().filter(|_| p.forks()) {
-        c.fork(home, &size).await.map(|id| (id, from_home))
+        c.fork(home, &size).await.map(|id| (id, from_home.clone()))
     } else {
-        // With a sign-ins sandbox it can't copy, the logins are copied in
-        // after the clone, as onto a base being rebuilt.
-        let from = if home.is_some() { FROM_BASE } else { "None" };
         let image = image(c, &|_: &str| {}).await?;
-        create(c, from_image(p.provider, &image), &name, &mint_token(), &size, false).await.map(|id| (id, from.to_string()))
+        create(c, from_image(p.provider, &image), &name, &mint_token(), &size, false).await.map(|id| (id, FROM_IMAGE.to_string()))
     };
     let (id, from) = match made {
         Ok(made) => made,
@@ -2613,9 +2612,26 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
     edit_base(p, repo, |b| b.sandbox = Some(id.clone())).await?;
     let awake = Awake::keep(c, &id);
     c.wait_running(&id, START).await?;
-    if from == "None" || from == FROM_BASE && !current {
+    if from == FROM_IMAGE || from == FROM_BASE && !current {
         ready_stock(c, &id).await?;
     }
+    // With a sign-ins sandbox it can't copy, the logins are copied in before
+    // the clone, which a private repo needs them for.
+    let from = if from != FROM_IMAGE {
+        from
+    } else if home.is_none() {
+        "None".to_string()
+    } else {
+        match copy_logins(c, &id).await {
+            Ok(true) => from_home,
+            Ok(false) => "None".to_string(),
+            Err(e) => {
+                eprintln!("[byo {}] couldn't copy the sign-ins to {repo}'s base: {e}", p.id());
+                edit_base(p, repo, |b| b.logins_due = true).await?;
+                "None".to_string()
+            }
+        }
+    };
     Ok(Made { id, from, size, awake })
 }
 

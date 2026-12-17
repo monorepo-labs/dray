@@ -68,6 +68,19 @@ async function api(key, method, path, { body, raw, query } = {}) {
 
 const box = (id) => `/boxes/${encodeURIComponent(id)}`;
 
+/// A box whose snapshot still uploads can't go, though the snapshot already
+/// reads complete; that takes a minute or two.
+async function deleteBox(key, id) {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await api(key, "DELETE", box(id));
+    } catch (e) {
+      if (tries >= 50 || !/still uploading/i.test(e.message)) throw e;
+      await sleep(10_000);
+    }
+  }
+}
+
 /// A Cubicle box name: lowercase, digits and dashes, unique per org.
 function boxName(label) {
   const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
@@ -192,17 +205,8 @@ const commands = {
   },
 
   async delete(key, { id }) {
-    // A box whose snapshot still uploads can't go, though the snapshot
-    // already reads complete; that takes a minute or two.
-    for (let tries = 0; ; tries++) {
-      try {
-        await api(key, "DELETE", box(id));
-        return {};
-      } catch (e) {
-        if (tries >= 50 || !/still uploading/i.test(e.message)) throw e;
-        await sleep(10_000);
-      }
-    }
+    await deleteBox(key, id);
+    return {};
   },
 
   async exec(key, { id, script, env, timeout }) {
@@ -224,7 +228,14 @@ const commands = {
       const made = await api(key, "POST", "/boxes", {
         body: { name: boxName("dray fork"), size, snapshotId: snap.id, includeMemory: false, pauseOnIdleSeconds: 1800 },
       });
-      await waitFor(() => api(key, "GET", box(made.id)), (b) => b.state !== "creating", { what: "the copy" });
+      // Dray never hears of a copy whose id it isn't given, so one that
+      // fails to come up goes here.
+      try {
+        await waitFor(() => api(key, "GET", box(made.id)), (b) => b.state !== "creating", { what: "the copy" });
+      } catch (e) {
+        await deleteBox(key, made.id).catch(() => {});
+        throw e;
+      }
       return { id: made.id };
     } finally {
       await waitFor(

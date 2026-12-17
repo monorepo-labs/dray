@@ -360,10 +360,17 @@ pub async fn call(id: &'static str, key: &str, command: &str, args: Value, wait:
         .spawn()
         .map_err(|e| Refusal::new(who, &format!("adapter didn't start: {e}")))?;
     let request = json!({ "protocol": PROTOCOL, "command": command, "key": key, "args": args });
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(format!("{request}\n").as_bytes()).await;
-    }
-    let out = match tokio::time::timeout(wait, child.wait_with_output()).await {
+    // Written beside the reads and under the same deadline: an adapter that
+    // logs before reading a large request, or never reads it, can't hang us.
+    let stdin = child.stdin.take();
+    let line = format!("{request}\n");
+    let write = async move {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(line.as_bytes()).await;
+        }
+    };
+    let run = async { tokio::join!(write, child.wait_with_output()).1 };
+    let out = match tokio::time::timeout(wait, run).await {
         Ok(Ok(out)) => out,
         Ok(Err(e)) => return Err(Refusal::new(who, &format!("adapter failed: {e}"))),
         Err(_) => return Err(Refusal { unreached: true, ..Refusal::new(who, &format!("adapter didn't answer {command} in time.")) }),
@@ -772,6 +779,30 @@ pub mod tests {
         assert_eq!(serde_json::to_value(gone).unwrap(), "gonetool");
         assert_eq!(serde_json::from_value::<Provider>(json!("instabox")).unwrap(), Provider::Instabox);
         assert_eq!(gone.metric(), "adapter");
+    }
+
+    /// A program that fills both its output pipes before reading a large
+    /// request still answers, and one that never answers is cut off on time.
+    #[tokio::test]
+    async fn a_call_never_waits_on_a_full_pipe() {
+        let dir = Scratch(std::env::temp_dir().join(format!("dray-adapter-{}", uuid::Uuid::new_v4().simple())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let mut m = manifest("fakepipe");
+        m.run = vec!["bash".into(), "adapter.sh".into()];
+        let script = "head -c 300000 /dev/zero | tr '\\0' x >&2\nhead -c 300000 /dev/zero | tr '\\0' y\necho\ncat >/dev/null\n[ \"$1\" = slow ] && sleep 30\necho '{\"ok\":{\"done\":true}}'\n";
+        std::fs::write(dir.0.join("adapter.sh"), script).unwrap();
+        pin(m, dir.0.clone());
+        let big = "z".repeat(1 << 20);
+        let calling = call("fakepipe", "k", "write_file", json!({ "text": big }), Duration::from_secs(20));
+        let answered = tokio::time::timeout(Duration::from_secs(30), calling).await.expect("hung on a full pipe").unwrap();
+        assert_eq!(answered["done"], true);
+
+        let mut m = manifest("fakeslow");
+        m.run = vec!["bash".into(), "adapter.sh".into(), "slow".into()];
+        pin(m, dir.0.clone());
+        let started = std::time::Instant::now();
+        let e = call("fakeslow", "k", "get", json!({}), Duration::from_secs(2)).await.unwrap_err();
+        assert!(e.unreached && started.elapsed() < Duration::from_secs(10), "{e}");
     }
 
     #[test]
