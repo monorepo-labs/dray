@@ -146,13 +146,29 @@ fn clean_name(name: &str) -> Result<String, String> {
 
 pub type Change = (Profiles, Profiles);
 
-pub fn create(name: &str) -> Result<(Profile, Change), String> {
+/// A new profile's id, minted before it is listed so a copy can be laid down
+/// in its directory first.
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// A name as it would be stored, refused where empty or already taken.
+pub fn free_name(name: &str) -> Result<String, String> {
+    let name = clean_name(name)?;
+    if read().named(&name, None) {
+        return Err(format!("There is already a profile named {name}"));
+    }
+    Ok(name)
+}
+
+/// Lists a profile under `id`, from [`new_id`].
+pub fn create(id: &str, name: &str) -> Result<(Profile, Change), String> {
     let name = clean_name(name)?;
     let (profile, before, after) = update(|p| {
         if p.named(&name, None) {
             return Err(format!("There is already a profile named {name}"));
         }
-        let profile = Profile { id: uuid::Uuid::new_v4().simple().to_string(), name: name.clone() };
+        let profile = Profile { id: id.to_string(), name: name.clone() };
         p.profiles.push(profile.clone());
         Ok(profile)
     })?;

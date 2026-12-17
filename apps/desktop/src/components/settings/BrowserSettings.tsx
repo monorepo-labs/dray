@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, Copy, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
@@ -7,6 +7,14 @@ import SettingRow from "@/components/settings/SettingRow";
 import { SpaceNameField } from "@/components/settings/SpacesSettings";
 import { GlobeIcon, UserIcon } from "@/components/DrayIcons";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import {
   createProfile,
@@ -30,6 +38,10 @@ export default function BrowserSettings() {
   const [naming, setNaming] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // What a new profile starts from: `""` empty, else a profile's id to copy.
+  const [copyFrom, setCopyFrom] = useState("");
+  // A copy takes a moment; the field stays up, its answer held.
+  const [creating, setCreating] = useState(false);
 
   if (!state) return null;
 
@@ -40,14 +52,47 @@ export default function BrowserSettings() {
       setNaming(null);
       return;
     }
+    if (creating) return;
+    setCreating(true);
     // Held open on a refusal (a taken name), so the typing is not lost.
-    (id ? renameProfile(id, name) : createProfile(name))
+    (id ? renameProfile(id, name) : createProfile(name, copyFrom || null))
       .then(() => {
         setNaming(null);
         setError(null);
       })
-      .catch((e: unknown) => setError(String(e)));
+      .catch((e: unknown) => setError(String(e)))
+      .finally(() => setCreating(false));
   };
+
+  const source = state.profiles.find((p) => p.id === copyFrom);
+  const copyPicker = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          aria-label="Copy from"
+          className="max-w-44 shrink-0 gap-1 px-2 text-ui text-muted-foreground"
+        >
+          <Copy className="size-3.5 shrink-0" />
+          <span className="truncate">{source ? `Copy of ${source.name}` : "Empty"}</span>
+          <ChevronDown className="size-3 shrink-0 opacity-60" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuLabel className="text-xs text-muted-foreground">Copy from</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={source ? copyFrom : ""} onValueChange={setCopyFrom}>
+          <DropdownMenuRadioItem value="" className="text-ui">
+            Empty
+          </DropdownMenuRadioItem>
+          {state.profiles.map((p) => (
+            <DropdownMenuRadioItem key={p.id} value={p.id} className="text-ui">
+              <span className="truncate">{p.name}</span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 
   const field = (id: string, initial: string) => (
     <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -55,7 +100,8 @@ export default function BrowserSettings() {
         label={id ? `Rename ${initial}` : "New profile"}
         initial={initial}
         placeholder="Profile name"
-        action={id ? "Save" : "Create"}
+        action={id ? "Save" : creating ? "Copying…" : "Create"}
+        beside={id ? undefined : copyPicker}
         onCommit={(value) => commit(id, value)}
         onCancel={() => {
           setNaming(null);
@@ -69,7 +115,7 @@ export default function BrowserSettings() {
   return (
     <>
       <SettingsCard>
-        <SettingRow id={perTaskId} icon={<GlobeIcon />} label="One profile per task">
+        <SettingRow id={perTaskId} icon={<GlobeIcon />} label="New fresh profile per task">
           <Switch
             id={perTaskId}
             checked={state.perTask}
@@ -87,6 +133,7 @@ export default function BrowserSettings() {
             onClick={() => {
               setConfirming(null);
               setError(null);
+              setCopyFrom("");
               setNaming("");
             }}
             className="-my-1 pl-2 text-muted-foreground"

@@ -362,6 +362,7 @@ export function SpaceNameField({
   action,
   placeholder = "Space name",
   allowEmpty = false,
+  beside,
   onCommit,
   onCancel,
 }: {
@@ -371,6 +372,8 @@ export function SpaceNameField({
   placeholder?: string;
   /// For a name with a default behind it, where empty means "use that".
   allowEmpty?: boolean;
+  /// Drawn between the field and its answers: a choice made with the name.
+  beside?: React.ReactNode;
   onCommit: (value: string) => void;
   onCancel: () => void;
 }) {
@@ -411,6 +414,7 @@ export function SpaceNameField({
         }}
         className="flex-1 text-ui"
       />
+      {beside}
       {/* Default size, which is the field's own height — `sm` beside it left
           the two answers sitting a pixel proud of the box they answer for. */}
       <Button variant="ghost" onClick={onCancel} className="text-ui">

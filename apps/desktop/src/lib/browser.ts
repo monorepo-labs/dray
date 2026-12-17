@@ -712,7 +712,9 @@ export const setSpaceProfile = (space: string, profile: string | null) =>
 export const renameSpaceProfile = (from: string, to: string | null) =>
   invoke("browser_profile_space_rename", { from, to }).catch(() => undefined);
 
-export const createProfile = (name: string) => invoke<BrowserProfile>("browser_profile_create", { name });
+/// `from` copies that profile's sign-ins, cookies and history; `null` starts empty.
+export const createProfile = (name: string, from: string | null = null) =>
+  invoke<BrowserProfile>("browser_profile_create", { name, from });
 export const renameProfile = (id: string, name: string) => invoke("browser_profile_rename", { id, name });
 export const deleteProfile = (id: string) => invoke("browser_profile_delete", { id });
 export const setPerTaskProfiles = (on: boolean) => invoke("browser_profile_per_task", { on });

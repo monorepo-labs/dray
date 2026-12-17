@@ -2868,11 +2868,109 @@ pub fn browser_profiles() -> profiles::Profiles {
     profiles::read()
 }
 
+/// Makes a profile, empty or holding a copy of `from`'s sign-ins, cookies and
+/// history. Async, since the copy waits on the main thread's cookie flush.
 #[tauri::command]
-pub fn browser_profile_create(name: String) -> Result<profiles::Profile, String> {
-    let (profile, change) = profiles::create(&name)?;
-    profiles_changed(change);
-    Ok(profile)
+pub async fn browser_profile_create(name: String, from: Option<String>) -> Result<profiles::Profile, String> {
+    tauri::async_runtime::spawn_blocking(move || create_profile(&name, from.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The copy is laid down before the profile is listed, so no tab can open it
+/// half copied, and taken off again where listing then fails.
+fn create_profile(name: &str, from: Option<&str>) -> Result<profiles::Profile, String> {
+    let id = profiles::new_id();
+    let dir = browser_dir().join(profiles::profile_dir(&id));
+    if let Some(from) = from {
+        profiles::free_name(name)?;
+        if !profiles::read().profiles.iter().any(|p| p.id == from) {
+            return Err("No such profile".into());
+        }
+        let source = profiles::profile_dir(from);
+        flush_cookies(&source);
+        history::flush();
+        let source = browser_dir().join(source);
+        if source.is_dir() {
+            if let Err(e) = copy_profile(&source, &dir) {
+                automation::discard(dir);
+                return Err(format!("Could not copy the profile: {e}"));
+            }
+        }
+    }
+    match profiles::create(&id, name) {
+        Ok((profile, change)) => {
+            profiles_changed(change);
+            Ok(profile)
+        }
+        Err(e) => {
+            if dir.exists() {
+                automation::discard(dir);
+            }
+            Err(e)
+        }
+    }
+}
+
+wrap_completion_callback! {
+    struct Flushed {
+        done: std::sync::mpsc::SyncSender<()>,
+    }
+
+    impl CompletionCallback {
+        fn on_complete(&self) {
+            let _ = self.done.try_send(());
+        }
+    }
+}
+
+/// Writes an open profile's cookies to disk, which Chromium otherwise does on
+/// its own clock (every 30s or so), so a sign-in made a moment ago is in the
+/// copy. Waits at most two seconds; a closed profile has nothing pending.
+fn flush_cookies(dir: &str) {
+    let Some(ctx) = CONTEXTS.lock().unwrap().as_ref().and_then(|m| m.get(dir).cloned()) else { return };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let posted = on_main(move || {
+        let mut done = Flushed::new(tx);
+        if let Some(manager) = ctx.cookie_manager(None) {
+            manager.flush_store(Some(&mut done));
+        }
+    });
+    if posted.is_ok() {
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+    }
+}
+
+/// Caches, rebuilt on demand and often most of a profile's size.
+const NOT_COPIED: [&str; 8] = [
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GrShaderCache",
+    "ShaderCache",
+    "dray-tabs.json",
+];
+
+/// Copies a profile directory, bar its caches and links (Chromium's
+/// `Singleton*` locks are links, and belong to the profile they name).
+fn copy_profile(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if NOT_COPIED.iter().any(|n| name == *n) {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_profile(&entry.path(), &to.join(&name))?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), to.join(&name))?;
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
