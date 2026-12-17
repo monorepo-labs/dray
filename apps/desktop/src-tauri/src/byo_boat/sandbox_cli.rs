@@ -20,9 +20,9 @@ pub async fn answer_plugin(request: PluginRequest) -> Response {
         PluginRequest::List => Ok(data(&super::sandbox_plugins().await)),
         PluginRequest::Remove { id } => {
             let id = id.trim().to_ascii_lowercase();
-            let connected = super::conns().await.iter().any(|c| c.account.provider.id() == id);
-            super::plugin::remove(&id, connected).await.map(|()| json!({ "id": id }))
+            super::plugin_remove(id.clone()).await.map(|()| json!({ "id": id }))
         }
+        PluginRequest::Listing { name } => super::market::listing(&name).await.map(|l| data(&l)),
     };
     match done {
         Ok(data) => Response::Plugin { data },

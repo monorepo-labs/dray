@@ -8,8 +8,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import Spinner from "@/components/ui/spinner";
 import { useCopied } from "@/hooks/useCopied";
-import { DEVICE } from "@/lib/platform";
-import { agentPrompt, GUIDE, needLine, TAILSCALE_DNS_PAGE, TAILSCALE_DOWNLOAD } from "@/lib/tailscale";
+import { TAILSCALE_PROMPT } from "@/lib/copyPrompts";
+import { GUIDE, needLine, TAILSCALE_DNS_PAGE, TAILSCALE_DOWNLOAD } from "@/lib/tailscale";
 import { invoke } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { TailscaleNeed } from "@/types/events";
@@ -131,7 +131,7 @@ export function TailscaleGuideDialog({ open, onOpenChange }: { open: boolean; on
             </li>
           ))}
         </ol>
-        <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void copy(agentPrompt(DEVICE))}>
+        <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void copy(TAILSCALE_PROMPT)}>
           {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
           Copy agent prompt
         </Button>
@@ -171,7 +171,7 @@ export function TailscaleGuideButton() {
 function CopyPromptButton() {
   const [copied, copy] = useCopied();
   return (
-    <IconAction label="Copy agent prompt" onClick={() => void copy(agentPrompt(DEVICE))}>
+    <IconAction label="Copy agent prompt" onClick={() => void copy(TAILSCALE_PROMPT)}>
       {copied ? <Check /> : <Copy />}
     </IconAction>
   );

@@ -35,28 +35,6 @@ export const GUIDE: GuideStep[] = [
   { text: "Pick Tailscale here, then pair each device from its QR" },
 ];
 
-/// The prompt a reader hands their own agent where Dray can't set Tailscale
-/// up itself. Every step, whichever one is missing: an agent checks each
-/// cheaply, and a prompt naming one step goes stale the moment that one is done.
-export function agentPrompt(machine: "mac" | "linux" | "windows" | null): string {
-  const where = machine === "mac" ? "Mac" : machine === "windows" ? "PC" : "machine";
-  const steps = [
-    `Install Tailscale if it isn't installed (${TAILSCALE_DOWNLOAD}).`,
-    "Make sure Tailscale is running and signed in to my tailnet: `tailscale status` should list this machine.",
-    `Make sure the tailnet has MagicDNS and HTTPS Certificates on (${TAILSCALE_DNS_PAGE}).`,
-  ];
-  if (machine !== "mac" && machine !== "windows") {
-    steps.push("Let my user change Tailscale's settings without sudo: `sudo tailscale set --operator=$USER`.");
-  }
-  return [
-    `Set up Tailscale on this ${where} so the Dray server on it can be reached over my tailnet.`,
-    "",
-    ...steps.map((step, i) => `${i + 1}. ${step}`),
-    "",
-    "Don't run `tailscale serve` yourself; Dray does that once this is done. Tell me when a step needs me, like signing in in a browser.",
-  ].join("\n");
-}
-
 /// The row's label for what Tailscale still wants on the server.
 export function needLine(need: TailscaleNeed): string {
   switch (need.kind) {

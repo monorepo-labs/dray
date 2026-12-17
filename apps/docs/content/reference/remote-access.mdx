@@ -121,9 +121,20 @@ Tailscale keeps the server on your own tailnet at `wss://<machine>.<tailnet>.ts.
 4. Turn on HTTPS certificates for the tailnet, in Tailscale's [DNS settings](https://login.tailscale.com/admin/dns).
 5. Pick Tailscale in Dray, then pair each device from its QR.
 
+#### Set it up with an agent
+
+The copy button on the Tailscale choice, and **Copy agent prompt** in the guide, copy a prompt that sends your coding agent here. Agent, run this on the machine the Dray server runs on, checking each step before changing anything:
+
+1. Install Tailscale if it isn't installed ([download](https://tailscale.com/download)).
+2. Make sure Tailscale is running and signed in to the reader's tailnet: `tailscale status` should list this machine.
+3. Make sure the tailnet has MagicDNS and HTTPS Certificates on, in Tailscale's [DNS settings](https://login.tailscale.com/admin/dns).
+4. On Linux, let the reader's user change Tailscale's settings without sudo: `sudo tailscale set --operator=$USER`. Skip this on a Mac or Windows.
+
+Don't run `tailscale serve` yourself: Dray does that once this is done. Tell the reader when a step needs them, such as signing in in a browser.
+
 **Turn it on.** Press **Remote** on a server's row, then pick **Tailscale** (three joined dots) or **Dray relay** (two arcs). The pick turns Remote on. **Cancel** leaves it off. While it is on, the Remote chip shows the picked icon.
 
-- **What is missing.** If Tailscale on the server is missing, signed out, not running, or the tailnet has HTTPS certificates off, the row says so, with a button where Dray can fix it (on Linux with sudo it installs Tailscale too), or a command to run. The copy button on the Tailscale choice, and **Copy agent prompt** in the guide, copy a prompt for your coding agent to set Tailscale up.
+- **What is missing.** If Tailscale on the server is missing, signed out, not running, or the tailnet has HTTPS certificates off, the row says so, with a button where Dray can fix it (on Linux with sudo it installs Tailscale too), or a command to run. The copy button on the Tailscale choice, and **Copy agent prompt** in the guide, copy a prompt for your coding agent to set Tailscale up by [these steps](#set-it-up-with-an-agent).
 - **Every device needs Tailscale on.** A phone or Mac with Tailscale off cannot reach the server. The Mac app says it is reachable only over Tailscale.
 - **Switching.** Turn Remote off, then pick the other way. The address changes, so pair your devices again.
 - Dray uses `tailscale serve` on HTTPS port 443. If something else is already served there, Dray leaves it alone and says what it found.

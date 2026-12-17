@@ -1,5 +1,8 @@
+import { useEffect } from "react";
+
 import { BoatIcon } from "@/components/DrayIcons";
-import { providerLabel, type SandboxProvider } from "@/lib/byoBoat";
+import { isPlugin, providerLabel, type SandboxProvider } from "@/lib/byoBoat";
+import { ensurePluginMarket, usePluginIcon } from "@/lib/pluginMarket";
 
 /// A sandbox provider's mark, wherever a machine on it is named. Boat's is
 /// Dray's own drawing; the rest are plain shapes until each gets one.
@@ -14,8 +17,25 @@ export default function SandboxIcon({ provider, className }: { provider: Sandbox
     case "e2b":
       return <BracketsIcon className={className} />;
     default:
-      return <LetterIcon letter={providerLabel(provider).slice(0, 1).toUpperCase()} className={className} />;
+      return <PluginMark provider={provider} className={className} />;
   }
+}
+
+/// A plugin's mark from its marketplace listing, else its name's first letter.
+/// An `<svg>` either way, so every `[&>svg]` size rule a caller sets holds.
+function PluginMark({ provider, className }: { provider: SandboxProvider; className?: string }) {
+  const icon = usePluginIcon(provider);
+  useEffect(() => {
+    if (isPlugin(provider)) ensurePluginMarket();
+  }, [provider]);
+  if (icon) {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden className={className}>
+        <image href={icon} width="24" height="24" preserveAspectRatio="xMidYMid meet" />
+      </svg>
+    );
+  }
+  return <LetterIcon letter={providerLabel(provider).slice(0, 1).toUpperCase()} className={className} />;
 }
 
 /// A plugin's mark (#2247): its name's first letter on the tile the others use.

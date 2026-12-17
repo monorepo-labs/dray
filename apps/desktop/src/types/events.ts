@@ -2129,6 +2129,54 @@ behavior: PermissionBehavior, };
  */
 export type PermissionOptionKind = "once" | "always_rule" | "always_directory" | "switch_mode" | "deny";
 
+/**
+ * One plugin in the marketplace, as Settings draws it on its kind's page.
+ */
+export type PluginListing = { 
+/**
+ * What `dray plugin add` takes, and the manifest's id.
+ */
+name: string, kind: string, 
+/**
+ * The manifest's own name.
+ */
+title: string, description: string, 
+/**
+ * A GitHub login.
+ */
+author: string, 
+/**
+ * `owner/name` on GitHub.
+ */
+repo: string, 
+/**
+ * The full sha installed, never a branch.
+ */
+commit: string, 
+/**
+ * The folder holding the manifest, where it isn't the repo's root.
+ */
+path: string | null, version: string | null, 
+/**
+ * A URL in the index; a `data:` URL once read here, so the webview
+ * needs no new host in its CSP and a remote client none at all.
+ */
+icon: string | null, 
+/**
+ * Downloads of its release files across versions, GitHub's own count,
+ * which the registry writes in once a day.
+ */
+installs: number | null, 
+/**
+ * The `.tar.gz` of the plugin's folder at `commit`, on a dray-plugins
+ * release: what installs, and what GitHub counts downloads of.
+ */
+archive: string | null, 
+/**
+ * That file's SHA-256, lowercase hex.
+ */
+sha256: string | null, };
+
 export type PrCheck = { name: string, state: CheckState, 
 /**
  * Where the log lives. `None` for a check that reports no link.
@@ -2641,7 +2689,12 @@ id: string, provider: Provider, account: BoatAccount, };
 /**
  * What Settings and `dray plugin ls` show of one.
  */
-export type SandboxPlugin = { id: string, name: string, keyUrl: string | null, version: string | null, commands: Array<string>, };
+export type SandboxPlugin = { id: string, name: string, keyUrl: string | null, version: string | null, commands: Array<string>, 
+/**
+ * The marketplace commit it was installed from, which Settings › Sandboxes
+ * compares with the listing's to offer an update.
+ */
+listed: string | null, };
 
 /**
  * What a save did. `Stale` is not an error: the file moved under the reader,
