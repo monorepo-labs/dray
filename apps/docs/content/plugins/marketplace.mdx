@@ -1,0 +1,42 @@
+---
+title: Plugin marketplace
+description: Browse plugins other people built for Dray, install one in one step from Settings or with dray plugin add, and list your own.
+sidebar:
+  order: 0
+---
+
+The marketplace lists plugins people have built for Dray. Today they are [sandbox plugins](/docs/plugins/sandboxes): providers Dray doesn't build in. Browse them in Settings → Plugins or at [drayhq.com/plugins](https://drayhq.com/plugins).
+
+## Install one
+
+In Settings → Plugins, press **Install** beside a plugin. Or from the command line:
+
+```bash
+dray plugin add cubicle
+```
+
+Before anything installs, Dray shows who made the plugin and its source repo, and asks. **A plugin runs code on your machine**, so install only what you trust. Dray installs the exact commit the listing names, the one that was reviewed, never the repo's latest.
+
+A plugin installs on one Dray server. With more than one, pick the server at the top of Settings → Plugins. Once a sandbox plugin is installed, connect it in Settings → Sandboxes with your provider's API key.
+
+## Update and remove
+
+When a listing moves to a newer commit, Settings → Plugins shows an update button on the installed plugin. **Remove** takes it out; disconnect its account in Settings → Sandboxes first. From the command line, `dray plugin add <name>` again updates it and `dray plugin rm <name>` removes it.
+
+## List yours
+
+Plugins live in their authors' own GitHub repos. The marketplace is the [dray-plugins](https://github.com/monorepo-labs/dray-plugins) repo, which holds one small file per plugin saying where it is and which commit to install.
+
+<Steps>
+<Step title="Put it in a public repo">
+Its `plugin.json` at the root, or in a folder you name. Test it with `dray plugin add <your repo's git URL>`.
+</Step>
+<Step title="Add your listing">
+Fork dray-plugins and add `plugins/<name>.json` with the plugin's name, kind, a one-line description, your GitHub login, the repo and the full commit sha. The [README](https://github.com/monorepo-labs/dray-plugins#list-yours) says what each field takes.
+</Step>
+<Step title="Open a pull request">
+A check reads your listing: the repo and commit exist, the manifest is one Dray accepts, and the name is free. Then a maintainer reviews it. Once approved, it merges itself and shows in the marketplace within about ten minutes.
+</Step>
+</Steps>
+
+To ship a new version, open a pull request changing `commit`. To take it down, open one deleting your file.

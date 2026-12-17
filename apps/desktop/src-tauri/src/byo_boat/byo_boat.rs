@@ -20,6 +20,8 @@
 
 #[path = "plugin.rs"]
 pub mod plugin;
+#[path = "market.rs"]
+pub mod market;
 #[path = "agent37.rs"]
 mod agent37;
 #[path = "boat_api.rs"]
@@ -435,6 +437,29 @@ pub async fn sandbox_accounts() -> Vec<SandboxAccount> {
 pub async fn sandbox_plugins() -> Vec<plugin::SandboxPlugin> {
     plugin::ensure_loaded().await;
     plugin::installed().into_iter().map(plugin::SandboxPlugin::from).collect()
+}
+
+/// The plugin marketplace (#2257), read again where `fresh`.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn plugin_listings(fresh: bool) -> Result<Vec<market::PluginListing>, String> {
+    market::listings(fresh).await
+}
+
+/// Installs a plugin: a marketplace name (`name@<sha>` for the commit the
+/// reader was shown), a git URL or a folder on this server.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn plugin_add(source: String) -> Result<plugin::SandboxPlugin, String> {
+    plugin::ensure_loaded().await;
+    plugin::add(&source).await
+}
+
+/// Takes a plugin out, refused while an account on it is connected.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn plugin_remove(id: String) -> Result<(), String> {
+    plugin::ensure_loaded().await;
+    let id = id.trim().to_ascii_lowercase();
+    let connected = conns().await.iter().any(|c| c.account.provider.id() == id);
+    plugin::remove(&id, connected).await
 }
 
 /// Keeps `key` here once the provider accepts it, replacing any before.

@@ -2,7 +2,7 @@
 
 How to plug a sandbox provider into Dray without Dray building it in (#2247). Written so any AI can follow it: read it, read the provider's API docs, write the plugin, test it, add it. Boat, Instabox, Agent37 and E2B stay built in ([byo-boat.md](byo-boat.md)); a plugin then runs the same flow as they do — a sign-ins sandbox, project bases, a fresh sandbox per task, idle stops — and shows wherever they show: Settings › Sandboxes, a project's base, the composer's machine picker, `dray session new --machine <id>`.
 
-[cubicle/](sandbox-plugins/cubicle/) is a complete one, for Cubicle's REST API, written from this page. Copy its shape.
+[Cubicle's](https://github.com/monorepo-labs/dray-plugin-cubicle) is a complete one, for Cubicle's REST API, written from this page, in its own repo and listed in the marketplace. Copy its shape.
 
 ## What a plugin is
 
@@ -14,6 +14,7 @@ A folder holding two things:
 Install it on the Dray server that will hold the provider's key, then connect it:
 
 ```bash
+dray plugin add cubicle                  # a marketplace name, at the commit its listing pins
 dray plugin add ./my-provider            # a folder, or a git URL holding plugin.json at its root
 dray sandbox connect myprovider --key-file "$file" # the key, from `dray secret request`
 dray plugin ls
@@ -98,7 +99,7 @@ Each command has a deadline: reads (`whoami`, `get`, `sizes`, `snapshot_get`, `k
 | `resume` | `{"id"}` | `{}` | Starts a stopped box. One already running is not an error. |
 | `delete` | `{"id"}` | `{}` | Deletes it for good. Already gone is `not_found`. A refusal the provider lifts on its own, such as a snapshot still uploading, is waited out here: Dray tries a few times over 20 seconds, then leaves the box. |
 
-**Secrets go through `exec`**: a serve token, an agent's API key, a base's env values. Where the provider records commands (argv, env or output) for others to read, don't pass `script` or `env` that way: upload them as a file only the box's user can read, run the file, and delete it, as [cubicle/plugin.mjs](sandbox-plugins/cubicle/plugin.mjs) does.
+**Secrets go through `exec`**: a serve token, an agent's API key, a base's env values. Where the provider records commands (argv, env or output) for others to read, don't pass `script` or `env` that way: upload them as a file only the box's user can read, run the file, and delete it, as [Cubicle's plugin.mjs](https://github.com/monorepo-labs/dray-plugin-cubicle/blob/main/plugin.mjs) does.
 
 ### Optional commands
 
@@ -144,6 +145,15 @@ ask delete '{"id":"<id>"}'
 ```
 
 Expect `{"ok":{"exit":3,"stdout":"it works\n"}}` from the `exec`. Then `dray plugin add`, `dray sandbox connect`, and in Settings › Sandboxes sign in and build a base: that runs every command it declares. **Delete every box you make while testing**; a box left running bills the reader.
+
+## The marketplace
+
+The listing lives in [monorepo-labs/dray-plugins](https://github.com/monorepo-labs/dray-plugins) (#2257): one `plugins/<name>.json` per plugin naming its author, its GitHub repo and the commit to install, while the code stays in the author's repo. Its README is the author's guide. A listing PR runs the repo's check (`pull_request_target`, so a PR can't change the check that judges it, and the PR's files are read as data, never run), needs one approving review, then merges itself. Each merge publishes `index.json` to GitHub Pages, adding the manifest's `name` and `version` and the icon's URL; the app, the CLI and drayhq.com/plugins read only that file. No database: the site rebuilds the page every ten minutes.
+
+- **The server reads the listing** ([market.rs](../src-tauri/src/byo_boat/market.rs)), cached five minutes, and turns icons into `data:` URLs so neither the webview's CSP nor a remote client needs GitHub's hosts. An entry whose name, repo, commit or path wouldn't make a safe git fetch is dropped on read, the rest kept. `DRAY_PLUGINS_INDEX` points a server at another index, a URL or a file.
+- **A name installs the pinned commit**, fetched alone (`git fetch --depth 1 <url> <sha>`), never the repo's latest; its manifest's id must equal the name. `.listing.json` beside the manifest records which commit, which `SandboxPlugin.listed` reports so Settings › Plugins can offer an update.
+- **What the reader confirmed is what installs.** Settings and the CLI show the author, the repo and the commit, then send `name@<sha>`; the server refuses where the listing has moved since. The CLI asks y/N, or takes `--yes`.
+- The check's rules restate Dray's own manifest checks (`check`, `valid_id`, `RESERVED`) in [scripts/lib.mjs](https://github.com/monorepo-labs/dray-plugins/blob/main/scripts/lib.mjs). **Change one and change the other**, or a listing passes there and fails here at install.
 
 ## Dray's side
 

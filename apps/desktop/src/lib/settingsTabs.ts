@@ -5,6 +5,7 @@ import { HAS_DICTATION, HAS_ISLAND, IN_APP, IS_MAC } from "@/lib/platform";
 export const ALL_SETTINGS_TABS = [
   "servers",
   "sandboxes",
+  "plugins",
   "projects",
   "accounts",
   "cloud",
