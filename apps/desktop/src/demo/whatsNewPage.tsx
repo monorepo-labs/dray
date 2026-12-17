@@ -11,7 +11,7 @@ import "../App.css";
 /// as the app raises it after an update. An action draws its link where the
 /// app's `highlightAction` would, and does nothing; leaving the page shows Open
 /// again. No theme bar: the page is the site's blue and white whatever the
-/// site's blue and white whatever the theme.
+/// theme.
 function Demo() {
   const [open, setOpen] = useState(true);
   if (!open)
