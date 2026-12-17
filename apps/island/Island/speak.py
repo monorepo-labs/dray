@@ -1,8 +1,9 @@
-"""Dray Island's voice: Caramel-2 behind a pipe, so the model loads once.
+"""Dray Island's voice: Caramel-2 or Phonon behind a pipe, so the model loads once.
 
-Run with the caramel-2 checkout's venv, the checkout as cwd. Reads one JSON
-line per command on stdin: {"say": text, "id": n, "voice": "female"} queues
-a reply behind any others, in the male voice unless it says female;
+Run with the caramel-2 checkout's venv, the checkout as cwd; or with
+`--phonon <model dir>` under Phonon's own venv. Reads one JSON line per command
+on stdin: {"say": text, "id": n, "voice": v} queues a reply behind any others,
+in Caramel's male voice unless v is "female", or Phonon's voice named v;
 {"cancel": n} drops one, {"stop": true} drops them all. Writes frames on
 stdout, each an int32 id and an int32 count (little-endian) then that many
 float32 samples at 48 kHz mono. A count of 0 ends a reply, a negative count
@@ -76,10 +77,52 @@ def check():
     print("ok")
 
 
-def main():
+def caramel():
+    """Caramel-2's stream of 48 kHz chunks for one text."""
     sys.path.insert(0, os.getcwd())
     from caramel import CaramelEngine
 
+    engine = CaramelEngine()
+
+    def stream(text, voice):
+        # `engine.stream` with each 160ms patch sent as it is made, not two at
+        # a time: the first sound is out ~0.2s sooner.
+        state = {}
+        voice = "caramel-2-female" if voice == "female" else VOICE
+        for patch in engine._patches(text, voice, 697, 7, "normal", "cosine125_180"):
+            yield engine.vocoder.decode(patch, state)
+
+    return stream
+
+
+def phonon(model):
+    """Phonon 31m's stream, its 24 kHz doubled to the 48 kHz the island plays."""
+    import numpy as np
+    import ptts
+
+    # Its default of a thread per core is slower for one stream.
+    ptts.set_num_threads(4)
+    tts = ptts.TTS(model, lang="en", quant="q8")
+    assert tts.sample_rate * 2 == 48000, tts.sample_rate
+
+    def stream(text, voice):
+        last = np.zeros(1, np.float32)
+        with tts.stream(text, voice=voice if voice in tts.voices else "default") as audio:
+            for x in audio:
+                if not len(x):
+                    continue
+                # Each new sample after the midpoint between it and the one before, the chunk's first carried over.
+                xp = np.concatenate([last, x])
+                y = np.empty(2 * len(x), np.float32)
+                y[0::2] = (xp[:-1] + xp[1:]) / 2
+                y[1::2] = x
+                last = x[-1:]
+                yield y
+
+    return stream
+
+
+def main():
     out = sys.stdout.buffer
     lock = threading.Lock()
 
@@ -91,9 +134,9 @@ def main():
                 out.write(samples.astype("<f4").tobytes())
             out.flush()
 
-    engine = CaramelEngine()
+    stream = phonon(sys.argv[sys.argv.index("--phonon") + 1]) if "--phonon" in sys.argv else caramel()
     # The first stream compiles the model's steps; done now, the first reply starts fast.
-    for _ in engine.stream("Hi.", VOICE):
+    for _ in stream("Hi.", None):
         pass
     frame(-1)
 
@@ -111,20 +154,13 @@ def main():
             except ValueError:
                 continue
             if "say" in cmd:
-                jobs.put((cmd["id"], cmd["say"], cmd.get("voice") == "female" and "caramel-2-female" or VOICE))
+                jobs.put((cmd["id"], cmd["say"], cmd.get("voice")))
             elif "cancel" in cmd:
                 dropped.add(cmd["cancel"])
             elif cmd.get("stop"):
                 # Ids only grow, so everything said so far is below the next one.
                 floor[0] = cmd.get("next", floor[0])
         jobs.put(None)
-
-    def stream(text, voice):
-        # `engine.stream` with each 160ms patch sent as it is made, not two at
-        # a time: the first sound is out ~0.2s sooner.
-        state = {}
-        for patch in engine._patches(text, voice, 697, 7, "normal", "cosine125_180"):
-            yield engine.vocoder.decode(patch, state)
 
     threading.Thread(target=read, daemon=True).start()
     while (job := jobs.get()) is not None:

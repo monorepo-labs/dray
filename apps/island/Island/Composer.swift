@@ -215,6 +215,7 @@ final class Composer {
         if b != bubblesOn { bubblesOn = b }
         let v = d.string(forKey: "island.voice") == "on"
         if v != voiceOn { voiceOn = v }
+        voice.reload()
     }
 
     // A new session's picks.

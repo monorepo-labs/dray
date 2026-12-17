@@ -2,11 +2,11 @@ import AVFoundation
 import Foundation
 import Observation
 
-/// A bot's reply read aloud by Caramel-2 (huggingface.co/naklecha/caramel-2)
-/// when its turn ends, a Labs switch. The model runs only in Python on MLX, so
-/// it lives in `speak.py` under the checkout's own venv, which Dray's Settings
-/// downloads; one process kept warm between replies and quit once idle, since
-/// it holds ~5GB.
+/// A bot's reply read aloud when its turn ends, a Labs switch, by Caramel-2
+/// (huggingface.co/naklecha/caramel-2) or Phonon 31m (huggingface.co/gradium/phonon-31m-en),
+/// Labs' pick. Both run in Python, so they live in `speak.py` under a venv of
+/// their own, which Dray's Settings downloads; one process kept warm between
+/// replies and quit once idle, since Caramel holds ~2.6GB.
 ///
 /// Replies queue: each is spoken whole, in the order its turn ended, and the
 /// helper makes the next while the one before plays. A hold pauses the voice
@@ -34,15 +34,20 @@ final class Voice {
     /// The chat whose turn a held-⌃ send is waiting on, for the face held small meanwhile.
     private(set) var waitingKey: SessionKey? { didSet { if waitingKey != oldValue { changed() } } }
 
-    static let dir = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Caches/DrayIsland/caramel-2")
-    /// Settings' Voice replies download, done: the venv and the weights it writes last.
+    enum Engine: String { case caramel, phonon }
+    static var engine: Engine { Engine(rawValue: UserDefaults.standard.string(forKey: "island.engine") ?? "") ?? .caramel }
+    private static let cache = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Caches/DrayIsland")
+    static func dir(_ e: Engine) -> URL { cache.appending(path: e == .caramel ? "caramel-2" : "phonon") }
+    /// Settings' download of the picked engine, done: the venv and the weights, `.done` written last.
     static var installed: Bool {
-        ["weights/model.safetensors", "weights/voices.safetensors", ".venv/bin/python", ".done"].allSatisfy {
-            FileManager.default.fileExists(atPath: dir.appending(path: $0).path)
+        let files = engine == .caramel ? ["weights/model.safetensors", "weights/voices.safetensors"] : ["model/model.q8.gguf"]
+        return (files + [".venv/bin/python", ".done"]).allSatisfy {
+            FileManager.default.fileExists(atPath: dir(engine).appending(path: $0).path)
         }
     }
-    private static let log = dir.deletingLastPathComponent().appending(path: "voice.log")
+    private static let log = cache.appending(path: "voice.log")
     @ObservationIgnored private var helper: Process?
+    @ObservationIgnored private var helperEngine: Engine?
     @ObservationIgnored private var input: FileHandle?
     @ObservationIgnored private var ready = false
     @ObservationIgnored private var starting: Task<Bool, Never>?
@@ -132,7 +137,9 @@ final class Voice {
                 return
             }
             // Dray's Labs picks the voice; read per reply, so a change lands on the next one.
-            send(["say": text, "id": Int(r.id), "voice": UserDefaults.standard.string(forKey: "island.speaker") ?? "male"])
+            let d = UserDefaults.standard
+            let voice = helperEngine == .phonon ? d.string(forKey: "island.phononVoice") ?? "zoey" : d.string(forKey: "island.speaker") ?? "male"
+            send(["say": text, "id": Int(r.id), "voice": voice])
         }
     }
 
@@ -180,7 +187,12 @@ final class Voice {
         drop(at: i)
     }
 
-    /// Off, or its model deleted: quiet, and the helper's 2.6GB given back now rather than after its idle wait.
+    /// The engine picked anew: the old one's helper goes now, and the next reply starts the new one.
+    func reload() {
+        if helperEngine != nil, helperEngine != Self.engine { unload() }
+    }
+
+    /// Off, or its model deleted: quiet, and the helper's memory given back now rather than after its idle wait.
     func unload() {
         stop()
         idleQuit?.cancel()
@@ -322,16 +334,18 @@ final class Voice {
     /// then starts `speak.py` and waits for the model to load.
     private func startHelper() async -> Bool {
         idleQuit?.cancel()
-        if ready, helper?.isRunning == true { return true }
+        if ready, helper?.isRunning == true, helperEngine == Self.engine { return true }
         if let starting { return await starting.value }
         let task = Task { () -> Bool in
             defer { starting = nil }
             guard Self.installed else { return false }
             guard let script = Bundle.main.url(forResource: "speak", withExtension: "py") else { return false }
+            let engine = Self.engine, dir = Self.dir(engine)
+            helper?.terminate()
             let p = Process()
-            p.executableURL = Self.dir.appending(path: ".venv/bin/python")
-            p.arguments = [script.path]
-            p.currentDirectoryURL = Self.dir
+            p.executableURL = dir.appending(path: ".venv/bin/python")
+            p.arguments = engine == .caramel ? [script.path] : [script.path, "--phonon", dir.appending(path: "model").path]
+            p.currentDirectoryURL = dir
             let stdin = Pipe(), stdout = Pipe()
             p.standardInput = stdin
             p.standardOutput = stdout
@@ -341,6 +355,7 @@ final class Voice {
             bytes = Data()
             do { try p.run() } catch { return false }
             helper = p
+            helperEngine = engine
             input = stdin.fileHandleForWriting
             // A cold first load is ~45s; a warm one ~3s.
             for _ in 0..<1800 where !ready && p.isRunning {
@@ -355,6 +370,7 @@ final class Voice {
     fileprivate func exited(_ p: Process) {
         guard p === helper else { return }
         helper = nil
+        helperEngine = nil
         input = nil
         ready = false
         if state != .idle { stop() }
@@ -387,7 +403,7 @@ final class Voice {
         try? input.write(contentsOf: line)
     }
 
-    /// The model holds ~5GB, so it goes after ten quiet minutes and loads again (~3s) on the next send.
+    /// Caramel holds ~2.6GB, so it goes after ten quiet minutes and loads again (~3s) on the next send.
     private func quitWhenIdle() {
         idleQuit?.cancel()
         idleQuit = Task {

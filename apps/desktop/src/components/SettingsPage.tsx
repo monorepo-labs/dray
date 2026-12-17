@@ -64,6 +64,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -1179,13 +1180,14 @@ function initials(name: string): string {
 }
 
 type VoiceModel = { state: "missing" | "downloading" | "ready" | "failed"; done: number; total: number };
+type VoiceEngine = "caramel" | "phonon";
 
 /// Experiments in the Mac island, each off until turned on. They are the
-/// island's own preferences, written as Island's rows are, and its voice model
-/// is fetched from here, since the island never downloads on its own.
+/// island's own preferences, written as Island's rows are, and its voice models
+/// are fetched from here, since the island never downloads on its own.
 function LabsSettings() {
   const [prefs, setPrefs] = useState<Record<string, string>>({});
-  const [model, setModel] = useState<VoiceModel | null>(null);
+  const [models, setModels] = useState<Partial<Record<VoiceEngine, VoiceModel>>>({});
   useEffect(() => {
     void invoke<Record<string, string>>("island_prefs").then(setPrefs).catch(() => {});
   }, []);
@@ -1193,79 +1195,136 @@ function LabsSettings() {
     setPrefs((p) => ({ ...p, [name]: value }));
     invoke("set_island_pref", { name, value }).catch((err) => console.warn("[island]", err));
   };
-  const downloading = model?.state === "downloading";
+  const engine: VoiceEngine = prefs["island.engine"] === "phonon" ? "phonon" : "caramel";
+  const model = models[engine];
+  const setModel = (e: VoiceEngine, m: VoiceModel) => setModels((ms) => ({ ...ms, [e]: m }));
+  const downloading = (Object.keys(VOICE_ENGINES) as VoiceEngine[]).filter((e) => models[e]?.state === "downloading").join();
   useEffect(() => {
-    const read = () =>
-      void invoke<VoiceModel>("island_voice_model")
+    const read = (e: VoiceEngine) =>
+      void invoke<VoiceModel>("island_voice_model", { engine: e })
         .then((m) => {
-          setModel(m);
+          setModel(e, m);
           // Off again, so turning it on is the retry.
-          if (m.state === "failed") save("island.voice", "off");
+          if (m.state === "failed" && e === engine) save("island.voice", "off");
         })
         .catch(() => {});
-    read();
+    read("caramel");
+    read("phonon");
     if (!downloading) return;
-    const timer = setInterval(read, 1000);
+    const timer = setInterval(() => downloading.split(",").forEach((e) => read(e as VoiceEngine)), 1000);
     return () => clearInterval(timer);
   }, [downloading]);
-  const download = () => {
-    setModel((m) => ({ state: "downloading", done: 0, total: m?.total ?? 0 }));
-    invoke("download_island_voice_model").catch((err) => console.warn("[island]", err));
+  const download = (e: VoiceEngine) => {
+    setModel(e, { state: "downloading", done: 0, total: models[e]?.total ?? 0 });
+    invoke("download_island_voice_model", { engine: e }).catch((err) => console.warn("[island]", err));
+  };
+  /// Asked fresh, as the model may have gone since this page read it; fetched where missing.
+  const ensure = (e: VoiceEngine) => {
+    if (models[e]?.state !== "downloading")
+      void invoke<VoiceModel>("island_voice_model", { engine: e }).then((m) => (m.state === "ready" ? setModel(e, m) : download(e)));
   };
   const deleteModel = () => {
-    setModel((m) => m && { ...m, state: "missing", done: 0 });
+    setModel(engine, { state: "missing", done: 0, total: model?.total ?? 0 });
     setPrefs((p) => ({ ...p, "island.voice": "off" }));
-    invoke("delete_island_voice_model").catch((err) => console.warn("[island]", err));
+    invoke("delete_island_voice_model", { engine }).catch((err) => console.warn("[island]", err));
   };
   const [confirmDelete, setConfirmDelete] = useState(false);
   const voiceLabel = useId();
+  const engineLabel = useId();
   const speaker = prefs["island.speaker"] === "female" ? "female" : "male";
-  // Recorded once with Caramel and shipped, so a voice is heard before its 2GB model is fetched.
+  const phononVoice = PHONON_VOICES.find((v) => v.id === prefs["island.phononVoice"]) ?? PHONON_VOICES[0];
+  // Recorded once per voice and shipped, so a voice is heard before its model is fetched.
   const sample = useRef<HTMLAudioElement | null>(null);
-  const playSample = (voice: string) => {
+  const playSample = (file: string) => {
     sample.current?.pause();
-    sample.current = new Audio(`/voice-${voice}.m4a`);
+    sample.current = new Audio(`/voice-${file}.m4a`);
     void sample.current.play().catch(() => {});
   };
+  const on = prefs["island.voice"] === "on";
 
   return (
     <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl">
       <LabCard
         label="Voice replies"
-        about="Hear bot replies read aloud when they finish. Takes 2.8 GB of disk, and 2.6 GB of memory while on"
+        about={`Hear bot replies read aloud when they finish. ${VOICE_ENGINES[engine].size}`}
         picture={<VoicePicture />}
         mark={model?.state === "ready" && <CheckIcon aria-label="Downloaded" className="size-4 text-muted-foreground" />}
         status={model && <VoiceDownload model={model} />}
         extra={
-          <div className="flex items-center gap-1.5">
-            <SegmentedRadio options={VOICE_SPEAKERS} value={speaker} onPick={(v) => save("island.speaker", v)} labelledBy={voiceLabel} />
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button type="button" size="icon-sm" variant="ghost" aria-label="Play sample" onClick={() => playSample(speaker)}>
-                  <PlayIcon />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>Play sample</TooltipContent>
-            </Tooltip>
-            {model?.state === "ready" && (
+          <div className="flex flex-col gap-1.5">
+            <SegmentedRadio
+              options={ENGINE_OPTIONS}
+              value={engine}
+              onPick={(e) => {
+                save("island.engine", e);
+                if (on) ensure(e);
+              }}
+              labelledBy={engineLabel}
+            />
+            <div className="flex items-center gap-1.5">
+              {engine === "caramel" ? (
+                <SegmentedRadio options={VOICE_SPEAKERS} value={speaker} onPick={(v) => save("island.speaker", v)} labelledBy={voiceLabel} />
+              ) : (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button type="button" size="sm" variant="outline" className="justify-between" aria-label="Voice">
+                      {phononVoice.name}
+                      <ChevronDown className="size-3 shrink-0 opacity-60" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="max-h-80 overflow-y-auto">
+                    <DropdownMenuRadioGroup
+                      value={phononVoice.id}
+                      onValueChange={(id) => {
+                        save("island.phononVoice", id);
+                        playSample(`phonon-${id}`);
+                      }}
+                    >
+                      {PHONON_VOICES.map((v, i) => (
+                        <Fragment key={v.id}>
+                          {PHONON_VOICES[i - 1]?.group !== v.group && <DropdownMenuLabel>{v.group}</DropdownMenuLabel>}
+                          <DropdownMenuRadioItem value={v.id}>{v.name}</DropdownMenuRadioItem>
+                        </Fragment>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button type="button" size="icon-sm" variant="ghost" aria-label="Delete voice model" className="ml-auto" onClick={() => setConfirmDelete(true)}>
-                    <Trash2 />
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label="Play sample"
+                    onClick={() => playSample(engine === "caramel" ? speaker : `phonon-${phononVoice.id}`)}
+                  >
+                    <PlayIcon />
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>Delete voice model</TooltipContent>
+                <TooltipContent>Play sample</TooltipContent>
               </Tooltip>
-            )}
+              {model?.state === "ready" && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button type="button" size="icon-sm" variant="ghost" aria-label="Delete voice model" className="ml-auto" onClick={() => setConfirmDelete(true)}>
+                      <Trash2 />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>Delete {VOICE_ENGINES[engine].name} model</TooltipContent>
+                </Tooltip>
+              )}
+            </div>
+            <span id={engineLabel} hidden>
+              Voice engine
+            </span>
           </div>
         }
         labelId={voiceLabel}
-        checked={prefs["island.voice"] === "on"}
+        checked={on}
         onChange={(next) => {
           save("island.voice", next ? "on" : "off");
-          // Asked fresh: the model may have gone since this page read it.
-          if (next && !downloading)
-            void invoke<VoiceModel>("island_voice_model").then((m) => (m.state === "ready" ? setModel(m) : download()));
+          if (next) ensure(engine);
         }}
       />
       <LabCard
@@ -1278,8 +1337,10 @@ function LabsSettings() {
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete the voice model?</AlertDialogTitle>
-            <AlertDialogDescription>Voice replies turn off. Turning them back on downloads it again, about 2.4 GB.</AlertDialogDescription>
+            <AlertDialogTitle>Delete the {VOICE_ENGINES[engine].name} model?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Voice replies turn off. Turning them back on downloads it again, about {size(model?.total ?? 0)}.
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -1293,10 +1354,29 @@ function LabsSettings() {
   );
 }
 
+// Measured here: on disk once installed, and the helper's footprint while it speaks.
+const VOICE_ENGINES: Record<VoiceEngine, { name: string; size: string }> = {
+  caramel: { name: "Caramel", size: "Caramel takes 2.8 GB of disk, and 2.6 GB of memory while on" },
+  phonon: { name: "Phonon", size: "Phonon takes 118 MB of disk, and 280 MB of memory while on" },
+};
+
+const ENGINE_OPTIONS = [
+  { id: "caramel", label: "Caramel" },
+  { id: "phonon", label: "Phonon" },
+] as const;
+
 const VOICE_SPEAKERS = [
   { id: "male", label: "Male" },
   { id: "female", label: "Female" },
 ] as const;
+
+/// Phonon's English voices, as its download names them; a sample of each ships in `public/`.
+const PHONON_VOICES = [
+  ...["Zoey", "Juniper", "Everly", "Harper", "Hadley", "Delia", "Marlowe", "Brooklyn"].map((name) => ({ name, group: "US · Female" })),
+  ...["Easton", "Micah", "Trevor", "Russell", "Preston", "Miles", "Sterling"].map((name) => ({ name, group: "US · Male" })),
+  ...["Maeve", "Freya", "Pippa", "Elodie-Rose", "Imogen", "Lottie", "Bryony", "Tilly"].map((name) => ({ name, group: "UK · Female" })),
+  ...["Alfie", "Hugh", "Edwin", "Spencer", "Toby", "Teddy", "Reuben"].map((name) => ({ name, group: "UK · Male" })),
+].map((v) => ({ ...v, id: v.name.toLowerCase() }));
 
 function LabCard({
   label,
@@ -1377,7 +1457,7 @@ function BubblesPicture() {
   );
 }
 
-const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
+const size = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`);
 
 /// The download's bar and how far along it is, or why it stopped; nothing once it is in or before it starts.
 function VoiceDownload({ model }: { model: VoiceModel }) {
@@ -1390,7 +1470,7 @@ function VoiceDownload({ model }: { model: VoiceModel }) {
         <div className="h-full rounded-full bg-foreground transition-[width] duration-700" style={{ width: `${percent}%` }} />
       </div>
       <span className="text-ui tabular-nums text-muted-foreground">
-        {gb(model.done)} of {gb(model.total)} · {percent}%
+        {size(model.done)} of {size(model.total)} · {percent}%
       </span>
     </div>
   );

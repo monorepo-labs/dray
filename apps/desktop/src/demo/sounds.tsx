@@ -60,6 +60,12 @@ const APP: Sound[] = [
     where: ["Settings → Labs, the play button beside Female."],
   },
   {
+    name: "Voice samples, Phonon",
+    file: "public/voice-phonon-*.m4a",
+    play: () => void new Audio("/voice-phonon-zoey.m4a").play().catch(() => {}),
+    where: ["Settings → Labs, with Phonon picked: one per English voice, played on picking it and by the play button. Zoey here."],
+  },
+  {
     name: "Dictation start",
     file: "src/assets/dictate-start.wav",
     play: () => playDictationSound("start"),
