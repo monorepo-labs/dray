@@ -46,34 +46,35 @@ export default function PluginsSettings({ onConnect }: { onConnect: () => void }
           </Button>
         </div>
       </SettingsHeaderAction>
-      <SettingsSection title="Marketplace">
-        <SettingsCard>
-          {listed.map((l) => (
-            <ListingRow
-              key={l.name}
-              listing={l}
-              server={on}
-              installed={plugins.find((p) => p.id === l.name) ?? null}
-              connected={connected.has(l.name)}
-              onInstall={() => setAsking(l)}
-              onConnect={onConnect}
-            />
-          ))}
-          {!market.listings && market.loading && (
-            <CardRow title="Marketplace" dim>
-              <Spinner />
-            </CardRow>
-          )}
-          {market.error && !market.listings && (
-            <CardRow title="Couldn't load the marketplace" detail={market.error}>
-              <Button size="sm" variant="outline" onClick={() => void loadPluginMarket(on, true)}>
-                Retry
-              </Button>
-            </CardRow>
-          )}
-          {market.listings?.length === 0 && <CardRow title="No plugins listed yet" dim />}
-        </SettingsCard>
-      </SettingsSection>
+      {(listed.length > 0 || (!market.listings && (market.loading || market.error))) && (
+        <SettingsSection title="Marketplace">
+          <SettingsCard>
+            {listed.map((l) => (
+              <ListingRow
+                key={l.name}
+                listing={l}
+                server={on}
+                installed={plugins.find((p) => p.id === l.name) ?? null}
+                connected={connected.has(l.name)}
+                onInstall={() => setAsking(l)}
+                onConnect={onConnect}
+              />
+            ))}
+            {!market.listings && market.loading && (
+              <CardRow title="Marketplace" dim>
+                <Spinner />
+              </CardRow>
+            )}
+            {market.error && !market.listings && (
+              <CardRow title="Couldn't load the marketplace" detail={market.error}>
+                <Button size="sm" variant="outline" onClick={() => void loadPluginMarket(on, true)}>
+                  Retry
+                </Button>
+              </CardRow>
+            )}
+          </SettingsCard>
+        </SettingsSection>
+      )}
       {elsewhere.length > 0 && (
         <SettingsSection title="Installed from a folder or git">
           <SettingsCard>
