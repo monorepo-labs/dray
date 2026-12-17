@@ -841,6 +841,9 @@ dray sandbox base build acme/app --no-wait        # start a build; `wait` follow
 dray sandbox base wait acme/app --max-minutes 1   # follow it, a line per step, then how each app did
 dray sandbox base log acme/app --app apps/api    # the whole output of a failed step; no --app for Install's
 dray sandbox base rm acme/app                     # delete the base and its snapshot
+dray sandbox adapter add ./cubicle                # install a provider as an adapter: a folder or a git URL
+dray sandbox adapter ls                           # the adapters installed on the server
+dray sandbox adapter rm cubicle                   # take one out, its account disconnected first
 ```
 
 What Settings → Sandboxes does, for when the user asks you to set a project up
@@ -881,6 +884,13 @@ account, every verb acts on it. With several, a verb refuses until `--account`
 names one: its id, its name (`"Dray 2"`) or its label. Pass `connect --add`
 only where the user asked for another account; without it `connect` replaces
 the key of the account it acts on.
+
+**A provider Dray doesn't build in is added as an adapter**: a folder holding
+`adapter.json` and a program answering one JSON command per run, written by
+following
+[docs/sandbox-adapters.md](https://github.com/monorepo-labs/dray/blob/main/apps/desktop/docs/sandbox-adapters.md).
+Where the user asks for one, write it there, `adapter add` it, then `connect
+<its id>` and go on as with any provider.
 
 The provider's key and the bases live on the server that holds the key; where
 that is another machine, add `--machine <name>`. A server too old for these

@@ -16,7 +16,7 @@ use tear_host::{serve_tests, ErasedTest};
 fn main() {
     world::init();
     let mut tests: Vec<Box<dyn ErasedTest>> = Vec::new();
-    for p in Provider::ALL {
+    for p in Provider::BUILT_IN {
         tests.push(Box::new(machines_test::MachinesTest { p }));
         tests.push(Box::new(start_test::StartTest { p, cut: true }));
         tests.push(Box::new(start_test::StartTest { p, cut: false }));

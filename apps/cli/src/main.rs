@@ -360,7 +360,7 @@ struct New {
     permission_mode: Option<String>,
 
     /// The sandbox machine's size by its spec, with --machine boat (or
-    /// instabox, agent37, e2b), like 8cpu-16gb. Boat starts 2cpu-4gb,
+    /// instabox, agent37, e2b, or an adapter's id), like 8cpu-16gb. Boat starts 2cpu-4gb,
     /// 4cpu-8gb, 8cpu-16gb and 16cpu-32gb; a size the provider lacks or the
     /// plan doesn't start is refused. Defaults to the provider's default,
     /// 4cpu-8gb.

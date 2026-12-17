@@ -18,6 +18,8 @@
 //! settled; a stopped one stays until then. The provider's own idle stop is
 //! the backstop while this server is down.
 
+#[path = "adapter.rs"]
+pub mod adapter;
 #[path = "agent37.rs"]
 mod agent37;
 #[path = "boat_api.rs"]
@@ -89,6 +91,7 @@ const IMAGE_NAME: &str = "dray-image";
 
 /// The reader's key on `account`, or the sentence asking for one.
 async fn conn(account: Account) -> Result<Conn, String> {
+    adapter::ensure_loaded().await;
     crate::issues::credential(&account.key_name())
         .await
         .filter(|k| !k.is_empty())
@@ -99,12 +102,13 @@ async fn conn(account: Account) -> Result<Conn, String> {
 /// Every account this server holds a key for, in Settings' provider order,
 /// each provider's first account first.
 async fn conns() -> Vec<Conn> {
+    adapter::ensure_loaded().await;
     let mut all: Vec<Conn> = crate::issues::credentials_named(|name| Account::of_key_name(name).is_some())
         .await
         .into_iter()
         .filter_map(|(name, key)| Some(Conn { account: Account::of_key_name(&name)?, key }))
         .collect();
-    all.sort_by_key(|c| (c.account.provider as usize, c.account.slot != 0, c.account.slot));
+    all.sort_by_key(|c| (c.account.provider.order(), c.account.slot != 0, c.account.slot));
     all
 }
 
@@ -390,7 +394,7 @@ pub fn count_connection(cmd: &str, provider: Provider, answer: Result<(), &str>)
         (_, Ok(())) => SandboxStep::Connected,
         (_, Err(e)) => SandboxStep::Failed(failure_of(e)),
     };
-    crate::analytics::sandbox(step, provider.id());
+    crate::analytics::sandbox(step, provider.metric());
 }
 
 /// A connect's refusal, read back off [`boat_connect`]'s own sentences.
@@ -425,10 +429,19 @@ pub async fn sandbox_accounts() -> Vec<SandboxAccount> {
     futures_util::future::join_all(checks).await
 }
 
+/// The adapters installed on this server (#2247), which Settings offers
+/// beside the built-in providers.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn sandbox_adapters() -> Vec<adapter::SandboxAdapter> {
+    adapter::ensure_loaded().await;
+    adapter::installed().into_iter().map(adapter::SandboxAdapter::from).collect()
+}
+
 /// Keeps `key` here once the provider accepts it, replacing any before.
 /// `provider` names the account: one not held yet is a new one.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_connect(key: String, provider: Option<String>) -> Result<BoatAccount, String> {
+    adapter::ensure_loaded().await;
     let p = Account::from_arg(provider)?;
     let connected = connect(Target::Account(p), key).await;
     // A remote reader's app counts it instead, as it does a session.
@@ -437,7 +450,7 @@ pub async fn boat_connect(key: String, provider: Option<String>) -> Result<BoatA
             Ok(_) => SandboxStep::Connected,
             Err((why, _)) => SandboxStep::Failed(*why),
         };
-        crate::analytics::sandbox(step, p.provider.id());
+        crate::analytics::sandbox(step, p.provider.metric());
     }
     connected.map(|(_, checked)| checked).map_err(|(_, e)| e)
 }
@@ -448,6 +461,7 @@ pub async fn boat_connect(key: String, provider: Option<String>) -> Result<BoatA
 /// replaced the key of one it had not seen.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn sandbox_add(key: String, provider: String) -> Result<SandboxAccount, String> {
+    adapter::ensure_loaded().await;
     let p = Provider::parse(&provider).ok_or_else(|| format!("{provider} isn't a sandbox provider"))?;
     let added = connect(Target::Add(p), key).await;
     if !crate::analytics::client_counts() {
@@ -455,7 +469,7 @@ pub async fn sandbox_add(key: String, provider: String) -> Result<SandboxAccount
             Ok(_) => SandboxStep::Connected,
             Err((why, _)) => SandboxStep::Failed(*why),
         };
-        crate::analytics::sandbox(step, p.id());
+        crate::analytics::sandbox(step, p.metric());
     }
     let (account, checked) = added.map_err(|(_, e)| e)?;
     Ok(SandboxAccount { id: account.id(), provider: p, account: checked })
@@ -562,7 +576,7 @@ pub async fn boat_disconnect(provider: Option<String>) -> Result<(), String> {
     }
     crate::issues::set_credential(&p.key_name(), None).await?;
     if !crate::analytics::client_counts() {
-        crate::analytics::sandbox(SandboxStep::Disconnected, p.provider.id());
+        crate::analytics::sandbox(SandboxStep::Disconnected, p.provider.metric());
     }
     Ok(())
 }
@@ -740,6 +754,11 @@ async fn image(c: &Conn, step: &(impl Fn(&str) + Sync)) -> Result<String, String
     if c.account.provider == Provider::Boat {
         return Ok(boat_api::image());
     }
+    // Saves no snapshots: each sandbox starts on the stock image and has
+    // Dray installed on it ([`ready_stock`]).
+    if !c.account.snapshots() {
+        return Ok(stock(c.account.provider).to_string());
+    }
     let _one = PREPARING.of(c.account).lock_owned().await;
     if let Some(name) = read_home(c.account).await.image {
         if c.snapshot_state(&name).await? == Snap::Ready {
@@ -756,6 +775,7 @@ async fn image(c: &Conn, step: &(impl Fn(&str) + Sync)) -> Result<String, String
 fn from_image(p: Provider, image: &str) -> Source<'_> {
     match p {
         Provider::Boat => Source::Image(image),
+        _ if !p.snapshots() => Source::Image(image),
         _ => Source::Snapshot(image),
     }
 }
@@ -768,6 +788,7 @@ fn stock(p: Provider) -> &'static str {
         Provider::Instabox => instabox::STOCK,
         Provider::Agent37 => agent37::STOCK,
         Provider::E2b => e2b::STOCK,
+        Provider::Adapter(id) => adapter::find(id).map_or("", |a| a.manifest.image.as_str()),
     }
 }
 
@@ -782,24 +803,7 @@ async fn prepare_image(c: &Conn) -> Result<(), String> {
     };
     let made = async {
         c.wait_running(&id, START).await?;
-        c.put_file(&id, ".cache/dray-prepare/cloud-image.sh", CLOUD_IMAGE_SH).await?;
-        c.put_file(&id, ".cache/dray-prepare/prepare.sh", PREPARE_SH).await?;
-        exec_detached(c, &id, "bash -l $HOME/.cache/dray-prepare/prepare.sh", json!({})).await?;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(45 * 60);
-        let read = "cat \"$HOME/.cache/dray-prepare/status\" 2>/dev/null || echo running";
-        loop {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            match exec(c, &id, read, json!({}), 30).await?.stdout.trim() {
-                "done" => break,
-                "failed" => {
-                    let tail = "grep -v '^\\s*$' \"$HOME/.cache/dray-prepare/log\" | tail -n 3 | cut -c1-300";
-                    let said = exec(c, &id, tail, json!({}), 30).await.map(|r| r.stdout).unwrap_or_default();
-                    return Err(format!("Couldn't make Dray's image on {}: {}", c.label(), said.trim()));
-                }
-                _ if tokio::time::Instant::now() > deadline => return Err("Making Dray's image took over 45 minutes.".into()),
-                _ => {}
-            }
-        }
+        install_dray(c, &id).await?;
         let seal = format!("rm -rf \"$HOME/.cache/dray-prepare\"; \"$HOME/.local/bin/dray-cloud\" seal >/dev/null 2>&1\n{SEAL_SH}");
         if !exec(c, &id, &seal, json!({}), 300).await?.stdout.contains("sealed") {
             return Err("Couldn't ready Dray's image to save.".into());
@@ -811,6 +815,37 @@ async fn prepare_image(c: &Conn) -> Result<(), String> {
     .await;
     delete_soon(c, &id).await;
     made
+}
+
+/// Runs Dray's own cloud-image.sh on a stock sandbox and waits for it.
+async fn install_dray(c: &Conn, id: &str) -> Result<(), String> {
+    c.put_file(id, ".cache/dray-prepare/cloud-image.sh", CLOUD_IMAGE_SH).await?;
+    c.put_file(id, ".cache/dray-prepare/prepare.sh", PREPARE_SH).await?;
+    exec_detached(c, id, "bash -l $HOME/.cache/dray-prepare/prepare.sh", json!({})).await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(45 * 60);
+    let read = "cat \"$HOME/.cache/dray-prepare/status\" 2>/dev/null || echo running";
+    loop {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        match exec(c, id, read, json!({}), 30).await?.stdout.trim() {
+            "done" => return Ok(()),
+            "failed" => {
+                let tail = "grep -v '^\\s*$' \"$HOME/.cache/dray-prepare/log\" | tail -n 3 | cut -c1-300";
+                let said = exec(c, id, tail, json!({}), 30).await.map(|r| r.stdout).unwrap_or_default();
+                return Err(format!("Couldn't make Dray's image on {}: {}", c.label(), said.trim()));
+            }
+            _ if tokio::time::Instant::now() > deadline => return Err("Making Dray's image took over 45 minutes.".into()),
+            _ => {}
+        }
+    }
+}
+
+/// Installs Dray on a sandbox made from the stock image, where its adapter
+/// saves no snapshots to keep Dray's image in. A no-op everywhere else.
+async fn ready_stock(c: &Conn, id: &str) -> Result<(), String> {
+    if c.account.snapshots() {
+        return Ok(());
+    }
+    install_dray(c, id).await
 }
 
 /// The home sandbox, running: woken where it sleeps, made from Dray's image
@@ -840,6 +875,7 @@ async fn home_up(c: &Conn, step: &(impl Fn(&str) + Sync)) -> Result<String, Stri
     let image = read_home(p).await.image;
     edit_home(p, |h| *h = Home { sandbox: Some(id.clone()), image, ..Default::default() }).await?;
     c.wait_running(&id, START).await?;
+    ready_stock(c, &id).await?;
     if !p.files_at_create() {
         seed(c, &id, &token, false).await?;
     }
@@ -2231,6 +2267,9 @@ pub async fn boat_base_build(repo: String, current: bool, provider: Option<Strin
     if !read_home(p).await.signed_in.ready_for_bases() {
         return Err("Sign in to GitHub and an agent first.".into());
     }
+    if !p.snapshots() && !p.forks() {
+        return Err(format!("{} can't keep a base: its adapter declares neither snapshot nor fork.", p.label()));
+    }
     start(c, repo, BaseJob::Build, Work::Build { current }).await
 }
 
@@ -2297,7 +2336,7 @@ fn because(reason: SandboxFailure) {
 /// goes on past: an app that didn't build, a step moved up a size.
 fn report_here(c: &Conn, reason: SandboxFailure) {
     if let Ok(t) = TRACK.try_with(|t| t.get()) {
-        crate::analytics::sandbox_failed(c.account.provider.id(), t.job, t.phase, reason);
+        crate::analytics::sandbox_failed(c.account.provider.metric(), t.job, t.phase, reason);
     }
 }
 
@@ -2417,7 +2456,7 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
             let (done, at) = TRACK.scope(std::cell::Cell::new(track), job).await;
             if let Err(e) = &done {
                 let reason = at.reason.unwrap_or_else(|| reason_of(e));
-                crate::analytics::sandbox_failed(p.provider.id(), at.job, at.phase, reason);
+                crate::analytics::sandbox_failed(p.provider.metric(), at.job, at.phase, reason);
             }
             if done.is_err() {
                 let sandbox = base_of(&read_bases(p).await, &repo).and_then(|b| b.sandbox.clone());
@@ -2472,6 +2511,8 @@ async fn step_to(p: Account, repo: &str, at: usize, state: StepState, detail: Op
 
 /// [`base_sandbox`]'s word for a sandbox made from the base there is.
 const FROM_BASE: &str = "From base";
+/// A base sandbox made from Dray's image, before its logins are copied in.
+const FROM_IMAGE: &str = "From image";
 
 /// The size `base` builds at: the one a build last moved up to for memory,
 /// or [`base_size`] where that is larger.
@@ -2550,11 +2591,11 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
     } else if current && base.snapshot.is_some() {
         let snapshot = base.snapshot.as_deref().unwrap_or_default();
         create(c, Source::Snapshot(snapshot), &name, &mint_token(), &size, false).await.map(|id| (id, FROM_BASE.to_string()))
-    } else if let Some(home) = home {
-        c.fork(&home, &size).await.map(|id| (id, from_home))
+    } else if let Some(home) = home.as_ref().filter(|_| p.forks()) {
+        c.fork(home, &size).await.map(|id| (id, from_home.clone()))
     } else {
         let image = image(c, &|_: &str| {}).await?;
-        create(c, from_image(p.provider, &image), &name, &mint_token(), &size, false).await.map(|id| (id, "None".to_string()))
+        create(c, from_image(p.provider, &image), &name, &mint_token(), &size, false).await.map(|id| (id, FROM_IMAGE.to_string()))
     };
     let (id, from) = match made {
         Ok(made) => made,
@@ -2571,6 +2612,26 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
     edit_base(p, repo, |b| b.sandbox = Some(id.clone())).await?;
     let awake = Awake::keep(c, &id);
     c.wait_running(&id, START).await?;
+    if from == FROM_IMAGE || from == FROM_BASE && !current {
+        ready_stock(c, &id).await?;
+    }
+    // With a sign-ins sandbox it can't copy, the logins are copied in before
+    // the clone, which a private repo needs them for.
+    let from = if from != FROM_IMAGE {
+        from
+    } else if home.is_none() {
+        "None".to_string()
+    } else {
+        match copy_logins(c, &id).await {
+            Ok(true) => from_home,
+            Ok(false) => "None".to_string(),
+            Err(e) => {
+                eprintln!("[byo {}] couldn't copy the sign-ins to {repo}'s base: {e}", p.id());
+                edit_base(p, repo, |b| b.logins_due = true).await?;
+                "None".to_string()
+            }
+        }
+    };
     Ok(Made { id, from, size, awake })
 }
 
@@ -3374,7 +3435,7 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
         return Err("That isn't a GitHub repo.".into());
     }
     let failed = |phase: SandboxPhase, reason: SandboxFailure| {
-        crate::analytics::sandbox_failed(p.provider.id(), SandboxJob::Task, phase, reason);
+        crate::analytics::sandbox_failed(p.provider.metric(), SandboxJob::Task, phase, reason);
     };
     let c = conn(p).await.inspect_err(|_| failed(SandboxPhase::Start, SandboxFailure::NotConnected))?;
     let base = base_of(&read_bases(p).await, &repo).filter(|b| b.ready()).cloned();
@@ -3423,14 +3484,20 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
             refusal = Some(refusal_reason(&e));
             return Err(refused(e).await);
         }
-        let url = up(&c, &id).await?;
+        c.wait_running(&id, START).await?;
+        if bare {
+            ready_stock(&c, &id).await?;
+        }
         // A fork takes no files and carries the base's disk, sealed with no
         // serve token, and some providers take none at create: this
         // machine's own are written now, and its server restarted onto them,
-        // since one up first may have minted its own.
+        // since one up first may have minted its own. Before the port is
+        // hosted: an adapter with no port of its own is reached through the
+        // server's relay address, which needs the server up on its token.
         if kept.is_some() || !p.files_at_create() {
             seed(&c, &id, &token, true).await?;
         }
+        let url = c.host(&id).await?;
         // A base holds the clone already. A bare machine has no GitHub login,
         // and a released server clones through `gh` alone, which refuses
         // without one, so a public repo is cloned here over plain git; the
@@ -3452,7 +3519,7 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
     };
     match started.await {
         Ok(id) => {
-            crate::analytics::track("feature_used", json!({ "feature": "byo_boat_machine_started", "provider": p.provider.id() }));
+            crate::analytics::track("feature_used", json!({ "feature": "byo_boat_machine_started", "provider": p.provider.metric() }));
             Ok(id)
         }
         Err(e) => {
@@ -3869,7 +3936,7 @@ pub async fn boat_wake(id: String) -> Result<(), String> {
 pub async fn boat_drop(id: String) -> Result<(), String> {
     let (p, sandbox) = sandbox_for(&id).await?;
     conn(p).await?.delete(&sandbox).await?;
-    crate::analytics::track("feature_used", json!({ "feature": "byo_boat_machine_dropped", "provider": p.provider.id() }));
+    crate::analytics::track("feature_used", json!({ "feature": "byo_boat_machine_dropped", "provider": p.provider.metric() }));
     machines::remove(&id).await.map(drop)
 }
 
@@ -3987,6 +4054,7 @@ async fn tend(c: &Conn) {
 /// a key for.
 pub async fn watch(sink: crate::sink::Sink) {
     let _ = SINK.set(sink);
+    adapter::ensure_loaded().await;
     let mut every = tokio::time::interval(WATCH_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -4057,7 +4125,7 @@ mod tests {
     #[test]
     fn a_connect_refusal_reads_back_as_its_kind() {
         let refused = |said: &str| Refusal::new("Boat", said);
-        for p in Provider::ALL {
+        for p in Provider::BUILT_IN {
             assert_eq!(failure_of(&not_a_key(p)), ConnectFailure::Malformed, "{}", p.id());
         }
         assert_eq!(failure_of(KEY_REFUSED), ConnectFailure::Rejected);
@@ -4432,7 +4500,7 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         ] {
             std::env::set_var(var, format!("{}/{prefix}", fake.url));
         }
-        for p in Provider::ALL {
+        for p in Provider::BUILT_IN {
             let c = Conn { account: Account::first(p), key: fakes::KEY.into() };
             let who = p.id();
             let bad = Conn { account: Account::first(p), key: "wrong".into() };
@@ -4795,7 +4863,7 @@ BUILD FAILED in 41s\n\
             "Boat has no 8cpu-64gb machine — its sizes are 2cpu-4gb, 4cpu-8gb, 8cpu-16gb and 16cpu-32gb"
         );
         assert_eq!(Provider::E2b.size_by_spec("8cpu-16gb").unwrap_err(), "E2B has no 8cpu-16gb machine — its sizes are 4cpu-8gb alone");
-        for p in Provider::ALL {
+        for p in Provider::BUILT_IN {
             assert_eq!(task_size(p, None), Ok(p.default_size()), "no --size is the provider's default: {}", p.id());
             let (_, vcpu, gb) = p.size_spec(p.default_size()).unwrap();
             assert_eq!(p.size_by_spec(&sandbox::spec_name(vcpu, gb)), Ok(p.default_size()), "{}", p.id());
@@ -4804,7 +4872,7 @@ BUILD FAILED in 41s\n\
 
     #[test]
     fn every_provider_has_its_default_size() {
-        for p in Provider::ALL {
+        for p in Provider::BUILT_IN {
             assert!(p.rank(p.default_size()).is_some(), "{}", p.id());
             assert!(p.basic_sizes().iter().all(|s| p.rank(s).is_some()), "{}", p.id());
         }

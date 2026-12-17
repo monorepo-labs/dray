@@ -233,6 +233,8 @@ pub async fn set_project_space(path: &str, space: Option<String>) -> Result<Vec<
 pub async fn set_project_runs_on(path: &str, runs_on: Option<String>) -> Result<Vec<Project>, Fail> {
     let runs_on = runs_on.map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m != RUNS_HERE);
     #[cfg(any(feature = "serve", feature = "desktop"))]
+    crate::byo_boat::adapter::ensure_loaded().await;
+    #[cfg(any(feature = "serve", feature = "desktop"))]
     if let Some(machine) = runs_on.as_deref().filter(|m| crate::byo_boat::sandbox::Provider::parse(m).is_none()) {
         if !crate::machines::load().await.iter().any(|s| s.id == machine) {
             return Err(anyhow!("this server lists no machine {machine}").into());

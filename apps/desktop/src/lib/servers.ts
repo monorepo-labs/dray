@@ -86,14 +86,19 @@ export function useLocalServer(): ServerInfo | null {
 /// machine, which the reader never picks one by one.
 /// A sandbox provider's name, kept here rather than taken from `byoBoat`,
 /// which reads this file.
-const PROVIDER_NAMES: Record<Provider, string> = { boat: "Boat", instabox: "Instabox", agent37: "Agent37", e2b: "E2B" };
+let PROVIDER_NAMES: Record<Provider, string> = { boat: "Boat", instabox: "Instabox", agent37: "Agent37", e2b: "E2B" };
+
+/// Names adapters (#2247) beside the built-in providers, as `byoBoat` reads them.
+export function nameProviders(adapters: Record<Provider, string>) {
+  PROVIDER_NAMES = { ...adapters, boat: "Boat", instabox: "Instabox", agent37: "Agent37", e2b: "E2B" };
+}
 
 export function serverName(id: ServerId): string {
   if (id === LOCAL) return `This ${MACHINE}`;
   const server = servers.find((s) => s.id === id);
   // A task's machine is one of many and reads as Cloud; a bot's is its own,
   // named for its bot.
-  if (server?.cloud && !server.cloudBot) return server.provider ? PROVIDER_NAMES[server.provider] : server.kind === "boat" ? "Boat" : "Cloud";
+  if (server?.cloud && !server.cloudBot) return server.provider ? (PROVIDER_NAMES[server.provider] ?? server.provider) : server.kind === "boat" ? "Boat" : "Cloud";
   return server?.name ?? id;
 }
 

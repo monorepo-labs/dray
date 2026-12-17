@@ -644,7 +644,7 @@ fn prune(list: &mut Vec<Conn>) -> Vec<String> {
 /// The provider a shared task machine is on: none where the list marks no
 /// `byo`, Boat where a server from before the others names no provider.
 fn relayed_provider(machine: &Value) -> Option<Provider> {
-    machine["byo"].as_bool().unwrap_or(false).then(|| machine["provider"].as_str().and_then(Provider::parse).unwrap_or(Provider::Boat))
+    machine["byo"].as_bool().unwrap_or(false).then(|| machine["provider"].as_str().and_then(Provider::named).unwrap_or(Provider::Boat))
 }
 
 fn follow(parent: &str, sharing: &Value) {
@@ -2773,7 +2773,7 @@ pub async fn server_invoke(server: String, cmd: String, args: Value, ticket: Opt
     }
     let counted = (server != LOCAL && matches!(cmd.as_str(), "send_msg" | "start_bot" | "boat_connect" | "sandbox_add" | "boat_disconnect"))
         .then(|| (cmd.clone(), args["cwd"].as_str().map(str::to_string)));
-    let provider = args["provider"].as_str().and_then(crate::byo_boat::sandbox::Account::parse).map(|a| a.provider).unwrap_or(Provider::Boat);
+    let provider = crate::byo_boat::sandbox::Account::from_arg(args["provider"].as_str().map(str::to_string)).map(|a| a.provider).unwrap_or(Provider::Boat);
     let call = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
     let (reply, answer) = oneshot::channel();
     let ticket = {

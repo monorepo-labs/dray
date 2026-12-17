@@ -2779,6 +2779,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Bring your own Boat (#1861): the reader's key, their project bases, their task machines.
         boat_account(provider: Option<String>) => ok(crate::byo_boat::boat_account(provider).await);
         sandbox_accounts() => ok(crate::byo_boat::sandbox_accounts().await);
+        sandbox_adapters() => ok(crate::byo_boat::sandbox_adapters().await);
         boat_connect(key: String, provider: Option<String>) => crate::byo_boat::boat_connect(key, provider).await;
         sandbox_add(key: String, provider: String) => crate::byo_boat::sandbox_add(key, provider).await;
         boat_disconnect(provider: Option<String>) => crate::byo_boat::boat_disconnect(provider).await;

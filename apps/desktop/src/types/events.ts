@@ -2298,7 +2298,12 @@ lastSelected: string, };
  */
 export type PromptSuggestionEvent = { sessionId: string, text: string, };
 
-export type Provider = "boat" | "instabox" | "agent37" | "e2b";
+/**
+ * A built-in provider, or an adapter the reader installed (#2247), by its
+ * id. Spelled on the wire as its id alone, so an older app reading an
+ * adapter's id sees a provider it doesn't know rather than a parse failure.
+ */
+export type Provider = string;
 
 /**
  * A provider to offer in the Add-account flow.
@@ -2543,6 +2548,11 @@ export type SandboxAccount = {
  * What every `boat_*` command's `provider` argument takes to act on it.
  */
 id: string, provider: Provider, account: BoatAccount, };
+
+/**
+ * What Settings and `dray sandbox adapter ls` show of one.
+ */
+export type SandboxAdapter = { id: string, name: string, keyUrl: string | null, version: string | null, commands: Array<string>, };
 
 /**
  * What a save did. `Stale` is not an error: the file moved under the reader,
