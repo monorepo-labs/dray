@@ -11,12 +11,13 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useCopied } from "@/hooks/useCopied";
-import { useSandboxAccounts, useSandboxPlugins, type InstalledPlugin } from "@/lib/byoBoat";
+import { useProvidersOn, useSandboxPlugins } from "@/lib/byoBoat";
 import { LIST_PLUGIN_PROMPT } from "@/lib/copyPrompts";
 import { installListing, listingSource, loadPluginMarket, removePlugin, usePluginMarket } from "@/lib/pluginMarket";
+import { IN_APP } from "@/lib/platform";
 import { serverName, useServers } from "@/lib/servers";
 import { LOCAL, type ServerId } from "@/lib/transport";
-import type { PluginListing } from "@/types/events";
+import type { PluginListing, SandboxPlugin } from "@/types/events";
 
 const RETRY = 5_000;
 
@@ -30,8 +31,10 @@ export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id
   const [server, setServer] = useState<ServerId>(LOCAL);
   const on = options.includes(server) ? server : LOCAL;
   const market = usePluginMarket();
-  const plugins = useSandboxPlugins().filter((p) => p.servers.includes(on));
-  const connected = new Set(useSandboxAccounts().map((a) => a.provider));
+  // This server's own copies and keys: another server's can be a different
+  // commit, or connected where this one isn't.
+  const plugins = useSandboxPlugins().flatMap((p) => p.copies[on] ?? []);
+  const connected = new Set(useProvidersOn(on));
   const [asking, setAsking] = useState<PluginListing | null>(null);
 
   const missing = !market.listings;
@@ -145,7 +148,7 @@ function ListingRow({
 }: {
   listing: PluginListing;
   server: ServerId;
-  installed: InstalledPlugin | null;
+  installed: SandboxPlugin | null;
   connected: boolean;
   onInstall: () => void;
   onConnect: () => void;
@@ -290,11 +293,23 @@ function InstallDialog({ listing, server, onClose }: { listing: PluginListing; s
   );
 }
 
+/// A real link, so a browser-served Settings opens it too; the app hands it
+/// to the system browser, as its webview opens no new windows.
 function Link({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <button type="button" className="cursor-pointer underline-offset-2 hover:underline" onClick={() => void openUrl(href)}>
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className="underline-offset-2 hover:underline"
+      onClick={(e) => {
+        if (!IN_APP) return;
+        e.preventDefault();
+        void openUrl(href);
+      }}
+    >
       {children}
-    </button>
+    </a>
   );
 }
 
