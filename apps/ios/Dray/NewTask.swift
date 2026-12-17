@@ -63,6 +63,11 @@ final class NewTask {
     /// Machines whose agents could not be read; not cached, so the next load asks again.
     private var agentsFailed: Set<UUID> = []
     private(set) var sending = false
+    /// True while a send clones the project onto a machine without it.
+    private(set) var cloning = false
+    /// What each machine's `gh` last said about a repo, by `server|slug`: `ok`, `no_cli`,
+    /// `not_authenticated`, `no_access` or `unknown`. A sign-in there moves it unannounced, so it goes stale.
+    private var access: [String: (kind: String, at: Date)] = [:]
     /// Why the last start or save failed, said under the orb.
     var failure: String?
     /// The draft this text came from, removed once it starts or is saved again.
@@ -96,8 +101,37 @@ final class NewTask {
         return held.sorted { $0.lastSelected > $1.lastSelected }.map(\.name).filter { seen.insert($0).inserted }
     }
     private var held: [Project] { server.flatMap { store.projects[$0] } ?? [] }
-    /// The picked project where this server has it, else the one picked last here.
-    var project: String? { bot?.bot.name ?? projectName.flatMap { projectNames.contains($0) ? $0 : nil } ?? projectNames.first }
+    /// The picked project where this server has it or can clone it, else the one picked last here.
+    var project: String? {
+        bot?.bot.name ?? (attachRemote != nil ? projectName : nil)
+            ?? projectName.flatMap { projectNames.contains($0) ? $0 : nil } ?? projectNames.first
+    }
+
+    /// The picked project's `github.com/owner/name` where the picked machine lacks it:
+    /// a send clones it there first, the desktop's attach pick (#2251).
+    var attachRemote: String? {
+        guard bot == nil, let server, let projectName, !projectNames.contains(projectName), own(server) else { return nil }
+        return githubRemote(projectName)
+    }
+    var attachSlug: String? { Sandbox.slug(attachRemote) }
+    /// The stand-in path a draft saved on an attach pick carries; the server clones it on start.
+    private var attachPath: String? { attachRemote.map { "/:attach/" + $0 } }
+
+    /// Whether `server` would take the shown project as an attach pick, for the machine menu.
+    func lacksProject(_ server: UUID) -> Bool {
+        guard bot == nil, let name = project, own(server), githubRemote(name) != nil else { return false }
+        return !(store.projects[server] ?? []).contains { $0.name == name }
+    }
+
+    /// A machine paired here, not one reached through another server, as the desktop lists them.
+    private func own(_ server: UUID) -> Bool { connected.contains { $0.id == server && $0.via == nil } }
+
+    /// The GitHub remote of the project named `name`, read off any machine holding it.
+    private func githubRemote(_ name: String) -> String? {
+        store.live.lazy.compactMap { s in
+            (self.store.projects[s.id] ?? []).first { $0.name == name && Sandbox.slug($0.remote) != nil }?.remote
+        }.first
+    }
     var cwd: String? {
         if let bot { return bot.bot.path }
         let named = held.filter { $0.name == project }
@@ -107,7 +141,7 @@ final class NewTask {
     var place: String { "\(server?.uuidString ?? "")|\(cwd ?? "")" }
 
     /// The picked project's GitHub repo: a sandbox clones it, so a project with none gets no sandbox.
-    var slug: String? { bot != nil ? nil : Sandbox.slug(held.first { $0.path == cwd }?.remote) }
+    var slug: String? { bot != nil ? nil : Sandbox.slug(held.first { $0.path == cwd }?.remote) ?? attachSlug }
     /// Accounts a task here could start on: a GitHub project, and a key on some paired server.
     var sandboxChoices: [KeyAt] { slug == nil ? [] : sandboxes.connected }
     /// The account this project's next task starts on, or nil for the picked machine.
@@ -121,7 +155,7 @@ final class NewTask {
 
     /// The project menu: a name per repo, split by folder where the server holds two of that name.
     var projectChoices: [ProjectChoice] {
-        projectNames.flatMap { name -> [ProjectChoice] in
+        (attachRemote != nil ? projectName.map { [ProjectChoice(name: $0, path: nil)] } ?? [] : []) + projectNames.flatMap { name -> [ProjectChoice] in
             let paths = held.filter { $0.name == name }.map(\.path)
             return paths.count > 1 ? paths.map { ProjectChoice(name: name, path: $0) } : [ProjectChoice(name: name, path: nil)]
         }
@@ -140,6 +174,9 @@ final class NewTask {
     }
 
     func pick(server: UUID?) {
+        // A machine the menu marked as lacking the shown project takes that project, even one
+        // only shown as the old machine's first; any other switch keeps the reader's own pick.
+        if let server, lacksProject(server), let shown = project { projectName = shown }
         bot = nil
         pickedServer = server
         projectPath = nil
@@ -184,8 +221,43 @@ final class NewTask {
 
     var ready: Bool {
         // An unread availability lets Start stand: `send_msg` refuses a missing agent itself, in words.
-        !sending && hasText && cwd != nil && (agent?.available == true || server.map(agentsFailed.contains) == true)
+        !sending && hasText && (cwd != nil || attachRemote != nil) && !attachBlocked && (agent?.available == true || server.map(agentsFailed.contains) == true)
             && (models[modelsKey] != nil || modelsFailed.contains(modelsKey))
+    }
+
+    // MARK: Repo access
+
+    /// Whether an answer means a clone there can't work. `unknown`, or a server too old to ask, sends and lets the clone say why.
+    static func blocks(_ kind: String?) -> Bool { ["no_cli", "not_authenticated", "no_access"].contains(kind ?? "") }
+
+    /// What the picked machine's `gh` last said about the attach pick's repo; nil until asked.
+    var attachAccess: String? {
+        guard let server, let slug = attachSlug else { return nil }
+        return access[accessKey(server, slug)]?.kind
+    }
+    /// A sandbox clones on a machine of its own, so only the picked machine's own clone is held.
+    var attachBlocked: Bool { sandbox == nil && Self.blocks(attachAccess) }
+
+    private func accessKey(_ server: UUID, _ slug: String) -> String { "\(server.uuidString)|\(slug.lowercased())" }
+
+    /// Asks `server` whether its `gh` reaches `slug`: one `gh api` there, about 300ms, kept 30s.
+    @discardableResult
+    func checkAccess(_ server: UUID, _ slug: String, force: Bool = false) async -> String {
+        let key = accessKey(server, slug)
+        if !force, let held = access[key], Date().timeIntervalSince(held.at) < 30 { return held.kind }
+        let kind = (try? await store.call(server, "github_repo_access", ["slug": .string(slug)], as: RepoAccess.self))?.kind ?? "unknown"
+        access[key] = (kind, Date())
+        return kind
+    }
+
+    /// Asked ahead for every machine the shown project isn't on, so a pick has its answer at once.
+    func checkAhead() async {
+        guard let name = project, let slug = Sandbox.slug(githubRemote(name)) else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for s in connected where lacksProject(s.id) {
+                group.addTask { await self.checkAccess(s.id, slug) }
+            }
+        }
     }
 
     func pickModel(_ id: String) {
@@ -272,7 +344,8 @@ final class NewTask {
     /// The argument set `useSessions.ts` sends for a new session, with the
     /// stance and fast mode narrowed to what this agent and model honour.
     func start() async -> SessionKey? {
-        guard var server, var cwd, ready else { return nil }
+        // An attach pick has no folder yet: its clone below names it.
+        guard var server, ready, var cwd = cwd ?? attachRemote else { return nil }
         sending = true
         failure = nil
         defer { sending = false }
@@ -281,6 +354,7 @@ final class NewTask {
         let sent = text
         let base = basePick
         let sandbox = sandbox, slug = slug
+        let attach = sandbox == nil ? attachSlug : nil
         do {
             // A sandbox task runs on a machine of its own, made and cloned first: the desktop's `placeTask`.
             if let sandbox, let slug {
@@ -288,6 +362,8 @@ final class NewTask {
                 defer { placing = nil }
                 (server, cwd) = try await sandboxes.place(sandbox, slug) { placing = $0 }
                 try await carryAgent(harness, from: origin, to: server)
+            } else if let attach {
+                cwd = try await clone(attach, on: server)
             }
             // A sandbox task always gets a worktree, as on the desktop.
             let worktree = (worktree || sandbox != nil) && bot == nil
@@ -326,10 +402,28 @@ final class NewTask {
         }
     }
 
+    /// The desktop's send on an attach pick: `server` clones the repo through its own `gh` and
+    /// attaches it, and the task runs in the clone.
+    private func clone(_ slug: String, on server: UUID) async throws -> String {
+        cloning = true
+        defer { cloning = false }
+        if Self.blocks(await checkAccess(server, slug)) {
+            throw DrayError("\(store.name(of: server))'s GitHub can't reach \(slug).")
+        }
+        // A clone runs as long as the repository is big, as Attach's does.
+        let list: [Project] = try await store.call(server, "clone_github_repo", ["slug": .string(slug)], timeout: .seconds(1800))
+        store.attached(server, list)
+        guard let made = list.first(where: { Sandbox.slug($0.remote).map { Sandbox.same($0, slug) } == true }) else {
+            throw DrayError("\(slug) was cloned on \(store.name(of: server)) but is not listed there.")
+        }
+        if server == self.server { projectPath = made.path }
+        return made.path
+    }
+
     /// Saves the text as a draft in Dray's sidebar, on these picks, and clears it.
     func saveDraft() async -> Bool {
         guard !sending else { return false }
-        guard let server, let cwd, hasText else {
+        guard let server, let cwd = cwd ?? attachPath, hasText else {
             failure = "Pick a project first."
             return false
         }
@@ -376,6 +470,11 @@ final class NewTask {
         _ = try? await store.call(d.server, "delete_draft", ["id": .string(d.id)], as: JSON.self)
         store.draftsRevision += 1
     }
+}
+
+/// `github_repo_access`'s answer: its kind is all the line needs.
+struct RepoAccess: Decodable {
+    let kind: String
 }
 
 /// One entry in the dock's project menu.
@@ -558,6 +657,137 @@ struct AttachProjectView: View {
             dismiss()
         } catch {
             failure = error.localizedDescription
+        }
+    }
+}
+
+// MARK: Attach on send
+
+/// Why the picked machine can't clone the project, with what fixes it there: the desktop's `AttachLine`.
+struct AttachBlockedLine: View {
+    @Environment(Store.self) private var store
+    let task: NewTask
+    @State private var signingIn = false
+    @State private var installing = false
+    @State private var installFailed = false
+
+    var body: some View {
+        if let server = task.server, let slug = task.attachSlug, task.attachBlocked {
+            let machine = store.name(of: server)
+            let noCli = task.attachAccess == "no_cli"
+            HStack(spacing: Theme.Space.s) {
+                Text(installFailed ? "Couldn't install GitHub CLI on \(machine)"
+                     : noCli ? "\(machine) has no GitHub CLI"
+                     : task.attachAccess == "not_authenticated" ? "GitHub isn't signed in on \(machine)"
+                     : "\(machine)'s GitHub can't reach \(slug)")
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+                Button(noCli ? (installing ? "Installing…" : "Install GitHub CLI") : "Sign in to GitHub") {
+                    if noCli { Task { await install(server, slug) } } else { signingIn = true }
+                }
+                .foregroundStyle(Theme.text)
+                .disabled(installing)
+                .fixedSize()
+            }
+            .font(Theme.Font.footnote)
+            .sheet(isPresented: $signingIn, onDismiss: { Task { await task.checkAccess(server, slug, force: true) } }) {
+                GitHubSignInSheet(server: server)
+            }
+        }
+    }
+
+    private func install(_ server: UUID, _ slug: String) async {
+        installing = true
+        installFailed = false
+        installFailed = !((try? await store.call(server, "install_gh", as: Bool.self, timeout: .seconds(600))) ?? false)
+        installing = false
+        await task.checkAccess(server, slug, force: true)
+    }
+}
+
+/// `gh`'s device sign-in run on `server`, the desktop's `AgentSignIn` for gh: its page, its code, then a wait.
+struct GitHubSignInSheet: View {
+    let server: UUID
+    @Environment(Store.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var start: LoginStart?
+    @State private var error: String?
+    @State private var done = false
+    @State private var copied = false
+    @State private var attempt = 0
+
+    struct LoginStart: Decodable {
+        let url: String
+        let code: String?
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: Theme.Space.l) {
+                if let start, let url = URL(string: start.url) {
+                    Button { openURL(url) } label: {
+                        HStack(spacing: Theme.Space.s) { Text("Open sign-in page"); Image(systemName: "arrow.up.right") }
+                    }
+                    .buttonStyle(CapsuleButtonStyle())
+                    if let code = start.code {
+                        RowGroup(radius: Theme.Radius.group) {
+                            HStack {
+                                Text(code).font(Theme.Font.headline).tracking(2).frame(maxWidth: .infinity)
+                                Button {
+                                    UIPasteboard.general.string = code
+                                    copied = true
+                                    Haptic.tap()
+                                } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
+                                    .buttonStyle(IconButtonStyle())
+                                    .accessibilityLabel("Copy code")
+                            }
+                            .padding(.leading, Theme.Space.l)
+                            .padding(.trailing, Theme.Space.s)
+                            .frame(minHeight: 52)
+                        }
+                    }
+                    StepLine(state: done ? "done" : "running", label: done ? "Signed in" : "Waiting for GitHub", dim: !done)
+                } else if error == nil {
+                    StepLine(state: "running", label: "Starting sign-in")
+                }
+                if let error {
+                    ErrorLine(error)
+                    Button("Try again") { attempt += 1 }.buttonStyle(CapsuleButtonStyle())
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .background(Theme.card.ignoresSafeArea())
+            .navigationTitle("GitHub on \(store.name(of: server))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+        }
+        .presentationDetents([.medium])
+        .task(id: attempt) { await run() }
+        // A sign-in left open keeps gh waiting on that machine.
+        .onDisappear { if !done { Task { _ = try? await store.call(server, "agent_login_cancel", as: JSON.self) } } }
+    }
+
+    private func run() async {
+        start = nil
+        error = nil
+        copied = false
+        do {
+            start = try await store.call(server, "agent_login_start", ["agent": "gh"])
+            // Each wait answers within 20s: true once the code is entered, false while it still waits.
+            while !Task.isCancelled {
+                if try await store.call(server, "agent_login_wait", as: Bool.self) {
+                    done = true
+                    Haptic.success()
+                    try? await Task.sleep(for: .milliseconds(600))
+                    dismiss()
+                    return
+                }
+            }
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 }

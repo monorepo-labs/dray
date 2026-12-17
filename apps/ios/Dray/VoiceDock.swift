@@ -57,6 +57,11 @@ struct VoiceDock: View {
                     .frame(minHeight: 22)
                     .padding(.bottom, 14)
                     .transition(.opacity)
+            } else if !open, task.attachBlocked {
+                AttachBlockedLine(task: task)
+                    .frame(minHeight: 22)
+                    .padding(.bottom, 14)
+                    .transition(.opacity)
             } else if !open, !typing, swiped < SwipeHint.learned {
                 Text(SwipeHint.line).font(Theme.Font.footnote).foregroundStyle(Theme.tertiary)
                     .frame(minHeight: 22)
@@ -93,6 +98,9 @@ struct VoiceDock: View {
         .animation(Theme.motion, value: confirming)
         .animation(Theme.motion, value: hint)
         .task(id: "\(task.server?.uuidString ?? "")|\(task.harness)") { await task.load() }
+        .task(id: "\(task.server?.uuidString ?? "")|\(task.attachSlug ?? "")") {
+            if let server = task.server, let slug = task.attachSlug { await task.checkAccess(server, slug) }
+        }
         .sheet(isPresented: $editing) {
             TextSheet(title: sheetTitle, text: $task.text)
         }
@@ -169,6 +177,8 @@ struct VoiceDock: View {
                             .font(Theme.Font.subhead).foregroundStyle(Theme.destructive)
                     }
                 }
+            } else if task.attachBlocked {
+                AttachBlockedLine(task: task)
             } else if phase == .ready, Dictations.shared.heard[draft] != nil {
                 // The last recording is kept until this task is started or discarded.
                 Button("Transcribe again") { Task { await Dictations.shared.again(store, draft: draft) } }
@@ -240,7 +250,7 @@ struct VoiceDock: View {
         switch task.placing {
         case .starting?: return "Starting \(sandbox ?? "")".trimmingCharacters(in: .whitespaces)
         case .cloning?: return "Cloning"
-        case nil: return sandbox ?? task.server.map(store.name(of:)) ?? "Machine"
+        case nil: return task.cloning ? "Cloning" : sandbox ?? task.server.map(store.name(of:)) ?? "Machine"
         }
     }
 
