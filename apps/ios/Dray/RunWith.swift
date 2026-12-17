@@ -136,7 +136,7 @@ struct RunWithSheet: View {
         let sandbox = task.sandbox
         PickMenu("Sandbox", value: sandbox.map(task.sandboxes.label) ?? "Off") {
             Picker("Sandbox", selection: Binding(get: { sandbox }, set: task.pickSandbox)) {
-                Text("Off").tag(String?.none)
+                Text("Off").tag(KeyAt?.none)
                 ForEach(task.sandboxChoices, id: \.self) { Text(task.sandboxes.label($0)).tag(Optional($0)) }
             }
         }

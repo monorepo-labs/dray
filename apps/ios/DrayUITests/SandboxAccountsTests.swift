@@ -75,6 +75,7 @@ final class SandboxAccountsTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         guard let url2 = env["DRAY_URL2"], let token2 = env["DRAY_TOKEN2"] else { return }
         app.buttons["Off"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["row.Sandbox"].staticTexts["Off"].waitForExistence(timeout: 5), "Off left the sandbox picked")
         app.buttons["Done"].firstMatch.tap()
         var link = URLComponents(string: "dray://connect")!
         link.queryItems = [.init(name: "url", value: url2), .init(name: "token", value: token2), .init(name: "name", value: "Second")]
@@ -101,6 +102,11 @@ final class SandboxAccountsTests: XCTestCase {
         XCTAssertTrue(app.buttons["Boat · Beta"].waitForExistence(timeout: 5), "the pick does not list the second server's boat")
         XCTAssertTrue(app.buttons["Boat · Dray"].exists)
         snap(app, "12-two-servers-menu")
+        app.buttons["Boat · Beta"].tap()
+        XCTAssertTrue(app.buttons["row.Sandbox"].staticTexts["Boat · Beta"].waitForExistence(timeout: 5))
+        app.buttons["row.Sandbox"].tap()
+        app.buttons["Off"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["row.Sandbox"].staticTexts["Off"].waitForExistence(timeout: 5), "Off left the sandbox picked")
     }
 
     private func pair() throws -> XCUIApplication {
