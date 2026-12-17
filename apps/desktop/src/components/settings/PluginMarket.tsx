@@ -154,14 +154,10 @@ function ListingRow({
   return (
     <CardRow
       icon={<ListingIcon listing={listing} />}
-      title={
-        <>
-          {listing.title} <span className="font-normal text-muted-foreground">by {listing.author}</span>
-        </>
-      }
+      title={listing.title}
       detail={
         <span className="line-clamp-1">
-          {listing.description}
+          By {listing.author}
           {!!listing.installs && ` · ${installsLabel(listing.installs)}`}
         </span>
       }
