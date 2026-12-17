@@ -385,7 +385,7 @@ pub fn sync(island: &Entity<Island>, cx: &mut App) {
             move |_, cx| {
                 cx.new(|cx| {
                     cx.observe(&state, |_, _, cx| cx.notify()).detach();
-                    BubblesView { island: state, glass, motion: Default::default(), image: None, retired: Vec::new(), still: Default::default() }
+                    BubblesView { island: state, glass, motion: Default::default(), image: None, retired: Vec::new(), still: Default::default(), centres: Default::default() }
                 })
             },
         );
@@ -470,6 +470,9 @@ pub struct BubblesView {
     /// decodes off the frame, so a face handed back from talking went blank
     /// until it landed.
     still: std::collections::HashMap<(String, u32), std::sync::Arc<gpui::RenderImage>>,
+    /// Where each group's first bubble centres, down from the top of its
+    /// column, as last laid out: the face centres on it, as the Mac's does.
+    centres: std::collections::HashMap<u64, f32>,
 }
 
 impl Render for BubblesView {
@@ -481,6 +484,9 @@ impl Render for BubblesView {
             (shown, island.voice.as_ref().and_then(|v| v.speaking_bot()).map(str::to_string), island.bots.clone())
         };
         let mut animating = false;
+        let view = cx.entity();
+        let firsts: Vec<u64> = shown.iter().map(|g| g[0].id).collect();
+        self.centres.retain(|id, _| firsts.contains(id));
         let groups: Vec<AnyElement> = shown
             .iter()
             .map(|group| {
@@ -509,13 +515,39 @@ impl Render for BubblesView {
                     animating |= m.ease.is_some() || m.leaving.is_some() || m.shown_at.is_none_or(|a| a.elapsed() < ENTER);
                     self.bubble(m, at.width)
                 });
+                // Until measured, a first bubble of one line: 8 + 20 + 8 tall.
+                let key = first.id;
+                let titled = title.is_some();
+                let centre = self.centres.get(&key).copied().unwrap_or(18.);
+                // Whichever is shorter moves down, so neither rises above the group.
+                let lower = centre - FACE / 2.;
+                let view = view.clone();
                 div()
                     .flex()
                     .items_start()
                     .gap(px(GUTTER))
-                    // The face centres on the first bubble, whose one line is 36 tall.
-                    .child(div().mt(px(18. - FACE / 2.)).child(face))
-                    .child(div().flex().flex_col().items_start().gap(px(4.)).w(px(at.width)).children(title).children(bubbles))
+                    .child(div().mt(px(lower.max(0.))).child(face))
+                    .child(
+                        div()
+                            .on_children_prepainted(move |bounds, _, cx| {
+                                let Some(top) = bounds.first().map(|b| b.top()) else { return };
+                                let Some(b) = bounds.get(usize::from(titled)) else { return };
+                                let centre = f32::from(b.center().y - top);
+                                view.update(cx, |this, cx| {
+                                    if this.centres.insert(key, centre).is_none_or(|was| (was - centre).abs() > 0.5) {
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .mt(px((-lower).max(0.)))
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(px(4.))
+                            .w(px(at.width))
+                            .children(title)
+                            .children(bubbles),
+                    )
                     .into_any_element()
             })
             .collect();
