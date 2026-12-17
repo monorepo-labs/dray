@@ -105,6 +105,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     private var keys: Any?
     private var swipes: Any?
     private var presses: Any?
+    private var hovers: [Any] = []
     /// One sideways swipe's travel so far, and whether it has stepped the open image yet.
     private var swiped: CGFloat = 0
     private var swipeStepped = false
@@ -254,6 +255,14 @@ final class Delegate: NSObject, NSApplicationDelegate {
         bubbles.backgroundColor = .clear
         bubbles.hasShadow = false
         bubbles.contentView = FirstClickHostingView(rootView: BubblesView(composer: composer).environment(composer.store))
+        // It spans the screen, so it takes the mouse only while the pointer is over a bubble:
+        // left taking it, the whole window swallowed every click on what lay under it.
+        bubbles.ignoresMouseEvents = true
+        bubbles.acceptsMouseMovedEvents = true
+        hovers = [
+            NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in self?.hoverBubbles() } as Any,
+            NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] e in self?.hoverBubbles(); return e } as Any,
+        ]
         self.bubbles = bubbles
         composer.bubbles.changed = { [weak self] in self?.showBubbles() }
         // Waking strands a window without moving the reader off their Space.
@@ -875,10 +884,17 @@ final class Delegate: NSObject, NSApplicationDelegate {
         // Bubbles sit top right, across 55–85% of the width, faces just left of that, from a fifth of the way down.
         let sf = screen.frame, vf = screen.visibleFrame
         composer.bubbleWidth = (sf.width * 0.3).rounded()
-        let lead = BubblesView.face + BubblesView.gutter + 8
-        let wide = composer.bubbleWidth + lead + 8
+        composer.bubbleLeft = sf.width * 0.55 - BubblesView.face - BubblesView.gutter
         composer.bubbleTop = max(sf.height * 0.2 - (sf.maxY - vf.maxY), 12)
-        bubbles?.setFrame(NSRect(x: sf.minX + sf.width * 0.55 - lead, y: vf.minY, width: wide, height: vf.height), display: true)
+        // The screen's whole width, so a bubble swiped either way fades out before any edge could cut it.
+        bubbles?.setFrame(NSRect(x: sf.minX, y: vf.minY, width: sf.width, height: vf.height), display: true)
+    }
+
+    private func hoverBubbles() {
+        guard let w = bubbles, w.isVisible, let composer else { return }
+        let p = NSEvent.mouseLocation
+        let over = composer.bubbles.covers(CGPoint(x: p.x - w.frame.minX, y: w.frame.maxY - p.y))
+        if w.ignoresMouseEvents == over { w.ignoresMouseEvents = !over }
     }
 
     /// A Dock that hides itself reserves nothing in `visibleFrame`, so the panel

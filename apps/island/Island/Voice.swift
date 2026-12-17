@@ -180,6 +180,13 @@ final class Voice {
         drop(at: i)
     }
 
+    /// Off, or its model deleted: quiet, and the helper's 2.6GB given back now rather than after its idle wait.
+    func unload() {
+        stop()
+        idleQuit?.cancel()
+        helper?.terminate()
+    }
+
     /// How far into the front reply the player is, for the log.
     private var position: Double {
         guard let t = player.lastRenderTime, let p = player.playerTime(forNodeTime: t) else { return 0 }

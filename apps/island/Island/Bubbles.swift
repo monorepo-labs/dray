@@ -148,6 +148,8 @@ import SwiftUI
 
     /// The bubble under a point. A bubble on its way out reports its frame after it was
     /// cleared, so only the ones still queued count.
+    func covers(_ point: CGPoint) -> Bool { hit(point) != nil }
+
     private func hit(_ point: CGPoint) -> UUID? {
         let live = Set(queues.joined().map(\.id))
         return frames.first { live.contains($0.key) && $0.value.contains(point) }?.key
@@ -233,9 +235,17 @@ struct BubblesView: View {
             }
         }
         .padding(.top, composer.bubbleTop)
-        .padding(.horizontal, 8)
+        .padding(.leading, composer.bubbleLeft)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(.spring(duration: 0.4, bounce: 0.15), value: groups.map { $0.map(\.id) })
+        // Swiped off, a bubble melts into the screen's edge on either side rather than meeting it.
+        .mask {
+            HStack(spacing: 0) {
+                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: composer.bubbleLeft)
+                Color.black.frame(width: Self.face + Self.gutter + composer.bubbleWidth)
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+            }
+        }
         .environment(\.colorScheme, .dark)
     }
 }

@@ -73,14 +73,15 @@ final class Composer {
     var voiceOn = UserDefaults.standard.string(forKey: "island.voice") == "on" {
         didSet {
             UserDefaults.standard.set(voiceOn ? "on" : "off", forKey: "island.voice")
-            if !voiceOn { voice.stop() }
+            if !voiceOn { voice.unload() }
         }
     }
     /// Its reply will be read aloud, which says it is done as the Done pill would.
     var speaks: Bool { voiceOn && Voice.installed }
-    /// The corner's bubbles: how far down the window they start, and how wide one may grow.
+    /// The corner's bubbles: how far down and across the screen they start, and how wide one may grow.
     var bubbleTop: CGFloat = 0
     var bubbleWidth: CGFloat = 400
+    var bubbleLeft: CGFloat = 0
 
     /// Every event of every session: a bot's turn ending, however it was asked, is read
     /// aloud and drawn as a bubble, in place of the Done pill. Not while Dray is in front,

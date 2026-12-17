@@ -1,6 +1,16 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, SquareCheck, Star } from "lucide-react";
+import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, SquareCheck, Star, Trash2 } from "lucide-react";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import AppIcon from "@/components/AppIcon";
@@ -23,7 +33,6 @@ import {
   CheckIcon,
   CloudIcon,
   DocumentIcon,
-  DownloadIcon,
   FlaskIcon,
   FolderIcon,
   GlobeIcon,
@@ -1169,7 +1178,7 @@ function initials(name: string): string {
     .join("");
 }
 
-type VoiceModel = { state: "missing" | "downloading" | "ready" | "failed"; progress: number };
+type VoiceModel = { state: "missing" | "downloading" | "ready" | "failed"; done: number; total: number };
 
 /// Experiments in the Mac island, each off until turned on. They are the
 /// island's own preferences, written as Island's rows are, and its voice model
@@ -1180,22 +1189,35 @@ function LabsSettings() {
   useEffect(() => {
     void invoke<Record<string, string>>("island_prefs").then(setPrefs).catch(() => {});
   }, []);
+  const save = (name: string, value: string) => {
+    setPrefs((p) => ({ ...p, [name]: value }));
+    invoke("set_island_pref", { name, value }).catch((err) => console.warn("[island]", err));
+  };
   const downloading = model?.state === "downloading";
   useEffect(() => {
-    const read = () => void invoke<VoiceModel>("island_voice_model").then(setModel).catch(() => {});
+    const read = () =>
+      void invoke<VoiceModel>("island_voice_model")
+        .then((m) => {
+          setModel(m);
+          // Off again, so turning it on is the retry.
+          if (m.state === "failed") save("island.voice", "off");
+        })
+        .catch(() => {});
     read();
     if (!downloading) return;
     const timer = setInterval(read, 1000);
     return () => clearInterval(timer);
   }, [downloading]);
-  const save = (name: string, value: string) => {
-    setPrefs((p) => ({ ...p, [name]: value }));
-    invoke("set_island_pref", { name, value }).catch((err) => console.warn("[island]", err));
-  };
   const download = () => {
-    setModel({ state: "downloading", progress: 0 });
+    setModel((m) => ({ state: "downloading", done: 0, total: m?.total ?? 0 }));
     invoke("download_island_voice_model").catch((err) => console.warn("[island]", err));
   };
+  const deleteModel = () => {
+    setModel((m) => m && { ...m, state: "missing", done: 0 });
+    setPrefs((p) => ({ ...p, "island.voice": "off" }));
+    invoke("delete_island_voice_model").catch((err) => console.warn("[island]", err));
+  };
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const voiceLabel = useId();
   const speaker = prefs["island.speaker"] === "female" ? "female" : "male";
   // Recorded once with Caramel and shipped, so a voice is heard before its 2GB model is fetched.
@@ -1207,13 +1229,13 @@ function LabsSettings() {
   };
 
   return (
-    <div className="grid grid-cols-2 gap-3">
+    <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl">
       <LabCard
         label="Voice replies"
-        about="Hear bot replies read aloud when they finish"
-        note="Uses 2.6 GB of memory while on"
+        about="Hear bot replies read aloud when they finish. Takes 2.8 GB of disk, and 2.6 GB of memory while on"
         picture={<VoicePicture />}
-        mark={model && <VoiceModelMark model={model} onDownload={download} />}
+        mark={model?.state === "ready" && <CheckIcon aria-label="Downloaded" className="size-4 text-muted-foreground" />}
+        status={model && <VoiceDownload model={model} />}
         extra={
           <div className="flex items-center gap-1.5">
             <SegmentedRadio options={VOICE_SPEAKERS} value={speaker} onPick={(v) => save("island.speaker", v)} labelledBy={voiceLabel} />
@@ -1225,22 +1247,48 @@ function LabsSettings() {
               </TooltipTrigger>
               <TooltipContent>Play sample</TooltipContent>
             </Tooltip>
+            {model?.state === "ready" && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button type="button" size="icon-sm" variant="ghost" aria-label="Delete voice model" className="ml-auto" onClick={() => setConfirmDelete(true)}>
+                    <Trash2 />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Delete voice model</TooltipContent>
+              </Tooltip>
+            )}
           </div>
         }
         labelId={voiceLabel}
         checked={prefs["island.voice"] === "on"}
         onChange={(next) => {
           save("island.voice", next ? "on" : "off");
-          if (next && model?.state !== "ready" && model?.state !== "downloading") download();
+          // Asked fresh: the model may have gone since this page read it.
+          if (next && !downloading)
+            void invoke<VoiceModel>("island_voice_model").then((m) => (m.state === "ready" ? setModel(m) : download()));
         }}
       />
       <LabCard
         label="Message bubbles"
-        about="See replies from bots and tasks pop up on screen when they finish"
+        about="See replies from bots and tasks pop up on screen when they finish. Swipe one away to dismiss it"
         picture={<BubblesPicture />}
         checked={prefs["island.bubbles"] === "on"}
         onChange={(next) => save("island.bubbles", next ? "on" : "off")}
       />
+      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete the voice model?</AlertDialogTitle>
+            <AlertDialogDescription>Voice replies turn off. Turning them back on downloads it again, about 2.4 GB.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction destructive onClick={deleteModel}>
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -1254,9 +1302,9 @@ function LabCard({
   label,
   labelId,
   about,
-  note,
   picture,
   mark,
+  status,
   extra,
   checked,
   onChange,
@@ -1264,16 +1312,17 @@ function LabCard({
   label: string;
   labelId?: string;
   about: string;
-  note?: string;
   picture: ReactNode;
   mark?: ReactNode;
+  status?: ReactNode;
   extra?: ReactNode;
   checked: boolean;
   onChange: (next: boolean) => void;
 }) {
   const id = useId();
   return (
-    <SettingsCard className="divide-y-0 p-2">
+    // One group with the other cards: square where they meet, the grid rounding its own outer corners.
+    <div className="flex flex-col bg-[var(--settings-card,var(--card))] p-2">
       {picture}
       <div className="flex items-center gap-2 px-1.5 pt-3">
         <label id={labelId} htmlFor={id} className="flex-1 text-ui font-medium">
@@ -1283,9 +1332,9 @@ function LabCard({
         <Switch id={id} checked={checked} onCheckedChange={onChange} />
       </div>
       <p className="px-1.5 pt-1 pb-1.5 text-ui text-muted-foreground">{about}</p>
-      {note && <p className="px-1.5 pb-1.5 text-ui text-muted-foreground">{note}</p>}
+      {status}
       {extra && <div className="px-1.5 pb-1.5">{extra}</div>}
-    </SettingsCard>
+    </div>
   );
 }
 
@@ -1328,49 +1377,22 @@ function BubblesPicture() {
   );
 }
 
-/// The voice model's state as one mark: a download button, a filling ring, a tick, or a retry.
-function VoiceModelMark({ model, onDownload }: { model: VoiceModel; onDownload: () => void }) {
-  if (model.state === "ready") return <CheckIcon aria-label="Downloaded" className="size-4 text-muted-foreground" />;
-  if (model.state === "downloading") {
-    const r = 7;
-    const around = 2 * Math.PI * r;
-    return (
-      <span className="flex items-center gap-1.5 text-ui tabular-nums text-muted-foreground" aria-label="Downloading">
-        <svg viewBox="0 0 18 18" className="size-4 -rotate-90">
-          <circle cx="9" cy="9" r={r} fill="none" stroke="currentColor" strokeOpacity={0.25} strokeWidth={2} />
-          <circle
-            cx="9"
-            cy="9"
-            r={r}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={2}
-            strokeLinecap="round"
-            strokeDasharray={around}
-            strokeDashoffset={around * (1 - model.progress)}
-            className="transition-[stroke-dashoffset] duration-700"
-          />
-        </svg>
-        {Math.round(model.progress * 100)}%
-      </span>
-    );
-  }
+const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
+
+/// The download's bar and how far along it is, or why it stopped; nothing once it is in or before it starts.
+function VoiceDownload({ model }: { model: VoiceModel }) {
+  if (model.state === "failed") return <p className="px-1.5 pb-2 text-ui text-destructive">Download failed</p>;
+  if (model.state !== "downloading") return null;
+  const percent = model.total ? Math.round((model.done / model.total) * 100) : 0;
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          aria-label={model.state === "failed" ? "Retry" : "Download"}
-          className={cn(model.state === "failed" && "text-destructive")}
-          onClick={onDownload}
-        >
-          {model.state === "failed" ? <RefreshIcon /> : <DownloadIcon />}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent>{model.state === "failed" ? "Retry" : "Download"}</TooltipContent>
-    </Tooltip>
+    <div className="flex flex-col gap-1.5 px-1.5 pb-2.5">
+      <div className="h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuenow={percent} aria-label="Downloading">
+        <div className="h-full rounded-full bg-foreground transition-[width] duration-700" style={{ width: `${percent}%` }} />
+      </div>
+      <span className="text-ui tabular-nums text-muted-foreground">
+        {gb(model.done)} of {gb(model.total)} · {percent}%
+      </span>
+    </div>
   );
 }
 

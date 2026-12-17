@@ -939,8 +939,9 @@ mod island_pref_tests {
 pub struct IslandVoiceModel {
     /// `missing`, `downloading`, `ready` or `failed`.
     state: &'static str,
-    /// 0 to 1 while downloading, off the weights written so far.
-    progress: f64,
+    /// Bytes written so far while downloading, and what a finished install holds.
+    done: u64,
+    total: u64,
 }
 
 /// 0 idle, 1 downloading, 2 the last try failed.
@@ -974,15 +975,33 @@ fn bytes_under(dir: &Path) -> u64 {
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn island_voice_model() -> IslandVoiceModel {
     use std::sync::atomic::Ordering;
-    // The five files `hf download` fetches, as published.
-    const WEIGHTS: f64 = 2_390_171_130.0;
-    let Some(dir) = voice_dir() else { return IslandVoiceModel { state: "failed", progress: 0.0 } };
+    // A whole install measured on disk: the checkout, the venv and the weights.
+    const TOTAL: u64 = 2_800_000_000;
+    let at = |state, done| IslandVoiceModel { state, done, total: TOTAL };
+    let Some(dir) = voice_dir() else { return at("failed", 0) };
     match VOICE_DOWNLOAD.load(Ordering::SeqCst) {
-        1 => IslandVoiceModel { state: "downloading", progress: (bytes_under(&dir.join("weights")) as f64 / WEIGHTS).min(0.99) },
-        _ if voice_installed(&dir) => IslandVoiceModel { state: "ready", progress: 1.0 },
-        2 => IslandVoiceModel { state: "failed", progress: 0.0 },
-        _ => IslandVoiceModel { state: "missing", progress: 0.0 },
+        // Never full until `.done` lands, as the venv and weights vary a little by version.
+        1 => at("downloading", bytes_under(&dir).min(TOTAL - TOTAL / 100)),
+        _ if voice_installed(&dir) => at("ready", TOTAL),
+        2 => at("failed", 0),
+        _ => at("missing", 0),
     }
+}
+
+/// Deletes the voice model and turns Voice replies off, which has the island let go of it.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn delete_island_voice_model() -> Result<(), String> {
+    if VOICE_DOWNLOAD.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+        return Err("the voice is still downloading".into());
+    }
+    let dir = voice_dir().ok_or("no home directory")?;
+    set_island_pref("island.voice".into(), "off".into()).await?;
+    tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(format!("could not delete the voice: {err}")),
+        _ => Ok(()),
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 /// Fetches the model in the background: the checkout, a Python 3.12 venv through
