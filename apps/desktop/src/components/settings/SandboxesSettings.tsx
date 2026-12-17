@@ -114,7 +114,7 @@ function PluginPromptItem() {
   );
 }
 
-/// The same brief as the first row of More sandboxes, beside the providers
+/// The same prompt as the last row of the providers' list, under the ones
 /// a reader might connect.
 function PluginPromptRow() {
   const [copied, copy] = useCopied();
@@ -127,7 +127,7 @@ function PluginPromptRow() {
       }
       title="Plug in any sandbox"
     >
-      <Button size="sm" variant="outline" onClick={() => void copy(SANDBOX_PLUGIN_PROMPT)}>
+      <Button size="sm" onClick={() => void copy(SANDBOX_PLUGIN_PROMPT)}>
         {copied ? <Check /> : <Copy />}
         {copied ? "Copied" : "Copy prompt"}
       </Button>
@@ -142,7 +142,7 @@ type At = { account: SandboxId; repo: string };
 /// Boat, Instabox, Agent37, E2B, several on one provider where they have
 /// several — with its sign-ins and each project's base, on the server holding
 /// its key. Until one is connected Boat draws its block and the rest a row
-/// each under More sandboxes; after, each account draws its own and Add
+/// each under it in the same list; after, each account draws its own and Add
 /// sandbox connects another. Paper: "Cloud for bots, Sandboxes", S1 to S8.
 export default function SandboxesSettings({
   projects,
@@ -217,6 +217,18 @@ export default function SandboxesSettings({
       {shown.map((id) => (
         <SandboxContext.Provider key={id} value={id}>
           <Overview
+            more={
+              more.length > 0 && (
+                <>
+                  {more.map((p) => (
+                    <SandboxContext.Provider key={p} value={p}>
+                      <ConnectRow server={serverOf(p)} onServer={onServer(p)} />
+                    </SandboxContext.Provider>
+                  ))}
+                  <PluginPromptRow />
+                </>
+              )
+            }
             server={serverOf(id)}
             name={names[id] ?? providerLabel(providerOf(id))}
             onServer={onServer(id)}
@@ -228,18 +240,6 @@ export default function SandboxesSettings({
           />
         </SandboxContext.Provider>
       ))}
-      {more.length > 0 && (
-        <SettingsSection title="More sandboxes">
-          <SettingsCard>
-            <PluginPromptRow />
-            {more.map((p) => (
-              <SandboxContext.Provider key={p} value={p}>
-                <ConnectRow server={serverOf(p)} onServer={onServer(p)} />
-              </SandboxContext.Provider>
-            ))}
-          </SettingsCard>
-        </SettingsSection>
-      )}
       <PluginMarket kind="sandbox" onConnect={setAdding} />
       {adding && (
         <SandboxContext.Provider value={adding}>
@@ -266,7 +266,7 @@ function ConnectRow({ server, onServer }: { server: ServerId; onServer: (server:
   return (
     <>
       <CardRow icon={<IconTile><SandboxIcon provider={provider} /></IconTile>} title={label}>
-        <Button size="sm" variant="outline" onClick={() => setConnecting(true)}>
+        <Button size="sm" onClick={() => setConnecting(true)}>
           Connect
         </Button>
       </CardRow>
@@ -285,6 +285,7 @@ function ConnectRow({ server, onServer }: { server: ServerId; onServer: (server:
 }
 
 function Overview({
+  more,
   server,
   name,
   onServer,
@@ -294,6 +295,8 @@ function Overview({
   onWatch,
   onEdit,
 }: {
+  /// The providers not connected yet, listed under this one until any is.
+  more?: ReactNode;
   server: ServerId;
   /// The account's own name: its org, or who the key is.
   name: string;
@@ -420,7 +423,7 @@ function Overview({
             title={label}
             below={<ServerUpdateLine server={server} />}
           >
-            <Button size="sm" variant="outline" onClick={() => setConnecting(true)}>
+            <Button size="sm" onClick={() => setConnecting(true)}>
               Connect
             </Button>
           </CardRow>
@@ -472,6 +475,7 @@ function Overview({
         {account?.connected && !tooOld && !!sizes?.sizes.length && (
           <MachineSizeRow title="Default size" sizes={sizes.sizes} current={sizes.picked} onPick={pickSize} />
         )}
+        {more}
       </SettingsCard>
 
       {account?.connected && !tooOld && (

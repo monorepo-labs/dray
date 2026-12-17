@@ -28,13 +28,18 @@ export function usePluginMarket(): Market {
 }
 
 let reading: Promise<void> | null = null;
+const READ_TIMEOUT = 30_000;
 
 /// Reads the listing through `server`. A failure keeps what was shown.
 export function loadPluginMarket(server: ServerId = LOCAL, fresh = false): Promise<void> {
   reading ??= (async () => {
     set({ loading: true });
     try {
-      set({ listings: await invoke<PluginListing[]>("plugin_listings", { fresh }, server), error: null });
+      const read = invoke<PluginListing[]>("plugin_listings", { fresh }, server);
+      // A call lost to a reconnect would hold `reading` for good, and every
+      // later read would wait on it, so it is given up on.
+      const late = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the server took too long")), READ_TIMEOUT));
+      set({ listings: await Promise.race([read, late]), error: null });
     } catch (e) {
       set({ error: String(e) });
     } finally {

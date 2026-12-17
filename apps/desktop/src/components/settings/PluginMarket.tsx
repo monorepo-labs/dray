@@ -18,6 +18,8 @@ import { serverName, useServers } from "@/lib/servers";
 import { LOCAL, type ServerId } from "@/lib/transport";
 import type { PluginListing } from "@/types/events";
 
+const RETRY = 5_000;
+
 /// The marketplace on the page for its kind of plugin (#2257), read from
 /// monorepo-labs/dray-plugins: install, update and remove on one server,
 /// the reader's own pick once there are two. Draws nothing until there is a
@@ -32,7 +34,16 @@ export function PluginMarket({ kind, onConnect }: { kind: string; onConnect: (id
   const connected = new Set(useSandboxAccounts().map((a) => a.provider));
   const [asking, setAsking] = useState<PluginListing | null>(null);
 
+  const missing = !market.listings;
   useEffect(() => void loadPluginMarket(on), [on]);
+  // Until a read lands, keep asking: a first read can fail or stall while
+  // the server is starting or reconnecting, and the section should show up
+  // once the index is in, not on the next visit.
+  useEffect(() => {
+    if (!missing) return;
+    const timer = setInterval(() => void loadPluginMarket(on), RETRY);
+    return () => clearInterval(timer);
+  }, [missing, on]);
 
   const listed = (market.listings ?? []).filter((l) => l.kind === kind);
   const failed = !market.listings && market.error;
@@ -136,14 +147,18 @@ function ListingRow({
   return (
     <CardRow
       icon={<ListingIcon listing={listing} />}
-      title={listing.title}
+      title={
+        <>
+          {listing.title} <span className="font-normal text-muted-foreground">by {listing.author}</span>
+        </>
+      }
       detail={<span className="line-clamp-1">{listing.description}</span>}
       below={error && <span className="text-destructive">{error}</span>}
     >
       {busy ? (
         <Spinner />
       ) : !installed ? (
-        <Button size="sm" variant="outline" onClick={onInstall}>
+        <Button size="sm" onClick={onInstall}>
           Install
         </Button>
       ) : removing ? (
