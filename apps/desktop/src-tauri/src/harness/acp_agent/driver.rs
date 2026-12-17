@@ -111,6 +111,10 @@ pub async fn init(
         Ok(opened) => opened,
         Err(error) => {
             kill_tree(&mut child).await;
+            if error.is::<SignedOut>() {
+                super::notify_changed(app);
+                anyhow::bail!("{} {error}", harness.label());
+            }
             return Err(error);
         }
     };
@@ -184,20 +188,54 @@ struct Opened {
     reopened: bool,
 }
 
-async fn handshake(client: &RpcClient) -> Result<AgentCaps> {
+async fn handshake(client: &RpcClient, agent_id: &str) -> Result<AgentCaps> {
     let answer = client
         .request(
             "initialize",
             json!({
                 "protocolVersion": 1,
                 // No `fs` and no `terminal`: the agent uses its own tools.
-                "clientCapabilities": {},
+                // `auth.terminal` is apart from them: Dray can run an agent's
+                // terminal sign-in, and omp offers its own only when told so.
+                "clientCapabilities": {"auth": {"terminal": true}},
                 "clientInfo": {"name": "dray", "title": "Dray", "version": env!("CARGO_PKG_VERSION")},
             }),
         )
         .await?;
+    super::auth::remember(agent_id, super::auth::read(answer.get("authMethods")));
     Ok(serde_json::from_value::<InitAnswer>(answer).unwrap_or_default().agent_capabilities)
 }
+
+/// `session/new`, marking the agent signed out where it refuses for want of
+/// a login, and signed in again where that is what refused before.
+async fn new_session(client: &RpcClient, agent_id: &str, params: Value) -> Result<Value> {
+    match client.request("session/new", params).await {
+        Ok(answer) => {
+            super::auth::opened(agent_id);
+            Ok(answer)
+        }
+        Err(err) => {
+            let text = format!("{err:#}");
+            if text.contains("(code -32000)") || super::auth::is_auth_error(None, &text) {
+                super::auth::mark_signed_out(agent_id, true);
+                return Err(SignedOut.into());
+            }
+            Err(err)
+        }
+    }
+}
+
+/// An agent that refused to open a session for want of a login.
+#[derive(Debug)]
+pub struct SignedOut;
+
+impl std::fmt::Display for SignedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("isn't signed in. Sign in, then send again.")
+    }
+}
+
+impl std::error::Error for SignedOut {}
 
 /// `initialize`, then the conversation, then the reader's model, level and
 /// stance on it. A new conversation's id is recorded before anything else.
@@ -212,7 +250,7 @@ async fn open_session(
     effort: Option<Effort>,
     mode: ApprovalPolicy,
 ) -> Result<Opened> {
-    let caps = handshake(client).await?;
+    let caps = handshake(client, agent_id).await?;
     let params = |id: Option<&str>| {
         let mut params = json!({"cwd": session_cwd, "mcpServers": []});
         if let Some(id) = id {
@@ -233,12 +271,12 @@ async fn open_session(
             // unsendable; the transcript still shows what came before.
             Err(err) => {
                 eprintln!("[acp agent {agent_id}] {method} {id}: {err:#}");
-                let answer = client.request("session/new", params(None)).await?;
+                let answer = new_session(client, agent_id, params(None)).await?;
                 (minted_id(&answer)?, answer, false)
             }
         },
         None => {
-            let answer = client.request("session/new", params(None)).await?;
+            let answer = new_session(client, agent_id, params(None)).await?;
             (minted_id(&answer)?, answer, false)
         }
     };
@@ -369,6 +407,50 @@ pub async fn kill_tree(child: &mut Child) {
     let _ = child.kill().await;
 }
 
+/// The shell line that runs `method`, a terminal sign-in, on this machine:
+/// the agent's own program with the method's args, under the `PATH` and env
+/// its spawns get, since a terminal's shell carries neither.
+pub async fn sign_in_line(agent: &AcpAgent, method: &super::auth::AuthMethod) -> Result<String> {
+    let bin = super::resolve(&agent.command)
+        .await
+        .with_context(|| format!("Couldn't find {} on this machine", agent.command))?;
+    let mut words = vec!["env".to_string(), format!("PATH={}", crate::harness::agent_path(&bin))];
+    for (k, v) in agent.env.iter().chain(method.env.iter()) {
+        words.push(format!("{k}={v}"));
+    }
+    words.push(bin.to_string_lossy().into_owned());
+    words.extend(method.args.iter().cloned());
+    Ok(super::auth::shell_line(&words))
+}
+
+/// Asks the agent to sign itself in by `method`, an `agent` method, on a
+/// throwaway connection.
+pub async fn authenticate(agent: &AcpAgent, method_id: &str) -> Result<()> {
+    let dir = std::env::temp_dir();
+    let (mut child, client, stdout) = spawn(agent, &dir.to_string_lossy(), "sign-in").await?;
+    let reader = tokio::spawn({
+        let client = client.clone();
+        async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let _ = client.accept(&line).await;
+            }
+            client.fail_pending();
+        }
+    });
+    let id = agent.id.clone();
+    let done = async {
+        handshake(&client, &id).await?;
+        client.request("authenticate", json!({"methodId": method_id})).await
+    };
+    // A browser sign-in waits on the reader, so it gets a few minutes.
+    let answer = tokio::time::timeout(Duration::from_secs(300), done).await;
+    kill_tree(&mut child).await;
+    reader.abort();
+    answer.map_err(|_| anyhow::anyhow!("{} didn't finish signing in", agent.label))??;
+    Ok(())
+}
+
 /// Opens a throwaway session to learn what the agent offers, for a picker
 /// drawn before any session exists. Runs in the agent's own install folder.
 pub async fn probe(agent_id: &str) -> Result<Offered> {
@@ -391,8 +473,8 @@ pub async fn probe(agent_id: &str) -> Result<Offered> {
         }
     });
     let asked = tokio::time::timeout(Duration::from_secs(45), async {
-        let caps = handshake(&client).await?;
-        let answer = client.request("session/new", json!({"cwd": dir_str, "mcpServers": []})).await?;
+        let caps = handshake(&client, agent_id).await?;
+        let answer = new_session(&client, agent_id, json!({"cwd": dir_str, "mcpServers": []})).await?;
         if caps.closes() {
             if let Some(id) = answer.get("sessionId").and_then(Value::as_str) {
                 let _ = tokio::time::timeout(Duration::from_secs(3), client.request("session/close", json!({"sessionId": id}))).await;
@@ -578,6 +660,16 @@ async fn read_stdout(
             },
         };
 
+        if let Some(agent) = handles.harness.acp_id() {
+            let moved = match &event {
+                AcpEvent::PromptFailed { auth: true, .. } => super::auth::mark_signed_out(agent, false),
+                AcpEvent::PromptDone(_) => super::auth::mark_signed_in(agent),
+                _ => false,
+            };
+            if moved {
+                super::notify_changed(&handles.app);
+            }
+        }
         let Some(transport) = transport.as_ref() else { continue };
         let ingest = handles.ingest(transport);
         for agent_event in mapper.map(event) {
@@ -644,14 +736,8 @@ fn prompt_answer(session: &AcpSession, line: &str, label: &str) -> Option<AcpEve
     *running = None;
 
     if let Some(error) = value.get("error") {
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{label} could not run this prompt"));
-        // ACP's `auth_required` is -32000.
-        let auth = error.get("code").and_then(Value::as_i64) == Some(-32000)
-            || crate::harness::mentions_any(&message, &["auth_required", "authentication required", "not authenticated"]);
+        let message = super::auth::error_text(error).unwrap_or_else(|| format!("{label} could not run this prompt"));
+        let auth = super::auth::is_auth_error(error.get("code").and_then(Value::as_i64), &message);
         return Some(AcpEvent::PromptFailed { message, auth });
     }
     let response = value

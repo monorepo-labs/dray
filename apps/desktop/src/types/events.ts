@@ -114,7 +114,21 @@ command: string | null, version: string | null,
 /**
  * The stances it can honour, read off the modes it offers.
  */
-stances: Array<ApprovalPolicy>, };
+stances: Array<ApprovalPolicy>, 
+/**
+ * The ways it offers to be signed in that Dray can run.
+ */
+signIn: Array<AuthMethod>, 
+/**
+ * It last said it needs signing in on this machine.
+ */
+signedOut: boolean, };
+
+/**
+ * What a sign-in asks of the app: a line to run in a terminal on this
+ * machine, or nothing where the agent signed itself in.
+ */
+export type AcpSignIn = { command: string | null, };
 
 /**
  * One harness's whole answer: can it run here, who is it, and what may be added.
@@ -682,6 +696,17 @@ isImage: boolean,
  * copy on disk instead, so the session log never carries image bytes.
  */
 preview: string | null, };
+
+/**
+ * One way an agent offers to be signed in.
+ */
+export type AuthMethod = { id: string, name: string, 
+/**
+ * `terminal`: Dray runs the agent's own command with `args` in a
+ * terminal on its machine. `agent`: the agent signs itself in when asked
+ * through `authenticate`. Anything else this build can't run.
+ */
+kind: string, args: Array<string>, env: { [key in string]: string }, };
 
 /**
  * A way of signing in, as an offer the reader picks between.

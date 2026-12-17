@@ -494,8 +494,12 @@ export default function ModelSelector({
               {/* The unset sentinel is not a name and there is no name to
                   draw, so the placeholder stands in. pi is the one harness
                   that reaches this: Dray names no default for it, and the
-                  spawn omits the flag so pi's own settings decide. */}
-              <span>{selected?.label ?? (isUnsetModel(modelId) ? "Select Model" : modelId)}</span>
+                  spawn omits the flag so pi's own settings decide. A pick
+                  the list no longer holds, as on an agent that lists none
+                  until signed in, drops its `provider/` path. */}
+              <span>
+                {selected?.label ?? (isUnsetModel(modelId) ? "Select Model" : modelId.slice(modelId.lastIndexOf("/") + 1))}
+              </span>
               {effort && (
                 <span className="text-muted-foreground/60">{EFFORT_LABELS[effort]}</span>
               )}

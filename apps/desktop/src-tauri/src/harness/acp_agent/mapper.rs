@@ -200,7 +200,7 @@ impl Mapper {
                 let mut out = self.ensure_turn();
                 out.extend(self.close_open());
                 let text = if auth {
-                    format!("{} needs signing in. Sign in with its own CLI, then send again.", self.label)
+                    format!("{} isn't signed in. Sign in, then send again.", self.label)
                 } else {
                     message
                 };

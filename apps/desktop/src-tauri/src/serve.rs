@@ -2659,6 +2659,8 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         acp_agent_add_custom(command: String) => crate::acp_agent_add_custom(sink, command).await;
         acp_agent_remove(id: String) => crate::acp_agent_remove(sink, id).await;
         acp_agents() => ok(crate::acp_agents().await);
+        acp_agent_sign_in(id: String, method: String, row: Option<String>, home: Option<bool>, n: Option<u32>) =>
+            crate::acp_agent_sign_in(sink, id, method, row, home.unwrap_or(false), n).await;
         acp_agent_adopt(agent: crate::harness::acp_agent::AcpAgent) => crate::acp_agent_adopt(sink, agent).await;
 
         // Projects and settings.

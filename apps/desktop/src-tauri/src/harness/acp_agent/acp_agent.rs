@@ -6,6 +6,7 @@
 //! The list lives on each server, in `<config_dir>/acp-agents.json`, so an
 //! agent added to a remote server or a sandbox runs there.
 
+pub mod auth;
 pub mod driver;
 pub mod mapper;
 pub mod options;
@@ -186,6 +187,7 @@ pub async fn remove(id: &str) -> Result<Vec<AcpAgent>> {
         }
     }
     options::forget(id);
+    auth::forget(id);
     Ok(agents)
 }
 

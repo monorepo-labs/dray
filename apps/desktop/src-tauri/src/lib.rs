@@ -600,6 +600,8 @@ async fn agent_availability(sink: Sink) -> Vec<AgentAvailability> {
                     .as_ref()
                     .map(harness::acp_agent::options::stances)
                     .unwrap_or_else(|| vec![ApprovalPolicy::Manual, ApprovalPolicy::BypassPermissions]),
+                sign_in: harness::acp_agent::auth::methods(&agent.id).into_iter().filter(|m| m.runnable()).collect(),
+                signed_out: harness::acp_agent::auth::signed_out(&agent.id),
             }),
         });
     }
@@ -618,6 +620,19 @@ struct AcpInfo {
     version: Option<String>,
     /// The stances it can honour, read off the modes it offers.
     stances: Vec<ApprovalPolicy>,
+    /// The ways it offers to be signed in that Dray can run.
+    sign_in: Vec<harness::acp_agent::auth::AuthMethod>,
+    /// It last said it needs signing in on this machine.
+    signed_out: bool,
+}
+
+/// What a sign-in asks of the app: a line to run in a terminal on this
+/// machine, or nothing where the agent signed itself in.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+struct AcpSignIn {
+    command: Option<String>,
 }
 
 /// The ACP registry's agents this machine can install.
@@ -658,6 +673,39 @@ async fn acp_agent_adopt(sink: Sink, agent: harness::acp_agent::AcpAgent) -> Res
     let agent = harness::acp_agent::adopt(agent).await?;
     harness::acp_agent::notify_changed(&sink);
     Ok(agent)
+}
+
+/// Signs an added agent in by one of its own methods, on this machine.
+#[cfg_attr(feature = "desktop", tauri::command)]
+///
+/// A terminal method runs in terminal `n` of `row` (a session, or `home` one
+/// at this machine's home), opened here so the app only has to show it.
+async fn acp_agent_sign_in(
+    sink: Sink,
+    id: String,
+    method: String,
+    row: Option<String>,
+    home: bool,
+    n: Option<u32>,
+) -> Result<AcpSignIn, Fail> {
+    let agent = harness::acp_agent::find(&id).await?;
+    let found = harness::acp_agent::auth::methods(&id).into_iter().find(|m| m.id == method);
+    let Some(found) = found.filter(|m| m.runnable()) else {
+        return Err(anyhow::anyhow!("{} has no sign-in named {method}", agent.label).into());
+    };
+    if found.kind == "terminal" {
+        let line = harness::acp_agent::driver::sign_in_line(&agent, &found).await?;
+        if let Some(row) = row {
+            let n = n.unwrap_or(1);
+            terminal::terminal_open(row.clone(), home, n, 30, 100, sink.clone()).await.map_err(anyhow::Error::msg)?;
+            terminal::terminal_write(row, home, n, format!("{line}\r")).await.map_err(anyhow::Error::msg)?;
+        }
+        return Ok(AcpSignIn { command: Some(line) });
+    }
+    harness::acp_agent::driver::authenticate(&agent, &found.id).await?;
+    harness::acp_agent::auth::mark_signed_in(&id);
+    harness::acp_agent::notify_changed(&sink);
+    Ok(AcpSignIn { command: None })
 }
 
 /// Takes an added agent off this machine.

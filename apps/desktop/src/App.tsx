@@ -207,6 +207,7 @@ import AgentUpdateLine from "@/components/composer/AgentUpdateLine";
 import { useAgentUpdates, useAutoUpdateAgents } from "@/hooks/useAgentUpdates";
 import { overwritesInPlace, turnRunningOn } from "@/lib/agentUpdates";
 import LoginExpiredNotice from "@/components/composer/LoginExpiredNotice";
+import AcpSignInNotice from "@/components/composer/AcpSignInNotice";
 import AutoContinueNotice from "@/components/composer/AutoContinueNotice";
 import type { Attachment, Bot, BotPreview, CloneProgress, Harness, IssueRef, MergeMethod, PrMark, Project, SessionIndexItem, SessionSnapshot, WorktreeDisposition } from "@/types/events";
 import { useSlashCommands } from "@/hooks/useSlashCommands";
@@ -687,6 +688,19 @@ function App() {
     authTurn && authTurn !== loginHandled
       ? (agents?.find((agent) => agent.harness === harness) ?? null)
       : null;
+  // An added agent says it needs signing in on this machine before any turn
+  // could fail, as pi ACP does opening a session. Held per machine and agent.
+  const acpSignedOut = isAcpHarness(harness)
+    ? (agents?.find((agent) => agent.harness === harness && agent.acp?.signedOut) ?? null)
+    : null;
+  const acpKey = acpSignedOut ? `${activeServer}:${harness}` : null;
+  const [acpHandled, setAcpHandled] = useState<string | null>(null);
+  const acpSignIn =
+    loggedOutAgent && isAcpHarness(loggedOutAgent.harness)
+      ? loggedOutAgent
+      : acpKey !== acpHandled
+        ? acpSignedOut
+        : null;
 
   const [collapsed, setCollapsed] = useLocalStorage("ade.sidebarCollapsed", false);
   // The Browser view takes the right pane with it and gives it back on the way
@@ -5128,7 +5142,7 @@ function App() {
               !cloudTask &&
               !boatTask ? (
               <AgentMissingNotice agent={missingAgent} />
-            ) : loggedOutAgent && authTurn && selectedSession ? (
+            ) : loggedOutAgent && authTurn && selectedSession && !acpSignIn ? (
               <LoginExpiredNotice
                 agent={loggedOutAgent}
                 server={activeServer}
@@ -5161,6 +5175,19 @@ function App() {
               />
             ) : sleepingBoat ? (
               <BoatNotice server={sleepingBoat} />
+            ) : acpSignIn ? (
+              // Not a blocking notice: the sign-in runs in a terminal Dray can't
+              // watch, so the next send is how the reader finds out it took.
+              <AcpSignInNotice
+                agent={acpSignIn}
+                server={activeServer}
+                row={selectedSessionId ?? NEW_TASK_ROW}
+                home={!selectedSessionId}
+                onHandled={() => {
+                  if (authTurn) setLoginHandled(authTurn);
+                  setAcpHandled(acpKey);
+                }}
+              />
             ) : selectedSession && harness !== selectedSession.harness ? (
               // A bot chat or task picked onto another agent: the send switches it.
               <div className="mb-2 flex min-h-7 items-center gap-2 px-1">
