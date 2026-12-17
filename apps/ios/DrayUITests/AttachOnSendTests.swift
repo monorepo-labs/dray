@@ -13,7 +13,7 @@ final class AttachOnSendTests: XCTestCase {
             throw XCTSkip("set TEST_RUNNER_DRAY_A_URL, _B_URL, _TOKEN and _ATTACH")
         }
         let app = XCUIApplication()
-        app.launchArguments = ["-servers", "", "-new.project", "yogesh", "-new.harness", "claude_code",
+        app.launchArguments = ["-servers", "", "-new.project", "", "-new.harness", "claude_code",
                                "-new.models", "{claude_code = haiku;}", "-new.efforts", "{haiku = low;}", "-new.worktree", "NO"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Connect a server"].waitForExistence(timeout: 30))
