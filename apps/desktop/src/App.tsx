@@ -194,7 +194,7 @@ import { needsSetup, openCloudProject, useCloudAccount } from "@/lib/cloudAccoun
 import BoatWarnings from "@/components/BoatWarnings";
 import { boatAsleep, restoreHeld } from "@/lib/boat";
 import { githubSlug, onCloud, setCloudFailure, useCloud, useCloudFailure, useCloudPicks, usePlacing } from "@/lib/cloud";
-import { onBoat, useBoatPicks, useSandboxAccounts } from "@/lib/byoBoat";
+import { providerLabel, providerOf, sandboxOf, useBoatPicks, useSandboxAccounts } from "@/lib/byoBoat";
 import TranscriptSkeleton from "@/components/chat/TranscriptSkeleton";
 import { checkoutsOf, groupProjects, keyOfPath, lastUsedCheckout, nextCheckout } from "@/lib/projectGroups";
 import { isProjectless, isScratchPath, projectTitle } from "@/lib/scratch";
@@ -621,7 +621,8 @@ function App() {
   useSandboxAccounts();
   useBoatPicks();
   // The same for a task bound for the reader's own Boat account.
-  const boatTask = !selectedSessionId && onBoat(projects, projectPath);
+  const boatSandbox = selectedSessionId ? null : sandboxOf(projects, projectPath);
+  const boatTask = boatSandbox !== null;
   // A Cloud task in a project whose base isn't built says so first, until the
   // reader starts it anyway.
   const cloudAccount = useCloudAccount(cloudTask);
@@ -5141,7 +5142,7 @@ function App() {
                 onDismiss={() => setCloudFailure(null)}
               />
             ) : placing && !selectedSessionId ? (
-              <CloudNotice step={placing} boat={boatTask} />
+              <CloudNotice step={placing} provider={boatSandbox ? providerLabel(providerOf(boatSandbox)) : null} />
             ) : cloudUnbuilt ? (
               <CloudSetupNotice
                 project={cloudUnbuilt.split("/")[1]}
