@@ -3065,7 +3065,8 @@ fn hold_sent(island: &Entity<Island>, id: &str, cx: &mut App) {
     if keep {
         // The hold is over; `awaiting` and `speaking` keep the face up from here, and let it close.
         island.update(cx, |i, cx| {
-            i.voice_opened = true;
+            // Only a panel the hold put up is the voice's to take down after the reply.
+            i.voice_opened = i.hold_opened;
             i.holding = false;
             cx.notify();
         });

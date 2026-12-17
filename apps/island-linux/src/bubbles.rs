@@ -385,7 +385,7 @@ pub fn sync(island: &Entity<Island>, cx: &mut App) {
             move |_, cx| {
                 cx.new(|cx| {
                     cx.observe(&state, |_, _, cx| cx.notify()).detach();
-                    BubblesView { island: state, glass, motion: Default::default(), image: None, retired: Vec::new(), still: Default::default(), centres: Default::default() }
+                    BubblesView { island: state, glass, motion: Default::default(), image: None, retired: Vec::new(), still: Default::default(), centres: Default::default(), rects: Default::default() }
                 })
             },
         );
@@ -473,6 +473,9 @@ pub struct BubblesView {
     /// Where each group's first bubble centres, down from the top of its
     /// column, as last laid out: the face centres on it, as the Mac's does.
     centres: std::collections::HashMap<u64, f32>,
+    /// Each group's bubbles on screen, by its first: the only places the
+    /// window takes the mouse, so the room around a short one stays clickable.
+    rects: std::collections::HashMap<u64, Vec<gpui::Bounds<gpui::Pixels>>>,
 }
 
 impl Render for BubblesView {
@@ -487,6 +490,7 @@ impl Render for BubblesView {
         let view = cx.entity();
         let firsts: Vec<u64> = shown.iter().map(|g| g[0].id).collect();
         self.centres.retain(|id, _| firsts.contains(id));
+        self.rects.retain(|id, _| firsts.contains(id));
         let groups: Vec<AnyElement> = shown
             .iter()
             .map(|group| {
@@ -521,7 +525,7 @@ impl Render for BubblesView {
                 let centre = self.centres.get(&key).copied().unwrap_or(18.);
                 // Whichever is shorter moves down, so neither rises above the group.
                 let lower = centre - FACE / 2.;
-                let view = view.clone();
+                let (view, island) = (view.clone(), self.island.clone());
                 div()
                     .flex()
                     .items_start()
@@ -529,15 +533,20 @@ impl Render for BubblesView {
                     .child(div().mt(px(lower.max(0.))).child(face))
                     .child(
                         div()
-                            .on_children_prepainted(move |bounds, _, cx| {
+                            .on_children_prepainted(move |bounds, window, cx| {
                                 let Some(top) = bounds.first().map(|b| b.top()) else { return };
                                 let Some(b) = bounds.get(usize::from(titled)) else { return };
                                 let centre = f32::from(b.center().y - top);
-                                view.update(cx, |this, cx| {
+                                let origin = window.bounds().origin;
+                                let mine = bounds[usize::from(titled)..].iter().map(|b| gpui::Bounds::new(b.origin + origin, b.size)).collect();
+                                let all = view.update(cx, |this, cx| {
                                     if this.centres.insert(key, centre).is_none_or(|was| (was - centre).abs() > 0.5) {
                                         cx.notify();
                                     }
+                                    this.rects.insert(key, mine);
+                                    this.rects.values().flatten().copied().collect()
                                 });
+                                island.update(cx, |i, _| i.bubble_rects = all);
                             })
                             .mt(px((-lower).max(0.)))
                             .flex()
@@ -576,13 +585,6 @@ impl Render for BubblesView {
             .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, _, cx| let_go(&up, cx))
             .child(
                 div()
-                    // Where the bubbles sit on the screen, measured so the window lets clicks through elsewhere.
-                    .on_children_prepainted(move |bounds, window, cx| {
-                        let origin = window.bounds().origin;
-                        let rects: Vec<gpui::Bounds<gpui::Pixels>> =
-                            bounds.iter().map(|b| gpui::Bounds::new(b.origin + origin, b.size)).collect();
-                        state.update(cx, |i, _| i.bubble_rects = rects);
-                    })
                     .absolute()
                     .left(px(at.left))
                     .top(px(at.top))
