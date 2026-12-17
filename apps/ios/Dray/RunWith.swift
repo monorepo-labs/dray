@@ -21,6 +21,7 @@ struct RunWithSheet: View {
         NavigationStack {
             PickSheet(title: "Run with") {
                 PickSection("Where") { whereCard }
+                AttachBlockedLine(task: task).padding(.horizontal, Theme.Space.l)
                 if let branchError {
                     Text(sentence(branchError)).font(Theme.Font.footnote).foregroundStyle(Theme.destructive)
                         .padding(.horizontal, Theme.Space.l)
@@ -68,6 +69,7 @@ struct RunWithSheet: View {
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(38)
         .presentationBackground(Theme.card)
+        .task(id: task.project) { await task.checkAhead() }
         .task(id: place) {
             branches = nil
             branchError = nil
@@ -87,9 +89,14 @@ struct RunWithSheet: View {
         // Server first: the project menu lists what the picked server holds.
         PickCard {
             if !task.connected.isEmpty {
-                PickMenu("Server", value: task.server.map(store.name(of:)) ?? "") {
-                    Picker("Server", selection: Binding(get: { task.server }, set: task.pick(server:))) {
-                        ForEach(task.connected) { Text($0.name).tag(Optional($0.id)) }
+                PickMenu("Server", value: task.server.map(store.name(of:)) ?? "",
+                         detail: task.attachRemote != nil ? "Project not here yet" : nil) {
+                    // Toggles, not a Picker: a menu draws a toggle's second text as its subtitle, a picker row's not at all.
+                    ForEach(task.connected) { s in
+                        Toggle(isOn: Binding(get: { s.id == task.server }, set: { if $0 { task.pick(server: s.id) } })) {
+                            Text(s.name)
+                            if task.lacksProject(s.id) { Text("Project not here yet") }
+                        }
                     }
                 }
                 PickDivider()
@@ -446,16 +453,18 @@ struct PickRow<Trailing: View>: View {
 struct PickMenu<Content: View>: View {
     let label: String
     let value: String
+    var detail: String?
     @ViewBuilder let content: Content
 
-    init(_ label: String, value: String, @ViewBuilder content: () -> Content) {
+    init(_ label: String, value: String, detail: String? = nil, @ViewBuilder content: () -> Content) {
         self.label = label
         self.value = value
+        self.detail = detail
         self.content = content()
     }
 
     var body: some View {
-        Menu { content } label: { PickRow(label) { MenuValue(value) } }
+        Menu { content } label: { PickRow(label, detail: detail) { MenuValue(value) } }
             .accessibilityIdentifier("row." + label)
     }
 }
