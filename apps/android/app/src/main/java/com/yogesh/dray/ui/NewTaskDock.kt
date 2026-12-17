@@ -97,6 +97,10 @@ fun NewTaskDock(started: (SessionKey) -> Unit, modifier: Modifier = Modifier) {
             // Open while any machine is up: a draft pinned to one that went down still needs a way to move elsewhere.
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Dray.Space.s)) {
                 AttachHeld(task)
+                acpSignInDue(server, task.harness, task.available)?.let { agent ->
+                    // Read again once acted on: a sign-in brings the agent's models with it.
+                    AcpSignInCard(server!!, agent) { task.forget(agent.harness); scope.launch { task.load() } }
+                }
                 Picks(task, server?.let { store.name(it) }, edit) { if (task.connected.isNotEmpty()) picking = true }
             }
         },

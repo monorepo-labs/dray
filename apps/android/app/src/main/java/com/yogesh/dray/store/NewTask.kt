@@ -359,12 +359,19 @@ class NewTask(private val store: Store, context: Context) {
         writeMap("efforts", effortPicks)
     }
 
+    /** Drops what was read of `harness` on the picked machine, so the next [load] asks again: a sign-in moves both. */
+    fun forget(harness: String) {
+        val server = server ?: return
+        agents.remove(server)
+        models.remove("$server|$harness")
+    }
+
     /** What the picks need from the machine they point at: its agents and this agent's models, read once per machine and agent. */
     suspend fun load() {
         val server = server ?: return
         attach?.let { checkAccess(it.server, it.slug) }
         if (agents[server] == null) {
-            val read = runCatching { decodeList<AgentAvailability>(store.call(server, "agent_availability")) }.getOrNull()
+            val read = runCatching { decodeList<AgentAvailability>(store.call(server, "agent_availability")) }.getOrNull()?.also(Picks::learn)
             if (read != null) { agents[server] = read; agentsFailed.remove(server) } else agentsFailed[server] = true
         }
         // A machine without the remembered agent starts on one it has; with only one, no picker shows to fix it.

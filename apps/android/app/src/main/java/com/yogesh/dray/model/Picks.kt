@@ -14,7 +14,19 @@ data class Model(
 )
 
 @Serializable
-data class AgentAvailability(val harness: String, val available: Boolean = false, val label: String = harness, val reason: String = "")
+data class AgentAvailability(
+    val harness: String, val available: Boolean = false, val label: String = harness, val reason: String = "",
+    /** Set for an agent added over ACP. */
+    val acp: AcpInfo? = null,
+)
+
+/** What `agent_availability` says of an added agent: the stances its modes honour and its own ways to sign in. */
+@Serializable
+data class AcpInfo(val stances: List<String>? = null, val signIn: List<AcpAuthMethod> = emptyList(), val signedOut: Boolean = false)
+
+/** One way an added agent signs in: `terminal` runs its own command on its machine, `agent` asks the agent itself. */
+@Serializable
+data class AcpAuthMethod(val id: String, val name: String = id, val kind: String = "")
 
 @Serializable
 data class BranchList(val current: String? = null, val branches: List<String> = emptyList(), val defaultBase: String? = null, val dirty: Int = 0)
@@ -58,7 +70,17 @@ object Picks {
         "antigravity" to listOf("manual", "auto", "plan", "bypassPermissions"),
     )
 
-    fun honours(harness: String, mode: String) = honoured[harness]?.contains(mode) ?: true
+    /** Each added agent's stances, as the last `agent_availability` read named them: the desktop's `acpStances`. */
+    private val acpStances = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+    /** Keeps what a read of `agent_availability` says each added agent honours. */
+    fun learn(agents: List<AgentAvailability>) {
+        for (a in agents) a.acp?.stances?.let { acpStances[a.harness] = it }
+    }
+
+    /** An added agent unread yet has Ask and Bypass, the two every ACP agent takes. */
+    fun honours(harness: String, mode: String) =
+        (if (harness.startsWith("acp:")) acpStances[harness] ?: listOf("manual", "bypassPermissions") else honoured[harness])?.contains(mode) ?: true
 
     /** One honoured stance is not a menu, and pi honours none. */
     fun offersStances(harness: String) = stances.count { honours(harness, it.first) } > 1
@@ -66,6 +88,8 @@ object Picks {
     /** `stanceFor`: what the session will actually run, which is what the index records. */
     fun stanceFor(harness: String, mode: String): String {
         if (honours(harness, mode)) return mode
+        // An added agent's narrowest stance is Ask, which it always has.
+        if (harness.startsWith("acp:")) return "manual"
         return when (harness) {
             "fx", "codex" -> if (mode == "plan") "manual" else "auto"
             "grok" -> if (mode == "plan") "manual" else "bypassPermissions"

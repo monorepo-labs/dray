@@ -113,6 +113,10 @@ fun ReplyDock(key: SessionKey) {
     LaunchedEffect(key.server, sheet, connected) {
         if (sheet && connected) agents = store.agents(key.server)
     }
+    // An added agent can say it needs signing in, at open or after a turn it refused: read again as each turn ends.
+    LaunchedEffect(key.server, harness, connected, item.busy) {
+        if (connected && !item.busy && harness.startsWith("acp:")) agents = store.agents(key.server)
+    }
 
     val modelId = (picks.model ?: pick?.model ?: item.model).let { if (moving) Picks.usableModel(models, it, harness) else it }
     val model = models.firstOrNull { it.id == modelId }
@@ -187,6 +191,7 @@ fun ReplyDock(key: SessionKey) {
         words = DockWords.Reply,
         covers = false,
         header = {
+            acpSignInDue(key.server, harness, agents)?.let { AcpSignInCard(key.server, it, Modifier.padding(bottom = 8.dp)) }
             reply?.let { ReplyStrip(it) { store.replies.remove(key) } }
             when {
                 moving -> Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

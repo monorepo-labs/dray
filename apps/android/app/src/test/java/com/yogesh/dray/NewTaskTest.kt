@@ -1,5 +1,7 @@
 package com.yogesh.dray
 
+import com.yogesh.dray.model.AcpInfo
+import com.yogesh.dray.model.AgentAvailability
 import com.yogesh.dray.model.Model
 import com.yogesh.dray.model.Picks
 import com.yogesh.dray.store.AttachPick
@@ -40,5 +42,22 @@ class NewTaskTest {
         assertTrue(RepoAccess.NoAccess.blocks)
         assertFalse(RepoAccess.Ok.blocks)
         assertFalse(RepoAccess.Unknown.blocks)
+    }
+
+    /** The desktop's `acpStances`: an added agent read nowhere yet has Ask and Bypass, and falls to Ask. */
+    @Test fun anUnreadAddedAgentHonoursAskAndBypassOnly() {
+        assertTrue(Picks.honours("acp:unread", "manual"))
+        assertTrue(Picks.honours("acp:unread", "bypassPermissions"))
+        assertFalse(Picks.honours("acp:unread", "auto"))
+        assertEquals("manual", Picks.stanceFor("acp:unread", "auto"))
+        assertFalse(Picks.offersStances("pi"))
+    }
+
+    @Test fun anAddedAgentTakesTheStancesItsModesName() {
+        Picks.learn(listOf(AgentAvailability("acp:modes", acp = AcpInfo(stances = listOf("manual", "plan", "auto")))))
+        assertTrue(Picks.honours("acp:modes", "plan"))
+        assertFalse(Picks.honours("acp:modes", "bypassPermissions"))
+        assertEquals("auto", Picks.stanceFor("acp:modes", "auto"))
+        assertEquals("manual", Picks.stanceFor("acp:modes", "bypassPermissions"))
     }
 }
