@@ -8,7 +8,7 @@ vi.mock("@/lib/transport", () => ({
   serverOfSession: (id: string) => (id === "remote" ? "vps" : "local"),
 }));
 
-const { reachableUrl, browserTarget, normalizeUrl, pageColour, stoppedServer, profileOf } = await import("@/lib/browser");
+const { reachableUrl, browserTarget, normalizeUrl, pageColour, stoppedServer, profileOf, usualProfile } = await import("@/lib/browser");
 
 type Tab = Parameters<typeof stoppedServer>[0];
 const tab = (url: string, error: string | null, loading = false): Tab => ({
@@ -134,20 +134,34 @@ describe("profileOf", () => {
   ];
 
   it("puts every session on the shared profile by default", () => {
-    expect(profileOf({ perTask: false, profiles, sessions: {} }, "a")).toBe("default");
+    expect(profileOf({ perTask: false, profiles, sessions: {}, spaces: {} }, "a")).toBe("default");
   });
 
   it("gives each session its own under the per-task setting", () => {
-    expect(profileOf({ perTask: true, profiles, sessions: {} }, "a")).toBe("task");
+    expect(profileOf({ perTask: true, profiles, sessions: {}, spaces: {} }, "a")).toBe("task");
   });
 
   it("lets a pick win over the setting either way", () => {
     const sessions = { a: "work", b: "task" };
-    expect(profileOf({ perTask: true, profiles, sessions }, "a")).toBe("work");
-    expect(profileOf({ perTask: false, profiles, sessions }, "b")).toBe("task");
+    expect(profileOf({ perTask: true, profiles, sessions, spaces: {} }, "a")).toBe("work");
+    expect(profileOf({ perTask: false, profiles, sessions, spaces: {} }, "b")).toBe("task");
   });
 
   it("reads a pick of a deleted profile as no pick", () => {
-    expect(profileOf({ perTask: false, profiles, sessions: { a: "gone" } }, "a")).toBe("default");
+    expect(profileOf({ perTask: false, profiles, sessions: { a: "gone" }, spaces: {} }, "a")).toBe("default");
+  });
+
+  it("puts a session with no pick on its space's profile, over the setting", () => {
+    const spaces = { Client: "work", Lab: "task" };
+    const state = { perTask: true, profiles, sessions: { b: "default" }, spaces };
+    expect(profileOf(state, "a", "Client")).toBe("work");
+    expect(profileOf(state, "b", "Client")).toBe("default");
+    expect(profileOf({ ...state, perTask: false }, "a", "Lab")).toBe("task");
+    expect(profileOf(state, "a", null)).toBe("task");
+  });
+
+  it("reads a space's deleted profile as none", () => {
+    const state = { perTask: false, profiles, sessions: {}, spaces: { Client: "gone" } };
+    expect(usualProfile(state, "Client")).toBe("default");
   });
 });

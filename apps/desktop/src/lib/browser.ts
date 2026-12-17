@@ -623,6 +623,8 @@ export type BrowserProfiles = {
   profiles: BrowserProfile[];
   /// Session → a profile's id or `OWN_PROFILE`, where the reader picked one.
   sessions: Record<string, string>;
+  /// Space → a profile's id or `OWN_PROFILE`, for its sessions with no pick.
+  spaces: Record<string, string>;
 };
 
 /// The built-in shared profile, every session's unless the setting or a pick says otherwise.
@@ -660,13 +662,55 @@ export function useBrowserProfiles(): BrowserProfiles | null {
   return useSyncExternalStore(subscribe, () => profiles);
 }
 
-/// The profile `sessionId`'s tabs are on, as the picker names it. A pick of a
-/// deleted profile reads as no pick, as it does in Rust.
-export function profileOf(state: BrowserProfiles, sessionId: string): string {
-  const pick = state.sessions[sessionId];
-  if (pick === OWN_PROFILE || state.profiles.some((p) => p.id === pick)) return pick;
+const validProfile = (state: BrowserProfiles, id: string | undefined): id is string =>
+  id === OWN_PROFILE || state.profiles.some((p) => p.id === id);
+
+/// Where a session in `space` with no pick of its own opens: the space's
+/// profile, else the setting's.
+export function usualProfile(state: BrowserProfiles, space: string | null): string {
+  const own = space === null ? undefined : state.spaces?.[space];
+  if (validProfile(state, own)) return own;
   return state.perTask ? OWN_PROFILE : SHARED_PROFILE;
 }
+
+/// The profile `sessionId`'s tabs are on, as the picker names it: its pick,
+/// else its space's, else the setting's. A pick of a deleted profile reads as
+/// no pick, as it does in Rust (`Profiles::dir_of`).
+export function profileOf(state: BrowserProfiles, sessionId: string, space: string | null = null): string {
+  const pick = state.sessions[sessionId];
+  return validProfile(state, pick) ? pick : usualProfile(state, space);
+}
+
+/// Session → the space it is filed in, as `App` last worked it out. Rust is
+/// told too, since a session's space can come from a sibling checkout on
+/// another machine and only the app sees every one.
+let sessionSpaces: Record<string, string> = {};
+
+/// Records where sessions are filed: a space, or `null` for none. Sessions not
+/// named keep what they had, since `App` sees one side of the archived split
+/// at a time and a live session out of view is still filed where it was.
+export function fileSessionSpaces(changes: Record<string, string | null>) {
+  const next = { ...sessionSpaces };
+  for (const [id, space] of Object.entries(changes)) {
+    if (space === null) delete next[id];
+    else next[id] = space;
+  }
+  const keys = Object.keys(next);
+  if (keys.length === Object.keys(sessionSpaces).length && keys.every((k) => next[k] === sessionSpaces[k])) return;
+  sessionSpaces = next;
+  notify();
+  void invoke("browser_session_spaces", { spaces: next }).catch(() => undefined);
+}
+
+export function useSessionSpace(sessionId: string): string | null {
+  return useSyncExternalStore(subscribe, () => sessionSpaces[sessionId] ?? null);
+}
+
+export const setSpaceProfile = (space: string, profile: string | null) =>
+  invoke("browser_profile_space", { space, profile });
+/// Follows a space's rename, or drops its profile with it (`to` of `null`).
+export const renameSpaceProfile = (from: string, to: string | null) =>
+  invoke("browser_profile_space_rename", { from, to }).catch(() => undefined);
 
 export const createProfile = (name: string) => invoke<BrowserProfile>("browser_profile_create", { name });
 export const renameProfile = (id: string, name: string) => invoke("browser_profile_rename", { id, name });

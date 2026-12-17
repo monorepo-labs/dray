@@ -77,10 +77,11 @@ import {
   useViewport,
   VIEWPORT_PRESETS,
   OWN_PROFILE,
-  SHARED_PROFILE,
   pickProfile,
   profileOf,
+  usualProfile,
   useBrowserProfiles,
+  useSessionSpace,
   type Snapshot as BrowserSnapshot,
   type BrowserTab,
   type Device,
@@ -697,13 +698,14 @@ function DeviceMenu({ sessionId, disabled }: { sessionId: string; disabled: bool
 
 /// Which profile this session's tabs use, picked the way `DeviceMenu` picks a
 /// size and for its reason: a native menu draws over the page's view. Lit
-/// where the session is off what the setting would give it. Open tabs move
-/// over and reload.
+/// where the session is off what its space or the setting would give it.
+/// Open tabs move over and reload.
 function ProfileMenu({ sessionId }: { sessionId: string }) {
   const state = useBrowserProfiles();
+  const space = useSessionSpace(sessionId);
   if (!state) return null;
-  const value = profileOf(state, sessionId);
-  const usual = state.perTask ? OWN_PROFILE : SHARED_PROFILE;
+  const value = profileOf(state, sessionId, space);
+  const usual = usualProfile(state, space);
 
   return (
     <Tooltip>

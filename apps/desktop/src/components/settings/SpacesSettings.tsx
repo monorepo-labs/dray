@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, GripVertical, Layers2, Pencil, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, GripVertical, Layers2, Pencil, Plus, Trash2, UserRound } from "lucide-react";
 
 import { ConfirmOrKeep } from "@/components/settings/InRowConfirm";
 import { Grip, useRowReorder } from "@/components/settings/rowReorder";
@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { OWN_PROFILE, setSpaceProfile, useBrowserProfiles, type BrowserProfiles } from "@/lib/browser";
 import { serverName, useServers } from "@/lib/servers";
 import { displayPath } from "@/lib/space";
 import { LOCAL, serverOfPath } from "@/lib/transport";
@@ -65,6 +66,8 @@ export default function SpacesSettings({
   // the first instead of leaving two half-typed names on screen.
   const [naming, setNaming] = useState<string | null>(startNaming ? "" : null);
   useServers();
+  // `null` in a build with no browser, which then has no profile to offer.
+  const browser = useBrowserProfiles();
   // Which space has been asked about. Removal takes projects out of a space, so
   // it asks first — in the row, since a modal takes the whole window over
   // something that costs one dropdown to put back.
@@ -161,6 +164,7 @@ export default function SpacesSettings({
                       />
                     ) : (
                       <div className="flex shrink-0 items-center gap-0.5">
+                        {browser && <SpaceProfile space={name} state={browser} />}
                         {/* Renaming is a button, not the name itself: a label that
                             turns into a field when clicked is a control nothing says
                             is one. */}
@@ -291,8 +295,58 @@ export default function SpacesSettings({
       <Notes>
         <Note icon={<Layers2 />}>A space shows only its projects. The rest keep running, out of sight</Note>
         <Note icon={<GripVertical />}>Drag to reorder. The switcher, composer and sidebar follow this order</Note>
+        {browser && (
+          <Note icon={<UserRound />}>
+            A space's browser profile is where its tasks open pages, unless a task picks another
+          </Note>
+        )}
       </Notes>
     </>
+  );
+}
+
+/// The browser profile a space's tasks open in when they picked none. No
+/// profile rides on the empty string, as No space does above, and follows
+/// Settings › Browser.
+function SpaceProfile({ space, state }: { space: string; state: BrowserProfiles }) {
+  const picked = state.spaces[space] ?? "";
+  const known = picked === OWN_PROFILE || state.profiles.some((p) => p.id === picked);
+  const value = known ? picked : "";
+  const label =
+    value === "" ? "Browser setting" : value === OWN_PROFILE ? "One per task" : state.profiles.find((p) => p.id === value)?.name;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={`Browser profile for ${space}`}
+          className="max-w-40 shrink-0 gap-1 px-2 text-ui text-muted-foreground"
+        >
+          <UserRound className="size-3.5 shrink-0" />
+          <span className="truncate">{label}</span>
+          <ChevronDown className="size-3 shrink-0 opacity-60" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuRadioGroup
+          value={value}
+          onValueChange={(next) => void setSpaceProfile(space, next === "" ? null : next).catch(console.error)}
+        >
+          <DropdownMenuRadioItem value="" className="text-ui">
+            Browser setting
+          </DropdownMenuRadioItem>
+          {state.profiles.map((p) => (
+            <DropdownMenuRadioItem key={p.id} value={p.id} className="text-ui">
+              <span className="truncate">{p.name}</span>
+            </DropdownMenuRadioItem>
+          ))}
+          <DropdownMenuRadioItem value={OWN_PROFILE} className="text-ui">
+            One per task
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

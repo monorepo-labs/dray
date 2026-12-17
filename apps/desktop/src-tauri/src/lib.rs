@@ -1414,6 +1414,12 @@ pub fn run() {
             #[cfg(feature = "cef")]
             cef::browser_profile_pick,
             #[cfg(feature = "cef")]
+            cef::browser_profile_space,
+            #[cfg(feature = "cef")]
+            cef::browser_profile_space_rename,
+            #[cfg(feature = "cef")]
+            cef::browser_session_spaces,
+            #[cfg(feature = "cef")]
             chromium::chromium_status,
             #[cfg(feature = "cef")]
             chromium::chromium_download,

@@ -4,7 +4,8 @@
 //! in one task is there in every other and survives a settle. The reader can
 //! keep one throwaway profile per task instead (`per_task`), make named
 //! profiles, and put any session's tabs on any of them (`sessions`), whatever
-//! the setting.
+//! the setting. A space can name the profile its sessions open in when they
+//! picked none (`spaces`), over the setting.
 //!
 //! A profile is a directory directly under the browser root, since CEF refuses
 //! a deeper `cache_path`. A session's own is named by its id, as it always was,
@@ -45,6 +46,15 @@ pub struct Profiles {
     /// Session → a profile id or `OWN`, where the reader picked one.
     #[serde(default)]
     pub sessions: BTreeMap<String, String>,
+    /// Space → a profile id or `OWN`: where a session filed in that space
+    /// opens when it picked nothing, over `per_task`.
+    #[serde(default)]
+    pub spaces: BTreeMap<String, String>,
+    /// Session → the space its project is filed in. Only the app knows, since
+    /// a project's space can come from a sibling checkout on another machine
+    /// (`inheritSpaces`), so it says so on every change and nothing is written.
+    #[serde(skip)]
+    pub session_spaces: BTreeMap<String, String>,
 }
 
 impl Profiles {
@@ -60,13 +70,16 @@ impl Profiles {
     }
 
     /// The profile directory `session`'s tabs open in, as a name under the
-    /// browser root. A pick of a deleted profile reads as no pick.
+    /// browser root: its own pick, else its space's, else the setting's. A
+    /// pick of a deleted profile reads as no pick.
     pub fn dir_of(&self, session: &str) -> String {
-        match self.sessions.get(session).map(String::as_str) {
+        let valid = |id: &&String| id.as_str() == OWN || self.profiles.iter().any(|p| &p.id == *id);
+        let space = self.session_spaces.get(session).and_then(|s| self.spaces.get(s));
+        match self.sessions.get(session).filter(valid).or(space.filter(valid)).map(String::as_str) {
             Some(OWN) => session.to_string(),
-            Some(id) if self.profiles.iter().any(|p| p.id == id) => profile_dir(id),
-            _ if self.per_task => session.to_string(),
-            _ => profile_dir(SHARED),
+            Some(id) => profile_dir(id),
+            None if self.per_task => session.to_string(),
+            None => profile_dir(SHARED),
         }
     }
 
@@ -173,6 +186,7 @@ pub fn delete(id: &str) -> Result<Change, String> {
             return Err("No such profile".into());
         }
         p.sessions.retain(|_, pick| pick != id);
+        p.spaces.retain(|_, pick| pick != id);
         Ok(())
     })?;
     Ok((before, after))
@@ -199,6 +213,46 @@ pub fn pick(session: &str, pick: &str) -> Result<Change, String> {
         Ok(())
     })?;
     Ok((before, after))
+}
+
+/// Sets the profile sessions in `space` open in when they picked none: a
+/// profile's id, `OWN`, or `None` to follow the setting.
+pub fn set_space(space: &str, profile: Option<&str>) -> Result<Change, String> {
+    let ((), before, after) = update(|p| {
+        match profile {
+            Some(id) if id != OWN && !p.profiles.iter().any(|x| x.id == id) => return Err("No such profile".into()),
+            Some(id) => p.spaces.insert(space.to_string(), id.to_string()),
+            None => p.spaces.remove(space),
+        };
+        Ok(())
+    })?;
+    Ok((before, after))
+}
+
+/// Carries a space's profile over to its new name, or drops it with the space
+/// (`to` of `None`). Nothing written where the space had none.
+pub fn rename_space(from: &str, to: Option<&str>) -> Result<Change, String> {
+    let now = read();
+    if !now.spaces.contains_key(from) {
+        return Ok((now.clone(), now));
+    }
+    let ((), before, after) = update(|p| {
+        if let (Some(profile), Some(to)) = (p.spaces.remove(from), to) {
+            p.spaces.insert(to.to_string(), profile);
+        }
+        Ok(())
+    })?;
+    Ok((before, after))
+}
+
+/// Takes the app's word for which space each session is filed in. In memory
+/// alone: it is the app's to say again on every launch.
+pub fn set_session_spaces(spaces: BTreeMap<String, String>) -> Change {
+    let mut guard = STATE.lock().unwrap();
+    let state = guard.get_or_insert_with(load);
+    let before = state.clone();
+    state.session_spaces = spaces;
+    (before, state.clone())
 }
 
 /// Drops a settled or deleted session's pick. Nothing written where it had none.
@@ -252,6 +306,36 @@ mod tests {
         let mut p = state();
         p.sessions.insert(A.into(), "gone".into());
         assert_eq!(p.dir_of(A), "profile-default");
+    }
+
+    #[test]
+    fn a_space_default_sits_between_a_pick_and_the_setting() {
+        let mut p = Profiles { per_task: true, ..state() };
+        p.profiles.push(Profile { id: "work".into(), name: "Work".into() });
+        p.spaces.insert("Client".into(), "work".into());
+        p.session_spaces.insert(A.into(), "Client".into());
+        p.session_spaces.insert(B.into(), "Client".into());
+        p.sessions.insert(B.into(), SHARED.into());
+        assert_eq!(p.dir_of(A), "profile-work");
+        assert_eq!(p.dir_of(B), "profile-default");
+        p.spaces.insert("Client".into(), OWN.into());
+        assert_eq!(p.dir_of(A), A);
+    }
+
+    #[test]
+    fn a_space_default_of_a_deleted_profile_falls_back_to_the_setting() {
+        let mut p = state();
+        p.spaces.insert("Client".into(), "gone".into());
+        p.session_spaces.insert(A.into(), "Client".into());
+        assert_eq!(p.dir_of(A), "profile-default");
+    }
+
+    #[test]
+    fn session_spaces_are_never_written() {
+        let mut p = state();
+        p.session_spaces.insert(A.into(), "Client".into());
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!json.contains(A));
     }
 
     #[test]

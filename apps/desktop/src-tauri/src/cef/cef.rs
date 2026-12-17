@@ -2902,6 +2902,31 @@ pub fn browser_profile_per_task(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Sets the profile tasks in `space` open in when they picked none: a
+/// profile's id, `task`, or `None` to follow the setting.
+#[tauri::command]
+pub fn browser_profile_space(space: String, profile: Option<String>) -> Result<(), String> {
+    profiles_changed(profiles::set_space(&space, profile.as_deref())?);
+    Ok(())
+}
+
+/// Moves a space's profile with a rename, or drops it with the space (`to`
+/// of `None`), as `retag_space` moves the space's projects.
+#[tauri::command]
+pub fn browser_profile_space_rename(from: String, to: Option<String>) -> Result<(), String> {
+    profiles_changed(profiles::rename_space(&from, to.as_deref())?);
+    Ok(())
+}
+
+/// Which space each session is filed in, said by the app on every change,
+/// since only it can tell. A session moved into or out of a space with a
+/// profile moves over. Not published: the app already holds it.
+#[tauri::command]
+pub fn browser_session_spaces(spaces: std::collections::BTreeMap<String, String>) {
+    let (before, after) = profiles::set_session_spaces(spaces);
+    reprofile(&before, &after);
+}
+
 /// Puts a session's tabs on `profile`: a profile's id, or `task` for one of
 /// its own.
 #[tauri::command]

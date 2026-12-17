@@ -109,6 +109,16 @@ export function sessionInSpace(
   );
 }
 
+/// The one space a session is filed in, by the same match `sessionInSpace`
+/// makes, or `null` for a task with no project or a project in none.
+export function sessionSpace(projects: Project[], projectPath: string): string | null {
+  if (isScratchPath(projectPath)) return null;
+  const project = projects.find(
+    (p) => p.space && (p.path === projectPath || projectKey(p) === attachRemote(projectPath)),
+  );
+  return project?.space ?? null;
+}
+
 /// Whether a session may be *announced* under the active space, given whatever
 /// is known about where it ran.
 ///

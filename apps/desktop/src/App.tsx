@@ -51,6 +51,8 @@ import {
   useBlankTabs,
   setPickHandler,
   useBrowserTabs,
+  fileSessionSpaces,
+  renameSpaceProfile,
 } from "@/lib/browser";
 import { openLink, setLinkOpener } from "@/lib/openLink";
 import { repoChanged } from "@/lib/prSync";
@@ -280,6 +282,7 @@ import {
   inSpace,
   moveSpace,
   sessionInSpace,
+  sessionSpace,
   spaceNames,
   SPACE_KEY,
   SPACE_LIST_KEY,
@@ -1079,6 +1082,16 @@ function App() {
       ),
     [sessionIndexItems, projects, space, projectFilter],
   );
+
+  // A space's browser profile follows its sessions wherever they are filed, so
+  // the browser is told every session's space as projects and sessions move.
+  // Every session, not `visibleSessions`: one in a space out of view still
+  // opens tabs.
+  useEffect(() => {
+    fileSessionSpaces(
+      Object.fromEntries(sessionIndexItems.map((i) => [i.sessionId, sessionSpace(projects, i.projectPath)])),
+    );
+  }, [sessionIndexItems, projects]);
 
   // Split groups: frontend-only, filed under the space they were made in. A
   // member whose project has since left the space is not drawn, and a group
@@ -3322,6 +3335,7 @@ function App() {
     // with the old one they would vanish, and come back under a later space
     // that happened to take the name.
     setGroups((prev) => prev.map((g) => (g.space === from ? { ...g, space: to } : g)));
+    void renameSpaceProfile(from, to);
     if (storedSpace === from) setStoredSpace(to);
   };
 
@@ -3333,6 +3347,7 @@ function App() {
     setDeclaredSpaces((prev) => prev.filter((s) => s !== name));
     // Its groups go where its projects go: under none, which is every project.
     setGroups((prev) => prev.map((g) => (g.space === name ? { ...g, space: null } : g)));
+    void renameSpaceProfile(name, null);
     if (storedSpace === name) changeSpace(null);
   };
 
