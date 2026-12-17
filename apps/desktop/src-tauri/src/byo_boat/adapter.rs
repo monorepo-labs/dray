@@ -1,0 +1,789 @@
+//! Sandbox adapters (#2247): a provider the reader plugs in themselves rather
+//! than one Dray builds. An adapter is a folder in this server's config dir,
+//! `sandbox-adapters/<id>/`, holding `adapter.json` and an executable that
+//! reads one JSON command on stdin and writes one JSON answer on stdout. Each
+//! call is one process, so an adapter keeps no state Dray has to know about.
+//! The protocol is in docs/sandbox-adapters.md; this file is Dray's side of
+//! it, answering [`super::sandbox::Conn`]'s calls as the provider modules do.
+
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
+use ts_rs::TS;
+
+use super::sandbox::{self, Provider, Ran, Refusal, Sandbox, Size, Snap, Source, State};
+use crate::analytics::ConnectFailure;
+
+/// The envelope's version. A manifest naming another is refused, so a newer
+/// adapter never runs against a Dray that would misread it.
+pub const PROTOCOL: u32 = 1;
+pub const MANIFEST: &str = "adapter.json";
+const DIR: &str = "sandbox-adapters";
+
+/// Every optional command an adapter may declare. A name outside this list
+/// is ignored, so an adapter written for a newer Dray still loads here.
+pub const OPTIONAL: [&str; 8] = ["sizes", "write_file", "port", "fork", "snapshot", "resize", "keep_awake", "exec_detached"];
+
+/// Ids an adapter can't take: the built-in providers, and the words a
+/// machine pick or a `byo` mark already means.
+const RESERVED: [&str; 7] = ["cloud", "here", "local", "adapter", "sandbox", "this", "none"];
+
+/// How long a call that changes a box may take before Dray gives up on it.
+const CHANGE: Duration = Duration::from_secs(10 * 60);
+/// A read: whoami, get, a snapshot's state.
+const READ: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Manifest {
+    pub protocol: u32,
+    /// `sandbox` today; issue trackers will be another kind on the same envelope.
+    #[serde(default = "sandbox_kind")]
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    /// The command line, run in the adapter's folder: `["node", "adapter.mjs"]`.
+    pub run: Vec<String>,
+    /// The provider's stock image Dray installs itself on.
+    pub image: String,
+    pub sizes: Vec<ManifestSize>,
+    #[serde(default)]
+    pub default_size: Option<String>,
+    /// Where the reader makes an API key.
+    #[serde(default)]
+    pub key_url: Option<String>,
+    /// The optional commands it answers, from [`OPTIONAL`].
+    #[serde(default)]
+    pub commands: Vec<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+fn sandbox_kind() -> String {
+    "sandbox".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestSize {
+    pub id: String,
+    pub vcpu: u32,
+    pub memory_gb: u32,
+}
+
+/// One installed adapter. Leaked once loaded, since [`Provider`] is `Copy`
+/// and hands out `&'static` names; a reload leaks a few hundred bytes.
+#[derive(Debug)]
+pub struct Adapter {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub sizes: &'static [Size],
+    pub default_size: &'static str,
+    pub manifest: Manifest,
+    pub dir: PathBuf,
+}
+
+impl Adapter {
+    pub fn has(&self, command: &str) -> bool {
+        self.manifest.commands.iter().any(|c| c == command)
+    }
+}
+
+/// What Settings and `dray sandbox adapter ls` show of one.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxAdapter {
+    pub id: String,
+    pub name: String,
+    pub key_url: Option<String>,
+    pub version: Option<String>,
+    pub commands: Vec<String>,
+}
+
+impl From<&Adapter> for SandboxAdapter {
+    fn from(a: &Adapter) -> Self {
+        SandboxAdapter {
+            id: a.id.into(),
+            name: a.label.into(),
+            key_url: a.manifest.key_url.clone(),
+            version: a.manifest.version.clone(),
+            commands: a.manifest.commands.clone(),
+        }
+    }
+}
+
+static REGISTRY: RwLock<Vec<&'static Adapter>> = RwLock::new(Vec::new());
+static LOADED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+/// A test's adapters, kept apart from [`REGISTRY`], which a reload replaces.
+#[cfg(test)]
+static PINNED: RwLock<Vec<&'static Adapter>> = RwLock::new(Vec::new());
+
+/// The adapter installed under `id`, once [`ensure_loaded`] has run.
+pub fn find(id: &str) -> Option<&'static Adapter> {
+    #[cfg(test)]
+    if let Some(a) = PINNED.read().unwrap_or_else(|e| e.into_inner()).iter().find(|a| a.id == id) {
+        return Some(a);
+    }
+    REGISTRY.read().unwrap_or_else(|e| e.into_inner()).iter().find(|a| a.id == id).copied()
+}
+
+/// Loads the adapter in `dir` for a test alone, whatever a reload does.
+#[cfg(test)]
+pub fn pin(manifest: Manifest, dir: PathBuf) -> Provider {
+    check(&manifest).unwrap();
+    let a = leak(manifest, dir);
+    PINNED.write().unwrap_or_else(|e| e.into_inner()).push(a);
+    Provider::Adapter(a.id)
+}
+
+/// Every installed adapter, by id.
+pub fn installed() -> Vec<&'static Adapter> {
+    REGISTRY.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// `id` as a `&'static str`, one allocation per distinct id however often
+/// it is asked for: a `byo` mark naming an adapter is parsed on every tend.
+pub fn intern(id: &str) -> &'static str {
+    static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = seen.iter().find(|s| **s == id) {
+        return s;
+    }
+    let s: &'static str = Box::leak(id.to_string().into_boxed_str());
+    seen.push(s);
+    s
+}
+
+/// Lowercase letters and digits, starting with a letter: no `-`, which
+/// splits an account's slot off its provider, and no `:`, which ends a mark's.
+pub fn valid_id(id: &str) -> bool {
+    (2..=32).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_lowercase()
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && !RESERVED.contains(&id)
+        && Provider::BUILT_IN.iter().all(|p| p.id() != id)
+}
+
+async fn root() -> Result<PathBuf, String> {
+    Ok(crate::store::config_dir().await.map_err(|e| format!("{e:#}"))?.join(DIR))
+}
+
+/// Reads every adapter in once per process; later calls return at once.
+pub async fn ensure_loaded() {
+    LOADED.get_or_init(|| async { reload().await }).await;
+}
+
+/// Reads every adapter folder again. One that fails to load is skipped and
+/// said in the log, never the whole list.
+pub async fn reload() {
+    let Ok(root) = root().await else { return };
+    let mut found = Vec::new();
+    if let Ok(mut dir) = tokio::fs::read_dir(&root).await {
+        while let Ok(Some(entry)) = dir.next_entry().await {
+            match read(&entry.path()).await {
+                Ok(manifest) => found.push(leak(manifest, entry.path())),
+                Err(e) => eprintln!("[adapter] skipping {}: {e}", entry.path().display()),
+            }
+        }
+    }
+    found.sort_by_key(|a| a.id);
+    *REGISTRY.write().unwrap_or_else(|e| e.into_inner()) = found;
+}
+
+fn leak(manifest: Manifest, dir: PathBuf) -> &'static Adapter {
+    let sizes: Vec<Size> = manifest.sizes.iter().map(|s| (intern(&s.id), s.vcpu, s.memory_gb)).collect();
+    let default_size = manifest.default_size.as_deref().map(intern).unwrap_or(sizes[0].0);
+    Box::leak(Box::new(Adapter {
+        id: intern(&manifest.id),
+        label: intern(&manifest.name),
+        sizes: Box::leak(sizes.into_boxed_slice()),
+        default_size,
+        manifest,
+        dir,
+    }))
+}
+
+/// The manifest in `dir`, checked.
+pub async fn read(dir: &Path) -> Result<Manifest, String> {
+    let text = tokio::fs::read_to_string(dir.join(MANIFEST)).await.map_err(|e| format!("no {MANIFEST} there ({e})"))?;
+    let manifest: Manifest = serde_json::from_str(&text).map_err(|e| format!("{MANIFEST} doesn't read: {e}"))?;
+    check(&manifest)?;
+    Ok(manifest)
+}
+
+fn check(m: &Manifest) -> Result<(), String> {
+    if m.protocol != PROTOCOL {
+        return Err(format!("it speaks protocol {}, and this Dray speaks {PROTOCOL}", m.protocol));
+    }
+    if m.kind != "sandbox" {
+        return Err(format!("it is a {} adapter, and only sandbox adapters are taken", m.kind));
+    }
+    if !valid_id(&m.id) {
+        return Err(format!(
+            "its id {:?} won't do: 2 to 32 lowercase letters and digits, starting with a letter, and not a built-in provider's",
+            m.id
+        ));
+    }
+    if m.name.trim().is_empty() || m.name.len() > 40 {
+        return Err("its name must be 1 to 40 characters".into());
+    }
+    if m.run.is_empty() || m.run[0].trim().is_empty() {
+        return Err("its run line is empty".into());
+    }
+    if m.image.trim().is_empty() {
+        return Err("it names no image".into());
+    }
+    let size_ok = |s: &str| !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    if m.sizes.is_empty() || m.sizes.iter().any(|s| !size_ok(&s.id) || s.vcpu == 0 || s.memory_gb == 0) {
+        return Err("its sizes must each have an id, vcpu and memoryGb".into());
+    }
+    if let Some(d) = &m.default_size {
+        if !m.sizes.iter().any(|s| &s.id == d) {
+            return Err(format!("its default size {d} isn't among its sizes"));
+        }
+    }
+    if m.key_url.as_deref().is_some_and(|u| !u.starts_with("https://")) {
+        return Err("its keyUrl must be an https address".into());
+    }
+    Ok(())
+}
+
+/// Installs the adapter in `source`, a folder on this machine or a git URL,
+/// replacing one installed under the same id. Answers what was installed.
+pub async fn add(source: &str) -> Result<SandboxAdapter, String> {
+    let source = source.trim();
+    let root = root().await?;
+    tokio::fs::create_dir_all(&root).await.map_err(|e| e.to_string())?;
+    let staging = root.join(format!(".adding-{}", uuid::Uuid::new_v4().simple()));
+    let fetched = fetch(source, &staging).await;
+    let installed = async {
+        fetched?;
+        let manifest = read(&staging).await?;
+        let program = &manifest.run[0];
+        if program.contains('/') && !staging.join(program).is_file() {
+            return Err(format!("its run line names {program}, which isn't in the folder"));
+        }
+        let at = root.join(&manifest.id);
+        let _ = tokio::fs::remove_dir_all(&at).await;
+        tokio::fs::rename(&staging, &at).await.map_err(|e| e.to_string())?;
+        Ok(manifest.id)
+    }
+    .await;
+    let _ = tokio::fs::remove_dir_all(&staging).await;
+    let id = installed.map_err(|e| format!("Couldn't add the adapter: {e}."))?;
+    reload().await;
+    find(&id).map(SandboxAdapter::from).ok_or_else(|| "The adapter was copied but didn't load.".into())
+}
+
+/// A git URL is cloned shallow; anything else is a folder, copied whole.
+async fn fetch(source: &str, to: &Path) -> Result<(), String> {
+    let git = source.starts_with("https://") || source.starts_with("git@") || source.ends_with(".git");
+    if git {
+        let out = tokio::process::Command::new("git")
+            .args(["clone", "--depth", "1", "--quiet", "--", source])
+            .arg(to)
+            .output()
+            .await
+            .map_err(|e| format!("git didn't run: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("git couldn't clone {source}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        let _ = tokio::fs::remove_dir_all(to.join(".git")).await;
+        return Ok(());
+    }
+    let from = PathBuf::from(source);
+    if !from.is_absolute() {
+        return Err(format!("{source} isn't an absolute path"));
+    }
+    if !from.join(MANIFEST).is_file() {
+        return Err(format!("{source} holds no {MANIFEST}"));
+    }
+    let to = to.to_path_buf();
+    tokio::task::spawn_blocking(move || copy_dir(&from, &to)).await.map_err(|e| e.to_string())?
+}
+
+/// Copies a folder, its executable bits kept and `.git` and `node_modules` left.
+fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(from).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        if name == ".git" || name == "node_modules" {
+            continue;
+        }
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
+            copy_dir(&entry.path(), &to.join(&name))?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), to.join(&name)).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Takes adapter `id` out. A connected account on it is refused, since its
+/// machines would be left with nothing that can reach them.
+pub async fn remove(id: &str, connected: bool) -> Result<(), String> {
+    let a = find(id).ok_or_else(|| format!("No adapter {id} is installed."))?;
+    if connected {
+        return Err(format!("{} is still connected. `dray sandbox disconnect {id}` first.", a.label));
+    }
+    tokio::fs::remove_dir_all(&a.dir).await.map_err(|e| format!("Couldn't remove {}: {e}", a.dir.display()))?;
+    reload().await;
+    Ok(())
+}
+
+fn adapter(id: &'static str) -> Result<&'static Adapter, Refusal> {
+    find(id).ok_or_else(|| Refusal::new(id, "isn't installed on this server. `dray sandbox adapter add` installs it."))
+}
+
+/// Runs one command and reads its answer. The key rides stdin, never argv
+/// or the environment, so no process listing shows it.
+pub async fn call(id: &'static str, key: &str, command: &str, args: Value, wait: Duration) -> Result<Value, Refusal> {
+    let a = adapter(id)?;
+    let who = a.label;
+    let program = &a.manifest.run[0];
+    let program = if program.contains('/') { a.dir.join(program) } else { PathBuf::from(program) };
+    let mut child = tokio::process::Command::new(&program)
+        .args(&a.manifest.run[1..])
+        .current_dir(&a.dir)
+        .env("PATH", crate::binpath::child_path(crate::binpath::resolved_bin_dirs()))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| Refusal::new(who, &format!("adapter didn't start: {e}")))?;
+    let request = json!({ "protocol": PROTOCOL, "command": command, "key": key, "args": args });
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(format!("{request}\n").as_bytes()).await;
+    }
+    let out = match tokio::time::timeout(wait, child.wait_with_output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => return Err(Refusal::new(who, &format!("adapter failed: {e}"))),
+        Err(_) => return Err(Refusal { unreached: true, ..Refusal::new(who, &format!("adapter didn't answer {command} in time.")) }),
+    };
+    answer(who, key, &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+}
+
+/// The last JSON line an adapter printed, as a value or a refusal.
+fn answer(who: &'static str, key: &str, stdout: &str, stderr: &str) -> Result<Value, Refusal> {
+    let line = stdout.lines().rev().map(str::trim).find(|l| l.starts_with('{'));
+    let parsed = line.and_then(|l| serde_json::from_str::<Value>(l).ok());
+    if let Some(ok) = parsed.as_ref().and_then(|v| v.get("ok")) {
+        return Ok(ok.clone());
+    }
+    if let Some(error) = parsed.as_ref().and_then(|v| v.get("error")) {
+        let code = error.get("code").and_then(Value::as_str).unwrap_or_default().to_string();
+        let said = error.get("message").and_then(Value::as_str).unwrap_or("refused.");
+        let unreached = code == "unreachable";
+        return Err(Refusal { code, unreached, ..Refusal::new(who, &redact(said, key)) });
+    }
+    // Its own words, short, and never the key even where it echoed it.
+    let tail: String = stderr.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+    let said = if tail.is_empty() { "adapter answered nothing Dray reads.".to_string() } else { format!("adapter answered nothing Dray reads: {tail}") };
+    Err(Refusal::new(who, &redact(&said, key)))
+}
+
+fn redact(text: &str, key: &str) -> String {
+    if key.len() < 6 {
+        return text.to_string();
+    }
+    text.replace(key, "[key]")
+}
+
+// What [`super::sandbox::Conn`] calls, as each provider module answers it.
+
+pub async fn verify(id: &'static str, key: &str) -> Result<(Option<String>, Option<String>), (ConnectFailure, String)> {
+    let who = call(id, key, "whoami", json!({}), READ).await.map_err(|r| {
+        let why = match r.code.as_str() {
+            _ if r.unreached => ConnectFailure::Unreachable,
+            "bad_key" => ConnectFailure::Rejected,
+            "no_access" => ConnectFailure::NoAccess,
+            _ => ConnectFailure::Other,
+        };
+        let said = match r.code.as_str() {
+            "bad_key" => format!("{} didn't accept that key.", r.who),
+            "no_access" => format!("{} {r}", super::CANT_LIST),
+            _ => r.to_string(),
+        };
+        (why, said)
+    })?;
+    let field = |name: &str| who.get(name).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    Ok((field("login"), field("org")))
+}
+
+pub async fn allowed_sizes(id: &'static str, key: &str) -> Vec<&'static str> {
+    let Ok(a) = adapter(id) else { return Vec::new() };
+    let all: Vec<&'static str> = a.sizes.iter().map(|(s, ..)| *s).collect();
+    if !a.has("sizes") {
+        return all;
+    }
+    match call(id, key, "sizes", json!({}), READ).await {
+        Ok(Value::Array(named)) => all.into_iter().filter(|s| named.iter().any(|n| n.as_str() == Some(s))).collect(),
+        _ => all,
+    }
+}
+
+fn source(from: Source<'_>) -> Value {
+    match from {
+        Source::Image(image) => json!({ "image": image }),
+        Source::Snapshot(name) => json!({ "snapshot": name }),
+    }
+}
+
+fn id_of(answer: &Value, who: &'static str) -> Result<String, Refusal> {
+    answer.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| Refusal::new(who, "adapter answered no id."))
+}
+
+pub async fn create(id: &'static str, key: &str, from: Source<'_>, name: &str, size: &str, _files: &[(&str, &str)]) -> Result<String, Refusal> {
+    let made = call(id, key, "create", json!({ "name": name, "size": size, "from": source(from) }), CHANGE).await?;
+    id_of(&made, adapter(id)?.label)
+}
+
+pub fn state_of(id: &str, answer: &Value) -> Sandbox {
+    let state = match answer.get("state").and_then(Value::as_str).unwrap_or_default() {
+        "running" => State::Running,
+        "starting" => State::Starting,
+        "stopped" => State::Stopped,
+        "gone" => State::Gone,
+        _ => State::Failed,
+    };
+    Sandbox { id: id.to_string(), state }
+}
+
+pub async fn get(id: &'static str, key: &str, box_id: &str) -> Result<Sandbox, Refusal> {
+    let got = call(id, key, "get", json!({ "id": box_id }), READ).await?;
+    Ok(state_of(box_id, &got))
+}
+
+/// Turns Remote access on on the box's own server and reads back its relay
+/// address, for an adapter whose provider has no public port. The server is
+/// started first where nothing has started it (a stop that dropped memory),
+/// and the address waited for, since a first attach orders a certificate.
+const TUNNEL_SH: &str = r#"export PATH="$HOME/.local/bin:$PATH"
+f="$HOME/.config/dray/claude.env"; [ -f "$f" ] && { set -a; . "$f"; set +a; }
+dray server status >/dev/null 2>&1 || "$HOME/.local/bin/dray-cloud" boot >/dev/null 2>&1 </dev/null
+for _ in $(seq 60); do dray server status >/dev/null 2>&1 && break; sleep 1; done
+dray server tunnel on >/dev/null 2>&1
+for _ in $(seq 170); do
+  u=$(cat "$HOME/.dray/tunnel-url" 2>/dev/null)
+  [ -n "$u" ] && { printf '%s\n' "$u"; exit 0; }
+  sleep 1
+done
+exit 1"#;
+
+pub async fn host(id: &'static str, key: &str, box_id: &str) -> Result<String, Refusal> {
+    let a = adapter(id)?;
+    if a.has("port") {
+        let shared = call(id, key, "port", json!({ "id": box_id, "port": sandbox::PORT }), CHANGE).await?;
+        return shared.get("url").and_then(Value::as_str).map(str::to_string).ok_or_else(|| Refusal::new(a.label, "adapter answered no url."));
+    }
+    let ran = exec(id, key, box_id, TUNNEL_SH, &json!({}), 240).await?;
+    let url = ran.stdout.trim().to_string();
+    if ran.exit != 0 || !(url.starts_with("http") || url.starts_with("ws")) {
+        return Err(Refusal::new(a.label, "box's server didn't come up on Dray's relay."));
+    }
+    Ok(url)
+}
+
+pub async fn stop(id: &'static str, key: &str, box_id: &str) -> Result<(), Refusal> {
+    call(id, key, "stop", json!({ "id": box_id }), CHANGE).await.map(drop)
+}
+
+pub async fn resume(id: &'static str, key: &str, box_id: &str) -> Result<(), Refusal> {
+    call(id, key, "resume", json!({ "id": box_id }), CHANGE).await.map(drop)
+}
+
+pub async fn resize(id: &'static str, key: &str, box_id: &str, size: &str) -> Result<(), Refusal> {
+    let a = adapter(id)?;
+    if !a.has("resize") {
+        return Err(Refusal { code: sandbox::NO_RESIZE.into(), ..Refusal::new(a.label, "can't change a box's size.") });
+    }
+    call(id, key, "resize", json!({ "id": box_id, "size": size }), CHANGE).await.map(drop)
+}
+
+pub async fn delete(id: &'static str, key: &str, box_id: &str) -> Result<(), Refusal> {
+    call(id, key, "delete", json!({ "id": box_id }), CHANGE).await.map(drop)
+}
+
+/// `script` through `bash -l` as the box's user; the adapter is given `wait`
+/// seconds for the script and a minute more for itself.
+pub async fn exec(id: &'static str, key: &str, box_id: &str, script: &str, env: &Value, wait: u64) -> Result<Ran, Refusal> {
+    let args = json!({ "id": box_id, "script": script, "env": env, "timeout": wait });
+    let ran = call(id, key, "exec", args, Duration::from_secs(wait + 60)).await?;
+    Ok(Ran {
+        exit: ran.get("exit").and_then(Value::as_i64).unwrap_or(-1),
+        stdout: ran.get("stdout").and_then(Value::as_str).unwrap_or_default().to_string(),
+    })
+}
+
+/// Detached, its output nowhere, so a provider whose exec waits on every
+/// open stdout returns at once.
+const DETACH_SH: &str = r#"if command -v setsid >/dev/null; then (setsid bash -l -c "$DRAY_DETACHED" </dev/null >/dev/null 2>&1 &)
+else (nohup bash -l -c "$DRAY_DETACHED" </dev/null >/dev/null 2>&1 &); fi; true"#;
+
+pub async fn exec_detached(id: &'static str, key: &str, box_id: &str, command: &str, env: &Value) -> Result<(), Refusal> {
+    if adapter(id)?.has("exec_detached") {
+        let args = json!({ "id": box_id, "script": command, "env": env });
+        return call(id, key, "exec_detached", args, CHANGE).await.map(drop);
+    }
+    let mut env = env.as_object().cloned().unwrap_or_default();
+    env.insert("DRAY_DETACHED".into(), command.into());
+    exec(id, key, box_id, DETACH_SH, &Value::Object(env), 60).await.map(drop)
+}
+
+pub async fn put_file(id: &'static str, key: &str, box_id: &str, path: &str, text: &str) -> Result<Ran, Refusal> {
+    if adapter(id)?.has("write_file") {
+        call(id, key, "write_file", json!({ "id": box_id, "path": path, "text": text }), CHANGE).await?;
+        return Ok(Ran { exit: 0, stdout: String::new() });
+    }
+    exec(id, key, box_id, sandbox::PUT_SH, &json!({ "DRAY_PATH": path, "DRAY_TEXT": text }), 60).await
+}
+
+pub async fn fork(id: &'static str, key: &str, source: &str, size: &str) -> Result<String, Refusal> {
+    let a = adapter(id)?;
+    if !a.has("fork") {
+        return Err(Refusal { code: "unsupported".into(), ..Refusal::new(a.label, "can't copy a box.") });
+    }
+    let made = call(id, key, "fork", json!({ "id": source, "size": size }), CHANGE).await?;
+    id_of(&made, a.label)
+}
+
+pub async fn save_snapshot(id: &'static str, key: &str, box_id: &str, name: &str) -> Result<bool, Refusal> {
+    if !adapter(id)?.has("snapshot") {
+        return Ok(false);
+    }
+    call(id, key, "snapshot_save", json!({ "id": box_id, "name": name }), CHANGE).await.map(|_| true)
+}
+
+pub async fn snapshot_state(id: &'static str, key: &str, name: &str) -> Result<Snap, Refusal> {
+    if !adapter(id)?.has("snapshot") {
+        return Ok(Snap::Missing);
+    }
+    let got = call(id, key, "snapshot_get", json!({ "name": name }), READ).await?;
+    Ok(match got.get("state").and_then(Value::as_str).unwrap_or_default() {
+        "ready" => Snap::Ready,
+        "saving" => Snap::Saving,
+        "missing" => Snap::Missing,
+        _ => Snap::Failed(got.get("error").and_then(Value::as_str).unwrap_or("The snapshot failed.").to_string()),
+    })
+}
+
+pub async fn delete_snapshot(id: &'static str, key: &str, name: &str) -> Result<(), Refusal> {
+    if !adapter(id)?.has("snapshot") {
+        return Ok(());
+    }
+    call(id, key, "snapshot_delete", json!({ "name": name }), CHANGE).await.map(drop)
+}
+
+pub async fn keeps_snapshots(id: &'static str, _key: &str) -> bool {
+    find(id).is_some_and(|a| a.has("snapshot"))
+}
+
+pub async fn keep_awake(id: &'static str, key: &str, box_id: &str) -> Result<(), Refusal> {
+    if !adapter(id)?.has("keep_awake") {
+        return Ok(());
+    }
+    call(id, key, "keep_awake", json!({ "id": box_id }), READ).await.map(drop)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn manifest(id: &str) -> Manifest {
+        Manifest {
+            protocol: PROTOCOL,
+            kind: "sandbox".into(),
+            id: id.into(),
+            name: "Fake".into(),
+            run: vec!["bash".into(), "adapter.sh".into()],
+            image: "stock".into(),
+            sizes: vec![
+                ManifestSize { id: "small".into(), vcpu: 2, memory_gb: 4 },
+                ManifestSize { id: "big".into(), vcpu: 8, memory_gb: 16 },
+            ],
+            default_size: Some("small".into()),
+            key_url: None,
+            commands: vec![],
+            version: None,
+        }
+    }
+
+    #[test]
+    fn ids_never_clash_with_marks_or_built_ins() {
+        assert!(valid_id("cubicle"));
+        assert!(valid_id("daytona2"));
+        for bad in ["boat", "e2b", "cloud", "here", "Cubicle", "cu-bicle", "cu:b", "2cool", "c", &"a".repeat(33)] {
+            assert!(!valid_id(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_manifest_is_checked_before_it_loads() {
+        assert!(check(&manifest("fake")).is_ok());
+        let mut m = manifest("fake");
+        m.protocol = 2;
+        assert!(check(&m).unwrap_err().contains("protocol 2"));
+        let mut m = manifest("fake");
+        m.kind = "issues".into();
+        assert!(check(&m).is_err());
+        let mut m = manifest("fake");
+        m.default_size = Some("huge".into());
+        assert!(check(&m).is_err());
+        let mut m = manifest("fake");
+        m.key_url = Some("http://x".into());
+        assert!(check(&m).is_err());
+        let mut m = manifest("fake");
+        m.commands = vec!["snapshot".into(), "teleport".into()];
+        assert!(check(&m).is_ok(), "a command from a newer Dray is ignored, not refused");
+    }
+
+    /// The fake adapter, installed in a temp folder under `id` with `commands`
+    /// declared. The folder is the adapter's, its boxes under `state`.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fake(id: &str, commands: &[&str]) -> (Provider, Scratch) {
+        let dir = std::env::temp_dir().join(format!("dray-adapter-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut m = manifest(id);
+        m.run = vec!["python3".into(), "adapter.py".into()];
+        m.commands = commands.iter().map(|c| c.to_string()).collect();
+        std::fs::write(dir.join("adapter.py"), include_str!("fake_adapter.py")).unwrap();
+        std::fs::write(dir.join(MANIFEST), serde_json::to_string(&m).unwrap()).unwrap();
+        (pin(m, dir.clone()), Scratch(dir))
+    }
+
+    fn home(dir: &Scratch, id: &str) -> PathBuf {
+        dir.0.join("state/boxes").join(id).join("home")
+    }
+
+    /// An adapter answers the seam as a built-in provider does: the calls
+    /// `every_provider_answers_the_seam` makes of each, through the process.
+    #[tokio::test]
+    async fn a_full_adapter_answers_the_seam() {
+        use super::super::sandbox::{Account, Conn};
+        let (p, dir) = fake("fakefull", &["sizes", "write_file", "port", "fork", "snapshot", "resize", "keep_awake"]);
+        let c = Conn { account: Account::first(p), key: "fake-key".into() };
+        let bad = Conn { account: Account::first(p), key: "wrong-key-123".into() };
+        let refused = bad.verify().await.unwrap_err();
+        assert_eq!(refused.0, ConnectFailure::Rejected);
+        assert!(!refused.1.contains("wrong-key-123"), "{}", refused.1);
+        let who = c.verify().await.unwrap();
+        assert_eq!((who.login.as_deref(), who.org.as_deref()), (Some("fake@dray.test"), Some("fake-org")));
+        assert_eq!(c.allowed_sizes().await, vec!["small", "big"]);
+        assert_eq!((p.default_size(), p.rank("big")), ("small", Some(1)));
+        assert_eq!(p.size_by_spec("8cpu-16gb"), Ok("big"));
+
+        let id = c.create(Source::Image("stock"), "o/r task", "small", &[]).await.unwrap();
+        assert!(p.valid_id(&id), "{id}");
+        assert!(c.get(&id).await.unwrap().running());
+        assert_eq!(c.host(&id).await.unwrap(), format!("https://{id}-7317.fake.test"));
+        let text = "it's \"$HOME\"\nand on";
+        c.put_file(&id, "notes/x.txt", text).await.unwrap();
+        let read = c.exec(&id, "cat \"$HOME/notes/x.txt\"", &json!({}), 30).await.unwrap();
+        assert_eq!((read.exit, read.stdout.as_str()), (0, text));
+        let env = c.exec(&id, "printf %s \"$A\"; exit 3", &json!({ "A": "a 'b' $c" }), 30).await.unwrap();
+        assert_eq!((env.exit, env.stdout.as_str()), (3, "a 'b' $c"));
+
+        c.keep_awake(&id).await.unwrap();
+        c.stop(&id).await.unwrap();
+        assert!(c.get(&id).await.unwrap().stopped());
+        c.resume(&id).await.unwrap();
+        c.wait_running(&id, Duration::from_secs(10)).await.unwrap();
+        c.resize(&id, "big").await.unwrap();
+
+        let name = p.snapshot_name("o/r", "1a2b3c4d");
+        assert!(name.len() <= 63 && name.starts_with("dray-base-o-r-"), "{name}");
+        assert!(c.keeps_snapshots().await);
+        assert!(c.save_snapshot(&id, &name).await.unwrap());
+        assert_eq!(c.snapshot_state(&name).await.unwrap(), Snap::Ready);
+        let copy = c.create(Source::Snapshot(&name), "o/r task", "small", &[]).await.unwrap();
+        assert_eq!(std::fs::read_to_string(home(&dir, &copy).join("notes/x.txt")).unwrap(), text, "a snapshot carries the disk");
+        let forked = c.fork(&copy, "small").await.unwrap();
+        assert_eq!(std::fs::read_to_string(home(&dir, &forked).join("notes/x.txt")).unwrap(), text, "a fork carries the disk");
+        c.delete_snapshot(&name).await.unwrap();
+        c.delete_snapshot(&name).await.unwrap();
+        assert_eq!(c.snapshot_state(&name).await.unwrap(), Snap::Missing);
+
+        for i in [&id, &copy, &forked] {
+            c.delete(i).await.unwrap();
+            assert!(c.get(i).await.unwrap_err().not_found());
+        }
+        c.delete(&id).await.expect("a delete of one already gone is done");
+    }
+
+    /// One declaring no optional command still runs a box: files through
+    /// exec, a detached command through exec, and it says what it can't do.
+    #[tokio::test]
+    async fn a_bare_adapter_falls_back_on_exec() {
+        use super::super::sandbox::{Account, Conn};
+        let (p, dir) = fake("fakebare", &[]);
+        let c = Conn { account: Account::first(p), key: "fake-key".into() };
+        assert!(!p.snapshots() && !p.forks());
+        assert_eq!(c.allowed_sizes().await, vec!["small", "big"], "no sizes command: every size");
+        let id = c.create(Source::Image("stock"), "o/r task", "small", &[]).await.unwrap();
+        let text = "it's \"$HOME\"\nand on";
+        c.put_file(&id, ".dray/serve-token", text).await.unwrap();
+        let token = home(&dir, &id).join(".dray/serve-token");
+        assert_eq!(std::fs::read_to_string(&token).unwrap(), text);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&token).unwrap().permissions().mode() & 0o777, 0o600, "owner-only");
+        }
+        c.exec_detached(&id, "printf done > \"$HOME/$OUT\"", &json!({ "OUT": "detached" })).await.unwrap();
+        let mut landed = false;
+        for _ in 0..50 {
+            landed = std::fs::read_to_string(home(&dir, &id).join("detached")).is_ok_and(|s| s == "done");
+            if landed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(landed, "a detached command runs");
+        assert!(!c.keeps_snapshots().await);
+        assert!(!c.save_snapshot(&id, "dray-base-o-r-1").await.unwrap(), "no snapshot: the base is kept stopped");
+        assert_eq!(c.snapshot_state("dray-base-o-r-1").await.unwrap(), Snap::Missing);
+        assert_eq!(c.fork(&id, "small").await.unwrap_err().code, "unsupported");
+        assert_eq!(c.resize(&id, "big").await.unwrap_err().code, sandbox::NO_RESIZE);
+        c.keep_awake(&id).await.expect("no keep_awake is nothing to do");
+        c.delete(&id).await.unwrap();
+    }
+
+    #[test]
+    fn an_adapters_mark_outlives_it() {
+        let gone = Provider::named("gonetool").unwrap();
+        assert_eq!(gone, Provider::Adapter("gonetool"));
+        let (account, id) = super::super::sandbox::Account::of_byo("gonetool:b-1");
+        assert_eq!((account.provider, id), (gone, "b-1"), "never read as Boat's");
+        assert_eq!(serde_json::to_value(gone).unwrap(), "gonetool");
+        assert_eq!(serde_json::from_value::<Provider>(json!("instabox")).unwrap(), Provider::Instabox);
+        assert_eq!(gone.metric(), "adapter");
+    }
+
+    #[test]
+    fn answers_read_back_and_never_carry_the_key() {
+        let key = "cbk_secret_123";
+        assert_eq!(answer("Fake", key, "log line\n{\"ok\":{\"id\":\"b1\"}}\n", "").unwrap()["id"], "b1");
+        let e = answer("Fake", key, r#"{"error":{"code":"not_found","message":"no box b1"}}"#, "").unwrap_err();
+        assert!(e.not_found());
+        assert_eq!(e.to_string(), "Fake: no box b1");
+        let e = answer("Fake", key, r#"{"error":{"code":"unreachable","message":"down"}}"#, "").unwrap_err();
+        assert!(e.unreached);
+        let e = answer("Fake", key, "", "boom: key cbk_secret_123 refused").unwrap_err();
+        assert!(e.to_string().contains("boom") && !e.to_string().contains(key), "{e}");
+    }
+}

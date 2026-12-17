@@ -167,7 +167,7 @@ impl Trial {
         for what in ["home", "bases"] {
             let _ = std::fs::remove_file(e.home.join(Account::first(p).file(what)));
         }
-        for other in Provider::ALL.into_iter().filter(|o| *o != p) {
+        for other in Provider::BUILT_IN.into_iter().filter(|o| *o != p) {
             dray_core::byo_boat::boat_disconnect(Some(other.id().into())).await?;
         }
         dray_core::byo_boat::boat_connect(fakes::KEY.into(), Some(p.id().into())).await?;

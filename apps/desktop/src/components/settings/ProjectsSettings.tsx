@@ -9,7 +9,7 @@ import { CardRow, IconTile, SettingsCard } from "@/components/settings/SettingsC
 import { ServerUpdateLine } from "@/components/ServerUpdateLine";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { PROVIDERS, providerLabel, sandboxApi, type SandboxProvider } from "@/lib/byoBoat";
+import { providerLabel, sandboxApi, useSandboxProviders, type SandboxProvider } from "@/lib/byoBoat";
 import { githubSlug } from "@/lib/cloud";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, SINCE } from "@/lib/serverUpdate";
@@ -28,7 +28,8 @@ export default function ProjectsSettings({
   useOwnSettingsTitle(true);
   const servers = useServers();
   const machines = servers.filter((s) => s.id !== LOCAL && !s.cloud && !s.via);
-  const held = useSandboxServers(projects);
+  const providers = useSandboxProviders();
+  const held = useSandboxServers(projects, providers);
   // A machine whose release predates bot tasks there is asked to update.
   const old = (id: string | null) => olderThan(machines.find((m) => m.id === id), SINCE.botTasks);
 
@@ -48,7 +49,7 @@ export default function ProjectsSettings({
             const options: { id: string | null; label: string; icon: ReactNode }[] = [
               { id: null, label: serverName(server), icon: <ServerGlyph server={server} /> },
               ...(server === LOCAL ? machines.map((m) => ({ id: m.id, label: m.name, icon: <KindIcon kind={m.kind} /> })) : []),
-              ...PROVIDERS.filter((p) => held.get(server)?.includes(p) || project.runsOn === p).map((p) => ({
+              ...providers.filter((p) => held.get(server)?.includes(p) || project.runsOn === p).map((p) => ({
                 id: p,
                 label: providerLabel(p),
                 icon: <SandboxIcon provider={p} />,
@@ -107,14 +108,14 @@ function ServerGlyph({ server }: { server: ServerId }) {
 
 /// The providers whose key each of the projects' own servers holds: the ones
 /// its bots can start a task on.
-function useSandboxServers(projects: Project[]): Map<ServerId, SandboxProvider[]> {
+function useSandboxServers(projects: Project[], providers: SandboxProvider[]): Map<ServerId, SandboxProvider[]> {
   const [held, setHeld] = useState<Map<ServerId, SandboxProvider[]>>(new Map());
   const ids = [...new Set(projects.map((p) => serverOfPath(p.path)))].sort().join("\n");
   useEffect(() => {
     let live = true;
     const list = ids ? ids.split("\n") : [];
     const ask = (id: ServerId) =>
-      Promise.all(PROVIDERS.map((p) => sandboxApi(p).account(id).then((a) => (a.connected ? p : null), () => null))).then(
+      Promise.all(providers.map((p) => sandboxApi(p).account(id).then((a) => (a.connected ? p : null), () => null))).then(
         (found) => [id, found.filter((p): p is SandboxProvider => !!p)] as const,
       );
     void Promise.all(list.map(ask)).then((found) => {
@@ -123,6 +124,6 @@ function useSandboxServers(projects: Project[]): Map<ServerId, SandboxProvider[]
     return () => {
       live = false;
     };
-  }, [ids]);
+  }, [ids, providers]);
   return held;
 }

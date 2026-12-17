@@ -79,8 +79,9 @@ pub mod login;
 /// meant for "Terminal 2" lands in another one and answers like success.
 /// v46 let `dray sandbox connect` and `disconnect` name any provider in
 /// [`SANDBOX_PROVIDERS`]: an older server refuses all but Boat, naming Boat
-/// as the only one there is.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// as the only one there is. v47 added `dray sandbox adapter`, for v30's
+/// reason.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -196,6 +197,10 @@ impl Request {
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
             Request::BotMemory(_) => 39,
             Request::ReadMessage(_) => 40,
+            Request::Sandbox(SandboxCall {
+                verb: SandboxRequest::AdapterAdd { .. } | SandboxRequest::AdapterList | SandboxRequest::AdapterRemove { .. },
+                ..
+            }) => 47,
             Request::Sandbox(SandboxCall {
                 verb: SandboxRequest::Connect { provider, .. } | SandboxRequest::Disconnect { provider },
                 ..
@@ -423,6 +428,12 @@ pub enum SandboxRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         app: Option<String>,
     },
+    /// Installs a sandbox adapter from `source`: an absolute folder on the
+    /// server's machine, or a git URL. One under the same id is replaced.
+    AdapterAdd { source: String },
+    /// The adapters installed on the server.
+    AdapterList,
+    AdapterRemove { id: String },
 }
 
 /// What `dray sandbox base set` changes; anything `None` stays.
@@ -2324,6 +2335,8 @@ mod tests {
         assert_eq!(Envelope::new(gone.clone()).v, 46);
         let boat = Request::Sandbox(SandboxRequest::Disconnect { provider: "Boat".into() }.into());
         assert_eq!(Envelope::new(boat.clone()).v, 41);
+        let adapter = Request::Sandbox(SandboxRequest::AdapterAdd { source: "/x".into() }.into());
+        assert_eq!(Envelope::new(adapter.clone()).v, 47);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2344,7 +2357,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone])
+            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone, &adapter])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));

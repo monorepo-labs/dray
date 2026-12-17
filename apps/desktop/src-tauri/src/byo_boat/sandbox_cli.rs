@@ -27,10 +27,12 @@ fn data<T: serde::Serialize>(answer: &T) -> Value {
 }
 
 async fn run(request: SandboxRequest, named: Option<String>) -> Result<Value, String> {
+    super::adapter::ensure_loaded().await;
     let named = named.as_deref().map(str::trim).filter(|n| !n.is_empty());
-    // Every verb but these three acts on one account, named or the only one.
+    // Every verb but these acts on one account, named or the only one.
     let id = match &request {
         SandboxRequest::Status | SandboxRequest::Connect { .. } | SandboxRequest::Disconnect { .. } => None,
+        SandboxRequest::AdapterAdd { .. } | SandboxRequest::AdapterList | SandboxRequest::AdapterRemove { .. } => None,
         // With nothing held these would act on Boat and say to connect Boat,
         // which reads as the only provider there is.
         SandboxRequest::SignInStart { .. } | SandboxRequest::Build { .. } if named.is_none() && super::conns().await.is_empty() => {
@@ -74,6 +76,14 @@ async fn run(request: SandboxRequest, named: Option<String>) -> Result<Value, St
             Ok(Value::Null)
         }
         SandboxRequest::Log { repo, app } => log(&repo, app, &id).await,
+        SandboxRequest::AdapterAdd { source } => Ok(data(&super::adapter::add(&source).await?)),
+        SandboxRequest::AdapterList => Ok(data(&super::sandbox_adapters().await)),
+        SandboxRequest::AdapterRemove { id } => {
+            let id = id.trim().to_ascii_lowercase();
+            let connected = super::conns().await.iter().any(|c| c.account.provider.id() == id);
+            super::adapter::remove(&id, connected).await?;
+            Ok(json!({ "id": id }))
+        }
     }
 }
 
@@ -100,14 +110,14 @@ async fn log(repo: &str, app: Option<String>, id: &Option<String>) -> Result<Val
 /// Any provider Settings › Sandboxes connects, by its id or its name.
 fn provider_of(name: &str) -> Result<Provider, String> {
     let name = name.trim();
-    Provider::ALL
+    Provider::all()
         .into_iter()
         .find(|p| p.id().eq_ignore_ascii_case(name) || p.label().eq_ignore_ascii_case(name))
         .ok_or_else(|| format!("no sandbox provider {name}. There are {}.", provider_ids()))
 }
 
 fn provider_ids() -> String {
-    Provider::ALL.map(Provider::id).join(", ")
+    Provider::all().into_iter().map(Provider::id).collect::<Vec<_>>().join(", ")
 }
 
 /// One account this server holds, named as Settings names it.
@@ -340,7 +350,7 @@ async fn status(named: Option<&str>) -> Result<Value, String> {
     }
     // Every provider, as the app's Add sandbox lists them: a CLI from before
     // several accounts prints one line each, connected where any account is.
-    let providers: Vec<Value> = Provider::ALL
+    let providers: Vec<Value> = Provider::all()
         .into_iter()
         .map(|p| {
             let on: Vec<&Named> = all.iter().filter(|n| n.account.provider == p).collect();
@@ -564,7 +574,7 @@ mod tests {
     /// without this crate, so the two lists must stay one.
     #[test]
     fn the_cli_names_every_provider() {
-        let ours: Vec<(&str, &str)> = Provider::ALL.iter().map(|p| (p.id(), p.label())).collect();
+        let ours: Vec<(&str, &str)> = Provider::BUILT_IN.iter().map(|p| (p.id(), p.label())).collect();
         let cli: Vec<(&str, &str)> = dray_proto::SANDBOX_PROVIDERS.iter().map(|p| (p.id, p.name)).collect();
         assert_eq!(ours, cli);
         assert_eq!(provider_of("Instabox").ok(), Some(Provider::Instabox));

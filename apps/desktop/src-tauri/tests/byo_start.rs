@@ -170,7 +170,7 @@ async fn rows() -> Vec<String> {
 /// Connects `p` through the proxy, with Dray's image already in the account
 /// as after a first sign-in, and every other provider disconnected.
 async fn connect(p: Provider, home: &std::path::Path) -> Conn {
-    for other in Provider::ALL.into_iter().filter(|o| *o != p) {
+    for other in Provider::BUILT_IN.into_iter().filter(|o| *o != p) {
         byo_boat::boat_disconnect(Some(other.id().into())).await.unwrap();
     }
     byo_boat::boat_connect(fakes::KEY.into(), Some(p.id().into())).await.unwrap_or_else(|e| panic!("{}: {e}", p.id()));
@@ -226,7 +226,7 @@ async fn a_start_that_never_finishes_leaves_its_sandbox_for_watch_to_delete() {
         std::env::set_var(var, format!("{}/{prefix}", proxy.url));
     }
 
-    for p in Provider::ALL {
+    for p in Provider::BUILT_IN {
         let who = p.id();
         eprintln!("{who}: connecting");
         let c = connect(p, &home).await;
