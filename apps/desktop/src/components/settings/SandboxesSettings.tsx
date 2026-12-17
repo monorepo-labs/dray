@@ -120,6 +120,27 @@ function PluginPromptItem() {
   );
 }
 
+/// The same brief as the first row of More sandboxes, beside the providers
+/// a reader might connect.
+function PluginPromptRow() {
+  const [copied, copy] = useCopied();
+  return (
+    <CardRow
+      icon={
+        <IconTile>
+          <Plug />
+        </IconTile>
+      }
+      title="Plug in any sandbox"
+    >
+      <Button size="sm" variant="outline" onClick={() => void copy(PLUGIN_PROMPT)}>
+        {copied ? <Check /> : <Copy />}
+        {copied ? "Copied" : "Copy prompt"}
+      </Button>
+    </CardRow>
+  );
+}
+
 /// Where a repo's base is edited or watched: on which account, and which repo.
 type At = { account: SandboxId; repo: string };
 
@@ -216,6 +237,7 @@ export default function SandboxesSettings({
       {more.length > 0 && (
         <SettingsSection title="More sandboxes">
           <SettingsCard>
+            <PluginPromptRow />
             {more.map((p) => (
               <SandboxContext.Provider key={p} value={p}>
                 <ConnectRow server={serverOf(p)} onServer={onServer(p)} />
