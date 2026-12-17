@@ -57,6 +57,8 @@ import type { Project } from "@/types/events";
 /// The Cloud and sandbox entries' radio values, which no path can be.
 const CLOUD = "cloud:";
 const sandboxValue = (id: SandboxId) => `sandbox:${id}`;
+/// Only the picked row keeps room for its check; the rest end at the menu's edge.
+const UNCHECKED_EDGE = "data-[state=unchecked]:pr-2";
 
 
 /// This Mac's mark, from Paper's machine menu (v2 · 1).
@@ -222,7 +224,7 @@ export default function MachineSelector({
       <DropdownMenuContent align="start" className="w-auto max-w-96 min-w-60">
         <DropdownMenuRadioGroup value={on ? sandboxValue(on) : picked ? CLOUD : current.path} onValueChange={choose}>
           {sole && (!hasPlan(sole) || !sizes.length) && (
-            <DropdownMenuRadioItem value={CLOUD} disabled={!hasPlan(sole)} className="gap-2 text-ui">
+            <DropdownMenuRadioItem value={CLOUD} disabled={!hasPlan(sole)} className={`gap-2 text-ui ${UNCHECKED_EDGE}`}>
               <CloudIcon className="size-3.5 text-foreground" />
               <span className="flex-1">Cloud</span>
               <span className="shrink-0 pl-3 text-xs text-muted-foreground">
@@ -283,14 +285,14 @@ export default function MachineSelector({
                 value={checkout.path}
                 title={isNoProjectPick(checkout.path) || elsewhere ? undefined : displayPath(checkout.path)}
                 disabled={!reachable}
-                className="gap-2 text-ui"
+                className={`gap-2 text-ui ${UNCHECKED_EDGE}`}
               >
                 <span className="text-muted-foreground">{machineIcon(server)}</span>
                 <span className="truncate">{checkoutLabel(checkout, rows, offersCloud || offersBoat, (path) => path)}</span>
                 {!reachable ? (
                   <span className="ml-auto shrink-0 pl-3 opacity-70">disconnected</span>
                 ) : (
-                  elsewhere && <span className="ml-auto shrink-0 pl-3 text-muted-foreground">not added</span>
+                  elsewhere && <span className="ml-auto shrink-0 pl-3 text-muted-foreground">Project not here yet</span>
                 )}
               </DropdownMenuRadioItem>
             );
@@ -314,7 +316,7 @@ export default function MachineSelector({
                 }}
               />
             ) : (
-              <DropdownMenuRadioItem key={p} value={sandboxValue(p)} className="gap-2 text-ui">
+              <DropdownMenuRadioItem key={p} value={sandboxValue(p)} className={`gap-2 text-ui ${UNCHECKED_EDGE}`}>
                 {icon}
                 <span className="flex-1">{sandboxLabel(p, accounts)}</span>
               </DropdownMenuRadioItem>
