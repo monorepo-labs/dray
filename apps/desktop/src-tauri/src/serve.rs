@@ -202,6 +202,9 @@ pub async fn run(port: u16) -> Result<()> {
 
     // Before the bind: a client that connects must find the restored sessions.
     crate::cloud_machine::restore_pending(&home, sink.clone()).await;
+    // Before the bind too, so no agent starts ahead of it and waits on a prompt.
+    #[cfg(target_os = "linux")]
+    crate::cloud_machine::open_keyring(&home).await;
 
     let (token, token_path) = mint_token().await?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -2637,7 +2640,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         get_session_since(session_id: String, after: Vec<String>) => store::get_session_since(&session_id, after).await;
 
         // Agents and models.
-        agent_availability() => ok(crate::agent_availability().await);
+        agent_availability() => ok(crate::agent_availability(sink).await);
         list_models(harness: Option<Harness>) => ok(crate::list_models(sink, harness).await);
         refresh_models() => ok(crate::refresh_models().await);
         set_fx_provider(provider: String) => crate::set_fx_provider(provider).await;
@@ -2654,6 +2657,14 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         update_agent(harness: Harness) => crate::agent_updates::update_agent(harness).await;
         install_agent(harness: Harness) => crate::agent_updates::install_agent(harness).await;
         recheck_agent(harness: Harness) => ok(crate::agent_updates::recheck_agent(harness).await);
+        acp_registry() => crate::acp_registry().await;
+        acp_agent_add(id: String) => crate::acp_agent_add(sink, id).await;
+        acp_agent_add_custom(command: String) => crate::acp_agent_add_custom(sink, command).await;
+        acp_agent_remove(id: String) => crate::acp_agent_remove(sink, id).await;
+        acp_agents() => ok(crate::acp_agents().await);
+        acp_agent_sign_in(id: String, method: Option<String>, row: Option<String>, home: Option<bool>, n: Option<u32>) =>
+            crate::acp_agent_sign_in(sink, id, method, row, home.unwrap_or(false), n).await;
+        acp_agent_adopt(agent: crate::harness::acp_agent::AcpAgent) => crate::acp_agent_adopt(sink, agent).await;
 
         // Projects and settings.
         list_projects() => crate::projects::list_projects().await;
@@ -2789,6 +2800,10 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         boat_sign_in_code(code: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_code(code, provider).await;
         boat_sign_in_state(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_state(agent, provider).await;
         boat_sign_in_cancel(provider: Option<String>) => crate::byo_boat::boat_sign_in_cancel(provider).await;
+        boat_home_connect(provider: Option<String>) => crate::byo_boat::boat_home_connect(provider).await;
+        boat_home_disconnect(provider: Option<String>) => crate::byo_boat::boat_home_disconnect(provider).await;
+        boat_home_acp_begin(agent: String, provider: Option<String>) => crate::byo_boat::boat_home_acp_begin(agent, provider).await;
+        boat_home_acp_finish(agent: String, provider: Option<String>) => crate::byo_boat::boat_home_acp_finish(agent, provider).await;
         boat_sign_in_start(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_start(agent, provider).await;
         boat_sign_in_key(agent: String, auth: String, key_provider: Option<String>, key: String, provider: Option<String>) =>
             crate::byo_boat::boat_sign_in_key(agent, auth, key_provider, key, provider).await;

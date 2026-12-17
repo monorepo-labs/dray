@@ -9,7 +9,7 @@ import { useAgentAccounts } from "@/hooks/useAgentAccounts";
 import { rereadAgentAvailability } from "@/hooks/useAgentAvailability";
 import { failureOf, trackOnboarding } from "@/lib/analytics";
 import { onFocusChange } from "@/lib/focus";
-import { AGENT_LABELS, HARNESS_ORDER } from "@/lib/model";
+import { agentLabel, HARNESS_ORDER } from "@/lib/model";
 import { IS_MAC, IS_WINDOWS } from "@/lib/platform";
 import { invoke, LOCAL } from "@/lib/transport";
 import { cn } from "@/lib/utils";
@@ -143,7 +143,7 @@ export function useAgentSetup(): AgentSetup {
     // A sign-in that landed wins over "signing"; anything else this screen
     // started wins over the last read.
     const state = known === "ready" || !now ? known : now.state;
-    return { harness, label: agent?.label ?? AGENT_LABELS[harness], state, error: now?.error ?? null };
+    return { harness, label: agent?.label ?? agentLabel(harness), state, error: now?.error ?? null };
   });
 
   const readyKey = rows
@@ -186,7 +186,7 @@ export function useAgentSetup(): AgentSetup {
       return true;
     } catch (err) {
       trackOnboarding("git_install", "failed", failureOf(err));
-      mark(harness, "failed", `${AGENT_LABELS[harness]}${NEEDS_GIT}${err}`);
+      mark(harness, "failed", `${agentLabel(harness)}${NEEDS_GIT}${err}`);
       return false;
     }
   };
@@ -271,7 +271,7 @@ export function AgentMethodDialog({ setup, layer }: { setup: AgentSetup; layer?:
     <Dialog open={!!harness} onOpenChange={(open) => !open && setup.closeChoice()}>
       <DialogContent showClose className={cn("sm:max-w-100", layer)} overlayClassName={layer}>
         <DialogHeader>
-          <DialogTitle>Sign in to {harness ? AGENT_LABELS[harness] : ""}</DialogTitle>
+          <DialogTitle>Sign in to {harness ? agentLabel(harness) : ""}</DialogTitle>
         </DialogHeader>
         <form onSubmit={submit} className="flex flex-col gap-3">
           <SignInChoice choices={choices} pick={pick} onPick={setPick} />

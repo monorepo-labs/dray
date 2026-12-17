@@ -371,6 +371,22 @@ function relayedMachine(parent: ServerId, id: string): Promise<ServerId> {
   });
 }
 
+/// Machine `id`, saved by `server`, as this app reaches it: relayed from a
+/// remote server, or for This Mac's own once the app has read the row and
+/// connected, which `resume_boat` waits on.
+export async function machineHere(server: ServerId, id: string): Promise<ServerId> {
+  if (server !== LOCAL) return relayedMachine(server, id);
+  for (let i = 0; ; i++) {
+    try {
+      await resumeBoat(id);
+      return id;
+    } catch (e) {
+      if (i >= 20 || !String(e).includes("no such server")) throw e;
+      await wait(500);
+    }
+  }
+}
+
 /// Placement's calls for a task machine on account `account`.
 export function sandboxIo(account: SandboxId): PlaceIo {
   return {
@@ -384,23 +400,10 @@ export function sandboxIo(account: SandboxId): PlaceIo {
         void refreshBoatSizes(account);
         throw e;
       });
-      if (server !== LOCAL) {
-        return relayedMachine(server, id).catch((e) => {
-          void invoke("boat_drop", { id }, server).catch(() => {});
-          throw e;
-        });
-      }
-      // The server saved the row; the app reads it on the next reload and then
-      // connects, which `resume_boat` waits on.
-      for (let i = 0; ; i++) {
-        try {
-          await resumeBoat(id);
-          return id;
-        } catch (e) {
-          if (i >= 20 || !String(e).includes("no such server")) throw e;
-          await wait(500);
-        }
-      }
+      return machineHere(server, id).catch((e) => {
+        if (server !== LOCAL) void invoke("boat_drop", { id }, server).catch(() => {});
+        throw e;
+      });
     },
     clone: (server, slug) => invoke<Project[]>("clone_github_repo", { slug }, server),
     drop: (server) => invoke<void>("drop_cloud_machine", { id: server }, LOCAL),
@@ -472,6 +475,10 @@ function makeApi(p: SandboxId) {
     home: (server: ServerId) => call<BoatHome>(p, "boat_home", {}, server),
     updateHomeDray: (server: ServerId, channel: UpdateChannel, atLeast: string) =>
       call<BoatHome>(p, "boat_home_update_dray", { channel, atLeast }, server),
+    homeConnect: (server: ServerId) => call<string>(p, "boat_home_connect", {}, server),
+    homeDisconnect: (server: ServerId) => call<null>(p, "boat_home_disconnect", {}, server),
+    homeAcpBegin: (server: ServerId, agent: string) => call<null>(p, "boat_home_acp_begin", { agent }, server),
+    homeAcpFinish: (server: ServerId, agent: string) => call<SignIns>(p, "boat_home_acp_finish", { agent }, server),
   };
 }
 

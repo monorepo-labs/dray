@@ -1,3 +1,4 @@
+import { type BuiltinHarness, isAcpHarness } from "@/lib/acpAgents";
 import type { Harness } from "@/types/events";
 
 export type Control = "model" | "effort" | "stance" | "fast";
@@ -13,7 +14,7 @@ export type Control = "model" | "effort" | "stance" | "fast";
 /// its queued prompt is the next turn, so its picks wait for that turn.
 /// OpenCode takes model and effort mid-prompt; its stance is permission rules
 /// fixed at spawn.
-const LIVE: Record<Harness, readonly Control[]> = {
+const LIVE: Record<BuiltinHarness, readonly Control[]> = {
   claude_code: ["model", "stance", "fast"],
   grok: ["model", "effort", "fast"],
   pi: ["model", "effort"],
@@ -29,5 +30,8 @@ const LIVE: Record<Harness, readonly Control[]> = {
 /// next prompt — moved anyway, it would skip that prompt and land on the one
 /// after, with nothing on screen saying so.
 export function lockedMidTurn(harness: Harness, control: Control, busy: boolean): boolean {
+  // An added agent's prompt blocks for the turn and nothing says what it
+  // takes mid-prompt, so every pick waits for the turn to end.
+  if (isAcpHarness(harness)) return busy;
   return busy && !LIVE[harness].includes(control);
 }

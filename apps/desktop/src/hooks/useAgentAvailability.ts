@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 
+import { noteAcpAgents } from "@/lib/acpAgents";
 import { channel } from "@/lib/channel";
 import { onFocusChange } from "@/lib/focus";
 import type { AgentAvailability, Harness } from "@/types/events";
@@ -34,12 +35,15 @@ function start() {
   void listen("live_state", ({ server }) => {
     if (answers.has(server)) rereadAgentAvailability(server);
   });
+  // An agent added or removed, or its models and modes learnt.
+  void listen("acp_agents_changed", ({ server }) => rereadAgentAvailability(server));
 }
 
 function settle(server: ServerId, ask: Promise<AgentAvailability[]>) {
   inFlight.add(server);
   ask
     .then((next) => {
+      noteAcpAgents(server, next);
       answers.set(server, next);
       changed.emit();
     })

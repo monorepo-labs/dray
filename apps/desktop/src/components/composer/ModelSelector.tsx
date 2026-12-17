@@ -35,8 +35,9 @@ import {
 import { invoke, type ServerId } from "@/lib/transport";
 import { fastRetired, offersFast } from "@/lib/fastMode";
 import { lockedMidTurn } from "@/lib/liveControls";
-import { AGENT_LABELS, FX_PROVIDERS, isUnsetModel } from "@/lib/model";
-import { useEnabledAgents } from "@/hooks/useEnabledAgents";
+import { agentLabel, FX_PROVIDERS, isUnsetModel } from "@/lib/model";
+import { usePickerAgents } from "@/hooks/useEnabledAgents";
+import { isAcpHarness } from "@/lib/acpAgents";
 import type { Effort, Harness, Model, ModelId } from "@/types/events";
 
 const EFFORT_LABELS: Record<Effort, string> = {
@@ -308,8 +309,11 @@ export default function ModelSelector({
   const providerGroups = useMemo(() => byProvider(listed), [listed]);
 
   const selected = models.find((m) => m.id === modelId) ?? null;
-  const enabledAgents = useEnabledAgents();
-  const agents = enabledAgents.map((id) => ({ id, label: AGENT_LABELS[id] }));
+  const pickerAgents = usePickerAgents(server);
+  // A session already on an added agent this server no longer offers still
+  // shows its own mark, so the thumb has somewhere to sit.
+  const agentIds = pickerAgents.includes(harness) || !isAcpHarness(harness) ? pickerAgents : [...pickerAgents, harness];
+  const agents = agentIds.map((id) => ({ id, label: agentLabel(id) }));
   const activeAgent = agents.findIndex((a) => a.id === harness);
   // fx lists one provider at a time, so every row shares its provider — the
   // active one, which is what the segmented control marks. A pending switch
@@ -467,6 +471,9 @@ export default function ModelSelector({
         // The agent rows' red dots are what a reader who just installed one
         // is looking at.
         if (next) recheckMissingAgents(server);
+        // An added agent lists no models while signed out, and its sign-in
+        // runs in a terminal Dray can't watch, so an empty list asks again.
+        if (next && isAcpHarness(harness) && models.length === 0) onRefreshModels();
         setOpen(next && !modelLocked);
       }}
     >
@@ -490,8 +497,12 @@ export default function ModelSelector({
               {/* The unset sentinel is not a name and there is no name to
                   draw, so the placeholder stands in. pi is the one harness
                   that reaches this: Dray names no default for it, and the
-                  spawn omits the flag so pi's own settings decide. */}
-              <span>{selected?.label ?? (isUnsetModel(modelId) ? "Select Model" : modelId)}</span>
+                  spawn omits the flag so pi's own settings decide. A pick
+                  the list no longer holds, as on an agent that lists none
+                  until signed in, drops its `provider/` path. */}
+              <span>
+                {selected?.label ?? (isUnsetModel(modelId) ? "Select Model" : modelId.slice(modelId.lastIndexOf("/") + 1))}
+              </span>
               {effort && (
                 <span className="text-muted-foreground/60">{EFFORT_LABELS[effort]}</span>
               )}

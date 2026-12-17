@@ -259,6 +259,15 @@ final class NewTask {
         return SessionKey(server: server, id: id)
     }
 
+    /// The desktop's `carryAgent`: an added agent goes onto the task's fresh machine, whose server checks it is the same one.
+    private func carryAgent(_ harness: String, from: UUID, to: UUID) async throws {
+        guard harness.hasPrefix("acp:"), from != to else { return }
+        let id = String(harness.dropFirst(4))
+        let list: [JSON] = try await store.call(from, "acp_agents")
+        guard let agent = list.first(where: { $0["id"]?.string == id }) else { return }
+        _ = try await store.call(to, "acp_agent_adopt", ["agent": agent], as: JSON.self)
+    }
+
     /// The argument set `useSessions.ts` sends for a new session, with the
     /// stance and fast mode narrowed to what this agent and model honour.
     func start() async -> SessionKey? {
@@ -274,8 +283,10 @@ final class NewTask {
         do {
             // A sandbox task runs on a machine of its own, made and cloned first: the desktop's `placeTask`.
             if let sandbox, let slug {
+                let origin = server
                 defer { placing = nil }
                 (server, cwd) = try await sandboxes.place(sandbox, slug) { placing = $0 }
+                try await carryAgent(harness, from: origin, to: server)
             }
             // A sandbox task always gets a worktree, as on the desktop.
             let worktree = (worktree || sandbox != nil) && bot == nil

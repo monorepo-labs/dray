@@ -69,6 +69,68 @@ signsInElsewhere: boolean, };
 export type AccountState = "logged_in" | "logged_out" | "unknown";
 
 /**
+ * One added agent, as the list file holds it.
+ */
+export type AcpAgent = { 
+/**
+ * `[a-z0-9._-]`, the part after `acp:` in the harness's wire name.
+ */
+id: string, label: string, 
+/**
+ * The program: an absolute path for one Dray installed, a name looked up
+ * on `PATH` for one the reader typed.
+ */
+command: string, args: Array<string>, 
+/**
+ * `NAME=value` words typed ahead of a custom command.
+ */
+env: { [key in string]: string }, 
+/**
+ * The registry's version, `None` for a custom command.
+ */
+version: string | null, 
+/**
+ * Whether it came from the registry, which is what Remove also uninstalls.
+ */
+fromRegistry: boolean, 
+/**
+ * The registry's icon, kept inline as a `data:` URL so it draws offline
+ * and on any client.
+ */
+icon: string | null, };
+
+/**
+ * What the app draws for an agent added over ACP.
+ */
+export type AcpInfo = { 
+/**
+ * The registry's icon as a `data:` URL.
+ */
+icon: string | null, 
+/**
+ * The command a custom agent runs, as typed.
+ */
+command: string | null, version: string | null, 
+/**
+ * The stances it can honour, read off the modes it offers.
+ */
+stances: Array<ApprovalPolicy>, 
+/**
+ * The ways it offers to be signed in that Dray can run.
+ */
+signIn: Array<AuthMethod>, 
+/**
+ * It last said it needs signing in on this machine.
+ */
+signedOut: boolean, };
+
+/**
+ * What a sign-in asks of the app: a line to run in a terminal on this
+ * machine, or nothing where the agent signed itself in.
+ */
+export type AcpSignIn = { command: string | null, };
+
+/**
  * One harness's whole answer: can it run here, who is it, and what may be added.
  */
 export type AgentAccounts = { harness: Harness, label: string, 
@@ -119,7 +181,11 @@ loginCommand: string,
  * What is left to do once `login_command` has run, for a harness whose
  * command is not the whole cure. `None` for the two whose command is.
  */
-loginHint: string | null, };
+loginHint: string | null, 
+/**
+ * Set for an agent added over ACP, `None` for a built-in.
+ */
+acp: AcpInfo | null, };
 
 /**
  * One agent's answer. `update` is `None` where it is current or not installed.
@@ -630,6 +696,17 @@ isImage: boolean,
  * copy on disk instead, so the session log never carries image bytes.
  */
 preview: string | null, };
+
+/**
+ * One way an agent offers to be signed in.
+ */
+export type AuthMethod = { id: string, name: string, 
+/**
+ * `terminal`: Dray runs the agent's own command with `args` in a
+ * terminal on its machine. `agent`: the agent signs itself in when asked
+ * through `authenticate`. Anything else this build can't run.
+ */
+kind: string, args: Array<string>, env: { [key in string]: string }, };
 
 /**
  * A way of signing in, as an offer the reader picks between.
@@ -1357,7 +1434,7 @@ path: string | null, };
  *
  * [`SessionIndexItem.unknown`]: crate::store::SessionIndexItem
  */
-export type Harness = "claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode" | "antigravity";
+export type Harness = "claude_code" | "codex" | "pi" | "fx" | "grok" | "opencode" | "antigravity" | `acp:${string}`;
 
 export type ImageRef = { path: string | null, url: string | null, mimeType: string | null, };
 
@@ -2476,6 +2553,11 @@ issues: Array<IssueRef>,
 hidden?: boolean, };
 
 /**
+ * A registry row as Add agent draws it.
+ */
+export type RegistryAgent = { id: string, label: string, version: string, icon: string | null, };
+
+/**
  * What the This Mac row draws. No token: it is asked for on Copy, and never
  * stored in the webview.
  */
@@ -3207,7 +3289,11 @@ export type SignIns = { claude: SignedIn | null, codex: SignedIn | null, github:
  * [`login.sh`]'s name for each, in the order added. Each is on the
  * sandbox, installed there where Dray's image lacked it.
  */
-added: Array<string>, };
+added: Array<string>, 
+/**
+ * Added ACP agents signed in on the sandbox, by agent id.
+ */
+acp: { [key in string]: SignedIn }, };
 
 export type SignedIn = { 
 /**

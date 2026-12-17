@@ -93,6 +93,11 @@ enum Picks {
         "claude_code": "Claude Code", "codex": "Codex", "pi": "pi", "fx": "fx", "grok": "Grok",
         "opencode": "OpenCode", "antigravity": "Antigravity",
     ]
+    /// An agent added on the server (`acp:<id>`) is named by its id here; the
+    /// server's own label rides `agent_availability`.
+    static func label(_ harness: String) -> String {
+        agentLabels[harness] ?? (harness.hasPrefix("acp:") ? String(harness.dropFirst(4)) : harness)
+    }
     static let effortLabels = ["low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra High", "max": "Max", "ultra": "Ultra"]
     static let stances = [("bypassPermissions", "Bypass permissions"), ("manual", "Ask every time"), ("plan", "Plan"), ("auto", "Auto")]
 

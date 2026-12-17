@@ -315,6 +315,7 @@ pub async fn model_spec(harness: Harness, model: &ModelId) -> Result<Option<Mode
         Harness::OpenCode => crate::harness::opencode::models::find(model).await,
         Harness::Antigravity => crate::harness::antigravity::models::find(model).await,
         Harness::Codex => crate::harness::codex::models::find(model).await,
+        Harness::Acp(id) => crate::harness::acp_agent::options::find(id, model).await,
         _ => Some(find_model(model).with_context(|| format!("unknown model {model}"))?),
     })
 }
@@ -337,7 +338,7 @@ pub async fn model_spec(harness: Harness, model: &ModelId) -> Result<Option<Mode
 pub async fn runnable_model_spec(harness: Harness, model: &ModelId) -> Result<Option<Model>> {
     let spec = model_spec(harness, model).await?;
     let runnable = match harness {
-        Harness::Codex => spec.is_some(),
+        Harness::Codex | Harness::Acp(_) => spec.is_some(),
         Harness::Pi => spec.is_some() || runs_on(model, harness),
         _ => runs_on(model, harness),
     };
@@ -3144,6 +3145,9 @@ pub enum Transport {
     /// Antigravity's connection: ACP, addressed to the conversation agy minted.
     /// See [`AgySession`](crate::harness::antigravity::AgySession).
     Antigravity(crate::harness::antigravity::AgySession),
+    /// An added ACP agent's connection. See
+    /// [`AcpSession`](crate::harness::acp_agent::driver::AcpSession).
+    Acp(crate::harness::acp_agent::driver::AcpSession),
 }
 
 impl Transport {
@@ -3167,7 +3171,9 @@ impl Transport {
     /// OpenCode is here for fx's reason: a second `session/prompt` is refused,
     /// and 1 has no interject. 2's `_session/steering` is [`Self::steers`].
     pub fn one_prompt_per_turn(&self) -> bool {
-        matches!(self, Transport::Fx(_) | Transport::OpenCode(_))
+        // An added agent too: ACP's prompt blocks for the turn, and nothing
+        // says whether a second one would steer it or be refused.
+        matches!(self, Transport::Fx(_) | Transport::OpenCode(_) | Transport::Acp(_))
     }
 
     /// Whether a prompt sent mid-turn goes into the running turn rather than
@@ -3200,6 +3206,7 @@ impl Transport {
             Transport::Antigravity(session) => {
                 Some(crate::harness::antigravity::start_turn(session, text, images).await)
             }
+            Transport::Acp(session) => Some(crate::harness::acp_agent::driver::start_turn(session, text, images).await),
             _ => None,
         }
     }
@@ -3218,7 +3225,8 @@ impl Transport {
             | Transport::Fx(_)
             | Transport::Grok(_)
             | Transport::OpenCode(_)
-            | Transport::Antigravity(_) => {
+            | Transport::Antigravity(_)
+            | Transport::Acp(_) => {
                 bail!("this control is not wired for this harness")
             }
         }
@@ -3488,6 +3496,23 @@ impl Session {
                     session_cwd,
                     is_new_session,
                     fork_from,
+                    app,
+                )
+                .await
+            }
+            Harness::Acp(_) => {
+                if worktree_name.is_some() {
+                    bail!("this agent cannot create a worktree — it has to be made first");
+                }
+                crate::harness::acp_agent::driver::init(
+                    session_id,
+                    harness,
+                    model,
+                    effort,
+                    permission_mode,
+                    cwd,
+                    session_cwd,
+                    is_new_session,
                     app,
                 )
                 .await
@@ -3820,6 +3845,11 @@ impl Session {
             self.model = model.id.clone();
             return Ok(());
         }
+        if let Transport::Acp(session) = &self.stdin {
+            self.effort = crate::harness::acp_agent::driver::set_model(session, model, self.effort).await?;
+            self.model = model.id.clone();
+            return Ok(());
+        }
 
         // Codex takes it on the next `turn/start`, which sticks to the thread.
         if let Transport::Rpc(thread) = &self.stdin {
@@ -3923,6 +3953,14 @@ impl Session {
             self.effort = effort;
             return Ok(());
         }
+        // An added agent's own level option, where it has one.
+        if let Transport::Acp(session) = &self.stdin {
+            if let Some(effort) = effort {
+                crate::harness::acp_agent::driver::set_effort(session, effort).await?;
+            }
+            self.effort = effort;
+            return Ok(());
+        }
 
         // pi's `set_thinking_level`. `None` is pi's own default, which nothing
         // here can spell, so it is recorded and left to the next respawn.
@@ -3993,6 +4031,9 @@ impl Session {
         if let Transport::Antigravity(session) = &self.stdin {
             return crate::harness::antigravity::cancel(session);
         }
+        if let Transport::Acp(session) = &self.stdin {
+            return crate::harness::acp_agent::driver::cancel(session);
+        }
 
         // pi never reaches here: its Stop goes through
         // [`pi::desk`](crate::harness::pi::desk), which is registered for the
@@ -4060,6 +4101,13 @@ impl Session {
         // respawns onto and off its flag.
         if let Transport::Antigravity(session) = &self.stdin {
             crate::harness::antigravity::set_permission_mode(session, mode).await?;
+            self.permission_mode = mode;
+            return Ok(());
+        }
+        // The agent's own mode where it names one, and Bypass answered by
+        // the read loop either way.
+        if let Transport::Acp(session) = &self.stdin {
+            crate::harness::acp_agent::driver::set_permission_mode(session, mode).await?;
             self.permission_mode = mode;
             return Ok(());
         }
@@ -4151,6 +4199,13 @@ impl Session {
             // a `selected` wrapper — so the button's payload goes back as it was
             // built and nothing here composes one.
             (Transport::Grok(session), Reply::Rpc(rpc_id)) => {
+                let outcome = chosen
+                    .decision
+                    .clone()
+                    .context("this option carries no outcome to send")?;
+                session.client.respond(*rpc_id, outcome)?;
+            }
+            (Transport::Acp(session), Reply::Rpc(rpc_id)) => {
                 let outcome = chosen
                     .decision
                     .clone()
@@ -4333,6 +4388,10 @@ impl Session {
         // The commands agy runs are its children.
         if let Transport::Antigravity(_) = &self.stdin {
             crate::harness::antigravity::kill_tree(&mut self.child).await;
+            return Ok(());
+        }
+        if let Transport::Acp(_) = &self.stdin {
+            crate::harness::acp_agent::driver::kill_tree(&mut self.child).await;
             return Ok(());
         }
 

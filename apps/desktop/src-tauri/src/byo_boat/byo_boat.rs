@@ -605,6 +605,10 @@ struct Home {
     /// made, on a provider Dray shares none on. Boat's is Dray's own.
     #[serde(default)]
     image: Option<String>,
+    /// What each added ACP agent's sign-in changed under the home folder, by
+    /// agent id: carried to every base with [`LOGIN_FILES`].
+    #[serde(default)]
+    acp_files: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// What the home sandbox is signed in to, as each sign-in last finished there.
@@ -633,6 +637,9 @@ pub struct SignIns {
     /// sandbox, installed there where Dray's image lacked it.
     #[serde(default)]
     pub added: Vec<String>,
+    /// Added ACP agents signed in on the sandbox, by agent id.
+    #[serde(default)]
+    pub acp: std::collections::BTreeMap<String, SignedIn>,
 }
 
 impl SignIns {
@@ -653,7 +660,7 @@ impl SignIns {
     /// run its tasks (Yogesh: "connect gh and at least one agent").
     fn ready_for_bases(&self) -> bool {
         let agent = [&self.claude, &self.codex, &self.grok, &self.fx, &self.pi, &self.opencode, &self.antigravity];
-        self.github.is_some() && agent.iter().any(|a| a.is_some())
+        self.github.is_some() && (agent.iter().any(|a| a.is_some()) || !self.acp.is_empty())
     }
 }
 
@@ -1472,8 +1479,14 @@ async fn wake_home(c: &Conn, id: &str) -> Result<bool, String> {
 /// Records `agent` signed in on the sign-ins sandbox and has every base take
 /// the login: a building one once its build ends.
 async fn note_signed_in(c: &Conn, agent: &str, signed: SignedIn) -> Result<(), String> {
+    edit_home(c.account, |h| *h.signed_in.slot(agent) = Some(signed)).await?;
+    logins_changed(c).await
+}
+
+/// Has every base take the sign-ins sandbox's logins again: a building one
+/// once its build ends.
+async fn logins_changed(c: &Conn) -> Result<(), String> {
     let p = c.account;
-    edit_home(p, |h| *h.signed_in.slot(agent) = Some(signed)).await?;
     edit_bases(p, |bases| {
         for b in bases.iter_mut().filter(|b| b.ready() || b.status == BaseStatus::Building) {
             b.logins_due = true;
@@ -1491,6 +1504,16 @@ const LOGIN_FILES: &str = ".config/dray/claude.env .config/systemd/user/dray.ser
 .codex/auth.json .config/gh/hosts.yml .grok/auth.json .fx/auth.json .pi/agent/auth.json \
 .local/share/opencode/auth.json .gemini/antigravity-cli/antigravity-oauth-token";
 
+/// [`LOGIN_FILES`] and every file an added agent's sign-in wrote.
+fn login_files(home: &Home) -> String {
+    let mut files = LOGIN_FILES.to_string();
+    for path in home.acp_files.values().flatten() {
+        files.push(' ');
+        files.push_str(path);
+    }
+    files
+}
+
 /// Packs the login files there are, sealed with `DRAY_SEAL`: a key minted for
 /// this one copy, riding the environment alone, so the output a provider may
 /// keep of a command is ciphertext.
@@ -1503,9 +1526,13 @@ echo; tar czf - "$@" | openssl enc -aes-256-cbc -pbkdf2 -pass env:DRAY_SEAL | ba
 
 /// Unpacks [`LOGINS_OUT_SH`]'s bundle over a base's own logins, and points
 /// git at gh's again, as the sign-in did.
+/// The sealed copy rides the script, which goes on stdin, where `@SEALED@`
+/// stands: Boat refuses an env past 32KB, and an added agent's files pass it.
 const LOGINS_IN_SH: &str = r#"set -o pipefail
 cd "$HOME" || exit 1
-printf '%s' "$DRAY_LOGINS" | base64 -d | openssl enc -d -aes-256-cbc -pbkdf2 -pass env:DRAY_SEAL | tar xzf - || exit 1
+base64 -d <<'DRAY_SEALED' | openssl enc -d -aes-256-cbc -pbkdf2 -pass env:DRAY_SEAL | tar xzf - || exit 1
+@SEALED@
+DRAY_SEALED
 if [ -f .config/gh/hosts.yml ]; then gh auth setup-git >/dev/null 2>&1; fi
 echo copied"#;
 
@@ -1535,7 +1562,8 @@ async fn copy_logins(c: &Conn, id: &str) -> Result<bool, String> {
                 Err(e) => return Err(e.to_string()),
             }
             c.wait_running(&home, START).await?;
-            let ran = exec(c, &home, LOGINS_OUT_SH, json!({ "DRAY_FILES": LOGIN_FILES, "DRAY_SEAL": key }), 60).await?;
+            let files = login_files(&read_home(p).await);
+            let ran = exec(c, &home, LOGINS_OUT_SH, json!({ "DRAY_FILES": files, "DRAY_SEAL": key }), 60).await?;
             let sealed = ran.stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default().to_string();
             // Never the output itself in an error: it is the logins.
             if ran.exit != 0 || sealed.is_empty() {
@@ -1553,7 +1581,7 @@ async fn copy_logins(c: &Conn, id: &str) -> Result<bool, String> {
     for agent in read_home(p).await.signed_in.added.iter().filter_map(|a| agent_of(a).ok()) {
         ensure_installed(c, id, agent, &|_: &str| {}).await?;
     }
-    let ran = exec(c, id, LOGINS_IN_SH, json!({ "DRAY_LOGINS": sealed, "DRAY_SEAL": key }), 120).await?;
+    let ran = exec(c, id, &LOGINS_IN_SH.replace("@SEALED@", &sealed), json!({ "DRAY_SEAL": key }), 120).await?;
     if !ran.stdout.contains("copied") {
         return Err("Couldn't copy the sign-ins onto the base.".into());
     }
@@ -1684,6 +1712,10 @@ pub async fn boat_sign_in_state(agent: String, provider: Option<String>) -> Resu
 /// own auto-stop catches one left running.
 async fn rest_home(c: &Conn, id: &str) {
     let p = c.account;
+    // Held open for a terminal, or a base still reading the logins off it.
+    if HOME_OPEN.of(p).load(std::sync::atomic::Ordering::SeqCst) || READING_HOME.of(p).load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        return;
+    }
     let busy = exec(c, id, "pgrep -f 'dray-login/login[.]sh' >/dev/null && echo busy || true", json!({}), 30).await;
     if busy.is_ok_and(|r| r.stdout.trim() == "busy") {
         return;
@@ -1697,6 +1729,170 @@ async fn rest_home(c: &Conn, id: &str) {
 async fn stop_login(c: &Conn, id: &str, agent: &Agent) {
     let kill = "pkill -f \"dray-login/login.sh $DRAY_AGENT\"; pkill -f \"$DRAY_LOGIN\"; true";
     let _ = exec(c, id, kill, json!({ "DRAY_AGENT": agent.id, "DRAY_LOGIN": agent.login }), 30).await;
+}
+
+/// Set while the reader signs an added agent in on the sign-ins sandbox
+/// through its own terminal, so nothing stops the sandbox under them.
+static HOME_OPEN: PerAccount<std::sync::atomic::AtomicBool> = PerAccount::new();
+
+/// The sandbox's login keyring to a file and back ([keyring.py]).
+const KEYRING_PY: &str = include_str!("../keyring.py");
+
+/// The home folder's files as `path<TAB>mtime<TAB>size`, sorted, short of
+/// what no sign-in needs carried and what the machine itself writes
+/// meanwhile: Dray's own state and checkout, the provider's (`.ascii` holds
+/// the box's host token), browser profiles, shell files, caches, logs,
+/// sessions, history, a process's run state, and anything a megabyte or
+/// more. A path with a space is dropped, since [`LOGINS_OUT_SH`] splits its
+/// list on them.
+const ACP_LIST_SH: &str = r#"cd "$HOME" || exit 1
+list() {
+  find . -xdev \( -path ./dray -o -path ./.dray -o -path ./.config/dray -o -path ./.local/share/keyrings \
+    -o -path ./.ascii -o -path ./.config/google-chrome -o -path ./.config/chromium -o -path ./.mozilla -o -path ./.pki \
+    -o -path ./.local/bin -o -path ./.local/state -o -path ./.npm -o -path ./.bun -o -path ./.cargo -o -path ./.rustup \
+    -o -name .cache -o -name cache -o -name logs -o -name log -o -name debug -o -name run -o -name sessions \
+    -o -name terminal-sessions -o -name tmp -o -name node_modules -o -name .git \) -prune \
+    -o -type f -size -1024k ! -name '*.lock' ! -name '*history' ! -name 'history.*' ! -name '.*rc' ! -name '.*profile' \
+    ! -name .lesshst ! -name .viminfo ! -name '*.ready' ! -name '*.pid' ! -name '*.claim' ! -name '*-shm' \
+    ! -name '*-journal' ! -name LOG ! -name 'LOG.old' ! -name 'stats.db*' \
+    -printf '%P\t%T@\t%s\n' 2>/dev/null | grep -v '[[:space:]].*[[:space:]].*[[:space:]]' | LC_ALL=C sort
+}
+d="$HOME/.cache/dray-acp"; mkdir -p "$d" || exit 1"#;
+
+/// Notes the home folder as it is before `DRAY_AGENT` signs in. A note left
+/// by a sign-in closed early stands, or what that one wrote would be missed.
+const ACP_BEFORE_SH: &str = r#"{ [ -f "$d/$DRAY_AGENT.before" ] || list >"$d/$DRAY_AGENT.before"; } && echo noted"#;
+
+/// The files changed since [`ACP_BEFORE_SH`], one path a line, then the
+/// login keyring written whole to `.config/dray/keyring.json`, which
+/// keyring.sh puts back at a machine's start.
+const ACP_AFTER_SH: &str = r#"[ -f "$d/$DRAY_AGENT.before" ] || { echo "no before" >&2; exit 3; }
+list >"$d/$DRAY_AGENT.after" || exit 1
+LC_ALL=C comm -13 "$d/$DRAY_AGENT.before" "$d/$DRAY_AGENT.after" | cut -f1 | LC_ALL=C sort -u
+rm -f "$d/$DRAY_AGENT.before" "$d/$DRAY_AGENT.after"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+python3 -c "$DRAY_KEYRING_PY" dump "$HOME/.config/dray/keyring.json" >/dev/null 2>&1 && echo .config/dray/keyring.json
+true"#;
+
+/// An added agent's id as it may reach a shell: what `acp_agent` allows.
+fn acp_id_ok(agent: &str) -> Result<(), String> {
+    let ok = !agent.is_empty() && agent.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'));
+    if ok { Ok(()) } else { Err(format!("{agent} isn't an added agent's id.")) }
+}
+
+/// The sign-ins sandbox as a server the app can open a terminal on, so an
+/// added agent signs in there through its own command: hosted, given a token
+/// minted here, and saved as a machine [`tend`] leaves alone. Answers its
+/// machine id; one still answering is reused.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_home_connect(provider: Option<String>) -> Result<String, String> {
+    let p = Account::from_arg(provider)?;
+    let c = conn(p).await?;
+    let _one = OPENING.of(p).lock_owned().await;
+    HOME_OPEN.of(p).store(true, std::sync::atomic::Ordering::SeqCst);
+    let opened = async {
+        let id = home_up(&c, &|_: &str| {}).await?;
+        if let Err(e) = c.keep_awake(&id).await {
+            eprintln!("[byo {}] couldn't keep the sign-ins sandbox up: {e}", p.id());
+        }
+        let mark = p.byo_mark(&id);
+        let ask = |saved: Saved| async move { machines::call(&saved, "list_session_index_items", json!({ "archived": false })).await };
+        for saved in byo_machines(p).await.into_iter().filter(|s| s.byo.as_deref() == Some(mark.as_str())) {
+            if !saved.unfinished_byo() && ask(saved.clone()).await.is_ok() {
+                return Ok(saved.id);
+            }
+            let _ = machines::remove(&saved.id).await;
+        }
+        let url = up(&c, &id).await?;
+        let token = mint_token();
+        seed(&c, &id, &token, false).await?;
+        let row = machines::add_unfinished_byo(&mark, p.provider.id(), &token).await?;
+        let saved = Saved { url: machines::normalize(&url)?, off: false, ..row.clone() };
+        let deadline = tokio::time::Instant::now() + START;
+        loop {
+            match ask(saved.clone()).await {
+                Ok(_) => break,
+                Err(e) if tokio::time::Instant::now() > deadline => {
+                    let _ = machines::remove(&row.id).await;
+                    return Err(format!("The sign-ins sandbox started, but Dray never answered on it. Last try: {e}"));
+                }
+                Err(_) => tokio::time::sleep(Duration::from_secs(3)).await,
+            }
+        }
+        machines::finish_byo(&row.id, &url).await.map(|s| s.id)
+    }
+    .await;
+    if opened.is_err() {
+        HOME_OPEN.of(p).store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    opened
+}
+
+/// Takes the sign-ins sandbox's connection away and lets it stop.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_home_disconnect(provider: Option<String>) -> Result<(), String> {
+    let p = Account::from_arg(provider)?;
+    let c = conn(p).await?;
+    HOME_OPEN.of(p).store(false, std::sync::atomic::Ordering::SeqCst);
+    let Some(id) = read_home(p).await.sandbox else { return Ok(()) };
+    let mark = p.byo_mark(&id);
+    for saved in byo_machines(p).await.into_iter().filter(|s| s.byo.as_deref() == Some(mark.as_str())) {
+        machines::remove(&saved.id).await?;
+    }
+    rest_home(&c, &id).await;
+    Ok(())
+}
+
+/// Notes the sign-ins sandbox's home folder before added agent `agent` signs
+/// in there, so [`boat_home_acp_finish`] can tell what the sign-in wrote.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_home_acp_begin(agent: String, provider: Option<String>) -> Result<(), String> {
+    acp_id_ok(&agent)?;
+    let p = Account::from_arg(provider)?;
+    let c = conn(p).await?;
+    let id = home_sandbox(p).await?;
+    let ran = exec(&c, &id, &format!("{ACP_LIST_SH}\n{ACP_BEFORE_SH}"), json!({ "DRAY_AGENT": agent }), 120).await?;
+    if !ran.stdout.contains("noted") {
+        return Err("Couldn't read the sign-ins sandbox before the sign-in.".into());
+    }
+    Ok(())
+}
+
+/// Records what added agent `agent`'s sign-in changed on the sign-ins
+/// sandbox, with its login keyring, has every base take them as it takes
+/// the built-in logins, and closes the sandbox's connection. Only the paths
+/// leave the sandbox here; the files go sealed, by [`copy_logins`].
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn boat_home_acp_finish(agent: String, provider: Option<String>) -> Result<SignIns, String> {
+    acp_id_ok(&agent)?;
+    let p = Account::from_arg(provider)?;
+    let c = conn(p).await?;
+    let id = home_sandbox(p).await?;
+    let script = format!("{ACP_LIST_SH}\n{ACP_AFTER_SH}");
+    let ran = exec(&c, &id, &script, json!({ "DRAY_AGENT": agent, "DRAY_KEYRING_PY": KEYRING_PY }), 120).await?;
+    if ran.exit != 0 {
+        return Err("Couldn't read what the sign-in changed. Start it again.".into());
+    }
+    let changed: Vec<String> = ran.stdout.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    if changed.len() > 200 {
+        return Err(format!("The sign-in changed {} files, too many to carry to every task.", changed.len()));
+    }
+    let signed = SignedIn { who: None, plan: None, at: now_rfc3339(), method: None };
+    let signed_in = edit_home(p, |h| {
+        let kept = h.acp_files.entry(agent.clone()).or_default();
+        for path in changed {
+            if !kept.contains(&path) {
+                kept.push(path);
+            }
+        }
+        h.signed_in.acp.insert(agent.clone(), signed);
+        h.signed_in.clone()
+    })
+    .await?;
+    logins_changed(&c).await?;
+    boat_home_disconnect(Some(p.id())).await?;
+    Ok(signed_in)
 }
 
 /// Ends a sign-in the reader closed before it finished. One still making
@@ -4012,7 +4208,12 @@ async fn idle_seconds(saved: &Saved, sandbox: &str, live: &[Value]) -> Option<u6
 
 /// One pass over this server's task machines on `c`'s provider.
 async fn tend(c: &Conn) {
+    let home = read_home(c.account).await.sandbox;
     for (saved, sandbox) in byo_sandboxes(c.account).await {
+        // Connected while an added agent signs in there, and never a task's.
+        if home.as_deref() == Some(sandbox.as_str()) {
+            continue;
+        }
         // A start that failed, or this server stopping mid-start, left it.
         if saved.unfinished_byo() {
             // The list was read before this pass's earlier calls, so a start
@@ -4328,6 +4529,47 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         std::fs::remove_dir_all(&home).unwrap();
     }
 
+    /// An added agent's sign-in carries what it wrote, never what the box
+    /// wrote meanwhile: the provider's host token, a browser profile, run state.
+    #[test]
+    fn acp_sign_in_lists_the_agents_files_alone() {
+        let home = std::env::temp_dir().join(format!("dray-acp-{}", uuid::Uuid::new_v4().simple()));
+        let write = |f: &str| {
+            let path = home.join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        };
+        let run = |script: &str| {
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(script)
+                .env("HOME", &home)
+                .env("DRAY_AGENT", "omp")
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).to_string()
+        };
+        write(".bashrc");
+        assert!(run(&format!("{ACP_LIST_SH}\n{ACP_BEFORE_SH}")).contains("noted"));
+        for f in [
+            ".omp/agent/agent.db",
+            ".omp/agent/agent.db-wal",
+            ".omp/agent/agent.db-shm",
+            ".omp/debug/1.ready",
+            ".omp/run/daemon/token",
+            ".ascii/host-token",
+            ".config/google-chrome/Default/Cookies",
+            ".bashrc",
+            "with space/x",
+        ] {
+            write(f);
+        }
+        let after = format!("{ACP_LIST_SH}\n{}", ACP_AFTER_SH.split("\nexport").next().unwrap());
+        let changed: Vec<String> = run(&after).lines().map(str::to_string).collect();
+        assert_eq!(changed, [".omp/agent/agent.db", ".omp/agent/agent.db-wal"]);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     /// The sign-ins sandbox's logins reach a base whole, over the base's own,
     /// and only under the key minted for the copy: the bundle is ciphertext.
     #[test]
@@ -4359,9 +4601,10 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
         assert_eq!(exit, 0);
         let sealed = sealed.lines().last().unwrap().to_string();
         assert!(!sealed.contains("CLAUDE") && !sealed.is_empty());
-        let (_, wrong) = run(&to, LOGINS_IN_SH, &[("DRAY_LOGINS", &sealed), ("DRAY_SEAL", &mint_token())]);
+        let script = LOGINS_IN_SH.replace("@SEALED@", &sealed);
+        let (_, wrong) = run(&to, &script, &[("DRAY_SEAL", &mint_token())]);
         assert!(!wrong.contains("copied"), "another key opens nothing");
-        let (_, said) = run(&to, LOGINS_IN_SH, &[("DRAY_LOGINS", &sealed), ("DRAY_SEAL", &key)]);
+        let (_, said) = run(&to, &script, &[("DRAY_SEAL", &key)]);
         assert!(said.contains("copied"));
         let read = |f: &str| std::fs::read_to_string(to.join(f)).unwrap();
         assert_eq!(read(".config/dray/claude.env"), "CLAUDE_CODE_OAUTH_TOKEN=new\n");

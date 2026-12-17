@@ -429,7 +429,7 @@ fn onboarding_event(step: OnboardingStep, outcome: OnboardingOutcome, detail: On
     props.insert("step".into(), json!(step));
     // A harness this build cannot name is the other build's own spelling: text
     // from outside the closed set, so it stays out.
-    if let Some(harness) = detail.harness.filter(|h| !matches!(h, Harness::Other(_))) {
+    if let Some(harness) = detail.harness.filter(|h| !matches!(h, Harness::Other(_) | Harness::Acp(_))) {
         props.insert("harness".into(), json!(harness));
     }
     if let OnboardingOutcome::Failed = outcome {
@@ -986,7 +986,8 @@ static DAILY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Nothing is kept while analytics is off, so turning it back on never sends
 /// what was counted meanwhile.
 async fn add_daily(file: &'static str, props: Value, n: u64, at: String) {
-    let Value::Object(props) = props else { return };
+    // Kept on disk until the day is sent, so an added agent's id never lands.
+    let Value::Object(props) = without_acp_ids(props) else { return };
     let _held = DAILY.lock().await;
     let Ok(home) = crate::store::get_home_app_dir().await else { return };
     let path = home.join(file);
@@ -1278,6 +1279,22 @@ pub fn routine_added(every: bool, check: bool) {
 /// are never collected, so `properties` may hold a closed set of tags — a
 /// stage, a harness, a `file:line` of our own source — and never a `String`
 /// that came out of an error.
+/// An added agent's harness names an id the reader chose, so every
+/// `acp:<id>` value goes as `acp` alone, whichever call site sent it.
+fn without_acp_ids(properties: Value) -> Value {
+    match properties {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| match v {
+                    Value::String(s) if s.starts_with(crate::harness::ACP_PREFIX) => (k, Value::String("acp".into())),
+                    other => (k, other),
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 pub fn error(kind: &'static str, properties: Value) {
     track("error", error_properties(kind, properties));
 }
@@ -1363,6 +1380,8 @@ fn agent_error(kind: &'static str, harness: Harness, reason: Value) {
 fn agent_error_properties(harness: Harness, reason: Value) -> Value {
     let harness = match harness {
         Harness::Other(_) => "other".to_string(),
+        // An added agent's id is the reader's, so only the kind is sent.
+        Harness::Acp(_) => "acp".to_string(),
         known => known.wire_name(),
     };
     json!({ "harness": harness, "reason": reason })
@@ -1604,6 +1623,7 @@ impl Throttle {
 /// Answers whether the event is settled: sent, or never to be — reporting off,
 /// no key, already reported. `false` only where a send was owed and failed.
 async fn send(event: &'static str, throttle: Throttle, properties: Value) -> bool {
+    let properties = without_acp_ids(properties);
     let Some(key) = api_key() else {
         // Only errors and usage are kept for the app and only a dev build
         // prints the rest, so anything else on a keyless build costs no file read.
@@ -1685,6 +1705,7 @@ async fn send_batch(events: Vec<(&'static str, Value, Option<String>)>) {
     };
     let mut batch = Vec::with_capacity(events.len());
     for (event, properties, at) in events {
+        let properties = without_acp_ids(properties);
         let mut props = event_properties(with_sign_in(event, properties).await);
         props.insert("distinct_id".into(), distinct_id.clone().into());
         let mut one = json!({ "event": event, "properties": props });
@@ -1788,6 +1809,12 @@ mod tests {
     }
 
     /// The server's OS is its own text, so only closed tags leave the machine.
+    #[test]
+    fn an_added_agents_id_never_leaves() {
+        let props = without_acp_ids(json!({ "harness": "acp:my-agent", "via": "app" }));
+        assert_eq!(props, json!({ "harness": "acp", "via": "app" }));
+    }
+
     #[test]
     fn location_is_closed_tags() {
         let none = BotRole::default();

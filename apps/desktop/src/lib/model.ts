@@ -1,3 +1,4 @@
+import { acpLabel, type BuiltinHarness, isAcpHarness } from "@/lib/acpAgents";
 import type { Effort, Harness, Model, ModelId } from "@/types/events";
 
 /// The one spelling of "nothing here can name the model".
@@ -27,7 +28,7 @@ export function isUnsetModel(id: ModelId): boolean {
 /// multi-provider, so any constant here might name a model the reader has no
 /// key for — and pi's own settings already say which one they want. The
 /// composer reads that back instead of seeding it.
-export const DEFAULT_MODEL_FOR: Record<Harness, ModelId> = {
+export const DEFAULT_MODEL_FOR: Record<BuiltinHarness, ModelId> = {
   claude_code: "opus",
   codex: "gpt-6.2-sol",
   pi: UNSET_MODEL,
@@ -41,6 +42,17 @@ export const DEFAULT_MODEL_FOR: Record<Harness, ModelId> = {
   // On every Antigravity plan, Free included.
   antigravity: "gemini-4-hydrogen",
 };
+
+/// [`DEFAULT_MODEL_FOR`] for any harness. An added agent names none: it opens
+/// on whatever its own settings say, the way pi does.
+export function defaultModelFor(harness: Harness): ModelId {
+  return isAcpHarness(harness) ? UNSET_MODEL : DEFAULT_MODEL_FOR[harness];
+}
+
+/// The name a reader knows an agent by, added ones included.
+export function agentLabel(harness: Harness): string {
+  return isAcpHarness(harness) ? acpLabel(harness) : AGENT_LABELS[harness];
+}
 
 /// The providers `fx provider` takes, in fx's own words. Fixed by fx's CLI
 /// (`fx provider <gateway|codex|grok>`), not discovered — the *models* are.
@@ -63,7 +75,7 @@ export type ModelByHarness = Partial<Record<Harness, ModelId>>;
 /// happened to start with — a pick nobody made, and one that read as the
 /// composer forgetting.
 export function rememberedModel(remembered: ModelByHarness, harness: Harness): ModelId {
-  return remembered[harness] ?? DEFAULT_MODEL_FOR[harness];
+  return remembered[harness] ?? defaultModelFor(harness);
 }
 
 /// The model to run, given a pick and the list the current harness can run.
@@ -84,7 +96,7 @@ export function rememberedModel(remembered: ModelByHarness, harness: Harness): M
 export function usableModel(models: Model[], picked: ModelId, harness: Harness): ModelId {
   if (models.length === 0 || models.some((m) => m.id === picked)) return picked;
 
-  const fallback = DEFAULT_MODEL_FOR[harness];
+  const fallback = defaultModelFor(harness);
 
   // A harness naming no default answers the sentinel, never the head of the
   // list: pi picks for itself, and the spawn omits the flag. A pick this list
@@ -205,10 +217,10 @@ export function usableEffort(
 /// The agents in the order the picker draws them, which is also the order ⌘⇧A
 /// steps through. One list: a chord visiting a harness the row cannot show, or
 /// skipping one it can, reads as the chord being broken.
-export const HARNESS_ORDER: Harness[] = ["claude_code", "codex", "pi", "fx", "grok", "opencode", "antigravity"];
+export const HARNESS_ORDER: BuiltinHarness[] = ["claude_code", "codex", "pi", "fx", "grok", "opencode", "antigravity"];
 
 /// Named as the reader knows them, not as the wire spells them.
-export const AGENT_LABELS: Record<Harness, string> = {
+export const AGENT_LABELS: Record<BuiltinHarness, string> = {
   claude_code: "Claude Code",
   codex: "Codex",
   pi: "pi",

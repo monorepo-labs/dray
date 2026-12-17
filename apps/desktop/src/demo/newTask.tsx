@@ -56,6 +56,7 @@ function answer(cmd: string): unknown {
           docsUrl: null,
           loginCommand: "",
           loginHint: null,
+          acp: null,
         }),
       );
     case "list_projects":

@@ -164,7 +164,7 @@ fun ReplyDock(key: SessionKey) {
             Row(Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(Modifier.clickable { sheet = true }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AgentMark(harness, 13.dp)
-                    Text(model?.label ?: modelId.ifEmpty { Picks.agentLabels[harness] ?: harness }, style = Dray.Font.footnoteStrong)
+                    Text(model?.label ?: modelId.ifEmpty { Picks.label(harness) }, style = Dray.Font.footnoteStrong)
                     effort?.let { Text(Picks.effortLabels[it] ?: it, style = Dray.Font.footnote.copy(color = Dray.tertiary)) }
                 }
                 Text("···", Modifier.clickable { sheet = true }, style = Dray.Font.footnoteStrong.copy(color = Dray.secondary))
@@ -190,7 +190,7 @@ fun ReplyDock(key: SessionKey) {
                 moving -> Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AgentMark(harness, 13.dp)
                     Text(
-                        "Your next message goes to ${Picks.agentLabels[harness] ?: harness}",
+                        "Your next message goes to ${Picks.label(harness)}",
                         style = Dray.Font.footnote.copy(fontWeight = FontWeight.Medium),
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
@@ -276,7 +276,7 @@ private fun ThisTaskSheet(
                     items(agents, key = { it }) { a ->
                         val held = locked("agent") && a != own
                         Box(Modifier.alpha(if (held) 0.35f else 1f)) {
-                            PickChip(Picks.agentLabels[a] ?: a, a == harness, harness = a) { if (!held && a != harness) onAgent(a) }
+                            PickChip(Picks.label(a), a == harness, harness = a) { if (!held && a != harness) onAgent(a) }
                         }
                     }
                 }
