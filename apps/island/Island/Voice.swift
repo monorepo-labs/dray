@@ -7,25 +7,32 @@ import Observation
 /// that send's turn ends on. The model runs only in Python on MLX, so it lives
 /// in `speak.py` under the checkout's own venv, one process kept warm between
 /// replies and quit once idle, since it holds ~5GB.
+///
+/// Replies queue: each is spoken whole, in the order its turn ended, and the
+/// helper makes the next while the one before plays. A hold pauses the voice
+/// and the queue behind it; letting go carries on where it stopped.
 @MainActor @Observable
 final class Voice {
     enum State { case idle, loading, speaking }
     private(set) var state = State.idle { didSet { if state != oldValue { changed() } } }
     /// Who is talking, for the face.
     private(set) var bot: Bot?
-    private(set) var key: SessionKey?
+    private(set) var key: SessionKey? { didSet { if key != oldValue { changed() } } }
+    /// Held by a ⌃ hold: nothing plays, and what comes waits.
+    private(set) var paused = false
     /// The output's peak now, as the microphone's level reads, so the face hears it the same way.
     private(set) var level: Float = 0
     @ObservationIgnored var changed: () -> Void = {}
+    /// A reply's sound reached the output (or never will): its bubble shows now.
+    @ObservationIgnored var started: (SessionKey, Bot, String) -> Void = { _, _, _ in }
 
-    /// The send waiting on its reply; `landed` once its prompt reached the chat,
-    /// so a turn already running when it was sent never speaks for it.
-    @ObservationIgnored private var armed: (key: SessionKey, bot: Bot, landed: Bool)? {
-        didSet { waitingKey = armed?.key }
+    /// Sends waiting on their reply, oldest first; `landed` once its prompt reached
+    /// the chat, so a turn already running when it was sent never speaks for it.
+    @ObservationIgnored private var armed: [(key: SessionKey, bot: Bot, landed: Bool, reply: String?)] = [] {
+        didSet { waitingKey = armed.last?.key }
     }
     /// The chat whose turn a held-⌃ send is waiting on, for the face held small meanwhile.
     private(set) var waitingKey: SessionKey? { didSet { if waitingKey != oldValue { changed() } } }
-    @ObservationIgnored private var reply: String?
 
     static let dir = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Caches/DrayIsland/caramel-2")
     private static let log = dir.deletingLastPathComponent().appending(path: "voice.log")
@@ -39,15 +46,34 @@ final class Voice {
     @ObservationIgnored private let engine = AVAudioEngine()
     @ObservationIgnored private let player = AVAudioPlayerNode()
     @ObservationIgnored private let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
-    /// Each utterance's number, so a stopped one's audio, still arriving, is dropped.
-    @ObservationIgnored private var gen: Int32 = 0
-    @ObservationIgnored private var pending: [AVAudioPCMBuffer] = []
-    @ObservationIgnored private var playing = 0
-    @ObservationIgnored private var primed = false
-    @ObservationIgnored private var ended = false
-    /// Audio held before playback starts, and again after it runs dry. The model makes
-    /// speech at about 0.9x real time on an M-series laptop, so without it words break up.
-    private static let prime = 1.0
+
+    /// One chunk of a reply as it comes: played once enough is in that the rest
+    /// will keep up. The model makes ~0.85s of speech a second, so a chunk of
+    /// `d` seconds needs about 0.18·d held first; an estimate off the chunk's
+    /// characters, at ~16 a second of speech, with a little room to spare.
+    private struct Chunk {
+        var need: Double
+        var bufs: [AVAudioPCMBuffer] = []
+        var complete = false
+        var playing = false
+    }
+    private final class Reply {
+        let id: Int32, key: SessionKey, bot: Bot, text: String
+        var chunks: [Chunk] = []
+        var ended = false
+        var shown = false
+        var heard = false
+        /// When the first sound was scheduled, for the start time in the log.
+        var asked = Date()
+        init(_ id: Int32, _ key: SessionKey, _ bot: Bot, _ text: String) { (self.id, self.key, self.bot, self.text) = (id, key, bot, text) }
+    }
+    @ObservationIgnored private var queue: [Reply] = []
+    @ObservationIgnored private var nextId: Int32 = 0
+    /// Buffers scheduled on the player and not yet played, and their length in seconds.
+    @ObservationIgnored private var scheduled = 0
+    @ObservationIgnored private var ahead = 0.0
+    @ObservationIgnored private var fallback: Task<Void, Never>?
+    @ObservationIgnored private var pausedAt = 0.0
 
     init() {
         engine.attach(player)
@@ -59,65 +85,127 @@ final class Voice {
 
     /// A held-⌃ send to `bot` is leaving; its turn's last words get spoken. Warms the model meanwhile.
     func arm(_ key: SessionKey, _ bot: Bot) {
-        armed = (key, bot, false)
-        reply = nil
+        armed.append((key, bot, false, nil))
         Task { _ = await startHelper() }
     }
 
-    func disarm() { armed = nil }
+    /// The newest send's, which failed.
+    func disarm() { if !armed.isEmpty { armed.removeLast() } }
 
-    func heard(_ key: SessionKey, _ e: AgentEvent) {
-        guard let a = armed, a.key == key, e.subagent == nil else { return }
+    /// True where this event ended a turn whose reply is now queued to be spoken.
+    @discardableResult
+    func heard(_ key: SessionKey, _ e: AgentEvent) -> Bool {
+        // Two sends to one chat are two turns, answered in the order they were sent.
+        guard e.subagent == nil, armed.contains(where: { $0.key == key }) else { return false }
+        let i = armed.firstIndex { $0.key == key && $0.landed } ?? -1
         switch e.payload {
         case .userMessage(_, _, let fromId, _, _, let kickoff, let fromBot, _, _) where !kickoff && fromId == nil && fromBot == nil:
-            armed?.landed = true
-            reply = nil
-        case .assistantText(let text) where a.landed:
-            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { reply = text }
-        case .turnCompleted(let failed, let finalText) where a.landed:
-            // Speaking first, so the panel never reads a moment with nothing going on and closes.
-            if !failed, let text = reply ?? finalText, !text.isEmpty { say(text, bot: a.bot, key: key) }
-            armed = nil
+            if let j = armed.firstIndex(where: { $0.key == key && !$0.landed }) { armed[j].landed = true }
+        case .assistantText(let text) where i >= 0:
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { armed[i].reply = text }
+        case .turnCompleted(let failed, let finalText) where i >= 0:
+            let a = armed[i]
+            // Queued first, so the panel never reads a moment with nothing going on and closes.
+            var queued = false
+            if !failed, let text = a.reply ?? finalText, !text.isEmpty {
+                say(text, bot: a.bot, key: key)
+                queued = true
+            }
+            armed.remove(at: i)
+            return queued
         default:
             break
         }
+        return false
     }
 
     // MARK: Speaking
 
+    /// Queued behind whatever is speaking; the helper starts on it at once, after those before it.
     func say(_ text: String, bot: Bot, key: SessionKey) {
-        stop()
-        self.bot = bot
-        self.key = key
-        state = .loading
-        let g = gen
+        nextId &+= 1
+        let r = Reply(nextId, key, bot, text)
+        queue.append(r)
+        // Started while the first sound is made, not after it.
+        if !engine.isRunning { try? engine.start() }
+        if queue.count == 1 { begin() }
         Task {
-            guard await startHelper(), g == gen else {
-                if g == gen { finish() }
+            guard await startHelper(), queue.contains(where: { $0 === r }) else {
+                if let i = queue.firstIndex(where: { $0 === r }) { drop(at: i) }
                 return
             }
-            do { try engine.start() } catch { return finish() }
-            player.play()
-            state = .speaking
-            send(["say": text, "id": Int(g)])
+            send(["say": text, "id": Int(r.id)])
         }
     }
 
-    /// Quiet at once; the helper drops the rest of the reply.
+    /// The queue's front becomes the voice.
+    private func begin() {
+        guard let r = queue.first else { return finish() }
+        bot = r.bot
+        key = r.key
+        r.asked = Date()
+        if state == .idle { state = .loading }
+        pump()
+    }
+
+    /// A hold: the voice stops mid-word, and the queue waits behind it.
+    func pause() {
+        guard !paused else { return }
+        pausedAt = position
+        if state != .idle { Self.note(String(format: "paused at %.2fs of reply %d", pausedAt, queue.first?.id ?? 0)) }
+        paused = true
+        player.pause()
+        level = 0
+    }
+
+    /// Where it stopped, then on through the queue.
+    func resume() {
+        guard paused else { return }
+        if state != .idle { Self.note(String(format: "resumed at %.2fs of reply %d, %d queued behind", pausedAt, queue.first?.id ?? 0, queue.count - 1)) }
+        paused = false
+        if engine.isRunning, scheduled > 0 { player.play() }
+        pump()
+    }
+
+    /// Quiet at once, the queue with it; the helper drops what it was making.
     func stop() {
-        gen &+= 1
-        guard state != .idle else { return }
-        send(["stop": true])
+        for r in queue { show(r) }
+        queue = []
+        send(["stop": true, "next": Int(nextId &+ 1)])
         finish()
     }
 
-    private func finish() {
+    /// How far into the front reply the player is, for the log.
+    private var position: Double {
+        guard let t = player.lastRenderTime, let p = player.playerTime(forNodeTime: t) else { return 0 }
+        return Double(p.sampleTime) / p.sampleRate
+    }
+
+    private func drop(at i: Int) {
+        let r = queue.remove(at: i)
+        show(r)
+        send(["cancel": Int(r.id)])
+        if i == 0 { reset(); begin() }
+    }
+
+    /// Its bubble, once: at its first sound, or now where it will never make one.
+    private func show(_ r: Reply) {
+        guard !r.shown else { return }
+        r.shown = true
+        started(r.key, r.bot, r.text)
+    }
+
+    private func reset() {
         player.stop()
+        scheduled = 0
+        ahead = 0
+        fallback?.cancel()
+        fallback = nil
+    }
+
+    private func finish() {
+        reset()
         engine.stop()
-        pending = []
-        playing = 0
-        primed = false
-        ended = false
         level = 0
         bot = nil
         key = nil
@@ -125,47 +213,95 @@ final class Voice {
         quitWhenIdle()
     }
 
-    private func frame(_ id: Int32, _ samples: [Float]?) {
+    private func frame(_ id: Int32, _ count: Int32, _ samples: [Float]?) {
         if id == -1 { ready = true; return }
-        guard id == gen, state == .speaking else { return }
-        if let samples, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) {
+        guard let r = queue.first(where: { $0.id == id }) else { return }
+        if count < 0 {
+            if !r.chunks.isEmpty { r.chunks[r.chunks.count - 1].complete = true }
+            r.chunks.append(Chunk(need: max(0.16, 0.2 * Double(-count) / 16)))
+        } else if let samples, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)), !r.chunks.isEmpty {
             buf.frameLength = buf.frameCapacity
             samples.withUnsafeBufferPointer { buf.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
-            pending.append(buf)
+            r.chunks[r.chunks.count - 1].bufs.append(buf)
         } else {
-            ended = true
+            if !r.chunks.isEmpty { r.chunks[r.chunks.count - 1].complete = true }
+            r.ended = true
         }
-        pump()
+        if r === queue.first { pump() }
     }
 
-    /// Plays what has come, once enough is held that the next piece will be in before it runs out.
+    private func seconds(_ bufs: [AVAudioPCMBuffer]) -> Double {
+        bufs.reduce(0.0) { $0 + Double($1.frameLength) } / format.sampleRate
+    }
+
+    /// Hands the front reply's sound to the player, a chunk once what is held
+    /// and what is still to play will carry it through.
     private func pump() {
-        if !primed {
-            let held = pending.reduce(0.0) { $0 + Double($1.frameLength) } / format.sampleRate
-            guard held >= Self.prime || ended else { return }
-            primed = true
+        guard let r = queue.first else { return }
+        for i in r.chunks.indices {
+            if !r.chunks[i].playing {
+                guard ahead + seconds(r.chunks[i].bufs) >= r.chunks[i].need || r.chunks[i].complete else { break }
+                r.chunks[i].playing = true
+            }
+            if !r.chunks[i].bufs.isEmpty {
+                if !engine.isRunning {
+                    do { try engine.start() } catch { return drop(at: 0) }
+                }
+                for buf in r.chunks[i].bufs {
+                    scheduled += 1
+                    ahead += Double(buf.frameLength) / format.sampleRate
+                    Self.schedule(buf, on: player, self, r.id)
+                }
+                r.chunks[i].bufs = []
+                if !paused, !player.isPlaying { player.play() }
+                state = .speaking
+                // The tap says when it is heard; should it never, the bubble is not held for good.
+                if !r.shown, fallback == nil {
+                    fallback = Task { [weak self, r] in
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            guard !Task.isCancelled, let self else { return }
+                            if !self.paused { return self.show(r) }
+                        }
+                    }
+                }
+            }
+            if !r.chunks[i].complete { break }
         }
-        for buf in pending {
-            playing += 1
-            Self.schedule(buf, on: player, self, gen)
+        if r.ended, scheduled == 0, r.chunks.allSatisfy({ $0.complete && $0.bufs.isEmpty }) {
+            show(r)
+            queue.removeFirst()
+            reset()
+            begin()
         }
-        pending = []
-        if playing == 0, ended { finish() }
     }
 
-    fileprivate func played(_ g: Int32) {
-        guard g == gen, state == .speaking else { return }
-        playing -= 1
-        guard playing == 0 else { return }
-        if ended, pending.isEmpty { return finish() }
-        // Ran dry mid-reply: hold again rather than stutter word by word.
-        primed = false
+    fileprivate func played(_ id: Int32, _ length: Double) {
+        guard id == queue.first?.id else { return }
+        scheduled -= 1
+        ahead -= length
+        if scheduled == 0, let r = queue.first, let i = r.chunks.firstIndex(where: { $0.playing && !$0.complete }) {
+            // Ran dry mid-chunk: hold a little again rather than stutter word by word.
+            r.chunks[i].playing = false
+            r.chunks[i].need = 0.5
+        }
         pump()
     }
 
+    /// The player rendering sound: the front reply is heard now, give or take the output's own latency.
     fileprivate func heardLevel(_ peak: Float) {
-        guard state == .speaking else { return }
+        guard state == .speaking, !paused else { return }
         level = peak
+        guard peak > 0.001, let r = queue.first, !r.heard else { return }
+        r.heard = true
+        fallback?.cancel()
+        let late = engine.outputNode.presentationLatency
+        Self.note(String(format: "reply %d heard %.0fms after it was due, output latency %.0fms: ", r.id, Date().timeIntervalSince(r.asked) * 1000, late * 1000) + r.text.prefix(40))
+        if late > 0.02 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + late) { [weak self] in self?.show(r) }
+        } else {
+            show(r)
+        }
     }
 
     // MARK: The helper
@@ -209,7 +345,7 @@ final class Voice {
         helper = nil
         input = nil
         ready = false
-        if state != .idle { finish() }
+        if state != .idle { stop() }
     }
 
     fileprivate func received(_ data: Data) {
@@ -219,14 +355,15 @@ final class Voice {
         bytes.withUnsafeBytes { raw in
             while count - at >= 8 {
                 let id = raw.loadUnaligned(fromByteOffset: at, as: Int32.self)
-                let n = Int(raw.loadUnaligned(fromByteOffset: at + 4, as: Int32.self))
+                let n32 = raw.loadUnaligned(fromByteOffset: at + 4, as: Int32.self)
+                let n = max(Int(n32), 0)
                 guard count - at - 8 >= n * 4 else { break }
                 var samples: [Float]?
                 if n > 0 {
                     samples = (0..<n).map { raw.loadUnaligned(fromByteOffset: at + 8 + $0 * 4, as: Float.self) }
                 }
                 at += 8 + n * 4
-                frame(id, samples)
+                frame(id, n32, samples)
             }
         }
         bytes = Data(bytes.dropFirst(at))
@@ -243,7 +380,7 @@ final class Voice {
         idleQuit?.cancel()
         idleQuit = Task {
             try? await Task.sleep(for: .seconds(600))
-            guard !Task.isCancelled, state == .idle, armed == nil else { return }
+            guard !Task.isCancelled, state == .idle, armed.isEmpty else { return }
             helper?.terminate()
         }
     }
@@ -290,10 +427,17 @@ final class Voice {
         }
     }
 
-    private nonisolated static func schedule(_ buf: AVAudioPCMBuffer, on player: AVAudioPlayerNode, _ voice: Voice, _ g: Int32) {
+    private nonisolated static func schedule(_ buf: AVAudioPCMBuffer, on player: AVAudioPlayerNode, _ voice: Voice, _ id: Int32) {
+        let length = Double(buf.frameLength) / buf.format.sampleRate
         player.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak voice] _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { voice?.played(g) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { voice?.played(id, length) } }
         }
+    }
+
+    private static func note(_ line: String) {
+        let h = logHandle()
+        h.write(Data("[voice] \(line)\n".utf8))
+        try? h.close()
     }
 
     private nonisolated static func read(_ pipe: Pipe, _ p: Process, _ voice: Voice) {

@@ -1,10 +1,12 @@
 """Dray Island's voice: Caramel-2 behind a pipe, so the model loads once.
 
 Run with the caramel-2 checkout's venv, the checkout as cwd. Reads one JSON
-line per command on stdin, {"say": text, "id": n} or {"stop": true}; writes
-frames on stdout, each an int32 id and an int32 sample count (little-endian)
-then that many float32 samples at 48 kHz mono. A count of 0 ends an utterance,
-and id -1 count 0 says the model is loaded.
+line per command on stdin: {"say": text, "id": n} queues a reply behind any
+others, {"cancel": n} drops one, {"stop": true} drops them all. Writes frames
+on stdout, each an int32 id and an int32 count (little-endian) then that many
+float32 samples at 48 kHz mono. A count of 0 ends a reply, a negative count
+opens a chunk of that many characters with no samples after it, and id -1
+count 0 says the model is loaded.
 
 `python speak.py --check` runs the text cleaning's self-check alone.
 """
@@ -39,8 +41,13 @@ def speakable(md: str) -> str:
 
 
 def chunks(text: str, most: int = 220) -> list:
-    """Sentences gathered up to `most` characters: long text is where the model slips."""
+    """Sentences gathered up to `most` characters: long text is where the model slips.
+    The first clause goes alone, so the voice starts on it while the rest is made."""
     out, cur = [], ""
+    head = re.match(r"^(.{12,60}?[,;:.!?…])\s+(?=\S)", text)
+    if head:
+        out.append(head.group(1))
+        text = text[head.end():]
     for s in re.split(r"(?<=[.!?…])\s+", text):
         if cur and len(cur) + len(s) + 1 > most:
             out.append(cur)
@@ -64,6 +71,7 @@ def check():
     assert got == "Done. I opened PR #12 for it. Tests pass, see Run pnpm test next.", got
     assert speakable("Before\n```\nunclosed code") == "Before"
     assert chunks("One. Two. Three.", most=9) == ["One. Two.", "Three."]
+    assert chunks("The sea keeps time, rising slowly. It rests.") == ["The sea keeps time,", "rising slowly. It rests."]
     print("ok")
 
 
@@ -89,7 +97,11 @@ def main():
     frame(-1)
 
     jobs = queue.Queue()
-    current = [None]
+    dropped = set()
+    floor = [0]
+
+    def gone(id_):
+        return id_ in dropped or id_ < floor[0]
 
     def read():
         for line in sys.stdin:
@@ -97,23 +109,37 @@ def main():
                 cmd = json.loads(line)
             except ValueError:
                 continue
-            # A newer say replaces whatever is speaking, as a stop does.
-            current[0] = cmd.get("id")
             if "say" in cmd:
                 jobs.put((cmd["id"], cmd["say"]))
+            elif "cancel" in cmd:
+                dropped.add(cmd["cancel"])
+            elif cmd.get("stop"):
+                # Ids only grow, so everything said so far is below the next one.
+                floor[0] = cmd.get("next", floor[0])
         jobs.put(None)
+
+    def stream(text):
+        # `engine.stream` with each 160ms patch sent as it is made, not two at
+        # a time: the first sound is out ~0.2s sooner.
+        state = {}
+        for patch in engine._patches(text, VOICE, 697, 7, "normal", "cosine125_180"):
+            yield engine.vocoder.decode(patch, state)
 
     threading.Thread(target=read, daemon=True).start()
     while (job := jobs.get()) is not None:
         id_, md = job
         for part in chunks(speakable(md)):
-            if current[0] != id_:
+            if gone(id_):
                 break
-            for samples in engine.stream(part, VOICE):
-                if current[0] != id_:
+            with lock:
+                out.write(struct.pack("<ii", id_, -len(part)))
+                out.flush()
+            for samples in stream(part):
+                if gone(id_):
                     break
                 frame(id_, samples)
-        frame(id_)
+        if not gone(id_):
+            frame(id_)
 
 
 if __name__ == "__main__":

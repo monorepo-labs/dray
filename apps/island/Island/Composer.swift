@@ -92,14 +92,14 @@ final class Composer {
     /// Every event of every session: a bot's turn ending puts its reply up, unless Dray is in front, where the reader already reads it, or the reply is being read aloud.
     func heard(_ key: SessionKey, _ e: AgentEvent) {
         let text = bubbles.finished(key, e)
-        if let text, bubblesOn, let bot = store.bot(key),
-           !Self.drayInFront || voice.waitingKey == key {
+        // A reply read aloud shows its bubble with its first sound, through `voice.started`.
+        let spoken = voice.heard(key, e)
+        if let text, !spoken, bubblesOn, let bot = store.bot(key), !Self.drayInFront {
             bubbles.add(key, bot, text)
         }
-        voice.heard(key, e)
     }
     /// The picked bot is reading its reply aloud, which the panel draws as it draws recording.
-    var speaking: Bool { voice.state != .idle && voice.key != nil && voice.key == key }
+    var speaking: Bool { voice.state != .idle && !voice.paused && voice.key != nil && voice.key == key }
     /// A held-⌃ visit: listening, transcribing and sending draw on the face alone, never the panel.
     /// Cleared by the next open, so it holds through the close animation.
     var holding = false

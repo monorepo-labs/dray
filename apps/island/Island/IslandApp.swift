@@ -364,6 +364,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
         hotkey = ModifierTap({ [weak self] in self?.pressed() }, hold: { [weak self] in self?.held($0) })
         composer.voice.changed = { [weak self] in self?.voiceChanged() }
+        composer.voice.started = { [weak composer] key, bot, text in
+            guard let composer, composer.bubblesOn else { return }
+            composer.bubbles.add(key, bot, text)
+        }
         composer.store.onAgentEvent = { [weak composer] key, e in composer?.heard(key, e) }
         // One chord to remember: mid-recording it throws the speech away, and
         // the next press closes the panel.
@@ -524,16 +528,16 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
 
     /// The key held: push-to-talk to the chat Dray has open when it is in front,
-    /// else to the session the island has picked. Holding
-    /// quiets a reply being read aloud and opens the panel listening; letting go
-    /// sends, and a bot's answer to it is read aloud. A hold too short to hold
-    /// words, or one a key or click broke, throws the speech away.
+    /// else to the session the island has picked. Holding pauses a reply being
+    /// read aloud and opens the panel listening; letting go sends, the paused
+    /// reply carries on, and a bot's answer to it is read aloud after. A hold too
+    /// short to hold words, or one a key or click broke, throws the words away.
     private func held(_ h: ModifierTap.Hold) {
         guard let composer else { return }
         switch h {
         case .began:
-            composer.voice.stop()
             guard !composer.capturing, [.idle, .recording].contains(composer.dictation) else { return }
+            composer.voice.pause()
             holdStart = Date()
             holdOpened = !composer.shown
             holdListening = Task {
@@ -548,6 +552,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
             guard let start = holdStart else { return }
             holdStart = nil
             Task {
+                // Speech held by the hold carries on once it is over, however it ended.
+                defer { composer.voice.resume() }
                 await holdListening?.value
                 guard Date().timeIntervalSince(start) > 0.6 else { return await dropHold() }
                 // A new task's draft keeps the words, shown: a hold should never start a task.
@@ -573,6 +579,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
             guard holdStart != nil else { return }
             holdStart = nil
             Task {
+                defer { composer.voice.resume() }
                 await holdListening?.value
                 await dropHold()
             }
@@ -584,6 +591,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
     private func voiceChanged() {
         guard let composer, let panel else { return }
         if composer.voice.state != .idle, let key = composer.voice.key {
+            // The next reply in the queue is another bot's: its face takes over, unless the reader is talking.
+            if composer.shown, voiceOpened, !composer.holding, composer.dictation == .idle, composer.key != key {
+                composer.target = .session(key)
+            }
             guard !composer.shown else { return }
             composer.target = .session(key)
             place()

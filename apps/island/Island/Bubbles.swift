@@ -122,7 +122,7 @@ import SwiftUI
 struct BubblesView: View {
     @Bindable var composer: Composer
     var bubbles: Bubbles { composer.bubbles }
-    static let face: CGFloat = 28
+    static let face: CGFloat = 64
     static let gutter: CGFloat = 8
 
     /// Groups grow away from the island: down from the notch, up from above the Dock.
@@ -173,7 +173,7 @@ struct BubblesView: View {
     }
 }
 
-/// Drawn as the app's bot chat draws a message: `rounded-2xl bg-muted px-3.5 py-2 text-chat`.
+/// Drawn as the app's chat draws the reader's own message: `rounded-2xl px-3.5 py-2 text-chat`, filled `.user-bubble`'s dark blue.
 private struct Bubble: View {
     let text: String
 
@@ -187,8 +187,8 @@ private struct Bubble: View {
             .padding(.vertical, 8)
             .fixedSize(horizontal: false, vertical: true)
             .background {
-                // The dark ramp's `--muted`, oklch(0.269 0 0).
-                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(white: 0.15))
+                // oklch(0.562 0.17 252), App.css's dark `.user-bubble`.
+                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(.sRGB, red: 0, green: 0.461, blue: 0.832))
                     .shadow(color: .black.opacity(0.3), radius: 10, y: 3)
             }
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
