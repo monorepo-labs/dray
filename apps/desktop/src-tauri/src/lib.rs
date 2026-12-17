@@ -700,6 +700,7 @@ async fn acp_agent_sign_in(
             terminal::terminal_open(row.clone(), home, n, 30, 100, sink.clone()).await.map_err(anyhow::Error::msg)?;
             terminal::terminal_write(row, home, n, format!("{line}\r")).await.map_err(anyhow::Error::msg)?;
         }
+        harness::acp_agent::auth::watch(id, sink);
         return Ok(AcpSignIn { command: Some(line) });
     }
     harness::acp_agent::driver::authenticate(&agent, &found.id).await?;

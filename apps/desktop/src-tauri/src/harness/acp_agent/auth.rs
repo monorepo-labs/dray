@@ -4,8 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use ts_rs::TS;
 
 /// One way an agent offers to be signed in.
@@ -101,6 +102,35 @@ pub fn signed_out(agent: &str) -> bool {
 pub fn forget(agent: &str) {
     METHODS.lock().expect("acp auth poisoned").remove(agent);
     SIGNED_OUT.lock().expect("acp auth poisoned").remove(agent);
+}
+
+/// Agents whose terminal sign-in is being waited on, one watch each.
+static WATCHING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+/// Waits out a terminal sign-in Dray can't see the end of, opening a
+/// throwaway session every few seconds until the agent offers models, then
+/// tells every client, so the picker fills the moment it lands. The command
+/// ending is no signal: omp carries on into its own chat after setup.
+pub fn watch(agent: String, sink: crate::sink::Sink) {
+    if !WATCHING.lock().expect("acp auth poisoned").insert(agent.clone()) {
+        return;
+    }
+    tokio::spawn(async move {
+        let until = Instant::now() + Duration::from_secs(15 * 60);
+        while Instant::now() < until {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let Ok(offered) = super::driver::probe(&agent).await else { continue };
+            if offered.model.as_ref().is_some_and(|m| !m.choices.is_empty()) {
+                mark_signed_in(&agent);
+                super::options::forget(&agent);
+                super::options::remember(&agent, offered);
+                super::notify_changed(&sink);
+                let _ = sink.emit("models_changed", ());
+                break;
+            }
+        }
+        WATCHING.lock().expect("acp auth poisoned").remove(&agent);
+    });
 }
 
 /// Whether a JSON-RPC error says the agent needs signing in: ACP's
