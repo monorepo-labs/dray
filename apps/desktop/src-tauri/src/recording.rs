@@ -30,7 +30,16 @@ const HOLD_LAST: Duration = Duration::from_millis(1500);
 /// Sample offsets are `stco`'s 32 bits. ponytail: frames past this are
 /// dropped; `co64` if recordings ever need to be longer than ~4GB of JPEG.
 const MAX_BYTES: u64 = u32::MAX as u64 - (64 << 20);
-const TIMESCALE: u32 = 1000;
+/// Divides by both of [`STEPS`]' rates.
+const TIMESCALE: u32 = 3000;
+/// The rate ffmpeg encodes a recording at. Left to guess, it read one off the
+/// first frames' timing: 1.9 fps for one capture, which dropped most of its
+/// frames, and 29.97 for another.
+const FPS: u32 = 30;
+/// Steps a second a frame may start on: ffmpeg's frames, so each capture
+/// lands in a frame of its own and the encode repeats frames but never drops
+/// one, or milliseconds for `avconvert`, which keeps the timing it is given.
+const STEPS: u32 = if cfg!(target_os = "macos") { 1000 } else { FPS };
 /// Frames waiting for the writer. Each is ~100KB of base64, so this is a few
 /// megabytes at most; a frame arriving to a full queue is turned away, since
 /// the sender is the capture loop and must never wait on a disk.
@@ -290,7 +299,7 @@ fn to_mp4(source: &Path, mp4: &Path) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     let refused = format!("{} is not an MP4", source.display());
     match ffmpeg() {
-        Some(ffmpeg) => ffmpeg_convert(&ffmpeg, source, mp4),
+        Some(ffmpeg) => ffmpeg_convert(&ffmpeg, source, mp4, None),
         None => Err(format!(
             "{refused}. Converting it needs ffmpeg on this machine and there is none: \
              install ffmpeg (on a server, `dray setup` offers it), or send an H.264 MP4."
@@ -321,19 +330,27 @@ fn avconvert(mov: &Path, mp4: &Path) -> Result<(), String> {
 #[cfg(not(target_os = "macos"))]
 fn convert(mov: &Path, mp4: &Path) -> Result<(), String> {
     let ffmpeg = ffmpeg().ok_or("ffmpeg is gone; run `dray setup` and pick it")?;
-    ffmpeg_convert(&ffmpeg, mov, mp4)
+    ffmpeg_convert(&ffmpeg, mov, mp4, Some(&FPS.to_string()))
 }
 
 /// `yuv420p` and `faststart`, or the file is one some players refuse and the
 /// webview cannot start until it is whole. Even dimensions, since libx264
-/// refuses odd ones at 4:2:0 and a screen region can be any size.
-fn ffmpeg_convert(ffmpeg: &Path, source: &Path, mp4: &Path) -> Result<(), String> {
+/// refuses odd ones at 4:2:0 and a screen region can be any size. A keyframe
+/// every two seconds, since a seek decodes from the one before it and
+/// libx264's default is every 250 frames: over 8s at 30 fps, and 132s at the
+/// 1.9 fps a recording was once guessed at.
+fn ffmpeg_convert(ffmpeg: &Path, source: &Path, mp4: &Path, fps: Option<&str>) -> Result<(), String> {
     let mut command = std::process::Command::new(ffmpeg);
     command
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(source)
-        .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
-        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+        .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]);
+    if let Some(fps) = fps {
+        command.args(["-r", fps]);
+    }
+    command
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*2)"])
+        .args(["-movflags", "+faststart"])
         .arg(mp4);
     run("ffmpeg", command)
 }
@@ -401,17 +418,25 @@ fn write(mut file: File, rx: mpsc::Receiver<Frame>) -> io::Result<bool> {
 }
 
 /// Each frame shows until the next arrives, capped at `GAP_CAP`, in
-/// milliseconds; the last is held for `HOLD_LAST`. Never zero, since a
-/// zero-length sample is one a player may skip.
+/// `TIMESCALE` units; the last is held for `HOLD_LAST`. Every frame starts on
+/// the step nearest its time and after the last frame's ([`STEPS`]), so two
+/// frames arriving within one step both survive, the later a step late, and
+/// none is zero-length, which a player may skip.
 fn durations(times: &[Instant]) -> Vec<u32> {
-    let mut out: Vec<u32> = times
-        .windows(2)
-        .map(|w| (w[1] - w[0]).min(GAP_CAP).as_millis().max(1) as u32)
-        .collect();
-    if !times.is_empty() {
-        out.push(HOLD_LAST.as_millis() as u32);
+    let step = TIMESCALE / STEPS;
+    let mut clock = Duration::ZERO;
+    let mut steps: Vec<u32> = Vec::with_capacity(times.len() + 1);
+    for (i, at) in times.iter().enumerate() {
+        if i > 0 {
+            clock += (*at - times[i - 1]).min(GAP_CAP);
+        }
+        let nearest = (clock.as_secs_f64() * STEPS as f64).round() as u32;
+        steps.push(steps.last().map_or(nearest, |&last| nearest.max(last + 1)));
     }
-    out
+    if let Some(&last) = steps.last() {
+        steps.push(last + (HOLD_LAST.as_secs_f64() * STEPS as f64).round() as u32);
+    }
+    steps.windows(2).map(|w| (w[1] - w[0]) * step).collect()
 }
 
 /// A JPEG's width and height, off its start-of-frame marker.
@@ -669,8 +694,34 @@ mod tests {
     fn gaps_are_capped_and_the_last_frame_held() {
         let t = Instant::now();
         let times = [t, t + Duration::from_millis(40), t + Duration::from_secs(20), t + Duration::from_secs(20)];
-        assert_eq!(durations(&times), vec![40, 1000, 1, 1500]);
+        // A second is 3000 units. On ffmpeg's 1/30s steps, 40ms rounds to one
+        // step; on a Mac it stays 40ms. The frame arriving with the 20s gap
+        // takes the next step either way.
+        let held = if cfg!(target_os = "macos") { [120, 3000, 3, 4500] } else { [100, 3000, 100, 4500] };
+        assert_eq!(durations(&times), held);
         assert!(durations(&[]).is_empty());
+    }
+
+    /// Frames a few milliseconds apart each keep a step of their own, so the
+    /// 30 fps encode drops none of them.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn frames_closer_than_a_step_all_survive() {
+        let t = Instant::now();
+        let times: Vec<Instant> = (0..10).map(|i| t + Duration::from_millis(i * 5)).collect();
+        let out = durations(&times);
+        assert_eq!(out.len(), 10);
+        assert!(out[..9].iter().all(|&d| d == TIMESCALE / FPS), "{out:?}");
+    }
+
+    /// `avconvert` keeps the timing it is given, so evenly spaced frames stay
+    /// even rather than snapping to ffmpeg's steps.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_keeps_millisecond_timing() {
+        let t = Instant::now();
+        let times: Vec<Instant> = (0..3).map(|i| t + Duration::from_millis(i * 50)).collect();
+        assert_eq!(durations(&times), vec![150, 150, 4500]);
     }
 
     #[test]
@@ -715,6 +766,40 @@ mod tests {
             let (mp4, _) = recorder.finish(Some("Checkout flow")).unwrap();
             assert_eq!(mp4, dir.join(expected));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Frames a second apart come out at 30 fps rather than a rate guessed
+    /// off them, with a keyframe every two seconds for a seek to start from.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_recording_plays_at_a_fixed_rate_with_frequent_keyframes() {
+        let dir = std::env::temp_dir().join(format!("dray-recording-rate-{}", std::process::id()));
+        let Some(recorder) = started(&dir, "rate") else { return };
+        let t = Instant::now();
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        for i in 0..6u64 {
+            recorder.frame(b64(if i % 2 == 0 { FRAME1 } else { FRAME2 }), t + Duration::from_secs(i));
+        }
+        let (mp4, _) = recorder.finish(None).unwrap();
+        let probe = |entries: &str| {
+            std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-select_streams", "v", "-of", "csv=p=0", "-show_entries", entries])
+                .arg(&mp4)
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        let Some(rate) = probe("stream=avg_frame_rate") else { return };
+        assert_eq!(rate.trim(), "30/1");
+        let keyframes: Vec<f64> = probe("packet=pts_time,flags")
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains(",K"))
+            .filter_map(|l| l.split(',').next()?.parse().ok())
+            .collect();
+        assert!(keyframes.windows(2).all(|w| w[1] - w[0] <= 2.01), "{keyframes:?}");
+        assert!(keyframes.len() >= 3, "{keyframes:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

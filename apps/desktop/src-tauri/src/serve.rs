@@ -156,6 +156,12 @@ struct TerminalChunk {
 /// checked is somebody unknown spending this process's memory.
 const ADMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long a `/file` connection waits for its next request. A player asks
+/// for range after range, and through the relay a fresh connection is a TCP
+/// and TLS handshake, a cold window and one of the few new connections the
+/// relay lets an address open a second.
+const KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The most a `/file` request head may hold. Its URL carries a token and a
 /// path; nothing a real client sends comes near this.
 const FILE_HEAD_LIMIT: u64 = 16 * 1024;
@@ -927,25 +933,43 @@ pub async fn listen(
         let _ = stream.set_nodelay(true);
         let (sink, hub, token, tunnel_file) = (sink.clone(), hub.clone(), token.clone(), tunnel_file.clone());
         connections.spawn(async move {
-            // Bounded like the rest of what comes before the token: `peek`
-            // waits for a first byte, so a connect that sends nothing held
-            // its task and its socket until the peer went away.
-            let first = tokio::time::timeout(ADMIT, request_line(&stream)).await.ok().flatten();
-            let served = match first {
-                Some(line) if relayed(&line) => relay_http(stream, &token).await,
-                Some(line) if line.starts_with("GET /file?") => file(stream, &token).await,
-                Some(line) if line.starts_with("POST /upload?") => upload(stream, &token).await,
-                // The browser back from drayhq.com: no token, since the
-                // sign-in's own state is what it must match.
-                Some(line) if line.starts_with("GET /auth/callback?") => auth_callback(stream, sink).await,
-                // Its own sign-in, never the serve token: an assistant's cloud
-                // must not hold the key to every other door here.
-                Some(line) if dray_proto::REMOTE_MCP && crate::mcp::routes(&line) =>crate::mcp::serve(stream, sink).await,
-                Some(_) => connection(stream, sink, hub, &token, &tunnel_file, hosts).await,
-                None => Ok(()),
-            };
-            if let Err(e) = served {
-                eprintln!("[serve conn {peer}] {e:#}");
+            let mut stream = stream;
+            let mut wait = ADMIT;
+            // A `/file` answer can hand its connection back for the next
+            // request, which may be any route.
+            loop {
+                // Bounded like the rest of what comes before the token: `peek`
+                // waits for a first byte, so a connect that sends nothing held
+                // its task and its socket until the peer went away.
+                let first = tokio::time::timeout(wait, request_line(&stream)).await.ok().flatten();
+                let served = match first {
+                    Some(line) if relayed(&line) => relay_http(stream, &token).await,
+                    Some(line) if line.starts_with("GET /file?") => file(stream, &token).await,
+                    Some(line) if line.starts_with("POST /upload?") => upload(stream, &token).await.map(|()| None),
+                    // The browser back from drayhq.com: no token, since the
+                    // sign-in's own state is what it must match.
+                    Some(line) if line.starts_with("GET /auth/callback?") => {
+                        auth_callback(stream, sink.clone()).await.map(|()| None)
+                    }
+                    // Its own sign-in, never the serve token: an assistant's cloud
+                    // must not hold the key to every other door here.
+                    Some(line) if dray_proto::REMOTE_MCP && crate::mcp::routes(&line) => {
+                        crate::mcp::serve(stream, sink.clone()).await.map(|()| None)
+                    }
+                    Some(_) => connection(stream, sink.clone(), hub.clone(), &token, &tunnel_file, hosts).await.map(|()| None),
+                    None => Ok(None),
+                };
+                match served {
+                    Ok(Some(kept)) => {
+                        stream = kept;
+                        wait = KEEP_ALIVE;
+                    }
+                    Ok(None) => return,
+                    Err(e) => {
+                        eprintln!("[serve conn {peer}] {e:#}");
+                        return;
+                    }
+                }
             }
         });
     }
@@ -1495,8 +1519,9 @@ fn relayed(line: &str) -> bool {
 
 /// `/file` or `/upload` with `via=<machine id>`: answered by that machine under
 /// its own token, the HTTP half of [`relay`]. This server's token admits it,
-/// as a header or `token=` in the query the way `/file` takes it.
-async fn relay_http(stream: TcpStream, token: &str) -> Result<()> {
+/// as a header or `token=` in the query the way `/file` takes it. A `/file`
+/// answer hands the connection back, as [`file`] does.
+async fn relay_http(stream: TcpStream, token: &str) -> Result<Option<TcpStream>> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let (head, reader) = read_head(stream).await?;
@@ -1520,11 +1545,11 @@ async fn relay_http(stream: TcpStream, token: &str) -> Result<()> {
     let refuse = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     if !same_token(&given, token) {
         stream.write_all(refuse("401 Unauthorized").as_bytes()).await?;
-        return Ok(());
+        return Ok(None);
     }
     let Ok((base, theirs)) = crate::machines::relay_http(&via).await else {
         stream.write_all(refuse("502 Bad Gateway").as_bytes()).await?;
-        return Ok(());
+        return Ok(None);
     };
     let url = format!("{base}{route}?{rest}");
     // An upload's body goes out inside `send`, so its wait grows with the
@@ -1534,7 +1559,7 @@ async fn relay_http(stream: TcpStream, token: &str) -> Result<()> {
         "/upload" => {
             let Some(length) = head.length.filter(|&l| l <= crate::attachments::MAX_UPLOAD_BYTES) else {
                 stream.write_all(refuse("413 Content Too Large").as_bytes()).await?;
-                return Ok(());
+                return Ok(None);
             };
             // ponytail: held whole, which a phone's dictation fits; stream it
             // if a client starts relaying attachments.
@@ -1553,7 +1578,7 @@ async fn relay_http(stream: TcpStream, token: &str) -> Result<()> {
     // so the wait is bounded per step: the answer's head, then each chunk.
     let Ok(Ok(mut response)) = tokio::time::timeout(wait, request.send()).await else {
         stream.write_all(refuse("502 Bad Gateway").as_bytes()).await?;
-        return Ok(());
+        return Ok(None);
     };
     let status = response.status();
     let mut reply = format!("HTTP/1.1 {} {}\r\n", status.as_u16(), status.canonical_reason().unwrap_or_default());
@@ -1562,22 +1587,32 @@ async fn relay_http(stream: TcpStream, token: &str) -> Result<()> {
             reply.push_str(&format!("{name}: {value}\r\n"));
         }
     }
-    reply.push_str("Connection: close\r\n\r\n");
+    // Kept only where the length says where this answer ends.
+    let promised = response.content_length();
+    let keep = head.keep && route == "/file" && promised.is_some();
+    reply.push_str(if keep { "\r\n" } else { "Connection: close\r\n\r\n" });
     stream.write_all(reply.as_bytes()).await?;
+    let mut sent = 0;
     while let Some(chunk) = tokio::time::timeout(PIPE_SILENCE, response.chunk()).await.context("the machine stopped sending")?? {
         stream.write_all(&chunk).await?;
+        sent += chunk.len() as u64;
+    }
+    if keep && Some(sent) == promised {
+        return Ok(Some(stream));
     }
     stream.shutdown().await.ok();
-    Ok(())
+    Ok(None)
 }
 
 /// An HTTP request head: its target, the bearer token if one was sent, the
-/// body length it declared, and the byte range it asked for.
+/// body length it declared, the byte range it asked for, and whether the
+/// connection may carry another request after this one's answer.
 struct Head {
     target: String,
     bearer: Option<String>,
     length: Option<u64>,
     range: Option<String>,
+    keep: bool,
 }
 
 /// Reads a request head off `stream`, bounded in size and time. The reader
@@ -1589,7 +1624,7 @@ async fn read_head(
 
     let mut reader = BufReader::new(stream.take(FILE_HEAD_LIMIT));
     let mut line = String::new();
-    let (mut bearer, mut length, mut range) = (None, None, None);
+    let (mut bearer, mut length, mut range, mut close) = (None, None, None, false);
     // The rest of the head is read too, so closing does not reset the
     // connection under a response the client has not finished reading.
     let head = async {
@@ -1606,6 +1641,8 @@ async fn read_head(
                     length = value.trim().parse().ok();
                 } else if name.eq_ignore_ascii_case("range") {
                     range = Some(value.trim().to_string());
+                } else if name.eq_ignore_ascii_case("connection") {
+                    close = value.split(',').any(|v| v.trim().eq_ignore_ascii_case("close"));
                 }
             }
         }
@@ -1615,7 +1652,10 @@ async fn read_head(
         anyhow::bail!("request head over {FILE_HEAD_LIMIT} bytes");
     }
     let target = line.split(' ').nth(1).unwrap_or_default().to_string();
-    Ok((Head { target, bearer, length, range }, reader))
+    // Bytes already read past the head are a body or a pipelined request,
+    // which the next request's `peek` could not see.
+    let keep = line.trim_end().ends_with("HTTP/1.1") && !close && reader.buffer().is_empty();
+    Ok((Head { target, bearer, length, range, keep }, reader))
 }
 
 /// `GET /auth/callback?…`: where drayhq.com sends the browser once the reader
@@ -1708,12 +1748,15 @@ async fn upload(stream: TcpStream, token: &str) -> Result<()> {
 /// anything else.
 ///
 /// Answers a `Range`, without which a video cannot seek and iOS's AVPlayer will
-/// not play at all.
-async fn file(stream: TcpStream, token: &str) -> Result<()> {
+/// not play at all. Hands the connection back where the client may send
+/// another request on it, since a player asks for range after range.
+async fn file(stream: TcpStream, token: &str) -> Result<Option<TcpStream>> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
     let (head, reader) = read_head(stream).await?;
     let range = head.range.clone();
+    let keep = head.keep;
+    let connection = if keep { "" } else { "Connection: close\r\n" };
     let mut stream = reader.into_inner().into_inner();
     let query = head.target.split_once('?').map(|(_, q)| q).unwrap_or_default();
     // A header where the client can set one — the desktop app's proxy — so the
@@ -1730,11 +1773,11 @@ async fn file(stream: TcpStream, token: &str) -> Result<()> {
     let refuse = |status: &str| format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     if !same_token(&given.0, token) {
         stream.write_all(refuse("401 Unauthorized").as_bytes()).await?;
-        return Ok(());
+        return Ok(None);
     }
     let Some(path) = servable(&given.1).await else {
         stream.write_all(refuse("404 Not Found").as_bytes()).await?;
-        return Ok(());
+        return Ok(None);
     };
 
     let mut body = tokio::fs::File::open(&path).await?;
@@ -1743,7 +1786,7 @@ async fn file(stream: TcpStream, token: &str) -> Result<()> {
     let (head, sending) = match byte_span(range.as_deref(), len) {
         ByteSpan::Whole => (
             format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nAccept-Ranges: bytes\r\n{connection}\r\n"
             ),
             len,
         ),
@@ -1752,7 +1795,7 @@ async fn file(stream: TcpStream, token: &str) -> Result<()> {
             let sending = end - start + 1;
             (
                 format!(
-                    "HTTP/1.1 206 Partial Content\r\nContent-Type: {kind}\r\nContent-Length: {sending}\r\nContent-Range: bytes {start}-{end}/{len}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: {kind}\r\nContent-Length: {sending}\r\nContent-Range: bytes {start}-{end}/{len}\r\nAccept-Ranges: bytes\r\n{connection}\r\n"
                 ),
                 sending,
             )
@@ -1762,13 +1805,18 @@ async fn file(stream: TcpStream, token: &str) -> Result<()> {
                 "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{len}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
             stream.write_all(refusal.as_bytes()).await?;
-            return Ok(());
+            return Ok(None);
         }
     };
     stream.write_all(head.as_bytes()).await?;
-    tokio::io::copy(&mut body.take(sending), &mut stream).await?;
+    // A file that shrank under the read sent less than its head promised,
+    // and the client can only find the end of it by the close.
+    let sent = tokio::io::copy(&mut body.take(sending), &mut stream).await?;
+    if keep && sent == sending {
+        return Ok(Some(stream));
+    }
     stream.shutdown().await.ok();
-    Ok(())
+    Ok(None)
 }
 
 #[derive(Debug, PartialEq)]
@@ -3165,6 +3213,45 @@ mod tests {
         assert!(serve(PathBuf::from("/etc/passwd")).await.is_none());
         assert_eq!(content_type(&inside), "image/png");
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// A player's ranges share one connection until it asks for the close.
+    #[tokio::test]
+    async fn ranges_share_one_connection() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let dir = store::get_home_app_dir().await.unwrap().join(format!("attachments/{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clip.mp4");
+        std::fs::write(&path, (0..100u8).collect::<Vec<_>>()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            while let Ok(Some(kept)) = file(stream, "tok").await {
+                stream = kept;
+            }
+        });
+
+        let mut conn = BufReader::new(tokio::net::TcpStream::connect(addr).await.unwrap());
+        let target = format!("/file?token=tok&path={}", form_urlencoded::byte_serialize(path.to_str().unwrap().as_bytes()).collect::<String>());
+        for (range, close, want) in [("0-9", false, 0..10u8), ("50-54", false, 50..55), ("90-", true, 90..100)] {
+            let close = if close { "Connection: close\r\n" } else { "" };
+            let ask = format!("GET {target} HTTP/1.1\r\nHost: x\r\nRange: bytes={range}\r\n{close}\r\n");
+            conn.get_mut().write_all(ask.as_bytes()).await.unwrap();
+            let (mut head, mut line) = (String::new(), String::new());
+            while conn.read_line(&mut line).await.unwrap() > 2 {
+                head.push_str(&line);
+                line.clear();
+            }
+            assert!(head.starts_with("HTTP/1.1 206"), "{head}");
+            assert_eq!(head.contains("Connection: close"), !close.is_empty(), "{head}");
+            let mut body = vec![0; want.len()];
+            conn.read_exact(&mut body).await.unwrap();
+            assert_eq!(body, want.collect::<Vec<_>>());
+        }
+        assert_eq!(conn.read(&mut [0; 1]).await.unwrap(), 0, "closed once asked");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A streamed body larger than one read lands whole under its own name, as
