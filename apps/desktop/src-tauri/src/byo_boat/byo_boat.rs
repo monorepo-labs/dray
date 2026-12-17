@@ -18,8 +18,8 @@
 //! settled; a stopped one stays until then. The provider's own idle stop is
 //! the backstop while this server is down.
 
-#[path = "adapter.rs"]
-pub mod adapter;
+#[path = "plugin.rs"]
+pub mod plugin;
 #[path = "agent37.rs"]
 mod agent37;
 #[path = "boat_api.rs"]
@@ -91,7 +91,7 @@ const IMAGE_NAME: &str = "dray-image";
 
 /// The reader's key on `account`, or the sentence asking for one.
 async fn conn(account: Account) -> Result<Conn, String> {
-    adapter::ensure_loaded().await;
+    plugin::ensure_loaded().await;
     crate::issues::credential(&account.key_name())
         .await
         .filter(|k| !k.is_empty())
@@ -102,7 +102,7 @@ async fn conn(account: Account) -> Result<Conn, String> {
 /// Every account this server holds a key for, in Settings' provider order,
 /// each provider's first account first.
 async fn conns() -> Vec<Conn> {
-    adapter::ensure_loaded().await;
+    plugin::ensure_loaded().await;
     let mut all: Vec<Conn> = crate::issues::credentials_named(|name| Account::of_key_name(name).is_some())
         .await
         .into_iter()
@@ -429,19 +429,19 @@ pub async fn sandbox_accounts() -> Vec<SandboxAccount> {
     futures_util::future::join_all(checks).await
 }
 
-/// The adapters installed on this server (#2247), which Settings offers
+/// The plugins installed on this server (#2247), which Settings offers
 /// beside the built-in providers.
 #[cfg_attr(feature = "desktop", tauri::command)]
-pub async fn sandbox_adapters() -> Vec<adapter::SandboxAdapter> {
-    adapter::ensure_loaded().await;
-    adapter::installed().into_iter().map(adapter::SandboxAdapter::from).collect()
+pub async fn sandbox_plugins() -> Vec<plugin::SandboxPlugin> {
+    plugin::ensure_loaded().await;
+    plugin::installed().into_iter().map(plugin::SandboxPlugin::from).collect()
 }
 
 /// Keeps `key` here once the provider accepts it, replacing any before.
 /// `provider` names the account: one not held yet is a new one.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn boat_connect(key: String, provider: Option<String>) -> Result<BoatAccount, String> {
-    adapter::ensure_loaded().await;
+    plugin::ensure_loaded().await;
     let p = Account::from_arg(provider)?;
     let connected = connect(Target::Account(p), key).await;
     // A remote reader's app counts it instead, as it does a session.
@@ -461,7 +461,7 @@ pub async fn boat_connect(key: String, provider: Option<String>) -> Result<BoatA
 /// replaced the key of one it had not seen.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn sandbox_add(key: String, provider: String) -> Result<SandboxAccount, String> {
-    adapter::ensure_loaded().await;
+    plugin::ensure_loaded().await;
     let p = Provider::parse(&provider).ok_or_else(|| format!("{provider} isn't a sandbox provider"))?;
     let added = connect(Target::Add(p), key).await;
     if !crate::analytics::client_counts() {
@@ -788,7 +788,7 @@ fn stock(p: Provider) -> &'static str {
         Provider::Instabox => instabox::STOCK,
         Provider::Agent37 => agent37::STOCK,
         Provider::E2b => e2b::STOCK,
-        Provider::Adapter(id) => adapter::find(id).map_or("", |a| a.manifest.image.as_str()),
+        Provider::Plugin(id) => plugin::find(id).map_or("", |a| a.manifest.image.as_str()),
     }
 }
 
@@ -839,7 +839,7 @@ async fn install_dray(c: &Conn, id: &str) -> Result<(), String> {
     }
 }
 
-/// Installs Dray on a sandbox made from the stock image, where its adapter
+/// Installs Dray on a sandbox made from the stock image, where its plugin
 /// saves no snapshots to keep Dray's image in. A no-op everywhere else.
 async fn ready_stock(c: &Conn, id: &str) -> Result<(), String> {
     if c.account.snapshots() {
@@ -2268,7 +2268,7 @@ pub async fn boat_base_build(repo: String, current: bool, provider: Option<Strin
         return Err("Sign in to GitHub and an agent first.".into());
     }
     if !p.snapshots() && !p.forks() {
-        return Err(format!("{} can't keep a base: its adapter declares neither snapshot nor fork.", p.label()));
+        return Err(format!("{} can't keep a base: its plugin declares neither snapshot nor fork.", p.label()));
     }
     start(c, repo, BaseJob::Build, Work::Build { current }).await
 }
@@ -3492,7 +3492,7 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
         // serve token, and some providers take none at create: this
         // machine's own are written now, and its server restarted onto them,
         // since one up first may have minted its own. Before the port is
-        // hosted: an adapter with no port of its own is reached through the
+        // hosted: a plugin with no port of its own is reached through the
         // server's relay address, which needs the server up on its token.
         if kept.is_some() || !p.files_at_create() {
             seed(&c, &id, &token, true).await?;
@@ -4054,7 +4054,7 @@ async fn tend(c: &Conn) {
 /// a key for.
 pub async fn watch(sink: crate::sink::Sink) {
     let _ = SINK.set(sink);
-    adapter::ensure_loaded().await;
+    plugin::ensure_loaded().await;
     let mut every = tokio::time::interval(WATCH_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {

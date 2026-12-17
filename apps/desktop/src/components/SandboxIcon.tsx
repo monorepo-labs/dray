@@ -18,7 +18,7 @@ export default function SandboxIcon({ provider, className }: { provider: Sandbox
   }
 }
 
-/// An adapter's mark (#2247): its name's first letter on the tile the others use.
+/// A plugin's mark (#2247): its name's first letter on the tile the others use.
 function LetterIcon({ letter, className }: { letter: string; className?: string }) {
   return (
     <svg viewBox="0 0 24 24" aria-hidden className={className}>

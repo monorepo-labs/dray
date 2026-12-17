@@ -18,6 +18,7 @@ mod library;
 mod memory;
 mod report;
 mod routine;
+mod plugin;
 mod sandbox;
 mod secret;
 mod terminal;
@@ -118,6 +119,10 @@ enum Command {
     /// carry, and set up, build and rebuild each project's base.
     #[command(arg_required_else_help = true)]
     Sandbox(sandbox::Sandbox),
+    /// Plugins on this machine's server: add, list, remove. A sandbox plugin
+    /// brings in a sandbox provider Dray doesn't build in.
+    #[command(subcommand, arg_required_else_help = true)]
+    Plugin(plugin::PluginCommand),
     /// The machines this one reaches: add, list, rename, connect, remove.
     #[command(subcommand, arg_required_else_help = true)]
     Machine(machine::MachineCommand),
@@ -360,7 +365,7 @@ struct New {
     permission_mode: Option<String>,
 
     /// The sandbox machine's size by its spec, with --machine boat (or
-    /// instabox, agent37, e2b, or an adapter's id), like 8cpu-16gb. Boat starts 2cpu-4gb,
+    /// instabox, agent37, e2b, or a plugin's id), like 8cpu-16gb. Boat starts 2cpu-4gb,
     /// 4cpu-8gb, 8cpu-16gb and 16cpu-32gb; a size the provider lacks or the
     /// plan doesn't start is refused. Defaults to the provider's default,
     /// 4cpu-8gb.
@@ -641,6 +646,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::Ask(args) => ask(args),
         Command::Upload(args) => upload::run(args),
         Command::Sandbox(command) => sandbox::run(command),
+        Command::Plugin(command) => plugin::run(command),
         Command::Machine(command) => machine::run(command),
         Command::Server(command) => setup::server(command),
         Command::Login => setup::login(),
@@ -676,10 +682,11 @@ fn machine_refusal(command: &Command) -> Option<String> {
         | Command::Send(_)
         | Command::Ask(_)
         // The provider's key and the bases live on whichever server holds it.
-        | Command::Sandbox(_) => None,
+        | Command::Sandbox(_)
+        | Command::Plugin(_) => None,
         Command::Bot(command) => bot::machine_refusal(command),
         // These act on this machine, or on nothing a server answers.
-        _ => Some("--machine takes session, draft, issue, browser, terminal, share, sandbox and bot commands".into()),
+        _ => Some("--machine takes session, draft, issue, browser, terminal, share, sandbox, plugin and bot commands".into()),
     }
 }
 

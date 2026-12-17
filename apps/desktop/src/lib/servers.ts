@@ -88,9 +88,9 @@ export function useLocalServer(): ServerInfo | null {
 /// which reads this file.
 let PROVIDER_NAMES: Record<Provider, string> = { boat: "Boat", instabox: "Instabox", agent37: "Agent37", e2b: "E2B" };
 
-/// Names adapters (#2247) beside the built-in providers, as `byoBoat` reads them.
-export function nameProviders(adapters: Record<Provider, string>) {
-  PROVIDER_NAMES = { ...adapters, boat: "Boat", instabox: "Instabox", agent37: "Agent37", e2b: "E2B" };
+/// Names plugins (#2247) beside the built-in providers, as `byoBoat` reads them.
+export function nameProviders(plugins: Record<Provider, string>) {
+  PROVIDER_NAMES = { ...plugins, boat: "Boat", instabox: "Instabox", agent37: "Agent37", e2b: "E2B" };
 }
 
 export function serverName(id: ServerId): string {

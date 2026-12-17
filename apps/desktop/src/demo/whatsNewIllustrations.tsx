@@ -1485,11 +1485,11 @@ function AcpAgents() {
   );
 }
 
-/// Rejected sandbox adapters take: a provider's folder, its manifest and its program, as
-/// Cubicle's in docs/sandbox-adapters/ are named, and
+/// Rejected sandbox plugins take: a provider's folder, its manifest and its program, as
+/// Cubicle's in docs/sandbox-plugins/ are named, and
 /// beside it the provider it makes, Cubicle, picked in blue under Boat and
 /// E2B.
-function SandboxAdapterFolder() {
+function SandboxPluginFolder() {
   const { card, well, ink, dim } = INK;
   const file = (name: string) => (
     <span className={cn(UI, "flex flex-1 items-center gap-2 px-3 text-[11px] leading-4", well, ink)}>
@@ -1506,8 +1506,8 @@ function SandboxAdapterFolder() {
             cubicle
           </span>
         </span>
-        {file("adapter.json")}
-        {file("adapter.mjs")}
+        {file("plugin.json")}
+        {file("plugin.mjs")}
       </div>
       <svg width="16" height="16" viewBox="0 0 24 24" className={cn("shrink-0", dim)}>
         <path d="M4 12h14M12 5l7 7-7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" />
@@ -1521,9 +1521,9 @@ function SandboxAdapterFolder() {
   );
 }
 
-/// Sandbox adapters: the providers as slots, the four built in, Cubicle
-/// plugged in through its adapter in blue, and an empty slot for yours.
-function SandboxAdapters() {
+/// Sandbox plugins: the providers as slots, the four built in, Cubicle
+/// plugged in through its plugin in blue, and an empty slot for yours.
+function SandboxPlugins() {
   const { card, ink, dim } = INK;
   const slot = (p: SandboxProvider, on?: boolean) => (
     <span
@@ -1643,10 +1643,10 @@ const ROWS: {
 }[] = [
   { title: "Any ACP agent", takes: { "acp-agents": { name: "Amp, Gemini CLI and goose off the registry; omp, your own command, picked", Art: AcpAgents, card: true } } },
   {
-    title: "Sandbox adapters",
+    title: "Sandbox plugins",
     takes: {
-      "sandbox-adapters": { name: "The pick · Provider slots: four built in, Cubicle plugged in, one for yours", Art: SandboxAdapters, card: true },
-      "sandbox-adapter-folder": { name: "Rejected · Cubicle's folder, and Cubicle picked beside Boat and E2B", Art: SandboxAdapterFolder, card: true },
+      "sandbox-plugins": { name: "The pick · Provider slots: four built in, Cubicle plugged in, one for yours", Art: SandboxPlugins, card: true },
+      "sandbox-plugin-folder": { name: "Rejected · Cubicle's folder, and Cubicle picked beside Boat and E2B", Art: SandboxPluginFolder, card: true },
     },
   },
   { title: "Browser profiles", takes: { "browser-profiles": { name: "Default for every task, Work for a space, Personal; each its own face", Art: BrowserProfiles, card: true } } },

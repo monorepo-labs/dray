@@ -98,7 +98,7 @@ impl Saved {
 
     /// The sandbox provider that made it, as analytics names it: `cloud` for
     /// Dray Cloud, `boat` for a boat sandbox or one on the reader's own Boat,
-    /// `adapter` for any adapter's. `None` for a kept machine.
+    /// `plugin` for any plugin's. `None` for a kept machine.
     pub fn sandbox(&self) -> Option<&'static str> {
         if self.cloud.is_some() {
             Some("cloud")

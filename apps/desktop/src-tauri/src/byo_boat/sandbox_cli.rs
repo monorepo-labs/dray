@@ -5,12 +5,30 @@
 
 use std::time::{Duration, Instant};
 
-use dray_proto::{Response, SandboxCall, SandboxRequest, SandboxSetupChange};
+use dray_proto::{PluginRequest, Response, SandboxCall, SandboxRequest, SandboxSetupChange};
 use serde_json::{json, Value};
 
 use super::sandbox::{Account, Provider};
 use super::{BaseApp, BaseSetup, BoatAccount, BoatBase, EnvSave, SetupSave};
 use crate::cloud_setup::DetectedSetup;
+
+/// Answers one `dray plugin` verb. Every plugin is a sandbox provider today.
+pub async fn answer_plugin(request: PluginRequest) -> Response {
+    super::plugin::ensure_loaded().await;
+    let done = match request {
+        PluginRequest::Add { source } => super::plugin::add(&source).await.map(|p| data(&p)),
+        PluginRequest::List => Ok(data(&super::sandbox_plugins().await)),
+        PluginRequest::Remove { id } => {
+            let id = id.trim().to_ascii_lowercase();
+            let connected = super::conns().await.iter().any(|c| c.account.provider.id() == id);
+            super::plugin::remove(&id, connected).await.map(|()| json!({ "id": id }))
+        }
+    };
+    match done {
+        Ok(data) => Response::Plugin { data },
+        Err(message) => Response::error(message),
+    }
+}
 
 /// Answers one `dray sandbox` verb.
 pub async fn answer(call: SandboxCall) -> Response {
@@ -27,12 +45,11 @@ fn data<T: serde::Serialize>(answer: &T) -> Value {
 }
 
 async fn run(request: SandboxRequest, named: Option<String>) -> Result<Value, String> {
-    super::adapter::ensure_loaded().await;
+    super::plugin::ensure_loaded().await;
     let named = named.as_deref().map(str::trim).filter(|n| !n.is_empty());
     // Every verb but these acts on one account, named or the only one.
     let id = match &request {
         SandboxRequest::Status | SandboxRequest::Connect { .. } | SandboxRequest::Disconnect { .. } => None,
-        SandboxRequest::AdapterAdd { .. } | SandboxRequest::AdapterList | SandboxRequest::AdapterRemove { .. } => None,
         // With nothing held these would act on Boat and say to connect Boat,
         // which reads as the only provider there is.
         SandboxRequest::SignInStart { .. } | SandboxRequest::Build { .. } if named.is_none() && super::conns().await.is_empty() => {
@@ -76,14 +93,6 @@ async fn run(request: SandboxRequest, named: Option<String>) -> Result<Value, St
             Ok(Value::Null)
         }
         SandboxRequest::Log { repo, app } => log(&repo, app, &id).await,
-        SandboxRequest::AdapterAdd { source } => Ok(data(&super::adapter::add(&source).await?)),
-        SandboxRequest::AdapterList => Ok(data(&super::sandbox_adapters().await)),
-        SandboxRequest::AdapterRemove { id } => {
-            let id = id.trim().to_ascii_lowercase();
-            let connected = super::conns().await.iter().any(|c| c.account.provider.id() == id);
-            super::adapter::remove(&id, connected).await?;
-            Ok(json!({ "id": id }))
-        }
     }
 }
 

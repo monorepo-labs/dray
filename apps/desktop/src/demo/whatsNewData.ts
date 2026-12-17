@@ -25,11 +25,11 @@ export const NEXT_RELEASE: Highlight[] = [
     "Amp, Gemini CLI and goose from the ACP registry, and omp added as a command, picked",
     { label: "Open Agents settings", target: "settings/accounts" },
   ),
-  // Sandbox adapters, Cubicle first (#2248).
+  // Sandbox plugins, Cubicle first (#2248).
   card(
     "Plug in any sandbox provider",
-    "An adapter brings a provider in beside Boat, and tasks run on it the same way. Cubicle is the first.",
-    "sandbox-adapters",
+    "A plugin brings a provider in beside Boat, and tasks run on it the same way. Cubicle is the first.",
+    "sandbox-plugins",
     "Boat, Instabox, Agent37 and E2B, Cubicle plugged in, and an empty slot for yours",
     SANDBOXES,
   ),
