@@ -27,6 +27,7 @@ import {
   type CloudOrg,
   type CloudProjectConfig,
   type CloudProjectSummary,
+  detectSetup,
   dollars,
   namesOnly,
   type EnvEdit,
@@ -700,11 +701,11 @@ function SetupView({
   const [busy, setBusy] = useState(false);
   const touched = useRef(false);
 
-  // Read the checkout once; the saved setup wins wherever it says anything.
+  // Read the checkout, or GitHub without one, once; the saved setup wins
+  // wherever it says anything.
   useEffect(() => {
-    if (!checkout) return;
     let live = true;
-    cloudApi.detect(checkout.path, serverOfPath(checkout.path)).then(
+    detectSetup(slug, checkout).then(
       (found) => {
         if (!live || touched.current) return;
         const next = withDetected(config, found);
@@ -717,7 +718,7 @@ function SetupView({
     return () => {
       live = false;
     };
-  }, [checkout, config]);
+  }, [slug, checkout, config]);
 
   const edit = (change: (s: ProjectSave) => ProjectSave, undetect?: string) => {
     touched.current = true;
@@ -1032,12 +1033,24 @@ export function AppRow({
   app,
   open,
   detected,
+  failed = null,
+  fixing = false,
+  onFix,
+  onLog,
   onToggleOpen,
   onChange,
 }: {
   app: CloudApp;
   open: boolean;
   detected: Set<string>;
+  /// Its build's error from the last base build, where it failed.
+  failed?: string | null;
+  /// A Fix task for it is starting.
+  fixing?: boolean;
+  /// Starts a task that mends the base for this app, where one can.
+  onFix?: () => void;
+  /// Opens the full output its failed build left, where it was kept.
+  onLog?: () => void;
   onToggleOpen: () => void;
   onChange: (change: Partial<CloudApp>, undetect?: string) => void;
 }) {
@@ -1062,7 +1075,24 @@ export function AppRow({
           </>
         )}
         <span className="flex-1" />
-        {!open && app.enabled && summary && <span className="text-ui text-muted-foreground">{summary}</span>}
+        {failed ? (
+          <>
+            <span className="text-ui text-destructive">Failed</span>
+            {onLog && (
+              <Button variant="outline" size="sm" onClick={onLog}>
+                Log
+              </Button>
+            )}
+            {onFix && (
+              <Button variant="outline" size="sm" disabled={fixing} onClick={onFix}>
+                {fixing && <Spinner />}
+                Fix
+              </Button>
+            )}
+          </>
+        ) : (
+          !open && app.enabled && summary && <span className="text-ui text-muted-foreground">{summary}</span>
+        )}
         <button
           type="button"
           aria-label={open ? "Collapse" : "Expand"}
@@ -1087,6 +1117,7 @@ export function AppRow({
             detected={detected.has(`${app.path}:test`)}
             onChange={(test) => onChange({ test }, `${app.path}:test`)}
           />
+          {failed && <p className="px-3 pt-1 pb-2 text-xs break-words whitespace-pre-wrap text-destructive">{failed}</p>}
         </>
       )}
     </div>

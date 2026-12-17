@@ -495,6 +495,19 @@ export type AnalyticsSetting = { enabled: boolean,
 locked: boolean, };
 
 /**
+ * An app whose build failed, by its path in the setup.
+ */
+export type AppFailure = { path: string, 
+/**
+ * The lines of its output that say why.
+ */
+error: string, 
+/**
+ * Its full output's key for [`boat_base_log`], where it was kept.
+ */
+log: string | null, };
+
+/**
  * What is on disk.
  */
 export type AppSettings = { 
@@ -558,6 +571,11 @@ cloudBotSize: string | null,
  * `None` is `default`. Kept by the server holding the Boat key.
  */
 boatSize: string | null, 
+/**
+ * The same pick on every other sandbox provider, by its id (`instabox`,
+ * `agent37`, `e2b`): each names its sizes its own way.
+ */
+sandboxSizes: { [key in string]: string }, 
 /**
  * Whether Claude Code is asked for its guess at the next prompt after
  * each turn (#1894). Here because the server spawns the child, turns no
@@ -683,9 +701,10 @@ taskType: string, description: string, };
 export type BaseApp = { name: string, path: string, enabled: boolean, build: string, test: string, };
 
 /**
- * What a base's sandbox is doing: a build, or Dray alone updated on it.
+ * What a base's sandbox is doing: a build, or Dray or the sign-ins alone
+ * updated on it.
  */
-export type BaseJob = "build" | "auto" | "updateDray";
+export type BaseJob = "build" | "auto" | "updateDray" | "signIns";
 
 /**
  * A project's base setup as saved: the fields of Cloud's, env by name alone.
@@ -717,13 +736,18 @@ export type BlockRef = { messageId: string, index: number, };
 export type BlockType = { "type": "text" } | { "type": "thinking" } | { "type": "tool_use", id: string, name: string, };
 
 /**
- * What Settings shows of this server's Boat connection. Never the key.
+ * What Settings shows of this server's connection to a provider account.
+ * Never the key.
  */
 export type BoatAccount = { connected: boolean, 
 /**
- * Who Boat says the key belongs to.
+ * Who the provider says the key belongs to, where it says.
  */
 login: string | null, 
+/**
+ * The org the key acts in, where the provider names one.
+ */
+org: string | null, 
 /**
  * Why the saved key no longer works, where it doesn't.
  */
@@ -781,7 +805,22 @@ auto: AutoRebuild | null,
  * When an auto rebuild last started, or the schedule was set: only a
  * slot after it is due, so setting one never rebuilds at once.
  */
-autoFrom: string | null, };
+autoFrom: string | null, 
+/**
+ * Apps whose build failed in the last build. One app failing leaves the
+ * rest of the base worth saving, so it is marked here, not the build.
+ */
+failedApps: Array<AppFailure>, 
+/**
+ * When the last build was called off, none once another job starts. A
+ * cancel puts the base back as it was, which read as nothing happening.
+ */
+cancelledAt: string | null, 
+/**
+ * The size a build moved up to once a step ran out of memory: every
+ * build after starts there, or at the reader's size where larger.
+ */
+size: string | null, };
 
 /**
  * The sign-ins sandbox's Dray, for Settings to offer an update: every new
@@ -808,7 +847,7 @@ export type BoatPhase = "running" | "stopped" | "resuming";
 export type BoatSize = { id: string, name: string, vcpu: number, memoryGb: number, };
 
 /**
- * The sizes the reader's Boat plan starts, and the one new tasks get.
+ * The sizes the reader's plan starts, and the one new tasks get.
  */
 export type BoatSizes = { sizes: Array<BoatSize>, picked: string, };
 
@@ -876,11 +915,12 @@ order?: number | null,
 autoMerge?: boolean, };
 
 /**
- * A Blobatar face: which silhouette and which hue. Strings and degrees rather
- * than the library's 0–1 trait positions, so a later generation of the
- * library moving its cut points cannot change a face somebody picked.
+ * A bot's face: which shape and which colour, by name. `hue` is the colour as
+ * degrees, the only thing a build from before colour names reads, so every
+ * pick writes the nearest one beside the name; a face saved with no name is
+ * read off its hue alone (#2034).
  */
-export type BotAvatar = { shape: string, hue: number, };
+export type BotAvatar = { shape: string, hue: number, colour?: string, };
 
 /**
  * A packed bot, waiting on the server that packed it to be carried away.
@@ -960,7 +1000,15 @@ defaultBase: string | null,
  */
 dirty: number, };
 
-export type BuildStep = { name: string, detail: string | null, state: StepState, };
+export type BuildStep = { name: string, 
+/**
+ * What the step is working from; once it failed, why it did.
+ */
+detail: string | null, state: StepState, 
+/**
+ * A failed step's full output, by its key for [`boat_base_log`].
+ */
+log: string | null, };
 
 /**
  * Everything that changed between two snapshots.
@@ -1262,6 +1310,13 @@ export type Fix = { "kind": "copy", command: string, } | { "kind": "trust_host",
  * when, in unix ms. What the Tasks row's "Fixing merge conflicts · 3m" reads.
  */
 export type FixAsk = { sessionId: string, pr: number, status: string, at: number, };
+
+/**
+ * Whether this machine's own `gh` can reach a repository, which is what
+ * cloning it here needs. Never an error: the composer reads each answer as a
+ * line under it, and `Unknown` sends anyway, leaving the clone to say why.
+ */
+export type RepoAccess = { "kind": "ok" } | { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_access" } | { "kind": "unknown", detail: string, };
 
 /**
  * A repository the signed-in `gh` user can reach.
@@ -1575,6 +1630,12 @@ settled: boolean, };
  * retitled issue keeps the old words here until the panel reads it back — and
  * that is the right way round, since the alternative is a row that cannot be
  * drawn while the workspace is unreachable.
+ *
+ * **A GitLab ref is written with `"tracker":"github"`**, and read back by its
+ * identifier's shape. It lands in `index.json` and every log's prompts, and a
+ * build from before GitLab fails a variant it cannot spell — the session, or
+ * the whole index, with it. Written as GitHub, an older build draws the tag
+ * and fails only on opening it.
  */
 export type IssueRef = { tracker: IssueTracker, 
 /**
@@ -1594,7 +1655,7 @@ identifier: string, title: string, url: string, };
  * them. Deliberately not a pair of booleans: assigned *and* created is a
  * question nobody asks, and two flags can express it.
  */
-export type IssueScope = "assigned" | "created" | "all";
+export type IssueScope = "assigned" | "created" | "all" | "involved";
 
 export type IssueState = { 
 /**
@@ -1625,7 +1686,7 @@ export type IssueStateKind = "triage" | "backlog" | "unstarted" | "started" | "c
  * Who tracks the issue. On the wire and on disk, which is what kept a session
  * linked to a Linear issue readable when the second variant landed.
  */
-export type IssueTracker = "linear" | "github";
+export type IssueTracker = "linear" | "github" | "gitlab";
 
 /**
  * Why there is nothing to show.
@@ -2133,7 +2194,12 @@ reviewDecision: string | null,
  * What the pull requests page draws on the row, on the open half alone.
  * Absent from a server older than the page.
  */
-listing?: PrListing, };
+listing?: PrListing, 
+/**
+ * A GitLab MR's own squash setting, which its merge menu starts on.
+ * Absent for GitHub, which has no such setting per PR.
+ */
+squashOnMerge?: boolean, };
 
 /**
  * Which of the two connections a mark came from.
@@ -2163,7 +2229,18 @@ viewer: string,
 /**
  * The organizations the reader belongs to, as GitHub lists them.
  */
-orgs: Array<string>, prs: Array<SearchedPr>, };
+orgs: Array<string>, 
+/**
+ * GitHub's pull requests, then the GitLab merge requests of every host
+ * glab is signed in to, newest activity first.
+ */
+prs: Array<SearchedPr>, 
+/**
+ * The GitLab hosts whose read failed, each with glab's sentence, and
+ * `github.com` where GitHub failed and merge requests still list. Where
+ * they do not, GitHub's failure is the command's error, as before.
+ */
+failed: Array<SearchFailed>, };
 
 /**
  * Why there is nothing to show, when the reason is not "this branch has no PR".
@@ -2173,7 +2250,7 @@ orgs: Array<string>, prs: Array<SearchedPr>, };
  * logged out keeps it and names the command that cures it — the reader is in
  * a GitHub repo, and the tab is the only place the app can say so.
  */
-export type PrUnavailable = { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_remote" } | { "kind": "other", "detail": string };
+export type PrUnavailable = { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_remote" } | { "kind": "no_glab" } | { "kind": "glab_not_authenticated", "detail": string } | { "kind": "other", "detail": string };
 
 /**
  * A directory the user attached, and the root a session runs in. Distinct from
@@ -2229,6 +2306,13 @@ lastSelected: string, };
 export type PromptSuggestionEvent = { sessionId: string, text: string, };
 
 /**
+ * A built-in provider, or an adapter the reader installed (#2247), by its
+ * id. Spelled on the wire as its id alone, so an older app reading an
+ * adapter's id sees a provider it doesn't know rather than a parse failure.
+ */
+export type Provider = string;
+
+/**
  * A provider to offer in the Add-account flow.
  */
 export type ProviderChoice = { id: string, label: string, };
@@ -2280,7 +2364,12 @@ comments: Array<PrComment>,
  * The same figures the changes panel shows for a turn, for the same
  * reason: a row naming a PR says nothing about how much of one it is.
  */
-additions: number, deletions: number, changedFiles: number, updatedAt: string, };
+additions: number, deletions: number, changedFiles: number, updatedAt: string, 
+/**
+ * A GitLab MR's own squash setting, which its merge menu starts on.
+ * Absent for GitHub, which has no such setting per PR.
+ */
+squashOnMerge?: boolean, };
 
 /**
  * One question from a [`QuestionsAsked`](AgentEventPayload::QuestionsAsked).
@@ -2459,6 +2548,20 @@ nextRun: string | null, lastResult: RunResult | null, };
 export type RunResult = { outcome: string, text?: string, at: string, };
 
 /**
+ * One account this server holds a key for, as Settings lists it.
+ */
+export type SandboxAccount = { 
+/**
+ * What every `boat_*` command's `provider` argument takes to act on it.
+ */
+id: string, provider: Provider, account: BoatAccount, };
+
+/**
+ * What Settings and `dray sandbox adapter ls` show of one.
+ */
+export type SandboxAdapter = { id: string, name: string, keyUrl: string | null, version: string | null, commands: Array<string>, };
+
+/**
  * What a save did. `Stale` is not an error: the file moved under the reader,
  * so their text is still in the editor and theirs to force through.
  */
@@ -2472,11 +2575,17 @@ export type SaveOutcome = "saved" | "stale";
 export type Schedule = { everyMinutes?: number, at?: string, days: Array<number>, };
 
 /**
+ * One forge the search could not read: a GitLab host, or `github.com`.
+ */
+export type SearchFailed = { host: string, detail: string, };
+
+/**
  * One pull request the search found, with the repo it lives in.
  */
 export type SearchedPr = { 
 /**
- * `owner/name`, the slug `github:` keys and `gh --repo` take.
+ * `owner/name`, the slug `github:` keys and `gh --repo` take; a GitLab
+ * merge request's whole `gitlab:host/path` key, as `prRepoSlug` spells it.
  */
 repo: string, 
 /**
@@ -2590,7 +2699,11 @@ transcription: boolean,
 /**
  * An update landed on the server and it restarts onto it once idle.
  */
-restarting: boolean, 
+restarting: boolean,
+/**
+ * The server opens a second terminal on it rather than joining the first.
+ */
+terminalTabs: boolean,
 /**
  * Stopped and resuming, for a boat sandbox and a Dray Cloud machine alike.
  */
@@ -2619,7 +2732,12 @@ viaMachine: string | null,
  * What machine it is, for Settings' icon: the live welcome's word, else
  * the last one saved, else `Server`.
  */
-kind: ServerKind, };
+kind: ServerKind, 
+/**
+ * The provider a task's sandbox is on, where it is one the reader
+ * brought their own account for: named by it wherever a machine is.
+ */
+provider?: Provider, };
 
 export type ServerKind = "mac" | "linux" | "windows" | "boat" | "cloud" | "server";
 
@@ -3040,6 +3158,13 @@ approvalPolicy: PermissionMode | null, sandbox: string | null, writableRoots: Ar
 export type SetupSave = { branch: string, runtime: string, install: string, workspace: string | null, apps: Array<BaseApp>, env: Array<EnvSave>, };
 
 /**
+ * The ways in a sign-in dialog offers, outside the Agents page: the agent's
+ * own login first, then the key routes `add_agent_account` and the sandbox
+ * take. `providers` is who a key can be for, where the agent asks.
+ */
+export type SignInChoices = { options: Array<AuthOption>, providers: Array<ProviderChoice>, };
+
+/**
  * How the reader chose to sign in, passed through to the site.
  */
 export type SignInMethod = "github" | "google" | "email";
@@ -3059,7 +3184,12 @@ paste: boolean,
 /**
  * Why it failed: Boat's words, or the login's own.
  */
-error: string | null, };
+error: string | null, 
+/**
+ * Failed because the reader took longer than the login waits, or its
+ * sandbox stopped under it: a fresh start gives a new link.
+ */
+expired: boolean, };
 
 /**
  * What [`start`] answers: the page the app opens in the browser.
@@ -3089,7 +3219,12 @@ who: string | null,
 /**
  * The plan, as the CLI names it (`plus`, `pro`…). Codex's alone.
  */
-plan: string | null, at: string, };
+plan: string | null, at: string, 
+/**
+ * The method's label where it was a pasted key ("Anthropic API key"),
+ * none for the agent's own login.
+ */
+method?: string, };
 
 /**
  * One command the user may type. `name` carries no leading slash — the picker
@@ -3542,6 +3677,24 @@ defaultBranch: string | null,
  * over-offering costs a wasted click and under-offering hides the action.
  */
 aheadOfBase: number | null, };
+
+/**
+ * Something to start on, read off a checkout for onboarding's first-task page
+ * when its repository has no open issues or pull requests.
+ */
+export type WorkSuggestion = { title: string, 
+/**
+ * The branch or file it came from, drawn small beside the title.
+ */
+detail: string, 
+/**
+ * Unix seconds of the commit it came from, for a "2d" after `detail`.
+ */
+at: number | null, 
+/**
+ * What the bot is told when it is picked.
+ */
+prompt: string, };
 
 /**
  * What removing this worktree would cost, read once so the dialog and the

@@ -88,7 +88,7 @@ func buildRuns(_ events: [AgentEvent], session: SessionKey, live: Set<String>, b
             answers[id] = r.text
             if r.cut { cut.insert(id) }
         // A prompt abandons every call still open before it, as `buildTurns` reads it.
-        case .userMessage(_, _, _, false, _, _, _, _) where e.subagent == nil:
+        case .userMessage(_, _, _, false, _, _, _, _, _) where e.subagent == nil:
             abandoned.formUnion(open)
             open = []
         default: break
@@ -144,7 +144,7 @@ func runItems(_ events: [AgentEvent], done: Bool) -> [Item] {
         case .assistantText(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
             return .text(id: e.id, text: text)
         // Claude Code logs the brief as the child's first message.
-        case .userMessage(let text, _, _, _, let images, _, _, _):
+        case .userMessage(let text, _, _, _, let images, _, _, _, _):
             return .prompt(id: e.id, text: text, from: nil, images: images)
         // A Claude subagent answers through this call; drawn as a tool row it hid the answer.
         case .toolStarted(_, "SubagentHandback", _, let input, _):

@@ -4,7 +4,7 @@ import { invoke } from "@/lib/transport";
 
 import { noteMergeForStar } from "@/hooks/useStarPrompt";
 import { useWindowFocused } from "@/lib/focus";
-import { asUnavailable, isSettling } from "@/lib/pr";
+import { asUnavailable, cliMissing, isSettling } from "@/lib/pr";
 import { branchChanged, inRepo, panelRead } from "@/lib/prSync";
 import type { MergeMethod, PrUnavailable, PullRequest } from "@/types/events";
 
@@ -95,7 +95,7 @@ const isOpen = (pr: PullRequest) => pr.state === "OPEN";
 /// tab that can only ever say "this went wrong" is one the eye skips past on
 /// every session that will never have a PR.
 export function prTabVisible(prs: PullRequest[], error: PrUnavailable | null): boolean {
-  if (error?.kind === "no_cli" || error?.kind === "not_authenticated") return true;
+  if (cliMissing(error)) return true;
   return prs.length > 0;
 }
 

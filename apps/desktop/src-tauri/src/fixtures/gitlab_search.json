@@ -1,0 +1,448 @@
+{
+ "data": {
+  "currentUser": {
+   "username": "alice",
+   "l0": {
+    "nodes": [
+     {
+      "iid": "1",
+      "webUrl": "https://gitlab.example.com/acme/platform/api/-/merge_requests/1",
+      "sourceBranch": "ready-change",
+      "diffHeadSha": "bd4ce7a7a022af5f1fc6241c01fc6366e0fdabd3",
+      "draft": false,
+      "detailedMergeStatus": "MERGEABLE",
+      "mergeabilityChecks": [
+       {
+        "identifier": "NOT_OPEN",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "DRAFT_STATUS",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "STATUS_CHECKS_MUST_PASS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "JIRA_ASSOCIATION_MISSING",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "MERGE_TIME",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "MERGE_REQUEST_BLOCKED",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "REQUESTED_CHANGES",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "TITLE_REGEX",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "SECURITY_POLICY_VIOLATIONS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "LOCKED_LFS_FILES",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "DISCUSSIONS_NOT_RESOLVED",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "CI_MUST_PASS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "COMMITS_STATUS",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "LOCKED_PATHS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "NOT_APPROVED",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "SECURITY_POLICY_PIPELINE_CHECK",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "NEED_REBASE",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "CONFLICT",
+        "status": "SUCCESS"
+       }
+      ],
+      "conflicts": false,
+      "approved": false,
+      "squashOnMerge": false,
+      "reviewers": {
+       "nodes": [
+        {
+         "username": "alice",
+         "mergeRequestInteraction": {
+          "reviewState": "UNREVIEWED"
+         }
+        }
+       ]
+      },
+      "headPipeline": null,
+      "title": "Add the ready change",
+      "updatedAt": "2026-12-11T10:19:48Z",
+      "projectId": 7,
+      "sourceProjectId": 7,
+      "userNotesCount": 1,
+      "author": {
+       "username": "alice",
+       "avatarUrl": "/uploads/-/system/user/avatar/24/avatar.png?v=1"
+      },
+      "diffStatsSummary": {
+       "additions": 3,
+       "deletions": 0
+      }
+     },
+     {
+      "iid": "2",
+      "webUrl": "https://gitlab.example.com/acme/platform/api/-/merge_requests/2",
+      "sourceBranch": "draft-change",
+      "diffHeadSha": "0ecf7f07b2947c3a9078ed230182fdee76aecd96",
+      "draft": true,
+      "detailedMergeStatus": "DRAFT_STATUS",
+      "mergeabilityChecks": [
+       {
+        "identifier": "NOT_OPEN",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "DRAFT_STATUS",
+        "status": "FAILED"
+       },
+       {
+        "identifier": "STATUS_CHECKS_MUST_PASS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "JIRA_ASSOCIATION_MISSING",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "MERGE_TIME",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "MERGE_REQUEST_BLOCKED",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "REQUESTED_CHANGES",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "TITLE_REGEX",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "SECURITY_POLICY_VIOLATIONS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "LOCKED_LFS_FILES",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "DISCUSSIONS_NOT_RESOLVED",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "CI_MUST_PASS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "COMMITS_STATUS",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "LOCKED_PATHS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "NOT_APPROVED",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "SECURITY_POLICY_PIPELINE_CHECK",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "NEED_REBASE",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "CONFLICT",
+        "status": "SUCCESS"
+       }
+      ],
+      "conflicts": false,
+      "approved": false,
+      "squashOnMerge": false,
+      "reviewers": {
+       "nodes": []
+      },
+      "headPipeline": null,
+      "title": "Draft: Add the draft change",
+      "updatedAt": "2026-12-11T10:19:30Z",
+      "projectId": 7,
+      "sourceProjectId": 7,
+      "userNotesCount": 0,
+      "author": {
+       "username": "alice",
+       "avatarUrl": "/uploads/-/system/user/avatar/24/avatar.png?v=1"
+      },
+      "diffStatsSummary": {
+       "additions": 3,
+       "deletions": 0
+      }
+     }
+    ]
+   },
+   "l1": {
+    "nodes": [
+     {
+      "iid": "1",
+      "webUrl": "https://gitlab.example.com/acme/platform/api/-/merge_requests/1",
+      "sourceBranch": "ready-change",
+      "diffHeadSha": "bd4ce7a7a022af5f1fc6241c01fc6366e0fdabd3",
+      "draft": false,
+      "detailedMergeStatus": "MERGEABLE",
+      "mergeabilityChecks": [
+       {
+        "identifier": "NOT_OPEN",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "DRAFT_STATUS",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "STATUS_CHECKS_MUST_PASS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "JIRA_ASSOCIATION_MISSING",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "MERGE_TIME",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "MERGE_REQUEST_BLOCKED",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "REQUESTED_CHANGES",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "TITLE_REGEX",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "SECURITY_POLICY_VIOLATIONS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "LOCKED_LFS_FILES",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "DISCUSSIONS_NOT_RESOLVED",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "CI_MUST_PASS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "COMMITS_STATUS",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "LOCKED_PATHS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "NOT_APPROVED",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "SECURITY_POLICY_PIPELINE_CHECK",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "NEED_REBASE",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "CONFLICT",
+        "status": "SUCCESS"
+       }
+      ],
+      "conflicts": false,
+      "approved": false,
+      "squashOnMerge": false,
+      "reviewers": {
+       "nodes": [
+        {
+         "username": "alice",
+         "mergeRequestInteraction": {
+          "reviewState": "UNREVIEWED"
+         }
+        }
+       ]
+      },
+      "headPipeline": null,
+      "title": "Add the ready change",
+      "updatedAt": "2026-12-11T10:19:48Z",
+      "projectId": 7,
+      "sourceProjectId": 7,
+      "userNotesCount": 1,
+      "author": {
+       "username": "alice",
+       "avatarUrl": "/uploads/-/system/user/avatar/24/avatar.png?v=1"
+      },
+      "diffStatsSummary": {
+       "additions": 3,
+       "deletions": 0
+      }
+     }
+    ]
+   },
+   "l2": {
+    "nodes": [
+     {
+      "iid": "1",
+      "webUrl": "https://gitlab.example.com/acme/platform/api/-/merge_requests/1",
+      "sourceBranch": "ready-change",
+      "diffHeadSha": "bd4ce7a7a022af5f1fc6241c01fc6366e0fdabd3",
+      "draft": false,
+      "detailedMergeStatus": "MERGEABLE",
+      "mergeabilityChecks": [
+       {
+        "identifier": "NOT_OPEN",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "DRAFT_STATUS",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "STATUS_CHECKS_MUST_PASS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "JIRA_ASSOCIATION_MISSING",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "MERGE_TIME",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "MERGE_REQUEST_BLOCKED",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "REQUESTED_CHANGES",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "TITLE_REGEX",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "SECURITY_POLICY_VIOLATIONS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "LOCKED_LFS_FILES",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "DISCUSSIONS_NOT_RESOLVED",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "CI_MUST_PASS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "COMMITS_STATUS",
+        "status": "SUCCESS"
+       },
+       {
+        "identifier": "LOCKED_PATHS",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "NOT_APPROVED",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "SECURITY_POLICY_PIPELINE_CHECK",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "NEED_REBASE",
+        "status": "INACTIVE"
+       },
+       {
+        "identifier": "CONFLICT",
+        "status": "SUCCESS"
+       }
+      ],
+      "conflicts": false,
+      "approved": false,
+      "squashOnMerge": false,
+      "reviewers": {
+       "nodes": [
+        {
+         "username": "alice",
+         "mergeRequestInteraction": {
+          "reviewState": "UNREVIEWED"
+         }
+        }
+       ]
+      },
+      "headPipeline": null,
+      "title": "Add the ready change",
+      "updatedAt": "2026-12-11T10:19:48Z",
+      "projectId": 7,
+      "sourceProjectId": 7,
+      "userNotesCount": 1,
+      "author": {
+       "username": "alice",
+       "avatarUrl": "/uploads/-/system/user/avatar/24/avatar.png?v=1"
+      },
+      "diffStatsSummary": {
+       "additions": 3,
+       "deletions": 0
+      }
+     }
+    ]
+   }
+  }
+ }
+}

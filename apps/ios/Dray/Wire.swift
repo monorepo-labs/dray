@@ -314,6 +314,8 @@ struct LiveState: Decodable {
     /// Every session's open questions (#1937), kept on disk by the server. Absent
     /// from a server that predates them, which keeps none.
     let questions: [Lenient<OpenQuestion>]?
+    /// Each session's suggested next prompt (#1894); absent from a server that makes none.
+    let suggestions: [PromptSuggestion]?
 }
 
 /// What a sent message replies to (#1937): a message in the chat, an open
@@ -405,7 +407,8 @@ struct StallRow: Decodable, Hashable {
     let machine: String?
     /// Its machine did not answer: nothing to open, merged through GitHub by `repo`.
     let offline: Bool
-    /// `owner/name`, for merging through the bot's server a task the phone cannot reach.
+    /// `owner/name`, or a GitLab project's `gitlab:` key, for merging through the bot's
+    /// server a task the phone cannot reach.
     let repo: String?
 }
 
@@ -483,6 +486,12 @@ struct HeldChanged: Decodable {
     let held: [HeldFlag]
 }
 
+/// `prompt_suggestion`: Claude Code's guess at the reader's next prompt (#1894), never logged.
+struct PromptSuggestion: Decodable {
+    let sessionId: String
+    let text: String
+}
+
 struct StatusEvent: Decodable {
     let sessionId: String
     let status: String
@@ -509,14 +518,18 @@ struct Queued: Decodable, Hashable {
     let id: String
     let text: String
     let attachmentPaths: [String]
+    /// A relayed prompt's clamp, read off its sender so it holds the same length once delivered.
+    let lines: Int
 
-    enum CodingKeys: String, CodingKey { case id, text, attachmentPaths }
+    enum CodingKeys: String, CodingKey { case id, text, attachmentPaths, from }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         text = try c.decode(String.self, forKey: .text)
         attachmentPaths = (try? c.decode([String].self, forKey: .attachmentPaths)) ?? []
+        let from = try? c.decodeIfPresent(Sender.self, forKey: .from)
+        lines = clampLines(fromId: from?.sessionId, routine: from?.routine ?? false)
     }
 }
 
@@ -666,6 +679,7 @@ private struct Sender: Decodable {
     let title: String?
     let sessionId: String?
     let botId: String?
+    let routine: Bool?
 }
 
 enum Payload: Decodable {
@@ -674,7 +688,7 @@ enum Payload: Decodable {
     /// `kickoff` is Dray's own prompt (a bot's greeting or review), drawn as nothing; `fromBot` names a bot that sent it.
     /// `replyTo`: what it answers, quoted at the top of its bubble.
     case userMessage(text: String, fromTitle: String?, fromId: String?, queued: Bool, images: [ImageRef],
-                     kickoff: Bool = false, fromBot: String? = nil, replyTo: ReplyRef? = nil)
+                     kickoff: Bool = false, fromBot: String? = nil, replyTo: ReplyRef? = nil, fromRoutine: Bool = false)
     case assistantText(String)
     case toolStarted(callId: String, name: String, toolType: String, input: JSON, title: String?)
     case toolCompleted(callId: String, result: ToolResult)
@@ -731,7 +745,8 @@ enum Payload: Decodable {
                     images: decodeImages(c),
                     kickoff: (try? c.decode(Bool.self, forKey: "kickoff")) ?? false,
                     fromBot: from?.botId,
-                    replyTo: try? c.decodeIfPresent(ReplyRef.self, forKey: "replyTo"))
+                    replyTo: try? c.decodeIfPresent(ReplyRef.self, forKey: "replyTo"),
+                    fromRoutine: from?.routine ?? false)
             case "assistant_text":
                 self = .assistantText(try c.decode(String.self, forKey: "text"))
             case "tool_call_started":
@@ -835,8 +850,14 @@ struct MergeCard: Decodable, Hashable {
     var repo: String? = nil
 
     /// Where `pr_marks` and `merge_pr` run on the chat's server: the checkout, or for a
-    /// task on another machine the GitHub slug, read through `gh` (`cardRepo`).
-    var prPath: String { repo.map { "github:\($0)" } ?? projectPath }
+    /// task on another machine its repo's key, read through `gh` or `glab` (`cardRepo`).
+    var prPath: String { repo.map(slugKey) ?? projectPath }
+}
+
+/// The key a server reads a repo's PRs through with no checkout: `github:owner/name`,
+/// or a GitLab project's `gitlab:host/group/project` as it already is (`slugKey` in `pr.ts`).
+func slugKey(_ slug: String) -> String {
+    slug.hasPrefix("gitlab:") ? slug : "github:\(slug)"
 }
 
 /// `dray session issue-card`'s card: one repo's issues, as GitHub had them when posted.

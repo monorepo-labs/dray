@@ -7,8 +7,9 @@
 //! holds, so one stays open after its card is gone with the child. And a check
 //! on the harness's cheapest model reads the agent's last message against the
 //! reader's next one, filing a question that went unanswered and closing open
-//! ones the reader settled. A second check at each turn's end closes the ones
-//! the agent's newest message asks again or replaces.
+//! ones the reader settled. A second check at each turn's end moves the ones
+//! the agent's newest message asks again onto it, and closes the ones it says
+//! it decided or withdrew.
 //!
 //! A question still in the agent's latest message is on screen, so it is kept
 //! back from clients (`in_view`) until a turn ends on a newer one.
@@ -306,24 +307,22 @@ fn checks(session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     CHECKS.lock().unwrap_or_else(|e| e.into_inner()).entry(session_id.to_string()).or_default().clone()
 }
 
-/// What the agent is told ahead of the reader's words when they reply. One
-/// quoted block, capped, since a long message is the agent's own and it
-/// already has it.
-pub fn quote_for_agent(reply: &ReplyRef) -> String {
-    const MAX: usize = 600;
-    let text = reply.text.trim();
-    let cut: String = text.chars().take(MAX).collect();
-    let cut = if cut.len() < text.len() { format!("{cut}…") } else { cut };
-    let quoted = cut.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
+/// What the agent is told ahead of the reader's words when they reply: the
+/// message's id, never its text (#2020). The agent wrote it and usually still
+/// has it; where unsure, `dray session message` reads it back by that id.
+pub fn quote_for_agent(reply: &ReplyRef) -> Option<String> {
     if let Some(task) = &reply.task_id {
         let need = reply.need.as_deref().map(|n| format!(", which needs: {n}")).unwrap_or_default();
-        return format!("[The user is replying about your task \"{text}\" (session {task}){need}]");
+        return Some(format!("[The user is replying about your task \"{}\" (session {task}){need}]", reply.text.trim()));
     }
-    let lead = match reply.question_id {
-        Some(_) => "[The user is answering your question:]",
-        None => "[The user is replying to this message:]",
+    // A question's own id where it has one: its text is the question alone,
+    // where the message's would be everything around it too.
+    let (lead, id) = match (&reply.question_id, &reply.event_id) {
+        (Some(q), _) => ("Answering your question", q.as_str()),
+        (None, Some(e)) => ("Replying to message", e.as_str()),
+        (None, None) => return None,
     };
-    format!("{lead}\n{quoted}")
+    Some(format!("[{lead} {id}; `dray session message {id}` prints it]"))
 }
 
 /// Watches a session's events for the harness's own question tool: each
@@ -372,7 +371,7 @@ pub fn note_event(session_id: &str, event: &AgentEvent, app: &Sink) {
 }
 
 /// A turn's end: questions filed in it get the message they were asked in, the
-/// ones its last message asks again or replaces close, and what is left from
+/// ones its last message asks again move onto it, and what is left from
 /// an earlier message goes on the card. All here and in that order, so a
 /// question the agent re-asks never shows for the seconds the check takes.
 /// After any check on the reader's message, which may file one.
@@ -456,9 +455,11 @@ async fn latest_said(session_id: &str) -> Option<(String, String)> {
     .flatten()
 }
 
-/// Closes the open questions the agent's newest message asks again, replaces,
-/// settles itself or makes moot. Skipped, at no cost, where none was asked
-/// before it.
+/// Reads the open questions against the agent's newest message: one it asks
+/// again moves onto that message, held back while it is on screen, and one it
+/// decided or withdrew itself closes. Moving rather than closing is the point:
+/// a bot's "still waiting on X" closed X, and the card lost it (#2022).
+/// Skipped, at no cost, where none was asked before it.
 async fn check_reasked(session_id: &str, harness: Harness, newest: &str, text: &str, app: &Sink) -> Result<()> {
     let open: Vec<OpenQuestion> = for_session(session_id)
         .into_iter()
@@ -469,24 +470,54 @@ async fn check_reasked(session_id: &str, harness: Harness, newest: &str, text: &
     }
     let started = Instant::now();
     let answer = ask_cheap(harness, &reask_prompt(&open, text), "checking for re-asked questions").await?;
-    let closed = numbers(&answer, "closed").with_context(|| format!("no verdict in {answer:?}"))?;
-    eprintln!("[questions] {session_id}: re-asked {closed:?} on {} in {}ms", harness.label(), started.elapsed().as_millis());
-    let ids: Vec<&str> =
-        closed.iter().filter_map(|n| n.checked_sub(1).and_then(|i| open.get(i))).map(|q| q.id.as_str()).collect();
-    if !ids.is_empty() {
-        close_where(session_id, app, |q| ids.contains(&q.id.as_str()));
+    let v = json(&answer).with_context(|| format!("no verdict in {answer:?}"))?;
+    let (asked, settled) = (list(&v, "asked_again"), list(&v, "settled"));
+    eprintln!(
+        "[questions] {session_id}: asked again {asked:?}, settled {settled:?} on {} in {}ms",
+        harness.label(),
+        started.elapsed().as_millis()
+    );
+    let pick = |ns: &[usize]| -> Vec<String> {
+        ns.iter().filter_map(|n| n.checked_sub(1).and_then(|i| open.get(i))).map(|q| q.id.clone()).collect()
+    };
+    let (asked, settled) = (pick(&asked), pick(&settled));
+    move_to(session_id, &asked, newest, text, app);
+    // Asked again wins over settled: a model naming one question in both is
+    // unsure, and keeping a question open is the cheaper mistake.
+    let settled: Vec<String> = settled.into_iter().filter(|id| !asked.contains(id)).collect();
+    if !settled.is_empty() {
+        close_where(session_id, app, |q| settled.contains(&q.id));
     }
     Ok(())
 }
 
+/// Points questions at the message that asks them again, which keeps them off
+/// the card while that message is on screen.
+fn move_to(session_id: &str, ids: &[String], event_id: &str, text: &str, app: &Sink) {
+    edit(app, |open| {
+        let mut touched = vec![];
+        for q in open.iter_mut().filter(|q| q.session_id == session_id && ids.contains(&q.id)) {
+            q.event_id = Some(event_id.to_string());
+            q.context = Some(capped(text));
+            q.in_view = true;
+            touched.push(session_id.to_string());
+        }
+        ((), touched)
+    });
+}
+
 fn reask_prompt(open: &[OpenQuestion], newest: &str) -> String {
     format!(
-        "A coding agent asked its user these questions earlier. They are still open, numbered:\n{}\n\n\
+        "A coding agent asked its user these questions earlier. The user has not answered them yet. Numbered:\n{}\n\n\
          The agent's newest message:\n<<<\n{}\n>>>\n\n\
-         Which numbered questions does the newest message close? It closes one it asks again in any words \
-         (\"What should I work on?\" and \"What's on your mind?\" ask the same thing), one it replaces with a different question, \
-         one it answers or decides itself, and one it makes moot. A message about other things closes none.\n\n\
-         Reply with only this JSON: {{\"closed\": [numbers]}}",
+         Sort the numbered questions:\n\
+         - asked_again: the newest message asks it again or reminds the user of it, in any words \
+         (\"What should I work on?\" and \"What's on your mind?\" ask the same thing). It is still waiting on the answer.\n\
+         - settled: the newest message says outright that it no longer needs the user's answer: \
+         it made the decision itself, or it withdrew the question.\n\
+         Leave out every other question, including any the message does not mention. \
+         A message about other things leaves them all out. When unsure, leave a question out.\n\n\
+         Reply with only this JSON: {{\"asked_again\": [numbers], \"settled\": [numbers]}}",
         numbered(open),
         clip(newest, 3000)
     )
@@ -601,7 +632,11 @@ async fn check(session_id: &str, harness: Harness, event_id: &str, reply: &str, 
     if !settled.is_empty() {
         close_where(session_id, app, |q| settled.contains(&q.id.as_str()));
     }
-    if let (Some(question), Some(asked_in)) = (verdict.unanswered, last) {
+    // A message whose questions are already open was read when they were
+    // filed or moved there; reading it again filed them a second time, merged
+    // into one row, since the model ignores "already in the open list".
+    let tracked = |(event, _): &(String, String)| open.iter().any(|q| q.event_id.as_ref() == Some(event));
+    if let (Some(question), Some(asked_in)) = (verdict.unanswered, last.filter(|l| !tracked(l))) {
         file(session_id, &question, QuestionSource::Detected, None, Some(asked_in), app);
     }
     Ok(())
@@ -609,15 +644,22 @@ async fn check(session_id: &str, harness: Harness, event_id: &str, reply: &str, 
 
 /// One prompt on the harness's cheapest model, answering its text.
 async fn ask_cheap(harness: Harness, prompt: &str, what: &str) -> Result<String> {
+    if std::env::var("DRAY_DEBUG_QUESTIONS").is_ok_and(|v| v == "log") {
+        eprintln!("[questions] {what} prompt:\n{prompt}");
+    }
     let mut cmd = crate::title::cheap_command(harness, prompt, SYSTEM).await?;
     if harness == Harness::ClaudeCode {
         cmd.args(["--output-format", "json"]);
     }
     let ran = crate::title::run_cheap(cmd, harness, DEADLINE, what).await?;
-    match harness {
-        Harness::ClaudeCode => claude_result(&ran.stdout),
-        _ => Ok(ran.stdout),
+    let answer = match harness {
+        Harness::ClaudeCode => claude_result(&ran.stdout)?,
+        _ => ran.stdout,
+    };
+    if std::env::var("DRAY_DEBUG_QUESTIONS").is_ok_and(|v| v == "log") {
+        eprintln!("[questions] {what} answer: {answer}");
     }
+    Ok(answer)
 }
 
 fn numbered(open: &[OpenQuestion]) -> String {
@@ -635,10 +677,11 @@ fn prompt(open: &[OpenQuestion], last: Option<&str>, reply: &str) -> String {
          Questions the agent asked earlier that are still open, numbered:\n{open}\n\n\
          The agent's last message:\n<<<\n{last}\n>>>\n\n\
          The user's reply:\n<<<\n{}\n>>>\n\n\
-         A reply settles a question when it takes the question up in any way, not only by a yes, a no or one of the offered options: \
-         deciding, declining, a counter-proposal, a change to what was proposed, a different idea instead, \
-         or a fact that makes the question or its options moot. Only a reply that ignores the question, \
-         like a greeting or a request about something else, leaves it unanswered.\n\n\
+         A reply settles a question when it takes that question up, not only by a yes, a no or one of the offered options: \
+         deciding, declining, a counter-proposal or a different choice on the same subject, \
+         or a fact that makes the question or its options moot. A reply that does not touch the question's subject leaves it open: \
+         a greeting, thanks, a question back, or a request about something else, however much work it asks for. \
+         Settling one question settles no other. When unsure, leave it open.\n\n\
          1. Which numbered open questions does the reply settle?\n\
          2. Did the agent's last message ask the user something they must answer or decide before the work can go the right way, which the reply does not settle? Ignore questions the reply settles, questions already in the open list, rhetorical questions, and offers like \"Anything else?\" that need no decision. If so, write that question in the agent's own words, as one sentence ending with \"?\".\n\n\
          Reply with only this JSON: {{\"answered\": [numbers], \"unanswered\": \"the question, or an empty string\"}}",
@@ -676,10 +719,6 @@ fn json(answer: &str) -> Option<serde_json::Value> {
 
 fn list(v: &serde_json::Value, key: &str) -> Vec<usize> {
     v[key].as_array().map(|a| a.iter().filter_map(|n| n.as_u64()).map(|n| n as usize).collect()).unwrap_or_default()
-}
-
-fn numbers(answer: &str, key: &str) -> Option<Vec<usize>> {
-    json(answer).map(|v| list(&v, key))
 }
 
 fn verdict(answer: &str) -> Option<Verdict> {
@@ -747,9 +786,25 @@ mod tests {
     }
 
     #[test]
-    fn reads_closed_numbers() {
-        assert_eq!(numbers("Sure: {\"closed\": [1, 3]}", "closed"), Some(vec![1, 3]));
-        assert_eq!(numbers("{\"closed\": []}", "closed"), Some(vec![]));
+    fn reads_a_reask_verdict() {
+        let v = json("Sure: {\"asked_again\": [1, 3], \"settled\": [\"2\"]}").unwrap();
+        assert_eq!(list(&v, "asked_again"), [1, 3]);
+        assert!(list(&v, "settled").is_empty(), "a number as a string is no number");
+    }
+
+    #[test]
+    fn a_reasked_question_moves_and_stays_open() {
+        let sink = Sink::new(|_, _| {});
+        let s = "reasked-session";
+        file(s, "Keep the cap?", QuestionSource::Filed, None, Some(("asked".into(), "Keep the cap?".into())), &sink);
+        off_screen(s, "a-later-message", &sink);
+        assert_eq!(sent(s), ["Keep the cap?"]);
+        let id = for_session(s)[0].id.clone();
+        move_to(s, &[id], "reminder", "Still waiting on the cap.", &sink);
+        assert!(sent(s).is_empty(), "held back while the reminder is on screen");
+        assert_eq!(for_session(s).len(), 1, "still open");
+        off_screen(s, "after-the-reminder", &sink);
+        assert_eq!(sent(s), ["Keep the cap?"]);
     }
 
     #[test]
@@ -759,10 +814,17 @@ mod tests {
     }
 
     #[test]
-    fn quotes_a_reply_for_the_agent() {
-        let reply = ReplyRef { text: "Keep it?\nOr drop it?".into(), question_id: Some("q".into()), ..Default::default() };
-        assert_eq!(quote_for_agent(&reply), "[The user is answering your question:]\n> Keep it?\n> Or drop it?");
+    fn a_reply_names_its_message_by_id() {
+        let question = ReplyRef {
+            event_id: Some("e1".into()),
+            text: "Keep it?\nOr drop it?".into(),
+            question_id: Some("q1".into()),
+            ..Default::default()
+        };
+        assert_eq!(quote_for_agent(&question).unwrap(), "[Answering your question q1; `dray session message q1` prints it]");
+        let message = ReplyRef { event_id: Some("e1".into()), text: "x".repeat(2000), ..Default::default() };
+        assert_eq!(quote_for_agent(&message).unwrap(), "[Replying to message e1; `dray session message e1` prints it]");
         let task = ReplyRef { text: "Dark mode".into(), task_id: Some("t1".into()), need: Some("Pick a default".into()), ..Default::default() };
-        assert_eq!(quote_for_agent(&task), "[The user is replying about your task \"Dark mode\" (session t1), which needs: Pick a default]");
+        assert_eq!(quote_for_agent(&task).unwrap(), "[The user is replying about your task \"Dark mode\" (session t1), which needs: Pick a default]");
     }
 }

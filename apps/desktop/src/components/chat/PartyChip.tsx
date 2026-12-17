@@ -33,7 +33,7 @@ export function PartyChip({
       <span className="flex shrink-0 -space-x-2">
         {parties.slice(0, 3).map((p) => (
           <span key={p.id} className="size-5">
-            <BotAvatar still seed={p.id} avatar={p.avatar ?? seededAvatar(p.id)} className="block size-5 scale-[1.18]" />
+            <BotAvatar still seed={p.id} avatar={p.avatar ?? seededAvatar(p.id)} className="block size-5" />
           </span>
         ))}
       </span>

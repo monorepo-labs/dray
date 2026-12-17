@@ -14,10 +14,11 @@ use crate::{
         claude_code::{
             parser::{
                 self, AskUserQuestionInput, AssistantMessage, ContentBlock, ContentDelta,
-                ControlRequest, PermissionRequest, ResultEvent, StreamFrame, SystemEvent,
+                ControlRequest, ElicitationRequest, PermissionRequest, ResultEvent, StreamFrame, SystemEvent,
                 UserContent, UserContentBlock, UserMessage, ASK_USER_QUESTION,
             },
-            permissions::{PendingPermissions, PendingRequest},
+            nudge,
+            permissions::{self, PendingPermissions, PendingRequest},
             ClaudeCodeEvent,
         },
         Harness,
@@ -66,6 +67,8 @@ pub struct Mapper {
     pending_permissions: PendingPermissions,
     /// The session every line so far belonged to. See [`Self::build`].
     session_id: Option<String>,
+    /// This turn's replies, for dropping one the CLI's nudge drew again.
+    turn: nudge::Turn,
 }
 
 /// A mapper with a counter of its own, for tests and one-off mapping. The real
@@ -87,6 +90,7 @@ impl Mapper {
             subagent_seq: HashMap::new(),
             pending_permissions,
             session_id: None,
+            turn: nudge::Turn::default(),
         }
     }
 
@@ -112,8 +116,12 @@ impl Mapper {
                 parent_tool_use_id,
                 ..
             } => {
+                let held = parent_tool_use_id.is_none() && self.turn.holds_stream();
                 let subagent = subagent(parent_tool_use_id, None);
                 let payload = self.handle_stream_event(event)?;
+                if held && matches!(payload, Some(AgentEventPayload::Delta(_))) {
+                    return Ok(None);
+                }
                 Ok(payload.map(|p| self.build(session_id, subagent, None, p)))
             }
 
@@ -134,6 +142,11 @@ impl Mapper {
                 }
 
                 let payload = self.handle_assistant_msg(message, parent_tool_use_id.as_deref())?;
+                if let (None, Some(AgentEventPayload::AssistantText { text, .. })) = (&parent_tool_use_id, &payload) {
+                    if !self.turn.keep(text) {
+                        return Ok(None);
+                    }
+                }
                 let subagent = subagent(parent_tool_use_id, subagent_type);
                 Ok(payload.map(|p| self.build(session_id, subagent, None, p)))
             }
@@ -156,6 +169,9 @@ impl Mapper {
                 // than to reconstruct the model's context, so neither is ours
                 // to keep.
                 if is_replay || is_synthetic {
+                    if is_synthetic && parent_tool_use_id.is_none() {
+                        self.turn.note_synthetic(user_text(&message));
+                    }
                     return Ok(None);
                 }
 
@@ -172,9 +188,15 @@ impl Mapper {
                     ResultEvent::Unrecognized => self.session_id.clone().unwrap_or_default(),
                 };
 
-                let payload = self
+                let mut payload = self
                     .handle_result_event(result_event)
                     .with_context(|| format!("mapping result event for session {session_id}"))?;
+                if let AgentEventPayload::TurnCompleted { status: TurnStatus::Success, final_text, .. } = &mut payload {
+                    if let Some(shown) = self.turn.final_text() {
+                        *final_text = Some(shown.to_string());
+                    }
+                }
+                self.turn.reset();
                 Ok(Some(self.build(session_id, None, None, payload)))
             }
 
@@ -250,14 +272,19 @@ impl Mapper {
                 request_id,
                 request,
             } => {
-                let ControlRequest::CanUseTool(request) = request else {
+                let session_id = self.session_id.clone().unwrap_or_default();
+
+                let request = match request {
+                    ControlRequest::CanUseTool(request) => request,
+                    // Only one the read loop judged drawable reaches here.
+                    ControlRequest::Elicitation(elicitation) => {
+                        return Ok(Some(self.elicitation_card(session_id, request_id, elicitation)));
+                    }
                     // Answered in the read loop, which owns the pipe back. The
                     // request needs a reply either way, and this one can't
                     // become a question the user could answer.
-                    return Ok(None);
+                    _ => return Ok(None),
                 };
-
-                let session_id = self.session_id.clone().unwrap_or_default();
 
                 if let Some((pending, payload)) = as_questions(&request_id, &request) {
                     self.pending_permissions
@@ -304,6 +331,39 @@ impl Mapper {
                 Ok(Some(self.build(session_id, None, None, payload)))
             }
         }
+    }
+
+    /// An MCP server's confirmation on the permission card, as Codex draws an
+    /// MCP tool approval. The server's own sentence is the card's subject.
+    fn elicitation_card(
+        &mut self,
+        session_id: String,
+        request_id: String,
+        request: ElicitationRequest,
+    ) -> AgentEvent {
+        let (pending, options) = permissions::pending_for_elicitation(&request_id, &request);
+        self.pending_permissions
+            .lock()
+            .expect("pending permissions mutex poisoned")
+            .insert(request_id.clone(), pending);
+
+        let server = request.mcp_server_name;
+        let message = Some(request.message).filter(|m| !m.trim().is_empty());
+        let payload = AgentEventPayload::PermissionRequested {
+            tool_use_id: request_id.clone(),
+            request_id,
+            tool_name: server.clone(),
+            display_name: request.display_name.or_else(|| Some(server.clone())),
+            title: request.title.or(Some(server)),
+            description: message.or(request.description),
+            input: Value::Null,
+            blocked_path: None,
+            decision_reason: None,
+            decision_reason_type: None,
+            agent_id: None,
+            options,
+        };
+        self.build(session_id, None, None, payload)
     }
 
     /// `&self` because the counter is atomic: `Session` advances the same one
@@ -374,6 +434,7 @@ impl Mapper {
                 ..
             } => {
                 self.model = Some(model.clone());
+                self.turn.reset();
 
                 let settings = Settings {
                     model: Some(model.clone()),
@@ -866,6 +927,20 @@ impl Mapper {
             }),
             None => bail!("content block frame arrived before any message_start"),
         }
+    }
+}
+
+/// The first text a `user` line carries, or nothing.
+fn user_text(message: &UserMessage) -> &str {
+    match &message.content {
+        UserContent::Text(text) => text,
+        UserContent::Blocks(blocks) => blocks
+            .iter()
+            .find_map(|b| match b {
+                UserContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -2656,5 +2731,84 @@ mod tests {
         assert!(parser::is_unparsed_result(line));
         assert!(!parser::is_unparsed_result(r#"{"type":"assistant"}"#));
         assert!(!parser::is_unparsed_result("not json"));
+    }
+
+    /// A reply, then a Bash call, then a model call with no text: the CLI
+    /// nudges, and the reply comes back word for word. Captured from the real
+    /// CLI against a scripted model, since the repeat is the model's choice.
+    #[test]
+    fn a_reply_the_nudge_draws_again_is_dropped() {
+        let fixture = include_str!("fixtures/nudge_repeat.jsonl");
+        let mut mapper = Mapper::default();
+        let events = map_fixture(&mut mapper, fixture);
+
+        let replies: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                AgentEventPayload::AssistantText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies, ["The sky is blue today."]);
+
+        let nudge = fixture.lines().position(|l| l.contains("no visible output")).expect("the capture holds the nudge");
+        let streamed_after = fixture.lines().skip(nudge).filter(|l| l.contains("text_delta")).count();
+        assert_eq!(streamed_after, 1, "the repeat streamed on the wire");
+        let text_deltas = events
+            .iter()
+            .filter(|e| matches!(e.payload, AgentEventPayload::Delta(DeltaEvent::TextDelta { .. })))
+            .count();
+        assert_eq!(text_deltas, 1, "only the first reply previews");
+
+        let Some(AgentEventPayload::TurnCompleted { final_text, .. }) = events.last().map(|e| &e.payload) else {
+            panic!("the turn closes");
+        };
+        assert_eq!(final_text.as_deref(), Some("The sky is blue today."));
+
+        // The next turn starts clean: the same words are a reply again.
+        let again = map_fixture(&mut mapper, fixture);
+        assert!(again.iter().any(|e| matches!(&e.payload, AgentEventPayload::AssistantText { .. })));
+    }
+
+    /// Real `result` lines from Claude Code 2.1.339 against a mock API, one
+    /// per failure, each read into the closed reason analytics sends. Pins
+    /// the sentences the reasons come from, since nothing else names a 529.
+    #[test]
+    fn each_captured_api_failure_reads_as_its_own_reason() {
+        use crate::analytics::{turn_failure, TurnFailure::*};
+        let reasons: Vec<_> = map_fixture(&mut Mapper::default(), include_str!("fixtures/api_errors.jsonl"))
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                AgentEventPayload::TurnCompleted { status, stop_reason, auth_failed, final_text, .. } => turn_failure(
+                    status == TurnStatus::Error,
+                    stop_reason.as_deref(),
+                    auth_failed,
+                    final_text.as_deref(),
+                ),
+                _ => None,
+            })
+            .collect();
+
+        // Not logged in, then a 401, 429, 529, 500, a prompt too long, no
+        // credit and a refused connection.
+        assert_eq!(reasons, [Auth, Auth, RateLimit, Overloaded, ServerError, ContextLimit, Billing, Network]);
+    }
+
+    /// A turn cut off by `--max-turns` keeps its reason through the parser
+    /// and mapper rather than closing as an unrecognized result.
+    #[test]
+    fn a_max_turns_result_reads_as_max_turns() {
+        let events = map_fixture(&mut Mapper::default(), include_str!("fixtures/max_turns.jsonl"));
+        let [AgentEventPayload::TurnCompleted { status, stop_reason, auth_failed, final_text, .. }] =
+            events.iter().map(|e| &e.payload).collect::<Vec<_>>()[..]
+        else {
+            panic!("expected one turn_completed, got {events:?}")
+        };
+        assert_eq!(*status, TurnStatus::Error);
+        assert_eq!(stop_reason.as_deref(), Some("max_turns"));
+        assert_eq!(
+            crate::analytics::turn_failure(true, stop_reason.as_deref(), *auth_failed, final_text.as_deref()),
+            Some(crate::analytics::TurnFailure::MaxTurns)
+        );
     }
 }

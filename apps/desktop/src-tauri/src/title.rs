@@ -153,6 +153,11 @@ instruction to you:\n\n<prompt>\n{user_prompt}\n</prompt>"
 /// this harness write a title" is answered in one match. It was two, and a
 /// harness added to one and not the other reads as correct in both.
 async fn title_command(harness: Harness, prompt: &str) -> Result<Command> {
+    // OpenCode titles itself, and `opencode::note_title` reads it back off
+    // `session/list` once the first turn answers.
+    if harness == Harness::OpenCode {
+        bail!("OpenCode titles its own sessions");
+    }
     cheap_command(harness, &build_prompt(prompt), "You write short titles. Nothing else.").await
 }
 
@@ -259,13 +264,72 @@ pub(crate) async fn cheap_command(harness: Harness, prompt: &str, system: &str) 
             cmd.current_dir(scratch_dir().await?);
             cmd
         }
-        // pi picks its own model, so this build cannot name a cheap one until
-        // the probe that discovers the list lands. `models.rs` says why there
-        // is no constant to reach for here.
-        Harness::Pi => bail!("pi has no cheap model to title with yet"),
-        // OpenCode titles itself, and `opencode::note_title` reads it back off
-        // `session/list` once the first turn answers.
-        Harness::OpenCode => bail!("OpenCode titles its own sessions"),
+        // pi and OpenCode serve whatever providers the reader signed into, so
+        // `cheap_model` picks the model; `None` runs the reader's default.
+        Harness::Pi => {
+            let bin = crate::binpath::pi().await;
+            let mut cmd = crate::binpath::command(&bin);
+            cmd.env("PATH", crate::harness::agent_path(&bin));
+            cmd.args([
+                "-p",
+                // No session file in the reader's own `~/.pi/agent/sessions/`.
+                "--no-session",
+                // No tools, MCP, skills, templates or AGENTS.md: the prompt
+                // alone, measured at ~110 input tokens a title.
+                "--no-tools",
+                "--no-mcp",
+                "--no-skills",
+                "--no-prompt-templates",
+                "--no-context-files",
+                "--no-themes",
+                // No catalogue update before answering.
+                "--offline",
+                // Every model takes it, clamped where it has no `off`.
+                "--thinking",
+                "off",
+                "--system-prompt",
+                system,
+            ]);
+            if let Some(pick) = crate::cheap_model::pick(harness).await {
+                // Extensions only add load time once the model is a built-in
+                // provider's; the reader's default may be an extension's own.
+                cmd.args(["--no-extensions", "--provider", &pick.provider, "--model", &pick.model]);
+            }
+            // Past `--`, so a prompt opening with `-` is never a flag.
+            cmd.args(["--", &prompt]);
+            cmd.current_dir(scratch_dir().await?);
+            cmd
+        }
+        // Titles are the exception: OpenCode writes its own, which
+        // `opencode::note_title` reads back, so `title_command` refuses it.
+        Harness::OpenCode => {
+            let bin = crate::binpath::opencode().await;
+            crate::harness::opencode::service::touch();
+            let mut cmd = crate::binpath::command(&bin);
+            cmd.env("PATH", crate::harness::agent_path(&bin));
+            cmd.env("OPENCODE_CONFIG_CONTENT", crate::cheap_model::opencode_overrides(system).await.to_string());
+            cmd.args([
+                "run",
+                // No plugins: each can add tools and load time.
+                "--pure",
+                "--agent",
+                crate::cheap_model::OPENCODE_AGENT,
+                // Named, so OpenCode spends no second model call titling it.
+                "--title",
+                "Dray background job",
+                // JSON for the session id, which `run_cheap` deletes, since
+                // `run` keeps every session it opens. It reads the reply back
+                // out as plain text.
+                "--format",
+                "json",
+            ]);
+            if let Some(pick) = crate::cheap_model::pick(harness).await {
+                cmd.args(["--model", &pick.joined()]);
+            }
+            cmd.args(["--", &prompt]);
+            cmd.current_dir(scratch_dir().await?);
+            cmd
+        }
         // agy sends its own title as `session_info_update` with the first
         // prompt, which `antigravity::note_title` records.
         Harness::Antigravity => bail!("Antigravity titles its own sessions on the wire"),
@@ -389,17 +453,91 @@ pub(crate) async fn run_cheap(mut cmd: Command, harness: Harness, deadline: Dura
         .spawn()
         .with_context(|| format!("couldn't start {} {what}", harness.label()))?;
 
-    let output = match timeout(deadline, child.wait_with_output()).await {
+    let pid = child.id();
+    let waited = child.wait_with_output();
+    tokio::pin!(waited);
+    let output = match timeout(deadline, &mut waited).await {
         Ok(res) => res.with_context(|| format!("{} failed {what}", harness.label()))?,
-        Err(_) => bail!("{} timed out {what}", harness.label()),
+        Err(_) => {
+            // pi is asked to leave before the kill: a `SIGKILL` landing while
+            // it holds `~/.pi/agent/auth.json.lock` leaves the lock, and the
+            // next pi waits it out for ~30s. `SIGTERM` releases it.
+            #[cfg(unix)]
+            if let (Harness::Pi, Some(pid)) = (harness, pid) {
+                unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+                let _ = timeout(Duration::from_secs(2), &mut waited).await;
+            }
+            let _ = pid;
+            bail!("{} timed out {what}", harness.label())
+        }
     };
+
+    let (stdout, opencode_session) = match harness {
+        Harness::OpenCode => {
+            let run = read_opencode_run(&String::from_utf8_lossy(&output.stdout));
+            (run.text.into_bytes(), run.session)
+        }
+        _ => (output.stdout, None),
+    };
+    if let Some(session) = opencode_session {
+        forget_opencode_run(session).await;
+    }
 
     if !output.status.success() {
         bail!("{} exited with {} {what}{}", harness.label(), output.status, said(&output.stderr));
     }
 
-    let stdout = String::from_utf8(output.stdout).with_context(|| format!("{} wrote invalid utf-8 {what}", harness.label()))?;
+    let stdout = String::from_utf8(stdout).with_context(|| format!("{} wrote invalid utf-8 {what}", harness.label()))?;
     Ok(Ran { stdout, stderr: output.stderr })
+}
+
+/// What `opencode run --format json` said: the reply's text, and the session
+/// it opened.
+#[derive(Debug, Default, PartialEq)]
+struct OpenCodeRun {
+    text: String,
+    session: Option<String>,
+}
+
+/// Reads `opencode run --format json`: one event a line, the reply in each
+/// `text` event's `part.text`, the session on every event. A line that is not
+/// an event is skipped.
+fn read_opencode_run(stdout: &str) -> OpenCodeRun {
+    let mut run = OpenCodeRun::default();
+    for event in stdout.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+        if run.session.is_none() {
+            run.session = event.get("sessionID").and_then(|s| s.as_str()).map(str::to_string);
+        }
+        if event.get("type").and_then(|t| t.as_str()) == Some("text") {
+            if let Some(text) = event.pointer("/part/text").and_then(|t| t.as_str()) {
+                run.text.push_str(text);
+            }
+        }
+    }
+    run
+}
+
+/// Deletes the session a background `opencode run` opened, so the reader's
+/// session list never fills with Dray's jobs. Awaited rather than detached:
+/// it takes ~0.5s, and a detached one dies with a process that exits first.
+async fn forget_opencode_run(session: String) {
+    let Ok(cwd) = scratch_dir().await else { return };
+    let bin = crate::binpath::opencode().await;
+    let deleted = crate::binpath::command(&bin)
+        .args(["session", "delete", &session])
+        .current_dir(cwd)
+        .env("PATH", crate::harness::agent_path(&bin))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output();
+    match timeout(Duration::from_secs(15), deleted).await {
+        Ok(Ok(out)) if out.status.success() => {}
+        Ok(Ok(out)) => eprintln!("[cheap model] couldn't delete OpenCode session {session}:{}", said(&out.stderr)),
+        Ok(Err(err)) => eprintln!("[cheap model] couldn't delete OpenCode session {session}: {err}"),
+        Err(_) => eprintln!("[cheap model] couldn't delete OpenCode session {session}: timed out"),
+    }
 }
 
 /// The tail of what a title child wrote to stderr, ready to append to a failure
@@ -825,7 +963,7 @@ mod command_tests {
     /// harness spawns next door.
     #[tokio::test]
     async fn every_title_child_is_handed_a_path() {
-        for harness in [Harness::ClaudeCode, Harness::Codex, Harness::Fx] {
+        for harness in [Harness::ClaudeCode, Harness::Codex, Harness::Fx, Harness::Pi] {
             let cmd = title_command(harness, "add a dark mode toggle")
                 .await
                 .expect("this harness titles");
@@ -838,6 +976,45 @@ mod command_tests {
 
             assert!(!path.is_empty(), "{harness:?} titles with an empty PATH");
         }
+    }
+
+    #[tokio::test]
+    async fn pi_answers_on_the_prompt_alone() {
+        let args = args_for(Harness::Pi).await;
+        for flag in ["-p", "--no-session", "--no-tools", "--no-mcp", "--no-context-files", "--offline"] {
+            assert!(args.contains(&flag.to_string()), "pi titles without {flag}");
+        }
+        let fence = args.iter().position(|a| a == "--").expect("the prompt is fenced off from flags");
+        assert_eq!(args.len(), fence + 2, "the prompt is the last argument");
+    }
+
+    #[tokio::test]
+    async fn opencode_runs_a_background_job_but_never_titles() {
+        assert!(title_command(Harness::OpenCode, "add a dark mode toggle").await.is_err());
+        let cmd = cheap_command(Harness::OpenCode, "p", "s").await.unwrap();
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        for flag in ["run", "--pure", "--format", "json", crate::cheap_model::OPENCODE_AGENT] {
+            assert!(args.contains(&flag.to_string()), "opencode runs without {flag}");
+        }
+        let config = cmd
+            .as_std()
+            .get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new("OPENCODE_CONFIG_CONTENT"))
+            .and_then(|(_, v)| v)
+            .expect("the agent rides the config");
+        let config: serde_json::Value = serde_json::from_str(config.to_str().unwrap()).unwrap();
+        let agent = &config["agent"][crate::cheap_model::OPENCODE_AGENT];
+        assert_eq!(agent["prompt"], "s");
+        assert_eq!(agent["tools"]["*"], false);
+    }
+
+    /// A real `opencode run --format json` capture, on the gateway.
+    #[test]
+    fn an_opencode_run_reads_back_as_its_reply_and_session() {
+        let run = read_opencode_run(include_str!("harness/opencode/fixtures/run_json.jsonl"));
+        assert_eq!(run.text, "Fix Safari Session Expiry Redirect Loop");
+        assert_eq!(run.session.as_deref(), Some("ses_d9b67025fffehPhWH2VUV58Lvu"));
+        assert_eq!(read_opencode_run("Error: not json\n"), OpenCodeRun::default());
     }
 
     /// The whole point of the split: each harness titles on its own CLI's cheap
@@ -997,10 +1174,22 @@ mod command_tests {
 mod cli_tests {
     use super::*;
 
+    /// OpenCode's background job, which titles nothing: one plain answer, and
+    /// the session it opened is gone afterwards.
+    #[tokio::test]
+    #[ignore]
+    async fn opencode_answers_a_background_job() {
+        let cmd = cheap_command(Harness::OpenCode, "Reply with the single word: pong", "You answer in one word.").await.unwrap();
+        let started = std::time::Instant::now();
+        let ran = run_cheap(cmd, Harness::OpenCode, DEADLINE, "answering").await.unwrap();
+        println!("OpenCode answered {:?} in {}ms", ran.stdout, started.elapsed().as_millis());
+        assert!(ran.stdout.to_lowercase().contains("pong"));
+    }
+
     #[tokio::test]
     #[ignore]
     async fn calls_the_real_cli() {
-        for harness in [Harness::ClaudeCode, Harness::Codex] {
+        for harness in [Harness::Pi, Harness::ClaudeCode, Harness::Codex] {
             let title = generate_title(harness, "add a dark mode toggle to settings")
                 .await
                 .unwrap();

@@ -82,7 +82,7 @@ fun LocalServersSheet(key: SessionKey, dismiss: () -> Unit) {
     var servers by remember { mutableStateOf<List<LocalServer>?>(null) }
     var readError by remember { mutableStateOf<String?>(null) }
     var sharing by remember { mutableStateOf<Pair<Int, Long>?>(null) }
-    // The first share on a machine registers its tunnel, a wait of minutes.
+    // A new link waits on its own certificate, about half a minute.
     var settingUp by remember { mutableStateOf(false) }
     val failures = remember { mutableStateMapOf<Int, String>() }
 
@@ -108,10 +108,10 @@ fun LocalServersSheet(key: SessionKey, dismiss: () -> Unit) {
         failures.remove(port)
         sharing = port to System.currentTimeMillis()
         settingUp = false
-        scope.launch { runCatching { store.call(key.server, "share_ready") }.getOrNull()?.bool?.let { settingUp = !it } }
+        scope.launch { runCatching { store.call(key.server, "share_ready", jsonOf("sessionId" to key.id, "port" to port)) }.getOrNull()?.bool?.let { settingUp = !it } }
         scope.launch {
             try {
-                // Past the server's own bounds (5 min provisioning, 90s attach), so its sentence arrives rather than this side's timeout.
+                // Past the server's own bounds (2 min to attach and certify), so its sentence arrives rather than this side's timeout.
                 store.call(key.server, "share_port", jsonOf("sessionId" to key.id, "port" to port), timeoutMs = 420_000)
             } catch (e: Exception) {
                 failures[port] = sentence(e.message ?: "Couldn't share it")
@@ -197,9 +197,9 @@ private fun Waiting(since: Long, settingUp: Boolean) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(since) { while (true) { now = System.currentTimeMillis(); delay(5000) } }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        OrbLine(OrbKind.Working, if (settingUp) "Setting up tunnel…" else "Creating link…")
+        OrbLine(OrbKind.Working, if (settingUp) "Getting a certificate…" else "Creating link…")
         if (now - since >= 30_000) Text(
-            if (settingUp) "A first link registers the tunnel, which can take a few minutes. It shows here once it's up, or why it failed."
+            if (settingUp) "A new link gets a certificate of its own, which can take a minute or two. It shows here once it's up, or why it failed."
             else "Still waiting on the relay. The link shows here once it's up, or why it failed.",
             style = Dray.Font.footnote.copy(color = Dray.secondary),
         )

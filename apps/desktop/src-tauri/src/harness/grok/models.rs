@@ -100,10 +100,18 @@ pub async fn fast_arg(arg: &str, fast: bool) -> String {
     if !fast || is_fast_twin(arg) {
         return arg.to_string();
     }
+    pair_fast(arg, fast, &all().await)
+}
+
+/// [`fast_arg`] against a given list, so a test can pin it without asking the
+/// installed grok.
+fn pair_fast(arg: &str, fast: bool, models: &[Model]) -> String {
+    if !fast || is_fast_twin(arg) {
+        return arg.to_string();
+    }
 
     let twin = format!("{arg}{FAST_SUFFIX}");
-    all()
-        .await
+    models
         .iter()
         .any(|m| m.arg == twin)
         .then_some(twin)
@@ -527,22 +535,25 @@ mod tests {
     /// The switch *is* the model id here, so this is grok's whole fast-mode
     /// mechanism — and the pairing has to hold in both directions, or the
     /// composer's switch would send a model nobody picked.
-    #[tokio::test]
-    async fn the_switch_resolves_to_the_twin_and_back() {
-        assert_eq!(fast_arg("grok-4.7", true).await, "grok-4.7-build-fast");
-        assert_eq!(fast_arg("grok-4.7", false).await, "grok-4.7");
+    ///
+    /// Read against the captured handshake, never the installed grok: a
+    /// grok listing no 4.7 twin failed this on every machine carrying it.
+    #[test]
+    fn the_switch_resolves_to_the_twin_and_back() {
+        let models = read_models(&serde_json::from_str(HANDSHAKE).unwrap());
+        let pair = |arg, fast| pair_fast(arg, fast, &models);
+
+        assert_eq!(pair("grok-4.7", true), "grok-4.7-build-fast");
+        assert_eq!(pair("grok-4.7", false), "grok-4.7");
 
         // Already the fast tier: asking again must not reach for a
         // `…-build-fast-build-fast` that does not exist.
-        assert_eq!(
-            fast_arg("grok-4.7-build-fast", true).await,
-            "grok-4.7-build-fast"
-        );
+        assert_eq!(pair("grok-4.7-build-fast", true), "grok-4.7-build-fast");
 
         // No twin on this wire, so the pick is sent exactly as it was made
         // rather than mangled into an id grok would refuse.
-        assert_eq!(fast_arg("grok-4.6", true).await, "grok-4.6");
-        assert_eq!(fast_arg("grok-9.9", true).await, "grok-9.9");
+        assert_eq!(pair("grok-4.6", true), "grok-4.6");
+        assert_eq!(pair("grok-9.9", true), "grok-9.9");
     }
 
     /// A shape this build cannot read costs the list, never the app — the

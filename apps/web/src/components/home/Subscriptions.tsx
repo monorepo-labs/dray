@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Plus } from "lucide-react";
 import { AntigravityGlyph } from "@/components/AntigravityGlyph";
 import { ClaudeGlyph } from "@/components/ClaudeGlyph";
 import { FxGlyph } from "@/components/FxGlyph";
@@ -18,14 +19,14 @@ export const AGENTS: [string, ReactNode][] = [
   ["Antigravity", <AntigravityGlyph key="antigravity" className="size-10" />],
 ];
 
-/// The agents a reader already pays for: a title, one row of logo cards, and
+/// The agents a reader already pays for: a title, two rows of logo cards, and
 /// the blue pixel field spilling off the row's corner.
 export function Subscriptions() {
   return (
     <Section id="subscriptions" className="py-20">
       <PixelField viewBox="0 0 480 300" className="pointer-events-none absolute top-0 left-[720px] h-[300px] w-[480px] max-lg:hidden" />
       <Title lead="Bring your own agent subscription." />
-      <div className={`relative grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 ${GRID}`}>
+      <div className={`relative grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 ${GRID}`}>
         {AGENTS.map(([name, glyph]) => (
           <div
             key={name}
@@ -35,6 +36,11 @@ export function Subscriptions() {
             <span className={CARD_TEXT}>{name}</span>
           </div>
         ))}
+        {/* Fills the second row's last slot, so the grid ends square. */}
+        <div className={`flex h-[132px] flex-col justify-between p-6 sm:h-[180px] ${CARD}`}>
+          <Plus strokeWidth={1.5} className="size-10 text-[#5A5A5A] light:text-[#A1A1A1]" />
+          <span className={`${CARD_TEXT} !text-[#7C7C7C]`}>More coming</span>
+        </div>
       </div>
     </Section>
   );

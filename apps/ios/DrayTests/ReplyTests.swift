@@ -8,13 +8,13 @@ final class ReplyTests: XCTestCase {
     }
 
     func testPromptCarriesItsQuote() throws {
-        guard case .userMessage(let text, _, _, _, _, _, _, let reply) = try payload(
+        guard case .userMessage(let text, _, _, _, _, _, _, let reply, _) = try payload(
             #"{"type":"user_message","text":"Stream it","replyTo":{"eventId":"e1","text":"Keep the cap?","questionId":"q1"}}"#)
         else { return XCTFail("not a prompt") }
         XCTAssertEqual(text, "Stream it")
         XCTAssertEqual(reply, ReplyRef(eventId: "e1", text: "Keep the cap?", questionId: "q1"))
         // A shape this build can't read loses the quote, never the prompt.
-        guard case .userMessage(_, _, _, _, _, _, _, let bad) = try payload(#"{"type":"user_message","text":"hi","replyTo":7}"#)
+        guard case .userMessage(_, _, _, _, _, _, _, let bad, _) = try payload(#"{"type":"user_message","text":"hi","replyTo":7}"#)
         else { return XCTFail("a bad quote cost the prompt") }
         XCTAssertNil(bad)
     }

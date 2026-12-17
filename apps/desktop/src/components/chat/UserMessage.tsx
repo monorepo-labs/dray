@@ -23,9 +23,9 @@ import {
 } from "@/lib/highlight";
 import { seededAvatar } from "@/lib/botAvatar";
 import { useBots } from "@/lib/bots";
-import { openIssue, parseIdentifier } from "@/lib/issue";
+import { openIssue, parseIdentifier, sameIssue } from "@/lib/issue";
 import { commandBrand } from "@/lib/pluginBrand";
-import { stripSenderPrefix } from "@/lib/relay";
+import { clampLines, stripSenderPrefix } from "@/lib/relay";
 import { useSendProgress } from "@/lib/uploads";
 import { cn } from "@/lib/utils";
 import type { Bot, ImageRef, IssueRef, MessageSender, ReplyRef } from "@/types/events";
@@ -58,9 +58,9 @@ const BADGE_CORNER = "absolute top-0 -left-6";
 /// back off here, since the row above already says who is talking — safe to
 /// mute precisely because the field, not the prose, is what draws it.
 ///
-/// A pasted wall is clamped to twenty lines by [ClampedBody], which the queued
+/// A long prompt is clamped to three lines by [ClampedBody], which the queued
 /// bubble shares — so the same prompt is bounded the same way before and after
-/// delivery.
+/// delivery. A message another agent sent is clamped to one (`clampLines`).
 ///
 /// An issue tag is the one coloured run that is also a *link*: it opens the
 /// issue on the issues page, where the reader can read it and move its status
@@ -77,6 +77,7 @@ export default function UserMessage({
   cwd: writtenIn = null,
   reaction = null,
   replyTo = null,
+  lines = clampLines(from),
   onOpenSession,
   onOpenBot,
 }: {
@@ -100,6 +101,10 @@ export default function UserMessage({
   reaction?: string | null;
   /// What this message replies to, quoted at the top of the bubble.
   replyTo?: ReplyRef | null;
+  /// Lines shown before "Show more", read off `from` by default. A bot chat
+  /// names the sender on a line of its own and passes no `from`, so it passes
+  /// this instead.
+  lines?: number;
   /// Opens the sending session. Absent where nothing can navigate, which draws
   /// the attribution as a plain line rather than hiding it.
   onOpenSession?: (sessionId: string) => void;
@@ -110,7 +115,7 @@ export default function UserMessage({
   // conversation into a different tree, so a mention resolved against the
   // session's own cwd there would open the fork's copy of the file rather than
   // the one this message named.
-  const { cwd: sessionCwd } = useChatSession();
+  const { cwd: sessionCwd, inlineCommands } = useChatSession();
   const cwd = writtenIn ?? sessionCwd;
   const bots = useBots();
   const fromBot = from?.botId ? bots.find((b) => b.id === from.botId) : undefined;
@@ -120,8 +125,8 @@ export default function UserMessage({
   // live, where the composer's in-memory record of what it typed would be gone.
   const segments = withPaths(
     withIssueTitles(
-      highlightSegments(body),
-      (identifier) => issues.find((issue) => issue.identifier === identifier)?.title ?? null,
+      highlightSegments(body, inlineCommands),
+      (identifier) => issues.find((issue) => sameIssue(issue.identifier, identifier))?.title ?? null,
     ),
   );
 
@@ -158,10 +163,10 @@ export default function UserMessage({
               still
               seed={fromBot.id}
               avatar={fromBot.avatar ?? seededAvatar(fromBot.id)}
-              className="block size-4 shrink-0 scale-[1.18]"
+              className="block size-4 shrink-0"
             />
           ) : (
-            <SessionAvatar sessionId={from.sessionId} name={from.title} />
+            <SessionAvatar sessionId={from.sessionId} />
           )}
           <span className="truncate">
             {from.title}
@@ -213,7 +218,7 @@ export default function UserMessage({
               only `anywhere` shrinks min-content width, which is the part that
               sets that scroll width. */}
           {replyTo && <ReplyQuote reply={replyTo} onJump={jump && jumpTo ? () => jump(jumpTo) : undefined} />}
-          <ClampedBody className="text-chat">
+          <ClampedBody className="text-chat" lines={lines}>
             {/* Plain runs concatenate back to `text` exactly, so the spacing the
                 user typed survives — nothing here is rebuilt from a parse.
                 A mention is the one run drawn shorter than it was sent: the
@@ -305,7 +310,7 @@ export default function UserMessage({
               if (segment.kind === "issue") {
                 const identifier = parseIdentifier(segment.text.slice(1));
                 const link = identifier
-                  ? issues.find((issue) => issue.identifier === identifier)
+                  ? issues.find((issue) => sameIssue(issue.identifier, identifier))
                   : undefined;
 
                 // Inert without a link, which is the resting state of a tag
@@ -355,11 +360,7 @@ export default function UserMessage({
                     className={cn(SEGMENT_COLOR.session, "hover:underline")}
                     onActivate={() => onOpenSession(sessionId)}
                   >
-                    <SessionAvatar
-                      sessionId={sessionId}
-                      name={title}
-                      className="mr-0.5 inline-block size-4 align-text-bottom"
-                    />
+                    <SessionAvatar sessionId={sessionId} className="mr-0.5 inline-block size-4 align-text-bottom" />
                     {title}
                   </InlineButton>
                 );

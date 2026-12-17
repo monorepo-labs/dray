@@ -8,7 +8,7 @@
 //! Everything about *where* to connect lives in [`dray_proto::endpoint`], so
 //! moving the app to a server changes one function and nothing here.
 
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 mod bot;
 mod draft;
@@ -16,8 +16,11 @@ mod github;
 mod machine;
 mod library;
 mod memory;
+mod report;
 mod routine;
+mod sandbox;
 mod secret;
+mod terminal;
 mod transcription;
 mod setup;
 mod upload;
@@ -26,7 +29,7 @@ use dray_proto::{
     encode_line, AddVideo, AttachSession, BrowserAction, MergeCard, IssueCard, BrowserRequest, CreateSession, Envelope, Get, Is, IssueInput,
     LinkIssues, ListSessions, Locator, OnMachine, RenameSession, Request, Response, SendMessage, SessionRef,
     React, SessionSummary, SetAside, SetModel, SetNeed, SettleSession, ShareAction, ShareRequest,
-    AskQuestion, QuestionRef, QuestionSummary,
+    AskQuestion, MessageRef, QuestionRef, QuestionSummary,
 };
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -83,6 +86,9 @@ enum Command {
     Secret(secret::SecretCommand),
     /// Drive this session's browser: open pages, read them, click and type.
     Browser(BrowserCommand),
+    /// Read and drive this session's terminal tabs: run commands, read the screen. A step takes an idle one unless --tab names one.
+    #[command(arg_required_else_help = true)]
+    Terminal(terminal::TerminalArgs),
     /// Pin a question for the user in this chat's "Waiting on you" card until
     /// they answer it or dismiss it: `dray ask "Keep the cap or stream?"`.
     /// `dray ask ls` lists yours; `dray ask done <id>` takes one back.
@@ -108,6 +114,10 @@ enum Command {
     /// use, delete. Phones and desktops dictating here use the one in use.
     #[command(subcommand, arg_required_else_help = true)]
     Transcription(transcription::TranscriptionCommand),
+    /// Sandboxes for tasks: connect a provider, sign in the logins bases
+    /// carry, and set up, build and rebuild each project's base.
+    #[command(arg_required_else_help = true)]
+    Sandbox(sandbox::Sandbox),
     /// The machines this one reaches: add, list, rename, connect, remove.
     #[command(subcommand, arg_required_else_help = true)]
     Machine(machine::MachineCommand),
@@ -198,6 +208,18 @@ enum SessionCommand {
     /// replying: 👍 got it, 👀 looking into it, ✅ done, 🎉 celebrate,
     /// ❤️ thanks, 😂 funny, 😢 sorry to hear. End the turn with no text after it.
     React(ReactArgs),
+    /// Print one message from a chat, by the id a reply names it with
+    /// ("[Replying to message <id>]"). This session's chat unless --session.
+    Message(MessageArgs),
+}
+
+#[derive(Args)]
+struct MessageArgs {
+    /// The message's id, as the reply named it.
+    id: String,
+    /// The session whose chat holds it. Defaults to this one.
+    #[arg(long)]
+    session: Option<String>,
 }
 
 #[derive(Args)]
@@ -209,7 +231,7 @@ struct ReactArgs {
 
 #[derive(Args)]
 struct IssueCardArgs {
-    /// The repository, as owner/name.
+    /// The repository, as owner/name, or a GitLab project as group/subgroup/project.
     repo: String,
     /// Issue numbers, in the order to list them: 12 15 #18.
     #[arg(required = true, value_parser = issue_number)]
@@ -293,6 +315,11 @@ struct New {
     #[arg(long, conflicts_with = "base")]
     no_worktree: bool,
 
+    /// Run in a fresh scratch folder with no project, repo or worktree. For
+    /// research, planning, drafting and questions that belong to no repo.
+    #[arg(long, conflicts_with_all = ["project", "base", "no_worktree"])]
+    no_project: bool,
+
     /// A model alias the harness knows, like opus or sonnet on claude_code.
     /// Defaults to the calling session's model.
     #[arg(long)]
@@ -332,10 +359,12 @@ struct New {
     #[arg(long, value_name = "MODE")]
     permission_mode: Option<String>,
 
-    /// The Cloud machine's size by its spec, with --machine cloud: 2cpu-4gb,
-    /// 4cpu-8gb, 8cpu-16gb or 16cpu-32gb. Defaults to the size Settings ›
-    /// Cloud keeps for bots, else 4cpu-8gb.
-    #[arg(long, value_parser = ["2cpu-4gb", "4cpu-8gb", "8cpu-16gb", "16cpu-32gb"])]
+    /// The sandbox machine's size by its spec, with --machine boat (or
+    /// instabox, agent37, e2b, or an adapter's id), like 8cpu-16gb. Boat starts 2cpu-4gb,
+    /// 4cpu-8gb, 8cpu-16gb and 16cpu-32gb; a size the provider lacks or the
+    /// plan doesn't start is refused. Defaults to the provider's default,
+    /// 4cpu-8gb.
+    #[arg(long, value_name = "SPEC", value_parser = parse_size)]
     size: Option<String>,
 
     /// Keep the session out of the sidebar. It shows only in the calling
@@ -393,7 +422,7 @@ enum IssueCommand {
 
 #[derive(Args)]
 struct IssueLinkArgs {
-    /// Issue identifiers, like DRA-53 or owner/repo#12.
+    /// Issue identifiers, like DRA-53, owner/repo#12 or group/subgroup/project#12.
     #[arg(required = true, value_name = "ISSUE")]
     session_and_issues: Vec<String>,
 
@@ -576,17 +605,20 @@ enum SkillCommand {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let matches = Cli::command().get_matches();
+    let command = report::command_path(&matches);
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
+            report::failed(&command);
             eprintln!("dray: {message}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn run() -> Result<(), String> {
-    let cli = Cli::parse();
+fn run(cli: Cli) -> Result<(), String> {
     if let Some(machine) = cli.machine {
         if let Some(refusal) = machine_refusal(&cli.command) {
             return Err(refusal);
@@ -602,11 +634,13 @@ fn run() -> Result<(), String> {
         Command::Secret(command) => secret::run(command),
         Command::Transcription(command) => transcription::run(command),
         Command::Browser(args) => browser(args),
+        Command::Terminal(args) => terminal::run(args),
         Command::Video(VideoCommand::Add(args)) => add_media(args.file, args.name, args.session, false),
         Command::Image(ImageCommand::Add(args)) => add_media(args.file, args.name, args.session, true),
         Command::Share(args) => share(args),
         Command::Ask(args) => ask(args),
         Command::Upload(args) => upload::run(args),
+        Command::Sandbox(command) => sandbox::run(command),
         Command::Machine(command) => machine::run(command),
         Command::Server(command) => setup::server(command),
         Command::Login => setup::login(),
@@ -635,14 +669,17 @@ fn machine_refusal(command: &Command) -> Option<String> {
         | Command::Issue(_)
         | Command::Draft(_)
         | Command::Browser(_)
+        | Command::Terminal(_)
         | Command::Share(_)
         | Command::New(_)
         | Command::Ls(_)
         | Command::Send(_)
-        | Command::Ask(_) => None,
+        | Command::Ask(_)
+        // The provider's key and the bases live on whichever server holds it.
+        | Command::Sandbox(_) => None,
         Command::Bot(command) => bot::machine_refusal(command),
         // These act on this machine, or on nothing a server answers.
-        _ => Some("--machine takes session, draft, issue, browser, share and bot commands".into()),
+        _ => Some("--machine takes session, draft, issue, browser, terminal, share, sandbox and bot commands".into()),
     }
 }
 
@@ -654,6 +691,7 @@ fn session(command: SessionCommand) -> Result<(), String> {
         SessionCommand::MergeCard(args) => return merge_card(args),
         SessionCommand::IssueCard(args) => return issue_card(args),
         SessionCommand::React(args) => return react(args),
+        SessionCommand::Message(args) => return read_message(args),
         SessionCommand::Model(args) => return set_model(args),
         SessionCommand::Rename(args) => (
             Request::RenameSession(RenameSession { session_id: args.session_id, title: args.title }),
@@ -713,13 +751,23 @@ fn session(command: SessionCommand) -> Result<(), String> {
     }
 }
 
+/// A size spelled by spec, `<n>cpu-<m>gb`; which ones exist is the
+/// provider's to say, on the server.
+fn parse_size(spec: &str) -> Result<String, String> {
+    let spec = spec.to_ascii_lowercase();
+    let shaped = spec
+        .strip_suffix("gb")
+        .and_then(|s| s.split_once("cpu-"))
+        .is_some_and(|(cpu, gb)| cpu.parse::<u32>().is_ok() && gb.parse::<u32>().is_ok());
+    if shaped { Ok(spec) } else { Err("a size is spelled by spec, like 8cpu-16gb".into()) }
+}
+
 fn new(args: New) -> Result<(), String> {
-    if args.size.is_some() && MACHINE.get().map(String::as_str) != Some("cloud") {
-        return Err("--size names a Cloud machine's size — pass --machine cloud with it".into());
-    }
+    // No --machine is no refusal here: a bot's project may default its
+    // tasks to a sandbox, which the server alone knows.
     let request = Request::CreateSession(CreateSession {
         prompt: args.prompt,
-        project_path: resolve_project(args.project),
+        project_path: if args.no_project { None } else { resolve_project(args.project) },
         model: args.model,
         effort: args.effort,
         harness: args.harness,
@@ -734,6 +782,7 @@ fn new(args: New) -> Result<(), String> {
         fast: args.fast.then_some(true),
         hidden: args.hidden,
         no_worktree: args.no_worktree,
+        no_project: args.no_project,
         permission_mode: args.permission_mode,
         size: args.size,
     });
@@ -749,6 +798,7 @@ fn new(args: New) -> Result<(), String> {
                 on_machine(&session),
                 match &session.worktree_name {
                     Some(name) => format!(" in worktree {name}"),
+                    None if dray_proto::is_scratch_path(&session.cwd) => format!(" in {}, no project", session.cwd),
                     // A machine made for one task branches in its checkout (#1927).
                     None if !args.no_worktree => match &session.branch {
                         Some(branch) => format!(" in {} on branch {branch}", session.cwd),
@@ -773,6 +823,13 @@ fn new(args: New) -> Result<(), String> {
                 eprintln!(
                     "This Dray app does not know --no-worktree, so the session runs in a worktree. \
                      Update the Dray app."
+                );
+            }
+            if args.no_project && !dray_proto::is_scratch_path(&session.cwd) {
+                eprintln!(
+                    "This Dray app does not know --no-project, so the session runs in {}. \
+                     Update the Dray app.",
+                    session.cwd
                 );
             }
             if args.hidden && !session.hidden {
@@ -966,6 +1023,21 @@ fn ask(args: AskArgs) -> Result<(), String> {
             for q in &questions {
                 print_question(q);
             }
+            Ok(())
+        }
+        Response::Error { message } => Err(message),
+        other => Err(unexpected(other)),
+    }
+}
+
+fn read_message(args: MessageArgs) -> Result<(), String> {
+    let session_id = args
+        .session
+        .or_else(parent_session_id)
+        .ok_or("name the chat with --session <id>, or run this from inside a Dray session.")?;
+    match send(Request::ReadMessage(MessageRef { session_id, id: args.id }))? {
+        Response::Message { text } => {
+            println!("{text}");
             Ok(())
         }
         Response::Error { message } => Err(message),
@@ -1285,6 +1357,7 @@ fn parse_id(s: &str) -> Result<i32, String> {
 /// The app answered something this command never asks for: the two sides
 /// disagree about the protocol rather than about the request.
 fn unexpected(response: Response) -> String {
+    report::noted("protocol");
     let kind = serde_json::to_value(&response).map(|v| v["status"].to_string());
     format!(
         "the app answered {} to a different command — versions may disagree",
@@ -1408,8 +1481,14 @@ fn update(args: Update) -> Result<(), String> {
             }
             Ok(())
         }
-        Ok(status) => Err(format!("the installer failed ({status})")),
-        Err(e) => Err(format!("could not run the installer: {e}")),
+        Ok(status) => {
+            report::noted("installer_failed");
+            Err(format!("the installer failed ({status})"))
+        }
+        Err(e) => {
+            report::noted("installer_failed");
+            Err(format!("could not run the installer: {e}"))
+        }
     }
 }
 
@@ -1546,7 +1625,10 @@ fn on_machine(session: &SessionSummary) -> String {
 /// One request, one response, connection closed. With `--machine` the request
 /// rides inside `on_machine`, and this machine's server carries it there.
 fn send(request: Request) -> Result<Response, String> {
-    let endpoint = dray_proto::endpoint().ok_or("could not work out where Dray is listening")?;
+    let endpoint = dray_proto::endpoint().ok_or_else(|| {
+        report::noted("no_home");
+        "could not work out where Dray is listening"
+    })?;
     let request = match MACHINE.get() {
         Some(machine) => Request::OnMachine(OnMachine { machine: machine.clone(), request: Box::new(request) }),
         None => request,
@@ -1633,28 +1715,55 @@ fn served_by_this_user(pipe: &std::fs::File) -> bool {
 
 /// [`send`] to a socket the caller names.
 fn send_to(endpoint: &str, request: Request) -> Result<Response, String> {
-    let mut stream = connect(endpoint).map_err(|e| connect_failure(&e, endpoint))?;
+    let answer = exchange(endpoint, request);
+    match &answer {
+        Ok(Response::Error { .. }) => report::noted("refused"),
+        Ok(_) => report::cleared(),
+        // Each failure below noted its own reason.
+        Err(_) => {}
+    }
+    answer
+}
+
+/// One request and its answer over a fresh connection.
+fn exchange(endpoint: &str, request: Request) -> Result<Response, String> {
+    let mut stream = connect(endpoint).map_err(|e| {
+        report::noted(match e.kind() {
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused => "unreachable",
+            ErrorKind::PermissionDenied => "permission_denied",
+            _ => "connect_failed",
+        });
+        connect_failure(&e, endpoint)
+    })?;
+    let lost = |what: &str, e: std::io::Error| {
+        report::noted("connection_lost");
+        format!("could not {what}: {e}")
+    };
 
     let line = encode_line(&Envelope::new(request)).map_err(|e| e.to_string())?;
     stream
         .write_all(line.as_bytes())
-        .map_err(|e| format!("could not send the request: {e}"))?;
+        .map_err(|e| lost("send the request", e))?;
     // Without this the app blocks reading a line that never terminates, because
     // this end is still notionally able to write more of it.
     stream
         .flush()
-        .map_err(|e| format!("could not send the request: {e}"))?;
+        .map_err(|e| lost("send the request", e))?;
 
     let mut response = String::new();
     BufReader::new(&stream)
         .read_line(&mut response)
-        .map_err(|e| format!("could not read the response: {e}"))?;
+        .map_err(|e| lost("read the response", e))?;
 
     if response.trim().is_empty() {
+        report::noted("connection_lost");
         return Err("Dray closed the connection without answering.".into());
     }
 
-    serde_json::from_str(&response).map_err(|e| format!("could not parse the response: {e}"))
+    serde_json::from_str(&response).map_err(|e| {
+        report::noted("protocol");
+        format!("could not parse the response: {e}")
+    })
 }
 
 /// Splits `issue link`'s positionals into the session and the issues it names.
@@ -2056,6 +2165,19 @@ mod tests {
         assert!(!new.no_worktree);
         // `--base` starts a worktree on a ref, which this has none to start.
         assert!(Cli::try_parse_from(["dray", "new", "x", "--no-worktree", "--base", "main"]).is_err());
+    }
+
+    #[test]
+    fn no_project_names_no_folder_of_its_own() {
+        let Ok(Cli { command: Command::Session(SessionCommand::New(new)), .. }) =
+            Cli::try_parse_from(["dray", "session", "new", "x", "--no-project"])
+        else {
+            panic!("not a create");
+        };
+        assert!(new.no_project);
+        for clash in ["--project=/srv", "--base=main", "--no-worktree"] {
+            assert!(Cli::try_parse_from(["dray", "new", "x", "--no-project", clash]).is_err(), "{clash}");
+        }
     }
 
     #[test]

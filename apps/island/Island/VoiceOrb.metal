@@ -10,7 +10,7 @@
 // home before `curl` falls, so the band never turns once straight. `milk` is
 // the frost, 1 frosted glass to 0 clear dark glass; `prismatic` 1 splits the light into the rainbow,
 // 0 into the palette.
-[[ stitchable ]] half4 prism(float2 pos, half4 color, ORB_ARGS, float milk, float prismatic, float spin, float curl) {
+[[ stitchable ]] half4 prism(float2 pos, half4 color, ORB_ARGS, float milk, float prismatic, float spin, float curl, float turn) {
     ORB_SETUP
     float R = 0.95;
     float mask = 1.0 - smoothstep(R - aa * 2.0, R, r);
@@ -32,7 +32,14 @@
     // The band's own coordinates: `x` along it, `d` across it, below positive.
     float bend = smoothstep(0.0, 1.0, curl);
     float ring = 0.78;
-    float2 p = rot(uv, -spin);
+    // `turn` spins the light about the ball's vertical axis, the glass and its rim staying put:
+    // each point reads the band from where its longitude has turned to, foreshortened at the limb.
+    float2 q = uv;
+    if (turn != 0.0) {
+        float lat = sqrt(max(R * R - uv.y * uv.y, 1e-4));
+        q.x = lat * sin(asin(clamp(uv.x / lat, -1.0, 1.0)) + turn);
+    }
+    float2 p = rot(q, -spin);
     float mid = mix(0.06, ring, bend);
     float x = p.x, d = p.y - mid;
     if (bend > 1e-3) {

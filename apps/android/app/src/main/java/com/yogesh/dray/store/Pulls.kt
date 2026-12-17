@@ -18,6 +18,7 @@ import com.yogesh.dray.wire.Welcome
 import com.yogesh.dray.wire.decodeList
 import com.yogesh.dray.wire.decodeOrNull
 import com.yogesh.dray.wire.jsonOf
+import com.yogesh.dray.wire.slugKey
 import com.yogesh.dray.wire.wireJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -171,7 +172,7 @@ class PullsModel(private val store: Store, private val cache: Cache) {
             readAt[key] = System.currentTimeMillis()
             home = server
             searchError = null
-            for (o in listOf(found.viewer) + found.prs.map { it.repo.substringBefore('/') } + found.orgs) {
+            for (o in listOf(found.viewer) + found.prs.map { it.owner } + found.orgs) {
                 if (o.isNotEmpty() && o !in owners) owners += o
             }
             findCheckouts(found.prs.mapNotNull { marksRepo(it.mark.url) }.toSet())
@@ -224,11 +225,16 @@ class PullsModel(private val store: Store, private val cache: Cache) {
         searches[searchKey(home, filter, owner)]?.prs.orEmpty().mapNotNull { p ->
             val listing = p.mark.listing ?: return@mapNotNull null
             val repo = marksRepo(p.mark.url) ?: return@mapNotNull null
-            val at = checkout(repo) ?: ProjectKey(home, "github:${p.repo}")
+            val at = checkout(repo) ?: ProjectKey(home, slugKey(p.repo))
             PullRow(at.server, at.path, repo, p.mark, listing)
         }
 
     fun searched(server: String?, filter: String, owner: String?) = server != null && searches[searchKey(server, filter, owner)] != null
+
+    /** The forges the search could not read, each as a line under the filters. */
+    fun searchFailures(server: String?, filter: String, owner: String?): List<String> =
+        server?.let { searches[searchKey(it, filter, owner)] }?.failed.orEmpty()
+            .map { "${if (it.host == "github.com") "GitHub search" else it.host}: ${it.detail}" }
 
     /** A repo's checkout, where its server is still switched on: rows never point at one that is off. */
     private fun checkout(repo: String): ProjectKey? = checkouts[repo]?.takeIf { at -> store.live.any { it.id == at.server } }
@@ -246,7 +252,7 @@ class PullsModel(private val store: Store, private val cache: Cache) {
             if (server !in on) continue
             val p = s.prs.firstOrNull { it.mark.url == url } ?: continue
             val repo = marksRepo(url) ?: continue
-            val at = checkout(repo) ?: ProjectKey(server, "github:${p.repo}")
+            val at = checkout(repo) ?: ProjectKey(server, slugKey(p.repo))
             return PullRow(at.server, at.path, repo, p.mark, p.mark.listing ?: continue)
         }
         return null

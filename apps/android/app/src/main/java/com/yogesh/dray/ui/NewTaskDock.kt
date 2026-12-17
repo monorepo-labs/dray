@@ -54,6 +54,8 @@ import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.store.NEW_SESSION
 import com.yogesh.dray.store.NewTask
+import com.yogesh.dray.store.Sandboxes
+import androidx.compose.material.icons.outlined.Cloud
 import kotlinx.coroutines.launch
 
 /** The app's one new task, so its picks and its bot aim outlive the list screen. */
@@ -108,6 +110,7 @@ fun NewTaskDock(started: (SessionKey) -> Unit, modifier: Modifier = Modifier) {
 /** Model and effort, machine, project and "···", each opening Run with. */
 @Composable
 private fun Picks(task: NewTask, machine: String?, edit: (() -> Unit)?, open: () -> Unit) {
+    val sandboxes = LocalStore.current.sandboxes
     Row(
         Modifier.fillMaxWidth().height(28.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -119,7 +122,13 @@ private fun Picks(task: NewTask, machine: String?, edit: (() -> Unit)?, open: ()
             task.effort?.let { Text(Picks.effortLabels[it] ?: it, style = Dray.Font.footnote.copy(color = Dray.tertiary), maxLines = 1) }
         }
         // Machine before project: the project is one the machine holds. Either name gives way before the model's.
-        Pick(Icons.Outlined.Dns, machine ?: "Machine", Modifier.weight(1f, fill = false), open)
+        val sandbox = task.sandbox
+        val where = when (task.placing) {
+            Sandboxes.Step.Starting -> "Starting ${sandbox?.let(sandboxes::label).orEmpty()}".trim()
+            Sandboxes.Step.Cloning -> "Cloning"
+            null -> sandbox?.let(sandboxes::label) ?: machine ?: "Machine"
+        }
+        Pick(if (sandbox != null) Icons.Outlined.Cloud else Icons.Outlined.Dns, where, Modifier.weight(1f, fill = false), open)
         Pick(Icons.Filled.Folder, task.project ?: "Project", Modifier.weight(1f, fill = false), open)
         Icon(Icons.Filled.MoreHoriz, "More picks", Modifier.clip(CircleShape).clickable(onClick = open).padding(2.dp).size(20.dp), tint = Dray.secondary)
         edit?.let { Icon(Icons.Outlined.Keyboard, "Type", Modifier.clip(CircleShape).clickable(onClick = it).padding(2.dp).size(20.dp), tint = Dray.secondary) }

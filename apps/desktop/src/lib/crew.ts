@@ -1,6 +1,6 @@
 import { botAt } from "@/lib/bots";
 import type { NoticeKind } from "@/hooks/useNotices";
-import type { BackgroundTask, Bot, SessionIndexItem, SessionStatus } from "@/types/events";
+import type { BackgroundTask, Bot, PrMark, SessionIndexItem, SessionStatus } from "@/types/events";
 
 /// One session the selected one started, and what it is doing.
 export type CrewRow = {
@@ -22,7 +22,15 @@ export type CrewRow = {
   serving: readonly number[];
   /// Started by one of the listed tasks, not by the selected session itself.
   nested?: boolean;
+  /// The listed task that started it, where `nested`.
+  parent?: string;
 };
+
+/// A session's unsettled children: how many, and whether one is mid-turn.
+/// Direct children alone, so each level answers for its own.
+export type Kids = { count: number; working: boolean };
+
+export const NO_KIDS: Kids = { count: 0, working: false };
 
 /// The live maps a row is read off.
 type Live = {
@@ -77,12 +85,51 @@ export function crewRows(
     for (const kid of kids) {
       if (seen.has(kid.sessionId)) continue;
       seen.add(kid.sessionId);
-      out.push(nested ? { ...rowState(kid, state), nested } : rowState(kid, state));
+      const row = rowState(kid, state);
+      out.push(nested ? { ...row, nested, parent: treeParent(kid, live) ?? undefined } : row);
       walk([kid.sessionId], true);
     }
   };
   walk(roots, false);
   return out;
+}
+
+/// Each session's unsettled children, keyed by the session they hang under.
+/// `only` narrows which children count: the sidebar counts hidden ones alone,
+/// since it draws the rest nested under their parent already. A child asking
+/// is not working: it stands still on the reader, and the crew says so.
+export function kidsByParent(
+  items: readonly SessionIndexItem[],
+  live: Pick<Live, "statusBySession" | "askingSessions">,
+  only: (item: SessionIndexItem) => boolean = () => true,
+): Map<string, Kids> {
+  const held = new Map(items.filter((i) => !i.archived).map((i) => [i.sessionId, i]));
+  const out = new Map<string, Kids>();
+  for (const i of held.values()) {
+    const parent = treeParent(i, held);
+    if (!parent || parent === i.sessionId || i.routineRun || !only(i)) continue;
+    const status = live.statusBySession[i.sessionId] ?? i.status;
+    const working = status === "in_progress" && !live.askingSessions.has(i.sessionId);
+    const at = out.get(parent) ?? NO_KIDS;
+    out.set(parent, { count: at.count + 1, working: at.working || working });
+  }
+  return out;
+}
+
+/// The pull request a task answers for. A subtask on its parent's branch shares
+/// the parent's PR, which the parent's row carries: it gets none of its own, so
+/// no second mark, Merge or stall. Matched by the PR itself, as `stalls.rs`'s
+/// `own_pr` does.
+export function ownPr(
+  row: CrewRow,
+  prOf: (item: SessionIndexItem) => PrMark | undefined,
+  byId: ReadonlyMap<string, SessionIndexItem>,
+): PrMark | undefined {
+  const pr = prOf(row.item);
+  if (!pr || !row.nested || !row.parent) return pr;
+  const parent = byId.get(row.parent);
+  const theirs = parent && prOf(parent);
+  return theirs && theirs.url === pr.url && theirs.number === pr.number ? undefined : pr;
 }
 
 /// The session `item` hangs under: its parent while that is live, else the

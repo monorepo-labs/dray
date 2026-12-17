@@ -126,7 +126,7 @@ async fn connect_loop(
     let mut last_error = None;
     loop {
         let admitted = match local_address().await {
-            Ok((url, token)) => admit_with(&url, json!({ "v": PROTOCOL, "token": token })).await,
+            Ok((url, token)) => admit_with(&url, json!({ "v": PROTOCOL, "token": token, "client": "desktop" })).await,
             Err(e) => Err(e),
         };
         let ws = match admitted {

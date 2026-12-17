@@ -9,10 +9,11 @@ const SAID: Record<PlaceStep, (machine: string) => [string, string]> = {
   cloning: (machine) => [`Cloning onto its ${machine}`, "The task goes once the clone lands."],
 };
 
-/// A new task getting its own cloud machine, or one on the reader's own Boat
-/// account. Sits where `BoatNotice` does, in the same shape.
-export function CloudNotice({ step, boat = false }: { step: PlaceStep; boat?: boolean }) {
-  const [title, detail] = SAID[step](boat ? "Boat machine" : "cloud machine");
+/// A new task getting its own cloud machine, or one on the reader's own
+/// sandbox account, named by its provider. Sits where `BoatNotice` does, in
+/// the same shape.
+export function CloudNotice({ step, provider = null }: { step: PlaceStep; provider?: string | null }) {
+  const [title, detail] = SAID[step](provider ? `${provider} machine` : "cloud machine");
   return (
     <div className="mb-2 flex min-h-7 items-center gap-2 px-1">
       <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">

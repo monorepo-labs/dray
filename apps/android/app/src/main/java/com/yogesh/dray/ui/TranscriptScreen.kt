@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.model.cardAsks
 import com.yogesh.dray.model.TurnPrompt
+import com.yogesh.dray.model.clampLines
 import com.yogesh.dray.model.buildTurns
 import com.yogesh.dray.model.plural
 import com.yogesh.dray.wire.ImageRef
@@ -63,7 +64,9 @@ import kotlinx.coroutines.launch
 
 /** One task's transcript, live, with the reply dock at its foot. */
 @Composable
-fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit = {}, openSettings: (String) -> Unit) {
+fun TranscriptScreen(
+    key: SessionKey, back: () -> Unit, openChanges: () -> Unit = {}, openSession: (SessionKey) -> Unit = {}, openSettings: (String) -> Unit,
+) {
     val store = LocalStore.current
     val item = store.items[key]
     val transcript = store.transcripts[key]
@@ -87,6 +90,8 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
     val jump = remember(key) { Jump() }
     val order = remember(key) { RowOrder() }
     val questions = store.cardQuestions(listOf(key))
+    // A bot's chat lists its tasks' subtasks in its Tasks sheet instead.
+    val subtasks = if (store.bot(key) == null) store.subtasks(key) else emptyList()
     val reply: ((ReplyRef) -> Unit)? = if (item?.archived == true) null else ({ store.replies[key] = it })
     RunJump(
         jump, list, transcript,
@@ -101,7 +106,7 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
             if (scrolling) follow = i == 0 && off < slack
         }
     }
-    val newest = listOf(turns.lastOrNull()?.id, turns.lastOrNull()?.work?.lastOrNull()?.newestId, turns.lastOrNull()?.completed, asks.size, busy, queued.size, tasks.size)
+    val newest = listOf(turns.lastOrNull()?.id, turns.lastOrNull()?.work?.lastOrNull()?.newestId, turns.lastOrNull()?.completed, asks.size, busy, queued.size, tasks.size, subtasks.size)
     LaunchedEffect(newest) { if (follow) list.scrollToItem(0) }
     LaunchedEffect(store.sends[key]) {
         follow = true
@@ -133,7 +138,9 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
         },
     ) {
         Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().background(Dray.page).statusBarsPadding().navigationBarsPadding().imePadding()) {
+        Column(Modifier.fillMaxSize().background(Dray.page).statusBarsPadding().navigationBarsPadding().imePadding()
+            // A bot's task, which the list hides, has no switcher to swipe into.
+            .then(if (store.switches(key)) Modifier.switcherEdge(key) else Modifier)) {
             TitleBar(key, back, openChanges)
             Box(Modifier.weight(1f)) {
                 SelectionContainer {
@@ -146,6 +153,8 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
                     ) {
                         // Built bottom up: the list is reversed, so it rests on its newest row.
                         order.start()
+                        // Nearest the composer, under Waiting on you, as the desktop stacks the two.
+                        if (subtasks.isNotEmpty()) row(order, "subtasks") { MaxWidth { SubtasksCard(subtasks, openSession) } }
                         // By the composer that answers it, as a bot's card sits in its chat.
                         if (questions.isNotEmpty()) row(order, "questions") {
                             MaxWidth { StalledCard(key, null, emptyList(), {}, questions, reply) }
@@ -170,7 +179,7 @@ fun TranscriptScreen(key: SessionKey, back: () -> Unit, openChanges: () -> Unit 
                                 scope.launch { store.cancelQueued(key); cancelling = false }
                                 Unit
                             })
-                            row(order, "queued-${q.id}") { MaxWidth { UserBubble(TurnPrompt(q.text, null, emptyList()), queued = true, cancel = cancel) } }
+                            row(order, "queued-${q.id}") { MaxWidth { UserBubble(TurnPrompt(q.text, null, emptyList(), lines = clampLines(q.from?.sessionId, q.from?.routine == true)), queued = true, cancel = cancel) } }
                         }
                         turns.reversed().forEach { t -> row(order, t.id) { MaxWidth { TurnView(t) } } }
                         if (!store.checking(key)) placeholder(key, transcript == null, turns.isEmpty() && !busy && queued.isEmpty())

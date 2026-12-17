@@ -69,10 +69,14 @@ pub struct Taken {
     /// reports. Absent from a server older than #1259.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<Vec<serde_json::Value>>,
-    /// The reader's acts on those tasks. Answered for a task settled since
-    /// too, which is `gone`: a settle is one of them.
+    /// The reader's acts on those tasks, a settle among them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub acts: Vec<KeptAct>,
+    /// Those tasks settled here: still owed, since an unsettle brings them
+    /// back, so the bot's server keeps asking. A server older than this
+    /// answers them `gone`, and they stop for good.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paused: Vec<String>,
     /// Those tasks' open asks for a secret, which the bot's machine answers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<crate::secrets::BotAsk>,
@@ -183,16 +187,17 @@ pub async fn take(children: Vec<String>, ack: Vec<String>, forget: Vec<String>) 
     let _guard = OUTBOX.lock().await;
     let path = outbox_path().await.map_err(|e| format!("{e:#}"))?;
     let mut outbox: Outbox = store::read_json(&path).await.map_err(|e| format!("{e:#}"))?;
-    let mut live = Vec::new();
+    let (mut live, mut settled) = (Vec::new(), Vec::new());
     for child in &children {
         // A failed read fails the ask: read as no task, it was gone for good.
-        let item = store::get_session_index_item(child).await.map_err(|e| format!("{e:#}"))?;
-        if item.is_some_and(|c| !c.archived) {
-            live.push(child.clone());
+        match store::get_session_index_item(child).await.map_err(|e| format!("{e:#}"))? {
+            Some(c) if c.archived => settled.push(child.clone()),
+            Some(_) => live.push(child.clone()),
+            None => {}
         }
     }
     let before = (outbox.owed.len(), outbox.pending.len(), outbox.acts.len());
-    let mut taken = outbox.take(&children, &ack, &forget, &live);
+    let mut taken = outbox.take(&children, &ack, &forget, &live, &settled);
     if (outbox.owed.len(), outbox.pending.len(), outbox.acts.len()) != before {
         save_outbox(&outbox).await.map_err(|e| format!("{e:#}"))?;
     }
@@ -208,23 +213,25 @@ pub async fn take(children: Vec<String>, ack: Vec<String>, forget: Vec<String>) 
 }
 
 impl Outbox {
-    /// A task missing here, settled, or never owed is `gone`, and its reports
-    /// with it, so the asking server stops asking. `live` is which of
-    /// `children` this index holds unsettled.
-    fn take(&mut self, children: &[String], ack: &[String], forget: &[String], live: &[String]) -> Taken {
+    /// A task missing here or never owed is `gone`, and its reports with it,
+    /// so the asking server stops asking. `live` and `settled` are which of
+    /// `children` this index holds unsettled and settled. A settled task stays
+    /// owed and is answered `paused`: read as gone, an unsettle brought back a
+    /// task whose reports nobody collected.
+    fn take(&mut self, children: &[String], ack: &[String], forget: &[String], live: &[String], settled: &[String]) -> Taken {
         self.pending.retain(|r| !ack.contains(&r.id));
         self.acts.retain(|a| !ack.contains(&a.id) && !forget.contains(&a.child));
         self.owed.retain(|c| !forget.contains(c));
         self.pending.retain(|r| !forget.contains(&r.child));
-        // Ahead of `gone`: settling the task is what makes it gone, and the
-        // bot has to hear of that settle.
+        // Ahead of `gone`: a delete is one, and the bot has to hear of it.
         let acts = self.acts.iter().filter(|a| children.contains(&a.child)).cloned().collect();
-        let gone: Vec<String> =
-            children.iter().filter(|c| !live.contains(c) || !self.owed.contains(c)).cloned().collect();
+        let here = |c: &String| live.contains(c) || settled.contains(c);
+        let gone: Vec<String> = children.iter().filter(|c| !here(c) || !self.owed.contains(c)).cloned().collect();
         self.owed.retain(|c| !gone.contains(c));
         self.pending.retain(|r| !gone.contains(&r.child));
+        let paused = children.iter().filter(|c| settled.contains(c) && !gone.contains(c)).cloned().collect();
         let reports = self.pending.iter().filter(|r| children.contains(&r.child)).cloned().collect();
-        Taken { reports, gone, facts: None, acts, secrets: Vec::new() }
+        Taken { reports, gone, facts: None, acts, secrets: Vec::new(), paused }
     }
 
     /// Answers whether anything went.
@@ -307,7 +314,10 @@ mod collect {
     use std::{
         collections::HashMap,
         path::Path,
-        sync::{LazyLock, Mutex},
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            LazyLock, Mutex,
+        },
         time::{Duration, Instant},
     };
 
@@ -319,6 +329,9 @@ mod collect {
     /// the outage waits once the link is back: at five minutes, a four-minute
     /// outage left the bot a further three behind.
     const BACKOFF_CAP: Duration = Duration::from_secs(30);
+    /// How often a machine holding only settled tasks is asked, to notice one
+    /// unsettled there. An unsettle sent from here wakes it at once.
+    const PAUSED_POLL: Duration = Duration::from_secs(60);
     /// A proof video is short; a copy taking longer is holding up the report.
     const VIDEO_FETCH: Duration = Duration::from_secs(120);
     const MAX_FILES: usize = 3;
@@ -332,6 +345,10 @@ mod collect {
         pub machine: String,
         pub child: String,
         pub parent: String,
+        /// Settled on its machine: still asked about, slower, and left out of
+        /// what counts the machine as holding a task.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub paused: bool,
     }
 
     static TRACKED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -356,14 +373,20 @@ mod collect {
     pub async fn track(machine: &str, child: &str, parent: &str) -> anyhow::Result<()> {
         let _guard = TRACKED.lock().await;
         let mut list = load().await;
-        let first = !list.iter().any(|r| r.machine == machine);
-        list.push(Remote { machine: machine.into(), child: child.into(), parent: parent.into() });
+        let before = sharing(&list);
+        list.push(Remote { machine: machine.into(), child: child.into(), parent: parent.into(), paused: false });
         store::write_atomic(&tracked_path().await?, serde_json::to_string_pretty(&list)?).await?;
         // A machine holding a bot's task is relayed to clients (#1660).
-        if first {
+        if sharing(&list) != before {
             tokio::spawn(machines::announce_sharing());
         }
         Ok(())
+    }
+
+    /// The machines `list` shares with clients: those holding an unsettled
+    /// task. Paused rows alone keep no machine shared.
+    fn sharing(list: &[Remote]) -> std::collections::HashSet<String> {
+        list.iter().filter(|r| !r.paused).map(|r| r.machine.clone()).collect()
     }
 
     /// Moves the tasks tracked under `from`, a bot's task about to be deleted,
@@ -394,9 +417,9 @@ mod collect {
         store::write_atomic(&tracked_path().await?, serde_json::to_string_pretty(&list)?).await
     }
 
-    /// Every machine a task here is tracked on, by id.
+    /// Every machine an unsettled task here is tracked on, by id.
     pub async fn tracked_machines() -> std::collections::HashSet<String> {
-        load().await.into_iter().map(|r| r.machine).collect()
+        sharing(&load().await)
     }
 
     /// The machine a bot's task here was started on, for a verb that must
@@ -405,9 +428,58 @@ mod collect {
         load().await.into_iter().find(|r| r.child == child).map(|r| r.machine)
     }
 
-    /// The tasks on other machines tracked under any of `parents`.
+    /// The unsettled tasks on other machines tracked under any of `parents`.
     pub async fn tracked_under(parents: &[String]) -> Vec<String> {
-        load().await.into_iter().filter(|r| parents.contains(&r.parent)).map(|r| r.child).collect()
+        load().await.into_iter().filter(|r| !r.paused && parents.contains(&r.parent)).map(|r| r.child).collect()
+    }
+
+    /// Counts every [`unpause`]; a poll notes it before asking.
+    static WAKES: AtomicU64 = AtomicU64::new(0);
+    /// The count at each task's latest [`unpause`].
+    static WOKEN: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+
+    /// Asks after `child` on the next round again, for an unsettle sent from
+    /// here, rather than at the slower pace of a settled task.
+    pub async fn unpause(child: &str) {
+        if machine_of(child).await.is_none() {
+            return;
+        }
+        let wake = WAKES.fetch_add(1, Ordering::SeqCst) + 1;
+        WOKEN.lock().unwrap().insert(child.to_string(), wake);
+        mark_paused(&[child.to_string()], &[]).await;
+    }
+
+    /// The tasks an answer to a poll begun at wake count `asked` may pause:
+    /// a task woken since was unsettled after the answer was read, and
+    /// pausing it again would leave it on the slow pace while it works.
+    /// Forgets wakes the answer is newer than.
+    fn pausable(paused: Vec<String>, children: &[String], asked: u64) -> Vec<String> {
+        let mut woken = WOKEN.lock().unwrap();
+        woken.retain(|c, at| !children.contains(c) || *at > asked);
+        paused.into_iter().filter(|c| !woken.contains_key(c)).collect()
+    }
+
+    /// Sets `paused` on each of `children` by whether `paused` names it.
+    async fn mark_paused(children: &[String], paused: &[String]) {
+        let _guard = TRACKED.lock().await;
+        let mut list = load().await;
+        let before = sharing(&list);
+        let mut changed = false;
+        for r in list.iter_mut().filter(|r| children.contains(&r.child)) {
+            let now = paused.contains(&r.child);
+            changed |= r.paused != now;
+            r.paused = now;
+        }
+        if !changed {
+            return;
+        }
+        let Ok(path) = tracked_path().await else { return };
+        if let Err(e) = store::write_atomic(&path, serde_json::to_string_pretty(&list).unwrap_or_default()).await {
+            eprintln!("[remote reports err] {e:#}");
+        }
+        if sharing(&list) != before {
+            tokio::spawn(machines::announce_sharing());
+        }
     }
 
     /// The session here a bot's task on another machine is tracked under.
@@ -421,13 +493,13 @@ mod collect {
         }
         let _guard = TRACKED.lock().await;
         let mut list = load().await;
-        let before: std::collections::HashSet<String> = list.iter().map(|r| r.machine.clone()).collect();
+        let before = sharing(&list).len();
         list.retain(|r| !children.contains(&r.child));
         let Ok(path) = tracked_path().await else { return };
         if let Err(e) = store::write_atomic(&path, serde_json::to_string_pretty(&list).unwrap_or_default()).await {
             eprintln!("[remote reports err] {e:#}");
         }
-        if list.iter().map(|r| &r.machine).collect::<std::collections::HashSet<_>>().len() != before.len() {
+        if sharing(&list).len() != before {
             tokio::spawn(machines::announce_sharing());
         }
     }
@@ -438,14 +510,20 @@ mod collect {
         let mut tick = tokio::time::interval(POLL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut backoff: HashMap<String, (Instant, Duration)> = HashMap::new();
+        let mut paused_at: HashMap<String, Instant> = HashMap::new();
         loop {
             tick.tick().await;
-            collect(&app, &mut backoff).await;
+            collect(&app, &mut backoff, &mut paused_at).await;
         }
     }
 
-    async fn collect(app: &Sink, backoff: &mut HashMap<String, (Instant, Duration)>) {
+    async fn collect(
+        app: &Sink,
+        backoff: &mut HashMap<String, (Instant, Duration)>,
+        paused_at: &mut HashMap<String, Instant>,
+    ) {
         let list = load().await;
+        crate::secrets::forget_held(&list.iter().map(|r| r.machine.clone()).collect()).await;
         if list.is_empty() {
             return;
         }
@@ -468,6 +546,14 @@ mod collect {
             }
             if backoff.get(id).is_some_and(|(at, _)| now < *at) {
                 continue;
+            }
+            if mine.iter().all(|r| r.paused) {
+                if paused_at.get(id).is_some_and(|at| now < *at + PAUSED_POLL) {
+                    continue;
+                }
+                paused_at.insert(id.to_string(), now);
+            } else {
+                paused_at.remove(id);
             }
             rounds.push(async move { (saved, collect_from(saved, mine, app).await) });
         }
@@ -511,6 +597,7 @@ mod collect {
             }
         }
         let children: Vec<String> = open.iter().map(|(r, _)| r.child.clone()).collect();
+        let asked = WAKES.load(Ordering::SeqCst);
         let taken = match ask(saved, &children, &[], &closed).await {
             Ok(taken) => taken,
             // A server from before #958 keeps no reports to collect.
@@ -535,7 +622,10 @@ mod collect {
         crate::stalls::remote_answered(&saved.id, &saved.name, taken.facts.clone()).await;
         let said = taken.reports.iter().map(|r| (r.child.clone(), r.text.clone()));
         crate::stalls::note_said(&saved.id, said).await;
-        for ask in &taken.secrets {
+        // Declines held while it was down go first; their asks are still in
+        // this answer, and their cards are already closed.
+        let declined = crate::secrets::flush_held(saved).await;
+        for ask in taken.secrets.iter().filter(|a| !declined.contains(&a.request_id)) {
             if let Some((_, to)) = open.iter().find(|(r, _)| r.child == ask.child) {
                 crate::secrets::relay(saved, ask.clone(), to, app).await;
             }
@@ -546,6 +636,7 @@ mod collect {
         // machine's is not its to close.
         let gone: Vec<String> = taken.gone.into_iter().filter(|c| children.contains(c)).collect();
         untrack(&gone).await;
+        mark_paused(&children, &pausable(taken.paused, &children, asked)).await;
         let mut by_child: HashMap<String, Vec<Report>> = HashMap::new();
         for report in taken.reports {
             by_child.entry(report.child.clone()).or_default().push(report);
@@ -598,6 +689,42 @@ mod collect {
             }
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn row(machine: &str, child: &str, paused: bool) -> Remote {
+            Remote { machine: machine.into(), child: child.into(), parent: "chat".into(), paused }
+        }
+
+        /// A machine whose tasks are all settled is shared no more, so a new
+        /// task there must announce it again.
+        #[test]
+        fn only_unsettled_tasks_share_their_machine() {
+            let mut list = vec![row("mac", "a", true), row("vps", "b", false)];
+            assert_eq!(sharing(&list), ["vps".to_string()].into());
+            let before = sharing(&list);
+            list.push(row("mac", "c", false));
+            assert!(!before.contains("mac") && sharing(&list).contains("mac"));
+        }
+
+        /// An answer read before a task was unsettled from here must not
+        /// pause it again; one read after that wake may.
+        #[test]
+        fn an_answer_older_than_a_wake_does_not_pause_it() {
+            let (a, b) = ("wake-test-a".to_string(), "wake-test-b".to_string());
+            let asked = WAKES.load(Ordering::SeqCst);
+            let wake = WAKES.fetch_add(1, Ordering::SeqCst) + 1;
+            WOKEN.lock().unwrap().insert(a.clone(), wake);
+            let children = [a.clone(), b.clone()];
+            assert_eq!(pausable(vec![a.clone(), b.clone()], &children, asked), [b.clone()]);
+            // The next poll begins after the wake, so its answer stands.
+            let asked = WAKES.load(Ordering::SeqCst);
+            assert_eq!(pausable(vec![a.clone()], &children, asked), [a.clone()]);
+            assert!(!WOKEN.lock().unwrap().contains_key(&a));
+        }
     }
 
     async fn ask(saved: &machines::Saved, children: &[String], ack: &[String], forget: &[String]) -> Result<Taken, String> {
@@ -774,7 +901,7 @@ mod collect {
 }
 
 #[cfg(any(feature = "serve", feature = "desktop"))]
-pub use collect::{machine_of, parent_of, reparent, retarget, run, track, tracked_machines, tracked_under};
+pub use collect::{machine_of, parent_of, reparent, retarget, run, track, tracked_machines, tracked_under, unpause};
 
 #[cfg(test)]
 mod tests {
@@ -797,26 +924,57 @@ mod tests {
         };
         let live = ["a".to_string(), "b".to_string()];
 
-        let taken = outbox.take(&["a".into()], &[], &[], &live);
+        let taken = outbox.take(&["a".into()], &[], &[], &live, &[]);
         assert_eq!(ids(&taken), ["1", "3"]);
         assert!(taken.gone.is_empty());
         // Asked again unacked, the same reports come back.
-        assert_eq!(ids(&outbox.take(&["a".into()], &[], &[], &live)), ["1", "3"]);
+        assert_eq!(ids(&outbox.take(&["a".into()], &[], &[], &live, &[])), ["1", "3"]);
 
-        let taken = outbox.take(&[], &["1".into(), "3".into()], &[], &live);
+        let taken = outbox.take(&[], &["1".into(), "3".into()], &[], &live, &[]);
         assert!(taken.reports.is_empty());
         assert_eq!(outbox.pending, [report("2", "b")]);
     }
 
     #[test]
-    fn a_settled_missing_or_unowed_task_is_gone_with_its_reports() {
+    fn a_missing_or_unowed_task_is_gone_with_its_reports() {
         let mut outbox = Outbox { owed: vec!["a".into(), "b".into()], pending: vec![report("1", "a"), report("2", "b")], ..Default::default() };
-        // `a` settled or deleted here; `c` never owed a report.
-        let taken = outbox.take(&["a".into(), "b".into(), "c".into()], &[], &[], &["b".into(), "c".into()]);
+        // `a` deleted here; `c` never owed a report.
+        let taken = outbox.take(&["a".into(), "b".into(), "c".into()], &[], &[], &["b".into(), "c".into()], &[]);
         assert_eq!(taken.gone, ["a", "c"]);
+        assert!(taken.paused.is_empty());
         assert_eq!(ids(&taken), ["2"]);
         assert_eq!(outbox.owed, ["b"]);
         assert_eq!(outbox.pending, [report("2", "b")]);
+    }
+
+    /// A bot settles its task, then unsettles it and sends it more work: the
+    /// task must report again. Read as gone, the settle took it off `owed`
+    /// here and off the bot's server's list, and every later report fell
+    /// into nothing.
+    #[test]
+    fn a_settled_task_stays_owed_and_reports_again_once_unsettled() {
+        let mut outbox = Outbox { owed: vec!["a".into()], acts: vec![act("1", "a")], ..Default::default() };
+        let taken = outbox.take(&["a".into()], &[], &[], &[], &["a".into()]);
+        assert!(taken.gone.is_empty());
+        assert_eq!(taken.paused, ["a"]);
+        // The settle itself still reaches the bot.
+        assert_eq!(taken.acts, [act("1", "a")]);
+        assert_eq!(outbox.owed, ["a"]);
+        // Unsettled, its next turn's report is kept and collected.
+        outbox.pending.push(report("2", "a"));
+        let taken = outbox.take(&["a".into()], &["1".into()], &[], &["a".into()], &[]);
+        assert!(taken.gone.is_empty() && taken.paused.is_empty());
+        assert_eq!(ids(&taken), ["2"]);
+    }
+
+    /// A settled task the reader then detaches, or one never owed, is gone.
+    #[test]
+    fn a_settled_task_no_longer_owed_is_gone() {
+        let mut outbox = Outbox { owed: vec!["a".into()], ..Default::default() };
+        assert!(outbox.disown("a"));
+        let taken = outbox.take(&["a".into(), "b".into()], &[], &[], &[], &["a".into(), "b".into()]);
+        assert_eq!(taken.gone, ["a", "b"]);
+        assert!(taken.paused.is_empty());
     }
 
     /// A detached task is the reader's: what it had waiting goes, and the next
@@ -827,7 +985,7 @@ mod tests {
         let mut outbox = Outbox { owed: vec!["a".into(), "b".into()], pending: vec![report("1", "a"), report("2", "b")], acts: vec![act] };
         assert!(outbox.disown("a"));
         assert!(!outbox.disown("a"));
-        let taken = outbox.take(&["a".into(), "b".into()], &[], &[], &["a".into(), "b".into()]);
+        let taken = outbox.take(&["a".into(), "b".into()], &[], &[], &["a".into(), "b".into()], &[]);
         assert_eq!(taken.gone, ["a"]);
         assert_eq!(ids(&taken), ["2"]);
         assert!(taken.acts.is_empty());
@@ -838,7 +996,7 @@ mod tests {
     #[test]
     fn a_forgotten_task_owes_nothing_more() {
         let mut outbox = Outbox { owed: vec!["a".into(), "b".into()], pending: vec![report("1", "a"), report("2", "b")], ..Default::default() };
-        let taken = outbox.take(&[], &[], &["a".into()], &["a".into(), "b".into()]);
+        let taken = outbox.take(&[], &[], &["a".into()], &["a".into(), "b".into()], &[]);
         assert!(taken.reports.is_empty() && taken.gone.is_empty());
         assert_eq!(outbox.owed, ["b"]);
         assert_eq!(outbox.pending, [report("2", "b")]);
@@ -859,18 +1017,18 @@ mod tests {
         KeptAct { id: id.into(), child: child.into(), task: child.into(), title: "Task".into(), text: "the user settled it".into(), merged: None }
     }
 
-    /// The settle that makes a task gone is itself an act the bot must hear,
+    /// The delete that makes a task gone is itself an act the bot must hear,
     /// so the answer that says gone carries it, and it stays until acked.
     #[test]
     fn an_act_rides_the_answer_that_says_its_task_is_gone() {
         let mut outbox = Outbox { owed: vec!["a".into(), "b".into()], acts: vec![act("1", "a"), act("2", "b")], ..Default::default() };
-        let taken = outbox.take(&["a".into()], &[], &[], &[]);
+        let taken = outbox.take(&["a".into()], &[], &[], &[], &[]);
         assert_eq!(taken.gone, ["a"]);
         assert_eq!(taken.acts, [act("1", "a")]);
-        assert_eq!(outbox.take(&[], &["1".into()], &[], &[]).acts, []);
+        assert_eq!(outbox.take(&[], &["1".into()], &[], &[], &[]).acts, []);
         assert_eq!(outbox.acts, [act("2", "b")]);
         // A settled bot chat takes no more.
-        outbox.take(&[], &[], &["b".into()], &[]);
+        outbox.take(&[], &[], &["b".into()], &[], &[]);
         assert!(outbox.acts.is_empty());
     }
 
@@ -913,7 +1071,7 @@ mod tests {
 
     #[test]
     fn an_answer_reads_back_as_sent() {
-        let taken = Taken { reports: vec![report("1", "a")], gone: vec!["b".into()], ..Default::default() };
+        let taken = Taken { reports: vec![report("1", "a")], gone: vec!["b".into()], paused: vec!["c".into()], ..Default::default() };
         let wire = serde_json::to_value(&taken).unwrap();
         assert_eq!(wire["reports"][0]["child"], "a");
         assert_eq!(serde_json::from_value::<Taken>(wire).unwrap(), taken);

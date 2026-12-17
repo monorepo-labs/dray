@@ -91,6 +91,30 @@ pub async fn shared_remote(cwd: &str) -> Option<String> {
     github.or(origin)
 }
 
+/// Every network remote's [`repo_key`], `origin` first, an SSH host alias
+/// taken through `ssh -G` to the host it names. What GitLab is recognised by:
+/// its hosts are the reader's own, so no fixed name can stand in for one. A
+/// github.com remote is taken as it is, since it settles the question.
+pub(crate) async fn remote_keys(cwd: &str) -> Vec<String> {
+    let Some(listed) = git(cwd, &["remote", "-v"]).await else { return Vec::new() };
+    let mut remotes: Vec<(&str, &str)> = fetch_urls(&listed).filter(|(_, url)| is_network_url(url)).collect();
+    remotes.sort_by_key(|(name, _)| *name != "origin");
+    let mut keys = Vec::with_capacity(remotes.len());
+    for (_, url) in remotes {
+        let key = repo_key(url);
+        let real = match ssh_host(url).filter(|_| !on_github(&key)) {
+            Some(alias) => ssh_hostname(alias).await,
+            None => None,
+        };
+        let path = key.split_once('/').map_or("", |(_, path)| path);
+        keys.push(match real {
+            Some(real) if !path.is_empty() => format!("{}/{path}", real.to_lowercase()),
+            _ => key,
+        });
+    }
+    keys
+}
+
 /// `git remote -v`'s fetch URLs by remote name.
 fn fetch_urls(listed: &str) -> impl Iterator<Item = (&str, &str)> {
     listed.lines().filter(|line| line.ends_with("(fetch)")).filter_map(|line| {
@@ -99,7 +123,8 @@ fn fetch_urls(listed: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-fn on_github(key: &str) -> bool {
+/// Whether a [`repo_key`] is on github.com, which settles a checkout's forge.
+pub(crate) fn on_github(key: &str) -> bool {
     key.starts_with("github.com/")
 }
 
@@ -170,7 +195,7 @@ pub(crate) fn repo_key(url: &str) -> String {
     let rest = match scheme {
         // `host:port/path`: the port names no repository.
         Some(_) => match rest.split_once('/') {
-            Some((host, path)) => format!("{}/{path}", host.split_once(':').map_or(host, |(host, _)| host)),
+            Some((host, path)) => format!("{}/{path}", without_port(host)),
             None => rest.to_string(),
         },
         // scp form, `host:owner/repo`.
@@ -181,6 +206,15 @@ pub(crate) fn repo_key(url: &str) -> String {
     match key.split_once('/') {
         Some(("ssh.github.com" | "www.github.com", path)) => format!("github.com/{path}"),
         _ => key,
+    }
+}
+
+/// `host` with any `:port` taken off, a bracketed IPv6 address left whole:
+/// `[::1]:8929` is `[::1]`, where splitting on the first colon left `[`.
+pub(crate) fn without_port(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && (!name.contains(':') || name.ends_with(']')) => name,
+        _ => host,
     }
 }
 
@@ -1795,6 +1829,12 @@ pub async fn is_clean(cwd: &str) -> bool {
         .is_some_and(|s| s.trim().is_empty())
 }
 
+/// Puts every tracked file in the checkout at `cwd` back as `HEAD` has it,
+/// index included, leaving untracked and ignored files alone.
+pub async fn restore_tracked(cwd: &str) -> Result<()> {
+    run(cwd, &["restore", "--source=HEAD", "--staged", "--worktree", "--", ".", ":(exclude).claude/worktrees"]).await
+}
+
 /// Where the checkout at `cwd` is now, to come back to: its branch, else the
 /// commit it is detached on.
 pub async fn current_place(cwd: &str) -> Option<String> {
@@ -2265,9 +2305,116 @@ fn is_stale_worktree_error(stderr: &str) -> bool {
         || stderr.contains("validation failed")
 }
 
+/// Something to start on, read off a checkout for onboarding's first-task page
+/// when its repository has no open issues or pull requests.
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+pub struct WorkSuggestion {
+    pub title: String,
+    /// The branch or file it came from, drawn small beside the title.
+    pub detail: String,
+    /// Unix seconds of the commit it came from, for a "2d" after `detail`.
+    pub at: Option<i64>,
+    /// What the bot is told when it is picked.
+    pub prompt: String,
+}
+
+/// Up to four things to start on in the checkout at `cwd`: branches with
+/// unmerged work, the newest change, and the file holding the most TODOs.
+/// Empty for a folder that is no checkout.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn work_suggestions(cwd: String) -> Vec<WorkSuggestion> {
+    let now = chrono::Utc::now().timestamp();
+    let recent = |at: i64| now - at < 30 * 86_400;
+    let base = default_base(&cwd).await.unwrap_or_else(|| "HEAD".into());
+    let mut out = Vec::new();
+
+    let refs = git(&cwd, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)\t%(committerdate:unix)", "refs/heads"])
+        .await
+        .unwrap_or_default();
+    for line in refs.lines() {
+        let Some((branch, at)) = line.split_once('\t') else { continue };
+        let Ok(at) = at.parse::<i64>() else { continue };
+        if !recent(at) || out.len() == 2 {
+            break;
+        }
+        let Some(words) = branch_words(branch) else { continue };
+        let ahead = git_line(&cwd, &["rev-list", "--count", &format!("{base}..{branch}"), "--"]).await;
+        if ahead.as_deref().is_none_or(|n| n == "0") {
+            continue;
+        }
+        out.push(WorkSuggestion {
+            title: format!("Finish the {words} work"),
+            detail: branch.to_string(),
+            at: Some(at),
+            prompt: format!("Finish the work on the {branch} branch."),
+        });
+    }
+
+    if let Some(last) = git_line(&cwd, &["log", "-1", "--no-merges", "--format=%s\t%ct", &base, "--"]).await {
+        if let Some((subject, at)) = last.split_once('\t').and_then(|(s, at)| Some((s, at.parse::<i64>().ok()?))) {
+            if recent(at) {
+                let branch = base.rsplit('/').next().unwrap_or(&base);
+                out.push(WorkSuggestion {
+                    title: format!("Test the latest change: {subject}"),
+                    detail: branch.to_string(),
+                    at: Some(at),
+                    prompt: format!("Test the latest change on {branch}, \"{subject}\", and fix what fails."),
+                });
+            }
+        }
+    }
+
+    let todos = git(&cwd, &["grep", "-c", "-I", "-E", r"\b(TODO|FIXME)\b"]).await.unwrap_or_default();
+    if let Some((path, count)) = most_todos(&todos) {
+        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        out.push(WorkSuggestion {
+            title: format!("Clear the {count} TODOs in {name}"),
+            detail: name.clone(),
+            at: None,
+            prompt: format!("Clear the {count} TODOs in {path}."),
+        });
+    }
+    out
+}
+
+/// A branch's name as words for a title, or `None` for one that says nothing:
+/// the default branch, or a name a tool minted.
+fn branch_words(branch: &str) -> Option<String> {
+    let last = branch.rsplit('/').next().unwrap_or(branch);
+    if ["main", "master", "develop", "trunk"].contains(&last) || last.starts_with("worktree-") || branch.starts_with("dray/") {
+        return None;
+    }
+    let words = last.replace(['-', '_'], " ");
+    let words = words.trim();
+    (!words.is_empty()).then(|| words.to_string())
+}
+
+/// The file with the most TODOs in `git grep -c`'s answer, where it has two or
+/// more and is not vendored or built.
+fn most_todos(grep: &str) -> Option<(&str, u32)> {
+    grep.lines()
+        .filter_map(|l| l.rsplit_once(':'))
+        .filter(|(path, _)| !["node_modules/", "vendor/", "dist/", "build/", ".min."].iter().any(|skip| path.contains(skip)))
+        .filter_map(|(path, n)| Some((path, n.parse::<u32>().ok()?)))
+        .filter(|(_, n)| *n >= 2)
+        .max_by_key(|(_, n)| *n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestions_skip_minted_branches_and_vendored_todos() {
+        assert_eq!(branch_words("csv-streaming").as_deref(), Some("csv streaming"));
+        assert_eq!(branch_words("fix/retry_schedule").as_deref(), Some("retry schedule"));
+        assert_eq!(branch_words("worktree-crisp-ochre-fjord"), None);
+        assert_eq!(branch_words("main"), None);
+        let grep = "node_modules/x.js:40\nsrc/invoice-pdf.tsx:3\nsrc/a.ts:1\n";
+        assert_eq!(most_todos(grep), Some(("src/invoice-pdf.tsx", 3)));
+        assert_eq!(most_todos("src/a.ts:1\n"), None);
+    }
 
     /// The match a remote create finds its checkout by: one repository, every
     /// spelling a clone might have.
@@ -2295,6 +2442,8 @@ mod tests {
             assert_eq!(repo_key(url), "github.com/monorepo-labs/dray", "{url}");
         }
         assert_eq!(repo_key("ssh://git@gitlab.example:2222/a/b.git"), "gitlab.example/a/b");
+        assert_eq!(repo_key("ssh://git@[::1]:2222/a/b.git"), "[::1]/a/b", "IPv6 keeps its address");
+        assert_eq!(repo_key("https://[fe80::1]/a/b"), "[fe80::1]/a/b");
         assert_eq!(repo_key("file:///srv/x.git"), "/srv/x");
     }
 
@@ -2545,6 +2694,31 @@ mod tests {
         run(at, &["commit", "-qm", "init"]).await.unwrap();
 
         dir
+    }
+
+    /// What GitLab is recognised by: every network remote, origin first, a
+    /// local path left out, nested groups kept whole.
+    #[tokio::test]
+    async fn remote_keys_list_network_remotes_origin_first() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        assert!(remote_keys(at).await.is_empty());
+        run(at, &["remote", "add", "backup", "/tmp/elsewhere.git"]).await.unwrap();
+        run(at, &["remote", "add", "mirror", "https://github.com/acme/app.git"]).await.unwrap();
+        run(at, &["remote", "add", "origin", "git@gitlab.example.com:acme/platform/app.git"]).await.unwrap();
+        assert_eq!(remote_keys(at).await, ["gitlab.example.com/acme/platform/app", "github.com/acme/app"]);
+        let _ = fs::remove_dir_all(&dir).await;
+    }
+
+    /// An SSH alias is taken through `ssh -G` to the host it names; one the
+    /// config says nothing about names itself.
+    #[tokio::test]
+    async fn an_ssh_alias_with_no_config_keys_as_itself() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        run(at, &["remote", "add", "origin", "gl-dray-test-alias:acme/app.git"]).await.unwrap();
+        assert_eq!(remote_keys(at).await, ["gl-dray-test-alias/acme/app"]);
+        let _ = fs::remove_dir_all(&dir).await;
     }
 
     /// The question asked where `gh` is missing, and the whole of what keeps a
@@ -3015,6 +3189,33 @@ mod tests {
         fs::write(dir.join("keep.txt"), "edited\n").await.unwrap();
         assert!(!is_clean(at).await);
         assert!(!is_clean(dir.join("nowhere").to_str().unwrap()).await, "a failed read is not clean");
+        fs::remove_dir_all(&dir).await.ok();
+    }
+
+    /// What a base's build rewrote goes back, staged or not; its install and
+    /// another task's worktree stay.
+    #[tokio::test]
+    async fn restores_tracked_files_alone() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        fs::write(dir.join(".gitignore"), "node_modules/\n").await.unwrap();
+        fs::write(dir.join("Cargo.lock"), "v1\n").await.unwrap();
+        run(at, &["add", "-A"]).await.unwrap();
+        run(at, &["commit", "-qm", "lock"]).await.unwrap();
+        create_worktree(at, "other-task", "HEAD").await.unwrap();
+        fs::write(dir.join(".claude/worktrees/other-task/Cargo.lock"), "theirs\n").await.unwrap();
+        fs::create_dir_all(dir.join("node_modules/x")).await.unwrap();
+        fs::write(dir.join("Cargo.lock"), "v2\n").await.unwrap();
+        fs::write(dir.join("keep.txt"), "staged\n").await.unwrap();
+        run(at, &["add", "keep.txt"]).await.unwrap();
+        assert!(!is_clean(at).await);
+
+        restore_tracked(at).await.unwrap();
+        assert!(is_clean(at).await);
+        assert_eq!(fs::read_to_string(dir.join("Cargo.lock")).await.unwrap(), "v1\n");
+        assert!(dir.join("node_modules/x").exists(), "the base's install stays");
+        let theirs = fs::read_to_string(dir.join(".claude/worktrees/other-task/Cargo.lock")).await.unwrap();
+        assert_eq!(theirs, "theirs\n", "another task's tree is untouched");
         fs::remove_dir_all(&dir).await.ok();
     }
 

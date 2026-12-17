@@ -351,6 +351,21 @@ impl Mapper {
                 Vec::new()
             }
 
+            // A denied call's own failed result already reads "Hook denied: …",
+            // the way a Claude Code hook's denial shows only on its tool row,
+            // so the `tool_outcome` sentence would say it twice.
+            GrokUpdate::HookAnnotation { message, kind } => {
+                if message.trim().is_empty() || kind.as_deref() == Some("tool_outcome") {
+                    return Vec::new();
+                }
+                let mut out = self.close_open();
+                out.push(self.event(AgentEventPayload::Notice {
+                    text: message,
+                    model: None,
+                }));
+                out
+            }
+
             GrokUpdate::UserMessageChunk
             | GrokUpdate::ToolCallDeltaChunk
             | GrokUpdate::ResponseCompleted
@@ -365,6 +380,9 @@ impl Mapper {
             | GrokUpdate::LastTurnSummary
             | GrokUpdate::ConfigOptionUpdate
             | GrokUpdate::Plan
+            | GrokUpdate::MemoryDreamQueued
+            | GrokUpdate::MemoryDreamStarted
+            | GrokUpdate::MemoryDreamCompleted
             | GrokUpdate::Unknown => Vec::new(),
         }
     }
@@ -739,6 +757,7 @@ mod tests {
     const CANCEL: &str = include_str!("fixtures/cancel.jsonl");
     const ASK_USER: &str = include_str!("fixtures/ask_user.jsonl");
     const SUBAGENT: &str = include_str!("fixtures/subagent.jsonl");
+    const HOOK_ANNOTATION: &str = include_str!("fixtures/hook_annotation.jsonl");
 
     /// grok's context window, the one every current model reports.
     const WINDOW: u64 = 256_000;
@@ -885,6 +904,40 @@ mod tests {
         // A Stop is the reader's own, not a failure.
         assert_eq!(*status, TurnStatus::Success);
         assert_eq!(stop_reason.as_deref(), Some("cancelled"));
+    }
+
+    /// A blocked prompt's turn ends `cancelled` with nothing else on the wire,
+    /// so grok's sentence is the reader's only word of why; a denied call's
+    /// sentence is already its row's failed result, so it draws once.
+    #[test]
+    fn a_hook_block_draws_its_reason_once() {
+        let events = replay(HOOK_ANNOTATION);
+
+        let notices: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                P::Notice { text, model: None } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notices,
+            ["⚠ Prompt blocked by global/probe: Prompts with BLOCKME are not allowed here."]
+        );
+
+        let first_end = events
+            .iter()
+            .position(|e| matches!(e.payload, P::TurnCompleted { .. }))
+            .unwrap();
+        assert!(
+            matches!(events[first_end - 1].payload, P::Notice { .. }),
+            "the reason lands inside the blocked turn"
+        );
+
+        let results = results(&events);
+        assert_eq!(results.len(), 1);
+        assert!(results[0].is_error);
+        assert_eq!(results[0].text, "Hook denied: Shell commands are off in this folder.");
     }
 
     /// `ask_user_question` is a client *request*, so nothing about the question

@@ -196,6 +196,9 @@ pub struct Origin {
     /// `14:32`, or `Nov 25 09:10` where the reader's date is not `today`.
     pub time: Option<String>,
     pub reply: Option<crate::events::ReplyRef>,
+    /// The kind of client it was sent from, for the turn it opens
+    /// ([`crate::analytics::note_turn_client`]). Never named to the agent.
+    pub client: Option<crate::analytics::Client>,
 }
 
 impl Origin {
@@ -209,7 +212,13 @@ impl Origin {
                 false => at.format("%b %-d %H:%M").to_string(),
             }
         });
-        Origin { device, time, reply: None }
+        Origin { device, time, reply: None, client: None }
+    }
+
+    /// An origin carrying only the client kind, for a start the reader asked
+    /// for with no device to name (a PR task, a new bot), or none without one.
+    pub fn of_client(client: Option<crate::analytics::Client>) -> Option<Origin> {
+        client.map(|client| Origin { device: Device::Other, time: None, reply: None, client: Some(client) })
     }
 
     /// The line the agent is given after the prompt, or `None` for an unknown device.
@@ -339,6 +348,23 @@ pub async fn runnable_model_spec(harness: Harness, model: &ModelId) -> Result<Op
     Ok(spec)
 }
 
+/// Refuses a send to an existing session off its row, read under the
+/// session's lock. A move that landed after the caller read the row leaves
+/// picks belonging to the agent the task just left. A settle holds the same
+/// lock across its flag write (`lock_idle`), so a settled row read here is
+/// final: sent anyway, the prompt would resume an agent behind a row the
+/// reader closed, working where nobody looks (#2124).
+fn refuse_send(row: Option<&SessionIndexItem>, harness: Harness) -> Result<()> {
+    let Some(row) = row else { return Ok(()) };
+    if row.harness != harness {
+        bail!("This task just moved to {}. Send again.", row.harness.label());
+    }
+    if row.archived {
+        bail!("This task is settled. Unsettle it to send.");
+    }
+    Ok(())
+}
+
 /// Fast mode narrowed to what `harness` and `model` can run. See `send_msg`.
 fn clamp_fast(harness: Harness, model: Option<&Model>, fast: bool) -> bool {
     fast && harness.caps().fast_mode.offered() && model.map_or(harness == Harness::Fx, |spec| spec.supports_fast)
@@ -350,18 +376,48 @@ static IN_PLACE: Mutex<()> = Mutex::const_new(());
 
 /// Whether a task may move the checkout at `cwd` onto a branch of its own:
 /// nothing uncommitted there, and no unsettled session working in it or in a
-/// folder of it other than a worktree.
+/// folder of it other than a worktree. Called under [`IN_PLACE`].
+///
+/// A checkout no session has ever run in holds only what the base left, and
+/// a base's build rewrites tracked files (`next build` its `next-env.d.ts`,
+/// cargo a lockfile), which read as uncommitted and sent every task to a
+/// worktree. Those are put back first: nobody's work, and git has them.
+/// "Ever" is the task machine's own record, never the index, whose rows go
+/// with a deleted session while its edits stay.
 async fn checkout_free(cwd: &str) -> bool {
     let Ok(items) = crate::store::read_index().await else {
         return false;
     };
     let root = canonical(cwd);
     let trees = git::worktrees_dir(&root);
-    let busy = items.iter().filter(|i| !i.archived).any(|i| {
-        let at = canonical(&i.cwd);
+    let in_checkout = |path: &str| {
+        let at = canonical(path);
         at.starts_with(&root) && !at.starts_with(&trees)
-    });
-    !busy && git::is_clean(cwd).await
+    };
+    if items.iter().filter(|i| !i.archived).any(|i| in_checkout(&i.cwd)) {
+        return false;
+    }
+    if git::is_clean(cwd).await {
+        return true;
+    }
+    if !crate::cloud_machine::is_task_machine().await {
+        return false;
+    }
+    let worked = match crate::store::worked_in().await {
+        Ok(worked) => worked,
+        Err(e) => {
+            eprintln!("[in place] couldn't read which folders sessions ran in: {e:#}");
+            return false;
+        }
+    };
+    if items.iter().map(|i| i.cwd.as_str()).chain(worked.iter().map(String::as_str)).any(in_checkout) {
+        return false;
+    }
+    if let Err(e) = git::restore_tracked(cwd).await {
+        eprintln!("[in place] couldn't put back what the base changed in {cwd}: {e:#}");
+        return false;
+    }
+    git::is_clean(cwd).await
 }
 
 /// `path` with links resolved, or as written where it is gone.
@@ -512,6 +568,7 @@ async fn move_agent(
         bail!("a bot chat moves to another agent from its own picker");
     }
     if !crate::binpath::agent_available(to).await {
+        crate::analytics::agent_start_failed(to, crate::analytics::StartFailure::NotInstalled);
         bail!("{} isn't installed. {}, then send again.", to.label(), to.install_advice());
     }
     let id = &item.session_id;
@@ -1059,6 +1116,10 @@ pub async fn settle_dead_child(
     if let Some(next) = next {
         publish_status(session_id, next, app).await;
     }
+    // An emptied slot is Dray's own kill (delete, settle, a switch), not a crash.
+    if died_mid_turn && held.is_some() {
+        crate::analytics::turn_failed(harness, crate::analytics::TurnFailure::ProcessExited);
+    }
     // This close never passes through `ingest_event`, where a bot's child
     // reports; without this the bot would wait on a turn that is over.
     if died_mid_turn {
@@ -1066,6 +1127,30 @@ pub async fn settle_dead_child(
         report(session_id, format!("(the session's process exited mid-turn: {why})"), app);
         crate::routines::turn_ended(session_id, None, false, app).await;
     }
+}
+
+/// Reports a failed turn. An exit counts only while the slot still holds the
+/// child that exited, known by its tracker as in [`settle_dead_child`]: Dray
+/// takes a child out before it kills one, so an emptied slot or a replacement
+/// is a delete, settle or agent switch rather than a crash. Checked off the
+/// read loop, since a caller may hold that slot's lock.
+fn report_turn_failure(
+    session_id: &str,
+    harness: Harness,
+    status: &Arc<Mutex<StatusTracker>>,
+    reason: crate::analytics::TurnFailure,
+) {
+    if reason != crate::analytics::TurnFailure::ProcessExited {
+        crate::analytics::turn_failed(harness, reason);
+        return;
+    }
+    let (session_id, status) = (session_id.to_string(), status.clone());
+    crate::spawn(async move {
+        let Some(slot) = manager().existing(&session_id).await else { return };
+        if slot.lock().await.as_ref().is_some_and(|s| Arc::ptr_eq(&s.status, &status)) {
+            crate::analytics::turn_failed(harness, reason);
+        }
+    });
 }
 
 /// Task kinds that are a shell: Claude Code's `local_bash`, grok's `bash`.
@@ -1547,6 +1632,7 @@ impl SessionManager {
             // holds the text under the new-task key, and retry is pressing send
             // again once the CLI is installed.
             if !crate::binpath::agent_available(harness).await {
+                crate::analytics::agent_start_failed(harness, crate::analytics::StartFailure::NotInstalled);
                 bail!(
                     "{} isn't installed. {}, then send again.",
                     harness.label(),
@@ -1940,12 +2026,7 @@ impl SessionManager {
 
         // A child that exited on its own still sits in the slot, and writing to
         // it fails. Dropped here, so this send resumes it like any idle session.
-        if slot_guard
-            .as_mut()
-            .is_some_and(|s| matches!(s.child.try_wait(), Ok(Some(_))))
-        {
-            slot_guard.take();
-        }
+        drop_exited(&mut slot_guard, app).await;
 
         // A send landing while an fx compaction runs waits it out, so it never
         // queues onto the compacting child: that child compacts again before
@@ -1967,9 +2048,7 @@ impl SessionManager {
             drop(slot_guard);
             tokio::time::sleep(Duration::from_secs(1)).await;
             slot_guard = slot.lock().await;
-            if slot_guard.as_mut().is_some_and(|s| matches!(s.child.try_wait(), Ok(Some(_)))) {
-                slot_guard.take();
-            }
+            drop_exited(&mut slot_guard, app).await;
         }
 
         if let Some(at) = claim_continue {
@@ -1982,11 +2061,7 @@ impl SessionManager {
             }
         }
 
-        // A move that landed between the read above and this lock: the picks
-        // read there belong to the agent the task just left.
-        if let Some(item) = get_session_index_item(session_id).await?.filter(|i| i.harness != harness) {
-            bail!("This task just moved to {}. Send again.", item.harness.label());
-        }
+        refuse_send(get_session_index_item(session_id).await?.as_ref(), harness)?;
         // An idle child whose first turn since a switch ended before it said
         // anything may have dropped that prompt, and the replay with it. A
         // spawn below asks the same itself.
@@ -2852,6 +2927,26 @@ impl SessionManager {
         }
     }
 
+    /// Holds this session's lock while no turn runs, for a settle to write its
+    /// flag under, or refuses where one does. The lock is what a send holds
+    /// from its settled check to its prompt reaching the child, so the two
+    /// cannot cross: a send that got in first is a turn this refuses, and one
+    /// after reads the flag and stops (#2123). The flush lock too: a turn
+    /// reads closed before its flush has opened the next one from the queue,
+    /// so a flush under way is waited out and a prompt still queued refused.
+    /// Drop the guard before [`settle`](Self::settle), which takes the same lock.
+    pub async fn lock_idle(&self, session_id: &str) -> Result<Idle> {
+        let slot = self.slot(session_id).await.lock_owned().await;
+        let flushing = FlushLock::of(session_id);
+        let flush = flushing.lock.clone().lock_owned().await;
+        if let Some(s) = slot.as_ref() {
+            if s.status.lock().await.turn_in_flight() || !s.queued.lock().await.is_empty() {
+                bail!("This task is mid-turn. Settle it once the turn finishes, or stop it first.");
+            }
+        }
+        Ok(Idle { _flush: flush, _flushing: flushing, _slot: slot })
+    }
+
     /// Stops what a session has running and nothing else: the child with
     /// everything it started, and its browser tabs. Log and index entry stay,
     /// so an unsettle resumes as any idle session does. Settle and delete both
@@ -2879,7 +2974,7 @@ impl SessionManager {
         }
         #[cfg(any(feature = "serve", feature = "desktop"))]
         crate::headless::close_session(session_id);
-        crate::share::close_session(session_id);
+        crate::share::close_session(session_id).await;
         // Settled is done with, so the profile goes too: an unsettled session's
         // browser starts signed out. Both, whichever browser made one.
         #[cfg(feature = "cef")]
@@ -3161,13 +3256,52 @@ pub struct Session {
 }
 
 impl Session {
+    /// Spawns the child process for the given harness, reporting a failure
+    /// to start by its kind alone ([`crate::analytics::start_failure`]).
+    pub async fn init(
+        session_id: &str,
+        harness: Harness,
+        model: Option<&Model>,
+        effort: Option<Effort>,
+        permission_mode: ApprovalPolicy,
+        fast: bool,
+        cwd: &str,
+        // The session's own tree, for the turn-end snapshot. Differs from `cwd`
+        // on a worktree creation, where the child spawns at the project root.
+        session_cwd: &str,
+        worktree_name: Option<&str>,
+        is_new_session: bool,
+        fork_from: Option<&str>,
+        app: &Sink,
+    ) -> Result<Session> {
+        let started = Self::spawn_child(
+            session_id,
+            harness,
+            model,
+            effort,
+            permission_mode,
+            fast,
+            cwd,
+            session_cwd,
+            worktree_name,
+            is_new_session,
+            fork_from,
+            app,
+        )
+        .await;
+        if let Err(err) = &started {
+            crate::analytics::agent_start_failed(harness, crate::analytics::start_failure(err));
+        }
+        started
+    }
+
     /// Spawns the child process for the given harness.
     ///
     /// `model` is optional because pi's is: it is multi-provider, so Dray names
     /// no default it could be wrong about and lets pi's own settings decide.
     /// The other two name one in `default_model_for`, so `None` reaching them
     /// is a caller that skipped resolution rather than a state to spawn in.
-    pub async fn init(
+    async fn spawn_child(
         session_id: &str,
         harness: Harness,
         model: Option<&Model>,
@@ -3381,6 +3515,20 @@ impl Session {
         origin: Option<Origin>,
         app: &Sink,
     ) -> Result<()> {
+        // At a turn's end the turn reads closed before its flush has written
+        // what was queued behind it, so this prompt goes under the flush lock
+        // and after anything still queued, never between two of them (#2122).
+        // fx is out: it reserves the next turn for its queue in `ingest`.
+        let flushing = FlushLock::of(&self.id);
+        let _in_order = flushing.lock.lock().await;
+        if !self.stdin.one_prompt_per_turn() {
+            let earlier = std::mem::take(&mut *self.queued.lock().await);
+            if !earlier.is_empty() {
+                let mut delivered = 0;
+                deliver_batch(earlier, &self.id, self.harness, &self.seq, &self.stdin, app, &mut delivered).await;
+                publish_queue(&self.id, &self.queued, app).await;
+            }
+        }
         let (_, runs) = deliver_prompt(
             &self.id,
             self.harness,
@@ -3977,16 +4125,17 @@ impl Session {
             (pending, chosen)
         };
 
-        // Answered on the channel that asked. Codex was handed its decision by
-        // the server and sends it back whole; Claude's verdict is composed here
-        // out of the rule the button carried.
+        // Answered on the channel that asked. Codex's button carries the whole
+        // result — the server's own decision for an approval, an elicitation
+        // result for an MCP tool call; Claude's verdict is composed here out of
+        // the rule the button carried.
         match (&self.stdin, &pending.reply) {
             (Transport::Rpc(thread), Reply::Rpc(rpc_id)) => {
-                let decision = chosen
+                let result = chosen
                     .decision
                     .clone()
                     .context("this option carries no decision to send")?;
-                thread.client.respond(*rpc_id, json!({"decision": decision}))?;
+                thread.client.respond(*rpc_id, result)?;
             }
             // fx's decision is the whole ACP outcome envelope, built by the
             // button, so it goes back as the result itself.
@@ -4397,11 +4546,14 @@ async fn deliver_prompt(
     // Here, where the prompt reaches the child, not at send: a queued message
     // joins whichever turn takes it, and that turn is the one that answers.
     handover.ask = crate::bots::talk::delivered(session_id, from.as_ref());
+    // Here too, for the same reason: the turn this prompt opens is counted
+    // as its sender's, a queued one included.
+    crate::analytics::note_turn_client(session_id, origin.as_ref().and_then(|o| o.client));
     let given = lead_in_around(handover.text.as_deref(), &text, slash && fx);
     // What the reader replies to goes ahead of their words and, like the tag
     // below, is never logged: the bubble draws it from `reply_to` instead.
     let reply = origin.as_ref().and_then(|o| o.reply.clone()).filter(|_| from.is_none() && !slash);
-    let quote = reply.as_ref().map(crate::questions::quote_for_agent);
+    let quote = reply.as_ref().and_then(crate::questions::quote_for_agent);
     let given = match &quote {
         Some(quote) => format!("{quote}\n\n{given}"),
         None => given,
@@ -4805,6 +4957,19 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
     // Never logged or drawn: the `block_stop` behind it retires its preview.
     if agent_event.subagent.is_none() && drops_echo(ctx.session_id, &mut agent_event.payload) {
         return;
+    }
+    if agent_event.subagent.is_none() {
+        if let AgentEventPayload::TurnCompleted { status, stop_reason, auth_failed, final_text, .. } = &agent_event.payload {
+            let failed = *status == crate::events::TurnStatus::Error;
+            if !failed {
+                crate::analytics::turn_completed(ctx.session_id, ctx.harness);
+            }
+            if let Some(reason) =
+                crate::analytics::turn_failure(failed, stop_reason.as_deref(), *auth_failed, final_text.as_deref())
+            {
+                report_turn_failure(ctx.session_id, ctx.harness, ctx.status, reason);
+            }
+        }
     }
 
     // Filled here rather than in the mapper because only the session layer
@@ -5302,6 +5467,45 @@ async fn apply_deferred(
     fx.record_applied(landed);
 }
 
+static FLUSHING: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// A session's flush lock, out of [`FLUSHING`] and back out of it on drop
+/// once nobody else waits on it, so the map holds only flushes in progress.
+/// Keyed on the id rather than kept on the queue, since six harnesses build
+/// their queue and none of them a lock beside it.
+struct FlushLock {
+    id: String,
+    lock: Arc<Mutex<()>>,
+}
+
+impl FlushLock {
+    fn of(session_id: &str) -> Self {
+        let mut map = FLUSHING.lock().unwrap_or_else(|e| e.into_inner());
+        let lock = map.entry(session_id.to_string()).or_default().clone();
+        FlushLock { id: session_id.to_string(), lock }
+    }
+}
+
+impl Drop for FlushLock {
+    fn drop(&mut self) {
+        let mut map = FLUSHING.lock().unwrap_or_else(|e| e.into_inner());
+        // The map's and ours: no other flush holds or waits on it.
+        if Arc::strong_count(&self.lock) == 2 {
+            map.remove(&self.id);
+        }
+    }
+}
+
+/// A session held idle for a settle's flag write, by [`SessionManager::lock_idle`].
+/// Fields drop in order, the flush guard ahead of the `FlushLock` that counts
+/// its holders.
+pub struct Idle {
+    _flush: tokio::sync::OwnedMutexGuard<()>,
+    _flushing: FlushLock,
+    _slot: tokio::sync::OwnedMutexGuard<Option<Session>>,
+}
+
 /// Hands every held prompt to the child, oldest first.
 ///
 /// Called from the stdout loop on a tool call starting or finishing, or on the
@@ -5337,6 +5541,22 @@ pub async fn flush_queued(
     // Every other transport takes the whole batch at a boundary. Drained under
     // one lock so a cancel arriving mid-flush either takes a message back before
     // any of this or finds nothing — never races a half-written batch.
+    //
+    // Taken and delivered under the session's flush lock: a tool starting
+    // flushes from the read loop while a send seeing that tool flushes too,
+    // and two batches written at once interleave (P1, P3, P2, #2122). Held
+    // through `on_send` too: at a turn's end the turn reads closed until then,
+    // and a settle judging it idle in that gap killed the turn this opens.
+    //
+    // Nothing queued returns before the lock. A direct send holds it while
+    // pi answers its prompt through the very reader that flushes here, so
+    // waiting would deadlock the two; and nothing can be queued meanwhile,
+    // every enqueue taking the session lock that send holds.
+    if queued.lock().await.is_empty() {
+        return;
+    }
+    let flushing = FlushLock::of(session_id);
+    let _in_order = flushing.lock.lock().await;
     let batch: Vec<QueuedMessage> = std::mem::take(&mut *queued.lock().await);
     if batch.is_empty() {
         return;
@@ -5603,6 +5823,21 @@ pub(crate) async fn report_session_error(
     }
     if let Err(err) = append_session_event(session_id, agent_event).await {
         eprintln!("[session error log err] {err}");
+    }
+}
+
+/// Drops a child that exited on its own from its slot, stranding what was
+/// queued behind its dead turn first. The dead child's reader strands it too,
+/// but only while the slot still holds that child, so a send getting here
+/// first took the queue away with the `Session` and the prompt sat pending
+/// forever, never logged (#2134). Both drain one queue under its lock, so a
+/// prompt is stranded once whichever comes first.
+async fn drop_exited(slot: &mut Option<Session>, app: &Sink) {
+    if !slot.as_mut().is_some_and(|s| matches!(s.child.try_wait(), Ok(Some(_)))) {
+        return;
+    }
+    if let Some(dead) = slot.take() {
+        strand_queue_on_exit(&dead.id, dead.harness, &dead.queued, &dead.seq, app).await;
     }
 }
 
@@ -5931,8 +6166,8 @@ mod tests {
         let id = format!("device-tag-{}", Uuid::now_v7());
         let seq = Arc::new(AtomicU64::new(0));
         let relay = MessageSender { session_id: "t".into(), title: "T".into(), ..Default::default() };
-        let on = |device| Some(Origin { device, time: None, reply: None });
-        let timed = Some(Origin { device: Device::Iphone, time: Some("14:32".into()), reply: None });
+        let on = |device| Some(Origin { device, time: None, reply: None, client: None });
+        let timed = Some(Origin { device: Device::Iphone, time: Some("14:32".into()), reply: None, client: None });
         let sends = [
             ("hi", None, on(Device::Iphone), "hi\n\n[sent from iPhone]"),
             ("hi", None, on(Device::Mac), "hi\n\n[sent from Mac app]"),
@@ -5961,9 +6196,9 @@ mod tests {
     #[test]
     fn a_device_from_a_newer_client_is_no_device() {
         assert_eq!(serde_json::from_value::<Device>(json!("iphone")).unwrap(), Device::Iphone);
-        assert_eq!(Origin { device: Device::Ipad, time: None, reply: None }.tag().unwrap(), "[sent from iPad]");
+        assert_eq!(Origin { device: Device::Ipad, time: None, reply: None, client: None }.tag().unwrap(), "[sent from iPad]");
         assert_eq!(serde_json::from_value::<Device>(json!("vision_pro")).unwrap(), Device::Other);
-        assert_eq!(Origin { device: Device::Other, time: None, reply: None }.tag(), None);
+        assert_eq!(Origin { device: Device::Other, time: None, reply: None, client: None }.tag(), None);
     }
 
     /// The reader's own wall clock, and their date only where it is not the
@@ -6030,6 +6265,283 @@ mod tests {
         session.status.lock().await.on_event(&turn_completed());
         assert!(session.queue_if_in_flight("late", &[], &[], None, None, &sink).await.is_none());
         assert!(session.queued.lock().await.is_empty(), "nothing left for a flush that already ran");
+    }
+
+    /// A tool starting flushes from the read loop while a send that saw the
+    /// tool flushes too. The second batch waits for the first, so the agent
+    /// gets the prompts in the order they were sent, never P1, P3, P2 (#2122).
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn two_flushes_at_once_deliver_in_the_order_sent() {
+        use std::time::Duration;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pipe = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+        let transport = Transport::Lines(pipe.clone());
+        let mut echoed = BufReader::new(child.stdout.take().unwrap()).lines();
+        let id = format!("flush-order-{}", Uuid::now_v7());
+        let seq = Arc::new(AtomicU64::new(0));
+        let queued: QueuedMessages = Default::default();
+        let status = Arc::new(Mutex::new(StatusTracker::default()));
+        let held = |text: &str| QueuedMessage {
+            id: text.into(),
+            session_id: id.clone(),
+            text: text.into(),
+            attachment_paths: Vec::new(),
+            from: None,
+            issues: Vec::new(),
+            hidden: false,
+            origin: None,
+        };
+        let flush = || {
+            let (id, queued, seq, transport, status) =
+                (id.clone(), queued.clone(), seq.clone(), transport.clone(), status.clone());
+            tokio::spawn(async move {
+                let sink = Sink::new(|_, _| {});
+                flush_queued(&id, Harness::ClaudeCode, &queued, &seq, &transport, &status, &sink).await;
+            })
+        };
+        queued.lock().await.extend([held("P1"), held("P2")]);
+
+        // The pipe held, so the first flush stops on P1 with P2 still in hand
+        // when the send queues P3 and flushes it.
+        let writing = pipe.lock().await;
+        let first = flush();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        queued.lock().await.push(held("P3"));
+        let second = flush();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(writing);
+        first.await.unwrap();
+        second.await.unwrap();
+
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let line: serde_json::Value = serde_json::from_str(&echoed.next_line().await.unwrap().unwrap()).unwrap();
+            got.push(line["message"]["content"].as_str().unwrap().to_string());
+        }
+        assert_eq!(got, ["P1", "P2", "P3"]);
+        assert!(FLUSHING.lock().unwrap().get(&id).is_none(), "the flush lock outlived its flushes");
+        let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
+        let _ = std::fs::remove_file(log);
+    }
+
+    /// A live `cat` child whose turn just ended with P1 and P2 still queued
+    /// behind it, the pipe held so a flush of them stops on P1, and what it
+    /// echoes back.
+    #[cfg(unix)]
+    async fn turn_end_with_queue(
+        manager: &SessionManager,
+        id: &str,
+    ) -> (Slot, tokio::sync::OwnedMutexGuard<tokio::process::ChildStdin>, tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>) {
+        use tokio::io::AsyncBufReadExt;
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pipe = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+        let echoed = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut ended = StatusTracker::default();
+        ended.on_send();
+        ended.on_event(&turn_completed());
+        let slot = manager.slot(id).await;
+        let sink = Sink::new(|_, _| {});
+        let session = Session {
+            id: id.to_string(),
+            child,
+            stdin: Transport::Lines(pipe.clone()),
+            harness: Harness::ClaudeCode,
+            model: ModelId::new("m"),
+            effort: None,
+            permission_mode: ApprovalPolicy::default(),
+            launch_stance: ApprovalPolicy::default(),
+            fast: false,
+            seq: Default::default(),
+            status: Arc::new(Mutex::new(ended)),
+            pending_permissions: Default::default(),
+            queued: Default::default(),
+        };
+        session.queue_msg("P1", &[], &[], None, None, &sink).await;
+        session.queue_msg("P2", &[], &[], None, None, &sink).await;
+        *slot.lock().await = Some(session);
+        (slot, pipe.lock_owned().await, echoed)
+    }
+
+    /// The turn-end flush of the queue, as `ingest` runs it, off the slot lock.
+    #[cfg(unix)]
+    async fn flush_from_reader(slot: &Slot) -> tokio::task::JoinHandle<()> {
+        let (id, queued, seq, transport, status) = {
+            let guard = slot.lock().await;
+            let s = guard.as_ref().unwrap();
+            (s.id.clone(), s.queued.clone(), s.seq.clone(), s.stdin.clone(), s.status.clone())
+        };
+        tokio::spawn(async move {
+            flush_queued(&id, Harness::ClaudeCode, &queued, &seq, &transport, &status, &Sink::new(|_, _| {})).await;
+        })
+    }
+
+    /// A turn reads closed before its flush has written what was queued
+    /// behind it. A send in that gap goes direct, and must still land after
+    /// the queue, whether or not the flush has taken it yet (#2122).
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_send_at_a_turns_end_waits_behind_its_queue() {
+        use std::time::Duration;
+        for flush_first in [true, false] {
+            let manager = SessionManager::default();
+            let id = format!("turn-end-send-{}", Uuid::now_v7());
+            let (slot, writing, mut echoed) = turn_end_with_queue(&manager, &id).await;
+            let flush = match flush_first {
+                true => Some(flush_from_reader(&slot).await),
+                false => None,
+            };
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let send = tokio::spawn({
+                let slot = slot.clone();
+                async move {
+                    let mut guard = slot.lock().await;
+                    let sink = Sink::new(|_, _| {});
+                    guard.as_mut().unwrap().send_msg("P3", &[], &[], None, None, None, &sink).await.unwrap();
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(writing);
+            send.await.unwrap();
+            if let Some(flush) = flush {
+                flush.await.unwrap();
+            }
+            let mut got = Vec::new();
+            for _ in 0..3 {
+                let line: serde_json::Value = serde_json::from_str(&echoed.next_line().await.unwrap().unwrap()).unwrap();
+                got.push(line["message"]["content"].as_str().unwrap().to_string());
+            }
+            assert_eq!(got, ["P1", "P2", "P3"], "flush first: {flush_first}");
+            let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
+            let _ = std::fs::remove_file(log);
+        }
+    }
+
+    /// A read loop's flush with nothing queued never waits on the flush lock: a
+    /// direct send to pi holds it while that same loop reads pi's answer.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn an_empty_flush_never_waits_on_a_send() {
+        let id = format!("empty-flush-{}", Uuid::now_v7());
+        let flushing = FlushLock::of(&id);
+        let _sending = flushing.lock.lock().await;
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let transport = Transport::Lines(Arc::new(Mutex::new(child.stdin.take().unwrap())));
+        let (queued, seq, status) = (QueuedMessages::default(), Arc::default(), Arc::default());
+        let sink = Sink::new(|_, _| {});
+        let flush = flush_queued(&id, Harness::ClaudeCode, &queued, &seq, &transport, &status, &sink);
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(200), flush).await;
+        assert!(waited.is_ok(), "the reader waited on a send that waits on the reader");
+    }
+
+    /// A settle in the gap between a turn closing and its flush opening the
+    /// next turn from the queue: refused while the prompts wait, and after the
+    /// flush has them, waits it out and refuses the turn it opened.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_settle_at_a_turns_end_refuses_the_queued_turn() {
+        use std::time::Duration;
+        let manager = SessionManager::default();
+        let id = format!("turn-end-settle-{}", Uuid::now_v7());
+        let (slot, writing, _echoed) = turn_end_with_queue(&manager, &id).await;
+        assert!(manager.lock_idle(&id).await.is_err(), "settled over prompts about to open a turn");
+
+        let flush = flush_from_reader(&slot).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let settle = tokio::time::timeout(Duration::from_millis(200), manager.lock_idle(&id)).await;
+        assert!(settle.is_err(), "judged idle while a flush was opening a turn");
+        drop(writing);
+        flush.await.unwrap();
+        assert!(manager.lock_idle(&id).await.is_err(), "settled over the turn the flush opened");
+        let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
+        let _ = std::fs::remove_file(log);
+    }
+
+    /// A send that finds the child dead drops it from the slot, and what was
+    /// queued behind its turn is drawn as sent and failed rather than going
+    /// with the `Session`, never logged and pending for good (#2134).
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_dead_childs_queue_is_stranded_when_a_send_replaces_it() {
+        let manager = SessionManager::default();
+        let id = format!("dead-queue-{}", Uuid::now_v7());
+        let mut running = StatusTracker::default();
+        running.on_send();
+        let slot = child_with(&manager, &id, running).await;
+        let shown = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let sink = {
+            let shown = shown.clone();
+            Sink::new(move |_, payload| shown.lock().unwrap().push(payload.clone()))
+        };
+        let mut guard = slot.lock().await;
+        let session = guard.as_mut().unwrap();
+        session.queue_msg("P1", &[], &[], None, None, &sink).await;
+        session.child.kill().await.unwrap();
+
+        drop_exited(&mut guard, &sink).await;
+        assert!(guard.is_none(), "the dead child stayed in the slot");
+        let shown = shown.lock().unwrap().clone();
+        let of = |kind: &str| shown.iter().filter(|e| e["payload"]["type"] == kind).cloned().collect::<Vec<_>>();
+        assert_eq!(of("user_message").len(), 1, "{shown:?}");
+        assert_eq!(of("user_message")[0]["payload"]["text"], "P1");
+        assert_eq!(of("error").len(), 1, "nothing said the prompt was lost: {shown:?}");
+        assert_eq!(shown.iter().filter_map(|e| e.get("queued")).last(), Some(&json!([])), "still drawn as pending");
+        let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
+        let _ = std::fs::remove_file(log);
+    }
+
+    /// A settle takes the session's lock only between turns, and keeps it for
+    /// its flag write, so a send cannot start a turn the settle then kills
+    /// (#2123).
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_settle_refuses_a_turn_and_holds_off_a_send() {
+        let manager = SessionManager::default();
+        let mut running = StatusTracker::default();
+        running.on_send();
+        let slot = child_with(&manager, "s", running).await;
+        let refused = manager.lock_idle("s").await.err().expect("settled over a running turn");
+        assert!(refused.to_string().contains("mid-turn"), "{refused}");
+
+        slot.lock().await.as_ref().unwrap().status.lock().await.on_event(&turn_completed());
+        let settling = manager.lock_idle("s").await.expect("an idle session settles");
+        assert!(slot.try_lock().is_err(), "a send could take the session under the settle");
+        drop(settling);
+        assert!(manager.lock_idle("never-ran").await.is_ok(), "a session with no child settles");
+    }
+
+    /// A settled row refuses the send read under the session's lock, as a
+    /// moved one does; an open one, or none, sends (#2124).
+    #[test]
+    fn a_settled_task_takes_no_send() {
+        let row = |archived: bool, harness: &str| -> SessionIndexItem {
+            serde_json::from_value(json!({
+                "sessionId": "s", "harness": harness, "cwd": "/p", "projectPath": "/p",
+                "title": "s", "status": "idle", "created": "2026-01-01T00:00:00Z",
+                "modified": "2026-01-01T00:00:00Z", "archived": archived, "pinned": false,
+            }))
+            .unwrap()
+        };
+        let settled = refuse_send(Some(&row(true, "claude_code")), Harness::ClaudeCode).unwrap_err();
+        assert_eq!(settled.to_string(), "This task is settled. Unsettle it to send.");
+        assert!(refuse_send(Some(&row(false, "codex")), Harness::ClaudeCode).unwrap_err().to_string().contains("moved"));
+        assert!(refuse_send(Some(&row(false, "claude_code")), Harness::ClaudeCode).is_ok());
+        assert!(refuse_send(None, Harness::ClaudeCode).is_ok());
     }
 
     /// Only a child with nothing running and nothing waiting on it is stopped,

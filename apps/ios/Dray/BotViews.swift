@@ -4,8 +4,13 @@ import ThinkingOrbs
 /// Opens a bot's task over its chat, so Back returns to the bot.
 extension BotFace {
     /// Here rather than beside the face, which the alert extension compiles without `Bot`.
-    init(bot: Bot, size: CGFloat = 20) {
-        self.init(seed: bot.id, avatar: bot.avatar, size: size)
+    init(bot: Bot, size: CGFloat = 20, state: FaceState = .idle, pace: Double = 0.5) {
+        self.init(seed: bot.id, avatar: bot.avatar, size: size, state: state, pace: pace)
+    }
+
+    /// A task's face, in the state its row is in.
+    init(task id: String, size: CGFloat, _ look: (state: FaceState, pace: Double)) {
+        self.init(seed: id, size: size, state: look.state, pace: look.pace)
     }
 }
 
@@ -27,9 +32,9 @@ extension EnvironmentValues {
 // MARK: The list's row
 
 /// A bot in the list, the desktop sidebar's inbox row: its face, its name over
-/// how long since it last spoke, and one line of its newest reply — typing
-/// dots while it works. The face carries the state: yellow while it waits on
-/// the reader, the unread count once a reply lands.
+/// how long since it last spoke, and one line of its newest reply. The face
+/// carries the state: typing-dot eyes while it works, alive while it waits on
+/// the reader or a reply sits unread, with the badge beside it.
 struct BotListRow: View {
     @Environment(Store.self) private var store
     let server: UUID
@@ -44,7 +49,8 @@ struct BotListRow: View {
         let unread = item?.status == "completed"
         let preview = chat.flatMap { store.previews[$0] }
         HStack(spacing: Theme.Space.m) {
-            BotFace(bot: bot, size: 48)
+            let look = FaceState.of(busy: item?.busy == true, asking: asking, unread: unread)
+            BotFace(bot: bot, size: 48, state: look.state, pace: look.pace)
                 .overlay(alignment: .bottomTrailing) { badge(asking: asking, unread: unread, replies: preview?.replies ?? 0) }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Theme.Space.s) {
@@ -63,9 +69,7 @@ struct BotListRow: View {
                 // A server that words the line sends it plain; an older one sends the raw reply.
                 let line = preview.flatMap { $0.plain == true ? $0.text : nil }
                     ?? previewLine(preview?.text ?? bot.greeting?.last ?? bot.welcome ?? "")
-                if item?.busy == true && !asking {
-                    TypingDots().frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-                } else if !line.isEmpty {
+                if !line.isEmpty {
                     Text(line)
                         .font(Theme.Font.subhead)
                         .foregroundStyle(Theme.secondary)
@@ -328,7 +332,7 @@ private struct BotRowView: View {
             case .botMessage(_, let botId, let title, let text, _):
                 VStack(alignment: .trailing, spacing: Theme.Space.xs) {
                     line("Message from") { botChip(id: botId, name: title) }
-                    UserBubble(text: text, from: nil)
+                    UserBubble(text: text, from: nil, lines: 1)
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
             case .botSent(_, let name, let botId, _):
@@ -915,8 +919,13 @@ extension Store {
         guard let botId, serverState[server] == .connected, let cards = stallCards[server] else { return nil }
         let card = cards[botId]
         let known = Set(card?.judged ?? [])
-        let local = stalls(tasks.filter { !known.contains($0.id) }, now: now)
+        // Parents are looked for among every task, since a parent the server judged is not in the narrowed list.
+        let local = stalls(tasks.filter { !known.contains($0.id) }, now: now, among: tasks)
+        // A subtask waits on its task, never on the reader: what a server from before
+        // that rule (#2158) still sends of one is left out.
+        let ids = Set(tasks.map(\.id)).union(known).union((card?.rows ?? []).map(\.item.sessionId))
         let judged: [Stall] = (card?.rows ?? []).compactMap { r in
+            if let parent = r.item.parentSessionId, ids.contains(parent) { return nil }
             // `tasks` already prefers a connected copy over a cached one of the same task.
             let key = tasks.first { $0.id == r.item.sessionId } ?? items.keys.first { $0.id == r.item.sessionId }
             if let key, let own = items[key] {
@@ -933,9 +942,12 @@ extension Store {
 
     // ponytail: a ready PR's five minutes count from the task's last move, not from
     // when it turned ready as the desktop tracks; a PR that goes green late shows sooner.
-    func stalls(_ tasks: [SessionKey], now: Date = .now) -> [Stall] {
-        tasks.compactMap { key -> Stall? in
-            guard let item = task(key), !item.busy, !isAsking(key), !inBackground(key), item.aside != true,
+    /// `among`: the bot's tasks a subtask's parent is looked for in, `tasks` unless given.
+    func stalls(_ tasks: [SessionKey], now: Date = .now, among: [SessionKey]? = nil) -> [Stall] {
+        // A task's subtask waits on that task, which holds its report: never on the reader.
+        let ids = Set((among ?? tasks).map(\.id))
+        return tasks.compactMap { key -> Stall? in
+            guard let item = task(key), !(item.parentSessionId.map(ids.contains) ?? false), !item.busy, !isAsking(key), !inBackground(key), item.aside != true,
                   let touched = parseDate(item.modified), now.timeIntervalSince(touched) >= stallAfter else { return nil }
             let pr = prMark(key, item)
             // A draft's red check is stale by design, so it waits on the reader like any draft.
@@ -1124,6 +1136,8 @@ struct StalledCard: View {
                     }
                 }
                 .padding(Theme.Space.xs)
+                // A row swiped to reply slides inside the card, never over its border.
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(Theme.border))
                 // The chat's last row: the transcript's row spacing down to the dock, drawn only with the card.
                 .padding(.bottom, 28)
@@ -1168,20 +1182,19 @@ struct StalledCard: View {
     private func row(_ s: Stall) -> some View {
         let need = s.judged.map(\.need) ?? s.item.need.flatMap { n in parseDate(n.at).flatMap { at in
             parseDate(s.item.modified).map { at >= $0 ? n.text : nil } } ?? nil }
-        let go = replying(taskReply(s, need))
-        // Reply beside the row's button rather than in it, where the row would take its tap.
-        return HStack(alignment: .top, spacing: 0) {
-        Button { if reading == nil { read = Task { await pick(s) } } } label: {
+        return Button { if reading == nil { read = Task { await pick(s) } } } label: {
             HStack(alignment: .top, spacing: 10) {
-                BotFace(seed: s.task.id, size: 32)
+                BotFace(task: s.task.id, size: 32, FaceState.of(busy: s.item.busy, asking: store.isAsking(s.task), unread: s.item.status == "completed"))
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(s.item.title.isEmpty ? "Untitled" : s.item.title)
                             .font(Theme.Font.subhead).foregroundStyle(Theme.text).lineLimit(1)
                         if let pr = s.pr {
-                            PrGlyph(mark: pr, size: 13)
-                            Text("#\(String(pr.number))").font(Theme.Font.footnote.font.monospacedDigit())
-                                .foregroundStyle(s.ready ? Theme.add : Theme.secondary)
+                            HStack(spacing: 4) {
+                                PrGlyph(mark: pr, size: 13)
+                                Text("#\(String(pr.number))").font(Theme.Font.footnote.font.monospacedDigit())
+                                    .foregroundStyle(s.ready ? Theme.add : Theme.secondary)
+                            }
                         }
                         Spacer(minLength: 0)
                         if s.ready, let pr = s.pr {
@@ -1189,7 +1202,7 @@ struct StalledCard: View {
                                 Text("Checking…").font(Theme.Font.footnote).foregroundStyle(Theme.tertiary)
                             } else if s.offline, let repo = s.judged?.repo {
                                 // Its machine is down or out of the phone's reach: the bot's server merges by repo.
-                                MergeTaskButton(server: chat.server, taskId: s.task.id, cwd: "github:\(repo)",
+                                MergeTaskButton(server: chat.server, taskId: s.task.id, cwd: slugKey(repo),
                                                 number: pr.number, branch: pr.headRefName)
                             } else if !s.offline {
                                 MergeTaskButton(server: s.task.server, taskId: s.task.id, cwd: s.item.projectPath,
@@ -1214,23 +1227,14 @@ struct StalledCard: View {
                     }
                 }
             }
-            .padding(.leading, Theme.Space.s)
-            .padding(.trailing, go == nil ? Theme.Space.s : 2)
+            .padding(.horizontal, Theme.Space.s)
             .padding(.vertical, 6)
             .contentShape(.rect)
         }
         .buttonStyle(RowButtonStyle())
-        if let go {
-            Button(action: go) {
-                Image(systemName: "arrowshape.turn.up.left").font(Theme.Font.footnote.font).foregroundStyle(Theme.tertiary)
-                    .frame(width: 30, height: 30)
-            }
-            .padding(.top, 2)
-            .accessibilityLabel("Reply")
-            .accessibilityIdentifier("taskReply")
-        }
-        }
-        .swipeToReply(go)
+        .accessibilityIdentifier("taskRow")
+        // A task row replies by swipe alone; only a question carries a Reply button.
+        .swipeToReply(replying(taskReply(s, need)))
     }
 
     /// A reply about a task: the bot is told which, and what its row said it needs.
@@ -1440,7 +1444,7 @@ struct BotTasksSheet: View {
                     ForEach(Array(taskGroups.enumerated()), id: \.offset) { i, group in
                         if i > 0 { Color.clear.frame(height: 16) }
                         if let label = group.state.label { TaskGroupLabel(label: label, count: group.rows.count) }
-                        ForEach(group.rows, id: \.self, content: draw)
+                        draw(group.rows)
                     }
                     // The desktop More tab's order: runs, Library, attachments, routines.
                     if !runs.isEmpty { RunsSections(keys: runs) }
@@ -1473,8 +1477,38 @@ struct BotTasksSheet: View {
         }
     }
 
-    @ViewBuilder private func draw(_ key: SessionKey) -> some View {
-        if let item = store.task(key) { row(key, item) }
+    /// A task and, under it, its subtasks at any depth, each with `elbows`' flags: whether the
+    /// line at each level above it runs on below. The desktop's `nestRows` and `LineageRails`.
+    private func nest(_ key: SessionKey, _ lines: [Bool] = [], seen: inout Set<String>) -> [(key: SessionKey, lines: [Bool], opens: Bool)] {
+        guard seen.insert(key.id).inserted else { return [] }
+        let kids = tasks.filter { k in store.task(k).flatMap(up)?.key == key && !seen.contains(k.id) }
+        return [(key, lines, !kids.isEmpty)] + kids.enumerated().flatMap { i, kid in
+            nest(kid, lines + [i < kids.count - 1], seen: &seen)
+        }
+    }
+
+    private func draw(_ rows: [SessionKey]) -> some View {
+        // A cycle in the index costs a short list rather than a hung render.
+        var seen = Set<String>()
+        let lines = rows.flatMap { nest($0, seen: &seen) }
+        return ForEach(lines, id: \.key) { line in
+            if let item = store.task(line.key) { row(line.key, item, lines: line.lines, opens: line.opens) }
+        }
+    }
+
+    /// The listed task that started this one, which it sits under; none for a task the chat started.
+    private func up(_ item: SessionItem) -> (key: SessionKey, title: String)? {
+        guard let id = item.adoptedBy ?? item.parentSessionId, id != item.sessionId,
+              let key = tasks.first(where: { $0.id == id }), let parent = store.task(key) else { return nil }
+        return (key, parent.title)
+    }
+
+    /// The PR a task answers for: none for a subtask on its parent's branch, whose PR is the
+    /// parent's row's, so no second mark (`ownPr`). One on a branch of its own keeps its PR.
+    private func ownPr(_ key: SessionKey, _ item: SessionItem) -> PrMark? {
+        guard let pr = store.prMark(key, item) else { return nil }
+        guard let up = up(item), let parent = store.task(up.key), let theirs = store.prMark(up.key, parent) else { return pr }
+        return theirs.number == pr.number && theirs.url == pr.url ? nil : pr
     }
 
     /// The state a task files under, the desktop's `rowState`: asking, ready to merge,
@@ -1493,7 +1527,10 @@ struct BotTasksSheet: View {
     /// that has rows, set aside last. A short list and lone rows still split, as the
     /// desktop's tab does since #1889: the label is the heading a lone row used to read as.
     private var taskGroups: [(state: TaskState, rows: [SessionKey])] {
-        let ranked = tasks.enumerated().compactMap { i, key in store.task(key).map { (key: key, item: $0, state: state(key, $0), at: i) } }
+        // A subtask follows its parent wherever the parent files; one whose parent is not listed files as a task.
+        let ranked = tasks.enumerated().compactMap { i, key in
+            store.task(key).flatMap { up($0) == nil ? (key: key, item: $0, state: state(key, $0), at: i) : nil }
+        }
             .sorted { ($0.state.rawValue, $0.at) < ($1.state.rawValue, $1.at) }
         // Setting aside unpins, so the two never meet.
         let pinned = ranked.filter { $0.item.pinned == true && $0.item.aside != true }.map(\.key)
@@ -1505,39 +1542,63 @@ struct BotTasksSheet: View {
         return groups.filter { !$0.rows.isEmpty }
     }
 
-    private func row(_ key: SessionKey, _ item: SessionItem) -> some View {
-        let asking = store.isAsking(key)
-        let pr = store.prMark(key, item)
+    private func row(_ key: SessionKey, _ item: SessionItem, lines: [Bool], opens: Bool) -> some View {
+        // A subtask waits on its task, so it says only whether it works: the orb, or nothing and
+        // no room kept for it. No face, no asking colour, and a row a step shorter than a task's.
+        let sub = !lines.isEmpty
+        let asking = store.isAsking(key) && !sub
+        let pr = ownPr(key, item)
+        let faced = !sub || item.busy && !store.isAsking(key)
+        let height: CGFloat = sub ? 40 : 48
         return Button {
             dismiss()
             open(key)
         } label: {
-            HStack(spacing: 10) {
-                Group {
-                    if item.busy && !asking { Orb(.working) }
-                    else if store.inBackground(key) && !asking { Orb(.background) }
-                    else { BotFace(seed: key.id, size: 22) }
+            HStack(spacing: 0) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { level, runsOn in
+                    Elbow(own: level == lines.count - 1, runsOn: runsOn, height: height)
                 }
-                .frame(width: 22, height: 22)
-                Text(item.title.isEmpty ? "Untitled" : item.title)
-                    .font(Theme.Font.body)
-                    .foregroundStyle(asking ? Theme.accent : Theme.text)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                // Asked of the bot's server, not `key`: a machine paired directly and shared too
-                // can hand `botTasks` the shared copy of a task that runs right here.
-                if store.items[SessionKey(server: server, id: key.id)] == nil {
-                    ServerIcon().frame(width: 12, height: 12).foregroundStyle(Theme.secondary)
-                        .accessibilityLabel("Runs on \(store.name(of: key.server))")
-                }
-                if let pr {
-                    if pr.state == "OPEN" && pr.checksState == "RUNNING" { ChecksSpinner().frame(width: 14, height: 14) }
-                    else { PrGlyph(mark: pr, size: 14) }
-                    Text("#\(String(pr.number))").font(Theme.Font.footnote.font.monospacedDigit()).foregroundStyle(Theme.secondary)
+                HStack(spacing: 10) {
+                    if faced {
+                        Group {
+                            if item.busy && !asking { Orb(.working) }
+                            else if store.inBackground(key) && !asking { Orb(.background) }
+                            else { BotFace(task: key.id, size: 22, FaceState.of(asking: asking, unread: item.status == "completed")) }
+                        }
+                        .frame(width: 22, height: 22)
+                    }
+                    Text(item.title.isEmpty ? "Untitled" : item.title)
+                        .font(Theme.Font.body)
+                        .foregroundStyle(asking ? Theme.accent : Theme.text)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    // Asked of the bot's server, not `key`: a machine paired directly and shared too
+                    // can hand `botTasks` the shared copy of a task that runs right here.
+                    if store.items[SessionKey(server: server, id: key.id)] == nil {
+                        ServerIcon().frame(width: 12, height: 12).foregroundStyle(Theme.secondary)
+                            .accessibilityLabel("Runs on \(store.name(of: key.server))")
+                    }
+                    if let pr {
+                        HStack(spacing: 4) {
+                            if pr.state == "OPEN" && pr.checksState == "RUNNING" { ChecksSpinner().frame(width: 14, height: 14) }
+                            else { PrGlyph(mark: pr, size: 14) }
+                            Text("#\(String(pr.number))").font(Theme.Font.footnote.font.monospacedDigit()).foregroundStyle(Theme.secondary)
+                        }
+                    }
                 }
             }
-            .padding(.horizontal, Theme.Space.m)
-            .frame(height: 48)
+            // A subtask's elbow sits on its parent's rail, dropped from the centre of the face 11pt in.
+            .padding(.leading, sub ? Theme.Space.m + 5 : Theme.Space.m)
+            .padding(.trailing, Theme.Space.m)
+            .frame(height: height)
+            // The rail this row opens for its subtasks, from under its face, or its title's start.
+            .background(alignment: .topLeading) {
+                if opens {
+                    Rectangle().fill(Theme.connector)
+                        .frame(width: 1.2, height: height / 2 - 14)
+                        .offset(x: Theme.Space.m + 11 + 24 * CGFloat(lines.count) - 0.6, y: height / 2 + 14)
+                }
+            }
             .contentShape(.rect)
         }
         .buttonStyle(RowButtonStyle())

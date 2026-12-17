@@ -28,7 +28,7 @@ import {
   type TalkItem,
 } from "@/lib/botTranscript";
 import { isModClick } from "@/lib/platform";
-import { stripSenderPrefix } from "@/lib/relay";
+import { clampLines, stripSenderPrefix } from "@/lib/relay";
 import { streamingCall } from "@/lib/streaming";
 import { streamingLabel, toolArgument, toolLabel } from "@/lib/tools";
 import { rowId } from "@/lib/provisional";
@@ -243,6 +243,7 @@ const ChatRow = memo(function ChatRow({ item, time, tight, isNew, bots, taskOf, 
               text={stripSenderPrefix(item.event.payload.text, item.event.payload.from)}
               images={item.event.payload.images}
               issues={item.event.payload.issues}
+              lines={clampLines(item.event.payload.from)}
               onOpenSession={onOpenSession}
               onOpenBot={onOpenBot}
             />
@@ -371,6 +372,7 @@ function TalkLine({
                     text={stripSenderPrefix(item.event.payload.text, item.event.payload.from)}
                     images={item.event.payload.images}
                     issues={item.event.payload.issues}
+                    lines={clampLines(item.event.payload.from)}
                     onOpenSession={onOpenSession}
                     onOpenBot={onOpenBot}
                   />
@@ -583,27 +585,5 @@ function BotLine({
       <span className="shrink-0">{verb}</span>
       <PartyChip parties={[party]} onClick={() => bot && onOpenBot?.(bot)} />
     </div>
-  );
-}
-
-/// Three dots taking turns, the way a messenger says the other side is typing.
-export function TypingDots({ small = false }: { small?: boolean }) {
-  return (
-    <span
-      role="img"
-      aria-label="Working"
-      className={cn("flex items-center", small ? "gap-0.5" : "h-[1lh] gap-1 text-ui")}
-    >
-      {[0, 160, 320].map((delay) => (
-        <span
-          key={delay}
-          className={cn(
-            "rounded-full bg-muted-foreground/70 motion-safe:animate-[typing-dot_1.2s_ease-in-out_infinite]",
-            small ? "size-1" : "size-1.5",
-          )}
-          style={{ animationDelay: `${delay}ms` }}
-        />
-      ))}
-    </span>
   );
 }

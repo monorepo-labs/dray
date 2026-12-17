@@ -2,13 +2,14 @@ import { createContext, useContext, useState, type MouseEvent } from "react";
 import { Check, Play } from "lucide-react";
 
 import GitHubIcon from "@/components/GitHubIcon";
+import GitLabIcon from "@/components/GitLabIcon";
 import IssueLabelChip from "@/components/IssueLabelChip";
 import { Button } from "@/components/ui/button";
 import Spinner from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useTheme } from "@/hooks/useTheme";
-import { openIssue } from "@/lib/issue";
-import { rowRef, type IssueStarts } from "@/lib/issueCard";
+import { trackerOf } from "@/lib/issue";
+import { openCardIssue, rowRef, type IssueStarts } from "@/lib/issueCard";
 import { invoke } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { AgentEvent, IssueCardRow, IssueLabel } from "@/types/events";
@@ -31,8 +32,8 @@ const SURFACE = "bg-card shadow-[var(--shadow-raised-card,var(--shadow-card))] d
 const CLOSED_COLOR = { light: "#8250df", dark: "#a371f7" } as const;
 
 /// GitHub issues posted into the chat by `dray session issue-card`, one or
-/// several, each on a tile of its own. An issue opens on the issues page; its
-/// play button hands it to the agent to work on.
+/// several, each on a tile of its own. An issue opens in the chat's side panel;
+/// its play button hands it to the agent to work on.
 export default function IssueCard({ event }: { event: AgentEvent }) {
   const chat = useContext(IssueCardChatContext);
   const { resolvedMode } = useTheme();
@@ -44,7 +45,7 @@ export default function IssueCard({ event }: { event: AgentEvent }) {
   return (
     <div className={cn("w-full max-w-lg self-start rounded-xl p-1", SURFACE)}>
       <div className="flex items-center gap-1.5 px-2.5 pt-1.5 pb-1 text-xs text-muted-foreground">
-        <GitHubIcon className="size-3" />
+        {trackerOf(`${repo}#1`) === "gitlab" ? <GitLabIcon className="size-3" /> : <GitHubIcon className="size-3" />}
         <span className="truncate">{repo}</span>
       </div>
       <ul className="flex flex-col gap-0.5">
@@ -53,8 +54,7 @@ export default function IssueCard({ event }: { event: AgentEvent }) {
             key={row.number}
             row={row}
             color={row.closed ? closedColor : undefined}
-            // The issues page on a click, GitHub on ⌘-click, as an issue tag does.
-            open={(e) => openIssue(rowRef(repo, row), e)}
+            open={(e) => openCardIssue(event.sessionId, rowRef(repo, row), e)}
             action={
               row.closed ? null : (
                 <WorkOn event={event} row={row} started={started?.has(row.number) === true} closed={chat.closed} />

@@ -62,6 +62,13 @@ final class Connection {
     var dictation: Bool { welcome?.dictation ?? false }
     /// Named in the hello; `"island"` is what the server counts the Island's use by.
     var client: String?
+    /// This app's kind, named in every other hello so a server can tell a
+    /// phone's use from the desktop's. Nothing else about the device.
+    #if os(iOS)
+    static let kind: String? = "ios"
+    #else
+    static let kind: String? = nil
+    #endif
     /// A machine the server at `url` shares, by its id there: the socket and
     /// `/file` reach that machine through it, under the server's own token.
     var via: String?
@@ -149,7 +156,7 @@ final class Connection {
     private func run(_ t: URLSessionWebSocketTask, _ gen: Int) async {
         do {
             var fields: [String: JSON] = ["v": JSON(serveProtocol), "token": .string(token)]
-            if let client { fields["client"] = .string(client) }
+            if let kind = client ?? Self.kind { fields["client"] = .string(kind) }
             if let via { fields["via"] = .string(via) }
             let hello = try JSONEncoder().encode(fields)
             try await t.send(.string(String(decoding: hello, as: UTF8.self)))

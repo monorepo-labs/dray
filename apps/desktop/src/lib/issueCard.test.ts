@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { botItems } from "@/lib/botTranscript";
-import { issueStarts, rowRef, startsKey } from "@/lib/issueCard";
+import { setIssueOpener } from "@/lib/issue";
+import { issueStarts, openCardIssue, rowRef, setCardIssueOpener, startsKey } from "@/lib/issueCard";
 import { buildTranscript } from "@/lib/transcript";
 import type { AgentEvent, IssueCardRow } from "@/types/events";
 
@@ -43,5 +44,33 @@ describe("where an issue card draws", () => {
     const turn = turns[turns.length - 1];
     expect(turn.cards.map((c) => c.id)).toEqual([one.id]);
     expect(turn.work).toEqual([]);
+  });
+});
+
+describe("opening a card's row", () => {
+  const ref = rowRef("acme/app", row(4));
+  const plain = { metaKey: false, ctrlKey: false };
+
+  it("opens in the chat's panel, not the issues page", () => {
+    const panel = vi.fn();
+    const page = vi.fn();
+    setCardIssueOpener(panel);
+    setIssueOpener(page);
+    openCardIssue("s", ref, plain);
+    expect(panel).toHaveBeenCalledWith("s", ref);
+    expect(page).not.toHaveBeenCalled();
+  });
+
+  it("leaves the panel alone on ⌘-click, and falls back to the issues page with none installed", () => {
+    const panel = vi.fn();
+    const page = vi.fn();
+    setCardIssueOpener(panel);
+    setIssueOpener(page);
+    openCardIssue("s", { ...ref, url: "" }, { metaKey: true, ctrlKey: false });
+    expect(panel).not.toHaveBeenCalled();
+    setCardIssueOpener(null);
+    openCardIssue("s", ref, plain);
+    expect(page).toHaveBeenCalledWith(ref);
+    setIssueOpener(null);
   });
 });

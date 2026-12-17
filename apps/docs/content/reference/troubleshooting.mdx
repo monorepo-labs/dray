@@ -130,7 +130,7 @@ If you delete a session and its worktree can't be removed, the folder stays behi
 | `journalctl --user -u dray -n 50` | A Linux server's log. `dray server status` shows whether it runs. |
 | `~/.dray/parse_failures.jsonl` | Lines from an agent CLI that Dray could not read. A new agent version that changed its output shows up here first, as missing rows in the transcript. |
 
-**Remote access and public links** write their own lines to the server log, each with the time: `[tunnel remote …]` for Remote access and `[tunnel share …]` for public links. They record connecting, a drop and its reason, each reconnect attempt, and each visitor with the address it came from. The token is never written. When a phone or another Mac loses this one, look there for when the drop happened and whether it came back:
+**Remote access and public links** write their own lines to the server log, each with the time: `[tunnel relay …]` for Remote access and `[tunnel share <port> …]` for public links. They record connecting, a drop and its reason, each reconnect attempt, and each visitor with the address it came from. The token is never written. When a phone or another Mac loses this one, look there for when the drop happened and whether it came back:
 
 ```bash
 grep '\[tunnel' ~/.dray/server.log | tail -20

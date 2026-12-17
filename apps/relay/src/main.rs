@@ -107,7 +107,7 @@ fn cas() -> Vec<CaSettings> {
 
 #[tokio::main]
 async fn main() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let https_port = port("HTTPS_PORT", 443);
     let http_port = port("HTTP_PORT", 80);
     let zone = env("RELAY_ZONE").unwrap_or_else(|| "relay.localhost".into()).to_ascii_lowercase();

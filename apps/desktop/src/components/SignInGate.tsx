@@ -325,7 +325,7 @@ function pts(list: string, fill: string): [number, number, string][] {
 
 // Shared with What's New and onboarding so the brand's full-window pages read
 // as one family.
-export { Heading as GateHeading, Cards as GateCards };
+export { Heading as GateHeading, Cards as GateCards, Tiles as GateTiles };
 
 function Tiles() {
   return (

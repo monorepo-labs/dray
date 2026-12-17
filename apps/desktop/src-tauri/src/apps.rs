@@ -615,6 +615,13 @@ pub fn app_selection() -> Option<String> {
     APP_SELECTION.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// This computer's own name, as its org's server list and the account's
+/// devices name it: the Mac's ComputerName, the host name elsewhere.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn machine_name() -> String {
+    tokio::task::spawn_blocking(dray_proto::machine_name).await.unwrap_or_default()
+}
+
 /// Seconds since the last key or pointer input anywhere on this desktop. The
 /// break clock reads it because the browser pane is a native view whose input
 /// never reaches the webview's document. `None` where the OS cannot say:
@@ -937,13 +944,39 @@ const TERMINAL: &str = "/System/Applications/Utilities/Terminal.app";
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn open_login_terminal(harness: Harness, cwd: String) -> Result<(), String> {
     let binary = crate::binpath::agent_binary(harness).await;
-    let mut command = sh_quote(&binary.to_string_lossy());
-    for arg in harness.login_args() {
-        command.push(' ');
-        command.push_str(arg);
-    }
+    run_agent_in_terminal(&binary, &harness.login_args().join(" "), &cwd).await
+}
 
-    run_in_terminal(&command, &cwd).await
+/// Runs an agent's own command in a terminal: `bin` by its full path, with
+/// `PATH` as Dray hands the agent's own spawns, so an agent installed moments
+/// ago runs, and so does a runtime beside it (pi's Node). A terminal started
+/// from Dray otherwise has Dray's `PATH`, older than the install. On Windows a
+/// PowerShell console, so a sign-in needs no Git Bash.
+///
+/// `args` are words from a closed table, as [`run_in_terminal`] requires.
+pub(crate) async fn run_agent_in_terminal(bin: &Path, args: &str, cwd: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    return run_in_powershell(&agent_line(bin, args, cwd)).await;
+    #[cfg(not(windows))]
+    return run_in_terminal(&agent_line(bin, args, ""), cwd).await;
+}
+
+/// The line [`run_agent_in_terminal`] runs: PowerShell on Windows, which `cd`s
+/// itself, and `/bin/sh` elsewhere, whose terminal script does.
+pub(crate) fn agent_line(bin: &Path, args: &str, cwd: &str) -> String {
+    let path = crate::harness::agent_path(bin);
+    let line = if cfg!(windows) {
+        let enter = if cwd.is_empty() { String::new() } else { format!("Set-Location -LiteralPath {}; ", ps_quote(cwd)) };
+        format!("$env:Path = {}; {enter}& {} {args}", ps_quote(&path), ps_quote(&bin.to_string_lossy()))
+    } else {
+        format!("PATH={}; export PATH\n{} {args}", sh_quote(&path), sh_quote(&bin.to_string_lossy()))
+    };
+    line.trim_end().to_string()
+}
+
+/// Quotes one word for PowerShell: single quotes, a quote inside doubled.
+fn ps_quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "''"))
 }
 
 /// A PowerShell line in a console window of its own, left open on its last
@@ -1036,6 +1069,28 @@ pub(crate) fn sh_quote(word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The terminal's line runs the agent by its full path and hands it the
+    /// `PATH` its spawns get, whatever `PATH` the terminal started with.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_line_runs_with_its_own_path() {
+        let dir = std::env::temp_dir().join(format!("dray-agent-line-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("agent");
+        std::fs::write(&bin, "#!/bin/sh\necho \"ran $1 with $PATH\"\n").unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("/bin/sh").args(["-c", &agent_line(&bin, "login", "")]).env("PATH", "/nowhere").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.starts_with("ran login with "), "{said}");
+        assert!(said.contains(&*dir.to_string_lossy()), "{said}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ps_quote_doubles_a_quote() {
+        assert_eq!(ps_quote(r"C:\Users\o'neil\.pi\agent\bin\pi.cmd"), r"'C:\Users\o''neil\.pi\agent\bin\pi.cmd'");
+    }
 
     /// The quoted word is written into a file that gets executed, so a cwd
     /// holding a quote must stay one argument rather than becoming a command.

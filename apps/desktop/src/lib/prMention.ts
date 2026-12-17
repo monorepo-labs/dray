@@ -35,6 +35,8 @@ export function prEmptyNote(repo: string | null, query: string, error?: PrUnavai
   if (repo === null) return "No GitHub repository here.";
   if (error?.kind === "no_cli") return "Install the GitHub CLI to list pull requests.";
   if (error?.kind === "not_authenticated") return "Run `gh auth login` to list pull requests.";
+  if (error?.kind === "no_glab") return "Install the GitLab CLI to list merge requests.";
+  if (error?.kind === "glab_not_authenticated") return "Run `glab auth login` to list merge requests.";
   if (error) return "Couldn't read pull requests.";
   if (query.trim()) return "No pull request matches that.";
   return "No open pull requests in this repository.";

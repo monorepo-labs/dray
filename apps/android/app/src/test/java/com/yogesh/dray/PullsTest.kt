@@ -89,6 +89,16 @@ class PullsTest {
     }
 
     @Test
+    fun aGitLabMergeRequestIsKeptAndNamedByItsProject() {
+        val mr = "https://gitlab.example.com/Acme/platform/app/-/merge_requests/9"
+        assertEquals("gitlab.example.com/acme/platform/app", marksRepo(mr))
+        assertEquals("localhost/acme/app", marksRepo("http://localhost:8929/acme/app/-/merge_requests/3"))
+        assertEquals("gitlab:gitlab.example.com/Acme/platform/app", prRepoSlug(mr))
+        assertEquals("gitlab:localhost:8929/acme/app", prRepoSlug("http://localhost:8929/acme/app/-/merge_requests/3"))
+        assertEquals(null, marksRepo("https://gitlab.example.com/acme/app/-/issues/9"))
+    }
+
+    @Test
     fun searchMatchesTitleNumberAuthorAndBranch() {
         val r = row()
         assertTrue(r.matches(""))

@@ -10,6 +10,7 @@ import {
 } from "@/components/DocEditing";
 import FileIcon from "@/components/FileIcon";
 import MarkdownDoc from "@/components/MarkdownDoc";
+import { RefreshButton } from "@/components/RightPanel";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import {
   Tooltip,
@@ -45,6 +46,7 @@ import { cn } from "@/lib/utils";
 export default function DocsPanel({
   sessionId,
   active,
+  refreshButton,
 }: {
   /// Whose docs to draw. Taken as a prop rather than read off the store's own
   /// notion of a current session, so this panel and `App`'s tab row cannot
@@ -56,6 +58,8 @@ export default function DocsPanel({
   /// left registered would take ⌘⇧← from the changes sub-tab row and from the
   /// composer, where it selects to the start of the line.
   active: boolean;
+  /// Drawn on the chip row where the pane has no strip to hold it.
+  refreshButton?: { onRefresh: () => void; loading: boolean };
 }) {
   const { docs, activePath } = useDocs(sessionId);
   useDocWatcher(sessionId);
@@ -97,7 +101,14 @@ export default function DocsPanel({
     <div className="flex min-h-0 flex-1 flex-col">
       {/* One row, not two. With a single file open, a strip of chips and a
           separate filename header say the same thing twice. */}
-      <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 pt-3 pb-2">
+      {/* With the refresh on it, this row is the pane's top (a bot's pane has
+          no strip): no rule under it, and the doc sits just below. */}
+      <div
+        className={cn(
+          "flex shrink-0 items-center gap-1 px-2 pt-3",
+          refreshButton ? "pb-1" : "border-b border-border pb-2",
+        )}
+      >
         <div className="scrollbar-none flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {docs.map((doc) => (
             <Chip
@@ -116,6 +127,7 @@ export default function DocsPanel({
         </div>
 
         {current && <DocSaveButton store={sessionId} doc={current} />}
+        {refreshButton && <RefreshButton {...refreshButton} />}
         {current && <DocModeToggle store={sessionId} doc={current} />}
       </div>
 

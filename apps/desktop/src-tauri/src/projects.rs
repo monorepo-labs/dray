@@ -233,7 +233,9 @@ pub async fn set_project_space(path: &str, space: Option<String>) -> Result<Vec<
 pub async fn set_project_runs_on(path: &str, runs_on: Option<String>) -> Result<Vec<Project>, Fail> {
     let runs_on = runs_on.map(|m| m.trim().to_string()).filter(|m| !m.is_empty() && m != RUNS_HERE);
     #[cfg(any(feature = "serve", feature = "desktop"))]
-    if let Some(machine) = runs_on.as_deref().filter(|m| *m != RUNS_ON_BOAT) {
+    crate::byo_boat::adapter::ensure_loaded().await;
+    #[cfg(any(feature = "serve", feature = "desktop"))]
+    if let Some(machine) = runs_on.as_deref().filter(|m| crate::byo_boat::sandbox::Provider::parse(m).is_none()) {
         if !crate::machines::load().await.iter().any(|s| s.id == machine) {
             return Err(anyhow!("this server lists no machine {machine}").into());
         }
@@ -256,7 +258,8 @@ pub async fn runs_on_for(path: &str) -> Option<String> {
     read_projects().await.ok()?.into_iter().find(|p| p.path == path)?.runs_on
 }
 
-/// [`Project::runs_on`]'s word for a fresh sandbox on the reader's own Boat account.
+/// [`Project::runs_on`]'s word for a fresh sandbox on the reader's own Boat account;
+/// `instabox`, `agent37` and `e2b` name theirs the same way.
 pub const RUNS_ON_BOAT: &str = "boat";
 /// `--machine`'s word for this machine, past any project default.
 pub const RUNS_HERE: &str = "here";
@@ -412,6 +415,79 @@ pub async fn github_repos() -> Result<Vec<GithubRepo>, PrUnavailable> {
     Ok(repos)
 }
 
+/// Whether this machine's own `gh` can reach a repository, which is what
+/// cloning it here needs. Never an error: the composer reads each answer as a
+/// line under it, and `Unknown` sends anyway, leaving the clone to say why.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export, export_to = "events.ts")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RepoAccess {
+    Ok,
+    NoCli,
+    NotAuthenticated,
+    /// Signed in, and GitHub answers 404: a private repo this account can't see
+    /// reads the same as one that does not exist.
+    NoAccess,
+    Unknown { detail: String },
+}
+
+/// Bounds the one `gh api` call, since the composer is waiting on it.
+const ACCESS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// One `gh api repos/<slug>` with this machine's sign-in, about 300ms.
+#[cfg_attr(feature = "desktop", tauri::command)]
+pub async fn github_repo_access(slug: String) -> RepoAccess {
+    if repo_name(&slug).is_none() {
+        return RepoAccess::Unknown { detail: format!("not a GitHub repository: {slug}") };
+    }
+    let Ok(home) = home() else {
+        return RepoAccess::Unknown { detail: "no home directory".into() };
+    };
+    let route = format!("repos/{slug}");
+    let home = home.to_string_lossy();
+    let args = ["api", route.as_str(), "--jq", ".full_name"];
+    let asked = github::gh(&home, &args);
+    let access = match tokio::time::timeout(ACCESS_WAIT, asked).await {
+        Err(_) => RepoAccess::Unknown { detail: "GitHub took too long to answer".into() },
+        Ok(Ok(_)) => RepoAccess::Ok,
+        Ok(Err(message)) => access_of(message),
+    };
+    // With no usable `gh` the clone falls back to plain git over https
+    // (`github_clone_command`), which reaches a public repo anyway.
+    if matches!(access, RepoAccess::NoCli | RepoAccess::NotAuthenticated) && public(&slug).await {
+        return RepoAccess::Ok;
+    }
+    access
+}
+
+/// Whether git reaches `slug` over https with no credential: a public repo.
+/// Prompting is off, so a private one fails rather than asking.
+async fn public(slug: &str) -> bool {
+    let url = format!("https://github.com/{slug}.git");
+    let probe = Command::new("git")
+        .args(["ls-remote", "--exit-code", &url, "HEAD"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("GCM_INTERACTIVE", "never")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    matches!(tokio::time::timeout(ACCESS_WAIT, probe).await, Ok(Ok(status)) if status.success())
+}
+
+fn access_of(message: String) -> RepoAccess {
+    match github::unavailable(message) {
+        PrUnavailable::NoCli => RepoAccess::NoCli,
+        PrUnavailable::NotAuthenticated => RepoAccess::NotAuthenticated,
+        PrUnavailable::Other(m) if m.contains("HTTP 404") => RepoAccess::NoAccess,
+        // A token revoked on github.com: gh still thinks it is signed in.
+        PrUnavailable::Other(m) if m.contains("HTTP 401") => RepoAccess::NotAuthenticated,
+        PrUnavailable::Other(detail) => RepoAccess::Unknown { detail },
+        other => RepoAccess::Unknown { detail: format!("{other:?}") },
+    }
+}
+
 /// Lowercased `owner/name` → where that repo already lives here. Attached
 /// projects are read first and win, being the copy the reader chose.
 async fn local_copies(home: &Path) -> HashMap<String, String> {
@@ -448,14 +524,31 @@ async fn local_copies(home: &Path) -> HashMap<String, String> {
 /// reader cloned it before, or picked it twice — and refused otherwise, since
 /// cloning beside it is impossible and over it would destroy something.
 #[cfg_attr(feature = "desktop", tauri::command)]
+///
+/// A `gitlab:host/group/project` key clones the GitLab project through glab,
+/// the pull requests page's Start session on a merge request with no checkout.
 pub async fn clone_github_repo(slug: String, sink: Sink) -> Result<Vec<Project>, Fail> {
-    let name = repo_name(&slug).ok_or_else(|| anyhow!("not a GitHub repository: {slug}"))?;
+    let gitlab = crate::gitlab::key_of(&slug);
+    let name = match &gitlab {
+        Some(project) => gitlab_repo_name(project),
+        None => repo_name(&slug),
+    }
+    .ok_or_else(|| anyhow!("not a GitHub or GitLab repository: {slug}"))?;
     let parent = home()?.join(CLONE_DIR);
     let dir = parent.join(name);
     let path = dir.to_string_lossy().into_owned();
     let shown = format!("~/{CLONE_DIR}/{name}");
 
     if fs::try_exists(&dir).await.unwrap_or(false) {
+        if let Some(project) = &gitlab {
+            let key = format!("{}/{}", project.host, project.path);
+            let keys = git::remote_keys(&path).await;
+            return match keys.first() {
+                _ if keys.iter().any(|k| crate::gitlab::names_project(k, project)) => add_project(&path).await,
+                Some(found) => Err(anyhow!("{shown} already holds {found}. Move it aside, or attach it by path.").into()),
+                None => Err(anyhow!("{shown} already exists and is not a clone of {key}. Move it aside, or attach it by path.").into()),
+            };
+        }
         return match clone_of(&path).await {
             Some(found) if found.eq_ignore_ascii_case(&slug) => add_project(&path).await,
             Some(found) => {
@@ -479,9 +572,33 @@ pub async fn clone_github_repo(slug: String, sink: Sink) -> Result<Vec<Project>,
     let staging = parent.join(STAGING_DIR).join(name);
     let _ = fs::remove_dir_all(&staging).await;
     fs::create_dir_all(staging.parent().unwrap_or(&parent)).await.map_err(anyhow::Error::from)?;
-    clone(&slug, &staging, &sink).await.map_err(|e| anyhow!(e))?;
+    let command = match &gitlab {
+        Some(project) => crate::gitlab::clone_command(project, &staging).await,
+        None => github_clone_command(&slug, &staging).await,
+    }
+    .map_err(|e| anyhow!(e))?;
+    clone(command, &slug, &sink).await.map_err(|e| anyhow!(e))?;
     fs::rename(&staging, &dir).await.map_err(|e| anyhow!("could not move the clone into {shown}: {e}"))?;
     add_project(&path).await
+}
+
+/// The composer's pick of a machine without the project yet, `/:attach/<remote>`,
+/// as `attachPick.ts` spells it. A draft saved on one names no folder.
+pub const ATTACH_PICK: &str = "/:attach/";
+
+/// Where a draft saved on an attach pick runs: the repo cloned here and
+/// attached, as the app's send does. `None` for any other path.
+pub async fn clone_attach_pick(path: &str, sink: Sink) -> Result<Option<String>, Fail> {
+    let Some(remote) = path.strip_prefix(ATTACH_PICK) else { return Ok(None) };
+    let slug = remote
+        .strip_prefix("github.com/")
+        .filter(|slug| repo_name(slug).is_some())
+        .ok_or_else(|| anyhow!("only a GitHub project can be added to a machine: {remote}"))?;
+    let list = clone_github_repo(slug.to_string(), sink).await?;
+    list.into_iter()
+        .find(|p| p.remote.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(remote)))
+        .map(|p| Some(p.path))
+        .ok_or_else(|| anyhow!("{slug} was cloned but is not listed").into())
 }
 
 /// A clone into `~/dray/<name>` in flight, released on drop so a failed or
@@ -522,19 +639,28 @@ async fn clone_of(dir: &str) -> Option<String> {
 /// `gh`, so a `..` or a leading `-` must never reach either.
 fn repo_name(slug: &str) -> Option<&str> {
     let (owner, name) = slug.split_once('/')?;
-    let fits = |s: &str| {
-        !s.is_empty()
-            && !s.starts_with('-')
-            && s != "."
-            && s != ".."
-            && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-    };
     (fits(owner) && fits(name)).then_some(name)
 }
 
-/// `gh repo clone`, on gh's own protocol and login. `Err` is the tail of what
-/// gh and git said, the sentence the reader would have seen in a terminal.
-async fn clone(slug: &str, dir: &Path, sink: &Sink) -> Result<(), String> {
+fn fits(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.starts_with('-')
+        && segment != "."
+        && segment != ".."
+        && segment.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+/// A GitLab project's directory name, its last path segment, where the host
+/// and every segment are spelled as [`repo_name`] requires. The host's port,
+/// as glab names `localhost:8929`, is no part of that spelling.
+fn gitlab_repo_name(project: &crate::gitlab::Project) -> Option<&str> {
+    let all_fit = fits(git::without_port(&project.host)) && project.path.split('/').all(fits);
+    all_fit.then(|| project.path.rsplit('/').next()).flatten()
+}
+
+/// `gh repo clone`, on gh's own protocol and login, or plain git over https
+/// with no login.
+async fn github_clone_command(slug: &str, dir: &Path) -> Result<Command, String> {
     let gh = binpath::gh().await;
     // A GitHub login reaches private repos; with none, `gh` refuses even a
     // public one, which plain git over https clones. A Cloud machine without
@@ -564,9 +690,15 @@ async fn clone(slug: &str, dir: &Path, sink: &Sink) -> Result<(), String> {
         }
         (None, true) => return Err(github::NO_CLI.into()),
     };
+    command.env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1");
+    Ok(command)
+}
+
+/// Runs a clone, streaming git's progress as `clone_progress`. `Err` is the
+/// tail of what the CLI and git said, the sentence the reader would have seen
+/// in a terminal.
+async fn clone(mut command: Command, slug: &str, sink: &Sink) -> Result<(), String> {
     let mut child = command
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
         // A credential prompt nobody can answer is a clone that never returns.
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
@@ -607,7 +739,7 @@ async fn clone(slug: &str, dir: &Path, sink: &Sink) -> Result<(), String> {
         return Ok(());
     }
     let tail = said[said.len().saturating_sub(4)..].join("\n");
-    Err(if tail.is_empty() { "gh repo clone failed".to_string() } else { tail })
+    Err(if tail.is_empty() { "the clone failed".to_string() } else { tail })
 }
 
 /// Trailing path segment. Mirrors the frontend's `basename` so a project's
@@ -621,6 +753,27 @@ fn basename(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_an_attach_pick_clones_and_only_from_github() {
+        let sink = || Sink::new(|_, _| {});
+        assert!(clone_attach_pick("/home/me/code/app", sink()).await.unwrap().is_none());
+        assert!(clone_attach_pick("/:attach/gitlab.com/a/b", sink()).await.is_err());
+        assert!(clone_attach_pick("/:attach/github.com/../x", sink()).await.is_err());
+    }
+
+    /// Each sentence as `gh` 2.106 prints it, captured live.
+    #[test]
+    fn repo_access_reads_ghs_own_sentences() {
+        assert_eq!(access_of("gh: Not Found (HTTP 404)".into()), RepoAccess::NoAccess);
+        assert_eq!(access_of("gh: Bad credentials (HTTP 401)".into()), RepoAccess::NotAuthenticated);
+        assert_eq!(
+            access_of("To get started with GitHub CLI, please run:  gh auth login".into()),
+            RepoAccess::NotAuthenticated
+        );
+        assert_eq!(access_of(github::NO_CLI.into()), RepoAccess::NoCli);
+        assert!(matches!(access_of("dial tcp: i/o timeout".into()), RepoAccess::Unknown { .. }));
+    }
 
     #[test]
     fn a_list_takes_each_projects_remote_and_none_for_a_path_not_read() {
@@ -712,6 +865,18 @@ mod tests {
         assert!(Running::claim("one-clone-test").is_none());
         drop(first);
         assert!(Running::claim("one-clone-test").is_some());
+    }
+
+    #[test]
+    fn a_gitlab_project_clones_under_its_last_segment() {
+        let name = |key: &str| crate::gitlab::key_of(key).and_then(|p| gitlab_repo_name(&p).map(str::to_string));
+        assert_eq!(name("gitlab:gitlab.example.com/acme/platform/app").as_deref(), Some("app"));
+        assert_eq!(name("gitlab:gitlab.example.com/acme/../app"), None);
+        assert_eq!(name("gitlab:gitlab.example.com/acme/-rf"), None);
+        assert_eq!(name("gitlab:-x/acme/app"), None);
+        // glab names a self-hosted GitLab on a port by its port.
+        assert_eq!(name("gitlab:localhost:8929/acme/app").as_deref(), Some("app"));
+        assert_eq!(name("gitlab:localhost:x/acme/app"), None);
     }
 
     #[test]

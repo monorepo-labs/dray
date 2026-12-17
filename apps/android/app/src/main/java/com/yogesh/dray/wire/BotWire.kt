@@ -3,9 +3,12 @@ package com.yogesh.dray.wire
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
-/** A Blobatar face: a shape name and hue degrees. iOS's `BotAvatar`. */
+/**
+ * A bot's face: a shape name, hue degrees and, from #2034, a colour name. The hue stays beside the
+ * name since it is what an older build draws.
+ */
 @Serializable
-data class BotAvatar(val shape: String, val hue: Double)
+data class BotAvatar(val shape: String, val hue: Double, val colour: String? = null)
 
 /** The bot's own face pick; absent for a bot made before there was one, which draws the face its id seeds. */
 val Bot.face: BotAvatar? get() = decodeOrNull<BotAvatar>(avatar)
@@ -49,9 +52,16 @@ data class MergeCard(
     val machine: String? = null,
     val repo: String? = null,
 ) {
-    /** Where `pr_marks` and `merge_pr` run on the chat's server: the checkout, or for a task on another machine its GitHub slug. */
-    val prPath: String get() = repo?.let { "github:$it" } ?: projectPath
+    /** Where `pr_marks` and `merge_pr` run on the chat's server: the checkout, or for a task on another machine its repo's key. */
+    val prPath: String get() = repo?.let(::slugKey) ?: projectPath
 }
+
+/**
+ * The key a server reads a repo's PRs through with no checkout: `github:owner/name`, or a
+ * GitLab project's `gitlab:host/group/project` as it already is (`slugKey` in `pr.ts`).
+ */
+fun slugKey(slug: String): String = if (slug.startsWith("gitlab:")) slug else "github:$slug"
+
 
 /** `dray session issue-card`'s card: GitHub issues the bot showed the reader, as GitHub had them when posted. */
 @Serializable

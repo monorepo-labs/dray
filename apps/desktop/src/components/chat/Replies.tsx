@@ -48,7 +48,15 @@ export function Replyable({ eventId, text, children }: { eventId: string; text: 
       <div data-ring className="-mx-2 -my-1 rounded-lg px-2 py-1">
         {children}
       </div>
-      {reply && <ReplyButton className="absolute top-0 -right-9" onClick={() => reply({ eventId, text })} />}
+      {/* 36px out needs the pane 12px wider than the column (49.5rem). In a
+          narrower one, a side panel open, it tucks into the 24px gutter: even
+          hidden it is overflow, and drew a scrollbar over the composer (#2189). */}
+      {reply && (
+        <ReplyButton
+          className="absolute top-0 -right-9 @max-[49.5rem]/transcript:-right-6"
+          onClick={() => reply({ eventId, text })}
+        />
+      )}
     </div>
   );
 }
@@ -72,7 +80,7 @@ function Mark({ reply, className }: { reply: ReplyRef; className?: string }) {
   if (reply.questionId) return <QuestionGlyph className={cn("shrink-0 scale-[1.18]", className)} />;
   if (reply.taskId) {
     return (
-      <BotAvatar seed={reply.taskId} avatar={seededAvatar(reply.taskId)} still className={cn("block shrink-0 scale-[1.18]", className)} />
+      <BotAvatar seed={reply.taskId} avatar={seededAvatar(reply.taskId)} still className={cn("block shrink-0", className)} />
     );
   }
   return null;

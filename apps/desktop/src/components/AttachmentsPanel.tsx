@@ -1,10 +1,11 @@
-import { useState } from "react";
-import { Plus } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Play, Plus } from "lucide-react";
 
-import ImageLightbox, { Thumb, type LightboxImage } from "@/components/chat/ImageLightbox";
+import ImageLightbox, { type LightboxImage } from "@/components/chat/ImageLightbox";
 import Spinner from "@/components/ui/spinner";
 import { basename, relativeTime } from "@/lib/format";
 import { allMedia, loadOlderMedia, olderCursor, type HeldLog, type OlderMedia } from "@/lib/olderMedia";
+import { drawThumbnail } from "@/lib/thumbnail";
 import { fileSrc, invoke, qualify, serverOfSession } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { SessionPage } from "@/types/events";
@@ -34,7 +35,10 @@ const ARCHIVED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(
 ///
 /// `logs` is newest first and is more than one only for a bot's chat, which
 /// an agent switch splits into several sessions read as one conversation.
-export default function AttachmentList({ logs }: { logs: HeldLog[] }) {
+///
+/// `shown` is whether the reader can see the list. Thumbnails are drawn only
+/// then, and dropped when it goes.
+export default function AttachmentList({ logs, shown: open }: { logs: HeldLog[]; shown: boolean }) {
   // The open picture by its source, not its position: the list is newest first,
   // so a screenshot landing while the viewer is open would shift every index.
   const [openSrc, setOpenSrc] = useState<string | null>(null);
@@ -146,7 +150,7 @@ export default function AttachmentList({ logs }: { logs: HeldLog[] }) {
             aria-label={item.video ? `Play ${item.name}` : `Open ${item.name}`}
             className="flex cursor-default items-center gap-2 rounded-[8px] p-1 text-left transition-colors hover:bg-sidebar-accent/50"
           >
-            <Thumb item={item} small className="size-6 shrink-0 overflow-hidden rounded-[4px] ring-[0.5px] ring-border" />
+            <RowThumb src={item.src} video={!!item.video} drawn={open} />
             <span className="min-w-0 flex-1 truncate text-ui text-sidebar-foreground">{item.name}</span>
             <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
               {/* Only the reader's own are marked: most are the agent's, and a tag on every row says nothing. */}
@@ -177,5 +181,49 @@ export default function AttachmentList({ logs }: { logs: HeldLog[] }) {
         onClose={() => setOpenSrc(null)}
       />
     </div>
+  );
+}
+
+/// A row's thumbnail: the picture drawn small into a canvas ([drawThumbnail]),
+/// never the file in an `<img>`, which holds a full-size decode per row: about
+/// 20MB for a 2880×1800 screenshot, to fill 24px.
+///
+/// Nothing is drawn while `drawn` is false, and the canvas unmounts then,
+/// which is what frees it.
+function RowThumb({ src, video, drawn }: { src: string; video: boolean; drawn: boolean }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const [doneSrc, setDoneSrc] = useState<string | null>(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!drawn || !canvas) return;
+    const px = Math.round(24 * window.devicePixelRatio);
+    canvas.width = px;
+    canvas.height = px;
+    const cancel = new AbortController();
+    // A failure stops the pulse too, or a broken file shimmers forever.
+    void drawThumbnail(canvas, src, video, cancel.signal).then(() => {
+      if (!cancel.signal.aborted) setDoneSrc(src);
+    });
+    return () => {
+      cancel.abort();
+      setDoneSrc(null);
+    };
+  }, [src, video, drawn]);
+  return (
+    <span
+      className={cn(
+        "relative block size-6 shrink-0 overflow-hidden rounded-[4px] ring-[0.5px] ring-border",
+        doneSrc !== src && "animate-pulse bg-muted",
+      )}
+    >
+      {drawn && <canvas ref={ref} className="block size-full" />}
+      {video && (
+        <span className="absolute inset-0 flex items-center justify-center">
+          <span className="flex size-4 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm">
+            <Play className="size-2 translate-x-px fill-current" />
+          </span>
+        </span>
+      )}
+    </span>
   );
 }

@@ -299,7 +299,7 @@ pub async fn unserve() {
             match run(cmd, RUN_WAIT).await {
                 Ok((true, _)) => true,
                 Ok((false, said)) => {
-                    crate::tunnel::log("tailscale", &format!("could not stop serving: {}", said.trim()));
+                    crate::relay::log("tailscale", &format!("could not stop serving: {}", said.trim()));
                     false
                 }
                 Err(_) => false,
@@ -337,7 +337,7 @@ async fn install() -> Result<(), String> {
     let mut cmd = Command::new("sh");
     cmd.args(["-c", line]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let (ok, said) = run(cmd, INSTALL_WAIT).await?;
-    crate::tunnel::log("tailscale", &format!("install {}", if ok { "done" } else { "failed" }));
+    crate::relay::log("tailscale", &format!("install {}", if ok { "done" } else { "failed" }));
     if ok && binary().is_some() {
         return Ok(());
     }

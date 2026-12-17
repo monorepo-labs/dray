@@ -1,6 +1,6 @@
 //! Says when the machine's network moved — an address or default route came
-//! or went, or the machine woke — so a tunnel waiting out opentunnel's
-//! backoff, up to 30s, can reconnect at once (#1558).
+//! or went, or the machine woke — so a relay bridge waiting out its backoff
+//! can reconnect at once (#1558).
 //!
 //! Read off the kernel's own route socket (netlink on Linux, `PF_ROUTE` on
 //! macOS) by one thread blocked in `read`, which costs nothing between
@@ -18,9 +18,9 @@ const SETTLE: Duration = Duration::from_secs(1);
 
 const WAKE_TICK: Duration = Duration::from_secs(5);
 
-/// The relay's idle timeout (opentunnel's `IDLE_TIMEOUT_MS`): a sleep past
-/// it has ended the session, whatever the tunnel's status still says.
-pub const LONG_SLEEP: Duration = Duration::from_millis(opentunnel::protocol::bridge::IDLE_TIMEOUT_MS);
+/// The relay's idle timeout: a sleep past it has ended the bridge, whatever
+/// its status still says.
+pub const LONG_SLEEP: Duration = dray_relay::IDLE_TIMEOUT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
@@ -43,10 +43,10 @@ pub fn changes() -> mpsc::Receiver<Change> {
     let (bump, mut bumps) = watch::channel(0u64);
     let spawned = std::thread::Builder::new().name("netwatch".into()).spawn(move || {
         let err = listen(|| bump.send_modify(|n| *n = n.wrapping_add(1)));
-        crate::tunnel::log("netwatch", &format!("not watching the network: {err}"));
+        crate::relay::log("netwatch", &format!("not watching the network: {err}"));
     });
     if let Err(e) = spawned {
-        crate::tunnel::log("netwatch", &format!("not watching the network: {e}"));
+        crate::relay::log("netwatch", &format!("not watching the network: {e}"));
     }
 
     let (tx, rx) = mpsc::channel(4);

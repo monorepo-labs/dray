@@ -1,4 +1,4 @@
-import { BoatIcon, CloudIcon } from "@/components/DrayIcons";
+import { CloudIcon } from "@/components/DrayIcons";
 import ServerFilledIcon from "@/components/icons/ServerFilledIcon";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { Button } from "@/components/ui/button";
@@ -18,7 +18,19 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Check, Cpu, MemoryStick } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
-import { boatPicked, refreshBoatSizes, setBoatPick, setBoatSize, useBoatAccount, useBoatPicks, useBoatSizes } from "@/lib/byoBoat";
+import SandboxIcon from "@/components/SandboxIcon";
+import {
+  providerOf,
+  refreshBoatSizes,
+  sandboxLabel,
+  sandboxPicked,
+  setBoatSize,
+  setSandboxPick,
+  useBoatPicks,
+  useSandboxAccounts,
+  useSandboxSizes,
+  type SandboxId,
+} from "@/lib/byoBoat";
 import { CLOUD_TASKS, cloudPicked, cloudSizeFor, githubSlug, setCloudPick, setCloudSize, useCloudPicks, useCloudSize } from "@/lib/cloud";
 import {
   chooseOrg,
@@ -33,15 +45,20 @@ import {
   useCloudAccount,
 } from "@/lib/cloudAccount";
 import OrgBadge from "@/components/settings/OrgBadge";
+import { attachPick, isAttachPick } from "@/lib/attachPick";
 import { basename } from "@/lib/format";
-import { checkoutsOf, nextCheckout, projectKey, soleServer } from "@/lib/projectGroups";
+import { checkoutsOf, lastUsedCheckout, nextCheckout, projectKey, soleServer } from "@/lib/projectGroups";
+import { repoAccess } from "@/lib/repoAccess";
 import { cloudServer, serverConnected, serverName, useServers } from "@/lib/servers";
+import { isNoProjectPick, NO_PROJECT_LABEL, noProjectPick } from "@/lib/scratch";
 import { displayPath, LOCAL, serverOfPath } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
-/// The Cloud and Boat entries' radio values, which no path can be.
+/// The Cloud and sandbox entries' radio values, which no path can be.
 const CLOUD = "cloud:";
-const BOAT = "boat:";
+const sandboxValue = (id: SandboxId) => `sandbox:${id}`;
+/// Only the picked row keeps room for its check; the rest end at the menu's edge.
+const UNCHECKED_EDGE = "data-[state=unchecked]:pr-2";
 
 
 /// This Mac's mark, from Paper's machine menu (v2 · 1).
@@ -71,6 +88,9 @@ const machineIcon = (server: string, className = "size-3.5 shrink-0") =>
 /// credit greys it out (Paper v2 · P7); a repo two orgs claim opens a list of
 /// both, the pick kept per repo (v2 · P6); a sole org's sizes open from the
 /// row. A machine of a task already on Cloud is never listed: each is one task's.
+///
+/// A GitHub project lists every machine of the reader's, held or not: one
+/// without a checkout is an attach pick, cloned there on send.
 export default function MachineSelector({
   projects,
   value,
@@ -80,33 +100,53 @@ export default function MachineSelector({
   value: string | null;
   onSelect: (path: string) => void;
 }) {
-  useServers();
+  const servers = useServers();
   useCloudPicks();
   useCloudSize();
   useBoatPicks();
-  const boat = useBoatAccount();
-  const boatSizes = useBoatSizes();
+  const accounts = useSandboxAccounts();
+  const sandboxSizes = useSandboxSizes();
   const [menuOpen, setMenuOpen] = useState(false);
-  const all = value ? checkoutsOf(projects, value) : [];
-  const current = all.find((p) => p.path === value);
+  // No project runs on whichever machine is picked, in a scratch folder of its
+  // own there, so every machine stands in as a checkout.
+  const all = isNoProjectPick(value)
+    ? [LOCAL, ...servers.filter((s) => !s.cloud && !s.cloudBot).map((s) => s.id)].map(
+        (server): Project => ({ path: noProjectPick(server), name: NO_PROJECT_LABEL, space: null, lastSelected: "" }),
+      )
+    : value
+      ? checkoutsOf(projects, value)
+      : [];
+  // Every other machine the reader could hand the task to, the No project list's own.
+  const remote = all.find((p) => p.remote)?.remote;
+  const held = new Set(all.map((p) => serverOfPath(p.path)));
+  const missing: Project[] =
+    !isNoProjectPick(value) && githubSlug(remote)
+      ? [LOCAL, ...servers.filter((s) => !s.cloud && !s.cloudBot && !s.via).map((s) => s.id)]
+          .filter((server) => !held.has(server))
+          .map((server) => ({ path: attachPick(remote!, server), name: all[0].name, remote, space: null, lastSelected: "" }))
+      : [];
+  const current = all.find((p) => p.path === value) ?? missing.find((p) => p.path === value);
   const slug = githubSlug(current?.remote);
   const { orgs } = useCloudAccount(CLOUD_TASKS && !!slug);
   if (!current) return null;
   const checkouts = all.filter((p) => !cloudServer(serverOfPath(p.path)));
+  const rows = [...checkouts, ...missing];
   // A draft or a session's project can still point at a cloud task's checkout.
   // It is named but not listed, so the reader can move off it and never onto one.
-  const stranded = !checkouts.includes(current);
-  if (stranded && !checkouts.length) return null;
+  const stranded = !rows.includes(current);
+  if (stranded && !rows.length) return null;
 
   const claimants = CLOUD_TASKS && slug && orgs ? claimingOrgs(orgs, slug) : [];
   const offersCloud = claimants.length > 0;
   const pick = slug && orgs ? orgForRepo(orgs, slug, chosenOrg(slug)) : { kind: "none" as const };
   const open = cloudOpen(pick);
   const picked = open && cloudPicked(projectKey(current));
-  // The reader's own Boat account, where any server here holds its key (#1861, #1957).
-  const offersBoat = !!slug && boat.connected;
-  const boatOn = offersBoat && boatPicked(projectKey(current));
-  const only = !stranded && checkouts.length === 1 && !offersCloud && !offersBoat;
+  // The reader's own sandbox accounts, where any server here holds a key (#1861, #1957).
+  const offered = slug ? accounts.filter((a) => a.account.connected).map((a) => a.id) : [];
+  const offersBoat = offered.length > 0;
+  const sandbox = sandboxPicked(projectKey(current));
+  const on = sandbox && offered.includes(sandbox) ? sandbox : null;
+  const only = !stranded && rows.length === 1 && !offersCloud && !offersBoat;
   if (only && serverOfPath(current.path) === LOCAL) return null;
   const org = pick.kind === "org" ? pick.org : null;
   const sole = claimants.length === 1 ? claimants[0] : null;
@@ -114,12 +154,17 @@ export default function MachineSelector({
   const sizes = org?.sizes ?? [];
   const size = slug ? cloudSizeFor(slug) : null;
   const pickedSize = sizes.find((z) => z.id === size);
-  const boatSize = boatSizes?.sizes.find((z) => z.id === boatSizes.picked);
+  const onSizes = on ? sandboxSizes[on] : null;
+  const onSize = onSizes?.sizes.find((z) => z.id === onSizes.picked);
 
   const choose = (next: string) => {
+    const account = offered.find((id) => sandboxValue(id) === next) ?? null;
     setCloudPick(projectKey(current), next === CLOUD);
-    setBoatPick(projectKey(current), next === BOAT);
-    if (next !== CLOUD && next !== BOAT) onSelect(next);
+    setSandboxPick(projectKey(current), account);
+    if (next !== CLOUD && !account) onSelect(next);
+    // Cloud and a sandbox place from a real checkout's remote, which a pick
+    // still on a machine without one would never reach.
+    else if (isAttachPick(current.path) && checkouts.length) onSelect(lastUsedCheckout(checkouts).path);
   };
   const chooseCloudOrg = (id: string) => {
     if (!slug) return;
@@ -133,7 +178,10 @@ export default function MachineSelector({
       onOpenChange={(opened) => {
         setMenuOpen(opened);
         if (opened && offersCloud) void refreshCloudAccount();
-        if (opened && offersBoat) void refreshBoatSizes();
+        if (opened) for (const p of offered) void refreshBoatSizes(p);
+        // Asked ahead, so the line under the composer has its answer on the pick.
+        if (opened && slug)
+          for (const row of missing) if (serverConnected(serverOfPath(row.path))) void repoAccess(serverOfPath(row.path), slug);
       }}
     >
       <Tooltip>
@@ -146,19 +194,19 @@ export default function MachineSelector({
               disabled={only}
               className="max-w-40 gap-1.5 px-1.5 text-ui text-muted-foreground disabled:opacity-100"
             >
-              {boatOn ? (
-                <BoatIcon className="size-3.5 shrink-0" />
+              {on ? (
+                <SandboxIcon provider={providerOf(on)} className="size-3.5 shrink-0" />
               ) : picked ? (
                 <CloudIcon className="size-3.5 shrink-0" />
               ) : (
                 machineIcon(serverOfPath(current.path))
               )}
-              {boatOn ? (
-                <SizeLabel label="Boat" size={boatSize} />
+              {on ? (
+                <SizeLabel label={sandboxLabel(on, accounts)} size={onSize} />
               ) : picked ? (
                 <SizeLabel label="Cloud" size={pickedSize} />
               ) : (
-                <span className="truncate">{checkoutLabel(current, stranded ? all : checkouts, offersCloud || offersBoat, basename)}</span>
+                <span className="truncate">{checkoutLabel(current, stranded ? all : rows, offersCloud || offersBoat, basename)}</span>
               )}
             </Button>
           </DropdownMenuTrigger>
@@ -174,9 +222,9 @@ export default function MachineSelector({
       </Tooltip>
 
       <DropdownMenuContent align="start" className="w-auto max-w-96 min-w-60">
-        <DropdownMenuRadioGroup value={boatOn ? BOAT : picked ? CLOUD : current.path} onValueChange={choose}>
+        <DropdownMenuRadioGroup value={on ? sandboxValue(on) : picked ? CLOUD : current.path} onValueChange={choose}>
           {sole && (!hasPlan(sole) || !sizes.length) && (
-            <DropdownMenuRadioItem value={CLOUD} disabled={!hasPlan(sole)} className="gap-2 text-ui">
+            <DropdownMenuRadioItem value={CLOUD} disabled={!hasPlan(sole)} className={`gap-2 text-ui ${UNCHECKED_EDGE}`}>
               <CloudIcon className="size-3.5 text-foreground" />
               <span className="flex-1">Cloud</span>
               <span className="shrink-0 pl-3 text-xs text-muted-foreground">
@@ -227,44 +275,53 @@ export default function MachineSelector({
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           )}
-          {checkouts.map((checkout) => {
+          {rows.map((checkout) => {
             const server = serverOfPath(checkout.path);
             const reachable = serverConnected(server);
+            const elsewhere = isAttachPick(checkout.path);
             return (
               <DropdownMenuRadioItem
                 key={checkout.path}
                 value={checkout.path}
-                title={displayPath(checkout.path)}
+                title={isNoProjectPick(checkout.path) || elsewhere ? undefined : displayPath(checkout.path)}
                 disabled={!reachable}
-                className="gap-2 text-ui"
+                className={`gap-2 text-ui ${UNCHECKED_EDGE}`}
               >
                 <span className="text-muted-foreground">{machineIcon(server)}</span>
-                <span className="truncate">{checkoutLabel(checkout, checkouts, offersCloud || offersBoat, (path) => path)}</span>
-                {!reachable && <span className="ml-auto shrink-0 pl-3 opacity-70">disconnected</span>}
+                <span className="truncate">{checkoutLabel(checkout, rows, offersCloud || offersBoat, (path) => path)}</span>
+                {!reachable ? (
+                  <span className="ml-auto shrink-0 pl-3 opacity-70">disconnected</span>
+                ) : (
+                  elsewhere && <span className="ml-auto shrink-0 pl-3 text-muted-foreground">Project not here yet</span>
+                )}
               </DropdownMenuRadioItem>
             );
           })}
-          {/* Boat sizes as Cloud's: the plan's own, the pick kept by This Mac's server. */}
-          {offersBoat && !!boatSizes?.sizes.length && (
-            <SizedRow
-              icon={<BoatIcon className="size-3.5 text-muted-foreground" />}
-              label="Boat"
-              sizes={boatSizes.sizes}
-              size={boatSizes.picked}
-              picked={boatOn}
-              onPick={(next) => {
-                if (next) setBoatSize(next);
-                choose(BOAT);
-                setMenuOpen(false);
-              }}
-            />
-          )}
-          {offersBoat && !boatSizes?.sizes.length && (
-            <DropdownMenuRadioItem value={BOAT} className="gap-2 text-ui">
-              <BoatIcon className="size-3.5 text-muted-foreground" />
-              <span className="flex-1">Boat</span>
-            </DropdownMenuRadioItem>
-          )}
+          {/* Each account's sizes as Cloud's: the plan's own, the pick kept by the key's server. */}
+          {offered.map((p) => {
+            const sizes = sandboxSizes[p];
+            const icon = <SandboxIcon provider={providerOf(p)} className="size-3.5 text-muted-foreground" />;
+            return sizes?.sizes.length ? (
+              <SizedRow
+                key={p}
+                icon={icon}
+                label={sandboxLabel(p, accounts)}
+                sizes={sizes.sizes}
+                size={sizes.picked}
+                picked={on === p}
+                onPick={(next) => {
+                  if (next) setBoatSize(next, p);
+                  choose(sandboxValue(p));
+                  setMenuOpen(false);
+                }}
+              />
+            ) : (
+              <DropdownMenuRadioItem key={p} value={sandboxValue(p)} className={`gap-2 text-ui ${UNCHECKED_EDGE}`}>
+                {icon}
+                <span className="flex-1">{sandboxLabel(p, accounts)}</span>
+              </DropdownMenuRadioItem>
+            );
+          })}
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>

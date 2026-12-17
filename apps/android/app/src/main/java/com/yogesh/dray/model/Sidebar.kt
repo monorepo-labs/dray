@@ -153,3 +153,12 @@ fun runsOn(rows: List<ListRow>, i: Int, level: Int): Boolean {
     }
     return false
 }
+
+/**
+ * The chat switcher's order (iOS's `switcherKeys`): bots' chats, then the list's task rows. A chat
+ * the list doesn't show, a settled one say, leads, being the card the switcher is left on.
+ */
+fun switcherOrder(chats: List<SessionKey>, rows: List<SessionKey>, from: SessionKey): List<SessionKey> {
+    val out = (chats + rows).distinct()
+    return if (from in out) out else listOf(from) + out
+}

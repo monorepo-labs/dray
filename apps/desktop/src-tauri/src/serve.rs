@@ -60,6 +60,9 @@ use tokio_tungstenite::tungstenite::{
 /// The frontend states it again in `transport.ts`.
 pub const PROTOCOL: u32 = 1;
 
+/// A hello's refusal for a token this server does not hold.
+pub const WRONG_TOKEN: &str = "wrong token";
+
 /// Frames shorter than this go out as text even to a client that asked for
 /// deflate: an event or a short reply saves too little to be worth the CPU.
 /// Low enough to take one tool call's events and a page of cut ones, which
@@ -112,6 +115,41 @@ pub fn frame_in(message: Message) -> Option<String> {
 /// A dropped client reconnects and re-reads; a silently skipped `agent_event`
 /// would leave a transcript wrong with nothing to say so.
 const EVENT_BACKLOG: usize = 4096;
+
+/// How far one client may fall behind a terminal's output. Past it the client
+/// skips ahead rather than being dropped: each chunk carries its offset, and a
+/// gap makes the client fetch the screen again.
+const TERMINAL_BACKLOG: usize = 256;
+
+/// How far a terminal's output may run ahead of what a client's emulator has
+/// parsed (`terminal_ack`). Past it the rest is skipped and the client fetches
+/// the screen again: unchecked, a `yes` flood queued faster than WebKit drew
+/// it, and the WebContent process grew 340MB and kept most of it after.
+const TERMINAL_WINDOW: u64 = 512 * 1024;
+
+/// What a connection knows of a terminal it opened: how far its emulator has
+/// parsed, and whether it has been told output was skipped since it opened.
+/// The gap goes out with the first skipped chunk, never on a later ack: a
+/// client that has acked all it was sent acks nothing more, so a gap held for
+/// its ack froze the screen for good after a burst (#1988).
+#[derive(Default)]
+struct Watch {
+    parsed: u64,
+    gapped: bool,
+}
+
+/// Tells the client its copy of these terminals has a hole: it fetches the
+/// screen again, which reopens its window.
+fn gap_frame(terminals: &[&str]) -> String {
+    json!({ "event": "terminal_gap", "payload": { "terminals": terminals } }).to_string()
+}
+
+/// One chunk of a terminal's output: its id, where it ends, its frame.
+struct TerminalChunk {
+    id: String,
+    end: u64,
+    frame: String,
+}
 
 /// How long a connection may take to prove itself — the `/file` head, or the
 /// handshake plus hello — before it is dropped. Everything before the token is
@@ -174,7 +212,7 @@ pub async fn run(port: u16) -> Result<()> {
     // Remote access fronts this listener rather than binding one of its own.
     crate::remote_access::fronts(listener.local_addr()?.port());
     tokio::spawn(crate::remote_access::start(sink.clone()));
-    tokio::spawn(crate::tunnel::warm(crate::tunnel::SHARE));
+    tokio::spawn(crate::share::warm());
 
     eprintln!(
         "dray-serve listening on ws://{}, token in {}",
@@ -760,8 +798,10 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     tokio::spawn(crate::stalls::run(sink.clone()));
     tokio::spawn(crate::held_flags::run(sink.clone()));
     tokio::spawn(crate::routines::run(sink.clone()));
-    tokio::spawn(crate::byo_boat::watch());
+    tokio::spawn(crate::byo_boat::watch(sink.clone()));
     crate::org_link::keep_alive(sink.clone());
+    tokio::spawn(crate::analytics::read_cli_failures());
+    tokio::spawn(crate::analytics::flush_local_turns());
     tokio::spawn(crate::bots::compact::run(sink.clone()));
     tokio::spawn(crate::harness::opencode::service::run());
     tokio::spawn(crate::heap::keep_trimmed());
@@ -781,17 +821,40 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
 #[derive(Clone)]
 pub struct Hub {
     events: broadcast::Sender<Arc<str>>,
+    /// Terminal output, by terminal id, apart from `events`: a connection
+    /// forwards only the terminals it opened (#1988). Broadcast whole, a
+    /// `seq` flood in one terminal held every client's webview at full CPU
+    /// throwing it away, and could push a client past `EVENT_BACKLOG`.
+    terminals: broadcast::Sender<Arc<TerminalChunk>>,
     live: Arc<Mutex<Live>>,
 }
 
 impl Default for Hub {
     fn default() -> Self {
-        Self { events: broadcast::channel(EVENT_BACKLOG).0, live: Default::default() }
+        Self {
+            events: broadcast::channel(EVENT_BACKLOG).0,
+            terminals: broadcast::channel(TERMINAL_BACKLOG).0,
+            live: Default::default(),
+        }
     }
 }
 
 impl Hub {
     pub fn publish(&self, event: &str, payload: &Value) {
+        // Never noted or held for a later client: a terminal is joined by
+        // `terminal_open`, which answers its own replay.
+        if event == "terminal_output" {
+            if self.terminals.receiver_count() > 0 {
+                let start = payload["start"].as_u64().unwrap_or_default();
+                let len = payload["data"].as_str().map_or(0, str::len) as u64;
+                let _ = self.terminals.send(Arc::new(TerminalChunk {
+                    id: payload["terminal"].as_str().unwrap_or_default().to_string(),
+                    end: start + len,
+                    frame: event_frame(event, payload),
+                }));
+            }
+            return;
+        }
         // Noted and sent under one lock, which is what lets a connecting
         // client take a snapshot and subscribe with nothing falling between
         // the two or landing in both.
@@ -1095,7 +1158,7 @@ fn judge_hello(raw: &str, token: &str) -> Option<String> {
         ));
     }
     if !same_token(&hello.token, token) {
-        return Some("wrong token".to_string());
+        return Some(WRONG_TOKEN.to_string());
     }
     None
 }
@@ -1112,6 +1175,17 @@ struct Call {
     cmd: String,
     #[serde(default)]
     args: Value,
+}
+
+/// The terminal a `terminal_open`, `terminal_ack`, `terminal_unwatch` or
+/// `terminal_close` names, as terminal.rs keys it.
+fn terminal_watch(call: &Call) -> Option<String> {
+    if !matches!(call.cmd.as_str(), "terminal_open" | "terminal_close" | "terminal_ack" | "terminal_unwatch") {
+        return None;
+    }
+    let session = call.args["sessionId"].as_str()?;
+    let n = call.args["n"].as_u64().unwrap_or(1) as u32;
+    Some(crate::terminal::key(session, call.args["home"].as_bool().unwrap_or(false), n))
 }
 
 /// What lives in this process's memory and in no log, sent to every client as
@@ -1343,14 +1417,19 @@ where
 /// untouched both ways, so the machine's welcome, events and replies reach the
 /// client as if it had connected there. Admitted by this server's token; the
 /// machine is told its own. Only what a plain client says is passed on — never
-/// `host` or `client`, which a machine honours on its local listener, where
-/// an SSH forward lands — and no `via`, so a relay is one hop.
+/// `host`, nor `client` as sent, since a machine honours `island` on its local
+/// listener, where an SSH forward lands — and no `via`, so a relay is one hop.
+/// The client's kind goes on as one of the four analytics words alone, so a
+/// phone reached through here still counts as a phone there.
 async fn relay<W, R>(mut write: W, mut read: R, hello: Hello) -> Result<()>
 where
     W: futures_util::Sink<Message> + Unpin,
     R: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
-    let theirs = json!({ "v": hello.v, "deflate": hello.deflate, "counts": hello.counts });
+    let mut theirs = json!({ "v": hello.v, "deflate": hello.deflate, "counts": hello.counts });
+    if let Some(kind) = crate::analytics::Client::of_hello(hello.client.as_deref(), hello.counts) {
+        theirs["client"] = json!(kind);
+    }
     let upstream = match crate::machines::relay(hello.via.as_deref().unwrap_or_default(), theirs).await {
         Ok(upstream) => upstream,
         Err(refusal) => {
@@ -1857,6 +1936,11 @@ async fn connection(
         let live = hub.live.lock().unwrap_or_else(|e| e.into_inner());
         (hub.events.subscribe(), live.snapshot())
     };
+    let mut terminal_out = hub.terminals.subscribe();
+    // The terminals this connection opened, which alone it is sent output of,
+    // each with how far its emulator has parsed.
+    let watching: Arc<Mutex<HashMap<String, Watch>>> = Default::default();
+    let watched = watching.clone();
     // `release` is the CLI release this binary shipped in, which is what the
     // app compares with the newest one out. Set by release-cli.yml alone, so a
     // local build says none and is never offered an update. `dictation` is
@@ -1883,6 +1967,9 @@ async fn connection(
         "os": std::env::consts::OS,
         // This server judges its bots' "Waiting on you" cards (`bot_stalls`).
         "stalls": true,
+        // Its terminal commands take `n`: an older server ignores it, and a
+        // second tab would join the first one's shell.
+        "terminal_tabs": true,
         // Never `id`: every client reads a frame's `id` as a call's, and a phone's fails on a string.
         "identity": server_id(token),
         // A Dray Cloud machine's way to be woken once paused, kept by a phone for then.
@@ -1912,6 +1999,32 @@ async fn connection(
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
+                chunk = terminal_out.recv() => match chunk {
+                    Ok(chunk) => {
+                        let mut watched = watched.lock().unwrap_or_else(|e| e.into_inner());
+                        match watched.get_mut(&chunk.id) {
+                            Some(watch) if chunk.end <= watch.parsed + TERMINAL_WINDOW => chunk.frame.clone(),
+                            Some(watch) if !watch.gapped => {
+                                watch.gapped = true;
+                                gap_frame(&[&chunk.id])
+                            }
+                            _ => continue,
+                        }
+                    }
+                    // Chunks of any terminal may be among those lost.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let mut watched = watched.lock().unwrap_or_else(|e| e.into_inner());
+                        let ids: Vec<String> = watched.keys().cloned().collect();
+                        if ids.is_empty() {
+                            continue;
+                        }
+                        for watch in watched.values_mut() {
+                            watch.gapped = true;
+                        }
+                        gap_frame(&ids.iter().map(String::as_str).collect::<Vec<_>>())
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
             };
             let len = frame.len();
             if write.send(frame_out(frame, deflate)).await.is_err() {
@@ -1926,6 +2039,7 @@ async fn connection(
     // Read before the filter: a remote reader's app reaches this server
     // through the tunnel or a `dray-serve` listener too, neither of them hosts.
     let counts = hello.as_ref().is_some_and(|h| h.counts);
+    let client = crate::analytics::Client::of_hello(hello.as_ref().and_then(|h| h.client.as_deref()), counts);
     let hello = hello.filter(|_| hosts);
     // The local listener alone, like the host offer: the island runs on this Mac.
     let island = hello.as_ref().is_some_and(|h| h.client.as_deref() == Some("island"));
@@ -1974,7 +2088,36 @@ async fn connection(
         // Concurrently, as Tauri runs async commands: a send that spawns a
         // child must not hold a permission reply behind it.
         // Answered off the connection, which is whose word it is.
+        if let Some(id) = terminal_watch(&call) {
+            let mut watching = watching.lock().unwrap_or_else(|e| e.into_inner());
+            match call.cmd.as_str() {
+                // Before the open runs, so no chunk after its snapshot is
+                // missed, and counted from where it stands: the snapshot
+                // carries everything before.
+                "terminal_open" => {
+                    watching.insert(id.clone(), Watch { parsed: crate::terminal::end_of(&id), gapped: false });
+                }
+                "terminal_ack" => {
+                    if let (Some(watch), Some(end)) = (watching.get_mut(&id), call.args["end"].as_u64()) {
+                        watch.parsed = watch.parsed.max(end);
+                    }
+                    let _ = replies.send(reply(&call.id, Ok(Json::from(Value::Null))));
+                    continue;
+                }
+                // A tab hidden a while: its client stops drawing it, so this
+                // connection stops sending it, and the shell runs on.
+                "terminal_unwatch" => {
+                    watching.remove(&id);
+                    let _ = replies.send(reply(&call.id, Ok(Json::from(Value::Null))));
+                    continue;
+                }
+                _ => {
+                    watching.remove(&id);
+                }
+            }
+        }
         if call.cmd == "set_viewing" {
+            crate::analytics::client_used(client, &call.cmd, &call.args);
             let answer = viewing(connection, call.args);
             let _ = replies.send(reply(&call.id, answer));
             continue;
@@ -1999,7 +2142,7 @@ async fn connection(
         // before it is tracked and leave a handle behind.
         let mut tracking = key.is_some().then(|| running.lock().unwrap_or_else(|e| e.into_inner()));
         let held = InFlight::new();
-        let task = tokio::spawn(crate::analytics::CLIENT_COUNTS.scope(counts, async move {
+        let task = tokio::spawn(crate::analytics::CLIENT_COUNTS.scope(counts, crate::analytics::CLIENT.scope(client, async move {
             let _held = held;
             let args = tag_dictation(&call.cmd, call.args, island);
             let answer = match call.cmd.as_str() {
@@ -2009,13 +2152,16 @@ async fn connection(
             if island && answer.is_ok() {
                 island_used(&call.cmd);
             }
+            if answer.is_ok() {
+                crate::analytics::client_used(client, &call.cmd, &Value::Null);
+            }
             // Untracked before the reply is queued, so a cancel landing now
             // finds nothing to abort rather than a reply half sent.
             if let Some((key, running)) = tracked {
                 running.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
             }
             let _ = replies.send(reply(&call.id, answer));
-        }));
+        })));
         if let (Some(key), Some(tracking)) = (key, tracking.as_mut()) {
             tracking.insert(key, task.abort_handle());
         }
@@ -2354,6 +2500,11 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         ).await;
         // Open questions (#1937): every session's on this server, and the
         // reader putting one away for good.
+        // Terminals (#1988): the shell runs here, every client draws it.
+        terminal_open(session_id: String, home: bool, n: Option<u32>, rows: u16, cols: u16) => crate::terminal::terminal_open(session_id, home, n.unwrap_or(1), rows, cols, sink).await;
+        terminal_write(session_id: String, home: bool, n: Option<u32>, data: String) => crate::terminal::terminal_write(session_id, home, n.unwrap_or(1), data).await;
+        terminal_resize(session_id: String, home: bool, n: Option<u32>, rows: u16, cols: u16) => crate::terminal::terminal_resize(session_id, home, n.unwrap_or(1), rows, cols).await;
+        terminal_close(session_id: String, home: bool, n: Option<u32>) => crate::terminal::terminal_close(session_id, home, n.unwrap_or(1), sink).await;
         open_questions() => ok(crate::questions::all());
         dismiss_question(session_id: String, id: String) => crate::questions::dismiss_question(session_id, id, sink).await;
         prewarm_session(
@@ -2494,6 +2645,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         agent_accounts(cwd: String) => ok(crate::accounts::agent_accounts(cwd).await);
         agent_auth_options(harness: Harness, provider: Option<String>) =>
             ok(crate::accounts::agent_auth_options(harness, provider).await);
+        agent_sign_in_choices(harness: Harness) => ok(crate::accounts::agent_sign_in_choices(harness).await);
         add_agent_account(harness: Harness, provider: Option<String>, auth: String, key: Option<String>) =>
             crate::accounts::add_agent_account(harness, provider, auth, key).await;
         sign_out_agent(harness: Harness, provider: Option<String>) =>
@@ -2505,8 +2657,11 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
 
         // Projects and settings.
         list_projects() => crate::projects::list_projects().await;
+        new_scratch_dir(hint: String) => crate::scratch::new_dir(&hint).await.map_err(crate::Fail::from);
         add_project(path: String) => crate::projects::add_project(&path).await;
         github_repos() => crate::projects::github_repos().await;
+        github_repo_access(slug: String) => ok(crate::projects::github_repo_access(slug).await);
+        work_suggestions(cwd: String) => ok(crate::git::work_suggestions(cwd).await);
         clone_github_repo(slug: String) => crate::projects::clone_github_repo(slug, sink).await;
         remove_project(path: String) => crate::projects::remove_project(&path).await;
         set_last_selected_project(path: String) => crate::projects::set_last_selected_project(&path).await;
@@ -2516,11 +2671,20 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         retag_space(from: String, to: Option<String>) => crate::projects::retag_space(&from, to).await;
         analytics_identity() => ok(crate::analytics::analytics_identity().await);
         analytics_setting() => ok(crate::analytics::analytics_setting().await);
+        // A keyless server's errors, for the app to report as its own (#2240).
+        analytics_take_held() => ok(crate::analytics::take_held());
+        analytics_take_usage() => ok(crate::analytics::take_usage());
         set_analytics_enabled(on: bool) => crate::analytics::set_analytics_enabled(on).await;
         track_feature(feature: String, target: Option<crate::BrowserTarget>) => ok(crate::track_feature(feature, target));
-        track_render_error(code: Option<u32>, frames: Vec<String>) => ok(crate::track_render_error(code, frames));
+        track_render_error(code: Option<u32>, frames: Vec<String>) => ok(crate::script_errors::track_render_error(code, frames));
+        track_script_error(kind: crate::script_errors::ScriptErrorKind, thrown: crate::script_errors::Thrown, frames: Vec<String>, command: Option<String>) =>
+            ok(crate::script_errors::track_script_error(kind, thrown, frames, command));
+        track_call_failed(command: String, class: crate::script_errors::CallFailure, remote: bool, method: Option<crate::script_errors::CloudMethod>, path: Option<String>) =>
+            ok(crate::script_errors::track_call_failed(command, class, remote, method, path));
         track_active_day() => ok(crate::analytics::track_active_day());
         track_sign_in_gate(step: crate::analytics::GateStep, reason: crate::analytics::GateReason) => ok(crate::analytics::track_sign_in_gate(step, reason));
+        track_onboarding(step: crate::analytics::OnboardingStep, outcome: crate::analytics::OnboardingOutcome, detail: Option<crate::analytics::OnboardingDetail>) =>
+            ok(crate::analytics::track_onboarding(step, outcome, detail));
         // The panel opening, which nothing else reaches the server for; counted
         // by `island_used` off the connection, so the call itself does nothing.
         island_opened() => ok(());
@@ -2545,7 +2709,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         list_local_servers(session_id: String) => crate::local_servers::list_local_servers(session_id).await;
         share_port(session_id: String, port: u16) => crate::share::share_port(session_id, port).await;
         stop_share(session_id: String, port: u16) => ok(crate::share::stop_share(session_id, port));
-        share_ready() => ok(crate::share::share_ready().await);
+        share_ready(session_id: Option<String>, port: Option<u16>) => ok(crate::share::share_ready(session_id, port).await);
         read_attachments(paths: Vec<String>) => ok(crate::attachments::read_attachments(paths).await);
         list_drafts() => crate::drafts::list_drafts().await;
         save_draft(draft: Value) => crate::drafts::save_draft(draft).await;
@@ -2560,6 +2724,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         };
         delete_draft(id: String) => crate::drafts::delete_draft(id).await;
         list_bots() => crate::bots::list_bots().await;
+        greet_next(id: String, messages: Vec<String>) => ok(crate::bots::greet_next(id, messages, sink).await);
         create_bot(name: String, avatar: Option<crate::bots::BotAvatar>) => crate::bots::create_bot(name, avatar).await;
         bot_previews(session_ids: Vec<String>) => crate::bots::bot_previews(session_ids).await;
         bot_task_reply(session_id: String, task_id: String) => crate::bots::bot_task_reply(session_id, task_id).await;
@@ -2605,6 +2770,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Settings › Cloud: the site's Dray Cloud API, and a project's setup read off its files.
         cloud_api(method: String, path: String, body: Option<serde_json::Value>) => crate::dray_account::cloud_api(method, path, body).await;
         detect_cloud_setup(path: String) => crate::cloud_setup::detect_cloud_setup(path).await;
+        detect_cloud_setup_github(repo: String) => crate::cloud_setup::detect_cloud_setup_github(repo).await;
         // An agent's own sign-in, run on this server: its credential stays in
         // the agent's store here and never reaches Dray.
         agent_login_start(agent: String) => crate::agent_login::start(agent).await;
@@ -2612,30 +2778,36 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         agent_login_wait() => crate::agent_login::wait().await;
         agent_login_cancel() => ok(crate::agent_login::cancel().await);
         // Bring your own Boat (#1861): the reader's key, their project bases, their task machines.
-        boat_account() => ok(crate::byo_boat::boat_account().await);
-        boat_connect(key: String) => crate::byo_boat::boat_connect(key).await;
-        boat_disconnect() => crate::byo_boat::boat_disconnect().await;
-        boat_sign_ins() => ok(crate::byo_boat::boat_sign_ins().await);
-        boat_sign_in(agent: String) => crate::byo_boat::boat_sign_in(agent).await;
-        boat_sign_in_code(code: String) => crate::byo_boat::boat_sign_in_code(code).await;
-        boat_sign_in_state(agent: String) => crate::byo_boat::boat_sign_in_state(agent).await;
-        boat_sign_in_cancel() => crate::byo_boat::boat_sign_in_cancel().await;
-        boat_sign_in_start(agent: String) => crate::byo_boat::boat_sign_in_start(agent).await;
-        boat_sign_in_progress() => crate::byo_boat::boat_sign_in_progress().await;
-        boat_github_repos() => crate::byo_boat::boat_github_repos().await;
-        boat_bases() => crate::byo_boat::boat_bases().await;
-        boat_base_save_setup(repo: String, setup: crate::byo_boat::SetupSave) => crate::byo_boat::boat_base_save_setup(repo, setup).await;
-        boat_base_reveal(repo: String) => ok(crate::byo_boat::boat_base_reveal(repo).await);
-        boat_base_build(repo: String, current: bool) => crate::byo_boat::boat_base_build(repo, current).await;
-        boat_base_cancel(repo: String) => crate::byo_boat::boat_base_cancel(repo).await;
-        boat_base_delete(repo: String) => crate::byo_boat::boat_base_delete(repo).await;
-        boat_base_update_dray(repo: String, channel: String, at_least: Option<String>) => crate::byo_boat::boat_base_update_dray(repo, channel, at_least).await;
-        boat_base_set_auto(repo: String, auto: Option<crate::byo_boat::AutoRebuild>) => crate::byo_boat::boat_base_set_auto(repo, auto).await;
-        boat_home() => ok(crate::byo_boat::boat_home().await);
-        boat_home_update_dray(channel: String, at_least: Option<String>) => crate::byo_boat::boat_home_update_dray(channel, at_least).await;
-        boat_start_machine(repo: String, size: Option<String>) => Box::pin(crate::byo_boat::boat_start_machine(repo, size)).await;
-        boat_sizes() => crate::byo_boat::boat_sizes().await;
-        boat_set_size(size: String) => crate::byo_boat::boat_set_size(size).await;
+        boat_account(provider: Option<String>) => ok(crate::byo_boat::boat_account(provider).await);
+        sandbox_accounts() => ok(crate::byo_boat::sandbox_accounts().await);
+        sandbox_adapters() => ok(crate::byo_boat::sandbox_adapters().await);
+        boat_connect(key: String, provider: Option<String>) => crate::byo_boat::boat_connect(key, provider).await;
+        sandbox_add(key: String, provider: String) => crate::byo_boat::sandbox_add(key, provider).await;
+        boat_disconnect(provider: Option<String>) => crate::byo_boat::boat_disconnect(provider).await;
+        boat_sign_ins(provider: Option<String>) => crate::byo_boat::boat_sign_ins(provider).await;
+        boat_sign_in(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in(agent, provider).await;
+        boat_sign_in_code(code: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_code(code, provider).await;
+        boat_sign_in_state(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_state(agent, provider).await;
+        boat_sign_in_cancel(provider: Option<String>) => crate::byo_boat::boat_sign_in_cancel(provider).await;
+        boat_sign_in_start(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_start(agent, provider).await;
+        boat_sign_in_key(agent: String, auth: String, key_provider: Option<String>, key: String, provider: Option<String>) =>
+            crate::byo_boat::boat_sign_in_key(agent, auth, key_provider, key, provider).await;
+        boat_sign_in_progress(provider: Option<String>) => crate::byo_boat::boat_sign_in_progress(provider).await;
+        boat_github_repos(provider: Option<String>) => crate::byo_boat::boat_github_repos(provider).await;
+        boat_bases(provider: Option<String>) => crate::byo_boat::boat_bases(provider).await;
+        boat_base_save_setup(repo: String, setup: crate::byo_boat::SetupSave, provider: Option<String>) => crate::byo_boat::boat_base_save_setup(repo, setup, provider).await;
+        boat_base_reveal(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_reveal(repo, provider).await;
+        boat_base_build(repo: String, current: bool, provider: Option<String>) => crate::byo_boat::boat_base_build(repo, current, provider).await;
+        boat_base_cancel(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_cancel(repo, provider).await;
+        boat_base_log(repo: String, step: Option<String>, provider: Option<String>) => crate::byo_boat::boat_base_log(repo, step, provider).await;
+        boat_base_delete(repo: String, provider: Option<String>) => crate::byo_boat::boat_base_delete(repo, provider).await;
+        boat_base_update_dray(repo: String, channel: String, at_least: Option<String>, provider: Option<String>) => crate::byo_boat::boat_base_update_dray(repo, channel, at_least, provider).await;
+        boat_base_set_auto(repo: String, auto: Option<crate::byo_boat::AutoRebuild>, provider: Option<String>) => crate::byo_boat::boat_base_set_auto(repo, auto, provider).await;
+        boat_home(provider: Option<String>) => crate::byo_boat::boat_home(provider).await;
+        boat_home_update_dray(channel: String, at_least: Option<String>, provider: Option<String>) => crate::byo_boat::boat_home_update_dray(channel, at_least, provider).await;
+        boat_start_machine(repo: String, size: Option<String>, provider: Option<String>) => Box::pin(crate::byo_boat::boat_start_machine(repo, size, provider)).await;
+        boat_sizes(provider: Option<String>) => crate::byo_boat::boat_sizes(provider).await;
+        boat_set_size(size: String, provider: Option<String>) => crate::byo_boat::boat_set_size(size, provider).await;
         boat_wake(id: String) => crate::byo_boat::boat_wake(id).await;
         boat_drop(id: String) => crate::byo_boat::boat_drop(id).await;
         read_doc(path: String) => crate::docs::read_doc(path).await;
@@ -2662,7 +2834,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         reopen_pr(cwd: String, number: u64) => github::reopen_pr(cwd, number).await;
         mark_pr_ready(cwd: String, number: u64) => github::mark_pr_ready(cwd, number).await;
         recheck_gh() => ok(github::recheck_gh().await);
+        recheck_glab() => ok(github::recheck_glab().await);
         install_gh() => github::install_gh().await;
+        ensure_git() => crate::tool_install::ensure_git().await;
         merge_access(cwd: String) => ok(github::merge_access(cwd).await);
         get_integrations() => ok(issues::get_integrations().await);
         github_repo(cwd: String) => ok(issues::github_repo(cwd).await);

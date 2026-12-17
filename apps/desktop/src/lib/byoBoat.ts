@@ -7,7 +7,7 @@ import type { BoatTarget } from "@/lib/boatWarm";
 import { channel } from "@/lib/channel";
 import { githubSlug, setCloudPick, type PlaceIo } from "@/lib/cloud";
 import { projectKey } from "@/lib/projectGroups";
-import { remoteServers, serverConnected, subscribeServers } from "@/lib/servers";
+import { nameProviders, remoteServers, serverConnected, subscribeServers } from "@/lib/servers";
 import { invokeNewer, serverOlderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import type {
@@ -18,6 +18,9 @@ import type {
   BoatSizes,
   GithubRepo,
   Project,
+  Provider,
+  SandboxAccount,
+  SandboxAdapter,
   SetupSave,
   SignedIn,
   SignInProgress,
@@ -25,79 +28,204 @@ import type {
   UpdateChannel,
 } from "@/types/events";
 
-/// Bring your own Boat (#1861): a new task in a project picked for Boat gets
-/// a sandbox of its own on the reader's Boat account, made by the server
-/// holding the key — This Mac, or one Settings › Sandboxes keeps it on. The
-/// machine is a server marked `cloud` like a Cloud task's, so it is kept,
-/// woken and dropped the same way; one another server made is reached
-/// through that server (#1957).
+/// Bring your own sandbox (#1861): a new task in a project picked for a
+/// sandbox account gets a sandbox of its own there — Boat, Instabox, Agent37
+/// or E2B — made by the server holding that account's key: This Mac, or one
+/// Settings › Sandboxes keeps it on. The machine is a server marked `cloud`
+/// like a Cloud task's, so it is kept, woken and dropped the same way; one
+/// another server made is reached through that server (#1957).
 
-const NONE: BoatAccount = { connected: false, login: null, error: null };
-let account: BoatAccount = NONE;
-/// The server whose key `account` is: where Boat tasks start and sizes live.
-let keyServer: ServerId = LOCAL;
+/// A built-in provider's id, or an installed adapter's (#2247).
+export type SandboxProvider = Provider;
+
+/// The built-in providers, in the order Settings and the composer draw them.
+export const PROVIDERS: SandboxProvider[] = ["boat", "instabox", "agent37", "e2b"];
+
+const LABELS: Record<string, string> = { boat: "Boat", instabox: "Instabox", agent37: "Agent37", e2b: "E2B" };
+
+export const providerLabel = (p: SandboxProvider): string => LABELS[p] ?? adapters.find((a) => a.id === p)?.name ?? p;
+
+/// An installed adapter, and the servers holding it: an adapter is a
+/// server's own, so its key can be kept only on one of those.
+export type InstalledAdapter = SandboxAdapter & { servers: ServerId[] };
+
+let adapters: InstalledAdapter[] = [];
+
+/// Every provider a server here can connect: the built-ins, then adapters by id.
+let providers: SandboxProvider[] = PROVIDERS;
+
+export const isAdapter = (p: SandboxProvider) => !PROVIDERS.includes(p);
+
+export const adapterOf = (p: SandboxProvider): InstalledAdapter | undefined => adapters.find((a) => a.id === p);
+
+/// One connected account, by the id every `boat_*` call's `provider` takes:
+/// the provider's own for its first account, as every key from before
+/// several were kept is, else `boat-1a2b3c4d`.
+export type SandboxId = string;
+
+/// A built-in's id or an adapter's: lowercase letters and digits, never `-`,
+/// which splits the slot off.
+const ID = /^([a-z][a-z0-9]{1,31})(-[0-9a-f]{8})?$/;
+
+/// The words a machine pick already means, which no adapter may take.
+const RESERVED = ["cloud", "here", "local", "adapter", "sandbox", "this", "none"];
+
+export const isSandboxId = (id: string): id is SandboxId => ID.test(id) && !RESERVED.includes(id.split("-")[0]);
+
+export const providerOf = (id: SandboxId): SandboxProvider => id.split("-")[0] as SandboxProvider;
+
+/// One account a server here holds a key for.
+export type ConnectedSandbox = {
+  id: SandboxId;
+  provider: SandboxProvider;
+  account: BoatAccount;
+  /// The server whose key it is: where its tasks start and its sizes live.
+  key: ServerId;
+};
+
+const NONE: BoatAccount = { connected: false, login: null, org: null, error: null };
+
+/// The sizes each account's plan starts and the one new tasks get, or null
+/// before they are read or from a server before sizes.
+let sizesNow: Record<SandboxId, BoatSizes | null> = {};
+/// Every connected account, in provider order. Replaced whole on every
+/// change, so a hook reading it re-renders.
+let list: ConnectedSandbox[] = [];
+/// Whether the servers have been asked once, so a page can tell none from not yet.
+let read = false;
 let started = false;
 const changed = channel<void>();
 
-/// The servers that could hold the key and can be asked now, the one Settings
-/// › Sandboxes names first: This Mac and every server added here, never a
-/// task's machine.
+/// A call naming account `id`, refused on a server too old to act on it: one
+/// from before the other providers reads no `provider` and acts on Boat, one
+/// from before several accounts refuses an account's id. The first Boat
+/// account's calls send none, as every app before did.
+function call<T>(id: SandboxId, cmd: string, args: Record<string, unknown>, server: ServerId): Promise<T> {
+  if (id === "boat") return invokeNewer<T>(cmd, args, server);
+  const since = isSandboxId(id) && id.includes("-") ? SINCE.sandboxAccounts : SINCE.sandboxes;
+  if (server !== LOCAL && serverOlderThan(server, since)) return Promise.reject(new ServerTooOld(server));
+  return invokeNewer<T>(cmd, { ...args, provider: id }, server);
+}
+
+/// The servers that could hold a key and can be asked now: This Mac and
+/// every server added here, never a task's machine.
 function keyCandidates(): ServerId[] {
   const remotes = remoteServers().filter((s) => s.on && !s.cloud && !s.via).map((s) => s.id);
-  return [...new Set([boatServer(), LOCAL, ...remotes])].filter(serverConnected);
+  return [LOCAL, ...remotes].filter(serverConnected);
 }
 
-/// Finds the server holding a Boat key again, after a connect, a remove or a
-/// server coming up, asking each as Settings › Projects does.
-export async function refreshBoatAccount(): Promise<BoatAccount> {
+/// The accounts one server holds keys for. A server from before several
+/// accounts is asked for each provider's one, as before.
+async function accountsOn(server: ServerId): Promise<{ id: SandboxId; provider: SandboxProvider; account: BoatAccount }[]> {
+  if (server === LOCAL || !serverOlderThan(server, SINCE.sandboxAccounts)) {
+    const found = await invokeNewer<SandboxAccount[]>("sandbox_accounts", {}, server).catch(() => null);
+    if (found) return found.filter((a) => isSandboxId(a.id));
+  }
+  const read = await Promise.all(PROVIDERS.map((p) => call<BoatAccount>(p, "boat_account", {}, server).catch(() => NONE)));
+  return PROVIDERS.map((p, i) => ({ id: p, provider: p, account: read[i] })).filter((a) => a.account.connected);
+}
+
+/// Finds every connected account again, after a connect, a remove or a
+/// server coming up. Where two servers hold one id, the one Settings keeps
+/// it on wins, else the first asked. Callers while one runs share it.
+let finding: Promise<ConnectedSandbox[]> | null = null;
+
+export function refreshSandboxes(): Promise<ConnectedSandbox[]> {
+  finding ??= findSandboxes().finally(() => (finding = null));
+  return finding;
+}
+
+async function findSandboxes(): Promise<ConnectedSandbox[]> {
   const candidates = keyCandidates();
-  const read = await Promise.all(candidates.map((id) => invokeNewer<BoatAccount>("boat_account", {}, id).catch(() => null)));
-  const at = read.findIndex((a) => a?.connected);
-  account = at >= 0 ? read[at]! : NONE;
-  keyServer = at >= 0 ? candidates[at] : LOCAL;
+  const [held, installed] = await Promise.all([
+    Promise.all(candidates.map((server) => accountsOn(server).catch(() => []))),
+    // A server from before adapters answers `unknown command`: none there.
+    Promise.all(candidates.map((server) => invoke<SandboxAdapter[]>("sandbox_adapters", {}, server).catch(() => []))),
+  ]);
+  const byId = new Map<string, InstalledAdapter>();
+  candidates.forEach((server, i) => {
+    for (const a of installed[i]) {
+      const had = byId.get(a.id);
+      byId.set(a.id, had ? { ...had, servers: [...had.servers, server] } : { ...a, servers: [server] });
+    }
+  });
+  adapters = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+  providers = [...PROVIDERS, ...adapters.map((a) => a.id)];
+  nameProviders(Object.fromEntries(adapters.map((a) => [a.id, a.name])));
+  const found = new Map<SandboxId, ConnectedSandbox>();
+  candidates.forEach((key, i) => {
+    for (const a of held[i]) {
+      const had = found.get(a.id);
+      if (!had || (had.key !== boatServer(a.id) && key === boatServer(a.id))) found.set(a.id, { ...a, key });
+    }
+  });
+  const order = (p: SandboxProvider) => (isAdapter(p) ? PROVIDERS.length : PROVIDERS.indexOf(p));
+  const rank = (s: ConnectedSandbox) => order(s.provider) * 2 + (s.id === s.provider ? 0 : 1);
+  list = [...found.values()].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+  read = true;
   changed.emit();
-  if (account.connected) void refreshBoatSizes();
-  return account;
+  for (const s of list) void refreshBoatSizes(s.id);
+  return list;
 }
 
-/// The server holding the key the composer's Boat row starts tasks with.
-export const boatKeyServer = (): ServerId => keyServer;
+/// Account `id`'s connection after finding every account again.
+export async function refreshBoatAccount(id: SandboxId = "boat"): Promise<BoatAccount> {
+  return (await refreshSandboxes()).find((s) => s.id === id)?.account ?? NONE;
+}
 
-/// The sizes the key's Boat plan starts and the one new tasks get, or null
-/// before they are read or from a server before sizes.
-let sizes: BoatSizes | null = null;
+/// Connects `key` on `server` as an account of `provider`'s: a new one, or
+/// the one it was before a remove. The server names it, since only it knows
+/// every account it holds.
+export async function addSandbox(provider: SandboxProvider, server: ServerId, key: string): Promise<SandboxId> {
+  if (server !== LOCAL && serverOlderThan(server, SINCE.sandboxAccounts)) throw new ServerTooOld(server);
+  const added = await invokeNewer<SandboxAccount>("sandbox_add", { key, provider }, server);
+  void refreshSandboxes();
+  return added.id;
+}
 
-/// Reads them again: on connect, on the machine menu opening, after a start
-/// fails, since a refused size moves the saved one.
-export async function refreshBoatSizes(): Promise<void> {
-  sizes = await invoke<BoatSizes>("boat_sizes", {}, keyServer).catch(() => sizes);
+const connected = (id: SandboxId) => list.find((s) => s.id === id && s.account.connected);
+
+/// The server holding the key account `id`'s tasks start with.
+export const boatKeyServer = (id: SandboxId = "boat"): ServerId => connected(id)?.key ?? LOCAL;
+
+/// Reads account `id`'s sizes again: on connect, on the machine menu opening,
+/// after a start fails, since a refused size moves the saved one.
+export async function refreshBoatSizes(id: SandboxId = "boat"): Promise<void> {
+  const s = connected(id);
+  if (!s) return;
+  const next = await call<BoatSizes>(id, "boat_sizes", {}, s.key).catch(() => sizesNow[id] ?? null);
+  sizesNow = { ...sizesNow, [id]: next };
   changed.emit();
 }
 
-export function useBoatSizes(): BoatSizes | null {
-  return useSyncExternalStore(subscribe, () => sizes);
+export function useBoatSizes(id: SandboxId = "boat"): BoatSizes | null {
+  return useSyncExternalStore(subscribe, () => sizesNow[id] ?? null);
 }
 
-/// The size the next Boat task gets, kept by the key's server so its bots'
-/// tasks get it too.
-export function setBoatSize(size: string) {
-  if (sizes) sizes = { ...sizes, picked: size };
+export function useSandboxSizes(): Record<SandboxId, BoatSizes | null> {
+  return useSyncExternalStore(subscribe, () => sizesNow);
+}
+
+/// The size account `id`'s next task gets, kept by the key's server so its
+/// bots' tasks get it too.
+export function setBoatSize(size: string, id: SandboxId = "boat") {
+  const now = sizesNow[id];
+  if (now) sizesNow = { ...sizesNow, [id]: { ...now, picked: size } };
   changed.emit();
-  void invoke("boat_set_size", { size }, keyServer).catch(() => refreshBoatSizes());
+  void call(id, "boat_set_size", { size }, boatKeyServer(id)).catch(() => refreshBoatSizes(id));
 }
 
 function subscribe(listener: () => void): () => void {
   if (!started) {
     started = true;
     // Asked again whenever the servers that can be asked change: the list
-    // loads after launch, and the one holding the key may connect late or
-    // come back.
-    let asked: string | null = null;
+    // loads after launch, and one holding a key may connect late or come back.
+    let asked = "";
     const ask = () => {
       const now = keyCandidates().join("\n");
       if (now === asked) return;
       asked = now;
-      void refreshBoatAccount();
+      void refreshSandboxes();
     };
     subscribeServers(ask);
     ask();
@@ -105,45 +233,116 @@ function subscribe(listener: () => void): () => void {
   return changed.subscribe(listener);
 }
 
-export function useBoatAccount(): BoatAccount {
-  return useSyncExternalStore(subscribe, () => account);
+export function useBoatAccount(id: SandboxId = "boat"): BoatAccount {
+  return useSyncExternalStore(subscribe, () => connected(id)?.account ?? NONE);
 }
 
-/// Which projects send new tasks to Boat, by project key, as Cloud's picks are.
+/// Every connected account, for Settings and the composer's machine picker.
+export function useSandboxAccounts(): ConnectedSandbox[] {
+  return useSyncExternalStore(subscribe, () => list);
+}
+
+export function useSandboxesRead(): boolean {
+  return useSyncExternalStore(subscribe, () => read);
+}
+
+/// The built-in providers and every adapter a server here has installed.
+export function useSandboxProviders(): SandboxProvider[] {
+  return useSyncExternalStore(subscribe, () => providers);
+}
+
+export function useSandboxAdapters(): InstalledAdapter[] {
+  return useSyncExternalStore(subscribe, () => adapters);
+}
+
+/// What each account is called: its org, else who the key is, else its
+/// provider; a second account answering the same is numbered.
+export function sandboxNames(all: ConnectedSandbox[]): Record<SandboxId, string> {
+  const names: Record<SandboxId, string> = {};
+  const seen = new Map<string, number>();
+  for (const s of all) {
+    const base = s.account.org ?? s.account.login ?? providerLabel(s.provider);
+    const key = `${s.provider}\n${base}`;
+    const n = (seen.get(key) ?? 0) + 1;
+    seen.set(key, n);
+    names[s.id] = n === 1 ? base : `${base} ${n}`;
+  }
+  return names;
+}
+
+/// How the composer names account `id`: its provider, with the account's
+/// own name only where two accounts share that provider ("Boat · Acme").
+export function sandboxLabel(id: SandboxId, all: ConnectedSandbox[] = list): string {
+  const provider = providerOf(id);
+  if (all.filter((s) => s.provider === provider).length < 2) return providerLabel(provider);
+  return `${providerLabel(provider)} · ${sandboxNames(all)[id] ?? providerLabel(provider)}`;
+}
+
+/// Which projects send new tasks to the first Boat account, by project key,
+/// as Cloud's picks are; and to any other account, by project key, apart, so
+/// an app from before the others reads its Boat picks as it left them.
 const PICKS = "dray.boatPicks";
+const OTHER_PICKS = "dray.sandboxPicks";
 let picks: string[] = readLocalStorage<string[]>(PICKS, []);
+let otherPicks: Record<string, SandboxId> = readLocalStorage<Record<string, SandboxId>>(OTHER_PICKS, {});
+/// Both, as one value a hook can hold.
+let pickState = { picks, otherPicks };
+
+/// The account a project's new tasks go to, or null for none.
+export function sandboxPicked(key: string): SandboxId | null {
+  if (picks.includes(key)) return "boat";
+  const other = otherPicks[key];
+  return other && isSandboxId(other) ? other : null;
+}
 
 export function boatPicked(key: string): boolean {
-  return picks.includes(key);
+  return sandboxPicked(key) === "boat";
 }
 
-export function useBoatPicks(): string[] {
-  return useSyncExternalStore(subscribe, () => picks);
+export function useBoatPicks(): typeof pickState {
+  return useSyncExternalStore(subscribe, () => pickState);
 }
 
-/// Picks Boat for a project's new tasks, or takes it back. Boat and Cloud are
-/// one choice of where a task runs, so picking one drops the other.
-export function setBoatPick(key: string, on: boolean) {
-  if (on) setCloudPick(key, false);
-  if (boatPicked(key) === on) return;
-  picks = on ? [...picks, key] : picks.filter((k) => k !== key);
+/// Picks account `id` for a project's new tasks, or none. Every account and
+/// Cloud are one choice of where a task runs, so picking one drops the rest.
+export function setSandboxPick(key: string, id: SandboxId | null) {
+  if (id) setCloudPick(key, false);
+  if (sandboxPicked(key) === id) return;
+  picks = id === "boat" ? [...picks.filter((k) => k !== key), key] : picks.filter((k) => k !== key);
+  const { [key]: _, ...rest } = otherPicks;
+  otherPicks = id && id !== "boat" ? { ...rest, [key]: id } : rest;
   writeLocalStorage(PICKS, picks);
+  writeLocalStorage(OTHER_PICKS, otherPicks);
+  pickState = { picks, otherPicks };
   changed.emit();
 }
 
-/// Whether a new task in `path` gets a Boat machine of its own: Boat picked
-/// for its project, on GitHub, with a server here holding a Boat key.
-export function onBoat(projects: Project[], path: string | null): boolean {
-  const project = path ? projects.find((p) => p.path === path) : undefined;
-  return !!project && !!githubSlug(project.remote) && account.connected && boatPicked(projectKey(project));
+export function setBoatPick(key: string, on: boolean) {
+  if (on) setSandboxPick(key, "boat");
+  else if (boatPicked(key)) setSandboxPick(key, null);
 }
 
-/// The machine a new task in `path` would start on Boat, or null where it
+/// The account a new task in `path` gets a machine of its own on: picked
+/// for its project, on GitHub, and connected on a server here. Null where it
 /// starts elsewhere.
+export function sandboxOf(projects: Project[], path: string | null): SandboxId | null {
+  const project = path ? projects.find((p) => p.path === path) : undefined;
+  if (!project || !githubSlug(project.remote)) return null;
+  const id = sandboxPicked(projectKey(project));
+  return id && connected(id) ? id : null;
+}
+
+export function onBoat(projects: Project[], path: string | null): boolean {
+  return sandboxOf(projects, path) !== null;
+}
+
+/// The machine a new task in `path` would start on its account, or null
+/// where it starts elsewhere.
 export function boatTarget(projects: Project[], path: string | null): BoatTarget | null {
   const remote = path ? projects.find((p) => p.path === path)?.remote : undefined;
-  if (!path || !remote || !onBoat(projects, path)) return null;
-  return { cwd: path, remote, size: sizes?.picked ?? null, key: keyServer };
+  const id = sandboxOf(projects, path);
+  if (!path || !remote || !id) return null;
+  return { cwd: path, remote, size: sizesNow[id]?.picked ?? null, key: boatKeyServer(id), provider: id };
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -172,49 +371,55 @@ function relayedMachine(parent: ServerId, id: string): Promise<ServerId> {
   });
 }
 
-export const boatIo: PlaceIo = {
-  start: async (slug) => {
-    const server = keyServer;
-    // Before #1957 a server kept its Boat machines to itself: one made there
-    // would never reach this app.
-    if (server !== LOCAL && serverOlderThan(server, SINCE.boatRelay)) throw new ServerTooOld(server);
-    const id = await invokeNewer<string>("boat_start_machine", { repo: slug, size: sizes?.picked ?? null }, server).catch((e) => {
-      void refreshBoatSizes();
-      throw e;
-    });
-    if (server !== LOCAL) {
-      return relayedMachine(server, id).catch((e) => {
-        void invoke("boat_drop", { id }, server).catch(() => {});
+/// Placement's calls for a task machine on account `account`.
+export function sandboxIo(account: SandboxId): PlaceIo {
+  return {
+    start: async (slug) => {
+      const server = boatKeyServer(account);
+      // Before #1957 a server kept its Boat machines to itself: one made there
+      // would never reach this app.
+      if (server !== LOCAL && serverOlderThan(server, SINCE.boatRelay)) throw new ServerTooOld(server);
+      const size = sizesNow[account]?.picked ?? null;
+      const id = await call<string>(account, "boat_start_machine", { repo: slug, size }, server).catch((e) => {
+        void refreshBoatSizes(account);
         throw e;
       });
-    }
-    // The server saved the row; the app reads it on the next reload and then
-    // connects, which `resume_boat` waits on.
-    for (let i = 0; ; i++) {
-      try {
-        await resumeBoat(id);
-        return id;
-      } catch (e) {
-        if (i >= 20 || !String(e).includes("no such server")) throw e;
-        await wait(500);
+      if (server !== LOCAL) {
+        return relayedMachine(server, id).catch((e) => {
+          void invoke("boat_drop", { id }, server).catch(() => {});
+          throw e;
+        });
       }
-    }
-  },
-  clone: (server, slug) => invoke<Project[]>("clone_github_repo", { slug }, server),
-  drop: (server) => invoke<void>("drop_cloud_machine", { id: server }, LOCAL),
-};
-
-/// The server Settings › Sandboxes holds the key on: This Mac, or a server a
-/// bot lives on. Kept per app; a server since removed reads as This Mac.
-const SERVER = "dray.boatServer";
-
-export function boatServer(): ServerId {
-  return readLocalStorage<ServerId>(SERVER, LOCAL);
+      // The server saved the row; the app reads it on the next reload and then
+      // connects, which `resume_boat` waits on.
+      for (let i = 0; ; i++) {
+        try {
+          await resumeBoat(id);
+          return id;
+        } catch (e) {
+          if (i >= 20 || !String(e).includes("no such server")) throw e;
+          await wait(500);
+        }
+      }
+    },
+    clone: (server, slug) => invoke<Project[]>("clone_github_repo", { slug }, server),
+    drop: (server) => invoke<void>("drop_cloud_machine", { id: server }, LOCAL),
+  };
 }
 
-export function setBoatServer(server: ServerId) {
-  writeLocalStorage(SERVER, server);
-  void refreshBoatAccount();
+export const boatIo: PlaceIo = sandboxIo("boat");
+
+/// The server Settings › Sandboxes holds account `id`'s key on: This Mac, or
+/// a server a bot lives on. Kept per app; a server since removed reads as This Mac.
+const serverKey = (id: SandboxId) => (id === "boat" ? "dray.boatServer" : `dray.sandboxServer.${id}`);
+
+export function boatServer(id: SandboxId = "boat"): ServerId {
+  return readLocalStorage<ServerId>(serverKey(id), LOCAL);
+}
+
+export function setBoatServer(server: ServerId, id: SandboxId = "boat") {
+  writeLocalStorage(serverKey(id), server);
+  void refreshSandboxes();
 }
 
 /// An agent Settings › Sandboxes signs in on Boat, by `login.sh`'s name.
@@ -226,37 +431,54 @@ const PLANS: Record<string, string> = { prolite: "Pro Lite", promax: "Pro Max", 
 export function signedInDetail(signed: SignedIn | null | undefined): string {
   if (!signed) return "Not signed in";
   const plan = signed.plan && (PLANS[signed.plan] ?? signed.plan[0].toUpperCase() + signed.plan.slice(1).replace(/_/g, " "));
-  return [plan, signed.who].filter(Boolean).join(" · ") || "Signed in";
+  return [signed.method, plan, signed.who].filter(Boolean).join(" · ") || "Signed in";
 }
 
-/// The Sandboxes page's calls, on the server holding the key.
-export const boatApi = {
-  account: (server: ServerId) => invokeNewer<BoatAccount>("boat_account", {}, server),
-  connect: (server: ServerId, key: string) => invokeNewer<BoatAccount>("boat_connect", { key }, server),
-  disconnect: (server: ServerId) => invokeNewer<null>("boat_disconnect", {}, server),
-  signIns: (server: ServerId) => invokeNewer<SignIns>("boat_sign_ins", {}, server),
-  signInStart: (server: ServerId, agent: BoatAgent) => invokeNewer<SignInProgress>("boat_sign_in_start", { agent }, server),
-  signInProgress: (server: ServerId) => invokeNewer<SignInProgress | null>("boat_sign_in_progress", {}, server),
-  signInCode: (server: ServerId, code: string) => invokeNewer<null>("boat_sign_in_code", { code }, server),
-  signInCancel: (server: ServerId) => invokeNewer<null>("boat_sign_in_cancel", {}, server),
-  githubRepos: (server: ServerId) => invokeNewer<GithubRepo[]>("boat_github_repos", {}, server),
-  bases: (server: ServerId) => invokeNewer<BoatBase[]>("boat_bases", {}, server),
-  saveSetup: (server: ServerId, repo: string, setup: SetupSave) =>
-    invokeNewer<BoatBase>("boat_base_save_setup", { repo, setup }, server),
-  reveal: (server: ServerId, repo: string) => invokeNewer<Record<string, string>>("boat_base_reveal", { repo }, server),
-  build: (server: ServerId, repo: string, current: boolean) => invokeNewer<BoatBase>("boat_base_build", { repo, current }, server),
-  cancel: (server: ServerId, repo: string) => invokeNewer<BoatBase>("boat_base_cancel", { repo }, server),
-  remove: (server: ServerId, repo: string) => invokeNewer<null>("boat_base_delete", { repo }, server),
-  sizes: (server: ServerId) => invokeNewer<BoatSizes>("boat_sizes", {}, server),
-  setSize: (server: ServerId, size: string) => invokeNewer<null>("boat_set_size", { size }, server),
-  updateDray: (server: ServerId, repo: string, channel: UpdateChannel, atLeast: string) =>
-    invokeNewer<BoatBase>("boat_base_update_dray", { repo, channel, atLeast }, server),
-  setAuto: (server: ServerId, repo: string, auto: AutoRebuild | null) =>
-    invokeNewer<BoatBase>("boat_base_set_auto", { repo, auto }, server),
-  home: (server: ServerId) => invokeNewer<BoatHome>("boat_home", {}, server),
-  updateHomeDray: (server: ServerId, channel: UpdateChannel, atLeast: string) =>
-    invokeNewer<BoatHome>("boat_home_update_dray", { channel, atLeast }, server),
-};
+const apis = new Map<SandboxId, ReturnType<typeof makeApi>>();
+
+/// The Sandboxes page's calls for account `id`, on the server holding its
+/// key. One object per account, so an effect can depend on it.
+export function sandboxApi(id: SandboxId) {
+  let api = apis.get(id);
+  if (!api) apis.set(id, (api = makeApi(id)));
+  return api;
+}
+
+function makeApi(p: SandboxId) {
+  return {
+    account: (server: ServerId) => call<BoatAccount>(p, "boat_account", {}, server),
+    connect: (server: ServerId, key: string) => call<BoatAccount>(p, "boat_connect", { key }, server),
+    disconnect: (server: ServerId) => call<null>(p, "boat_disconnect", {}, server),
+    signIns: (server: ServerId) => call<SignIns>(p, "boat_sign_ins", {}, server),
+    signInStart: (server: ServerId, agent: BoatAgent) => call<SignInProgress>(p, "boat_sign_in_start", { agent }, server),
+    signInKey: (server: ServerId, agent: BoatAgent, auth: string, keyProvider: string | null, key: string) =>
+      call<SignInProgress>(p, "boat_sign_in_key", { agent, auth, keyProvider, key }, server),
+    signInProgress: (server: ServerId) => call<SignInProgress | null>(p, "boat_sign_in_progress", {}, server),
+    signInCode: (server: ServerId, code: string) => call<null>(p, "boat_sign_in_code", { code }, server),
+    signInCancel: (server: ServerId) => call<null>(p, "boat_sign_in_cancel", {}, server),
+    githubRepos: (server: ServerId) => call<GithubRepo[]>(p, "boat_github_repos", {}, server),
+    bases: (server: ServerId) => call<BoatBase[]>(p, "boat_bases", {}, server),
+    saveSetup: (server: ServerId, repo: string, setup: SetupSave) => call<BoatBase>(p, "boat_base_save_setup", { repo, setup }, server),
+    reveal: (server: ServerId, repo: string) => call<Record<string, string>>(p, "boat_base_reveal", { repo }, server),
+    build: (server: ServerId, repo: string, current: boolean) => call<BoatBase>(p, "boat_base_build", { repo, current }, server),
+    cancel: (server: ServerId, repo: string) => call<BoatBase>(p, "boat_base_cancel", { repo }, server),
+    log: (server: ServerId, repo: string, step: string) => call<string>(p, "boat_base_log", { repo, step }, server),
+    remove: (server: ServerId, repo: string) => call<null>(p, "boat_base_delete", { repo }, server),
+    sizes: (server: ServerId) => call<BoatSizes>(p, "boat_sizes", {}, server),
+    setSize: (server: ServerId, size: string) => call<null>(p, "boat_set_size", { size }, server),
+    updateDray: (server: ServerId, repo: string, channel: UpdateChannel, atLeast: string) =>
+      call<BoatBase>(p, "boat_base_update_dray", { repo, channel, atLeast }, server),
+    setAuto: (server: ServerId, repo: string, auto: AutoRebuild | null) => call<BoatBase>(p, "boat_base_set_auto", { repo, auto }, server),
+    home: (server: ServerId) => call<BoatHome>(p, "boat_home", {}, server),
+    updateHomeDray: (server: ServerId, channel: UpdateChannel, atLeast: string) =>
+      call<BoatHome>(p, "boat_home_update_dray", { channel, atLeast }, server),
+  };
+}
+
+export type SandboxApi = ReturnType<typeof sandboxApi>;
+
+/// Boat's, as every caller before the others named it.
+export const boatApi = sandboxApi("boat");
 
 /// The newest Dray release on the app's channel, read by the app as a
 /// server row's is. Null where GitHub couldn't be read.

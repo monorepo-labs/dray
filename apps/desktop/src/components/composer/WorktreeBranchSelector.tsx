@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import GitBranchIcon from "@/components/icons/GitBranchIcon";
+import TruncatedText from "@/components/TruncatedText";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -9,6 +10,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { worktreeBranchOptions } from "@/lib/worktreeBranches";
 import type { BranchList } from "@/types/events";
 
@@ -55,7 +57,10 @@ export default function WorktreeBranchSelector({
         </Button>
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent align="start" className="max-h-80 min-w-52 max-w-80 overflow-y-auto">
+      {/* Fits its names, 208–320px, rather than the trigger: names wrap only past the max. */}
+      <DropdownMenuContent align="start" className="max-h-80 w-fit min-w-52 max-w-80 overflow-y-auto">
+        {/* Delayed, or running the pointer down the list flashes a name per row. */}
+        <TooltipProvider delayDuration={400} skipDelayDuration={0}>
         {total > FILTER_FROM && (
           <input
             autoFocus
@@ -76,7 +81,7 @@ export default function WorktreeBranchSelector({
         >
           {defaultBranch && (
             <DropdownMenuRadioItem value="" className="text-ui">
-              <span className="truncate">{defaultBranch}</span>
+              <TruncatedText text={defaultBranch} lines={2} side="right" />
               <span className="ml-auto pl-3 text-muted-foreground/60">latest</span>
             </DropdownMenuRadioItem>
           )}
@@ -86,7 +91,7 @@ export default function WorktreeBranchSelector({
           )}
           {local.map((b) => (
             <DropdownMenuRadioItem key={`l:${b}`} value={b} className="text-ui">
-              <span className="truncate">{b}</span>
+              <TruncatedText text={b} lines={2} side="right" />
             </DropdownMenuRadioItem>
           ))}
           {!searching && remote.length > 0 && (
@@ -94,7 +99,7 @@ export default function WorktreeBranchSelector({
           )}
           {remote.map((b) => (
             <DropdownMenuRadioItem key={`r:${b}`} value={b} className="text-ui">
-              <span className="truncate">{b}</span>
+              <TruncatedText text={b} lines={2} side="right" />
               {searching && <span className="ml-auto pl-3 text-muted-foreground/60">remote</span>}
             </DropdownMenuRadioItem>
           ))}
@@ -103,6 +108,7 @@ export default function WorktreeBranchSelector({
         {searching && !defaultBranch && local.length + remote.length === 0 && (
           <DropdownMenuLabel className="text-ui font-normal text-muted-foreground">No branch matches</DropdownMenuLabel>
         )}
+        </TooltipProvider>
       </DropdownMenuContent>
     </DropdownMenu>
   );

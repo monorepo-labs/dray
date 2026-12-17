@@ -355,7 +355,7 @@ fn start() -> Option<bool> {
     let args = Args::new();
     // Returns -1 for the browser process; helpers are a separate binary, so
     // this process is never anything else.
-    let ret = keeping_sigchld(|| execute_process(Some(args.as_main_args()), None::<&mut App>, std::ptr::null_mut()));
+    let ret = keeping_signals(|| execute_process(Some(args.as_main_args()), None::<&mut App>, std::ptr::null_mut()));
     if ret >= 0 {
         eprintln!("cef: execute_process answered {ret} in the browser process");
         return Some(false);
@@ -395,7 +395,7 @@ fn start() -> Option<bool> {
         ..Default::default()
     };
     let mut cef_app = DrayApp::new();
-    let ok = keeping_sigchld(|| {
+    let ok = keeping_signals(|| {
         initialize(Some(args.as_main_args()), Some(&settings), Some(&mut cef_app), std::ptr::null_mut()) == 1
     });
     if !ok {
@@ -453,23 +453,36 @@ fn path_str(path: &Path) -> CefString {
 /// `SIG_DFL`, where it was discarded — and its waiter may be the one holding
 /// the sessions lock, so waiting for the next spawn's signal is not enough.
 /// A synthetic one after the restore makes every tokio waiter re-check now.
+/// The stop signals are reset too, which took the handlers that tell a logout
+/// from a crash ([`crate::crash::STOP_SIGNALS`]); they are put back, unraised.
 #[cfg(unix)]
-fn keeping_sigchld<T>(f: impl FnOnce() -> T) -> T {
-    keeping_signal(libc::SIGCHLD, f)
+fn keeping_signals<T>(f: impl FnOnce() -> T) -> T {
+    let stops = crate::crash::STOP_SIGNALS.map(|signum| (signum, action_now(signum)));
+    let out = keeping_signal(libc::SIGCHLD, f);
+    for (signum, saved) in stops {
+        unsafe { libc::sigaction(signum, &saved, std::ptr::null_mut()) };
+    }
+    out
 }
 
 /// Windows has no signals for Chromium to reset.
 #[cfg(windows)]
-fn keeping_sigchld<T>(f: impl FnOnce() -> T) -> T {
+fn keeping_signals<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
 #[cfg(unix)]
-fn keeping_signal<T>(signal: libc::c_int, f: impl FnOnce() -> T) -> T {
+fn action_now(signal: libc::c_int) -> libc::sigaction {
     let mut saved: libc::sigaction = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigaction(signal, std::ptr::null(), &mut saved) };
+    saved
+}
+
+#[cfg(unix)]
+fn keeping_signal<T>(signal: libc::c_int, f: impl FnOnce() -> T) -> T {
+    let saved = action_now(signal);
     let mut mask: libc::sigset_t = unsafe { std::mem::zeroed() };
     unsafe {
-        libc::sigaction(signal, std::ptr::null(), &mut saved);
         libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask);
     }
     let out = f();
@@ -1562,17 +1575,23 @@ wrap_life_span_handler! {
             0
         }
 
-        /// Handled here. Left to CEF, a close on a child view is delivered
-        /// to the window holding it — Dray's main window — which raised the
-        /// app's own quit prompt for every tab closed. Answering `1` alone is
-        /// not enough either: CEF then waits for the view hierarchy to be
-        /// torn down, so the tab's view is pulled out of the window here and
-        /// `on_before_close` follows from that.
+        /// Handled here on the Mac and Windows. Left to CEF, a close on a
+        /// child view is delivered to the window holding it — Dray's main
+        /// window — which raised the app's own quit prompt for every tab
+        /// closed. Answering `1` alone is not enough either: CEF then waits
+        /// for the view hierarchy to be torn down, so the tab's view is
+        /// pulled out of the window here and `on_before_close` follows.
+        ///
+        /// **Linux answers `0`**, as cefclient does: CEF's X11 host sends
+        /// `WM_DELETE_WINDOW` to the tab's own window, never the main one,
+        /// and only that handler destroys it and tells the browser. It reads
+        /// no `DestroyNotify`, so a window destroyed here left the close
+        /// waiting forever and the tab in the strip (#1991).
         fn do_close(&self, browser: Option<&mut Browser>) -> ::std::os::raw::c_int {
             let view = browser.and_then(|b| b.host()).map(|h| handle_of(&h)).unwrap_or(0);
             #[cfg(target_os = "linux")]
             if view != 0 {
-                x11::destroy(view);
+                x11::refocus_webview(view);
             }
             #[cfg(windows)]
             if view != 0 {
@@ -1586,7 +1605,7 @@ wrap_life_span_handler! {
                 refocus_webview(view);
                 view.removeFromSuperview();
             }
-            1
+            if cfg!(target_os = "linux") { 0 } else { 1 }
         }
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {

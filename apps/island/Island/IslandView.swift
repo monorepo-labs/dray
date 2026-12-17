@@ -705,13 +705,16 @@ private struct MicButton: View {
     let size: CGFloat
     /// The Siri-style glass ball, for the orb floating alone over the screen.
     var lens = false
+    @Environment(Store.self) private var store
 
     var body: some View {
         Button {
             Task { await composer.toggleDictation() }
         } label: {
             Group {
-                if lens {
+                if let bot = composer.key.flatMap(store.bot) {
+                    ListeningFace(bot: bot, size: size, level: composer.level, state: composer.dictation)
+                } else if lens {
                     LensOrb(size: size, level: composer.level, state: composer.dictation)
                 } else {
                     VoiceOrb(size: size, level: composer.level, state: composer.dictation)

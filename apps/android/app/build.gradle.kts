@@ -34,8 +34,8 @@ android {
         applicationId = "com.dray.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 4
+        versionName = "0.3.1"
         // The push relay. A debug build can be pointed at a local one with the `pushRelay` intent extra.
         buildConfigField("String", "PUSH_RELAY", "\"https://drayhq.com\"")
     }

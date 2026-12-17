@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Mic
@@ -113,6 +115,7 @@ private sealed interface Page {
     data object Servers : Page
     data class Server(val id: String) : Page
     data object Secrets : Page
+    data object Sandboxes : Page
 }
 
 /**
@@ -127,13 +130,14 @@ fun SettingsScreen(focus: String?, back: () -> Unit, dictation: () -> Unit = {},
     LaunchedEffect(Unit) { Releases.refresh() }
     when (val page = pages.last()) {
         Page.Root -> SettingsPage("Settings", ::pop) {
-            ServerCards(5, open = { pages.add(Page.Server(it)) }, all = { pages.add(Page.Servers) }, add = add)
+            ServerCards(3, open = { pages.add(Page.Server(it)) }, all = { pages.add(Page.Servers) }, add = add)
             RowGroup {
                 SettingsRow("Dictation", icon = { Icon(Icons.Outlined.Mic, null, Modifier.size(20.dp), tint = Dray.secondary) }, onClick = dictation)
                 SettingsRow("Notifications", icon = { Icon(Icons.Outlined.Notifications, null, Modifier.size(20.dp), tint = Dray.secondary) },
                     value = if (com.yogesh.dray.push.Push.enabled && com.yogesh.dray.push.Push.available) "On" else "Off", onClick = notifications)
                 OpenBotRow()
                 SettingsRow("Vault", icon = { Icon(Icons.Outlined.Key, null, Modifier.size(20.dp), tint = Dray.secondary) }) { pages.add(Page.Secrets) }
+                SettingsRow("Sandboxes", icon = { Icon(Icons.Outlined.Cloud, null, Modifier.size(20.dp), tint = Dray.secondary) }) { pages.add(Page.Sandboxes) }
             }
             BotAutoMerge()
             About()
@@ -143,6 +147,7 @@ fun SettingsScreen(focus: String?, back: () -> Unit, dictation: () -> Unit = {},
         }
         is Page.Server -> ServerDetail(page.id, ::pop)
         Page.Secrets -> SecretsSettings(::pop)
+        Page.Sandboxes -> SandboxesSettings(::pop)
     }
 }
 
@@ -220,11 +225,15 @@ private fun BotAutoMerge() {
 
 /** A page: its bar, then its groups on the card fill, 28dp apart. */
 @Composable
-internal fun SettingsPage(title: String, back: () -> Unit, fill: Color = Dray.card, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsPage(
+    title: String, back: () -> Unit, fill: Color = Dray.card,
+    action: (@Composable RowScope.() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit,
+) {
     Column(Modifier.fillMaxSize().background(fill).statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Dray.text) }
-            Text(title, style = Dray.Font.headline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, Modifier.weight(1f), style = Dray.Font.headline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            action?.invoke(this)
         }
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 24.dp),

@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
 import GitHubIcon from "@/components/GitHubIcon";
+import GitLabIcon from "@/components/GitLabIcon";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -90,6 +91,7 @@ export function RepoMenu({
   placeholder,
   anyLabel,
   heading = "Repository",
+  gitlab = false,
 }: {
   repo: string | null;
   repos: readonly { id: string; name: string }[];
@@ -101,6 +103,8 @@ export function RepoMenu({
   anyLabel?: string;
   /// The menu's label, for a list of something other than repositories.
   heading?: string;
+  /// The pick lives on GitLab, so the trigger carries GitLab's mark.
+  gitlab?: boolean;
 }) {
   // Nothing to choose between, and the empty state below already says what to
   // do about that — a trigger reading "Choose a repository" that opens onto
@@ -119,7 +123,7 @@ export function RepoMenu({
               : "text-muted-foreground hover:text-foreground",
           )}
         >
-          <GitHubIcon className="size-3.5" />
+          {gitlab ? <GitLabIcon className="size-3.5" /> : <GitHubIcon className="size-3.5" />}
           <span className="max-w-40 truncate">
             {repo ? repo.slice(repo.indexOf("/") + 1) : placeholder}
           </span>
@@ -141,9 +145,7 @@ export function RepoMenu({
           <DropdownMenuCheckboxItem
             key={option.id}
             checked={repo === option.id}
-            // No "all repositories" to clear to: a number is only addressable
-            // within one, so picking is the only move — which is why this is a
-            // radio group spelled with checkmarks and the current row stays
+            // A radio group spelled with checkmarks: the current row stays
             // pickable rather than going grey.
             onCheckedChange={() => onPick(option.id)}
           >

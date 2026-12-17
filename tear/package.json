@@ -1,0 +1,13 @@
+{
+  "name": "dray-tear",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "queue": "tear test sessions/queue.tear.ts --runs 100 --max-steps 16",
+    "settle": "tear test sessions/settle.tear.ts --runs 80",
+    "auto-continue": "tear test sessions/autocontinue.tear.ts --runs 40 --max-steps 14"
+  },
+  "devDependencies": {
+    "@anomaly/tear": "^0.3.1"
+  }
+}

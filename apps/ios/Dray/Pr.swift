@@ -101,8 +101,8 @@ struct PrUnavailable: Decodable, Equatable {
     let kind: String
     let detail: String?
 
-    /// The two the reader can install or log their way out of, which keep the button.
-    var keepsButton: Bool { kind == "no_cli" || kind == "not_authenticated" }
+    /// The ones the reader can install or log their way out of, which keep the button.
+    var keepsButton: Bool { ["no_cli", "not_authenticated", "no_glab", "glab_not_authenticated"].contains(kind) }
 
     /// The desktop panel's words; `other` carries `gh`'s own sentence.
     var sentence: String {
@@ -110,6 +110,8 @@ struct PrUnavailable: Decodable, Equatable {
         case "no_cli": "GitHub CLI (gh) is not installed on this server. Run `dray setup` there to install it."
         case "not_authenticated": "GitHub CLI is not logged in on this server. Run `gh auth login` there to see pull requests here."
         case "no_remote": "This directory has no GitHub remote."
+        case "no_glab": "GitLab CLI (glab) is not installed on this server. Install it there to see merge requests here."
+        case "glab_not_authenticated": "GitLab CLI is not logged in to \(detail ?? "GitLab") on this server. Run `glab auth login` there to see merge requests here."
         default: detail ?? kind
         }
     }

@@ -1,3 +1,4 @@
+import { slugKey } from "@/lib/pr";
 import { LOCAL, qualify, serverOfSession } from "@/lib/transport";
 import type { AgentEvent, BackgroundTask } from "@/types/events";
 
@@ -22,13 +23,14 @@ export function readerMessagesAfter(events: readonly AgentEvent[]): Map<string, 
 }
 
 /// Where a card reads and merges its PR. Its own path, qualified with the
-/// chat's server; for a task on another machine, the repo's GitHub slug,
-/// read through `gh` here, since the checkout is there and may be gone.
+/// chat's server; for a task on another machine, the repo's GitHub slug (or
+/// GitLab key), read through `gh` or `glab` here, since the checkout is there
+/// and may be gone.
 export function cardRepo(payload: MergeCardPayload, chatId: string): string {
   const server = serverOfSession(chatId);
   if (!payload.repo) return qualify(payload.projectPath, server);
   // Qualified as a path so it routes to the chat's server, whose `gh` reads it.
-  const slug = `github:${payload.repo}`;
+  const slug = slugKey(payload.repo);
   return server === LOCAL ? slug : qualify(`/${slug}`, server);
 }
 

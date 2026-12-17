@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use super::parser::{PermissionRequest, PermissionUpdate};
+use super::parser::{ElicitationRequest, PermissionRequest, PermissionUpdate};
 use crate::events::{PermissionBehavior, PermissionOption, PermissionOptionKind};
 
 /// Shared between the stdout task, which registers requests, and [`Session`],
@@ -86,12 +86,13 @@ impl Reply {
 ///
 /// The two payload fields are one per harness and exactly one is ever set:
 /// Claude composes a verdict out of `updates` at reply time, where Codex was
-/// handed its answer by the server and carries it back whole.
+/// handed its answer by the server and carries it back whole. A Claude
+/// elicitation carries its whole result too.
 #[derive(Debug, Clone)]
 pub struct ResolvedOption {
     pub option: PermissionOption,
     pub updates: Vec<PermissionUpdate>,
-    /// Codex's own decision value, echoed back untouched.
+    /// This button's whole result, sent as built.
     pub decision: Option<Value>,
 }
 
@@ -263,6 +264,12 @@ pub fn decision_response(
     pending: &PendingRequest,
     chosen: &ResolvedOption,
 ) -> Value {
+    // An elicitation's button carries its whole result, which no verdict
+    // field belongs in.
+    if let Some(result) = &chosen.decision {
+        return control_success(request_id, result.clone());
+    }
+
     let mut decision = match chosen.option.behavior {
         PermissionBehavior::Allow => json!({
             "behavior": "allow",
@@ -279,14 +286,86 @@ pub fn decision_response(
         decision["updatedPermissions"] = json!(chosen.updates);
     }
 
+    control_success(request_id, decision)
+}
+
+fn control_success(request_id: &str, response: Value) -> Value {
     json!({
         "type": "control_response",
         "response": {
             "subtype": "success",
             "request_id": request_id,
-            "response": decision,
+            "response": response,
         },
     })
+}
+
+/// Why an elicitation gets no card, or `None` where it does. Only one with
+/// nothing to fill in is drawn — a confirmation, the shape an MCP server's
+/// permission prompt takes — on the permission card, as Codex's MCP tool
+/// approvals are (#2083). A form with fields or a sign-in link has no card.
+pub fn elicitation_unanswerable(request: &ElicitationRequest) -> Option<String> {
+    match request.mode.as_deref() {
+        None | Some("form") => {}
+        Some(mode) => return Some(format!("no card for elicitation mode {mode}")),
+    }
+    let fields = request
+        .requested_schema
+        .as_ref()
+        .and_then(|schema| schema.get("properties"))
+        .and_then(Value::as_object)
+        .is_some_and(|properties| !properties.is_empty());
+    fields.then(|| "no card for a form with fields".to_string())
+}
+
+/// The card for a confirmation an MCP server asked for: Accept or Decline.
+/// The request names no tool call, so `request_id` stands in for one.
+pub fn pending_for_elicitation(
+    request_id: &str,
+    request: &ElicitationRequest,
+) -> (PendingRequest, Vec<PermissionOption>) {
+    let choices = [
+        ("accept", "Accept", PermissionOptionKind::Once, PermissionBehavior::Allow),
+        ("decline", "Decline", PermissionOptionKind::Deny, PermissionBehavior::Deny),
+    ];
+    let resolved: Vec<ResolvedOption> = choices
+        .into_iter()
+        .map(|(action, label, kind, behavior)| ResolvedOption {
+            option: PermissionOption { id: action.to_string(), label: label.to_string(), kind, behavior },
+            updates: Vec::new(),
+            decision: Some(elicitation_result(action)),
+        })
+        .collect();
+    let offered = resolved.iter().map(|r| r.option.clone()).collect();
+
+    let pending = PendingRequest {
+        tool_use_id: request_id.to_string(),
+        tool_name: request.mcp_server_name.clone(),
+        input: Value::Null,
+        options: resolved.into_iter().map(|r| (r.option.id.clone(), r)).collect(),
+        reply: Reply::Control,
+    };
+
+    (pending, offered)
+}
+
+/// An accept carries empty `content`, which is what a form asking for nothing
+/// answers in MCP; a decline carries none.
+fn elicitation_result(action: &str) -> Value {
+    match action {
+        "accept" => json!({ "action": "accept", "content": {} }),
+        _ => json!({ "action": action }),
+    }
+}
+
+/// Refuses a control request in its own subtype's shape: an elicitation is
+/// declined, anything else denied with `reason`. A permission verdict sent to
+/// an elicitation is not an answer the CLI can read.
+pub fn refusal(request_id: &str, subtype: &str, reason: &str) -> Value {
+    match subtype {
+        "elicitation" => control_success(request_id, elicitation_result("decline")),
+        _ => auto_deny_response(request_id, reason),
+    }
 }
 
 /// The reply to an `AskUserQuestion`, whose verdict is always *allow*: the call
@@ -356,6 +435,16 @@ pub fn unparsed_request_id(line: &str) -> Option<String> {
     value.get("request_id")?.as_str().map(str::to_string)
 }
 
+/// A control request's `subtype`, read loosely for the same reason as
+/// [`unparsed_request_id`]: it names a refused request on its failure report,
+/// and the request is refused because it did not parse.
+pub fn request_subtype(line: &str) -> String {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|value| value.get("request")?.get("subtype")?.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +463,16 @@ mod tests {
         assert_eq!(unparsed_request_id(r#"{"type":"assistant","request_id":"r1"}"#), None);
         assert_eq!(unparsed_request_id(r#"{"type":"control_request"}"#), None);
         assert_eq!(unparsed_request_id("not json"), None);
+        assert_eq!(request_subtype(line), "can_use_tool");
+    }
+
+    /// The subtype is what a refused request's report names, so one Dray has no
+    /// variant for must still give it up.
+    #[test]
+    fn an_unmodelled_request_names_its_subtype() {
+        let line = r#"{"type":"control_request","request_id":"r2","request":{"subtype":"from_the_future","x":1}}"#;
+        assert_eq!(request_subtype(line), "from_the_future");
+        assert_eq!(request_subtype("not json"), "");
     }
 
     fn request_with(suggestions: Vec<PermissionUpdate>) -> PermissionRequest {
@@ -588,5 +687,55 @@ mod tests {
         assert_eq!(inner["behavior"], "deny");
         assert!(inner["message"].as_str().unwrap().contains("Bash"));
         assert!(inner.get("updatedPermissions").is_none());
+    }
+
+    fn elicitation(mode: Option<&str>, schema: Option<Value>) -> ElicitationRequest {
+        ElicitationRequest {
+            mcp_server_name: "deploys".to_string(),
+            message: "Deploy build 812 to production?".to_string(),
+            mode: mode.map(str::to_string),
+            requested_schema: schema,
+            ..Default::default()
+        }
+    }
+
+    /// A confirmation is drawn whether its schema is absent, empty or has no
+    /// properties; a form with a field or a sign-in link is not.
+    #[test]
+    fn only_an_elicitation_asking_for_nothing_draws_a_card() {
+        assert_eq!(elicitation_unanswerable(&elicitation(None, None)), None);
+        let empty = json!({"type": "object", "properties": {}});
+        assert_eq!(elicitation_unanswerable(&elicitation(Some("form"), Some(empty))), None);
+        assert_eq!(elicitation_unanswerable(&elicitation(None, Some(json!({"type": "object"})))), None);
+
+        let form = json!({"type": "object", "properties": {"name": {"type": "string"}}});
+        assert!(elicitation_unanswerable(&elicitation(Some("form"), Some(form))).is_some());
+        assert!(elicitation_unanswerable(&elicitation(Some("url"), None)).is_some());
+    }
+
+    /// Each button sends an elicitation result, never a permission verdict:
+    /// the CLI reads `action` and nothing else.
+    #[test]
+    fn an_elicitation_answer_is_an_elicitation_result() {
+        let (pending, offered) = pending_for_elicitation("req_9", &elicitation(None, None));
+        let labels: Vec<_> = offered.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, ["Accept", "Decline"]);
+        assert_eq!(pending.reply, Reply::Control);
+
+        let sent = |id: &str| decision_response("req_9", &pending, &pending.options[id]);
+        assert_eq!(
+            sent("accept"),
+            json!({"type": "control_response", "response": {"subtype": "success", "request_id": "req_9",
+                   "response": {"action": "accept", "content": {}}}})
+        );
+        assert_eq!(sent("decline")["response"]["response"], json!({"action": "decline"}));
+    }
+
+    /// A refused elicitation is declined in its own shape; any other subtype
+    /// keeps the permission denial.
+    #[test]
+    fn a_refusal_takes_the_shape_of_what_it_refuses() {
+        assert_eq!(refusal("r", "elicitation", "x")["response"]["response"], json!({"action": "decline"}));
+        assert_eq!(refusal("r", "can_use_tool", "x")["response"]["response"]["behavior"], "deny");
     }
 }

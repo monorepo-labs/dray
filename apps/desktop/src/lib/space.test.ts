@@ -10,6 +10,7 @@ import {
   sessionInSpace,
   spaceNames,
 } from "@/lib/space";
+import { attachPick } from "@/lib/attachPick";
 import { qualify } from "@/lib/transport";
 import type { Project } from "@/types/events";
 
@@ -116,5 +117,15 @@ describe("orderProjects", () => {
       "/me/blog",
       "/me/scratch",
     ]);
+  });
+});
+
+describe("sessionInSpace on a machine without the project", () => {
+  it("files an attach pick under its project's space", () => {
+    const filed = [{ ...project("/work/api", "Work"), remote: "github.com/a/api" }];
+    const pick = attachPick("github.com/a/api", "devbox");
+    expect(sessionInSpace(filed, "Work", pick)).toBe(true);
+    expect(sessionInSpace(filed, "Home", pick)).toBe(false);
+    expect(sessionInSpace(filed, "Work", attachPick("github.com/a/other", "devbox"))).toBe(false);
   });
 });

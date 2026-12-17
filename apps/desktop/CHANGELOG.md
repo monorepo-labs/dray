@@ -34,6 +34,241 @@ reads:
   to a line or two. A release with no highlights for an app gets the small
   card there instead, when it carries `notify`.
 
+## 0.49.2 · 2026-12-16
+
+### Fixed
+
+- GitLab issue tags on a host with capitals, or on a long group path, link
+  and open. Tags saved by an older build still open, and an issue lists
+  the tasks linked under either spelling.
+- Signing Codex in on a remote server shows a code to enter in your own
+  browser, instead of a sign-in link that only worked on that server.
+- Settling a task on a Boat sandbox answers as soon as the sandbox is gone,
+  instead of waiting two minutes and reporting a failure.
+
+## 0.49.1 · 2026-12-16
+
+### Improved
+
+- The `/` menu opens after a space anywhere in your message, not only at
+  the start. Mid-message it lists the skills and commands Claude Code can
+  run there.
+- Picking Terminal always opens a new tab. Agents use an idle terminal, or
+  open a new one, and never type into a busy one. Settling a task closes
+  all of its terminals.
+- Long branch and worktree names show in full on hover, in the new-task
+  branch picker and the titlebar.
+- `dray sandbox` connects Instabox, Agent37 and E2B as well as Boat, and
+  lists every account.
+- Onboarding's bot faces slide steadily from one to the next, without a
+  blink on each switch.
+
+### Fixed
+
+- A command picked after blank lines in the composer is coloured like one
+  at the start.
+- Tasks on a Boat sandbox branch in the base's checkout again instead of
+  each getting a worktree and a fresh build.
+
+## 0.49.0 · 2026-12-15 · notify
+
+### New
+
+- **Make your bot during setup.** After onboarding's setup, pick Dray
+  Bot's face, colour, name and agent, then start its first task from your
+  issues, pull requests or repos. Picking a colour fades the face to it.
+- A task's + menu opens a terminal on any machine you're connected to, not
+  only the one running the task.
+- Signing an agent in, from onboarding, a new bot, a sandbox base, cloud
+  bots or an expired login, now asks whether to use the agent's own sign-in
+  or an API key. Claude Code takes an Anthropic API key.
+- In Dray Island, dictating to a bot shows that bot's face in the orb's
+  place, listening as you speak.
+
+### Improved
+
+- Clicking an issue on a chat's issue card opens it in the chat's side
+  panel instead of the Issues page.
+- The Subtasks card shows an orb on every row, blinking while a subtask is
+  idle.
+- On Windows, agent installs no longer stop at five minutes on a slow
+  connection. They stop only when the download stalls.
+- The Attachments panel uses far less memory on chats full of large
+  screenshots.
+
+### Fixed
+
+- A bot no longer posts the same reply twice when Claude Code nudges it
+  after a silent last step.
+- A bot's task on another machine reports again after it is settled and
+  unsettled.
+- No grey scrollbar above the composer in a task chat with a side panel
+  open.
+- Opening a terminal on another machine no longer moves the session there.
+- Antigravity's sign-in now reads as done on Windows.
+- gh sign-ins ask for the workflow scope, so tasks can push changes to
+  GitHub Actions workflows.
+
+## 0.48.1 · 2026-12-14
+
+### Fixed
+
+- On Windows without winget, setup installs Git, gh and Node.js from their
+  own official installers instead of stopping at "Install by hand".
+
+## 0.48.0 · 2026-12-13 · notify
+
+### New
+
+- When an MCP server asks Claude Code to confirm something, Dray shows
+  Accept and Decline instead of refusing it.
+- On Windows and Linux, setup installs gh, Git, Node and your agents for
+  you, and each agent signs in from your own terminal.
+- `dray session new --size 8cpu-16gb` picks a bigger sandbox machine for
+  one task, for builds that run out of memory on the default size.
+
+### Improved
+
+- Your own messages stop at three lines, with the rest behind Show more.
+  In task chats they take the same fill as in a bot's chat.
+- A bot's Tasks tab nests subtasks under the task that started them.
+  Subtasks no longer appear in Waiting on you.
+- Chats full of screenshots use less memory: pictures far off screen wait
+  as placeholders until you scroll near them.
+- Bot faces and the idle orb stop redrawing a chat at rest.
+- The setup song plays quieter.
+
+### Fixed
+
+- A subtask working on its parent's branch no longer shows a second PR
+  mark or Merge button, or posts its parent's merge card.
+
+## 0.47.0 · 2026-12-13 · notify
+
+### New
+
+- **Several sandbox accounts per provider.** Settings › Sandboxes holds as
+  many as you like, two on Boat included, each with its own sign-ins and
+  bases. Add sandbox sits beside the page title, and New task's machine
+  menu lists every account.
+- A new sign-in on a sandbox account reaches every base it already has,
+  not only bases built after it. A base reads Updating while it takes it.
+- `dray sandbox` works with every sandbox account on a server: `ls` lists
+  them all, and each command takes `--account`.
+
+### Fixed
+
+- Messages queued while an agent works reach it in the order you sent
+  them.
+- Settling a task no longer stops a turn a message has just started.
+- A message sent to a settled task is refused with a note to unsettle it,
+  instead of running an agent nobody sees.
+- A message queued behind an agent that died shows as failed, not pending
+  forever.
+- A sandbox task machine that fails to start, or whose server stops while
+  it starts, no longer keeps running on your sandbox account.
+- Waking a task on Instabox, Agent37 or E2B no longer hangs for six
+  minutes.
+
+## 0.46.1 · 2026-12-12
+
+### New
+
+- Start a task with **No project**. It runs in a fresh scratch folder on
+  the machine you pick, from the composer, a bot or
+  `dray session new --no-project`.
+
+### Improved
+
+- The Issues page lists GitHub issues that involve you across all your
+  repos, even with no project attached.
+- A message one agent sends another shows as one line in the chat, with
+  Show more.
+- A new bot gets a white face unless you pick a colour.
+- Bot faces draw dark eyes on every colour in the dark theme.
+- A failed sandbox base step shows its error instead of the install
+  command, and a Log button opens its full output. Android projects are
+  detected too.
+- Codex asks before running an MCP tool instead of refusing it.
+
+### Fixed
+
+- A secret card from a task whose sandbox has stopped can be closed, and
+  answering it wakes the sandbox.
+- A Files tab added in a bot's chat opens the bot's folder, not its
+  newest task's.
+- A bot whose turn ended on a reaction alone shows a small unread dot,
+  not an empty red badge.
+- Two machines sharing a sandbox account no longer delete each other's
+  base.
+- When a Grok hook blocks your prompt, the chat says so instead of
+  showing nothing.
+
+## 0.46.0 · 2026-12-11 · notify
+
+### New
+
+- **Your bots got plastic surgery.** Pick from ten shapes and twelve
+  colours, and see at a glance when a bot is working.
+  ![Three bots, Developer, Designer and CTO, each a different shape and colour, Developer working](changelog/bot-faces.png)
+  <!-- highlight: desktop -->
+- **A terminal in every task.** Open one beside the chat, and your agent
+  can use it too.
+  ![A Terminal tab picked beside Chat, a dev server running in it](changelog/terminal-tab.png)
+  <!-- highlight: desktop -->
+- **Use your own Instabox, Agent37 or E2B.** Connect your account, and
+  tasks run in its sandboxes, as they do on Boat.
+  ![Boat, Instabox, Agent37 and E2B listed, Instabox picked](changelog/sandbox-accounts.png)
+  <!-- highlight: desktop · action: Open Sandboxes settings → settings/sandboxes -->
+- **Sandbox bases set themselves up.** Dray finds what your project needs,
+  builds the base, and fixes what fails.
+  ![A project's base, its build steps done, Auto fix among them](changelog/base-build.png)
+  <!-- highlight: desktop · action: Open Sandboxes settings → settings/sandboxes -->
+- **Dray works with GitLab.** Your GitLab issues and merge requests, with
+  merge requests on the Pull requests page.
+  ![GitLab, with its merge requests and issues side by side](changelog/gitlab-requests.png)
+  <!-- highlight: desktop -->
+
+### Improved
+
+- A task that starts subtasks shows them: an asterisk marks each one in a
+  bot's Tasks tab, and a Subtasks card above the composer opens them.
+- The `&` task picker in a bot's chat shows each task's face.
+- A pull request with conflicts shows as a red dot on its mark in the Tasks
+  tab.
+- pi and OpenCode write titles and run background checks on a cheap model
+  from the provider you are signed in to.
+- Replying to a message hands the agent its id instead of a long quote.
+- Dray's window refuses scripts that do not come from the app itself.
+
+### Fixed
+
+- A message that does not answer an open question no longer takes it off
+  Waiting on you.
+- A stopped Boat or Cloud task machine no longer shows a red error on the
+  Pull requests page.
+
+## 0.45.0 · 2026-12-10 · notify
+
+### Improved
+
+- **Share links run through Dray's own relay.** A link carries its own key,
+  so only someone you send it to can open it, and sharing again keeps the
+  same address. A link shared before this update ends; share again for a
+  new one.
+- The sidebar's icon rail has Settle, and Unsettle on a settled session, in
+  a session's right-click menu.
+- Waiting on you skips a task while its own tester is still working, and
+  shows a row only once it says what it needs.
+- Dray's connections now offer post-quantum key exchange.
+
+### Fixed
+
+- Browser tabs on Linux close again, with Ctrl+W, ×, or when idle.
+- A Boat task started through another server keeps its chat after a
+  restart, while its sandbox sleeps.
+- Right-clicking a bot no longer selects sidebar text.
+
 ## 0.44.0 · 2026-12-09 · notify
 
 ### Improved
