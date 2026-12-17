@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -43,6 +46,11 @@ import kotlinx.coroutines.launch
 
 /** Added agents the reader already acted on, by `server:harness`: the desktop's `acpHandled`, held for the run. */
 private val handled = mutableStateListOf<String>()
+
+/** A send to `harness` failed: its card may come back, even after the reader acted on it once. */
+fun acpSignInAgain(server: String, harness: String) {
+    handled.remove("$server:$harness")
+}
 
 /** The added agent `harness` on `server` while it says it needs signing in and nobody has acted on it yet. */
 fun acpSignInDue(server: String?, harness: String, agents: List<AgentAvailability>): AgentAvailability? {
@@ -118,7 +126,7 @@ fun AcpSignInCard(server: String, agent: AgentAvailability, modifier: Modifier =
             },
             dismissButton = { TextButton({ command = null; finish() }) { Text("Done", style = Dray.Font.pill.copy(color = Dray.secondary)) } },
             title = { Text("Run on ${store.name(server)}", style = Dray.Font.headline) },
-            text = { Text(line, style = Dray.Font.body.copy(color = Dray.secondary)) },
+            text = { Text(line, Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), style = Dray.Font.body.copy(color = Dray.secondary)) },
             containerColor = Dray.raised,
         )
     }

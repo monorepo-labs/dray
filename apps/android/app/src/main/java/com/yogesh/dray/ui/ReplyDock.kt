@@ -156,6 +156,11 @@ fun ReplyDock(key: SessionKey) {
             } else {
                 failed = store.lastError ?: "The server didn't answer."
                 store.lastError = null
+                // A signed-out added agent is refused before any turn runs, so nothing else would read it again.
+                if (harness.startsWith("acp:")) {
+                    acpSignInAgain(key.server, harness)
+                    agents = store.agents(key.server)
+                }
             }
         }
     }

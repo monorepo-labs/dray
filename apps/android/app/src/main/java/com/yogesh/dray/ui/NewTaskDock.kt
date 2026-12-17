@@ -80,6 +80,11 @@ fun NewTaskDock(started: (SessionKey) -> Unit, modifier: Modifier = Modifier) {
     fun start() {
         scope.launch {
             val key = task.start()
+            if (key == null && task.harness.startsWith("acp:")) server?.let { s ->
+                acpSignInAgain(s, task.harness)
+                task.forget(task.harness)
+                task.load()
+            }
             if (key != null) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 started(key)
