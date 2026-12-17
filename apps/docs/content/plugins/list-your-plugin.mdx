@@ -75,4 +75,4 @@ The check reads your listing as data and never runs your plugin. The review is w
 
 ## Update or take it down
 
-Every install gets exactly the commit your listing names. To ship a new version, open a pull request changing `commit`; installed copies offer the update in Settings. To take it down, open one deleting your file.
+Every install gets exactly the commit your listing names. Once your pull request merges, dray-plugins packs your plugin's folder at that commit into a file on its own release, and Dray installs that file. Its downloads are your plugin's install count in the marketplace. To ship a new version, open a pull request changing `commit`; installed copies offer the update in Settings. To take it down, open one deleting your file.

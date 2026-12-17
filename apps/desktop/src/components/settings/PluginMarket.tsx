@@ -103,6 +103,13 @@ function ListYours() {
   );
 }
 
+const COMPACT = new Intl.NumberFormat("en", { notation: "compact" });
+
+/// "1 install", "12 installs", "1.2K installs".
+export function installsLabel(n: number): string {
+  return `${COMPACT.format(n)} ${n === 1 ? "install" : "installs"}`;
+}
+
 function ListingIcon({ listing }: { listing: PluginListing }) {
   return (
     <IconTile>
@@ -152,7 +159,12 @@ function ListingRow({
           {listing.title} <span className="font-normal text-muted-foreground">by {listing.author}</span>
         </>
       }
-      detail={<span className="line-clamp-1">{listing.description}</span>}
+      detail={
+        <span className="line-clamp-1">
+          {listing.description}
+          {!!listing.installs && ` · ${installsLabel(listing.installs)}`}
+        </span>
+      }
       below={error && <span className="text-destructive">{error}</span>}
     >
       {busy ? (

@@ -2084,7 +2084,21 @@ path: string | null, version: string | null,
  * A URL in the index; a `data:` URL once read here, so the webview
  * needs no new host in its CSP and a remote client none at all.
  */
-icon: string | null, };
+icon: string | null, 
+/**
+ * Downloads of its release files across versions, GitHub's own count,
+ * which the registry writes in once a day.
+ */
+installs: number | null, 
+/**
+ * The `.tar.gz` of the plugin's folder at `commit`, on a dray-plugins
+ * release: what installs, and what GitHub counts downloads of.
+ */
+archive: string | null, 
+/**
+ * That file's SHA-256, lowercase hex.
+ */
+sha256: string | null, };
 
 export type PrCheck = { name: string, state: CheckState, 
 /**

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { kindLabel, sourceUrl, type PluginListing } from "@/lib/plugins";
+import { installsLabel, kindLabel, sourceUrl, type PluginListing } from "@/lib/plugins";
 
 import { LINK } from "../download/styles";
 
@@ -47,6 +47,7 @@ export function PluginCard({ plugin: p }: { plugin: PluginListing }) {
               Source
             </a>
             {p.version && ` · ${p.version}`}
+            {installsLabel(p.installs) && ` · ${installsLabel(p.installs)}`}
           </p>
         </div>
         <button

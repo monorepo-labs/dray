@@ -15,7 +15,7 @@ In Settings → Sandboxes, find a plugin under **Marketplace** and press **Insta
 dray plugin add cubicle
 ```
 
-Before anything installs, Dray shows who made the plugin and its source repo, and asks. **A plugin runs code on your machine**, so install only what you trust. Dray installs the exact commit the listing names, the one that was reviewed, never the repo's latest.
+Before anything installs, Dray shows who made the plugin and its source repo, and asks. **A plugin runs code on your machine**, so install only what you trust. Dray installs the exact commit the listing names, the one that was reviewed, never the repo's latest. It downloads that commit as a file from a GitHub release of dray-plugins and checks its hash before installing. Each plugin shows how many times it has been installed: GitHub's public download count for those files, updated daily.
 
 A plugin installs on one Dray server. With more than one, pick the server beside the Marketplace heading. Once a sandbox plugin is installed, press **Connect** on its row and give it your provider's API key.
 

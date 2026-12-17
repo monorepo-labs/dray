@@ -14,7 +14,15 @@ export type PluginListing = {
   path?: string;
   version?: string;
   icon?: string;
+  /// Downloads of its release files, GitHub's count, written in daily.
+  installs?: number;
 };
+
+const COMPACT = new Intl.NumberFormat("en", { notation: "compact" });
+
+/// "1 install", "12 installs", "1.2K installs"; nothing for none.
+export const installsLabel = (n?: number) =>
+  typeof n === "number" && Number.isInteger(n) && n > 0 ? `${COMPACT.format(n)} ${n === 1 ? "install" : "installs"}` : null;
 
 const KINDS: Record<string, string> = { sandbox: "Sandbox" };
 export const kindLabel = (kind: string) => KINDS[kind] ?? kind;

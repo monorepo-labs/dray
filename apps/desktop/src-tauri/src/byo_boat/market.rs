@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
+use sha2::Digest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -17,6 +18,7 @@ const INDEX: &str = "https://monorepo-labs.github.io/dray-plugins/index.json";
 /// GitHub Pages caches for ten minutes, so asking more often gains nothing.
 const FRESH: Duration = Duration::from_secs(5 * 60);
 const ICON_MAX: usize = 100 * 1024;
+const ARCHIVE_MAX: usize = 20 * 1024 * 1024;
 
 /// One plugin in the marketplace, as Settings draws it on its kind's page.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -44,6 +46,23 @@ pub struct PluginListing {
     /// needs no new host in its CSP and a remote client none at all.
     #[serde(default)]
     pub icon: Option<String>,
+    /// Downloads of its release files across versions, GitHub's own count,
+    /// which the registry writes in once a day.
+    #[serde(default, deserialize_with = "count")]
+    pub installs: Option<u64>,
+    /// The `.tar.gz` of the plugin's folder at `commit`, on a dray-plugins
+    /// release: what installs, and what GitHub counts downloads of.
+    #[serde(default)]
+    pub archive: Option<String>,
+    /// That file's SHA-256, lowercase hex.
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+/// A count the index carries, where anything but a whole number reads as
+/// none rather than costing the entry.
+fn count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(Value::deserialize(d)?.as_u64())
 }
 
 static CACHE: Mutex<Option<(Instant, Vec<PluginListing>)>> = Mutex::new(None);
@@ -86,7 +105,7 @@ pub async fn listing(name: &str) -> Result<PluginListing, String> {
 
 async fn read_index() -> Result<Vec<PluginListing>, String> {
     let at = index();
-    let text = if at.starts_with("https://") || at.starts_with("http://") {
+    let text = if !is_local(&at) {
         let res = crate::http().get(&at).timeout(Duration::from_secs(15)).send().await.map_err(|e| e.to_string())?;
         if !res.status().is_success() {
             return Err(format!("{at} answered {}", res.status()));
@@ -118,7 +137,9 @@ fn sound(l: &PluginListing) -> bool {
     let repo_ok = l.repo.split_once('/').is_some_and(|(o, n)| repo_part(o) && repo_part(n) && !n.contains('/'));
     let commit_ok = l.commit.len() == 40 && l.commit.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
     let path_ok = l.path.as_deref().is_none_or(|p| !p.is_empty() && !p.starts_with('/') && !p.split('/').any(|s| s == ".." || s.is_empty()));
-    super::plugin::valid_id(&l.name) && repo_ok && commit_ok && path_ok
+    let sum_ok = l.sha256.as_deref().is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    let archive_ok = l.archive.as_deref().is_some_and(|u| u.starts_with("https://") || u.starts_with("file://"));
+    super::plugin::valid_id(&l.name) && repo_ok && commit_ok && path_ok && sum_ok && archive_ok
 }
 
 /// Reads each icon once into a `data:` URL; one that fails is dropped.
@@ -159,53 +180,68 @@ async fn icon(url: &str) -> Option<String> {
     (bytes.len() <= ICON_MAX).then(|| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)))
 }
 
-/// Puts listing `l`'s folder at its pinned commit into `to`, which must not
-/// exist yet. Fetches that one commit alone, never the repo's history or
-/// its latest.
+/// Puts listing `l`'s folder into `to`, which must not exist yet, from the
+/// file the registry built of its pinned commit and put on a dray-plugins
+/// release. The hash is the index's, so the bytes are the ones it named.
 pub async fn fetch(l: &PluginListing, to: &Path) -> Result<(), String> {
-    fetch_from(&format!("https://github.com/{}.git", l.repo), l, to).await
+    let (Some(url), Some(sum)) = (&l.archive, &l.sha256) else {
+        return Err(format!("{} has no release file yet", l.title));
+    };
+    let bytes = download(url).await.map_err(|e| format!("couldn't download {}: {e}", l.title))?;
+    let (sum, title, to) = (sum.clone(), l.title.clone(), to.to_path_buf());
+    tokio::task::spawn_blocking(move || install_bytes(&bytes, &sum, &title, &to)).await.map_err(|e| e.to_string())?
 }
 
-async fn fetch_from(url: &str, l: &PluginListing, to: &Path) -> Result<(), String> {
-    let scratch = to.with_extension("src");
-    let _ = tokio::fs::remove_dir_all(&scratch).await;
-    let done = async {
-        tokio::fs::create_dir_all(&scratch).await.map_err(|e| e.to_string())?;
-        git(&scratch, &["init", "--quiet"]).await?;
-        git(&scratch, &["fetch", "--depth", "1", "--quiet", url, &l.commit])
-            .await
-            .map_err(|e| format!("couldn't fetch {} at {}: {e}", l.repo, &l.commit[..7]))?;
-        git(&scratch, &["-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"]).await?;
-        let from = match &l.path {
-            Some(p) => scratch.join(p),
-            None => scratch.clone(),
-        };
-        if !from.is_dir() {
-            return Err(format!("{} has no folder {}", l.repo, l.path.as_deref().unwrap_or("")));
+fn install_bytes(bytes: &[u8], sum: &str, title: &str, to: &Path) -> Result<(), String> {
+    let got: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if got != sum {
+        return Err(format!("{title}'s download doesn't match the listing's hash"));
+    }
+    unpack(bytes, to)
+}
+
+async fn download(url: &str) -> Result<Vec<u8>, String> {
+    // A local index names local files: a test's, never the live one's.
+    if let Some(path) = url.strip_prefix("file://") {
+        if is_local(&index()) {
+            return tokio::fs::read(path).await.map_err(|e| e.to_string());
         }
-        let to = to.to_path_buf();
-        tokio::task::spawn_blocking(move || super::plugin::copy_dir(&from, &to)).await.map_err(|e| e.to_string())?
+        return Err("a file URL from a remote index".into());
     }
-    .await;
-    let _ = tokio::fs::remove_dir_all(&scratch).await;
-    done
+    let mut res = crate::http().get(url).timeout(Duration::from_secs(60)).send().await.map_err(|e| e.to_string())?;
+    if !res.status().is_success() {
+        return Err(format!("{url} answered {}", res.status()));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > ARCHIVE_MAX {
+            return Err("it's larger than a plugin may be".into());
+        }
+    }
+    Ok(bytes)
 }
 
-async fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let out = tokio::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        // No prompt for a login: a listing is a public repo, and a gone one
-        // should fail now rather than wait on a terminal nobody reads.
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .await
-        .map_err(|e| format!("git didn't run: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+fn is_local(at: &str) -> bool {
+    !at.starts_with("https://") && !at.starts_with("http://")
+}
+
+/// Unpacks a `.tar.gz` into `to`: plain files and folders alone, each kept
+/// inside `to`, so an archive can't plant a link or write outside it.
+fn unpack(bytes: &[u8], to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+    for entry in archive.entries().map_err(|e| format!("the download doesn't unpack: {e}"))? {
+        let mut entry = entry.map_err(|e| format!("the download doesn't unpack: {e}"))?;
+        let kind = entry.header().entry_type();
+        if !(kind.is_file() || kind.is_dir()) {
+            continue;
+        }
+        if !entry.unpack_in(to).map_err(|e| format!("the download doesn't unpack: {e}"))? {
+            return Err("the download names a path outside its folder".into());
+        }
     }
+    Ok(())
 }
 
 /// A marketplace source as `add` takes it: `cubicle`, or `cubicle@<sha>` from
@@ -228,6 +264,8 @@ mod tests {
         serde_json::json!({
             "name": name, "kind": "sandbox", "title": "T", "description": "d",
             "author": "a", "repo": repo, "commit": commit,
+            "archive": format!("https://github.com/monorepo-labs/dray-plugins/releases/download/{name}/{name}-{commit}.tar.gz"),
+            "sha256": "b".repeat(64),
         })
     }
 
@@ -241,10 +279,25 @@ mod tests {
             entry("short", "x/y", "main"),
             entry("dots", "x/..", &sha),
             { "name": "nokind" },
+            { "name": "unbuilt", "kind": "sandbox", "title": "T", "description": "d", "author": "a", "repo": "x/y", "commit": sha },
         ]})
         .to_string();
         let names: Vec<String> = parse(&text).unwrap().into_iter().map(|l| l.name).collect();
         assert_eq!(names, ["cubicle"]);
+    }
+
+    #[test]
+    fn an_install_count_that_is_not_a_whole_number_reads_as_none() {
+        let sha = "a".repeat(40);
+        let with = |installs: serde_json::Value| {
+            let mut e = entry("cubicle", "x/y", &sha);
+            e["installs"] = installs;
+            parse(&serde_json::json!({ "version": 1, "plugins": [e] }).to_string()).unwrap()[0].installs
+        };
+        assert_eq!(with(serde_json::json!(12)), Some(12));
+        assert_eq!(with(serde_json::json!("12")), None);
+        assert_eq!(with(serde_json::json!(-1)), None);
+        assert_eq!(with(serde_json::Value::Null), None);
     }
 
     #[test]
@@ -256,48 +309,42 @@ mod tests {
         assert_eq!(split_source("./cubicle"), None);
     }
 
-    #[tokio::test]
-    async fn a_listing_installs_its_pinned_folder() {
+    fn tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default()));
+        for (path, body) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.as_gnu_mut().unwrap().name[..path.len()].copy_from_slice(path.as_bytes());
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append(&header, *body).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn sha(bytes: &[u8]) -> String {
+        sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn a_release_file_installs_only_with_the_listings_hash() {
         let root = std::env::temp_dir().join(format!("dray-market-{}", uuid::Uuid::new_v4().simple()));
-        let repo = root.join("repo");
-        std::fs::create_dir_all(repo.join("plugins/demo")).unwrap();
-        let run = |args: &[&str]| {
-            let ok = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"])
-                .args(args)
-                .current_dir(&repo)
-                .output()
-                .unwrap();
-            assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
-            String::from_utf8_lossy(&ok.stdout).trim().to_string()
-        };
-        run(&["init", "--quiet"]);
-        // github.com serves any commit; a local repo only its tips unless told.
-        run(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
-        std::fs::write(repo.join("plugins/demo/plugin.json"), "pinned").unwrap();
-        run(&["add", "-A"]);
-        run(&["commit", "--quiet", "-m", "one"]);
-        let pinned = run(&["rev-parse", "HEAD"]);
-        std::fs::write(repo.join("plugins/demo/plugin.json"), "latest").unwrap();
-        run(&["commit", "--quiet", "-am", "two"]);
-        // A local path stands in for github.com: same fetch, no network.
-        let local = PluginListing {
-            name: "demo".into(),
-            kind: "sandbox".into(),
-            title: "Demo".into(),
-            description: String::new(),
-            author: "a".into(),
-            repo: "x/y".into(),
-            commit: pinned,
-            path: Some("plugins/demo".into()),
-            version: None,
-            icon: None,
-        };
+        let file = tar_gz(&[("plugin.json", b"pinned"), ("bin/run.mjs", b"x")]);
         let to = root.join("out");
-        fetch_from(&format!("file://{}", repo.display()), &local, &to).await.unwrap();
+        assert!(install_bytes(&file, &"0".repeat(64), "Demo", &to).unwrap_err().contains("hash"));
+        install_bytes(&file, &sha(&file), "Demo", &to).unwrap();
         assert_eq!(std::fs::read_to_string(to.join("plugin.json")).unwrap(), "pinned");
-        assert!(!to.join(".git").exists());
-        assert!(!to.with_extension("src").exists());
+        assert!(to.join("bin/run.mjs").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_release_file_cannot_write_outside_its_folder() {
+        let root = std::env::temp_dir().join(format!("dray-market-{}", uuid::Uuid::new_v4().simple()));
+        let file = tar_gz(&[("plugin.json", b"{}"), ("../escaped", b"x")]);
+        let to = root.join("out");
+        assert!(install_bytes(&file, &sha(&file), "Demo", &to).is_err());
+        assert!(!root.join("escaped").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
