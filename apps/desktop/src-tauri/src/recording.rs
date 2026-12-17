@@ -30,12 +30,16 @@ const HOLD_LAST: Duration = Duration::from_millis(1500);
 /// Sample offsets are `stco`'s 32 bits. ponytail: frames past this are
 /// dropped; `co64` if recordings ever need to be longer than ~4GB of JPEG.
 const MAX_BYTES: u64 = u32::MAX as u64 - (64 << 20);
-/// Each frame starts on a 1/30s step of its own, so the 30 fps MP4 made from
-/// it ([`FPS`]) repeats frames and never drops one.
-const TIMESCALE: u32 = 600;
-/// Left to guess, ffmpeg read a rate off the first frames' timing: 1.9 fps for
-/// one capture, which dropped most of its frames, and 29.97 for another.
+/// Divides by both of [`STEPS`]' rates.
+const TIMESCALE: u32 = 3000;
+/// The rate ffmpeg encodes a recording at. Left to guess, it read one off the
+/// first frames' timing: 1.9 fps for one capture, which dropped most of its
+/// frames, and 29.97 for another.
 const FPS: u32 = 30;
+/// Steps a second a frame may start on: ffmpeg's frames, so each capture
+/// lands in a frame of its own and the encode repeats frames but never drops
+/// one, or milliseconds for `avconvert`, which keeps the timing it is given.
+const STEPS: u32 = if cfg!(target_os = "macos") { 1000 } else { FPS };
 /// Frames waiting for the writer. Each is ~100KB of base64, so this is a few
 /// megabytes at most; a frame arriving to a full queue is turned away, since
 /// the sender is the capture loop and must never wait on a disk.
@@ -415,22 +419,22 @@ fn write(mut file: File, rx: mpsc::Receiver<Frame>) -> io::Result<bool> {
 
 /// Each frame shows until the next arrives, capped at `GAP_CAP`, in
 /// `TIMESCALE` units; the last is held for `HOLD_LAST`. Every frame starts on
-/// the 1/30s step nearest its time and after the last frame's, so two frames
-/// arriving within one step both survive the 30 fps encode, the later a step
-/// late, and none is zero-length, which a player may skip.
+/// the step nearest its time and after the last frame's ([`STEPS`]), so two
+/// frames arriving within one step both survive, the later a step late, and
+/// none is zero-length, which a player may skip.
 fn durations(times: &[Instant]) -> Vec<u32> {
-    let step = TIMESCALE / FPS;
+    let step = TIMESCALE / STEPS;
     let mut clock = Duration::ZERO;
     let mut steps: Vec<u32> = Vec::with_capacity(times.len() + 1);
     for (i, at) in times.iter().enumerate() {
         if i > 0 {
             clock += (*at - times[i - 1]).min(GAP_CAP);
         }
-        let nearest = (clock.as_secs_f64() * FPS as f64).round() as u32;
+        let nearest = (clock.as_secs_f64() * STEPS as f64).round() as u32;
         steps.push(steps.last().map_or(nearest, |&last| nearest.max(last + 1)));
     }
     if let Some(&last) = steps.last() {
-        steps.push(last + (HOLD_LAST.as_secs_f64() * FPS as f64).round() as u32);
+        steps.push(last + (HOLD_LAST.as_secs_f64() * STEPS as f64).round() as u32);
     }
     steps.windows(2).map(|w| (w[1] - w[0]) * step).collect()
 }
@@ -690,14 +694,17 @@ mod tests {
     fn gaps_are_capped_and_the_last_frame_held() {
         let t = Instant::now();
         let times = [t, t + Duration::from_millis(40), t + Duration::from_secs(20), t + Duration::from_secs(20)];
-        // In 1/30s steps of 20 units: 40ms rounds to one step, the 20s gap is
-        // a second's 30, and the frame arriving with it takes the next step.
-        assert_eq!(durations(&times), vec![20, 600, 20, 900]);
+        // A second is 3000 units. On ffmpeg's 1/30s steps, 40ms rounds to one
+        // step; on a Mac it stays 40ms. The frame arriving with the 20s gap
+        // takes the next step either way.
+        let held = if cfg!(target_os = "macos") { [120, 3000, 3, 4500] } else { [100, 3000, 100, 4500] };
+        assert_eq!(durations(&times), held);
         assert!(durations(&[]).is_empty());
     }
 
     /// Frames a few milliseconds apart each keep a step of their own, so the
     /// 30 fps encode drops none of them.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn frames_closer_than_a_step_all_survive() {
         let t = Instant::now();
@@ -705,6 +712,16 @@ mod tests {
         let out = durations(&times);
         assert_eq!(out.len(), 10);
         assert!(out[..9].iter().all(|&d| d == TIMESCALE / FPS), "{out:?}");
+    }
+
+    /// `avconvert` keeps the timing it is given, so evenly spaced frames stay
+    /// even rather than snapping to ffmpeg's steps.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_keeps_millisecond_timing() {
+        let t = Instant::now();
+        let times: Vec<Instant> = (0..3).map(|i| t + Duration::from_millis(i * 50)).collect();
+        assert_eq!(durations(&times), vec![150, 150, 4500]);
     }
 
     #[test]
