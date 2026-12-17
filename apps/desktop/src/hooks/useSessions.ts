@@ -1,7 +1,10 @@
 import { CANCELLED, invoke, listen, LOCAL, noteSession, qualify, serverOfPath, serverOfSession, type ServerId } from "@/lib/transport";
+import { giveBackNewTaskId, takeNewTaskId } from "@/lib/newTaskBrowser";
 import { inheritSpaces, keyOfPath, projectKey } from "@/lib/projectGroups";
 import { botsOf, isBotPath, keepBots, keepPreviews, previewsOf, previewsSeen, refreshBots, subscribePreviews, useBots } from "@/lib/bots";
 import { isNoProjectPick, isProjectless, noProjectPick } from "@/lib/scratch";
+import { isAttachPick, isStandInPick } from "@/lib/attachPick";
+import { attachSlug, blocksClone, repoAccess, setCloning } from "@/lib/repoAccess";
 import { mergeFrom, remoteServers, serverConnected, serverName, subscribeServers } from "@/lib/servers";
 import { networkOffline, offlineFailure, subscribeNetwork } from "@/lib/network";
 import { indexRow, keptRow, loadServerCaches, saveServerCache, unreachable, withKept } from "@/lib/serverCache";
@@ -9,7 +12,7 @@ import { loginOf, seedLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptPrMark, prMarksChanged } from "@/hooks/usePrMarks";
 import { asleepById, holdThroughResume, resumeBoat } from "@/lib/boat";
 import { carryAgent } from "@/lib/acpAgents";
-import { CLOUD_BOT, CloudError, cloudIo, isCloud, onCloud, placeTask, setCloudFailure, setPlacing } from "@/lib/cloud";
+import { CLOUD_BOT, CloudError, cloudIo, githubSlug, isCloud, onCloud, placeTask, setCloudFailure, setPlacing } from "@/lib/cloud";
 import { boatTarget, onBoat, sandboxIo, sandboxLabel, useBoatPicks, useSandboxAccounts, useSandboxSizes } from "@/lib/byoBoat";
 import { keepCloudTranscript, keptCloudTranscript } from "@/lib/cloudTranscripts";
 import { readDraft, writeDraft } from "@/hooks/useDraft";
@@ -543,7 +546,7 @@ const warmBoatTarget = !selectedSessionId ? boatTarget(projects, projectPath) : 
 const prewarmPicks =
   !selectedSessionId &&
   projectPath &&
-  !isNoProjectPick(projectPath) &&
+  !isStandInPick(projectPath) &&
   !isBotPath(projectPath) &&
   (warmBoatTarget || (!useWorktree && !onCloud(projects, projectPath)))
     ? { harness, model: modelId, effort, permissionMode: stanceFor(harness, permissionMode), fast, cwd: projectPath, boat: warmBoatTarget }
@@ -764,7 +767,8 @@ const handleSelectProject = (path: string | null) => {
     return;
   }
   setProjectPath(path);
-  if (path === null) return;
+  // A machine without the project yet: nothing there to stamp until it clones.
+  if (path === null || isAttachPick(path)) return;
   // Held here too, since this stamp is what picks a project's machine next time
   // and the list is only read again on connect.
   const stamp = new Date().toISOString();
@@ -776,7 +780,7 @@ const handleSelectProject = (path: string | null) => {
 // Checks the branch out for real, so the picker is the only thing that moves the
 // working tree — by send time the repo is already where the session expects it.
 const runCheckout = async (target: string, stash: boolean) => {
-  if (!projectPath || isNoProjectPick(projectPath)) return;
+  if (!projectPath || isStandInPick(projectPath)) return;
 
   try {
     const list = await invoke<BranchList>("checkout_branch", {
@@ -799,7 +803,7 @@ const runCheckout = async (target: string, stash: boolean) => {
 // made a remote-only branch local, or the reader fetched.
 const refreshBranches = () => {
   const asked = projectPath;
-  if (!asked || isNoProjectPick(asked)) return;
+  if (!asked || isStandInPick(asked)) return;
   invoke<BranchList>("list_branches", { cwd: asked })
     .then((list) => {
       if (projectPathRef.current === asked) setBranches(list);
@@ -1071,6 +1075,40 @@ const handleSendMsg = async (
       setPlacing(null);
     }
   }
+  // A machine without the project: it clones the repo through its own `gh`
+  // first, and the task runs in the clone. The composer refuses a machine
+  // that can't reach the repo, so a refusal here is only a stale answer.
+  let cloned: string | null = null;
+  if (isNewSession && isAttachPick(cwd)) {
+    const server = serverOfPath(cwd);
+    const slug = attachSlug(cwd);
+    if (!slug) {
+      setError("Only a GitHub project can be added to another machine.");
+      return false;
+    }
+    const letGo = holdThroughResume(null, message);
+    setCloning(cwd);
+    try {
+      const access = await repoAccess(server, slug);
+      if (blocksClone(access)) throw new Error(`${serverName(server)}'s GitHub can't reach ${slug}.`);
+      const list = await invoke<Project[]>("clone_github_repo", { slug }, server);
+      setProjects((prev) => mergeFrom(prev, server, list, pathOfProject));
+      const made = list.find((p) => githubSlug(p.remote)?.toLowerCase() === slug.toLowerCase());
+      if (!made) throw new Error(`${slug} was cloned on ${serverName(server)} but is not listed there.`);
+      if (projectPathRef.current === cwd) handleSelectProject(made.path);
+      cloned = cwd = made.path;
+    } catch (e) {
+      setCloudFailure({ sessionId: null, message: e instanceof Error ? e.message : String(e) });
+      if (before !== navGen.current) {
+        const there = readDraft(null);
+        writeDraft(null, there ? `${there}\n\n${message}` : message);
+      }
+      return false;
+    } finally {
+      letGo();
+      setCloning(null);
+    }
+  }
   // No project: the picked machine makes the task a scratch folder of its own.
   let scratch: string | null = null;
   if (isNewSession && isNoProjectPick(cwd)) {
@@ -1089,7 +1127,9 @@ const handleSendMsg = async (
   const worktree = (useWorktree || placed !== null) && !isBotPath(cwd) && scratch === null;
   const stance = (isNewSession ? stanceFor : taskStance)(harness, permissionMode, serverOfPath(cwd));
   if (!sessionId) {
-    sessionId = crypto.randomUUID();
+    // From the New task page, the id its browser already runs under, so the
+    // tabs opened there are this task's. A switch of agent is no such send.
+    sessionId = switching ? crypto.randomUUID() : takeNewTaskId();
     // Before the selection moves, so the composer reads this server's models
     // on the very frame it lands on the new session.
     noteSession(sessionId, serverOfPath(cwd));
@@ -1147,8 +1187,8 @@ const handleSendMsg = async (
       sessionId,
       harness,
       cwd,
-      projectPath: switching ? selected.projectPath : scratch ?? placed ?? projectPath ?? cwd,
-      branch: !worktree && !placed && !scratch ? branch : null,
+      projectPath: switching ? selected.projectPath : scratch ?? placed ?? cloned ?? projectPath ?? cwd,
+      branch: !worktree && !placed && !scratch && !cloned ? branch : null,
       worktreeName: null,
       worktreeRemoved: false,
       inPlace: false,
@@ -1382,6 +1422,15 @@ const handleSendMsg = async (
       if (selectionRequestRef.current === sessionId) {
         setSelectedSessionId(null);
       }
+      // The New task page's browser ran under this id. Back to it unless the
+      // backend wrote the row before failing: the index appends, so a retry
+      // under a recorded id would list the task twice.
+      if (!switching) {
+        const failed = sessionId;
+        void invoke<SessionIndexItem | null>("session_index_item", { sessionId: failed })
+          .then((item) => item === null && giveBackNewTaskId(failed))
+          .catch(() => undefined);
+      }
     } else {
       // Nothing took the prompt, so the row drawn for it goes with the failure —
       // the composer still holds the text and the error says why.
@@ -1535,7 +1584,7 @@ const handleNewSession = () => {
   // project" rather than "a bot's", since a bot just deleted is no longer in
   // the list that says so. `handleNewBotSession` aims it back after this.
   setProjectPath((path) =>
-    path && !isNoProjectPick(path) && !projects.some((p) => p.path === path)
+    path && !isStandInPick(path) && !projects.some((p) => p.path === path)
       ? (lastSelected(projects)?.path ?? null)
       : path,
   );
@@ -2600,7 +2649,7 @@ useEffect(() => {
 // The guard matters because switching projects quickly would otherwise let a
 // slower repo's response land on top of the faster one's.
 useEffect(() => {
-  if (!projectPath || isNoProjectPick(projectPath)) {
+  if (!projectPath || isStandInPick(projectPath)) {
     setBranches(null);
     setBranch(null);
     return;

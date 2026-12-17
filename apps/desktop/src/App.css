@@ -1133,6 +1133,7 @@
   --animate-shimmer: shimmer 2s linear infinite;
   /* A recording light: fades out and back rather than pinging outwards. */
   --animate-rec-blink: rec-blink 1.2s ease-in-out infinite alternate;
+  --animate-talk: talk 1.6s ease-in-out infinite;
   /* Subtasks working: the asterisk turned a sixth at a time, so its lit arm
      steps round like a spinner. Transform alone, off the main thread. */
   --animate-subtask-spin: subtask-spin 0.9s steps(6, end) infinite;
@@ -1188,6 +1189,18 @@
     to {
       transform: rotate(360deg);
     }
+  }
+
+  /* The island's speaking face grows with the voice; uneven steps read as words. */
+  @keyframes talk {
+    0%, 100% { transform: scale(1.02); }
+    12% { transform: scale(1.1); }
+    24% { transform: scale(1.04); }
+    38% { transform: scale(1.12); }
+    52% { transform: scale(1.03); }
+    64% { transform: scale(1.08); }
+    80% { transform: scale(1.02); }
+    90% { transform: scale(1.09); }
   }
 
   @keyframes rec-blink {

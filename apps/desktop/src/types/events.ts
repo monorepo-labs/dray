@@ -1389,6 +1389,13 @@ export type Fix = { "kind": "copy", command: string, } | { "kind": "trust_host",
 export type FixAsk = { sessionId: string, pr: number, status: string, at: number, };
 
 /**
+ * Whether this machine's own `gh` can reach a repository, which is what
+ * cloning it here needs. Never an error: the composer reads each answer as a
+ * line under it, and `Unknown` sends anyway, leaving the clone to say why.
+ */
+export type RepoAccess = { "kind": "ok" } | { "kind": "no_cli" } | { "kind": "not_authenticated" } | { "kind": "no_access" } | { "kind": "unknown", detail: string, };
+
+/**
  * A repository the signed-in `gh` user can reach.
  */
 export type GithubRepo = { 
@@ -2375,7 +2382,12 @@ lastSelected: string, };
  */
 export type PromptSuggestionEvent = { sessionId: string, text: string, };
 
-export type Provider = "boat" | "instabox" | "agent37" | "e2b";
+/**
+ * A built-in provider, or a plugin the reader installed (#2247), by its
+ * id. Spelled on the wire as its id alone, so an older app reading a
+ * plugin's id sees a provider it doesn't know rather than a parse failure.
+ */
+export type Provider = string;
 
 /**
  * A provider to offer in the Add-account flow.
@@ -2625,6 +2637,11 @@ export type SandboxAccount = {
  * What every `boat_*` command's `provider` argument takes to act on it.
  */
 id: string, provider: Provider, account: BoatAccount, };
+
+/**
+ * What Settings and `dray plugin ls` show of one.
+ */
+export type SandboxPlugin = { id: string, name: string, keyUrl: string | null, version: string | null, commands: Array<string>, };
 
 /**
  * What a save did. `Stale` is not an error: the file moved under the reader,

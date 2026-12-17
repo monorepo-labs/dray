@@ -7,7 +7,7 @@ import type { BoatTarget } from "@/lib/boatWarm";
 import { channel } from "@/lib/channel";
 import { githubSlug, setCloudPick, type PlaceIo } from "@/lib/cloud";
 import { projectKey } from "@/lib/projectGroups";
-import { remoteServers, serverConnected, subscribeServers } from "@/lib/servers";
+import { nameProviders, remoteServers, serverConnected, subscribeServers } from "@/lib/servers";
 import { invokeNewer, serverOlderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import type {
@@ -20,6 +20,7 @@ import type {
   Project,
   Provider,
   SandboxAccount,
+  SandboxPlugin,
   SetupSave,
   SignedIn,
   SignInProgress,
@@ -34,22 +35,42 @@ import type {
 /// like a Cloud task's, so it is kept, woken and dropped the same way; one
 /// another server made is reached through that server (#1957).
 
+/// A built-in provider's id, or an installed plugin's (#2247).
 export type SandboxProvider = Provider;
 
-/// Every provider, in the order Settings and the composer draw them.
+/// The built-in providers, in the order Settings and the composer draw them.
 export const PROVIDERS: SandboxProvider[] = ["boat", "instabox", "agent37", "e2b"];
 
-export const providerLabel = (p: SandboxProvider): string =>
-  ({ boat: "Boat", instabox: "Instabox", agent37: "Agent37", e2b: "E2B" })[p];
+const LABELS: Record<string, string> = { boat: "Boat", instabox: "Instabox", agent37: "Agent37", e2b: "E2B" };
+
+export const providerLabel = (p: SandboxProvider): string => LABELS[p] ?? plugins.find((a) => a.id === p)?.name ?? p;
+
+/// An installed plugin, and the servers holding it: a plugin is a
+/// server's own, so its key can be kept only on one of those.
+export type InstalledPlugin = SandboxPlugin & { servers: ServerId[] };
+
+let plugins: InstalledPlugin[] = [];
+
+/// Every provider a server here can connect: the built-ins, then plugins by id.
+let providers: SandboxProvider[] = PROVIDERS;
+
+export const isPlugin = (p: SandboxProvider) => !PROVIDERS.includes(p);
+
+export const pluginOf = (p: SandboxProvider): InstalledPlugin | undefined => plugins.find((a) => a.id === p);
 
 /// One connected account, by the id every `boat_*` call's `provider` takes:
 /// the provider's own for its first account, as every key from before
 /// several were kept is, else `boat-1a2b3c4d`.
 export type SandboxId = string;
 
-const ID = /^(boat|instabox|agent37|e2b)(-[0-9a-f]{8})?$/;
+/// A built-in's id or a plugin's: lowercase letters and digits, never `-`,
+/// which splits the slot off.
+const ID = /^([a-z][a-z0-9]{1,31})(-[0-9a-f]{8})?$/;
 
-export const isSandboxId = (id: string): id is SandboxId => ID.test(id);
+/// The words a machine pick already means, which no plugin may take.
+const RESERVED = ["cloud", "here", "local", "plugin", "sandbox", "this", "none"];
+
+export const isSandboxId = (id: string): id is SandboxId => ID.test(id) && !RESERVED.includes(id.split("-")[0]);
 
 export const providerOf = (id: SandboxId): SandboxProvider => id.split("-")[0] as SandboxProvider;
 
@@ -116,7 +137,21 @@ export function refreshSandboxes(): Promise<ConnectedSandbox[]> {
 
 async function findSandboxes(): Promise<ConnectedSandbox[]> {
   const candidates = keyCandidates();
-  const held = await Promise.all(candidates.map((server) => accountsOn(server).catch(() => [])));
+  const [held, installed] = await Promise.all([
+    Promise.all(candidates.map((server) => accountsOn(server).catch(() => []))),
+    // A server from before plugins answers `unknown command`: none there.
+    Promise.all(candidates.map((server) => invoke<SandboxPlugin[]>("sandbox_plugins", {}, server).catch(() => []))),
+  ]);
+  const byId = new Map<string, InstalledPlugin>();
+  candidates.forEach((server, i) => {
+    for (const a of installed[i]) {
+      const had = byId.get(a.id);
+      byId.set(a.id, had ? { ...had, servers: [...had.servers, server] } : { ...a, servers: [server] });
+    }
+  });
+  plugins = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+  providers = [...PROVIDERS, ...plugins.map((a) => a.id)];
+  nameProviders(Object.fromEntries(plugins.map((a) => [a.id, a.name])));
   const found = new Map<SandboxId, ConnectedSandbox>();
   candidates.forEach((key, i) => {
     for (const a of held[i]) {
@@ -124,7 +159,8 @@ async function findSandboxes(): Promise<ConnectedSandbox[]> {
       if (!had || (had.key !== boatServer(a.id) && key === boatServer(a.id))) found.set(a.id, { ...a, key });
     }
   });
-  const rank = (s: ConnectedSandbox) => PROVIDERS.indexOf(s.provider) * 2 + (s.id === s.provider ? 0 : 1);
+  const order = (p: SandboxProvider) => (isPlugin(p) ? PROVIDERS.length : PROVIDERS.indexOf(p));
+  const rank = (s: ConnectedSandbox) => order(s.provider) * 2 + (s.id === s.provider ? 0 : 1);
   list = [...found.values()].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
   read = true;
   changed.emit();
@@ -208,6 +244,15 @@ export function useSandboxAccounts(): ConnectedSandbox[] {
 
 export function useSandboxesRead(): boolean {
   return useSyncExternalStore(subscribe, () => read);
+}
+
+/// The built-in providers and every plugin a server here has installed.
+export function useSandboxProviders(): SandboxProvider[] {
+  return useSyncExternalStore(subscribe, () => providers);
+}
+
+export function useSandboxPlugins(): InstalledPlugin[] {
+  return useSyncExternalStore(subscribe, () => plugins);
 }
 
 /// What each account is called: its org, else who the key is, else its

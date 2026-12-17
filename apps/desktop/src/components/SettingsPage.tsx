@@ -1,6 +1,16 @@
-import { Fragment, useCallback, useEffect, useId, useState, type ReactNode } from "react";
-import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, SquareCheck, Star } from "lucide-react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, SquareCheck, Star, Trash2 } from "lucide-react";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import AppIcon from "@/components/AppIcon";
@@ -34,6 +44,7 @@ import {
   MoonIcon,
   PaletteIcon,
   PanelSideIcon,
+  PlayIcon,
   PointerIcon,
   PromptIcon,
   RefreshIcon,
@@ -80,6 +91,7 @@ import {
 } from "@/lib/openWith";
 import AccountCard from "@/components/settings/AccountCard";
 import AccountsSettings from "@/components/settings/AccountsSettings";
+import BrowserSettings from "@/components/settings/BrowserSettings";
 import CloudBotsSettings from "@/components/settings/CloudBotsSettings";
 import AppShell from "@/components/layout/AppShell";
 import WindowControls from "@/components/layout/WindowControls";
@@ -106,6 +118,7 @@ import { setPromptSuggestions, usePromptSuggestionsEnabled } from "@/lib/promptS
 import { startSurveys } from "@/lib/surveys";
 import { invoke, LOCAL } from "@/lib/transport";
 import { hasLightMode, modeFor, type ThemeMode } from "@/lib/theme";
+import BotFace from "./BotFace";
 import { cn } from "@/lib/utils";
 import type {
   AnalyticsSetting,
@@ -261,6 +274,7 @@ export default function SettingsPage({
         breaks: <BreakRows />,
         shortcuts: <ShortcutsSettings onOpenIsland={() => goTo("island")} />,
         island: <IslandSettings />,
+        labs: <LabsSettings />,
         spaces: (
           <SpacesSettings
             projects={projects}
@@ -282,6 +296,7 @@ export default function SettingsPage({
         // Cloud is for bots alone while Cloud for tasks is on hold (#1862).
         cloud: <CloudBotsSettings onOpenChat={onOpenChat} />,
         secrets: <SecretsSettings />,
+        browser: <BrowserSettings />,
         transcription: (
           <TranscriptionSettings t={transcription} />
         ),
@@ -1164,6 +1179,294 @@ function initials(name: string): string {
     .join("");
 }
 
+type VoiceModel = { state: "missing" | "downloading" | "ready" | "failed"; done: number; total: number };
+
+/// Experiments in the Mac island, each off until turned on. They are the
+/// island's own preferences, written as Island's rows are, and its voice model
+/// is fetched from here, since the island never downloads on its own.
+function LabsSettings() {
+  const [prefs, setPrefs] = useState<Record<string, string>>({});
+  const [model, setModel] = useState<VoiceModel | null>(null);
+  useEffect(() => {
+    void invoke<Record<string, string>>("island_prefs").then(setPrefs).catch(() => {});
+  }, []);
+  const save = (name: string, value: string) => {
+    setPrefs((p) => ({ ...p, [name]: value }));
+    invoke("set_island_pref", { name, value }).catch((err) => console.warn("[island]", err));
+  };
+  const downloading = model?.state === "downloading";
+  useEffect(() => {
+    const read = () =>
+      void invoke<VoiceModel>("island_voice_model")
+        .then((m) => {
+          setModel(m);
+          // Off again, so turning it on is the retry.
+          if (m.state === "failed") save("island.voice", "off");
+        })
+        .catch(() => {});
+    read();
+    if (!downloading) return;
+    const timer = setInterval(read, 1000);
+    return () => clearInterval(timer);
+  }, [downloading]);
+  const download = () => {
+    setModel((m) => ({ state: "downloading", done: 0, total: m?.total ?? 0 }));
+    invoke("download_island_voice_model").catch((err) => console.warn("[island]", err));
+  };
+  const deleteModel = () => {
+    setModel((m) => m && { ...m, state: "missing", done: 0 });
+    setPrefs((p) => ({ ...p, "island.voice": "off" }));
+    invoke("delete_island_voice_model").catch((err) => console.warn("[island]", err));
+  };
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const voiceLabel = useId();
+  const voice = PHONON_VOICES.find((v) => v.id === prefs["island.phononVoice"]) ?? PHONON_VOICES[0];
+  // Recorded once per voice and shipped, so a voice is heard before its model is fetched.
+  const sample = useRef<HTMLAudioElement | null>(null);
+  const playSample = (id: string) => {
+    sample.current?.pause();
+    sample.current = new Audio(`/voice-phonon-${id}.m4a`);
+    void sample.current.play().catch(() => {});
+  };
+
+  return (
+    <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl">
+      <LabCard
+        label="Voice replies"
+        about="Hear bot replies read aloud when they finish. Takes 118 MB of disk, and 280 MB of memory while on"
+        picture={<VoicePicture />}
+        status={model && <VoiceDownload model={model} />}
+        extra={
+          <div className="flex items-center gap-1.5">
+            <VoicePicker
+              value={voice}
+              onPick={(id) => {
+                save("island.phononVoice", id);
+                playSample(id);
+              }}
+            />
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button type="button" size="icon-sm" variant="ghost" aria-label="Play sample" onClick={() => playSample(voice.id)}>
+                  <PlayIcon />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Play sample</TooltipContent>
+            </Tooltip>
+            {model?.state === "ready" && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button type="button" size="icon-sm" variant="ghost" aria-label="Delete voice model" className="ml-auto" onClick={() => setConfirmDelete(true)}>
+                    <Trash2 />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>Delete voice model</TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+        }
+        labelId={voiceLabel}
+        checked={prefs["island.voice"] === "on"}
+        onChange={(next) => {
+          save("island.voice", next ? "on" : "off");
+          // Asked fresh: the model may have gone since this page read it.
+          if (next && !downloading)
+            void invoke<VoiceModel>("island_voice_model").then((m) => (m.state === "ready" ? setModel(m) : download()));
+        }}
+      />
+      <LabCard
+        label="Message bubbles"
+        about="See replies from bots and tasks pop up on screen when they finish. Swipe one away to dismiss it"
+        picture={<BubblesPicture />}
+        checked={prefs["island.bubbles"] === "on"}
+        onChange={(next) => save("island.bubbles", next ? "on" : "off")}
+      />
+      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete the voice model?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Voice replies turn off. Turning them back on downloads it again, about {size(model?.total ?? 0)}.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction destructive onClick={deleteModel}>
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
+type PhononVoice = (typeof PHONON_VOICES)[number];
+
+/// Phonon's voices a group at a time, the menu kept open on a pick so one voice can be tried after another.
+function VoicePicker({ value, onPick }: { value: PhononVoice; onPick: (id: string) => void }) {
+  const [accent, setAccent] = useState(value.accent);
+  const [gender, setGender] = useState(value.gender);
+  const accentLabel = useId();
+  const genderLabel = useId();
+  return (
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) {
+          setAccent(value.accent);
+          setGender(value.gender);
+        }
+      }}
+    >
+      <DropdownMenuTrigger asChild>
+        <Button type="button" size="sm" variant="outline" className="justify-between" aria-label={`Voice: ${value.name}`}>
+          {value.name}
+          <ChevronDown className="size-3 shrink-0 opacity-60" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-64">
+        {/* The menu's own keys would move its highlight and typeahead; the tabs keep theirs. */}
+        <div className="flex flex-col gap-1 p-1" onKeyDown={(e) => e.stopPropagation()}>
+          <span id={accentLabel} hidden>
+            Accent
+          </span>
+          <span id={genderLabel} hidden>
+            Gender
+          </span>
+          <div className="flex gap-1 [&>div]:flex-1 [&_button]:flex-1">
+            <SegmentedRadio options={VOICE_ACCENTS} value={accent} onPick={setAccent} labelledBy={accentLabel} />
+            <SegmentedRadio options={VOICE_GENDERS} value={gender} onPick={setGender} labelledBy={genderLabel} />
+          </div>
+        </div>
+        <DropdownMenuSeparator />
+        <DropdownMenuRadioGroup value={value.id} onValueChange={onPick}>
+          {PHONON_VOICES.filter((v) => v.accent === accent && v.gender === gender).map((v) => (
+            <DropdownMenuRadioItem key={v.id} value={v.id} onSelect={(e) => e.preventDefault()}>
+              {v.name}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+const VOICE_ACCENTS = [
+  { id: "US", label: "US" },
+  { id: "UK", label: "UK" },
+] as const;
+
+const VOICE_GENDERS = [
+  { id: "female", label: "Female" },
+  { id: "male", label: "Male" },
+] as const;
+
+const voices = (accent: "US" | "UK", gender: "female" | "male", names: string[]) =>
+  names.map((name) => ({ name, id: name.toLowerCase(), accent, gender }));
+
+/// Phonon's English voices, as its download names them; a sample of each ships in `public/`.
+const PHONON_VOICES = [
+  ...voices("US", "female", ["Zoey", "Juniper", "Everly", "Harper", "Hadley", "Delia", "Marlowe", "Brooklyn"]),
+  ...voices("US", "male", ["Easton", "Micah", "Trevor", "Russell", "Preston", "Miles", "Sterling"]),
+  ...voices("UK", "female", ["Maeve", "Freya", "Pippa", "Elodie-Rose", "Imogen", "Lottie", "Bryony", "Tilly"]),
+  ...voices("UK", "male", ["Alfie", "Hugh", "Edwin", "Spencer", "Toby", "Teddy", "Reuben"]),
+];
+
+function LabCard({
+  label,
+  labelId,
+  about,
+  picture,
+  status,
+  extra,
+  checked,
+  onChange,
+}: {
+  label: string;
+  labelId?: string;
+  about: string;
+  picture: ReactNode;
+  status?: ReactNode;
+  extra?: ReactNode;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  const id = useId();
+  return (
+    // One group with the other cards: square where they meet, the grid rounding its own outer corners.
+    <div className="flex flex-col bg-[var(--settings-card,var(--card))] p-2">
+      {picture}
+      <div className="flex items-center gap-2 px-1.5 pt-3">
+        <label id={labelId} htmlFor={id} className="flex-1 text-ui font-medium">
+          {label}
+        </label>
+        <Switch id={id} checked={checked} onCheckedChange={onChange} />
+      </div>
+      <p className="px-1.5 pt-1 pb-1.5 text-ui text-muted-foreground">{about}</p>
+      {status}
+      {extra && <div className="px-1.5 pb-1.5">{extra}</div>}
+    </div>
+  );
+}
+
+const LAB_BOT = { shape: "round", hue: 250, colour: "blue" };
+
+/// The bot's face as it moves while its reply is read out.
+function VoicePicture() {
+  return (
+    <div className="flex h-32 items-center justify-center rounded-lg bg-black">
+      <span className="animate-talk">
+        <BotFace seed="labs" avatar={LAB_BOT} state="alive" motion="full" pace={0.8} className="block size-16" />
+      </span>
+    </div>
+  );
+}
+
+/// A Mac's screen, menu bar and all, with a bot's replies stacked beside its face up in the corner.
+function BubblesPicture() {
+  return (
+    <div className="relative h-32 overflow-hidden rounded-lg bg-[radial-gradient(120%_90%_at_20%_110%,#f59e0b_0%,#db2777_35%,#4c1d95_70%,#1e1b4b_100%)]">
+      <div className="flex h-3 items-center gap-1.5 bg-white/25 px-2 backdrop-blur">
+        <span className="text-[8px] leading-none text-white"></span>
+        {["w-3", "w-2", "w-2", "w-3"].map((w, i) => (
+          <span key={i} className={cn("h-1 rounded-full bg-white/70", w)} />
+        ))}
+        <span className="ml-auto h-1 w-5 rounded-full bg-white/70" />
+      </div>
+      <div className="absolute top-7 right-3 flex w-3/5 gap-1.5">
+        <BotFace seed="labs" avatar={LAB_BOT} className="size-6 shrink-0" />
+        <div className="flex flex-1 flex-col items-start gap-1">
+          {["w-full", "w-3/4"].map((w) => (
+            <div key={w} className={cn("flex flex-col gap-1 rounded-xl bg-[#0a84ff] px-2.5 py-2", w)}>
+              <span className="h-1 w-full rounded-full bg-white/80" />
+              <span className="h-1 w-2/3 rounded-full bg-white/80" />
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const size = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`);
+
+/// The download's bar and how far along it is, or why it stopped; nothing once it is in or before it starts.
+function VoiceDownload({ model }: { model: VoiceModel }) {
+  if (model.state === "failed") return <p className="px-1.5 pb-2 text-ui text-destructive">Download failed</p>;
+  if (model.state !== "downloading") return null;
+  const percent = model.total ? Math.round((model.done / model.total) * 100) : 0;
+  return (
+    <div className="flex flex-col gap-1.5 px-1.5 pb-2.5">
+      <div className="h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuenow={percent} aria-label="Downloading">
+        <div className="h-full rounded-full bg-foreground transition-[width] duration-700" style={{ width: `${percent}%` }} />
+      </div>
+      <span className="text-ui tabular-nums text-muted-foreground">
+        {size(model.done)} of {size(model.total)} · {percent}%
+      </span>
+    </div>
+  );
+}
+
 const ISLAND_TAPS = [
   { id: "single", label: "Single tap" },
   { id: "double", label: "Double tap" },
@@ -1194,6 +1497,7 @@ function IslandSettings() {
   const onId = useId();
   const keyId = useId();
   const tapId = useId();
+  const holdId = useId();
   const placeId = useId();
   const layoutId = useId();
   const messagesId = useId();
@@ -1255,6 +1559,11 @@ function IslandSettings() {
               onPick={(v) => save("island.tap", v)}
               labelledBy={tapId}
             />
+          </SettingRow>
+        )}
+        {IS_MAC && (
+          <SettingRow id={holdId} icon={<MicrophoneIcon />} label="Hold to talk, release to send">
+            <Switch id={holdId} checked={prefs["island.hold"] === "on"} onCheckedChange={(next) => save("island.hold", next ? "on" : "off")} />
           </SettingRow>
         )}
         {IS_MAC && (
@@ -1533,8 +1842,10 @@ const TAB_LOOKS: Record<SettingsTab, { label: string; Icon: typeof PaletteIcon }
   secrets: { label: "Vault", Icon: VaultIcon },
   transcription: { label: "Transcription", Icon: MicrophoneIcon },
   integrations: { label: "Integrations", Icon: IntegrationsIcon },
+  browser: { label: "Browser", Icon: GlobeIcon },
   shortcuts: { label: "Shortcuts", Icon: BoltIcon },
   island: { label: "Island", Icon: ToggleIcon },
+  labs: { label: "Labs", Icon: FlaskIcon },
   composer: { label: "Composer", Icon: ChatIcon },
   breaks: { label: "Breaks", Icon: ClockIcon },
   changelog: { label: "Changelog", Icon: ChangelogIcon },

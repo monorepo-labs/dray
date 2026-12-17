@@ -21,8 +21,8 @@
 //! Live slot — and every other tab's view is hidden. A tab is a CEF browser
 //! under an id Dray mints, carried on its client, so the id outlives the
 //! browser: a discarded tab (`sweep`) is a browser closed and made again. A
-//! session's tabs share one `RequestContext` with its own cache path, so
-//! cookies are the session's and survive a discard.
+//! session's tabs open in its profile's `RequestContext` (`browser_profiles`),
+//! one per profile, so cookies are the profile's and survive a discard.
 
 // Glob import on purpose: the `wrap_*!` macros name the `Impl*`/`Wrap*`
 // traits unqualified, so this is the one place a glob is load-bearing.
@@ -50,6 +50,7 @@ use tauri::Manager;
 pub mod automation;
 #[path = "history.rs"]
 mod history;
+use crate::browser_profiles as profiles;
 #[cfg(target_os = "linux")]
 #[path = "libcef.rs"]
 mod libcef;
@@ -893,23 +894,26 @@ fn browser_of(id: i32) -> Option<Browser> {
     TABS.lock().unwrap().iter().find(|t| t.id == id && !t.discarded).and_then(|t| t.browser.clone())
 }
 
+/// The context of the profile `session`'s tabs open in, one per profile, so
+/// every session on a profile shares its cookies live.
 fn context_for(session: &str) -> Option<RequestContext> {
+    let profile = profiles::dir_of(session);
     let mut guard = CONTEXTS.lock().unwrap();
     let map = guard.get_or_insert_with(HashMap::new);
-    if let Some(ctx) = map.get(session) {
+    if let Some(ctx) = map.get(&profile) {
         return Some(ctx.clone());
     }
     // A direct child of `root_cache_path`, not deeper: Chromium refuses a
     // profile at `sessions/<id>` ("Cannot create profile at path") and the
     // tab then silently lands in the shared default profile.
     let settings = RequestContextSettings {
-        cache_path: path_str(&browser_dir().join(session)),
+        cache_path: path_str(&browser_dir().join(&profile)),
         persist_session_cookies: 1,
         ..Default::default()
     };
     let ctx = request_context_create_context(Some(&settings), None)?;
-    PURGE_DUE.lock().unwrap().remove(session);
-    map.insert(session.to_string(), ctx.clone());
+    PURGE_DUE.lock().unwrap().remove(&profile);
+    map.insert(profile, ctx.clone());
     Some(ctx)
 }
 
@@ -1664,15 +1668,23 @@ fn remove_tab(session: &str, id: i32) {
     settle(session);
 }
 
-/// After a tab's browser went: drops the session's profile once no tab of
+/// After a tab's browser went: drops a profile's context once no session on
 /// it has a browser alive or coming, then redraws. The profile is what keeps
 /// a closed session's memory around; the next tab makes a fresh one on the
 /// same cache path, so cookies outlive it.
 fn settle(session: &str) {
-    let alive = TABS.lock().unwrap().iter().any(|t| t.session == session && (!t.discarded || t.browser.is_some()));
-    if !alive {
+    let live: HashSet<String> = TABS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|t| !t.discarded || t.browser.is_some())
+        .map(|t| t.session.clone())
+        .collect();
+    if !live.contains(session) {
+        // Kept while any session on the same profile still has a browser.
+        let open: HashSet<String> = live.iter().map(|s| profiles::dir_of(s)).collect();
         if let Some(map) = CONTEXTS.lock().unwrap().as_mut() {
-            map.remove(session);
+            map.retain(|profile, _| open.contains(profile));
         }
         if PURGING.lock().unwrap().remove(session) {
             purge_later(session.to_string());
@@ -1768,14 +1780,14 @@ wrap_display_handler! {
             }
             let url = url.map(CefString::to_string).unwrap_or_default();
             if let Some((session, _)) = history_target(self.tab) {
-                history::visit(&session, &url);
+                history::visit(&profiles::dir_of(&session), &url);
             }
             update_tab(self.tab, |t| t.url = url);
         }
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             let title = title.map(CefString::to_string).unwrap_or_default();
             if let Some((session, url)) = history_target(self.tab) {
-                history::describe(&session, &url, Some(&title), None);
+                history::describe(&profiles::dir_of(&session), &url, Some(&title), None);
             }
             update_tab(self.tab, |t| t.title = title);
         }
@@ -1783,7 +1795,7 @@ wrap_display_handler! {
         fn on_favicon_urlchange(&self, _browser: Option<&mut Browser>, icon_urls: Option<&mut CefStringList>) {
             let first = icon_urls.and_then(first_string).unwrap_or_default();
             if let Some((session, url)) = history_target(self.tab) {
-                history::describe(&session, &url, None, Some(&first));
+                history::describe(&profiles::dir_of(&session), &url, None, Some(&first));
             }
             update_tab(self.tab, |t| t.favicon = first);
         }
@@ -2631,10 +2643,11 @@ pub fn browser_tabs(session_id: String) -> Vec<TabInfo> {
     tabs_of(&session_id)
 }
 
-/// The pages this session's browser visited, newest first.
+/// The pages this session's profile visited, newest first: every task's, on
+/// a shared one.
 #[tauri::command]
 pub fn browser_history(session_id: String) -> Vec<history::Visit> {
-    history::list(&session_id)
+    history::list(&profiles::dir_of(&session_id))
 }
 
 #[tauri::command]
@@ -2790,10 +2803,247 @@ pub fn browser_pick(session_id: String, start: bool) -> Result<(), String> {
     })
 }
 
+/// Moves every session whose profile changed onto its new one. A browser
+/// cannot change its request context, so each tab becomes a discarded one
+/// at once — its browser taken off the entry, then closed — and the tab on
+/// screen wakes in the new profile (`apply_layout`). Not left to
+/// `on_before_close` as `sweep` does: on Linux that callback can fail to
+/// arrive, and the tab would sit discarded with nothing to wake it. A late
+/// one finds another browser on the entry and leaves it be. A recorded tab
+/// is left alone, or the film would lose its page.
+fn reprofile(before: &profiles::Profiles, after: &profiles::Profiles) {
+    let moved: HashSet<String> = TABS
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|t| t.session.clone())
+        .filter(|s| before.dir_of(s) != after.dir_of(s))
+        .collect();
+    if moved.is_empty() {
+        return;
+    }
+    let _ = on_main(move || {
+        let closing: Vec<(i32, Browser)> = {
+            let mut tabs = TABS.lock().unwrap();
+            tabs.iter_mut()
+                .filter(|t| moved.contains(&t.session) && t.browser.is_some() && !t.discarded && !t.closing)
+                .filter(|t| automation::parked(t.id).is_none())
+                .filter_map(|t| {
+                    t.discarded = true;
+                    t._devtools = None;
+                    t.view = 0;
+                    t.loading = false;
+                    Some((t.id, t.browser.take()?))
+                })
+                .collect()
+        };
+        for (id, browser) in &closing {
+            automation::forget(*id);
+            disarm_picker(*id);
+            if let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
+        }
+        for session in &moved {
+            settle(session);
+        }
+    });
+}
+
+fn publish_profiles(state: &profiles::Profiles) {
+    if let Some(app) = APP.get() {
+        let _ = app.emit("browser_profiles", state.clone());
+    }
+}
+
+/// Publishes a change and moves the sessions it moved.
+fn profiles_changed((before, after): profiles::Change) {
+    publish_profiles(&after);
+    reprofile(&before, &after);
+}
+
+/// The profiles, the per-task setting and every session's pick.
+#[tauri::command]
+pub fn browser_profiles() -> profiles::Profiles {
+    profiles::read()
+}
+
+/// Makes a profile, empty or holding a copy of `from`'s sign-ins, cookies and
+/// history. Async, since the copy waits on the main thread's cookie flush.
+#[tauri::command]
+pub async fn browser_profile_create(name: String, from: Option<String>) -> Result<profiles::Profile, String> {
+    tauri::async_runtime::spawn_blocking(move || create_profile(&name, from.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The copy is laid down before the profile is listed, so no tab can open it
+/// half copied, and taken off again where listing then fails.
+fn create_profile(name: &str, from: Option<&str>) -> Result<profiles::Profile, String> {
+    let id = profiles::new_id();
+    let dir = browser_dir().join(profiles::profile_dir(&id));
+    if let Some(from) = from {
+        profiles::free_name(name)?;
+        if !profiles::read().profiles.iter().any(|p| p.id == from) {
+            return Err("No such profile".into());
+        }
+        let source = profiles::profile_dir(from);
+        flush_cookies(&source);
+        history::flush();
+        let source = browser_dir().join(source);
+        if source.is_dir() {
+            if let Err(e) = copy_profile(&source, &dir) {
+                automation::discard(dir);
+                return Err(format!("Could not copy the profile: {e}"));
+            }
+        }
+    }
+    match profiles::create(&id, name) {
+        Ok((profile, change)) => {
+            profiles_changed(change);
+            Ok(profile)
+        }
+        Err(e) => {
+            if dir.exists() {
+                automation::discard(dir);
+            }
+            Err(e)
+        }
+    }
+}
+
+wrap_completion_callback! {
+    struct Flushed {
+        done: std::sync::mpsc::SyncSender<()>,
+    }
+
+    impl CompletionCallback {
+        fn on_complete(&self) {
+            let _ = self.done.try_send(());
+        }
+    }
+}
+
+/// Writes an open profile's cookies to disk, which Chromium otherwise does on
+/// its own clock (every 30s or so), so a sign-in made a moment ago is in the
+/// copy. Waits at most two seconds; a closed profile has nothing pending.
+fn flush_cookies(dir: &str) {
+    let Some(ctx) = CONTEXTS.lock().unwrap().as_ref().and_then(|m| m.get(dir).cloned()) else { return };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let posted = on_main(move || {
+        let mut done = Flushed::new(tx);
+        if let Some(manager) = ctx.cookie_manager(None) {
+            manager.flush_store(Some(&mut done));
+        }
+    });
+    if posted.is_ok() {
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+    }
+}
+
+/// Caches, rebuilt on demand and often most of a profile's size.
+const NOT_COPIED: [&str; 8] = [
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "GrShaderCache",
+    "ShaderCache",
+    "dray-tabs.json",
+];
+
+/// Copies a profile directory, bar its caches and links (Chromium's
+/// `Singleton*` locks are links, and belong to the profile they name).
+fn copy_profile(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if NOT_COPIED.iter().any(|n| name == *n) {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_profile(&entry.path(), &to.join(&name))?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), to.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn browser_profile_rename(id: String, name: String) -> Result<(), String> {
+    profiles_changed(profiles::rename(&id, &name)?);
+    Ok(())
+}
+
+/// Deletes a named profile and its directory. Sessions on it fall back to the
+/// setting; the directory goes once their tabs have closed, since Chromium
+/// writes into a profile as its tabs close.
+#[tauri::command]
+pub fn browser_profile_delete(id: String) -> Result<(), String> {
+    profiles_changed(profiles::delete(&id)?);
+    let dir = profiles::profile_dir(&id);
+    history::forget(&dir);
+    let _ = std::thread::Builder::new().name("cef-profile-delete".into()).spawn(move || {
+        std::thread::sleep(PURGE_AFTER);
+        automation::discard(browser_dir().join(dir));
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn browser_profile_per_task(on: bool) -> Result<(), String> {
+    profiles_changed(profiles::set_per_task(on)?);
+    Ok(())
+}
+
+/// Sets the profile tasks in `space` open in when they picked none: a
+/// profile's id, `task`, or `None` to follow the setting.
+#[tauri::command]
+pub fn browser_profile_space(space: String, profile: Option<String>) -> Result<(), String> {
+    profiles_changed(profiles::set_space(&space, profile.as_deref())?);
+    Ok(())
+}
+
+/// Moves a space's profile with a rename, or drops it with the space (`to`
+/// of `None`), as `retag_space` moves the space's projects.
+#[tauri::command]
+pub fn browser_profile_space_rename(from: String, to: Option<String>) -> Result<(), String> {
+    profiles_changed(profiles::rename_space(&from, to.as_deref())?);
+    Ok(())
+}
+
+/// Which space each session is filed in, said by the app on every change,
+/// since only it can tell. A session moved into or out of a space with a
+/// profile moves over. Not published: the app already holds it.
+#[tauri::command]
+pub fn browser_session_spaces(spaces: std::collections::BTreeMap<String, String>) {
+    let (before, after) = profiles::set_session_spaces(spaces);
+    reprofile(&before, &after);
+}
+
+/// Puts a session's tabs on `profile`: a profile's id, or `task` for one of
+/// its own.
+#[tauri::command]
+pub fn browser_profile_pick(session_id: String, profile: String) -> Result<(), String> {
+    if automation::recording(&session_id) {
+        return Err("Stop the recording first".into());
+    }
+    profiles_changed(profiles::pick(&session_id, &profile)?);
+    Ok(())
+}
+
 /// Closes every tab a session holds, for settle and delete.
 pub fn close_session(session_id: &str) {
     automation::drop_recording(session_id);
     history::forget(session_id);
+    // Published, or an unsettled task's picker still shows the pick it lost.
+    if let Some(after) = profiles::forget(session_id) {
+        publish_profiles(&after);
+    }
     let session_id = session_id.to_string();
     let _ = on_main(move || {
         let browsers: Vec<Browser> = {

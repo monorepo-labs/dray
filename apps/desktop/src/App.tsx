@@ -51,6 +51,9 @@ import {
   useBlankTabs,
   setPickHandler,
   useBrowserTabs,
+  usePendingTab,
+  fileSessionSpaces,
+  renameSpaceProfile,
 } from "@/lib/browser";
 import { openLink, setLinkOpener } from "@/lib/openLink";
 import { repoChanged } from "@/lib/prSync";
@@ -134,6 +137,7 @@ import { agentLabel as labelOfAgent, HARNESS_ORDER, isUnsetModel, nextHarness } 
 import { cycledModels } from "@/lib/starredModels";
 import ViewTabs, { closeActiveTab, ItemTab, NewTaskTabs, type ViewTab } from "@/components/layout/ViewTabs";
 import { NEW_TASK_ROW, closeTerminal, unlightTerminal, useTerminalTabs } from "@/lib/terminal";
+import { lightNewTaskBrowser, useNewTaskBrowser } from "@/lib/newTaskBrowser";
 import ShortcutKeys from "@/components/ShortcutKeys";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { attachmentKey, clearAttachments, pickAttachments, readAttachments, restoreAttachments } from "@/hooks/useAttachments";
@@ -194,7 +198,7 @@ import { needsSetup, openCloudProject, useCloudAccount } from "@/lib/cloudAccoun
 import BoatWarnings from "@/components/BoatWarnings";
 import { boatAsleep, restoreHeld } from "@/lib/boat";
 import { githubSlug, onCloud, setCloudFailure, useCloud, useCloudFailure, useCloudPicks, usePlacing } from "@/lib/cloud";
-import { onBoat, useBoatPicks, useSandboxAccounts } from "@/lib/byoBoat";
+import { providerLabel, providerOf, sandboxOf, useBoatPicks, useSandboxAccounts } from "@/lib/byoBoat";
 import TranscriptSkeleton from "@/components/chat/TranscriptSkeleton";
 import { checkoutsOf, groupProjects, keyOfPath, lastUsedCheckout, nextCheckout } from "@/lib/projectGroups";
 import { isProjectless, isScratchPath, projectTitle } from "@/lib/scratch";
@@ -208,6 +212,9 @@ import { useAgentUpdates, useAutoUpdateAgents } from "@/hooks/useAgentUpdates";
 import { overwritesInPlace, turnRunningOn } from "@/lib/agentUpdates";
 import LoginExpiredNotice from "@/components/composer/LoginExpiredNotice";
 import AcpSignInNotice from "@/components/composer/AcpSignInNotice";
+import AttachLine from "@/components/composer/AttachLine";
+import { isAttachPick } from "@/lib/attachPick";
+import { attachSlug, blocksClone, useRepoAccess } from "@/lib/repoAccess";
 import AutoContinueNotice from "@/components/composer/AutoContinueNotice";
 import type { Attachment, Bot, BotPreview, CloneProgress, Harness, IssueRef, MergeMethod, PrMark, Project, SessionIndexItem, SessionSnapshot, WorktreeDisposition } from "@/types/events";
 import { useSlashCommands } from "@/hooks/useSlashCommands";
@@ -278,6 +285,7 @@ import {
   inSpace,
   moveSpace,
   sessionInSpace,
+  sessionSpace,
   spaceNames,
   SPACE_KEY,
   SPACE_LIST_KEY,
@@ -614,6 +622,11 @@ function App() {
   // Stopped or waking, which a send can do something about, unlike offline.
   const sleepingBoat = allServers.find((s) => s.id === activeServer && boatAsleep(s) && !s.cloud);
   const placing = usePlacing();
+  // A new task on a machine without the project: cloned there on send, or held
+  // while that machine's GitHub can't reach the repo.
+  const attachingTo = !selectedSessionId && isAttachPick(projectPath) ? projectPath : null;
+  const attachName = (attachingTo && checkoutsOf(projects, attachingTo)[0]?.name) || "the project";
+  const attachBlocked = blocksClone(useRepoAccess(attachingTo && serverOfPath(attachingTo), attachSlug(attachingTo)));
   const cloudFailure = useCloudFailure();
   useCloud();
   useCloudPicks();
@@ -623,7 +636,8 @@ function App() {
   useSandboxAccounts();
   useBoatPicks();
   // The same for a task bound for the reader's own Boat account.
-  const boatTask = !selectedSessionId && onBoat(projects, projectPath);
+  const boatSandbox = selectedSessionId ? null : sandboxOf(projects, projectPath);
+  const boatTask = boatSandbox !== null;
   // A Cloud task in a project whose base isn't built says so first, until the
   // reader starts it anyway.
   const cloudAccount = useCloudAccount(cloudTask);
@@ -1085,6 +1099,21 @@ function App() {
       ),
     [sessionIndexItems, projects, space, projectFilter],
   );
+
+  // A space's browser profile follows its sessions wherever they are filed, so
+  // the browser is told every session's space as projects and sessions move.
+  // Every session, not `visibleSessions`: one in a space out of view still
+  // opens tabs.
+  // The New task page's browser counts as the task it will become, in the
+  // composer's project.
+  const newTaskBrowserId = useNewTaskBrowser().id;
+  useEffect(() => {
+    fileSessionSpaces({
+      ...Object.fromEntries(sessionIndexItems.map((i) => [i.sessionId, sessionSpace(projects, i.projectPath)])),
+      // Always named, `null` with no project, or it keeps the last one's space.
+      [newTaskBrowserId]: projectPath ? sessionSpace(projects, projectPath) : null,
+    });
+  }, [sessionIndexItems, projects, projectPath, newTaskBrowserId]);
 
   // Split groups: frontend-only, filed under the space they were made in. A
   // member whose project has since left the space is not drawn, and a group
@@ -3328,6 +3357,7 @@ function App() {
     // with the old one they would vanish, and come back under a later space
     // that happened to take the name.
     setGroups((prev) => prev.map((g) => (g.space === from ? { ...g, space: to } : g)));
+    void renameSpaceProfile(from, to);
     if (storedSpace === from) setStoredSpace(to);
   };
 
@@ -3339,6 +3369,7 @@ function App() {
     setDeclaredSpaces((prev) => prev.filter((s) => s !== name));
     // Its groups go where its projects go: under none, which is every project.
     setGroups((prev) => prev.map((g) => (g.space === name ? { ...g, space: null } : g)));
+    void renameSpaceProfile(name, null);
     if (storedSpace === name) changeSpace(null);
   };
 
@@ -3373,7 +3404,9 @@ function App() {
       projectPath &&
       !botAt(bots, projectPath) &&
       !isProjectless(projectPath) &&
-      !spaceProjects.some((p) => p.path === projectPath)
+      !(isAttachPick(projectPath)
+        ? checkoutsOf(spaceProjects, projectPath).length
+        : spaceProjects.some((p) => p.path === projectPath))
     ) {
       handleSelectProject(spaceProjects[0]?.path ?? null);
     }
@@ -3960,10 +3993,27 @@ function App() {
   const newTaskPage = !pageOpen && !shownSession && !welcomeBot;
   const newTaskTerminals = useTerminalTabs(NEW_TASK_ROW);
   const newTaskTermLit = newTaskPage && newTaskTerminals.lit !== null;
+  // Its browser too: the pages the coming task will hold (`newTaskBrowser.ts`).
+  const newTaskBrowser = useNewTaskBrowser();
+  const newTaskPages = useBrowserTabs(newTaskBrowser.id);
+  const newTaskPending = usePendingTab(newTaskBrowser.id);
+  const newTaskBrowserLit = newTaskPage && newTaskBrowser.lit && !newTaskTermLit;
+  // Either puts the composer away.
+  const newTaskViewLit = newTaskTermLit || newTaskBrowserLit;
+  // The last page closed takes the browser off screen, back to the page.
+  useEffect(() => {
+    if (newTaskBrowser.lit && !newTaskPending && newTaskPages?.length === 0) lightNewTaskBrowser(false);
+  }, [newTaskBrowser.lit, newTaskPending, newTaskPages]);
   const closeTabOrPane = () => {
     // The New task page's terminal tabs live in its own row, which the
     // session row's close never sees.
     if (newTaskTermLit && newTaskTerminals.lit) return closeTerminal(NEW_TASK_ROW, newTaskTerminals.lit);
+    if (newTaskBrowserLit) {
+      if (newTaskPending) return setPendingTab(newTaskBrowser.id, false);
+      const page = newTaskPages?.find((t) => t.active);
+      if (page) void closeTab(newTaskBrowser.id, page.id);
+      return;
+    }
     if (!selectedSessionId) return;
     // The row's own close, so the chord lands where the cross would — and
     // reaches the Files and Diff tabs themselves once nothing is open in them.
@@ -3976,7 +4026,7 @@ function App() {
   // it matches, and a ⌘W that eats the key and does nothing is worse than one
   // the app never had.
   const hasCloseTarget =
-    newTaskTermLit ||
+    newTaskViewLit ||
     rowTabOnScreen ||
     fileShown ||
     (fullBrowserOpen && (pendingBrowserTab || !!hasBrowserTabs)) ||
@@ -4427,7 +4477,7 @@ function App() {
       lead={`${tabsLead}px`}
       // The issues page fills the column, so the centred empty-composer state
       // is wrong there even with no session selected.
-      centered={newTaskPage && !newTaskTermLit}
+      centered={newTaskPage && !newTaskViewLit}
       panelLeft={panelSide === "left"}
       panelOpen={issuesOpen ? !!pickedIssue : pullsOpen ? !!pickedRow : !!shownSession && panelShown}
       overlay={singleDrop && <DropZone region={singleDrop.region} label={singleDrop.label} />}
@@ -5059,7 +5109,7 @@ function App() {
         // `shownSession`, like the rest of the layout: gated on the snapshot,
         // the composer came up under Files or Diff for as long as a transcript
         // took to load.
-        pageOpen || newTaskTermLit || (shownSession && viewTab !== "chat") ? null : (
+        pageOpen || newTaskViewLit || (shownSession && viewTab !== "chat") ? null : (
         <ChatInput
           onSend={(message, attachments) => void sendFromComposer(message, attachments)}
           commands={slashCommands}
@@ -5161,7 +5211,7 @@ function App() {
                 onDismiss={() => setCloudFailure(null)}
               />
             ) : placing && !selectedSessionId ? (
-              <CloudNotice step={placing} boat={boatTask} />
+              <CloudNotice step={placing} provider={boatSandbox ? providerLabel(providerOf(boatSandbox)) : null} />
             ) : cloudUnbuilt ? (
               <CloudSetupNotice
                 project={cloudUnbuilt.split("/")[1]}
@@ -5211,6 +5261,8 @@ function App() {
             )
           }
           held={sendHeld}
+          machineLine={attachingTo && <AttachLine pick={attachingTo} name={attachName} />}
+          machineBlocked={attachBlocked}
           draftHint={
             openDraftId ? (
               <span className={cn("transition-colors duration-300", draftNudge && "text-foreground")}>
@@ -5343,7 +5395,14 @@ function App() {
           </MountOnce>
         </TabBody>
       )}
-      <TabBody active={!pageOpen && !newTaskTermLit && viewTab === "chat"}>
+      {newTaskPage && (
+        <TabBody active={newTaskBrowserLit}>
+          <MountOnce when={newTaskBrowserLit}>
+            <BrowserPane key={newTaskBrowser.id} sessionId={newTaskBrowser.id} active={newTaskBrowserLit} />
+          </MountOnce>
+        </TabBody>
+      )}
+      <TabBody active={!pageOpen && !newTaskViewLit && viewTab === "chat"}>
       {mainGroup ? (
         <SplitView
           columns={paneColumns}

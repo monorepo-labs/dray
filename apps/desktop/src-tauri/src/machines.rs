@@ -96,13 +96,14 @@ impl Saved {
         self.ssh.as_ref().map(ssh::Target::line).unwrap_or_else(|| self.url.clone())
     }
 
-    /// The sandbox provider that made it: `cloud` for Dray Cloud, `boat` for a
-    /// boat sandbox or one on the reader's own Boat. `None` for a kept machine.
+    /// The sandbox provider that made it, as analytics names it: `cloud` for
+    /// Dray Cloud, `boat` for a boat sandbox or one on the reader's own Boat,
+    /// `plugin` for any plugin's. `None` for a kept machine.
     pub fn sandbox(&self) -> Option<&'static str> {
         if self.cloud.is_some() {
             Some("cloud")
         } else if let Some(mark) = &self.byo {
-            Some(crate::byo_boat::sandbox::Provider::of_byo(mark).0.id())
+            Some(crate::byo_boat::sandbox::Provider::of_byo(mark).0.metric())
         } else if self.boat.is_some() {
             Some("boat")
         } else {

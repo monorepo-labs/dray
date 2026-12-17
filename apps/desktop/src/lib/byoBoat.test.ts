@@ -113,8 +113,12 @@ describe("sandbox accounts", () => {
     expect(isSandboxId("boat")).toBe(true);
     expect(isSandboxId("boat-1a2b3c4d")).toBe(true);
     expect(isSandboxId("boat-1A2B3C4D")).toBe(false);
-    expect(isSandboxId("vercel")).toBe(false);
+    expect(isSandboxId("cubicle")).toBe(true);
+    expect(isSandboxId("cubicle-0000beef")).toBe(true);
+    expect(isSandboxId("cloud")).toBe(false);
+    expect(isSandboxId("my-box")).toBe(false);
     expect(providerOf("agent37-0000beef")).toBe("agent37");
+    expect(providerOf("cubicle-0000beef")).toBe("cubicle");
   });
 
   it("names each by its org, else login, else provider, numbering a repeat", () => {

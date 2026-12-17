@@ -1085,14 +1085,15 @@ const USAGE: [(&str, &[&str]); 7] = [
     ("turns_daily", &["harness", "via", "client"]),
     ("active_day", &["via"]),
     ("client_active_day", &["client"]),
-    ("feature_used", &["feature"]),
+    ("feature_used", &["feature", "kind"]),
     ("bot_created", &["via", "harness"]),
     ("routine_added", &["schedule", "check"]),
 ];
 
-/// The features a server counts on its own: a message to a bot from a client
-/// and a routine's run. Every other one is the app's or the Mac's.
-const USAGE_FEATURES: [&str; 2] = ["bot_message", "routine_run"];
+/// The features a server counts on its own: a message to a bot from a client,
+/// a routine's run and a plugin installed there. Every other one is the app's
+/// or the Mac's.
+const USAGE_FEATURES: [&str; 3] = ["bot_message", "routine_run", "plugin_added"];
 
 /// `event`'s name and kept keys where a keyless server counts it.
 fn usage_of(event: &str, props: &Value) -> Option<(&'static str, &'static [&'static str])> {

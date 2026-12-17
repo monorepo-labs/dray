@@ -19,6 +19,7 @@ import ShortcutKeys from "@/components/ShortcutKeys";
 import { onBoat, useBoatPicks, useSandboxAccounts } from "@/lib/byoBoat";
 import { onCloud, useCloud } from "@/lib/cloud";
 import { lockedMidTurn } from "@/lib/liveControls";
+import { isAttachPick } from "@/lib/attachPick";
 import { isNoProjectPick } from "@/lib/scratch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type {
@@ -220,7 +221,7 @@ export default function ComposerToolbar({
 
               {/* A cloud machine clones the repo fresh, so a branch only this
                   checkout holds means nothing there: it states the real base. */}
-              {cloud ? (
+              {isAttachPick(projectPath) ? null : cloud ? (
                 branches?.defaultBase && (
                   <span className="truncate px-1.5 text-ui text-muted-foreground/60">
                     from {branches.defaultBase}

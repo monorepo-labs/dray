@@ -1,5 +1,5 @@
 import { BoatIcon } from "@/components/DrayIcons";
-import type { SandboxProvider } from "@/lib/byoBoat";
+import { providerLabel, type SandboxProvider } from "@/lib/byoBoat";
 
 /// A sandbox provider's mark, wherever a machine on it is named. Boat's is
 /// Dray's own drawing; the rest are plain shapes until each gets one.
@@ -13,7 +13,21 @@ export default function SandboxIcon({ provider, className }: { provider: Sandbox
       return <TerminalIcon className={className} />;
     case "e2b":
       return <BracketsIcon className={className} />;
+    default:
+      return <LetterIcon letter={providerLabel(provider).slice(0, 1).toUpperCase()} className={className} />;
   }
+}
+
+/// A plugin's mark (#2247): its name's first letter on the tile the others use.
+function LetterIcon({ letter, className }: { letter: string; className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden className={className}>
+      <rect x="3" y="3" width="18" height="18" rx="5" fill="currentColor" />
+      <text x="12" y="17" textAnchor="middle" fontSize="14" fontWeight="700" fill="var(--card)" fontFamily="inherit">
+        {letter}
+      </text>
+    </svg>
+  );
 }
 
 export function CubeIcon({ className }: { className?: string }) {

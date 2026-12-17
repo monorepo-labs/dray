@@ -223,8 +223,8 @@ pub struct Wait {
 fn provider_help() -> String {
     let ids: Vec<&str> = dray_proto::SANDBOX_PROVIDERS.iter().map(|p| p.id).collect();
     match ids.split_last() {
-        Some((last, [])) => format!("The provider: {last}"),
-        Some((last, rest)) => format!("The provider: {} or {last}", rest.join(", ")),
+        Some((last, [])) => format!("The provider: {last}, or a plugin's id"),
+        Some((last, rest)) => format!("The provider: {}, {last}, or a plugin's id", rest.join(", ")),
         None => "The provider".into(),
     }
 }

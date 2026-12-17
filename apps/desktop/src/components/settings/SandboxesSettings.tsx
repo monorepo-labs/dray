@@ -1,5 +1,5 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpFromLine, ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Copy, Eye, EyeOff, Lock, Minimize2, MoreHorizontal, Plus, Repeat, Search, Trash2 } from "lucide-react";
+import { ArrowUpFromLine, ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Copy, Eye, EyeOff, Lock, Minimize2, MoreHorizontal, Plug, Plus, Repeat, Search, Trash2 } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
@@ -32,9 +32,10 @@ import { Input } from "@/components/ui/input";
 import Spinner from "@/components/ui/spinner";
 import { useCopied } from "@/hooks/useCopied";
 import {
-  PROVIDERS,
+  pluginOf,
   providerLabel,
   providerOf,
+  useSandboxProviders,
   addSandbox,
   refreshSandboxes,
   sandboxApi,
@@ -95,6 +96,36 @@ function useSandbox() {
   return { id, provider, api: sandboxApi(id), label: providerLabel(provider) };
 }
 
+/// What Copy prompt puts on the clipboard: a brief for the reader's own AI to
+/// write, test and add a plugin for a provider Dray has none for (#2247).
+const PLUGIN_PROMPT = `Build a Dray sandbox plugin for <my sandbox provider>.
+
+Follow https://www.drayhq.com/docs/plugins/sandboxes, with Cubicle's plugin there as the example.
+
+Test it against the provider's real API, then add it to Dray with \`dray plugin add <plugin folder>\`.`;
+
+/// The Add sandbox menu's first row. The row itself copies, and stays open to
+/// say so: a separate button inside a menu is one the arrow keys never reach.
+function PluginPromptItem() {
+  const [copied, copy] = useCopied();
+  return (
+    <DropdownMenuItem
+      className="gap-2 whitespace-nowrap text-ui [&>svg]:size-3.5"
+      onSelect={(e) => {
+        e.preventDefault();
+        void copy(PLUGIN_PROMPT);
+      }}
+    >
+      <Plug />
+      Plug in any sandbox
+      <span className="ml-auto flex items-center gap-1 pl-4 text-muted-foreground [&>svg]:size-3.5">
+        {copied ? <Check /> : <Copy />}
+        {copied ? "Copied" : "Copy prompt"}
+      </span>
+    </DropdownMenuItem>
+  );
+}
+
 /// Where a repo's base is edited or watched: on which account, and which repo.
 type At = { account: SandboxId; repo: string };
 
@@ -116,6 +147,7 @@ export default function SandboxesSettings({
 }) {
   const accounts = useSandboxAccounts();
   const read = useSandboxesRead();
+  const providers = useSandboxProviders();
   // A server picked here for an account, ahead of the one found holding it.
   const [picked, setPicked] = useState<Record<SandboxId, ServerId>>({});
   const [editing, setEditing] = useState<At | null>(null);
@@ -146,7 +178,7 @@ export default function SandboxesSettings({
   }
   const names = sandboxNames(accounts);
   const shown: SandboxId[] = accounts.length ? accounts.map((a) => a.id) : ["boat"];
-  const more = accounts.length || !read ? [] : PROVIDERS.filter((p) => p !== "boat");
+  const more = accounts.length || !read ? [] : providers.filter((p) => p !== "boat");
   return (
     <>
       <div className="flex flex-col gap-1">
@@ -159,8 +191,10 @@ export default function SandboxesSettings({
                 Add sandbox
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-44">
-              {PROVIDERS.map((p) => (
+            <DropdownMenuContent align="end" className="w-auto min-w-44">
+              <PluginPromptItem />
+              <DropdownMenuSeparator />
+              {providers.map((p) => (
                 <DropdownMenuItem key={p} className="gap-2 text-ui [&>svg]:size-3.5" onSelect={() => setAdding(p)}>
                   <SandboxIcon provider={p} />
                   {providerLabel(p)}
@@ -847,13 +881,16 @@ function UpdateChip({ label, onClick }: { label: string; onClick: () => void }) 
 /// since calls took an account.
 const since = (id: SandboxId) => (id === "boat" ? SINCE.boat : id.includes("-") ? SINCE.sandboxAccounts : SINCE.sandboxes);
 
-/// Where each provider makes an API key.
-const KEYS: Record<SandboxProvider, string> = {
+/// Where each provider makes an API key: a plugin's says in its manifest,
+/// or nowhere.
+const KEYS: Record<string, string> = {
   boat: "https://boat.dev/dashboard?tab=api-keys",
   instabox: "https://dashboard.instabox.sh/api-keys",
   agent37: "https://www.agent37.com/dashboard",
   e2b: "https://e2b.dev/dashboard?tab=keys",
 };
+
+const keyPage = (p: SandboxProvider): string | null => KEYS[p] ?? pluginOf(p)?.keyUrl ?? null;
 
 /// Connecting a provider: open it to make a key, or paste one, kept on the server
 /// picked — This Mac, or one a bot lives on.
@@ -873,8 +910,12 @@ function ConnectDialog({
   add?: boolean;
 }) {
   const { id: account, provider, api, label } = useSandbox();
-  const servers = useServers().filter((s) => !s.cloud && !s.via && s.status === "connected");
-  const [step, setStep] = useState<"choose" | "key">("choose");
+  // A plugin is a server's own, so its key goes on a server holding it.
+  const holding = pluginOf(provider)?.servers;
+  const servers = useServers().filter((s) => !s.cloud && !s.via && s.status === "connected" && (!holding || holding.includes(s.id)));
+  const page = keyPage(provider);
+  const first = page ? "choose" : "key";
+  const [step, setStep] = useState<"choose" | "key">(first);
   const [key, setKey] = useState("");
   const [on, setOn] = useState<ServerId>(server);
   const [busy, setBusy] = useState(false);
@@ -886,9 +927,9 @@ function ConnectDialog({
   useEffect(() => setError(null), [onRelease]);
   useEffect(() => {
     if (!open) return;
-    setStep("choose");
+    setStep(first);
     setKey("");
-    setOn(server);
+    setOn(holding && !holding.includes(server) ? holding[0] : server);
     setError(null);
   }, [open, server]);
 
@@ -915,7 +956,7 @@ function ConnectDialog({
             <div className="flex w-60 flex-col gap-2">
               <Button
                 onClick={() => {
-                  void openUrl(KEYS[provider]).catch(console.error);
+                  if (page) void openUrl(page).catch(console.error);
                   setStep("key");
                 }}
               >
@@ -959,7 +1000,7 @@ function ConnectDialog({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="min-w-56">
-                  {[LOCAL, ...servers.map((s) => s.id)].map((id) => (
+                  {[LOCAL, ...servers.map((s) => s.id)].filter((id) => !holding || holding.includes(id)).map((id) => (
                     <DropdownMenuItem
                       key={id}
                       className="gap-2 text-ui"
@@ -979,9 +1020,11 @@ function ConnectDialog({
             </div>
             {tooOld ? <ServerUpdateLine server={on} /> : <FailureLine error={error} />}
             <div className="flex justify-end gap-2 pt-1">
-              <Button type="button" variant="outline" size="sm" onClick={() => setStep("choose")}>
-                Back
-              </Button>
+              {page && (
+                <Button type="button" variant="outline" size="sm" onClick={() => setStep("choose")}>
+                  Back
+                </Button>
+              )}
               <Button type="submit" size="sm" disabled={busy || !key.trim() || tooOld}>
                 {busy ? <Spinner /> : "Connect"}
               </Button>

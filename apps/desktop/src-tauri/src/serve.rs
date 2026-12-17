@@ -2671,6 +2671,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         new_scratch_dir(hint: String) => crate::scratch::new_dir(&hint).await.map_err(crate::Fail::from);
         add_project(path: String) => crate::projects::add_project(&path).await;
         github_repos() => crate::projects::github_repos().await;
+        github_repo_access(slug: String) => ok(crate::projects::github_repo_access(slug).await);
         work_suggestions(cwd: String) => ok(crate::git::work_suggestions(cwd).await);
         clone_github_repo(slug: String) => crate::projects::clone_github_repo(slug, sink).await;
         remove_project(path: String) => crate::projects::remove_project(&path).await;
@@ -2790,6 +2791,7 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         // Bring your own Boat (#1861): the reader's key, their project bases, their task machines.
         boat_account(provider: Option<String>) => ok(crate::byo_boat::boat_account(provider).await);
         sandbox_accounts() => ok(crate::byo_boat::sandbox_accounts().await);
+        sandbox_plugins() => ok(crate::byo_boat::sandbox_plugins().await);
         boat_connect(key: String, provider: Option<String>) => crate::byo_boat::boat_connect(key, provider).await;
         sandbox_add(key: String, provider: String) => crate::byo_boat::sandbox_add(key, provider).await;
         boat_disconnect(provider: Option<String>) => crate::byo_boat::boat_disconnect(provider).await;

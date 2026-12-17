@@ -17,41 +17,36 @@ const SANDBOXES = { label: "Open Sandboxes settings", target: "settings/sandboxe
 /// and captured at 2560×1440, white for What's New's white cards; for the
 /// release itself they move to apps/web/public/changelog/.
 export const NEXT_RELEASE: Highlight[] = [
-  // Bot faces (#2035).
+  // Any ACP agent, from the registry or a command (#2249).
   card(
-    "Your bots got plastic surgery",
-    "Pick from ten shapes and twelve colours, and see at a glance when a bot is working.",
-    "bot-faces",
-    "Three bots, Developer, Designer and CTO, each a different shape and colour, Developer working",
+    "Run 40+ agents that speak ACP, even your own",
+    "Add one from the ACP registry or as your own command, like omp, and give it tasks like any other agent.",
+    "acp-agents",
+    "Amp, Gemini CLI and goose from the ACP registry, and omp added as a command, picked",
+    { label: "Open Agents settings", target: "settings/accounts" },
   ),
-  // Terminal tabs (#1989).
+  // Sandbox plugins, Cubicle first (#2248).
   card(
-    "A terminal in every task",
-    "Open one beside the chat, and your agent can use it too.",
-    "terminal-tab",
-    "A Terminal tab picked beside Chat, a dev server running in it",
-  ),
-  // Instabox, Agent37 and E2B beside Boat (#1994).
-  card(
-    "Use your own Instabox, Agent37 or E2B",
-    "Connect your account, and tasks run in its sandboxes, as they do on Boat.",
-    "sandbox-accounts",
-    "Boat, Instabox, Agent37 and E2B listed, Instabox picked",
+    "Plug in any sandbox provider",
+    "A plugin brings a provider in beside Boat, and tasks run on it the same way. Cubicle is the first.",
+    "sandbox-plugins",
+    "Boat, Instabox, Agent37 and E2B, Cubicle plugged in, and an empty slot for yours",
     SANDBOXES,
   ),
-  // Bases that detect, build and fix themselves (#2018).
+  // Browser profiles (#1990).
   card(
-    "Sandbox bases set themselves up",
-    "Dray finds what your project needs, builds the base, and fixes what fails.",
-    "base-build",
-    "A project's base, its build steps done, Auto fix among them",
-    SANDBOXES,
+    "Browser profiles keep you signed in",
+    "Select different profiles per workspace.",
+    "browser-profiles",
+    "Three browser profiles, each with its own face: Default for every task, Work for a space, Personal",
+    { label: "Open Browser settings", target: "settings/browser" },
   ),
-  // GitLab through glab (#2025, #2031).
+  // Island Labs: hold to talk, voice replies, message bubbles (#2254).
   card(
-    "Dray works with GitLab",
-    "Your GitLab issues and merge requests, with merge requests on the Pull requests page.",
-    "gitlab-requests",
-    "GitLab, with its merge requests and issues side by side",
+    "Hear your bot, see its messages on any screen you're on",
+    "Turn on Labs to hear bot replies read aloud and see them pop up as message bubbles. Hold the island's key to talk, let go to send.",
+    "island-labs",
+    "A bot's face with its replies beside it in blue message bubbles, and Hold to talk and Read aloud under them",
+    { label: "Open Labs settings", target: "settings/labs" },
   ),
 ];

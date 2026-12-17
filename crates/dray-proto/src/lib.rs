@@ -79,8 +79,8 @@ pub mod login;
 /// meant for "Terminal 2" lands in another one and answers like success.
 /// v46 let `dray sandbox connect` and `disconnect` name any provider in
 /// [`SANDBOX_PROVIDERS`]: an older server refuses all but Boat, naming Boat
-/// as the only one there is.
-pub const PROTOCOL_VERSION: u32 = 46;
+/// as the only one there is. v47 added `dray plugin`, for v30's reason.
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Remote MCP (#863), held out of release builds until Dray accounts (#874)
 /// land (#900). Gates `/mcp`, the assistant commands and the CLI's `assistant`
@@ -196,6 +196,7 @@ impl Request {
             Request::AskQuestion(_) | Request::CloseQuestion(_) | Request::ListQuestions(_) => 38,
             Request::BotMemory(_) => 39,
             Request::ReadMessage(_) => 40,
+            Request::Plugin(_) => 47,
             Request::Sandbox(SandboxCall {
                 verb: SandboxRequest::Connect { provider, .. } | SandboxRequest::Disconnect { provider },
                 ..
@@ -307,6 +308,8 @@ pub enum Request {
     /// the sign-ins a base carries, and each project's base — so an agent can
     /// set one up as a person would (#2015).
     Sandbox(SandboxCall),
+    /// `dray plugin`: installs, lists and removes plugins (#2256).
+    Plugin(PluginRequest),
     /// `dray terminal`: reads and drives the session's terminal (#1988).
     Terminal(TerminalRequest),
 }
@@ -423,6 +426,28 @@ pub enum SandboxRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         app: Option<String>,
     },
+}
+
+/// Whether `dray plugin add`'s source is a git URL, the one shape both the
+/// CLI and the server must read alike.
+pub fn plugin_source_is_git(source: &str) -> bool {
+    let s = source.trim();
+    s.starts_with("https://") || s.starts_with("git@") || s.ends_with(".git")
+}
+
+/// One `dray plugin` verb (#2256). Answered with [`Response::Plugin`], the
+/// server's own JSON for what it touched. Sandbox providers are the only kind
+/// today; the verbs name no kind so later ones ride the same lines.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "snake_case")]
+pub enum PluginRequest {
+    /// Installs a plugin from `source`, read by its shape
+    /// ([`plugin_source_is_git`], an absolute path, else a marketplace
+    /// listing's name). One under the same id is replaced.
+    Add { source: String },
+    /// The plugins installed on the server.
+    List,
+    Remove { id: String },
 }
 
 /// What `dray sandbox base set` changes; anything `None` stays.
@@ -1733,6 +1758,8 @@ pub enum Response {
     Message { text: String },
     /// What a `dray sandbox` verb touched, as the server's own JSON for it.
     Sandbox { data: serde_json::Value },
+    /// What a `dray plugin` verb touched, as the server's own JSON for it.
+    Plugin { data: serde_json::Value },
     Error { message: String },
 }
 
@@ -2324,6 +2351,8 @@ mod tests {
         assert_eq!(Envelope::new(gone.clone()).v, 46);
         let boat = Request::Sandbox(SandboxRequest::Disconnect { provider: "Boat".into() }.into());
         assert_eq!(Envelope::new(boat.clone()).v, 41);
+        let plugin = Request::Plugin(PluginRequest::Add { source: "/x".into() });
+        assert_eq!(Envelope::new(plugin.clone()).v, 47);
         let newest = old
             .iter()
             .chain(&drafts)
@@ -2344,7 +2373,7 @@ mod tests {
             .chain(&library)
             .chain([&tailnet, &github, &several, &sized, &repo_token])
             .chain(&asked)
-            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone])
+            .chain([&memory, &message, &sandbox, &terminal, &log, &account, &add, &tabbed, &listed, &other, &gone, &plugin])
             .map(Request::version)
             .max();
         assert_eq!(newest, Some(PROTOCOL_VERSION));
