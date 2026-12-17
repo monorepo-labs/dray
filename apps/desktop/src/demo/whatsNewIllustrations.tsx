@@ -6,7 +6,7 @@ import { CircleDot, FileText, GitPullRequest, Plus, SquareTerminal, Volume2 } fr
 import AgentIcon from "@/components/AgentIcon";
 import SandboxIcon from "@/components/SandboxIcon";
 import Spinner from "@/components/ui/spinner";
-import { PROVIDERS, providerLabel } from "@/lib/byoBoat";
+import { PROVIDERS, providerLabel, type SandboxProvider } from "@/lib/byoBoat";
 import { TERMINAL_FONT } from "@/lib/terminalEngine";
 import { BoatIcon, ChatIcon, CheckIcon, CloudIcon, FolderIcon, LaptopIcon } from "@/components/DrayIcons";
 import GitHubIcon from "@/components/GitHubIcon";
@@ -1485,11 +1485,11 @@ function AcpAgents() {
   );
 }
 
-/// Sandbox adapters: a provider's folder, its manifest and its program, as
+/// Rejected sandbox adapters take: a provider's folder, its manifest and its program, as
 /// Cubicle's in docs/sandbox-adapters/ are named, and
 /// beside it the provider it makes, Cubicle, picked in blue under Boat and
 /// E2B.
-function SandboxAdapters() {
+function SandboxAdapterFolder() {
   const { card, well, ink, dim } = INK;
   const file = (name: string) => (
     <span className={cn(UI, "flex flex-1 items-center gap-2 px-3 text-[11px] leading-4", well, ink)}>
@@ -1517,6 +1517,36 @@ function SandboxAdapters() {
         <ListRow icon={<SandboxIcon provider="e2b" className="size-4" />} name="E2B" />
         <ListRow icon={<SandboxIcon provider="cubicle" className="size-4" />} name="Cubicle" on />
       </div>
+    </div>
+  );
+}
+
+/// Sandbox adapters: the providers as slots, the four built in, Cubicle
+/// plugged in through its adapter in blue, and an empty slot for yours.
+function SandboxAdapters() {
+  const { card, ink, dim } = INK;
+  const slot = (p: SandboxProvider, on?: boolean) => (
+    <span
+      key={p}
+      className={cn("flex flex-col justify-between p-3", on ? "text-white" : cn(card, ink))}
+      style={{ ...(on ? BLUE_FILL : null), ["--card" as string]: on ? DRAY_BLUE : "#F4F4F5" }}
+    >
+      <SandboxIcon provider={p} className={cn("size-5", !on && dim)} />
+      <span className="text-[20px] leading-6" style={HEAD}>
+        {p === "cubicle" ? "Cubicle" : providerLabel(p)}
+      </span>
+    </span>
+  );
+  return (
+    <div aria-hidden className={cn("grid grid-cols-3 grid-rows-2 gap-[2px]", BOX)}>
+      {(["boat", "instabox", "agent37", "e2b"] as SandboxProvider[]).map((p) => slot(p))}
+      {slot("cubicle", true)}
+      <span className={cn("flex flex-col justify-between p-3 outline-1 -outline-offset-1 outline-dashed outline-[#A1A1AA]", dim)}>
+        <Plus className="size-5" strokeWidth={2} />
+        <span className="text-[20px] leading-6" style={HEAD}>
+          Yours
+        </span>
+      </span>
     </div>
   );
 }
@@ -1612,10 +1642,16 @@ const ROWS: {
   takes: Record<string, { name: string; Art: () => ReactNode; ground?: boolean; card?: boolean; bleed?: boolean }>;
 }[] = [
   { title: "Any ACP agent", takes: { "acp-agents": { name: "Amp, Gemini CLI and goose off the registry; omp, your own command, picked", Art: AcpAgents, card: true } } },
-  { title: "Sandbox adapters", takes: { "sandbox-adapters": { name: "Cubicle's folder, and Cubicle picked beside Boat and E2B", Art: SandboxAdapters, card: true } } },
+  {
+    title: "Sandbox adapters",
+    takes: {
+      "sandbox-adapters": { name: "The pick · Provider slots: four built in, Cubicle plugged in, one for yours", Art: SandboxAdapters, card: true },
+      "sandbox-adapter-folder": { name: "Rejected · Cubicle's folder, and Cubicle picked beside Boat and E2B", Art: SandboxAdapterFolder, card: true },
+    },
+  },
   { title: "Browser profiles", takes: { "browser-profiles": { name: "Default for every task, Work for a space, Personal; each its own face", Art: BrowserProfiles, card: true } } },
   { title: "Island Labs", takes: { "island-labs": { name: "A bot's replies as bubbles beside its face, read aloud; hold to talk", Art: IslandLabs, card: true } } },
-  { title: "Any of your machines", takes: { "machine-pick": { name: "devbox picked though it has no copy; sending adds it", Art: MachinePick, card: true } } },
+  { title: "Any of your machines", takes: { "machine-pick": { name: "Rejected, card dropped · devbox picked though it has no copy; sending adds it", Art: MachinePick, card: true } } },
   { title: "Bot faces", takes: { "bot-faces": { name: "Developer, Designer and CTO on white, Developer working", Art: () => <BotFacesArt still={CAPTURE} />, bleed: true } } },
   { title: "Terminal tabs", takes: { "terminal-tab": { name: "Chat and Terminal tabs, + for another, a dev server in it", Art: TerminalTab, card: true } } },
   { title: "Your own sandbox account", takes: { "sandbox-accounts": { name: "Boat, Instabox, Agent37, E2B; Instabox picked", Art: SandboxPick, card: true } } },
