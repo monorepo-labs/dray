@@ -35,6 +35,10 @@ export const HAS_DICTATION = IS_MAC || IS_LINUX || IS_WINDOWS;
 /// in the one X11 frame the pane keeps, so a page stays in the main view.
 export const SPLITS_PAGES = IS_MAC || IS_WINDOWS;
 
+/// The desktop app itself, not the same page a browser loads from `dray-serve`,
+/// which reaches no island and no local files.
+export const IN_APP = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
 /// Dray Island: the Swift app on a Mac, `apps/island-linux`'s on Linux and
 /// Windows.
 export const HAS_ISLAND = IS_MAC || IS_LINUX || IS_WINDOWS;

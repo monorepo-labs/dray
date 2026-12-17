@@ -176,6 +176,8 @@ final class Store {
     /// The Island's This Mac; the phone has none.
     @ObservationIgnored private var home: UUID?
     @ObservationIgnored var boatChanged: () -> Void = {}
+    /// Every live agent event, after the store has taken it; the island's voice listens here.
+    @ObservationIgnored var onAgentEvent: (SessionKey, AgentEvent) -> Void = { _, _ in }
     /// The phone's: a server came up, so it can be handed this phone's push handle.
     @ObservationIgnored var onConnected: (UUID) -> Void = { _ in }
     /// The phone's: a server is about to be removed, so it stops alerting this phone.
@@ -1940,6 +1942,7 @@ final class Store {
             break
         }
         if !e.payload.isTransient, transcripts[key] != nil { transcripts[key]?.append(e) }
+        onAgentEvent(key, e)
     }
 
     /// A pick naming the agent the session already runs moves nothing, and kept it would move the

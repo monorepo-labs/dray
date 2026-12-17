@@ -98,10 +98,14 @@ final class Delegate: NSObject, NSApplicationDelegate {
     private var panel: IslandPanel?
     /// The pills' own window, beside the panel and never key; see `PillsView`.
     private var pills: NSPanel?
+    /// Bots' replies; see `BubblesView`. Never key, and clicks on its clear part go through.
+    private var bubbles: NSPanel?
     private var composer: Composer?
     private var hotkey: ModifierTap?
     private var keys: Any?
     private var swipes: Any?
+    private var presses: Any?
+    private var hovers: [Any] = []
     /// One sideways swipe's travel so far, and whether it has stepped the open image yet.
     private var swiped: CGFloat = 0
     private var swipeStepped = false
@@ -126,6 +130,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
     /// A tap landed while asking, which is the double tap that opens listening.
     private var dictateOnOpen = false
     private var annotation: Annotation?
+    /// A hold under way: when it began, whether it opened the panel, and its microphone starting.
+    private var holdStart: Date?
+    private var holdOpened = false
+    private var holdListening: Task<Void, Never>?
+    /// The panel is up only for the voice: a held send's turn, or its reply read aloud.
+    private var voiceOpened = false
     /// Over a capture's or a drawing's overlay, so dictation stays in sight and in reach.
     private static let overOverlay = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
 
@@ -235,12 +245,33 @@ final class Delegate: NSObject, NSApplicationDelegate {
         pills.hasShadow = false
         pills.contentView = FirstClickHostingView(rootView: PillsView(composer: composer).environment(composer.store))
         self.pills = pills
+        let bubbles = NSPanel(contentRect: NSRect(origin: .zero, size: Self.size),
+                              styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        // Under the island's own windows, which it can sit beside.
+        bubbles.level = .mainMenu
+        bubbles.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        bubbles.isOpaque = false
+        bubbles.backgroundColor = .clear
+        bubbles.hasShadow = false
+        bubbles.contentView = FirstClickHostingView(rootView: BubblesView(composer: composer).environment(composer.store))
+        // It spans the screen, so it takes the mouse only while the pointer is over a bubble:
+        // left taking it, the whole window swallowed every click on what lay under it.
+        bubbles.ignoresMouseEvents = true
+        bubbles.acceptsMouseMovedEvents = true
+        hovers = [
+            NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in self?.hoverBubbles() } as Any,
+            NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] e in self?.hoverBubbles(); return e } as Any,
+        ]
+        self.bubbles = bubbles
+        composer.bubbles.changed = { [weak self] in self?.showBubbles() }
         // Waking strands a window without moving the reader off their Space.
         for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
-            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak panel, weak pills] _ in
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak panel, weak pills, weak bubbles] _ in
                 MainActor.assumeIsolated {
                     panel?.rejoinAllSpacesIfLost()
                     pills?.rejoinAllSpacesIfLost()
+                    bubbles?.rejoinAllSpacesIfLost()
                 }
             }
         }
@@ -323,8 +354,32 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
         // A two-finger sideways swipe steps an open image, once a swipe, the way
         // the fingers went: left for the next. Its momentum is swallowed too.
+        presses = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self, weak composer] e in
+            guard let w = e.window, w === self?.bubbles, let composer else { return e }
+            let at = { (e: NSEvent) in CGPoint(x: e.locationInWindow.x, y: w.frame.height - e.locationInWindow.y) }
+            guard composer.bubbles.mouse(e, at: at(e)) else { return e }
+            // A quick click can be up before tracking starts, and tracking then waits on an up already gone.
+            if NSEvent.pressedMouseButtons & 1 == 0, let up = NSEvent.mouseEvent(
+                with: .leftMouseUp, location: e.locationInWindow, modifierFlags: [], timestamp: e.timestamp,
+                windowNumber: e.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0) {
+                composer.bubbles.mouse(up, at: at(up))
+                return nil
+            }
+            // Tracked to the mouse going up, wherever: a thrown bubble's drag ends past the
+            // window's edge, where neither the window nor a `DragGesture` ever heard it.
+            w.trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: NSEvent.foreverDuration, mode: .eventTracking) { e, stop in
+                guard let e else { return }
+                composer.bubbles.mouse(e, at: at(e))
+                if e.type == .leftMouseUp { stop.pointee = true }
+            }
+            return nil
+        }
         swipes = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self, weak composer] e in
             guard let self, let composer else { return e }
+            if let w = e.window, w === self.bubbles {
+                composer.bubbles.scroll(e, at: CGPoint(x: e.locationInWindow.x, y: w.frame.height - e.locationInWindow.y))
+                return nil
+            }
             guard composer.viewing != nil else { return Self.sidewaysGoesSomewhere(e) ? e : nil }
             if e.phase == .began { swiped = 0; swipeStepped = false }
             guard e.phase == .changed, !swipeStepped, abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) else { return nil }
@@ -337,7 +392,19 @@ final class Delegate: NSObject, NSApplicationDelegate {
             return nil
         }
 
-        hotkey = ModifierTap { [weak self] in self?.pressed() }
+        hotkey = ModifierTap({ [weak self] in self?.pressed() }, hold: { [weak self] in self?.held($0) })
+        composer.voice.changed = { [weak self] in self?.voiceChanged() }
+        composer.voice.started = { [weak composer] key, bot, text in
+            guard let composer, composer.bubblesOn else { return }
+            composer.bubbles.add(key, bot, title: composer.store.items[key]?.title ?? "Task", text)
+        }
+        composer.bubbles.thrown = { [weak composer] m in composer?.voice.skip(m.key, m.text) }
+        composer.bubbles.opened = { [weak composer] m in
+            guard let composer else { return }
+            composer.voice.skip(m.key, m.text)
+            Task { await composer.showInApp(m.key) }
+        }
+        composer.store.onAgentEvent = { [weak composer] key, e in composer?.heard(key, e) }
         // One chord to remember: mid-recording it throws the speech away, and
         // the next press closes the panel.
         closeKey = HotKey(key: kVK_Escape, mods: cmdKey) { [weak composer] in
@@ -401,6 +468,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
         // The tap's twin for other processes: Dray.app, or a script driving the panel.
         DistributedNotificationCenter.default().addObserver(forName: .init("com.yogesh.dray.island.tap"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.pressed() }
+        }
+        // The hold's twin, `began` then `released`, for a script trying push-to-talk with no key down.
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.yogesh.dray.island.hold"), object: nil, queue: .main) { [weak self] n in
+            MainActor.assumeIsolated { self?.held(n.object as? String == "began" ? .began : .released) }
         }
     }
 
@@ -492,6 +563,99 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The key held: push-to-talk to the chat Dray has open when it is in front,
+    /// else to the session the island has picked. Holding pauses a reply being
+    /// read aloud and opens the panel listening; letting go sends, the paused
+    /// reply carries on, and a bot's answer to it is read aloud after. A hold too
+    /// short to hold words, or one a key or click broke, throws the words away.
+    private func held(_ h: ModifierTap.Hold) {
+        guard let composer else { return }
+        switch h {
+        case .began:
+            guard !composer.capturing, [.idle, .recording].contains(composer.dictation) else { return }
+            composer.voice.pause()
+            // The key went down when a press became a hold, 0.4s before this.
+            holdStart = Date().addingTimeInterval(-0.4)
+            holdOpened = !composer.shown
+            holdListening = Task {
+                // Over Dray, the chat its window has open; elsewhere, the island's own pick.
+                if holdOpened, Composer.drayInFront { await composer.adoptAppSelection() }
+                show(keyed: false)
+                // In the same turn as the show, which clears it, so no frame draws the draft.
+                composer.holding = true
+                // A release during the setup above leaves nothing to listen to.
+                if composer.dictation == .idle, holdStart != nil { await composer.startDictation() }
+            }
+        case .released:
+            guard let start = holdStart else { return }
+            holdStart = nil
+            // Timed at the release, not after the microphone's start, which can run long.
+            let length = Date().timeIntervalSince(start)
+            Task {
+                // Speech held by the hold carries on once it is over, however it ended.
+                defer { composer.voice.resume() }
+                await holdListening?.value
+                guard length > 0.6 else { return await dropHold() }
+                // A new task's draft keeps the words, shown: a hold should never start a task.
+                guard let key = composer.key else {
+                    await composer.stopDictation()
+                    composer.holding = false
+                    return
+                }
+                let bot = composer.store.bot(key)
+                if bot != nil, composer.speaks || composer.bubblesOn { composer.voice.arm(key) }
+                if await composer.send(flashing: false) {
+                    // A bot's face stays up, small, through its turn and its spoken reply; anyone else's send closes.
+                    // With bubbles on, the face in the reply's bubble group does the talking instead.
+                    guard bot != nil, !composer.bubblesOn, composer.voice.waitingKey != nil || composer.voice.state != .idle else { return composer.hide() }
+                    voiceOpened = true
+                } else {
+                    // A failed send's draft and notice come back on the panel, the one time it shows.
+                    composer.voice.disarm()
+                    // Nothing heard is a hold that said nothing: it closes as a short one does.
+                    if composer.rows.isEmpty, composer.typing.isEmpty { composer.hide() } else { composer.holding = false }
+                }
+            }
+        case .cancelled:
+            guard holdStart != nil else { return }
+            holdStart = nil
+            Task {
+                defer { composer.voice.resume() }
+                await holdListening?.value
+                await dropHold()
+            }
+        }
+    }
+
+    /// A reply read aloud puts the panel up on its bot, drawn as recording is, and
+    /// takes it down after; with bubbles on, the face by its bubble talks instead.
+    /// Never key: it lands while the reader works elsewhere.
+    private func voiceChanged() {
+        guard let composer, let panel else { return }
+        if composer.voice.state != .idle, let key = composer.voice.key, !composer.bubblesOn {
+            // The next reply in the queue is another bot's: its face takes over, unless the reader is talking.
+            if composer.shown, voiceOpened, !composer.holding, composer.dictation == .idle, composer.key != key {
+                composer.target = .session(key)
+            }
+            guard !composer.shown else { return }
+            composer.target = .session(key)
+            place()
+            panel.orderFrontRegardless()
+            panel.rejoinAllSpacesIfLost()
+            composer.shown = true
+            voiceOpened = true
+        } else if composer.voice.state == .idle, composer.voice.waitingKey == nil, voiceOpened {
+            voiceOpened = false
+            if composer.shown, composer.dictation == .idle { composer.hide() }
+        }
+    }
+
+    private func dropHold() async {
+        guard let composer else { return }
+        await composer.cancelDictation()
+        if holdOpened { composer.hide() } else { composer.holding = false }
+    }
+
     /// A tap over Dray's window opens on the session that window has open,
     /// asked before the panel shows so the title never flips under the reader.
     /// The app answers nothing unless its window has focus, so every tap asks.
@@ -558,18 +722,34 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func show() {
+    /// `keyed` false leaves the keys with the app beneath: a held-⌃ visit talks, it never types.
+    func show(keyed: Bool = true) {
         guard let panel, let composer else { return }
         // Already open, perhaps on a Space the reader left.
         if composer.shown { return panel.rejoinAllSpacesIfLost() }
         composer.opened()
         place()
-        panel.makeKeyAndOrderFront(nil)
+        if keyed { panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }
         panel.rejoinAllSpacesIfLost()
         composer.shown = true
         closeKey?.held = true
         openKey?.held = false
         dismissKey?.held = false
+    }
+
+    /// The bubbles' window up while there is a bubble, and away after the last one's exit.
+    private func showBubbles() {
+        guard let bubbles, let composer else { return }
+        if !composer.bubbles.queues.isEmpty {
+            if !bubbles.isVisible { place() }
+            bubbles.orderFrontRegardless()
+            bubbles.rejoinAllSpacesIfLost()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, let composer = self.composer, composer.bubbles.queues.isEmpty else { return }
+                self.bubbles?.orderOut(nil)
+            }
+        }
     }
 
     /// Takes the window down once the close animation has run, unless
@@ -705,6 +885,20 @@ final class Delegate: NSObject, NSApplicationDelegate {
         composer.notchHeight = composer.placement == .notch ? screen.safeAreaInsets.top : 0
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
         pills?.setFrame(NSRect(origin: origin, size: size), display: true)
+        // Bubbles sit top right, across 55–85% of the width, faces just left of that, from a fifth of the way down.
+        let sf = screen.frame, vf = screen.visibleFrame
+        composer.bubbleWidth = (sf.width * 0.3).rounded()
+        composer.bubbleLeft = sf.width * 0.55 - BubblesView.face - BubblesView.gutter
+        composer.bubbleTop = max(sf.height * 0.2 - (sf.maxY - vf.maxY), 12)
+        // The screen's whole width, so a bubble swiped either way fades out before any edge could cut it.
+        bubbles?.setFrame(NSRect(x: sf.minX, y: vf.minY, width: sf.width, height: vf.height), display: true)
+    }
+
+    private func hoverBubbles() {
+        guard let w = bubbles, w.isVisible, let composer else { return }
+        let p = NSEvent.mouseLocation
+        let over = composer.bubbles.covers(CGPoint(x: p.x - w.frame.minX, y: w.frame.maxY - p.y))
+        if w.ignoresMouseEvents == over { w.ignoresMouseEvents = !over }
     }
 
     /// A Dock that hides itself reserves nothing in `visibleFrame`, so the panel
@@ -727,13 +921,18 @@ final class Delegate: NSObject, NSApplicationDelegate {
 /// click between, so ⌃C and a ⌃-click never count. Only modifier changes are
 /// watched, which needs no Accessibility grant — one tied to the build was lost
 /// on every rebuild. The keys and clicks between are read off the system's own
-/// event counters, which need nothing either.
+/// event counters, which need nothing either. With Hold to talk on, the same key
+/// held past 0.4s alone is push-to-talk instead: a key, click or scroll
+/// meanwhile cancels it.
 final class ModifierTap {
+    enum Hold { case began, released, cancelled }
     private var downAt: Date?
     private var inputsAtDown: UInt32 = 0
+    private var holding = false
     private var monitors: [Any] = []
 
-    /// Dray's Settings writes `island.key`; read at every press, so a change lands without a restart.
+    /// Dray's Settings writes `island.key` and `island.hold`; read at every press,
+    /// so a change lands without a restart.
     private static var key: NSEvent.ModifierFlags {
         switch UserDefaults.standard.string(forKey: "island.key") {
         case "option": .option
@@ -751,13 +950,25 @@ final class ModifierTap {
         }
     }
 
-    init(_ action: @escaping () -> Void) {
+    init(_ action: @escaping () -> Void, hold: @escaping (Hold) -> Void) {
         let handle: (NSEvent) -> Void = { [weak self] e in
             guard let self else { return }
             let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
-            if mods == Self.key {
-                downAt = Date()
+            if holding {
+                holding = false
+                downAt = nil
+                hold(mods.isEmpty && Self.inputs() == inputsAtDown ? .released : .cancelled)
+            } else if mods == Self.key {
+                let at = Date()
+                downAt = at
                 inputsAtDown = Self.inputs()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    guard let self, downAt == at, Self.inputs() == inputsAtDown,
+                          UserDefaults.standard.string(forKey: "island.hold") == "on" else { return }
+                    holding = true
+                    hold(.began)
+                    watch(hold)
+                }
             } else if mods.isEmpty, let d = downAt, Date().timeIntervalSince(d) < 0.4, Self.inputs() == inputsAtDown {
                 downAt = nil
                 action()
@@ -772,9 +983,22 @@ final class ModifierTap {
         ]
     }
 
-    /// Keys pressed and clicks made since login, every source together.
+    /// A ⌃C or ⌃-click partway through a hold was never meant for the island: let it go at once.
+    private func watch(_ hold: @escaping (Hold) -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self, holding else { return }
+            guard Self.inputs() == inputsAtDown else {
+                holding = false
+                downAt = nil
+                return hold(.cancelled)
+            }
+            watch(hold)
+        }
+    }
+
+    /// Keys pressed, clicks and scrolls made since login, every source together.
     private static func inputs() -> UInt32 {
-        [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown].reduce(0) {
+        [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel].reduce(0) {
             $0 &+ CGEventSource.counterForEventType(.combinedSessionState, eventType: $1)
         }
     }
