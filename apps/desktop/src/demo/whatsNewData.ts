@@ -41,13 +41,13 @@ export const NEXT_RELEASE: Highlight[] = [
     "Three browser profiles, each with its own face: Default for every task, Work for a space, Personal",
     { label: "Open Browser settings", target: "settings/browser" },
   ),
-  // Island Labs: replies read aloud, bubbles, hold to talk.
+  // Island Labs: hold to talk, voice replies, message bubbles (#2254).
   card(
-    "Talk with your bots from the island",
-    "Turn on Island Labs to hear bot replies read aloud and see them as message bubbles. Hold to talk, release to send.",
+    "Hear your bots, and talk back",
+    "Turn on Labs to hear bot replies read aloud and see them pop up as message bubbles. Hold the island's key to talk, let go to send.",
     "island-labs",
-    "The island with a bot's reply in a bubble, being read aloud, and Hold to talk under it",
-    { label: "Open Island settings", target: "settings/island" },
+    "A bot's face with its replies beside it in blue message bubbles, and Hold to talk and Read aloud under them",
+    { label: "Open Labs settings", target: "settings/labs" },
   ),
   // Any machine, the project added on send (#2251).
   card(

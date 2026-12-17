@@ -1,7 +1,7 @@
 import React, { type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
 import { CommandLineIcon } from "@heroicons/react/16/solid";
-import { CircleDot, FileText, GitPullRequest, Mic, Plus, SquareTerminal } from "lucide-react";
+import { CircleDot, FileText, GitPullRequest, Plus, SquareTerminal, Volume2 } from "lucide-react";
 
 import AgentIcon from "@/components/AgentIcon";
 import SandboxIcon from "@/components/SandboxIcon";
@@ -1542,32 +1542,39 @@ function BrowserProfiles() {
   );
 }
 
-/// Island Labs: the island as it hangs from the notch, black, with a bot's
-/// reply in a message bubble, read aloud as the bars beside it say, and
-/// hold to talk under it. The bot's own blue is the accent.
+/// Island Labs, as #2254 draws it: a bot's face in the screen's corner with
+/// its replies beside it in `Bubbles.swift`'s blue bubbles, read aloud, and
+/// under them the island's open key, held to talk.
 function IslandLabs() {
-  const bars = [8, 12, 16, 8, 16, 8];
+  const { card, ink, dim } = INK;
+  // `Bubble`'s fill: the app's dark `.user-bubble`, oklch(0.562 0.17 252).
+  const BUBBLE = "#0076D4";
+  const bubble = (text: string) => (
+    <span className={cn(UI, "self-start rounded-[18px] px-3.5 py-2 text-[14px] leading-6 text-white")} style={{ background: BUBBLE }}>
+      {text}
+    </span>
+  );
   return (
-    <div aria-hidden className={cn("flex items-start justify-center", BOX)}>
-      <div className="flex h-full w-full flex-col gap-3 rounded-b-[28px] bg-black px-6 pt-4 pb-4">
-        <div className="flex items-center gap-2">
-          <BotFace seed="Scout" avatar={{ shape: "round", hue: 250, colour: "blue" }} className="size-6" />
-          <span className={cn(UI, "text-[12px] leading-4 text-white/60")}>Scout</span>
+    <div aria-hidden className={cn("flex flex-col gap-[2px]", BOX)}>
+      {/* As `BubblesView` lines them up: the face's centre on the first bubble's. */}
+      <div className="flex flex-1 items-center gap-2">
+        <BotFace seed="Scout" avatar={{ shape: "round", hue: 250, colour: "blue" }} className="mb-11 size-14 shrink-0" />
+        <div className="flex flex-col gap-1">
+          {bubble("Fixed the login loop.")}
+          {bubble("The pull request is up, checks passing.")}
         </div>
-        <div className="flex items-end gap-3">
-          <span className={cn(UI, "max-w-[220px] rounded-[16px] bg-[#262626] px-3 py-2 text-[12px] leading-4 text-white")}>
-            Fixed the login loop. The pull request is up.
-          </span>
-          <span className="mb-2 flex h-4 items-center gap-1">
-            {bars.map((h, i) => (
-              <span key={i} className="w-1 rounded-full" style={{ height: h, background: "#3e82f4" }} />
-            ))}
-          </span>
-        </div>
-        <span className="mt-auto flex items-center gap-2 self-center rounded-full bg-white/10 px-4 py-2">
-          <Mic className="size-4 text-white" strokeWidth={2} />
-          <span className="text-[16px] leading-5 text-white" style={HEAD}>
+      </div>
+      <div className="grid h-12 grid-cols-2 gap-[2px]">
+        <span className={cn("flex items-center gap-2 px-3", card, ink)}>
+          <span className={cn(UI, "flex h-6 items-center bg-white px-2 text-[11px] leading-4 shadow-[0_0_0_1px_#0000001F]")}>⌃ control</span>
+          <span className="text-[16px] leading-5" style={HEAD}>
             Hold to talk
+          </span>
+        </span>
+        <span className={cn("flex items-center gap-2 px-3", card, ink)}>
+          <Volume2 className={cn("size-4 shrink-0", dim)} strokeWidth={2} />
+          <span className="text-[16px] leading-5" style={HEAD}>
+            Read aloud
           </span>
         </span>
       </div>
@@ -1607,7 +1614,7 @@ const ROWS: {
   { title: "Any ACP agent", takes: { "acp-agents": { name: "Amp, Gemini CLI and goose off the registry; omp, your own command, picked", Art: AcpAgents, card: true } } },
   { title: "Sandbox adapters", takes: { "sandbox-adapters": { name: "Cubicle's folder, and Cubicle picked beside Boat and E2B", Art: SandboxAdapters, card: true } } },
   { title: "Browser profiles", takes: { "browser-profiles": { name: "Default for every task, Work for a space, Personal; each its own face", Art: BrowserProfiles, card: true } } },
-  { title: "Island Labs", takes: { "island-labs": { name: "A bot's reply as a bubble, read aloud; Hold to talk", Art: IslandLabs, card: true } } },
+  { title: "Island Labs", takes: { "island-labs": { name: "A bot's replies as bubbles beside its face, read aloud; hold to talk", Art: IslandLabs, card: true } } },
   { title: "Any of your machines", takes: { "machine-pick": { name: "devbox picked though it has no copy; sending adds it", Art: MachinePick, card: true } } },
   { title: "Bot faces", takes: { "bot-faces": { name: "Developer, Designer and CTO on white, Developer working", Art: () => <BotFacesArt still={CAPTURE} />, bleed: true } } },
   { title: "Terminal tabs", takes: { "terminal-tab": { name: "Chat and Terminal tabs, + for another, a dev server in it", Art: TerminalTab, card: true } } },
