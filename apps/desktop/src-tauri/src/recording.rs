@@ -290,7 +290,7 @@ fn to_mp4(source: &Path, mp4: &Path) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     let refused = format!("{} is not an MP4", source.display());
     match ffmpeg() {
-        Some(ffmpeg) => ffmpeg_convert(&ffmpeg, source, mp4),
+        Some(ffmpeg) => ffmpeg_convert(&ffmpeg, source, mp4, None),
         None => Err(format!(
             "{refused}. Converting it needs ffmpeg on this machine and there is none: \
              install ffmpeg (on a server, `dray setup` offers it), or send an H.264 MP4."
@@ -321,19 +321,34 @@ fn avconvert(mov: &Path, mp4: &Path) -> Result<(), String> {
 #[cfg(not(target_os = "macos"))]
 fn convert(mov: &Path, mp4: &Path) -> Result<(), String> {
     let ffmpeg = ffmpeg().ok_or("ffmpeg is gone; run `dray setup` and pick it")?;
-    ffmpeg_convert(&ffmpeg, mov, mp4)
+    ffmpeg_convert(&ffmpeg, mov, mp4, Some(RECORDING_FPS))
 }
+
+/// A recording's `.mov` times each frame on its own, and left to guess a
+/// rate ffmpeg read one off its first frames: 1.9 fps for one capture, which
+/// dropped most of its frames, and 29.97 for another. Fixed, a frame is only
+/// ever repeated.
+#[cfg(not(target_os = "macos"))]
+const RECORDING_FPS: &str = "30";
 
 /// `yuv420p` and `faststart`, or the file is one some players refuse and the
 /// webview cannot start until it is whole. Even dimensions, since libx264
-/// refuses odd ones at 4:2:0 and a screen region can be any size.
-fn ffmpeg_convert(ffmpeg: &Path, source: &Path, mp4: &Path) -> Result<(), String> {
+/// refuses odd ones at 4:2:0 and a screen region can be any size. A keyframe
+/// every two seconds, since a seek decodes from the one before it and
+/// libx264's default is every 250 frames: over 8s at 30 fps, and 132s at the
+/// 1.9 fps a recording was once guessed at.
+fn ffmpeg_convert(ffmpeg: &Path, source: &Path, mp4: &Path, fps: Option<&str>) -> Result<(), String> {
     let mut command = std::process::Command::new(ffmpeg);
     command
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(source)
-        .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
-        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+        .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]);
+    if let Some(fps) = fps {
+        command.args(["-r", fps]);
+    }
+    command
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*2)"])
+        .args(["-movflags", "+faststart"])
         .arg(mp4);
     run("ffmpeg", command)
 }
@@ -715,6 +730,40 @@ mod tests {
             let (mp4, _) = recorder.finish(Some("Checkout flow")).unwrap();
             assert_eq!(mp4, dir.join(expected));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Frames a second apart come out at 30 fps rather than a rate guessed
+    /// off them, with a keyframe every two seconds for a seek to start from.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_recording_plays_at_a_fixed_rate_with_frequent_keyframes() {
+        let dir = std::env::temp_dir().join(format!("dray-recording-rate-{}", std::process::id()));
+        let Some(recorder) = started(&dir, "rate") else { return };
+        let t = Instant::now();
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        for i in 0..6u64 {
+            recorder.frame(b64(if i % 2 == 0 { FRAME1 } else { FRAME2 }), t + Duration::from_secs(i));
+        }
+        let (mp4, _) = recorder.finish(None).unwrap();
+        let probe = |entries: &str| {
+            std::process::Command::new("ffprobe")
+                .args(["-v", "error", "-select_streams", "v", "-of", "csv=p=0", "-show_entries", entries])
+                .arg(&mp4)
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        let Some(rate) = probe("stream=avg_frame_rate") else { return };
+        assert_eq!(rate.trim(), "30/1");
+        let keyframes: Vec<f64> = probe("packet=pts_time,flags")
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains(",K"))
+            .filter_map(|l| l.split(',').next()?.parse().ok())
+            .collect();
+        assert!(keyframes.windows(2).all(|w| w[1] - w[0] <= 2.01), "{keyframes:?}");
+        assert!(keyframes.len() >= 3, "{keyframes:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
